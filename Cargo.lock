@@ -14829,6 +14829,7 @@ dependencies = [
  "rho-agent-types",
  "rho-agents-client",
  "rho-db",
+ "rho-dealer",
  "rho-rpc",
  "senax-encoder",
  "tempfile",
