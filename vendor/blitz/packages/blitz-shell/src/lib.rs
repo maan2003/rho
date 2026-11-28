@@ -182,6 +182,29 @@ impl ShellProvider for BlitzShellProvider {
         Ok(())
     }
 
+    fn set_clipboard_data(
+        &self,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), blitz_traits::shell::ClipboardError> {
+        use winit::data_transfer::TypeHint;
+        let image = |extension| TypeHint::Image {
+            extension_hint: Some(extension),
+        };
+        let hint = match mime {
+            "text/plain" | "text/plain;charset=utf-8" => TypeHint::Plaintext,
+            "text/html" => TypeHint::Html,
+            "image/png" => image("png"),
+            "image/jpeg" => image("jpg"),
+            "image/gif" => image("gif"),
+            "image/webp" => image("webp"),
+            _ => return Err(blitz_traits::shell::ClipboardError),
+        };
+        self.proxy
+            .send_event(BlitzShellEvent::SetClipboardData { hint, bytes });
+        Ok(())
+    }
+
     #[cfg(all(
         feature = "file-dialog",
         any(

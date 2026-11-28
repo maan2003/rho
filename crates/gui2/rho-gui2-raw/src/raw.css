@@ -19,3 +19,10 @@
   position: absolute; left: 0; right: 0; top: 0; min-height: var(--row);
   padding: 0 26px; background: var(--command-strip); color: var(--failed);
 }
+/* Drawing on a desktop: what the keys do, along the bottom. */
+.raw-drawing {
+  position: absolute; left: 0; right: 0; bottom: 0; height: var(--row);
+  display: flex; gap: 18px; padding: 0 26px;
+  background: var(--command-strip); color: var(--quiet);
+}
+.raw-drawing-mode { color: var(--keys-in-motion); }
