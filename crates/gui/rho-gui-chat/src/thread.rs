@@ -405,7 +405,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         div { class: "chat-thread",
             div { class: "top-left sheet-aligned",
-                span { class: "heading", "{name}" }
+                span { class: if open.is_some() { "heading slanted" } else { "heading" }, "{name}" }
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
