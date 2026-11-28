@@ -4,15 +4,16 @@
 //! and nothing the work was given is shortened.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use rho_agent_types::{AgentId, ChatSeq, MessageId};
-use rho_agents_client::state::{UiBlock, UiToolStatus};
+use rho_agents_client::state::{UiBlock, UiTool, UiToolStatus};
 use rho_agents_client::steps::{self, ToolVerb};
 
 /// What kind of step it is, which is how it looks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The user's words, as typed.
+    /// The user's words, as typed, under no heading.
     You,
     /// A message the agent was handed, under who wrote it and when.
     Mail,
@@ -102,7 +103,7 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
         UiBlock::Reasoning { .. } | UiBlock::Responded => None,
         UiBlock::UserMessage { text } => {
             nonempty(text)?;
-            step(Kind::You, "you".to_owned(), text.clone())
+            step(Kind::You, String::new(), text.clone())
         }
         UiBlock::Delivered { message, text } => {
             nonempty(text)?;
@@ -129,15 +130,7 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
         UiBlock::Tool(tool) => {
             let (source, verb) = steps::tool_label(&tool.name, &tool.arguments, tool.format);
             let head = steps::tool_heading(tool, &source);
-            let took = if tool.status == UiToolStatus::Running {
-                tool.started_at
-                    .map(|at| steps::format_running_duration(at.0, now_ms).trim().to_owned())
-                    .unwrap_or_default()
-            } else {
-                steps::tool_duration_at(tool, now_ms)
-                    .map(steps::format_tool_duration)
-                    .unwrap_or_default()
-            };
+            let took = took(tool, now_ms);
             let body = steps::tool_detail(tool, &source).unwrap_or_default();
             step(
                 Kind::Call {
@@ -180,6 +173,45 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
             step(Kind::Status, String::new(), text.clone())
         }
     }
+}
+
+/// How long a call took, after its status: the phases of a call the
+/// runtime timed (`args 1s response 2s`, the running one counting up),
+/// else its whole run.
+fn took(tool: &UiTool, now_ms: u64) -> String {
+    let running = |since: u64| steps::format_running_duration(since, now_ms).trim().to_owned();
+    let Some(first) = tool.timing.first_block_at else {
+        return match (tool.status, tool.started_at) {
+            (UiToolStatus::Running, Some(at)) => running(at.0),
+            (UiToolStatus::Running, None) => String::new(),
+            _ => steps::tool_duration_at(tool, now_ms)
+                .map(steps::format_tool_duration)
+                .unwrap_or_default(),
+        };
+    };
+    let timing = tool.timing;
+    let phases = [
+        ("args", Some(first), timing.arguments_finished_at),
+        ("response", timing.arguments_finished_at, timing.response_finished_at),
+        ("wait", timing.response_finished_at, timing.boundary_at),
+        ("handoff", timing.boundary_at, timing.handed_off_at),
+    ];
+    let mut words = Vec::new();
+    for (label, start, end) in phases {
+        let Some(start) = start else { continue };
+        match end {
+            Some(end) => words.push(format!(
+                "{label} {}",
+                steps::format_tool_duration(Duration::from_millis(end.0.saturating_sub(start.0)))
+            )),
+            None if timing.handed_off_at.is_none() && tool.status == UiToolStatus::Running => {
+                words.push(format!("{label} {}", running(start.0)).trim_end().to_owned());
+                break;
+            }
+            None => {}
+        }
+    }
+    words.join(" ")
 }
 
 /// The step at or after `block`, for a landing on a block that shows

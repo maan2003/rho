@@ -25,10 +25,12 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         let attention = frame.attention();
         let attention = attention.read();
         listed(&attention.marks, &words, |about| ReplyContext {
-            // The words of the message, as the system that shows it
-            // names it.
+            // The words of the message and the name of the thread it is
+            // read in, as the systems that show them name them.
             mail: frame.title(about),
-            thread: None,
+            thread: frame
+                .shown_in(about)
+                .and_then(|thread| frame.title(&thread)),
         })
     });
     // The row picked, by its note, so it stays picked as rows move, and
@@ -137,7 +139,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     let at = at();
     let finding = here.shown() && mode() == Mode::Insert;
     // As rho-gui's list, an editor in `NOR`: the picked row holds a block
-    // cursor on its first letter while the find line does not type.
+    // cursor while the find line does not type.
     let cursor = !finding;
     let empty = match (rows.is_empty(), query.text().trim().is_empty()) {
         (false, _) => None,
@@ -218,7 +220,7 @@ fn Row(row: Listed, picked: bool, cursor: bool, now: Zoned) -> Element {
     rsx! {
         div { class: if picked { "row picked" } else { "row" },
             span { class: "left",
-                Cursored { text: row.title.clone(), cursor: picked && cursor, class: "title" }
+                span { class: "title", "{row.title}" }
                 if !row.preview.is_empty() {
                     "  {row.preview}"
                 }
@@ -231,6 +233,10 @@ fn Row(row: Listed, picked: bool, cursor: bool, now: Zoned) -> Element {
                     "{reminder}  "
                 }
                 "{written}"
+                // As rho-gui's list, an editor in `NOR`: the picked row
+                // holds the block cursor at its end. Every row keeps the
+                // room, so the times stay in one column.
+                span { class: if picked && cursor { "cursor" } else { "end" }, " " }
             }
         }
     }

@@ -28,7 +28,7 @@ use rho_chat::ThreadId;
 use rho_chat::mailbox::{Delivery, Mailbox};
 use rho_chat::stream::MailEvent;
 use rho_dealer::{Addressed as _, Claim, Marks};
-use rho_gui_frame::{Address, Command, Found, Frame, ScreenProps, Spelling, System};
+use rho_gui_frame::{Address, Command, Found, Frame, Project, ScreenProps, Spelling, System};
 
 /// The list of every thread.
 pub const THREADS: &str = "threads";
@@ -141,6 +141,12 @@ impl System for Chat {
             }
             .address(),
         )
+    }
+
+    /// A thread is in the project at its root, by the name the window
+    /// calls it; a project's own thread is in itself.
+    fn project(&self, address: &Address) -> Option<Project> {
+        view::project(&self.mailbox.peek(), address)
     }
 
     fn host(&self, address: &Address) -> Option<HostId> {

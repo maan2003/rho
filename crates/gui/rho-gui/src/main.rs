@@ -3,6 +3,7 @@
 //! them to the frame (`rho-gui-frame`), which attaches the hosts.
 
 mod application;
+mod chime;
 #[cfg(test)]
 mod command_ranking;
 mod fonts;
@@ -24,7 +25,7 @@ use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use futures::channel::oneshot;
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
-use rho_gui_frame::{Address, DESK, FrameView, Start, use_frame_root};
+use rho_gui_frame::{Address, DESK, Frame, FrameView, Start, System, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
@@ -100,6 +101,11 @@ thread_local! {
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
     static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
+}
+
+/// The desk, with the chime this device sounds.
+fn desk(frame: Frame) -> std::rc::Rc<dyn System> {
+    rho_gui_desk::make(frame, chime::play)
 }
 
 fn main() {
@@ -208,7 +214,7 @@ fn run() -> Result<()> {
             runtime: runtime.handle().clone(),
             systems: vec![
                 rho_gui_chat::make,
-                rho_gui_desk::make,
+                desk,
                 rho_gui_raw::make,
                 rho_gui_agents::make,
                 rho_gui_notes::make,

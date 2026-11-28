@@ -89,59 +89,6 @@ pub fn is_paste(key: &Key, modifiers: Modifiers) -> bool {
         && !modifiers.contains(Modifiers::ALT)
 }
 
-/// What a key does to a terminal in `NOR`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reading {
-    /// `i` or `a`: type again, on the live screen.
-    Type,
-    /// Lines up (positive) or down through the scrollback.
-    Scroll(isize),
-    /// Half the screen up (`ctrl-u`, positive) or down (`ctrl-d`).
-    HalfPage(isize),
-    /// `g` then `g`: the oldest line kept.
-    Oldest,
-    /// `G`: the live screen.
-    Live,
-    /// The first `g` of `gg`.
-    Prefix,
-    /// A key a terminal in `NOR` takes and does nothing with, such as
-    /// `enter`, so it reaches nothing else.
-    Nothing,
-}
-
-/// The terminal's own keys in `NOR`; `None` for a key that is not one of
-/// them. `after_g` says the key before was a lone `g`.
-pub fn reading(key: &Key, modifiers: Modifiers, after_g: bool) -> Option<Reading> {
-    let ctrl = modifiers.contains(Modifiers::CONTROL);
-    if modifiers.contains(Modifiers::ALT) || modifiers.contains(Modifiers::META) {
-        return None;
-    }
-    Some(match key {
-        Key::Character(c) if ctrl => match c.as_str() {
-            "d" => Reading::HalfPage(-1),
-            "u" => Reading::HalfPage(1),
-            _ => return None,
-        },
-        Key::Character(c) => match c.as_str() {
-            "g" if after_g => Reading::Oldest,
-            "g" => Reading::Prefix,
-            "i" | "a" => Reading::Type,
-            "j" => Reading::Scroll(-1),
-            "k" => Reading::Scroll(1),
-            "G" => Reading::Live,
-            _ => return None,
-        },
-        Key::Named(NamedKey::ArrowDown) => Reading::Scroll(-1),
-        Key::Named(NamedKey::ArrowUp) => Reading::Scroll(1),
-        Key::Named(NamedKey::PageDown) => Reading::HalfPage(-2),
-        Key::Named(NamedKey::PageUp) => Reading::HalfPage(2),
-        Key::Named(NamedKey::Home) => Reading::Oldest,
-        Key::Named(NamedKey::End) => Reading::Live,
-        Key::Named(NamedKey::Enter) => Reading::Nothing,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,30 +157,5 @@ mod tests {
         assert!(!is_paste(&ch("v"), Modifiers::CONTROL));
         assert!(!is_paste(&ch("V"), Modifiers::SHIFT));
         assert!(!is_paste(&ch("V"), ctrl_shift | Modifiers::ALT));
-    }
-
-    #[test]
-    fn reading_keys() {
-        let none = Modifiers::empty();
-        assert_eq!(reading(&ch("g"), none, false), Some(Reading::Prefix));
-        assert_eq!(reading(&ch("g"), none, true), Some(Reading::Oldest));
-        assert_eq!(
-            reading(&ch("G"), Modifiers::SHIFT, true),
-            Some(Reading::Live)
-        );
-        assert_eq!(reading(&ch("k"), none, false), Some(Reading::Scroll(1)));
-        assert_eq!(reading(&ch("j"), none, false), Some(Reading::Scroll(-1)));
-        assert_eq!(
-            reading(&ch("u"), Modifiers::CONTROL, false),
-            Some(Reading::HalfPage(1))
-        );
-        assert_eq!(
-            reading(&ch("d"), Modifiers::CONTROL, false),
-            Some(Reading::HalfPage(-1))
-        );
-        assert_eq!(reading(&ch("i"), none, false), Some(Reading::Type));
-        // The window's keys are not the terminal's.
-        assert_eq!(reading(&ch("x"), none, false), None);
-        assert_eq!(reading(&ch("j"), Modifiers::CONTROL, false), None);
     }
 }

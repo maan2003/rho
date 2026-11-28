@@ -22,12 +22,15 @@
 //!
 //! [`protocol`] is what a client and a host say about terminals; the host
 //! and the workset runtime use it alone, without the `client` feature.
+//! [`reading`] is a terminal as text to read, as a window shows it in
+//! `NOR`.
 //! `client` adds what any window needs without gpui: dialing a terminal
 //! ([`channel`]), where a viewer looks ([`viewport`]) and the colours a
 //! terminal names ([`palette`]). With `ui`, [`ui`] is the terminals as
 //! rho-gui's frame shows them: the gpui surface and its keys.
 
 pub mod protocol;
+pub mod reading;
 
 #[cfg(feature = "client")]
 pub mod channel;

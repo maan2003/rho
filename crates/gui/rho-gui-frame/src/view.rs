@@ -7,7 +7,7 @@ use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, Mode};
+use crate::{Address, DESK, FocusNote, Lamp, Mode};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
@@ -49,7 +49,11 @@ pub fn FrameView() -> Element {
             .into_iter()
             .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
             let unpaired = frame.attention().read().pairing() != Pairing::Paired;
+            let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
             rsx! {
+                if let Some(focus) = focus {
+                    span { class: "quiet", "{focus}" }
+                }
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
@@ -59,6 +63,10 @@ pub fn FrameView() -> Element {
             }
         }
     };
+    // The desk lights the lamp while a card waits elsewhere; on the desk
+    // the card is in view already.
+    let lit = frame.here().is_none_or(|here| here.kind() != DESK)
+        && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
     rsx! {
         style { {frame.theme().tokens()} }
@@ -75,6 +83,9 @@ pub fn FrameView() -> Element {
             div { class: "notch" }
             div { class: "status",
                 {status}
+                if lit {
+                    span { class: "lamp", "●" }
+                }
                 span { class: if mode == Mode::Insert { "mode ins" } else { "mode" }, "{mode.word()}" }
             }
             if let Some(open) = asking {

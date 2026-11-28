@@ -1,0 +1,800 @@
+//! Reading a screen's laid-out text with the keys, as rho-gui read a
+//! thread when it was a read-only Helix buffer: a point on a letter, a
+//! selection, search with every match lit, `y` to copy and `>` to quote.
+//! The text stays the page's HTML; the reader moves over it as laid out.
+//!
+//! A screen hands the reader its scrolling element and each part of it
+//! the point moves through (a region, such as a message), and passes it
+//! the `NOR` keys it does not take itself. The point is in a region or
+//! above them all (`None`), where a thread has its draft: `k` from the
+//! first line leaves to there, and `j` or `G` from there come back.
+//!
+//! ```ignore
+//! let reader = use_reader(Some(Callback::new(|quote: Quote| ...)));
+//! rsx! { div { onmounted: move |e| reader.scroller(e.data()), ...
+//!     div { onmounted: move |e| reader.region(key.clone(), e.data()), ... } } }
+//! ```
+//!
+//! Each key is acted on once the window is done dispatching it, in the
+//! order typed: the page's layout cannot be read while a key is being
+//! dispatched. So [`Reader::point`] and [`Reader::link`] say where the
+//! point was after the keys already acted on.
+
+mod motion;
+mod page;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_traits::shell::ShellProvider;
+use dioxus_native::NodeHandle;
+use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
+use dioxus_native::prelude::*;
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use motion::Selection;
+use page::{At, Page};
+use peniko::Color;
+use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
+
+/// The selection, and every `/` match: `design.search match`, under the
+/// text's own colour.
+const MATCH: [f32; 3] = [0.35, 0.085, 85.0];
+/// The point: a block of `design.point` with its letter in the
+/// `design.reading surface`, as the editor draws its caret in `NOR`.
+const POINT: [f32; 3] = [0.78, 0.012, 95.0];
+const POINT_TEXT: [f32; 3] = [0.23, 0.018, 150.0];
+
+/// The highlight sets the reader paints, matches under the selection.
+const FOUND: &str = "reader found";
+const SELECTED: &str = "reader selected";
+
+/// `>` on a selection in one region: its lines, each with `> ` in front.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub text: String,
+    pub lines: usize,
+}
+
+/// Where a key moves the point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Motion {
+    Left,
+    Right,
+    Down,
+    Up,
+    WordStart {
+        big: bool,
+    },
+    WordEnd {
+        big: bool,
+    },
+    WordBack {
+        big: bool,
+    },
+    Line,
+    LineStart,
+    LineEnd,
+    FirstLetter,
+    All,
+    /// `G`: the start of the last region.
+    LastRegion,
+    /// `ge`: the last line.
+    LastLine,
+}
+
+/// What a key asks of the reader.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Move(Motion, usize),
+    /// `gg`: above the regions.
+    Top,
+    Collapse,
+    Flip,
+    /// `ctrl-d` (down) or `ctrl-u`: half the window.
+    HalfPage {
+        down: bool,
+    },
+    /// A search as typed: lit, and the point on the match nearest after
+    /// where it started.
+    Search {
+        query: String,
+        backward: bool,
+    },
+    /// The search was answered: it stays where it is.
+    Commit,
+    /// The search was asked no more: back to where it started.
+    Restore,
+    Next {
+        backward: bool,
+        count: usize,
+    },
+    /// `*`: search for the selection.
+    SearchSelection,
+    Yank,
+    Quote,
+    /// `escape`: the matches unlit, the selection back to the point.
+    Clear,
+    /// [`Reader::to`].
+    To(String),
+    /// [`Reader::show`].
+    Show(bool),
+}
+
+/// A letter as kept between keys: by its region's key, so it stays put
+/// as the page is drawn again.
+#[derive(Clone, Debug, PartialEq)]
+struct Spot {
+    region: String,
+    /// Which of the region's roots.
+    root: usize,
+    offset: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Kept {
+    anchor: Spot,
+    head: Spot,
+}
+
+#[derive(Default)]
+struct State {
+    regions: Vec<(String, Rc<MountedData>)>,
+    scroller: Option<Rc<MountedData>>,
+    selection: Option<Kept>,
+    /// Where `j` and `k` keep the point across the lines.
+    column: Option<f32>,
+    /// `v`: motions move the point and keep the anchor.
+    extending: bool,
+    /// A `g` waiting for its second key.
+    goto: bool,
+    count: Option<usize>,
+    /// The last search, for `n` and `N`.
+    search: Option<(String, bool)>,
+    /// Where the point was as a search started, for `escape`.
+    before_search: Option<Option<Kept>>,
+    link: Option<String>,
+    /// The point and selection are not drawn ([`Reader::show`]).
+    hidden: bool,
+}
+
+/// One screen's reader. Cheap to copy.
+#[derive(Clone, Copy)]
+pub struct Reader {
+    state: CopyValue<Rc<RefCell<State>>>,
+    acts: CopyValue<UnboundedSender<Act>>,
+    /// The key of the region the point is in.
+    point: Signal<Option<String>>,
+    frame: Frame,
+}
+
+/// Makes the reader of the component calling it. `quote` takes what `>`
+/// quotes; without it `>` is not the reader's.
+pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
+    let frame = use_frame();
+    let reader = use_hook(move || {
+        let (acts, mut queue) = unbounded();
+        let reader = Reader {
+            state: CopyValue::new(Rc::default()),
+            acts: CopyValue::new(acts),
+            point: Signal::new(None),
+            frame,
+        };
+        let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
+        spawn(async move {
+            while let Some(act) = queue.next().await {
+                reader.act(act, quote, clipboard.as_deref());
+            }
+        });
+        reader
+    });
+    // The page keeps no highlight of a reader that is gone.
+    use_drop(move || {
+        if let Some(handle) = reader.handle() {
+            dioxus_vdom::spawn_forever(async move {
+                let mut doc = handle.doc_mut();
+                doc.set_text_highlights(SELECTED, Vec::new());
+                doc.set_text_highlights(FOUND, Vec::new());
+            });
+        }
+    });
+    reader
+}
+
+impl Reader {
+    /// The element that scrolls the regions, from its `onmounted`.
+    pub fn scroller(&self, element: Rc<MountedData>) {
+        self.state.read().borrow_mut().scroller = Some(element);
+    }
+
+    /// A region the point moves through, from its `onmounted`; its key
+    /// names it to [`Reader::point`] and [`Reader::to`].
+    pub fn region(&self, key: String, element: Rc<MountedData>) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        state.regions.retain(|(kept, _)| *kept != key);
+        state.regions.push((key, element));
+    }
+
+    /// The key of the region the point is in; `None` above them all.
+    /// Reading it subscribes to its changes.
+    pub fn point(&self) -> Option<String> {
+        (self.point)()
+    }
+
+    /// Puts the point at the start of the region `key`.
+    pub fn to(&self, key: String) {
+        let _ = self.acts.read().unbounded_send(Act::To(key));
+    }
+
+    /// Puts the point above the regions, as on a thread's draft, and
+    /// scrolls to the top.
+    pub fn leave(&self) {
+        let _ = self.acts.read().unbounded_send(Act::Top);
+    }
+
+    /// Draws the point and the selection, or keeps them but draws neither,
+    /// as while the user writes elsewhere on the screen.
+    pub fn show(&self, shown: bool) {
+        let _ = self.acts.read().unbounded_send(Act::Show(shown));
+    }
+
+    /// The web link the point is on: the `href` of the `a` it is in.
+    pub fn link(&self) -> Option<String> {
+        self.state.read().borrow().link.clone()
+    }
+
+    /// A key in `NOR` the screen does not take itself.
+    pub fn key(&self, key: &KeyboardData) -> Keyed {
+        let ctrl = key.modifiers().contains(Modifiers::CONTROL);
+        let alt = key.modifiers().contains(Modifiers::ALT);
+        let inside = self.point.peek().is_some();
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        let pending = state.count.take();
+        let count = pending.unwrap_or(1);
+        let goto = std::mem::take(&mut state.goto);
+        let character = match key.key() {
+            Key::Character(c) if !ctrl => Some(c),
+            _ => None,
+        };
+        if goto {
+            let act = match character.as_deref() {
+                Some("g") => Act::Top,
+                Some("e") => Act::Move(Motion::LastLine, 1),
+                Some("h") => Act::Move(Motion::LineStart, 1),
+                Some("l") => Act::Move(Motion::LineEnd, 1),
+                Some("s") => Act::Move(Motion::FirstLetter, 1),
+                _ => return Keyed::Handled,
+            };
+            drop(state);
+            return self.send(act, inside);
+        }
+        if let Some(digit) = character.as_deref().and_then(|c| c.parse::<usize>().ok())
+            && (digit > 0 || pending.is_some())
+            && inside
+        {
+            state.count = Some(pending.unwrap_or(0) * 10 + digit);
+            return Keyed::Handled;
+        }
+        let act = match (key.key(), ctrl, alt) {
+            (Key::Named(NamedKey::ArrowLeft), _, _) => Act::Move(Motion::Left, count),
+            (Key::Named(NamedKey::ArrowRight), _, _) => Act::Move(Motion::Right, count),
+            (Key::Named(NamedKey::ArrowDown), _, _) => Act::Move(Motion::Down, count),
+            (Key::Named(NamedKey::ArrowUp), _, _) => Act::Move(Motion::Up, count),
+            (Key::Named(NamedKey::Home), _, _) => Act::Move(Motion::LineStart, 1),
+            (Key::Named(NamedKey::End), _, _) => Act::Move(Motion::LineEnd, 1),
+            (Key::Named(NamedKey::Escape), _, _) => {
+                state.extending = false;
+                Act::Clear
+            }
+            (Key::Character(c), true, false) if c == "d" => Act::HalfPage { down: true },
+            (Key::Character(c), true, false) if c == "u" => Act::HalfPage { down: false },
+            (Key::Character(c), false, true) if c == ";" => Act::Flip,
+            (Key::Character(c), false, false) => match c.as_str() {
+                "h" => Act::Move(Motion::Left, count),
+                "l" => Act::Move(Motion::Right, count),
+                "j" => Act::Move(Motion::Down, count),
+                "k" => Act::Move(Motion::Up, count),
+                "w" => Act::Move(Motion::WordStart { big: false }, count),
+                "e" => Act::Move(Motion::WordEnd { big: false }, count),
+                "b" => Act::Move(Motion::WordBack { big: false }, count),
+                "W" => Act::Move(Motion::WordStart { big: true }, count),
+                "E" => Act::Move(Motion::WordEnd { big: true }, count),
+                "B" => Act::Move(Motion::WordBack { big: true }, count),
+                "x" => Act::Move(Motion::Line, count),
+                "%" => Act::Move(Motion::All, 1),
+                "G" => Act::Move(Motion::LastRegion, 1),
+                "g" => {
+                    state.goto = true;
+                    return Keyed::Handled;
+                }
+                "v" if inside => {
+                    state.extending = !state.extending;
+                    return Keyed::Handled;
+                }
+                ";" => Act::Collapse,
+                "n" => Act::Next {
+                    backward: false,
+                    count,
+                },
+                "N" => Act::Next {
+                    backward: true,
+                    count,
+                },
+                "*" => Act::SearchSelection,
+                "y" => Act::Yank,
+                ">" => Act::Quote,
+                "/" | "?" => {
+                    drop(state);
+                    self.ask_search(c == "?");
+                    return Keyed::Handled;
+                }
+                _ => return Keyed::Passed,
+            },
+            _ => return Keyed::Passed,
+        };
+        drop(state);
+        self.send(act, inside)
+    }
+
+    /// Queues `act`, if it means anything where the point is.
+    fn send(&self, act: Act, inside: bool) -> Keyed {
+        let outside = matches!(
+            act,
+            Act::Move(Motion::Down | Motion::LastRegion | Motion::LastLine, _)
+                | Act::Top
+                | Act::HalfPage { .. }
+                | Act::Next { .. }
+                | Act::Clear
+        );
+        if !inside && !outside {
+            return Keyed::Passed;
+        }
+        let _ = self.acts.read().unbounded_send(act);
+        Keyed::Handled
+    }
+
+    /// `/` or `?`: asks what to find, lighting the matches as it is typed.
+    fn ask_search(&self, backward: bool) {
+        {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            let selection = state.selection.clone();
+            state.before_search = Some(selection);
+        }
+        let acts = self.acts.read().clone();
+        let typed = acts.clone();
+        let cancel = acts.clone();
+        let question = if backward { "rsearch:" } else { "search:" };
+        self.frame.ask(
+            Prompt::new(
+                question,
+                move |line| {
+                    let _ = typed.unbounded_send(Act::Search {
+                        query: line.to_owned(),
+                        backward,
+                    });
+                    Vec::new()
+                },
+                move |_, line, _| {
+                    let _ = acts.unbounded_send(Act::Search {
+                        query: line,
+                        backward,
+                    });
+                    let _ = acts.unbounded_send(Act::Commit);
+                },
+            )
+            .on_cancel(move |_| {
+                let _ = cancel.unbounded_send(Act::Restore);
+            }),
+        );
+    }
+
+    /// The document, through any element the reader holds.
+    fn handle(&self) -> Option<NodeHandle> {
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        let element = state
+            .scroller
+            .clone()
+            .or_else(|| state.regions.first().map(|(_, element)| element.clone()))?;
+        element.downcast::<NodeHandle>().cloned()
+    }
+
+    fn act(&self, act: Act, quote: Option<Callback<Quote>>, clipboard: Option<&dyn ShellProvider>) {
+        let Some(handle) = self.handle() else {
+            return;
+        };
+        let (regions, scroller) = {
+            let state = self.state.read().clone();
+            let state = state.borrow();
+            let regions: Vec<(String, NodeId)> = state
+                .regions
+                .iter()
+                .filter_map(|(key, element)| {
+                    Some((key.clone(), element.downcast::<NodeHandle>()?.node_id()))
+                })
+                .collect();
+            let scroller = state
+                .scroller
+                .as_ref()
+                .and_then(|element| element.downcast::<NodeHandle>())
+                .map(NodeHandle::node_id);
+            (regions, scroller)
+        };
+        let mut doc = handle.doc_mut();
+        let page = Page::read(&doc, &regions);
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        let selection = state.selection.as_ref().and_then(|kept| {
+            Some(Selection {
+                anchor: find(&page, &kept.anchor)?,
+                head: find(&page, &kept.head)?,
+            })
+        });
+        let mut found = state
+            .search
+            .as_ref()
+            .map(|(query, _)| motion::find(&page, query))
+            .unwrap_or_default();
+        let extending = state.extending;
+        let moved = |to: Selection| match extending {
+            true => Selection {
+                anchor: selection.map_or(to.anchor, |selection| selection.anchor),
+                head: to.head,
+            },
+            false => to,
+        };
+        let mut column = None;
+        let mut reveal = true;
+        let mut quoted = None;
+        let mut to_top = false;
+        let next = match act {
+            Act::Move(motion, count) => {
+                let mut next = selection;
+                for _ in 0..count {
+                    let (to, keep) = self.motion(&page, next, motion, state.column);
+                    column = keep.or(column);
+                    match to {
+                        Some(to) => next = Some(moved(to)),
+                        None if motion == Motion::Up => {
+                            next = None;
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                next
+            }
+            Act::Top => {
+                to_top = true;
+                None
+            }
+            Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
+            Act::Show(shown) => {
+                reveal = false;
+                state.hidden = !shown;
+                selection
+            }
+            Act::Collapse => selection.map(|selection| Selection::point(selection.head)),
+            Act::Flip => selection.map(|selection| Selection {
+                anchor: selection.head,
+                head: selection.anchor,
+            }),
+            Act::Clear => {
+                state.search = None;
+                found.clear();
+                selection.map(|selection| Selection::point(selection.head))
+            }
+            Act::HalfPage { down } => self.half_page(&mut doc, &page, scroller, selection, down),
+            Act::Search { query, backward } => {
+                let from = state
+                    .before_search
+                    .clone()
+                    .flatten()
+                    .and_then(|kept| find(&page, &kept.head));
+                found = motion::find(&page, &query);
+                state.search = (!query.is_empty()).then_some((query, backward));
+                motion::next_match(&found, from, backward)
+                    .or_else(|| {
+                        state
+                            .before_search
+                            .clone()
+                            .flatten()
+                            .and_then(|kept| Some(Selection::point(find(&page, &kept.head)?)))
+                    })
+                    .or(selection)
+            }
+            Act::Commit => {
+                reveal = false;
+                state.before_search = None;
+                selection
+            }
+            Act::Restore => {
+                state.search = None;
+                found.clear();
+                state
+                    .before_search
+                    .take()
+                    .flatten()
+                    .and_then(|kept| Some(Selection::point(find(&page, &kept.head)?)))
+            }
+            Act::Next { backward, count } => {
+                let Some((_, forward_was_back)) = state.search.clone() else {
+                    return;
+                };
+                let backward = backward != forward_was_back;
+                let mut next = selection;
+                for _ in 0..count {
+                    next = motion::next_match(&found, next.map(|s| s.start()), backward).or(next);
+                }
+                if found.is_empty() {
+                    self.frame.echo("no match");
+                }
+                next
+            }
+            Act::SearchSelection => {
+                let Some(selection) = selection else {
+                    return;
+                };
+                let query = page.text(selection.start(), selection.end());
+                found = motion::find(&page, &query);
+                state.search = Some((query, false));
+                Some(selection)
+            }
+            Act::Yank => {
+                if let (Some(selection), Some(clipboard)) = (selection, clipboard) {
+                    let _ =
+                        clipboard.set_clipboard_text(page.text(selection.start(), selection.end()));
+                }
+                selection
+            }
+            Act::Quote => {
+                let Some(quote) = quote else {
+                    return;
+                };
+                match selection.and_then(|selection| motion::quote(&page, selection)) {
+                    Some((text, lines)) => {
+                        quoted = Some((quote, Quote { text, lines }));
+                        None
+                    }
+                    None => {
+                        self.frame.echo("select lines in one message to quote");
+                        selection
+                    }
+                }
+            }
+        };
+        state.column = column;
+        state.selection = next.map(|selection| Kept {
+            anchor: spot(&page, selection.anchor),
+            head: spot(&page, selection.head),
+        });
+        if next.is_none() {
+            state.extending = false;
+        }
+        state.link = next.and_then(|selection| link(&doc, &page, selection.head));
+        let shown = next.filter(|_| !state.hidden);
+        drop(state);
+        let point = next.map(|selection| page.region(selection.head).key.clone());
+        if *self.point.peek() != point {
+            let mut signal = self.point;
+            signal.set(point);
+        }
+        paint(&mut doc, &page, shown, &found);
+        if let Some(scroller) = scroller
+            && reveal
+        {
+            match next {
+                Some(selection) => {
+                    let line = (selection.head.root, page.place(selection.head).0);
+                    reveal_line(&mut doc, scroller, page.line_box(line));
+                }
+                // Left above the regions: to the top, where they start.
+                None if to_top || selection.is_some() => {
+                    doc.scroll_to(scroller, 0.0, 0.0, ScrollBehavior::Instant)
+                }
+                None => {}
+            }
+        }
+        drop(doc);
+        if let Some((quote, text)) = quoted {
+            quote.call(text);
+        }
+    }
+
+    /// Where `motion` takes the selection, and the column `j` and `k`
+    /// keep, if it is one of theirs.
+    fn motion(
+        &self,
+        page: &Page,
+        selection: Option<Selection>,
+        motion: Motion,
+        column: Option<f32>,
+    ) -> (Option<Selection>, Option<f32>) {
+        let last_region = || {
+            let region = page
+                .regions
+                .iter()
+                .rev()
+                .find(|region| !region.roots.is_empty())?;
+            Some(page.root_start(region.roots.start))
+        };
+        let last_line = || Some(page.at_x(page.lines().last()?, 0.0));
+        let Some(selection) = selection else {
+            // Above the regions: only coming down into them.
+            let to = match motion {
+                Motion::Down => page.first(),
+                Motion::LastRegion => last_region(),
+                Motion::LastLine => last_line(),
+                _ => None,
+            };
+            return (to.map(Selection::point), None);
+        };
+        let head = selection.head;
+        let point = |at: Option<At>| at.map(Selection::point);
+        match motion {
+            Motion::Left => (point(page.previous(head)), None),
+            Motion::Right => (point(page.next(head)), None),
+            Motion::Down | Motion::Up => {
+                let x = column.unwrap_or_else(|| page.letter(head).x);
+                let by = if motion == Motion::Down { 1 } else { -1 };
+                (point(motion::vertical(page, head, by, x)), Some(x))
+            }
+            Motion::WordStart { big } => (motion::next_word_start(page, head, big), None),
+            Motion::WordEnd { big } => (motion::next_word_end(page, head, big), None),
+            Motion::WordBack { big } => (motion::previous_word_start(page, head, big), None),
+            Motion::Line => (Some(motion::select_line(page, selection)), None),
+            Motion::LineStart => (point(Some(motion::text_line(page, head).0)), None),
+            Motion::LineEnd => (point(Some(motion::line_end(page, head))), None),
+            Motion::FirstLetter => (point(Some(motion::first_letter(page, head))), None),
+            Motion::All => match (page.first(), page.last()) {
+                (Some(anchor), Some(head)) => (Some(Selection { anchor, head }), None),
+                _ => (None, None),
+            },
+            Motion::LastRegion => (point(last_region()), None),
+            Motion::LastLine => (point(last_line()), None),
+        }
+    }
+
+    /// `ctrl-d`, `ctrl-u`: scrolls half the window; the point, if in a
+    /// region, keeps its place in the window.
+    fn half_page(
+        &self,
+        doc: &mut BaseDocument,
+        page: &Page,
+        scroller: Option<NodeId>,
+        selection: Option<Selection>,
+        down: bool,
+    ) -> Option<Selection> {
+        let scroller = scroller?;
+        let view = doc.get_client_bounding_rect(scroller)?;
+        let offset = doc.get_node(scroller)?.scroll_offset().y;
+        let by = view.height / 2.0 * if down { 1.0 } else { -1.0 };
+        doc.scroll_to(
+            scroller,
+            0.0,
+            (offset + by).max(0.0),
+            ScrollBehavior::Instant,
+        );
+        let moved = doc.get_node(scroller)?.scroll_offset().y - offset;
+        let selection = selection?;
+        let head = selection.head;
+        let (top, _) = page.line_box((head.root, page.place(head).0));
+        let x = page.letter(head).x;
+        let to = motion::at_y(page, top + moved as f32, x).unwrap_or(head);
+        Some(Selection::point(to))
+    }
+}
+
+/// Where `spot` is on `page` now, its offset held to the root's text.
+fn find(page: &Page, spot: &Spot) -> Option<At> {
+    let region = page
+        .regions
+        .iter()
+        .find(|region| region.key == spot.region)?;
+    if region.roots.is_empty() {
+        return None;
+    }
+    let root = (region.roots.start + spot.root).min(region.roots.end - 1);
+    let text = &page.roots[root];
+    let offset = spot.offset.min(text.text.len());
+    let (line, letter) = text.place(offset);
+    Some(At {
+        root,
+        offset: text.lines[line].letters[letter].range.start,
+    })
+}
+
+fn spot(page: &Page, at: At) -> Spot {
+    let region = page.region(at);
+    Spot {
+        region: region.key.clone(),
+        root: at.root - region.roots.start,
+        offset: at.offset,
+    }
+}
+
+/// Lights `found`, the selection and the point on it.
+fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, found: &[Selection]) {
+    let background = oklch(MATCH);
+    let lit = |selection: &Selection| {
+        page.ranges(selection.start(), selection.end())
+            .into_iter()
+            .map(|(root, range)| TextHighlight {
+                node: page.roots[root].node,
+                range,
+                background,
+                color: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    doc.set_text_highlights(FOUND, found.iter().flat_map(lit).collect());
+    let mut selected = Vec::new();
+    if let Some(selection) = selection {
+        if selection.anchor != selection.head {
+            selected = lit(&selection);
+        }
+        let head = selection.head;
+        selected.push(TextHighlight {
+            node: page.roots[head.root].node,
+            range: page.letter(head).range.clone(),
+            background: oklch(POINT),
+            color: Some(oklch(POINT_TEXT)),
+        });
+    }
+    doc.set_text_highlights(SELECTED, selected);
+}
+
+/// Scrolls `scroller` the least that shows the line from `top` to
+/// `bottom` (viewport pixels), as `scrollIntoView({block: "nearest"})`.
+fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f32)) {
+    let (Some(view), Some(node)) = (
+        doc.get_client_bounding_rect(scroller),
+        doc.get_node(scroller),
+    ) else {
+        return;
+    };
+    let offset = node.scroll_offset().y;
+    let (top, bottom) = (top as f64, bottom as f64);
+    let by = if top < view.y {
+        top - view.y
+    } else if bottom > view.y + view.height {
+        (bottom - (view.y + view.height)).min(top - view.y)
+    } else {
+        return;
+    };
+    doc.scroll_to(scroller, 0.0, offset + by, ScrollBehavior::Instant);
+}
+
+/// The `href` of the `a` the letter `at` is in.
+fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
+    let root = page.root(at);
+    let layout = &doc
+        .get_node(root.node)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?
+        .layout;
+    let cluster = parley::Cluster::from_byte_index(layout, at.offset)?;
+    let mut node = doc.get_node(cluster.style().brush.id);
+    while let Some(element) = node {
+        if element.data.is_element_with_tag_name(&local_name!("a"))
+            && let Some(href) = element.attr(local_name!("href"))
+        {
+            return Some(href.to_owned());
+        }
+        if element.id == root.node {
+            return None;
+        }
+        node = element.parent.and_then(|parent| doc.get_node(parent));
+    }
+    None
+}
+
+fn oklch([l, c, h]: [f32; 3]) -> Color {
+    peniko::color::AlphaColor::<peniko::color::Oklch>::new([l, c, h, 1.0]).convert()
+}

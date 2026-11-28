@@ -24,6 +24,8 @@ futures.workspace = true
 jiff.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agents-client = { workspace = true, features = ["client"] }
+redb.workspace = true
+rho-db.workspace = true
 rho-dealer.workspace = true
 rho-gui-frame.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }

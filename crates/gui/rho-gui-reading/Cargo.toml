@@ -1,0 +1,22 @@
+# rho-gui-reading: reading a screen's laid-out HTML with the keys, as
+# rho-gui read a thread when it was a read-only Helix buffer: a point on
+# a letter, selections, search, copy and quote. The thread and the
+# transcript read with it.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui-reading"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
+parley = { version = "0.13", default-features = false, features = ["std"] }
+peniko = "0.6"
+rho-gui-frame.workspace = true

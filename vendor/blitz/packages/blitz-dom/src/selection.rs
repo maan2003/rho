@@ -4,7 +4,11 @@
 //! including support for anonymous blocks which have unstable IDs across
 //! layout reconstruction.
 
+use std::ops::Range;
+
 use blitz_traits::node_id::NodeId;
+
+use crate::util::Color;
 
 /// Represents one endpoint (anchor or focus) of a text selection.
 ///
@@ -119,4 +123,18 @@ impl TextSelection {
     pub fn set_focus(&mut self, node: NodeId, offset: usize) {
         self.focus.set_node(node, offset);
     }
+}
+
+/// A run of text painted in colours of its own, as the CSS Custom Highlight API's
+/// `::highlight()` paints a range: a find's matches, a reader's cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextHighlight {
+    /// The inline root the text is in.
+    pub node: NodeId,
+    /// Byte offsets into the inline root's text.
+    pub range: Range<usize>,
+    /// Painted behind the text.
+    pub background: Color,
+    /// The text's colour inside the range; `None` keeps its own.
+    pub color: Option<Color>,
 }
