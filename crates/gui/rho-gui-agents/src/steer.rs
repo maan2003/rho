@@ -235,6 +235,7 @@ pub(crate) fn choose(
                 (
                     *agent,
                     Answer {
+                        keys: String::new(),
                         text: label,
                         word: choice.about,
                         key: agent.encoded(),
@@ -580,6 +581,7 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
                 .iter()
                 .filter(|runtime| runtime.contains(&needle))
                 .map(|runtime| Answer {
+                    keys: String::new(),
                     text: runtime.clone(),
                     word: String::new(),
                     key: runtime.clone(),
@@ -606,6 +608,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
         let mut choices = vec![(
             Scope::Workset(workset),
             Answer {
+                keys: String::new(),
                 text: WHOLE.to_owned(),
                 word: match agents.len() {
                     1 => "1 agent".to_owned(),
@@ -619,6 +622,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
             (
                 Scope::Agent(agent),
                 Answer {
+                    keys: String::new(),
                     text: choice.label,
                     word: choice.about,
                     key: agent.encoded(),
