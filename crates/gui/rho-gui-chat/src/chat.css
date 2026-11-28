@@ -5,6 +5,8 @@
   padding-left: 26px; white-space: nowrap; overflow: hidden;
 }
 .top-left .heading { color: var(--title); }
+/* Writing a private reply, the thread's name slants as the reply does. */
+.top-left .heading.slanted { font-style: italic; }
 .quiet { color: var(--quiet); }
 .failed { color: var(--failed); }
 .waiting { padding: 0 26px; }
@@ -23,12 +25,14 @@
 
 /* thread: */
 /* The name sits over the words of the sheet, as in rho-gui. */
-.top-left.sheet-aligned { right: calc(50% + 105px); padding-left: max(26px, calc((100vw - 128ch) / 2 + 26px + 12px)); }
+.top-left.sheet-aligned { right: calc(50% + 105px); padding-left: max(24px, calc((100vw - 128ch) / 2)); }
 .top-left .quiet { margin-left: 1ch; display: inline-block; }
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
 .chat-thread .scroll { position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0; overflow-y: auto; }
-.chat-thread .sheet { max-width: 128ch; margin: 0 auto; padding: 0 26px 24px 26px; }
-.message { max-width: 80ch; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
+/* The words start on the sheet's edge; a message's bar hangs left of it,
+   as rho-gui's gutter did. */
+.chat-thread .sheet { max-width: 128ch; margin: 0 auto; padding: 0 24px 24px 24px; }
+.message { max-width: 80ch; margin-left: -12px; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
@@ -42,24 +46,13 @@
   overflow-x: auto; overflow-y: hidden; max-width: none;
 }
 .message.has-strip { max-width: none; }
-.words p { margin: 0 0 var(--row) 0; }
-.words p:last-child, .words ul:last-child, .words ol:last-child, .words pre:last-child { margin-bottom: 0; }
-.words h1, .words h2, .words h3, .words h4 { font-size: inherit; font-weight: 400; color: var(--title); margin: 0 0 var(--row) 0; }
-.words strong, .words b { font-weight: 700; }
-.words ul, .words ol { margin: 0 0 var(--row) 0; padding-left: 3ch; }
-.words pre { margin: 0 0 var(--row) 0; white-space: pre-wrap; }
-.words code { font-family: inherit; }
-/* A link reads in the answer colour, underlined, as in rho-gui. */
-.words a { color: var(--answer); text-decoration: underline; }
-.words blockquote { margin: 0 0 var(--row) 0; padding-left: 10px; border-left: 2px solid var(--seam); color: var(--quiet); }
 .draft {
-  display: block; width: 80ch; max-width: 100%; min-height: var(--row); margin-bottom: var(--row);
+  display: block; width: 80ch; max-width: 100%; min-height: var(--row); margin: 0 0 var(--row) -12px;
   background: transparent; color: var(--marked);
   border: none; border-left: 2px solid var(--marked-bar); padding: 0 0 0 10px;
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.here { caret-color: var(--keys-in-motion); }
 /* A private reply: the user's own, under its message, seen by no agent. */
-.private { max-width: 80ch; padding-left: 12px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
+.private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
-.rho-island-stopped { color: var(--quiet); }

@@ -1,0 +1,392 @@
+//! The text a reader moves over, read off the laid-out page: each
+//! region's inline roots in document order, their lines, and the letters
+//! on each line with where they are drawn.
+
+use std::ops::Range;
+
+use blitz_dom::node::TextBrush;
+use blitz_dom::{BaseDocument, NodeId};
+use parley::{Layout, PositionedLayoutItem};
+
+/// Stands in the text of an inline root for a box laid out inline with
+/// it, such as an image: not a letter, and not text to copy.
+const INLINE_BOX: char = '\u{FFFC}';
+
+/// Every region's text as laid out now.
+#[derive(Debug, Default)]
+pub(crate) struct Page {
+    pub regions: Vec<Region>,
+    /// Every region's inline roots, in document order.
+    pub roots: Vec<Root>,
+}
+
+/// A part of the page the reader moves through, such as a message.
+#[derive(Debug)]
+pub(crate) struct Region {
+    pub key: String,
+    /// Its inline roots, as indices into [`Page::roots`].
+    pub roots: Range<usize>,
+}
+
+/// A block of text laid out as one: a paragraph, a list item, a code
+/// block.
+#[derive(Debug)]
+pub(crate) struct Root {
+    pub node: NodeId,
+    pub region: usize,
+    pub text: String,
+    /// Where the text's layout starts, in viewport pixels.
+    pub top: f32,
+    pub lines: Vec<Line>,
+}
+
+/// One drawn line of a root.
+#[derive(Debug)]
+pub(crate) struct Line {
+    /// In the root's layout.
+    pub top: f32,
+    pub bottom: f32,
+    /// In text order; never empty.
+    pub letters: Vec<Letter>,
+}
+
+/// One grapheme as drawn: where the point can be.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Letter {
+    /// Byte offsets into the root's text.
+    pub range: Range<usize>,
+    /// Its left edge in the root's layout.
+    pub x: f32,
+}
+
+/// A letter of the page: a root, and the byte its letter starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct At {
+    pub root: usize,
+    pub offset: usize,
+}
+
+impl Page {
+    /// Reads `regions` (each a key and its element) off `doc`, in
+    /// document order; a region no longer in the document, or with no
+    /// text, has no roots.
+    pub fn read(doc: &BaseDocument, regions: &[(String, NodeId)]) -> Self {
+        let mut regions: Vec<&(String, NodeId)> = regions
+            .iter()
+            .filter(|(_, node)| {
+                doc.get_node(*node)
+                    .is_some_and(|node| node.flags.is_in_document())
+            })
+            .collect();
+        regions.sort_by(|a, b| doc.compare_document_order(a.1, b.1));
+        let mut page = Page::default();
+        for (key, node) in regions {
+            let start = page.roots.len();
+            let mut nodes = Vec::new();
+            inline_roots(doc, *node, &mut nodes);
+            let region = page.regions.len();
+            page.roots
+                .extend(nodes.into_iter().filter_map(|node| root(doc, node, region)));
+            page.regions.push(Region {
+                key: key.clone(),
+                roots: start..page.roots.len(),
+            });
+        }
+        page
+    }
+
+    pub fn root(&self, at: At) -> &Root {
+        &self.roots[at.root]
+    }
+
+    /// The line `at` is on, and its letter there.
+    pub fn place(&self, at: At) -> (usize, usize) {
+        self.roots[at.root].place(at.offset)
+    }
+
+    pub fn letter(&self, at: At) -> &Letter {
+        let (line, letter) = self.place(at);
+        &self.roots[at.root].lines[line].letters[letter]
+    }
+
+    /// The first letter of the page.
+    pub fn first(&self) -> Option<At> {
+        self.roots.first().map(|_| self.root_start(0))
+    }
+
+    /// The last letter of the page.
+    pub fn last(&self) -> Option<At> {
+        let root = self.roots.len().checked_sub(1)?;
+        Some(self.root_end(root))
+    }
+
+    pub fn root_start(&self, root: usize) -> At {
+        let offset = self.roots[root].lines[0].letters[0].range.start;
+        At { root, offset }
+    }
+
+    pub fn root_end(&self, root: usize) -> At {
+        let line = self.roots[root].lines.last().expect("a root has a line");
+        let offset = line
+            .letters
+            .last()
+            .expect("a line has a letter")
+            .range
+            .start;
+        At { root, offset }
+    }
+
+    /// Where the region `key` starts, if it has any text.
+    pub fn region_start(&self, key: &str) -> Option<At> {
+        let region = self.regions.iter().find(|region| region.key == key)?;
+        (!region.roots.is_empty()).then(|| self.root_start(region.roots.start))
+    }
+
+    /// The letter after `at`, into the next root after the last.
+    pub fn next(&self, at: At) -> Option<At> {
+        let end = self.roots[at.root].letter_end(at.offset);
+        match self.roots[at.root].letter_at(end) {
+            Some(offset) => Some(At { offset, ..at }),
+            None => (at.root + 1 < self.roots.len()).then(|| self.root_start(at.root + 1)),
+        }
+    }
+
+    /// The letter before `at`, into the root before the first.
+    pub fn previous(&self, at: At) -> Option<At> {
+        let root = &self.roots[at.root];
+        let (line, letter) = root.place(at.offset);
+        let before = match letter {
+            0 if line == 0 => None,
+            0 => root.lines[line - 1].letters.last(),
+            _ => root.lines[line].letters.get(letter - 1),
+        };
+        match before {
+            Some(letter) => Some(At {
+                offset: letter.range.start,
+                ..at
+            }),
+            None => at.root.checked_sub(1).map(|root| self.root_end(root)),
+        }
+    }
+
+    /// Every line of the page in order, as (root, line).
+    pub fn lines(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.roots
+            .iter()
+            .enumerate()
+            .flat_map(|(root, text)| (0..text.lines.len()).map(move |line| (root, line)))
+    }
+
+    /// The letter on `line` of `root` nearest `x`.
+    pub fn at_x(&self, (root, line): (usize, usize), x: f32) -> At {
+        let letters = &self.roots[root].lines[line].letters;
+        let letter = letters
+            .iter()
+            .rev()
+            .find(|letter| letter.x <= x)
+            .unwrap_or(&letters[0]);
+        At {
+            root,
+            offset: letter.range.start,
+        }
+    }
+
+    /// The top and bottom of `line` of `root`, in viewport pixels.
+    pub fn line_box(&self, (root, line): (usize, usize)) -> (f32, f32) {
+        let text = &self.roots[root];
+        let line = &text.lines[line];
+        (text.top + line.top, text.top + line.bottom)
+    }
+
+    /// The region `at` is in.
+    pub fn region(&self, at: At) -> &Region {
+        &self.regions[self.roots[at.root].region]
+    }
+
+    /// The text from letter `from` through letter `to`, as byte ranges of
+    /// each root it covers.
+    pub fn ranges(&self, from: At, to: At) -> Vec<(usize, Range<usize>)> {
+        let (from, to) = (from.min(to), from.max(to));
+        (from.root..=to.root)
+            .map(|root| {
+                let text = &self.roots[root];
+                let start = if root == from.root { from.offset } else { 0 };
+                let end = if root == to.root {
+                    text.letter_end(to.offset)
+                } else {
+                    text.text.len()
+                };
+                (root, start..end)
+            })
+            .collect()
+    }
+
+    /// The text from letter `from` through letter `to`, a line for each
+    /// root it covers.
+    pub fn text(&self, from: At, to: At) -> String {
+        self.ranges(from, to)
+            .into_iter()
+            .map(|(root, range)| {
+                self.roots[root].text[range]
+                    .chars()
+                    .filter(|&c| c != INLINE_BOX)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+impl Root {
+    /// The line and letter `offset` is in: the letter that starts at or
+    /// before it.
+    pub fn place(&self, offset: usize) -> (usize, usize) {
+        let line = self
+            .lines
+            .iter()
+            .rposition(|line| line.letters[0].range.start <= offset)
+            .unwrap_or(0);
+        let letters = &self.lines[line].letters;
+        let letter = letters
+            .iter()
+            .rposition(|letter| letter.range.start <= offset)
+            .unwrap_or(0);
+        (line, letter)
+    }
+
+    /// The start of the letter at `offset`, if a letter starts there or
+    /// after it.
+    pub fn letter_at(&self, offset: usize) -> Option<usize> {
+        self.lines
+            .iter()
+            .flat_map(|line| &line.letters)
+            .find(|letter| letter.range.start >= offset)
+            .map(|letter| letter.range.start)
+    }
+
+    /// Where the letter at `offset` ends.
+    pub fn letter_end(&self, offset: usize) -> usize {
+        let (line, letter) = self.place(offset);
+        self.lines[line].letters[letter].range.end
+    }
+}
+
+/// The inline roots under `node`, in document order, anonymous blocks
+/// included.
+fn inline_roots(doc: &BaseDocument, node: NodeId, found: &mut Vec<NodeId>) {
+    let Some(element) = doc.get_node(node) else {
+        return;
+    };
+    if element.flags.is_inline_root() {
+        found.push(node);
+        return;
+    }
+    let children = element.layout_children.borrow();
+    let children = children.as_deref().unwrap_or(&element.children);
+    for &child in children {
+        inline_roots(doc, child, found);
+    }
+}
+
+fn root(doc: &BaseDocument, node: NodeId, region: usize) -> Option<Root> {
+    let element = doc.get_node(node)?;
+    let text = element.element_data()?.inline_layout_data.as_ref()?;
+    let lines = lines(&text.layout);
+    if lines.is_empty() {
+        return None;
+    }
+    let rect = doc.get_client_bounding_rect(node)?;
+    let layout = element.final_layout();
+    let top = rect.y as f32
+        + layout.border.top
+        + layout.padding.top
+        + text.block_offset
+        + text.content_box_subpixel_offset.y;
+    Some(Root {
+        node,
+        region,
+        text: text.text.clone(),
+        top,
+        lines,
+    })
+}
+
+/// The lines of `layout` that have a letter, each letter where it is
+/// drawn.
+fn lines(layout: &Layout<TextBrush>) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for line in layout.lines() {
+        let mut letters = Vec::new();
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            let mut x = run.offset();
+            for cluster in run.run().visual_clusters() {
+                let range = cluster.text_range();
+                if !range.is_empty() {
+                    letters.push(Letter { range, x });
+                }
+                x += cluster.advance();
+            }
+        }
+        if letters.is_empty() {
+            continue;
+        }
+        letters.sort_by_key(|letter| letter.range.start);
+        let metrics = line.metrics();
+        lines.push(Line {
+            top: metrics.block_min_coord,
+            bottom: metrics.block_max_coord,
+            letters,
+        });
+    }
+    lines
+}
+
+#[cfg(test)]
+impl Page {
+    /// A page of `regions`, each a list of roots, each root its drawn
+    /// lines: every letter ten pixels wide, each line twenty high.
+    pub fn of(regions: &[&[&[&str]]]) -> Self {
+        let mut page = Page::default();
+        let mut top = 0.0;
+        for (region, roots) in regions.iter().enumerate() {
+            let start = page.roots.len();
+            for drawn in roots.iter() {
+                let mut text = String::new();
+                let mut lines = Vec::new();
+                for (index, line) in drawn.iter().enumerate() {
+                    let letters = line
+                        .char_indices()
+                        .enumerate()
+                        .map(|(column, (offset, c))| Letter {
+                            range: text.len() + offset..text.len() + offset + c.len_utf8(),
+                            x: column as f32 * 10.0,
+                        })
+                        .collect();
+                    lines.push(Line {
+                        top: index as f32 * 20.0,
+                        bottom: index as f32 * 20.0 + 20.0,
+                        letters,
+                    });
+                    text.push_str(line);
+                }
+                let height = lines.len() as f32 * 20.0;
+                page.roots.push(Root {
+                    node: NodeId::from_u64(page.roots.len() as u64 + 1),
+                    region,
+                    text,
+                    top,
+                    lines,
+                });
+                top += height;
+            }
+            page.regions.push(Region {
+                key: format!("r{region}"),
+                roots: start..page.roots.len(),
+            });
+        }
+        page
+    }
+}

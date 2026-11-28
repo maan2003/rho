@@ -12,11 +12,15 @@
 use std::fmt::Write as _;
 
 use comrak::html::ChildRendering;
-use comrak::nodes::NodeValue;
+use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options, create_formatter, parse_document};
 
 pub mod hints;
 pub mod island;
+
+/// How a message's words read: the rules for [`render_message`]'s HTML,
+/// inside an element of class `rho-message`, in the frame's tokens.
+pub const CSS: &str = include_str!("message.css");
 
 pub use island::{
     HtmlBlock, Island, IslandHandle, IslandLook, IslandTarget, TargetAction, use_island,
@@ -46,6 +50,30 @@ pub fn render_message(source: &str) -> Rendered {
     let arena = Arena::new();
     let options = markdown_options();
     let root = parse_document(&arena, source, &options);
+    // An image would load its URL from the network when the thread draws
+    // it, at the request of whoever wrote the message. It shows as a link
+    // to that URL instead, its alt text as the link's words.
+    for node in root.descendants() {
+        let mut data = node.data_mut();
+        if let NodeValue::Image(link) = &data.value {
+            data.value = NodeValue::Link(link.clone());
+        }
+    }
+    // A quote mostly repeats lines the reader has already read: it folds
+    // to its first line and an ellipsis.
+    let quotes: Vec<_> = root
+        .descendants()
+        .filter(|node| {
+            matches!(node.data().value, NodeValue::BlockQuote)
+                && !node
+                    .ancestors()
+                    .skip(1)
+                    .any(|above| matches!(above.data().value, NodeValue::BlockQuote))
+        })
+        .collect();
+    for quote in quotes {
+        fold_quote(&arena, quote);
+    }
     let mut html = String::new();
     let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
         .expect("formatting into a String cannot fail");
@@ -67,15 +95,57 @@ pub fn render_message(source: &str) -> Rendered {
     Rendered { parts }
 }
 
+/// Leaves a quote of more than one source line with only its first line,
+/// then ` …`.
+fn fold_quote<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
+    let position = quote.data().sourcepos;
+    if position.end.line == position.start.line {
+        return;
+    }
+    // Down the first block of each container to the line it starts with.
+    let mut node = quote;
+    while let Some(first) = node.first_child() {
+        while let Some(next) = first.next_sibling() {
+            next.detach();
+        }
+        node = first;
+        let mut data = node.data_mut();
+        if data.value.contains_inlines() {
+            drop(data);
+            let line_break = node.children().find(|inline| {
+                matches!(
+                    inline.data().value,
+                    NodeValue::SoftBreak | NodeValue::LineBreak
+                )
+            });
+            if let Some(line_break) = line_break {
+                while let Some(next) = line_break.next_sibling() {
+                    next.detach();
+                }
+                line_break.detach();
+            }
+            node.append(arena.alloc(NodeValue::Text(" …".into()).into()));
+            return;
+        }
+        if let NodeValue::CodeBlock(block) = &mut data.value {
+            let first_line = block.literal.lines().next().unwrap_or_default();
+            block.literal = format!("{first_line} …\n");
+            return;
+        }
+    }
+}
+
 /// CommonMark with the GitHub extensions agents write: tables,
-/// strikethrough, task lists, footnotes and bare-URL autolinks.
+/// strikethrough, footnotes and bare-URL autolinks. A task list item
+/// keeps its `[x]` as text, and every line of the source stays a line, as
+/// the thread has always shown a message's Markdown.
 fn markdown_options() -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = true;
     options.extension.strikethrough = true;
-    options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.autolink = true;
+    options.render.hardbreaks = true;
     // Raw HTML in the source is shown as text, never parsed as markup.
     options.render.escape = true;
     // Keep comrak's default of dropping `javascript:`, `vbscript:`,

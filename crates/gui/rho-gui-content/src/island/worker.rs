@@ -286,7 +286,7 @@ impl Worker {
             );
             (scene, height)
         };
-        self.targets = island_targets(&self.document);
+        self.targets = island_targets(&mut self.document);
         self.generation += 1;
         self.busy.finish();
         if self.busy.stopped.load(Ordering::SeqCst) {

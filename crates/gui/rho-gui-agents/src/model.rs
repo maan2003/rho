@@ -282,6 +282,15 @@ impl Model {
         self.agents.peek().links.get(&host).cloned()
     }
 
+    /// Whether the agent's host is attached, read so that the caller
+    /// hears when that changes.
+    pub fn attached(&self, agent: AgentId) -> bool {
+        let Some(host) = self.map.read().host_of_agent(agent) else {
+            return false;
+        };
+        self.agents.read().links.contains_key(&host)
+    }
+
     /// The way to call the agent's host, while it is attached.
     pub fn link_of(&self, agent: AgentId) -> Option<AgentsLink> {
         self.host_link(agent).map(AgentsLink::new)

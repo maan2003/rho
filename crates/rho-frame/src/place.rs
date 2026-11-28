@@ -13,9 +13,9 @@ use jiff::{SignedDuration, Timestamp};
 use redb::{TableDefinition, TableHandle as _};
 use rho_db::{RhoDb, Sen, SenValue};
 use rho_dealer::Address;
+use rho_dealer::focus::DealerFocus;
 use senax_encoder::{Decode, Encode};
 
-use crate::focus::DealerFocus;
 use crate::frame::ScreenEntry;
 use crate::recent::Recent;
 

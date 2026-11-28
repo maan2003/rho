@@ -21,6 +21,27 @@ use crate::{
     stylo_to_parley,
 };
 
+/// The list item whose position-inside marker starts the inline context of
+/// `root_id`: the root itself, or, for an anonymous block that is the first
+/// box of a list item (a list item with block content, or a multicol list
+/// item, whose inline content is always wrapped), that list item.
+///
+/// It reads layout children, which are in `RefCell`s, so it must not run on
+/// the threads that build inline layouts in parallel.
+pub(crate) fn inside_marker_owner(nodes: &crate::NodeTree, root_id: NodeId) -> NodeId {
+    let root = &nodes[root_id];
+    let Some(parent_id) = root.layout_parent.get().filter(|_| root.is_anonymous()) else {
+        return root_id;
+    };
+    let is_first = nodes[parent_id]
+        .layout_children
+        .borrow()
+        .as_ref()
+        .and_then(|children| children.first().copied())
+        == Some(root_id);
+    if is_first { parent_id } else { root_id }
+}
+
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -28,6 +49,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout: &mut TextLayout,
     scale: f32,
     inline_context_root_node_id: NodeId,
+    marker_owner_id: NodeId,
 ) {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
@@ -64,7 +86,7 @@ pub(crate) fn build_inline_layout_into(
         marker,
         position: ListItemLayoutPosition::Inside,
         ..
-    }) = root_node
+    }) = nodes[marker_owner_id]
         .element_data()
         .and_then(|el| el.list_item_data.as_deref())
     {

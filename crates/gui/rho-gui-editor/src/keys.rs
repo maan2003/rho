@@ -25,6 +25,7 @@ pub(crate) fn normal(
     mods: Modifiers,
     pending_g: &mut bool,
     has_selection: bool,
+    read_only: bool,
 ) -> Option<(Vec<Command>, bool)> {
     use Command::{Edit, Extend, Move};
     use Movement::*;
@@ -41,6 +42,14 @@ pub(crate) fn normal(
         }
     };
     let after_g = std::mem::take(pending_g);
+    if read_only && let Key::Character(c) = key {
+        match c.as_str() {
+            // Back to writing where the text comes from, not into it.
+            "i" | "a" | "I" | "A" => return Some((Vec::new(), true)),
+            "d" | "c" | "p" | "u" | "U" | "o" | "O" => return None,
+            _ => {}
+        }
+    }
     let commands = match key {
         Key::Named(named) => match named {
             NamedKey::ArrowLeft => vec![step(Left)],
@@ -100,7 +109,13 @@ impl Core {
     /// changed.
     pub(crate) fn normal_key(&mut self, key: &Key, mods: Modifiers) -> (NormalKey, bool) {
         let has_selection = self.editor.selections().iter().any(|(a, b)| a != b);
-        let Some((commands, insert)) = normal(key, mods, &mut self.pending_g, has_selection) else {
+        let Some((commands, insert)) = normal(
+            key,
+            mods,
+            &mut self.pending_g,
+            has_selection,
+            self.read_only,
+        ) else {
             return (NormalKey::Passed, false);
         };
         let mut changed = false;
@@ -125,6 +140,7 @@ mod tests {
             &Key::Character(key.to_owned()),
             Modifiers::empty(),
             pending_g,
+            false,
             false,
         )
     }
@@ -159,6 +175,7 @@ mod tests {
                 &Key::Character("j".into()),
                 Modifiers::CONTROL,
                 &mut pending,
+                false,
                 false
             ),
             None,
@@ -169,6 +186,7 @@ mod tests {
                 &Key::Named(NamedKey::Tab),
                 Modifiers::empty(),
                 &mut pending,
+                false,
                 false
             ),
             None
@@ -180,12 +198,41 @@ mod tests {
         let mut pending = false;
         let key = Key::Character("d".into());
         assert_eq!(
-            normal(&key, Modifiers::empty(), &mut pending, true),
+            normal(&key, Modifiers::empty(), &mut pending, true, false),
             Some((vec![Command::Edit(EditCommand::DeleteBackward)], false))
         );
         assert_eq!(
-            normal(&key, Modifiers::empty(), &mut pending, false),
+            normal(&key, Modifiers::empty(), &mut pending, false, false),
             Some((vec![Command::Edit(EditCommand::DeleteForward)], false))
+        );
+    }
+
+    #[test]
+    fn read_only_text_moves_and_copies_but_takes_no_edit() {
+        let mut pending = false;
+        let read = |key: &str, pending: &mut bool| {
+            normal(
+                &Key::Character(key.to_owned()),
+                Modifiers::empty(),
+                pending,
+                true,
+                true,
+            )
+        };
+        for key in ["d", "c", "p", "u", "U", "o", "O"] {
+            assert_eq!(read(key, &mut pending), None, "{key}");
+        }
+        // Writing starts elsewhere, with the selection left as it is.
+        for key in ["i", "a", "I", "A"] {
+            assert_eq!(read(key, &mut pending), Some((Vec::new(), true)), "{key}");
+        }
+        assert_eq!(
+            read("y", &mut pending),
+            Some((vec![Command::Edit(EditCommand::ClipboardCopy)], false))
+        );
+        assert_eq!(
+            read("j", &mut pending),
+            Some((vec![Command::Move(Movement::Down)], false))
         );
     }
 }
