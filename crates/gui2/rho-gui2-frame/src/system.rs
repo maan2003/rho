@@ -46,6 +46,12 @@ pub trait System: 'static {
     /// the screen shows what it has cached or that it waits.
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>>;
 
+    /// The rules its screens are drawn with, put in the document once.
+    /// Use the frame's tokens (`var(--quiet)`), not values of their own.
+    fn css(&self) -> &'static str {
+        ""
+    }
+
     /// What `address` is called, for `Places` and the echo line.
     fn title(&self, _address: &Address) -> Option<String> {
         None

@@ -228,7 +228,8 @@ impl Mailbox {
         }
     }
 
-    fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
+    /// The log a host carries, once its session has said.
+    pub fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
         self.hosts.get(&host).and_then(|slot| slot.endpoint)
     }
 

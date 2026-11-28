@@ -305,6 +305,11 @@ pub struct WireScreen {
     pub scrollback: VecDeque<ScrollbackItem>,
     /// `Some` once the terminal's child exited.
     pub exited: Option<Option<i32>>,
+    /// Scrollback entries appended since the first frame, counting those
+    /// the limit has since dropped: a viewer scrolled into history keeps
+    /// its place by the difference, which the ring's length stops showing
+    /// once it is full.
+    pub appended: u64,
     history_limit: usize,
 }
 
@@ -323,6 +328,7 @@ impl WireScreen {
             title: String::new(),
             scrollback: VecDeque::new(),
             exited: None,
+            appended: 0,
             history_limit,
         }
     }
@@ -357,7 +363,9 @@ impl WireScreen {
             TermServerFrame::History { lines, lost } => {
                 if lost > 0 {
                     self.scrollback.push_back(ScrollbackItem::Gap(lost));
+                    self.appended += 1;
                 }
+                self.appended += lines.len() as u64;
                 self.scrollback
                     .extend(lines.into_iter().map(ScrollbackItem::Line));
                 while self.scrollback.len() > self.history_limit {
