@@ -44,9 +44,8 @@
 //! - focusable elements: links with `href`, buttons, form controls, `summary`,
 //!   and anything with `tabindex` of 0 or more;
 //! - elements with a `click`, `mousedown`, `mouseup`, `pointerdown`,
-//!   `pointerup` or `dblclick` listener (a script this crate runs first marks
-//!   them with `data-rho-clickable`, since Preact attaches a listener to each
-//!   element) or an `onclick` attribute;
+//!   `pointerup` or `dblclick` listener (Preact attaches one to each element it
+//!   gives a handler) or an `onclick` attribute;
 //! - elements with an ARIA widget `role` (`button`, `link`, `checkbox`, `tab`,
 //!   `menuitem`, `option`, `switch`, `radio`).
 //!
@@ -58,6 +57,8 @@
 
 mod component;
 mod worker;
+
+use std::collections::HashSet;
 
 use blitz_dom::{
     BaseDocument, Document as _, DocumentConfig, FontContext, NodeId, UserAgentStylesheet,
@@ -118,23 +119,6 @@ pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 const PREACT: &str = include_str!("../../assets/preact/preact.min.js");
 const PREACT_HOOKS: &str = include_str!("../../assets/preact/hooks.umd.js");
 
-/// Marks elements that get a pointer listener, before any island script
-/// runs, so [`island_hints`] can find them.
-const MARK_CLICKABLE: &str = r#"(() => {
-  const types = new Set(["click", "mousedown", "mouseup", "pointerdown", "pointerup", "dblclick"]);
-  let proto = Object.getPrototypeOf(document.documentElement);
-  while (proto && !Object.prototype.hasOwnProperty.call(proto, "addEventListener")) {
-    proto = Object.getPrototypeOf(proto);
-  }
-  const add = proto.addEventListener;
-  proto.addEventListener = function (type, listener, options) {
-    if (this.nodeType === 1 && types.has(String(type)) && this !== document.documentElement && this !== document.body) {
-      this.setAttribute("data-rho-clickable", "");
-    }
-    return add.call(this, type, listener, options);
-  };
-})();"#;
-
 /// Serves the files islands may load and refuses everything else.
 pub struct IslandFetcher;
 
@@ -171,7 +155,7 @@ pub fn island_document(
         ..config
     };
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{MARK_CLICKABLE}</script></head><body>{}</body></html>",
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{}</body></html>",
         block.source
     );
     let mut document = ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher);
@@ -208,22 +192,59 @@ pub struct IslandTarget {
 }
 
 const TARGETS: &str = "a[href], area[href], button, input, select, textarea, summary, \
-    [tabindex], [onclick], [data-rho-clickable], [role=button], [role=link], \
-    [role=checkbox], [role=tab], [role=menuitem], [role=option], [role=switch], [role=radio]";
+    [tabindex], [onclick], [role=button], [role=link], [role=checkbox], [role=tab], \
+    [role=menuitem], [role=option], [role=switch], [role=radio]";
+
+/// The events whose listener makes an element a target.
+const POINTER_EVENTS: &[&str] = &[
+    "click",
+    "mousedown",
+    "mouseup",
+    "pointerdown",
+    "pointerup",
+    "dblclick",
+];
 
 /// The island's targets in document order. Reads layout, so resolve the
 /// document first; a target with no box (hidden, `display: none`) is left
 /// out.
-pub fn island_targets(document: &ScriptDocument) -> Vec<IslandTarget> {
+pub fn island_targets(document: &mut ScriptDocument) -> Vec<IslandTarget> {
+    let listening = document.nodes_listening_for(POINTER_EVENTS);
     let doc = document.inner();
-    doc.query_selector_all(TARGETS)
+    // A listener on the whole page is not something to pick.
+    let page = [Some(doc.root_element().id), body(&doc)];
+    let listening: HashSet<NodeId> = listening
+        .into_iter()
+        .filter(|id| !page.contains(&Some(*id)))
+        .collect();
+    let selected: HashSet<NodeId> = doc
+        .query_selector_all(TARGETS)
         .expect("the target selector parses")
         .into_iter()
-        .filter_map(|id| target(&doc, id))
-        .collect()
+        .collect();
+    let mut targets = Vec::new();
+    let mut stack = vec![doc.root_node().id];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        stack.extend(node.children.iter().rev().copied());
+        let listened = listening.contains(&id);
+        if (listened || selected.contains(&id))
+            && let Some(target) = target(&doc, id, listened)
+        {
+            targets.push(target);
+        }
+    }
+    targets
 }
 
-fn target(doc: &BaseDocument, id: NodeId) -> Option<IslandTarget> {
+fn body(doc: &BaseDocument) -> Option<NodeId> {
+    doc.query_selector("body").ok().flatten()
+}
+
+/// `listened`: a script listens on it for a pointer event.
+fn target(doc: &BaseDocument, id: NodeId, listened: bool) -> Option<IslandTarget> {
     let node = doc.get_node(id)?;
     let element = node.element_data()?;
     // Inline elements such as links have no box of their own; this unions
@@ -232,14 +253,11 @@ fn target(doc: &BaseDocument, id: NodeId) -> Option<IslandTarget> {
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         return None;
     }
-    let explicit_target = element.attr(blitz_dom::local_name!("onclick")).is_some()
-        || element.attr(blitz_dom::local_name!("role")).is_some()
-        || element
-            .attrs()
-            .iter()
-            .any(|attr| &*attr.name.local == "data-rho-clickable");
-    // Blitz still counts a `disabled` control as focusable when the
-    // attribute has no value, so check the attribute here.
+    let explicit_target = listened
+        || element.attr(blitz_dom::local_name!("onclick")).is_some()
+        || element.attr(blitz_dom::local_name!("role")).is_some();
+    // A disabled control takes no click, even one a script listens for
+    // (Blitz's pointer handling reads the attribute the same way).
     if element.attr(blitz_dom::local_name!("disabled")).is_some() {
         return None;
     }
@@ -316,17 +334,6 @@ pub fn activate_target(document: &mut ScriptDocument, target: &IslandTarget) {
             )
         };
         document.dispatch_dom_event(event);
-        // Blitz's click on an element with no default action (a plain
-        // button) clears focus; a browser keeps it there, and Tab should
-        // go on from the element the reader picked.
-        // (Blitz reports no focus as the root element.)
-        let focus_cleared = {
-            let doc = document.inner();
-            doc.get_focussed_node_id() == Some(doc.root_element().id)
-        };
-        if focusable && focus_cleared {
-            document.inner_mut().set_focus_to(target.node);
-        }
     }
     // Run the focus and input events queued above now, not on the next frame.
     document.poll(None);
