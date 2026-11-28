@@ -227,12 +227,7 @@ impl Cache {
 
     /// A host's whole log in order.
     pub fn read_log(&self, host: EndpointId) -> Vec<ChatRecord> {
-        self.db
-            .read()
-            .open_table(LOG)
-            .range((host.0, 0)..=(host.0, u64::MAX))
-            .map(|(_, value)| value.value().into_owned())
-            .collect()
+        read_log(&self.db, host)
     }
 
     pub(crate) fn written_mail(
@@ -506,6 +501,15 @@ pub fn written_mail(
             .map(|((id, version), written)| ((id, Some(version)), written)),
     );
     result
+}
+
+/// A host's whole log in order, from any thread.
+pub(crate) fn read_log(db: &RhoDb, host: EndpointId) -> Vec<ChatRecord> {
+    db.read()
+        .open_table(LOG)
+        .range((host.0, 0)..=(host.0, u64::MAX))
+        .map(|(_, value)| value.value().into_owned())
+        .collect()
 }
 
 #[cfg(test)]

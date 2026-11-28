@@ -35,6 +35,103 @@ impl HostStatus {
     }
 }
 
+/// How the window shows a host (`hosts.Host`). An away host is an
+/// everyday state the window says calmly; only a host that needs the
+/// user's hand, or an away one the screen in view needs, is an alarm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Online,
+    /// Dialling, before the host first answers.
+    Connecting,
+    /// Dropped or gone quiet; the window dials again by itself.
+    Away,
+    /// It will not answer until the user does something: enrol this device.
+    NeedsYou,
+}
+
+impl Reach {
+    pub fn of(status: &HostStatus) -> Self {
+        match status {
+            HostStatus::Online => Self::Online,
+            HostStatus::Connecting => Self::Connecting,
+            HostStatus::Recovering(_) | HostStatus::Disconnected(_) => Self::Away,
+            HostStatus::Unenrolled(_) => Self::NeedsYou,
+        }
+    }
+}
+
+/// A host's state in the user's words, with why when it is away or needs
+/// them: `online`, `away · connection lost`, `needs you · enroll this
+/// device on the host: rho enroll …`. Never how long, so nothing ticks.
+pub fn status_words(status: &HostStatus) -> String {
+    match status {
+        HostStatus::Online => "online".to_owned(),
+        HostStatus::Connecting => "connecting".to_owned(),
+        HostStatus::Recovering(_) => "away · reconnecting".to_owned(),
+        HostStatus::Disconnected(reason) => format!("away · {reason}"),
+        HostStatus::Unenrolled(command) => {
+            format!("needs you · enroll this device on the host: {command}")
+        }
+    }
+}
+
+/// The attached hosts the deal cannot count on now. Some hosts away is an
+/// everyday state: an empty deal says so after `nothing waits`, and the
+/// global status bar names them, never the Desk's own rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostsAway {
+    away: Vec<String>,
+    connecting: Vec<String>,
+}
+
+impl HostsAway {
+    pub fn of(hosts: &Hosts) -> Self {
+        Self::from_statuses(hosts.iter().map(|host| (host.name.as_str(), &host.status)))
+    }
+
+    /// A host that dropped, has gone quiet, or needs the user's hand is
+    /// away; one dialling for the first time is connecting.
+    pub fn from_statuses<'a>(hosts: impl IntoIterator<Item = (&'a str, &'a HostStatus)>) -> Self {
+        let mut away = Self::default();
+        for (name, status) in hosts {
+            match Reach::of(status) {
+                Reach::Online => {}
+                Reach::Connecting => away.connecting.push(name.to_owned()),
+                Reach::Away | Reach::NeedsYou => away.away.push(name.to_owned()),
+            }
+        }
+        away
+    }
+
+    /// `lab away`, `2 hosts away · lab connecting`; nothing while every
+    /// host answers.
+    pub fn note(&self) -> Option<String> {
+        let group = |names: &[String], state: &str| match names {
+            [] => None,
+            [name] => Some(format!("{name} {state}")),
+            many => Some(format!("{} hosts {state}", many.len())),
+        };
+        let parts: Vec<String> = group(&self.away, "away")
+            .into_iter()
+            .chain(group(&self.connecting, "connecting"))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// What the echo line says when a deal finds nothing: in the project
+    /// the deal is focused on, when it is.
+    pub fn nothing_waits(&self, in_project: Option<&str>) -> String {
+        let nothing = match in_project {
+            Some(project) => format!("nothing waits in {project}"),
+            None => "nothing waits".to_owned(),
+        };
+        match self.note() {
+            Some(note) => format!("{nothing} · {note}"),
+            None => nothing,
+        }
+    }
+}
+
 pub struct Host {
     pub id: HostId,
     /// The short user-facing name: what the config called it, and what
@@ -221,5 +318,123 @@ impl Hosts {
         self.get(host)
             .map(|entry| entry.name.clone())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Dropped, gone quiet, or never enrolled: four states, in words that
+    /// never count seconds.
+    #[test]
+    fn every_status_is_one_of_four_states_in_still_words() {
+        for (status, reach, words) in [
+            (HostStatus::Online, Reach::Online, "online"),
+            (HostStatus::Connecting, Reach::Connecting, "connecting"),
+            (
+                HostStatus::Recovering(Duration::from_secs(12)),
+                Reach::Away,
+                "away · reconnecting",
+            ),
+            (
+                HostStatus::Disconnected("connection lost".into()),
+                Reach::Away,
+                "away · connection lost",
+            ),
+            (
+                HostStatus::Unenrolled("rho enroll 7f3".into()),
+                Reach::NeedsYou,
+                "needs you · enroll this device on the host: rho enroll 7f3",
+            ),
+        ] {
+            assert_eq!(Reach::of(&status), reach, "{status:?}");
+            assert_eq!(status_words(&status), words);
+        }
+        assert_eq!(
+            status_words(&HostStatus::Recovering(Duration::from_secs(13))),
+            status_words(&HostStatus::Recovering(Duration::from_secs(12))),
+            "nothing ticks"
+        );
+    }
+
+    fn away(hosts: &[(&str, HostStatus)]) -> HostsAway {
+        HostsAway::from_statuses(hosts.iter().map(|(name, status)| (*name, status)))
+    }
+
+    #[test]
+    fn hosts_that_answer_leave_nothing_to_note() {
+        for hosts in [
+            vec![],
+            vec![("lab", HostStatus::Online), ("reef", HostStatus::Online)],
+        ] {
+            let away = away(&hosts);
+            assert_eq!(away.note(), None);
+            assert_eq!(away.nothing_waits(None), "nothing waits");
+        }
+    }
+
+    #[test]
+    fn a_host_still_connecting_is_noted() {
+        let one = away(&[("lab", HostStatus::Connecting)]);
+        assert_eq!(one.note().as_deref(), Some("lab connecting"));
+        assert_eq!(one.nothing_waits(None), "nothing waits · lab connecting");
+        let both = away(&[
+            ("lab", HostStatus::Connecting),
+            ("reef", HostStatus::Connecting),
+        ]);
+        assert_eq!(
+            both.nothing_waits(None),
+            "nothing waits · 2 hosts connecting"
+        );
+    }
+
+    /// An away host is an everyday state, whatever kept it away: a drop, a
+    /// connection gone quiet, or a host that needs the user's hand. It is
+    /// named calmly and never with how long.
+    #[test]
+    fn hosts_away_are_noted_calmly() {
+        let lab_away = away(&[
+            ("lab", HostStatus::Disconnected("refused".into())),
+            ("reef", HostStatus::Online),
+        ]);
+        assert_eq!(lab_away.nothing_waits(None), "nothing waits · lab away");
+        let all_away = away(&[
+            (
+                "lab",
+                HostStatus::Recovering(std::time::Duration::from_secs(12)),
+            ),
+            ("reef", HostStatus::Unenrolled("rho enroll".into())),
+        ]);
+        assert_eq!(all_away.note().as_deref(), Some("2 hosts away"));
+        let mixed = away(&[
+            ("lab", HostStatus::Disconnected("refused".into())),
+            ("reef", HostStatus::Connecting),
+            ("sea", HostStatus::Online),
+        ]);
+        assert_eq!(
+            mixed.nothing_waits(None),
+            "nothing waits · lab away · reef connecting"
+        );
+        assert!(
+            !all_away.note().unwrap().contains("12s"),
+            "no ticking counter"
+        );
+    }
+
+    /// An empty focused deal names the project it looked in.
+    #[test]
+    fn an_empty_focused_deal_names_its_project() {
+        let lab_away = away(&[("lab", HostStatus::Disconnected("refused".into()))]);
+        assert_eq!(
+            lab_away.nothing_waits(Some("tide")),
+            "nothing waits in tide · lab away"
+        );
+        assert_eq!(
+            away(&[]).nothing_waits(Some("tide")),
+            "nothing waits in tide"
+        );
     }
 }
