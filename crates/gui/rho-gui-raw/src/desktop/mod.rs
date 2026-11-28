@@ -23,16 +23,16 @@ use std::sync::Arc;
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
-use keyboard_types::NamedKey;
 use futures::channel::oneshot;
+use keyboard_types::NamedKey;
 use rho_desktop_client::viewer::{self, Viewer};
 use rho_desktop_media::codec::RetainedFrame;
 use rho_desktop_proto::{FrameId, Input};
-use tokio::sync::{mpsc, watch};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
     use_screen,
 };
+use tokio::sync::{mpsc, watch};
 
 use crate::place::{LinkHandle, repaint, use_link};
 
@@ -47,6 +47,10 @@ pub static BACK_TO_LIVE: Spelling = Spelling {
     aliases: &[("live", 8), ("stop drawing", 8), ("resume desktop", 6)],
     argument: None,
 };
+
+/// Every command the raw system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[&DRAW_ON_DESKTOP, &BACK_TO_LIVE];
 
 /// One decoded picture, ready to paint: its pixels as RGBA, which
 /// picture of the stream it is, and how to tell the host it was shown.
@@ -452,9 +456,10 @@ async fn attached(
             let changed = futures::future::select(image, error);
             match futures::future::select(changed, &mut ended).await {
                 futures::future::Either::Left((futures::future::Either::Left((changed, _)), _))
-                | futures::future::Either::Left((futures::future::Either::Right((changed, _)), _)) => {
-                    changed.is_ok()
-                }
+                | futures::future::Either::Left((
+                    futures::future::Either::Right((changed, _)),
+                    _,
+                )) => changed.is_ok(),
                 // Cut: dropping the viewer ends its task.
                 futures::future::Either::Right(_) => false,
             }
@@ -495,17 +500,19 @@ fn copy(
     shell: Option<Arc<dyn ShellProvider>>,
     generation: Signal<u64>,
 ) {
-    let Some((pixels, size)) = live
-        .borrow()
-        .drawing
-        .as_ref()
-        .map(|drawing| (drawing.burnt(), (drawing.frozen.width, drawing.frozen.height)))
-    else {
+    let Some((pixels, size)) = live.borrow().drawing.as_ref().map(|drawing| {
+        (
+            drawing.burnt(),
+            (drawing.frozen.width, drawing.frozen.height),
+        )
+    }) else {
         return;
     };
     let runtime = frame.runtime();
     spawn(async move {
-        let png = runtime.spawn_blocking(move || draw::png(&pixels, size)).await;
+        let png = runtime
+            .spawn_blocking(move || draw::png(&pixels, size))
+            .await;
         let copied = match png {
             Ok(Ok(png)) => shell
                 .as_ref()

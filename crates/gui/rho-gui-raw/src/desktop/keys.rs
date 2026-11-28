@@ -239,21 +239,39 @@ mod tests {
     #[test]
     fn a_key_the_window_takes_never_reaches_the_app() {
         let mut held = Held::default();
-        assert_eq!(held.down(&event(Code::ControlLeft, KeyState::Pressed, false)), press(29));
+        assert_eq!(
+            held.down(&event(Code::ControlLeft, KeyState::Pressed, false)),
+            press(29)
+        );
         // No key-down for `;`: the frame took it. Its key-up still comes.
-        assert_eq!(held.up(&event(Code::Semicolon, KeyState::Released, false)), None);
-        assert_eq!(held.up(&event(Code::ControlLeft, KeyState::Released, false)), release(29));
+        assert_eq!(
+            held.up(&event(Code::Semicolon, KeyState::Released, false)),
+            None
+        );
+        assert_eq!(
+            held.up(&event(Code::ControlLeft, KeyState::Released, false)),
+            release(29)
+        );
     }
 
     #[test]
     fn a_held_key_is_pressed_once_and_released_once() {
         let mut held = Held::default();
-        assert_eq!(held.down(&event(Code::KeyA, KeyState::Pressed, false)), press(30));
+        assert_eq!(
+            held.down(&event(Code::KeyA, KeyState::Pressed, false)),
+            press(30)
+        );
         assert_eq!(held.down(&event(Code::KeyA, KeyState::Pressed, true)), None);
-        assert_eq!(held.up(&event(Code::KeyA, KeyState::Released, false)), release(30));
+        assert_eq!(
+            held.up(&event(Code::KeyA, KeyState::Released, false)),
+            release(30)
+        );
         assert_eq!(held.up(&event(Code::KeyA, KeyState::Released, false)), None);
         // After the app let go of everything, nothing is left to release.
-        assert_eq!(held.down(&event(Code::KeyK, KeyState::Pressed, false)), press(37));
+        assert_eq!(
+            held.down(&event(Code::KeyK, KeyState::Pressed, false)),
+            press(37)
+        );
         held.clear();
         assert_eq!(held.up(&event(Code::KeyK, KeyState::Released, false)), None);
     }

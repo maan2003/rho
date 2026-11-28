@@ -155,11 +155,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // The message the cursor is on, newest first; `None` on the draft at
     // the top, where a thread opens.
     let cursor = use_signal(|| None::<usize>);
-    // Bumped on each send: the draft starts again, empty.
-    let generation = use_signal(|| 0u64);
+    // The draft, as the mailbox keeps it; every change is written back.
+    let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
+    use_effect(move || {
+        let text = editor.text();
+        if mailbox.peek().draft(id) != text {
+            let mut mailbox = mailbox;
+            mailbox.write().set_draft(id, text);
+        }
+    });
     let handles = use_context_provider(Handles::default);
     let here = use_here();
-    let mut mode = here.mode;
+    let mode = here.mode;
     // The notes' one `Typing`; a window without notes writes no private
     // replies.
     let typed_notes = use_hook(move || frame.published::<Signal<Typing>>());
@@ -264,8 +271,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let keys = {
         let handles = handles.clone();
         move |key: &KeyboardData, now: Mode| -> Keyed {
-            let (mut mailbox, mut cursor, mut generation, mut mode) =
-                (mailbox, cursor, generation, mode);
+            let (mut mailbox, mut cursor, mut editor, mut mode) = (mailbox, cursor, editor, mode);
             let ctrl = key.modifiers().contains(Modifiers::CONTROL);
             let alt = key.modifiers().contains(Modifiers::ALT);
             // Writing a private reply: what is typed before its editor
@@ -289,10 +295,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         if let Some(delivery) = delivery {
                             deliver(mailbox, delivery);
                         }
-                        generation += 1;
+                        editor.set_text("");
                         cursor.set(None);
                         mode.set(Mode::Normal);
                     }
+                    return Keyed::Handled;
+                }
+                // Typed on straight after `i`, before the draft has the
+                // keyboard.
+                if editor.type_ahead(key) {
                     return Keyed::Handled;
                 }
                 return Keyed::Passed;
@@ -345,11 +356,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             cursor.set(None);
             mode.set(Mode::Insert);
-            if let Some(draft) = handles.get(DRAFT) {
-                spawn(async move {
-                    let _ = draft.set_focus(true).await;
-                });
-            }
+            let end = editor.text().len();
+            editor.select(end, end);
+            editor.focus();
             if let Some(scroller) = handles.get(SCROLLER) {
                 spawn(to_top(scroller));
             }
@@ -405,8 +414,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let typing = (here.mode)() == Mode::Insert;
-    let initial = mailbox.peek().draft(id).to_owned();
-    let draft_key = format!("{id}-{}", generation());
     let project = project.read().clone();
     let open = *private.read();
     let attention = frame.attention();
@@ -458,20 +465,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
                     // reads a thread.
-                    textarea {
-                        key: "{draft_key}",
-                        class: if typing || cursor().is_none() { "draft here" } else { "draft" },
-                        rows: "1",
-                        value: "{initial}",
+                    div {
                         onmounted: {
                             let handles = handles.clone();
                             move |event: MountedEvent| handles.keep(DRAFT.to_owned(), event.data())
                         },
-                        onfocus: move |_| mode.set(Mode::Insert),
-                        oninput: move |event: FormEvent| {
-                            let mut mailbox = mailbox;
-                            mailbox.write().set_draft(id, event.value());
-                        },
+                        Editor {
+                            editor,
+                            caret: typing,
+                            class: if typing || cursor().is_none() { "draft here" } else { "draft" },
+                        }
                     }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {

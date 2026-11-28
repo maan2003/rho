@@ -76,6 +76,10 @@ pub static OPEN_THREADS: Spelling = Spelling {
     argument: None,
 };
 
+/// Every command the chat system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[&OPEN_THREADS];
+
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
         &[THREADS, ThreadId::KIND]
