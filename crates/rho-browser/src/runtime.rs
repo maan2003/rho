@@ -191,7 +191,7 @@ impl BrowserRuntime {
 
 /// Could not start the display side of an embedded page.
 #[derive(Debug)]
-pub(crate) struct CannotDraw;
+pub struct CannotDraw;
 
 impl std::fmt::Display for CannotDraw {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -203,7 +203,7 @@ impl std::error::Error for CannotDraw {}
 
 /// No browser to launch: what was looked for, and where.
 #[derive(Debug)]
-pub(crate) struct NoBrowser(String);
+pub struct NoBrowser(String);
 
 impl std::fmt::Display for NoBrowser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

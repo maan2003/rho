@@ -153,7 +153,7 @@ pub fn TerminalPlace(
     let mut mode = use_here().mode;
     // The clipboard: `ctrl-shift-v` asks for it, and it comes back to the
     // focused grid as a paste.
-    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
+    let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
     let here = use_screen({
         let shell = shell.clone();
@@ -284,7 +284,7 @@ pub fn TerminalPlace(
     }
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", "{heading}" }
+            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
             div { class: "raw-surface", {body} }
         }
     }

@@ -1234,43 +1234,52 @@ impl ElementCx<'_, '_> {
             }
         }
 
-        // Regular children. A multi-column container shows its single laid-out flow once
-        // per column box, translated and clipped (see `blitz_dom::layout::multicol`).
-        if let Some(mc) = self
+        // Regular children. A multi-column container shows its single laid-out
+        // flow once per column box, translated and clipped (see
+        // `blitz_dom::MulticolLayout`).
+        if let Some(columns) = self
             .node
             .element_data()
             .and_then(|el| el.multicol.as_deref())
         {
-            let layout = self.node.final_layout();
             let s = self.scale;
-            let ox = (layout.padding.left + layout.border.left) as f64;
-            let oy = (layout.padding.top + layout.border.top) as f64;
-            let half_gap = mc.column_gap as f64 / 2.0;
-            for (index, segments) in mc.columns.iter().enumerate() {
-                let x0 = ox + mc.column_x(index) as f64 - half_gap;
-                let x1 = x0 + (mc.column_width + mc.column_gap) as f64;
-                for segment in segments {
-                    let top = oy + segment.top as f64;
-                    let clip = Rect::new(
-                        x0 * s,
-                        top * s,
-                        x1 * s,
-                        (top + (segment.end - segment.start) as f64) * s,
-                    );
-                    scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
-                    let transform = parent_style_transform.pre_translate(kurbo::Vec2::new(
-                        mc.column_x(index) as f64 * s,
-                        (segment.top - segment.start) as f64 * s,
-                    ));
-                    self.draw_regular_children(scene, transform, clip_rect, &mc.spanners);
-                    scene.pop_layer();
+            let screen_transform = Affine::translate(Vec2 {
+                x: -self.initial_x,
+                y: -self.initial_y,
+            }) * parent_style_transform;
+            let in_columns = |child: &Node| columns.shows_in_columns(self.node.id, child);
+            for segment in &columns.segments {
+                let rect = columns.segment_rect(segment);
+                let clip = Rect::new(
+                    rect.left as f64 * s,
+                    rect.top as f64 * s,
+                    rect.right as f64 * s,
+                    rect.bottom as f64 * s,
+                );
+                // Only what the column box shows is painted: narrow the clip
+                // rect to it, so that the rest of the flow is
+                // culled.
+                let segment_clip_rect =
+                    clip_rect.intersect(screen_transform.transform_rect_bbox(clip));
+                if segment_clip_rect.width() <= 0.0 || segment_clip_rect.height() <= 0.0 {
+                    continue;
                 }
+                let translation = columns.segment_translation(segment);
+                let transform = parent_style_transform.pre_translate(Vec2::new(
+                    translation.x as f64 * s,
+                    translation.y as f64 * s,
+                ));
+                scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
+                self.draw_regular_children(scene, transform, segment_clip_rect, &in_columns);
+                scene.pop_layer();
             }
-            for &spanner in &mc.spanners {
-                self.render_node(scene, spanner, parent_style_transform, clip_rect);
-            }
+            // Spanners, and boxes positioned against the container, are not in
+            // the flow.
+            self.draw_regular_children(scene, parent_style_transform, clip_rect, &|child| {
+                !in_columns(child)
+            });
         } else {
-            self.draw_regular_children(scene, parent_style_transform, clip_rect, &[]);
+            self.draw_regular_children(scene, parent_style_transform, clip_rect, &|_| true);
         }
 
         // Positive z_index hoisted nodes
@@ -1296,18 +1305,18 @@ impl ElementCx<'_, '_> {
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
-        skip: &[blitz_dom::NodeId],
+        include: &dyn Fn(&Node) -> bool,
     ) {
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
-                if skip.contains(child_id) {
+                let child = &self.context.dom.as_ref().tree()[*child_id];
+                if !include(child) {
                     continue;
                 }
                 // Fixed-position children of the root element are positioned against
                 // the viewport and do not scroll with it, so cancel out the viewport
                 // scroll (applied in `paint_scene`). A fixed box contained by a
                 // transformed ancestor scrolls with it like any out-of-flow box.
-                let child = &self.context.dom.as_ref().tree()[*child_id];
                 let child_transform = if child.taffy_position() == taffy::Position::Fixed
                     && Some(self.node.id) == self.context.root_element_id
                 {
@@ -1327,7 +1336,6 @@ impl ElementCx<'_, '_> {
                 self.render_node(scene, *child_id, child_transform, clip_rect);
             }
         }
-
     }
 
     #[cfg(feature = "svg")]

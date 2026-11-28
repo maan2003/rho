@@ -26,6 +26,9 @@ use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
 
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser)]
 #[command(name = "rho-gui", about = "The rho window, drawn by Blitz")]
 struct Args {
@@ -91,7 +94,7 @@ thread_local! {
 }
 
 fn main() {
-    // Chrome starts this binary as the browser extension's native host.
+    // The browser starts this binary as its extension's native host.
     if rho_browser::native_host::is_invocation(&std::env::args().collect::<Vec<_>>()) {
         if let Err(error) = rho_browser::native_host::run() {
             eprintln!("rho browser native host: {error:#}");

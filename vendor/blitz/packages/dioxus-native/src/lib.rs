@@ -14,6 +14,12 @@ mod config;
 mod contexts;
 mod dioxus_application;
 mod dioxus_renderer;
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+mod fallback_renderer;
 mod event_handlers;
 mod hooks;
 mod link_handler;
@@ -35,7 +41,7 @@ pub use dioxus_renderer::{DioxusNativeWindowRenderer, RendererOptions};
     feature = "vello-cpu-base",
     not(target_arch = "wasm32")
 ))]
-pub use dioxus_renderer::Renderer;
+pub use {dioxus_renderer::Renderer, fallback_renderer::GpuOrCpuRenderer};
 #[cfg(all(feature = "vello-gpu", not(target_arch = "wasm32")))]
 pub use {
     anyrender_vello_gpu::wgpu::{AdapterInfo, DeviceType},
@@ -256,7 +262,7 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
     ))]
     match config.renderer {
         Some(Renderer::VelloGpu) => {
-            let renderer = DioxusNativeWindowRenderer::vello_gpu(options);
+            let renderer = GpuOrCpuRenderer::new(options);
             return run(event_loop, proxy, event_queue, doc, renderer, config);
         }
         Some(Renderer::VelloCpu) => {
@@ -270,7 +276,7 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
 }
 
 /// Opens the document's window with `renderer` and runs the event loop.
-fn run<Rend: anyrender::WindowRenderer + Clone + 'static>(
+fn run<Rend: blitz_shell::ShellRenderer + Clone + 'static>(
     event_loop: winit::event_loop::EventLoop,
     proxy: BlitzShellProxy,
     event_queue: std::sync::mpsc::Receiver<BlitzShellEvent>,

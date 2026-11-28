@@ -547,6 +547,7 @@ impl BaseDocument {
             let node = &self.nodes[id];
             pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
             pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            pos = node.point_in_columns(pos);
             has_vertical |= node.layout_data().writing_mode.is_vertical();
             current = node.containing_block();
         }
