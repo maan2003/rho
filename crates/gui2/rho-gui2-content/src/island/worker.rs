@@ -1,0 +1,304 @@
+//! An island's document on a thread of its own.
+//!
+//! The window never runs island code. It sends the worker what happened
+//! (a resize, an input event, a picked target) and draws the last
+//! [`IslandFrame`] the worker sent back. A watchdog drops the island when
+//! one job of the worker (running the island's scripts, handling an event,
+//! running due timers) takes longer than [`ISLAND_TIME_LIMIT`].
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use anyrender::Scene;
+use blitz_dom::{Document as _, DocumentConfig, FontContext};
+use blitz_traits::events::UiEvent;
+use blitz_traits::shell::Viewport;
+use blitz_vibey_script::ScriptDocument;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+
+use super::{HtmlBlock, IslandTarget, activate_target, island_document, island_targets};
+
+/// The longest one job of an island's worker may take before the island is
+/// dropped.
+pub const ISLAND_TIME_LIMIT: Duration = Duration::from_secs(2);
+
+/// How often the watchdog looks at a busy worker.
+const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// What the island looked like after the worker's last job.
+#[derive(Clone)]
+pub struct IslandFrame {
+    /// Counts frames; [`IslandControl::activate`] names the frame whose
+    /// targets it means.
+    pub generation: u64,
+    /// The island painted at the size it was last given, in device px.
+    pub scene: Scene,
+    /// The island's content height in CSS px: how tall its element is.
+    pub height: f32,
+    pub targets: Vec<IslandTarget>,
+}
+
+/// What the worker and the watchdog tell the window.
+pub enum IslandUpdate {
+    Frame(IslandFrame),
+    /// The island is gone; the reason reads as a sentence.
+    Stopped(String),
+}
+
+enum Request {
+    /// The element's width and scale changed.
+    Resize {
+        width: u32,
+        scale: f32,
+    },
+    Event(UiEvent),
+    Activate {
+        generation: u64,
+        index: usize,
+    },
+}
+
+/// The window's side of a running island: where it sends what happened.
+#[derive(Clone)]
+pub struct IslandControl {
+    requests: mpsc::Sender<Request>,
+}
+
+impl IslandControl {
+    /// The island's element is now `width` device px wide at `scale`.
+    pub fn resize(&self, width: u32, scale: f32) {
+        let _ = self.requests.send(Request::Resize { width, scale });
+    }
+
+    /// An input event on the island's element, in its coordinates.
+    pub fn event(&self, event: UiEvent) {
+        let _ = self.requests.send(Request::Event(event));
+    }
+
+    /// Activates target `index` of frame `generation`; ignored when the
+    /// island has drawn a newer frame since, whose targets may differ.
+    pub fn activate(&self, generation: u64, index: usize) {
+        let _ = self.requests.send(Request::Activate { generation, index });
+    }
+}
+
+/// Starts `block` on a worker thread. `viewport` is the first size (the
+/// element's width; the window's height, which `vh` units refer to) and
+/// `font_ctx` the fonts the window lays text out with. Updates arrive on
+/// the receiver; it ends when the worker ends.
+pub fn spawn_island(
+    block: HtmlBlock,
+    viewport: Viewport,
+    font_ctx: Option<FontContext>,
+) -> (IslandControl, UnboundedReceiver<IslandUpdate>) {
+    let (requests, incoming) = mpsc::channel();
+    let (updates, receiver) = unbounded();
+    let busy = Arc::new(Busy::new());
+
+    let watched = Arc::downgrade(&busy);
+    let watchdog_updates = updates.clone();
+    std::thread::Builder::new()
+        .name("rho-island-watchdog".into())
+        .spawn(move || watch(watched, watchdog_updates))
+        .expect("the OS starts a thread");
+
+    std::thread::Builder::new()
+        .name("rho-island".into())
+        // Layout and the script engine recurse; give them a main thread's
+        // stack.
+        .stack_size(8 << 20)
+        .spawn(move || run(block, viewport, font_ctx, incoming, updates, busy))
+        .expect("the OS starts a thread");
+
+    (IslandControl { requests }, receiver)
+}
+
+/// When the worker's current job started, as ms since `epoch`, or
+/// `IDLE`. `stopped` is set once the watchdog gives up on the worker.
+struct Busy {
+    epoch: Instant,
+    since: AtomicU64,
+    stopped: AtomicBool,
+}
+
+const IDLE: u64 = u64::MAX;
+
+impl Busy {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            since: AtomicU64::new(IDLE),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    fn start(&self) {
+        let now = self.epoch.elapsed().as_millis() as u64;
+        self.since.store(now, Ordering::SeqCst);
+    }
+
+    fn finish(&self) {
+        self.since.store(IDLE, Ordering::SeqCst);
+    }
+
+    fn overdue(&self) -> bool {
+        let since = self.since.load(Ordering::SeqCst);
+        since != IDLE
+            && self.epoch.elapsed().as_millis() as u64 - since
+                > ISLAND_TIME_LIMIT.as_millis() as u64
+    }
+}
+
+/// Ends when the worker does (the last strong `Busy` goes with it) or
+/// when it gives up on the worker.
+fn watch(busy: Weak<Busy>, updates: UnboundedSender<IslandUpdate>) {
+    loop {
+        std::thread::sleep(WATCH_INTERVAL);
+        let Some(busy) = busy.upgrade() else {
+            return;
+        };
+        if busy.overdue() {
+            busy.stopped.store(true, Ordering::SeqCst);
+            let _ = updates.unbounded_send(IslandUpdate::Stopped(format!(
+                "mock stopped: busy for more than {} s",
+                ISLAND_TIME_LIMIT.as_secs()
+            )));
+            updates.close_channel();
+            return;
+        }
+    }
+}
+
+struct Worker {
+    document: ScriptDocument,
+    width: u32,
+    scale: f32,
+    generation: u64,
+    targets: Vec<IslandTarget>,
+    updates: UnboundedSender<IslandUpdate>,
+    busy: Arc<Busy>,
+}
+
+fn run(
+    block: HtmlBlock,
+    viewport: Viewport,
+    font_ctx: Option<FontContext>,
+    requests: mpsc::Receiver<Request>,
+    updates: UnboundedSender<IslandUpdate>,
+    busy: Arc<Busy>,
+) {
+    busy.start();
+    let config = DocumentConfig {
+        viewport: Some(viewport.clone()),
+        font_ctx,
+        ..Default::default()
+    };
+    // Timers are driven from here: no thread of the engine's own.
+    let mut document = island_document(&block, config).without_timer_thread();
+    document.execute_scripts();
+    let mut worker = Worker {
+        document,
+        width: viewport.window_size.0,
+        scale: viewport.hidpi_scale,
+        generation: 0,
+        targets: Vec::new(),
+        updates,
+        busy,
+    };
+    if !worker.finish_job() {
+        return;
+    }
+
+    loop {
+        let request = match worker.document.next_timer_deadline() {
+            Some(deadline) => {
+                // On native targets the engine's clock is `std::time`'s.
+                let wait = deadline.saturating_duration_since(Instant::now());
+                match requests.recv_timeout(wait) {
+                    Ok(request) => Some(request),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            None => match requests.recv() {
+                Ok(request) => Some(request),
+                Err(_) => return,
+            },
+        };
+        worker.busy.start();
+        if let Some(request) = request {
+            worker.handle(request);
+            // Whatever else is waiting goes into the same frame.
+            while let Ok(request) = requests.try_recv() {
+                worker.handle(request);
+            }
+        }
+        worker.document.poll(None);
+        if !worker.finish_job() {
+            return;
+        }
+    }
+}
+
+impl Worker {
+    fn handle(&mut self, request: Request) {
+        match request {
+            Request::Resize { width, scale } => {
+                self.width = width;
+                self.scale = scale;
+                let mut doc = self.document.inner_mut();
+                let mut viewport = doc.viewport_mut();
+                viewport.window_size.0 = width;
+                viewport.hidpi_scale = scale;
+            }
+            Request::Event(event) => self.document.handle_ui_event(event),
+            Request::Activate { generation, index } => {
+                if generation != self.generation {
+                    return;
+                }
+                if let Some(target) = self.targets.get(index).copied() {
+                    activate_target(&mut self.document, &target);
+                }
+            }
+        }
+    }
+
+    /// Lays out, paints and sends the frame. False when the window has
+    /// gone or the watchdog gave up meanwhile: the worker then ends.
+    fn finish_job(&mut self) -> bool {
+        let (scene, height) = {
+            let mut doc = self.document.inner_mut();
+            doc.resolve(0.0);
+            let height = doc.root_element().final_layout().size.height;
+            let device_height = (height * self.scale).ceil() as u32;
+            let mut scene = Scene::new();
+            blitz_paint::paint_scene(
+                &mut scene,
+                &mut doc,
+                f64::from(self.scale),
+                self.width,
+                device_height,
+                0,
+                0,
+            );
+            (scene, height)
+        };
+        self.targets = island_targets(&self.document);
+        self.generation += 1;
+        self.busy.finish();
+        if self.busy.stopped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let frame = IslandFrame {
+            generation: self.generation,
+            scene,
+            height,
+            targets: self.targets.clone(),
+        };
+        self.updates
+            .unbounded_send(IslandUpdate::Frame(frame))
+            .is_ok()
+    }
+}

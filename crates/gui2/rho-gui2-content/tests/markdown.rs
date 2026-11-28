@@ -1,0 +1,117 @@
+use rho_gui2_content::{HtmlBlock, Part, render_message};
+
+/// The message's HTML parts joined, and its islands.
+fn render(source: &str) -> (String, Vec<HtmlBlock>) {
+    let mut html = String::new();
+    let mut islands = Vec::new();
+    for part in render_message(source).parts {
+        match part {
+            Part::Html(chunk) => html.push_str(&chunk),
+            Part::Island(block) => islands.push(block),
+        }
+    }
+    (html, islands)
+}
+
+#[test]
+fn raw_html_in_prose_is_shown_as_text() {
+    let (html, islands) = render(
+        "Hi <img src=x onerror=alert(1)> there\n\n<script>alert(2)</script>\n\n<div onclick=\"x()\">block</div>\n",
+    );
+    assert!(!html.contains("<img"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("<div onclick"), "{html}");
+    assert!(
+        html.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{html}"
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(2)&lt;/script&gt;"),
+        "{html}"
+    );
+    assert!(islands.is_empty());
+}
+
+#[test]
+fn dangerous_link_targets_are_dropped() {
+    let (html, _) = render(
+        "[a](javascript:alert(1)) [b](file:///etc/passwd) [c](https://rho.example/x) <javascript:alert(3)>\n",
+    );
+    assert!(!html.contains("href=\"javascript"), "{html}");
+    assert!(!html.contains("href=\"file"), "{html}");
+    assert_eq!(html.matches("<a href=\"\">").count(), 3, "{html}");
+    assert!(
+        html.contains("<a href=\"https://rho.example/x\">c</a>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn gfm_that_agents_write_renders() {
+    let (html, _) = render(
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n~~old~~ see https://rho.example/run\n\n- [x] done\n- [ ] todo\n",
+    );
+    assert!(html.contains("<table>"), "{html}");
+    assert!(html.contains("<td>2</td>"), "{html}");
+    assert!(html.contains("<del>old</del>"), "{html}");
+    assert!(
+        html.contains("<a href=\"https://rho.example/run\">https://rho.example/run</a>"),
+        "{html}"
+    );
+    assert!(html.contains("type=\"checkbox\""), "{html}");
+}
+
+#[test]
+fn top_level_html_fences_become_island_parts_in_order() {
+    let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n```html\n<i>three</i>\n```\n";
+    let parts = render_message(source).parts;
+    let block = |source: &str| {
+        Part::Island(HtmlBlock {
+            source: source.to_owned(),
+        })
+    };
+    assert_eq!(
+        parts,
+        vec![
+            Part::Html("<p>Before</p>\n".to_owned()),
+            block("<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n"),
+            Part::Html("<p>Middle</p>\n".to_owned()),
+            block("<p>two &amp; more</p>\n"),
+            block("<i>three</i>\n"),
+        ]
+    );
+}
+
+#[test]
+fn an_html_fence_inside_a_list_or_quote_stays_code() {
+    let (html, islands) =
+        render("- item\n\n  ```html\n  <b>x</b>\n  ```\n\n> ```html\n> <i>y</i>\n> ```\n");
+    assert!(islands.is_empty(), "{islands:?}");
+    assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+    assert!(html.contains("&lt;i&gt;y&lt;/i&gt;"), "{html}");
+    assert!(
+        html.contains("</ul>") && html.contains("</blockquote>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn source_text_cannot_forge_an_island_split() {
+    let (html, islands) =
+        render("a <!--rho-island--> b\n\n<!--rho-island-->\n\n`<!--rho-island-->`\n");
+    assert!(islands.is_empty());
+    assert_eq!(html.matches("&lt;!--rho-island--&gt;").count(), 3, "{html}");
+}
+
+#[test]
+fn other_fences_stay_escaped_code() {
+    let (html, islands) =
+        render("```typst\n#let x = <y>\n```\n\n```htmlx\n<b>no</b>\n```\n\n    <i>indented</i>\n");
+    assert!(islands.is_empty(), "{islands:?}");
+    assert!(
+        html.contains("<pre><code class=\"language-typst\">#let x = &lt;y&gt;\n</code></pre>"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;b&gt;no&lt;/b&gt;"), "{html}");
+    assert!(html.contains("&lt;i&gt;indented&lt;/i&gt;"), "{html}");
+}
