@@ -1653,79 +1653,16 @@ pub struct StorePoint {
 fn error_points(
     blocks: &[Arc<UiBlock>],
 ) -> impl DoubleEndedIterator<Item = (StorePoint, u32, Option<u64>)> + '_ {
-    blocks.iter().enumerate().filter_map(|(block, value)| {
-        let (times, at) = match &**value {
-            UiBlock::Failure { times, at, .. } => (*times, Some(at.0)),
-            UiBlock::Tool(tool) if tool.status == rho_agents_client::state::UiToolStatus::Error => {
-                (1, tool.finished_at.or(tool.started_at).map(|at| at.0))
-            }
-            _ => return None,
-        };
-        Some((StorePoint { block, offset: 0 }, times, at))
-    })
+    rho_agents_client::steps::error_blocks(blocks)
+        .map(|(block, times, at)| (StorePoint { block, offset: 0 }, times, at))
 }
 
 fn current_errors(blocks: &[Arc<UiBlock>]) -> u32 {
-    let last_ok = blocks.iter().rposition(|block| match &**block {
-        UiBlock::Responded => true,
-        UiBlock::Tool(tool) => tool.status == rho_agents_client::state::UiToolStatus::Success,
-        _ => false,
-    });
-    error_points(&blocks[last_ok.map_or(0, |block| block + 1)..])
-        .map(|(_, times, _)| times)
-        .sum()
+    rho_agents_client::steps::current_errors(blocks)
 }
 
 fn mail_point(blocks: &[Arc<UiBlock>], mail: &rho_agent_types::Message) -> Option<StorePoint> {
-    use rho_agent_types::Address;
-    let (version, _) = mail.version();
-    let written = blocks
-        .iter()
-        .rposition(|item| {
-            matches!(&**item,
-                UiBlock::MailWritten { message, version: Some(recorded) }
-                    if *message == mail.id && *recorded == version
-            )
-        })
-        .or_else(|| {
-            blocks.iter().rposition(|item| {
-                matches!(&**item,
-                    UiBlock::MailWritten { message, version: None } if *message == mail.id
-                )
-            })
-        });
-    if let Address::System { since, stop, .. } = mail.from {
-        if stop == rho_agent_types::Stop::Failed {
-            // A stop is posted after the runtime writes why it stopped.
-            let error = error_points(blocks).rev().find(|(point, _, at)| {
-                written.is_none_or(|written| point.block < written)
-                    && at.is_some_and(|at| at >= since.0 && at <= mail.at.0)
-            });
-            if let Some((point, _, _)) = error {
-                return Some(point);
-            }
-        }
-        return written.map(|block| StorePoint { block, offset: 0 });
-    }
-    if let Some(block) = written {
-        return Some(StorePoint { block, offset: 0 });
-    }
-
-    if mail.revision != rho_agent_types::Revision::Original {
-        return None;
-    }
-    // Older transcripts lack the send event. Jump only when the recorded
-    // cell overlaps the send, not merely to the latest unrelated command.
-    let mut overlapping = blocks.iter().enumerate().filter_map(|(block, item)| {
-        let UiBlock::Tool(tool) = &**item else {
-            return None;
-        };
-        let start = tool.started_at?;
-        let end = tool.finished_at?;
-        (start <= mail.at && mail.at <= end).then_some(StorePoint { block, offset: 0 })
-    });
-    let only = overlapping.next()?;
-    overlapping.next().is_none().then_some(only)
+    rho_agents_client::steps::mail_block(blocks, mail).map(|block| StorePoint { block, offset: 0 })
 }
 
 fn tail_start(
