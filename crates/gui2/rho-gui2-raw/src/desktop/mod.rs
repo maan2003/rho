@@ -33,8 +33,6 @@ use rho_gui2_frame::{
 
 use crate::place::{LinkHandle, repaint, use_link};
 
-const CSS: &str = include_str!("../raw.css");
-
 pub static BACK_TO_LIVE: Spelling = Spelling {
     name: "back to live",
     aliases: &[("live", 8), ("resume desktop", 6)],
@@ -315,7 +313,6 @@ pub fn DesktopPlace(
         }
     };
     rsx! {
-        style { {CSS} }
         div { class: "raw",
             div { class: "raw-title", "{heading}" }
             div { class: "raw-surface", {body} }

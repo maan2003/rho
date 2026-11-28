@@ -19,6 +19,7 @@ futures.workspace = true
 jiff.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
+rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
 rho-gui2-content = { path = "../rho-gui2-content" }

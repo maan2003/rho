@@ -92,7 +92,8 @@ pub struct Here {
     pub(crate) address: CopyValue<Address>,
     /// The mode the keys are in on this screen. The screen sets `Insert`
     /// when it starts typing (and focuses what types); the frame sets
-    /// `Normal` on `escape` and puts the focus back on its root.
+    /// `Normal` on an `escape` the screen's keys pass, and puts the focus
+    /// back on its root.
     pub mode: Signal<Mode>,
     pub(crate) behaviour: CopyValue<Behaviour>,
     pub(crate) recent: Signal<Vec<Address>>,

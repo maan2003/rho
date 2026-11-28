@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use blitz_traits::shell::{ColorScheme, Viewport};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
-use rho_gui2_content::HtmlBlock;
 use rho_gui2_content::island::{ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, spawn_island};
+use rho_gui2_content::{HtmlBlock, IslandLook};
 
 fn start(
     source: &str,
@@ -18,7 +18,12 @@ fn start(
             source: source.to_owned(),
         },
         Viewport::new(600, 800, 1.0, ColorScheme::Light),
-        None,
+        IslandLook::new(
+            blitz_dom::FontContext::default(),
+            "Rho Font",
+            400,
+            ":root { --reading-surface: #222; --reading-text: #aaa; --editor-text: 15.5px; --row: 24px; }",
+        ),
     )
 }
 
@@ -126,8 +131,8 @@ fn a_live_island_draws_frames_and_takes_picked_targets() {
     );
     let first = next_frame(&mut updates);
     assert_eq!(first.targets.len(), 2);
-    // 600 px less the body's 8 px margins.
-    assert_eq!(first.targets[0].rect.width, 584.0);
+    // The whole 600 px: the look takes the body margin away.
+    assert_eq!(first.targets[0].rect.width, 600.0);
     assert!(first.height > 0.0);
     assert!(!first.scene.commands.is_empty());
 
@@ -143,7 +148,7 @@ fn a_live_island_draws_frames_and_takes_picked_targets() {
     // A wider element lays the island out again at its new width; the
     // width is in device px, so at scale 2 the same 1200 px is 600 CSS px.
     control.resize(1200, 1.0);
-    assert_eq!(next_frame(&mut updates).targets[0].rect.width, 1184.0);
+    assert_eq!(next_frame(&mut updates).targets[0].rect.width, 1200.0);
     control.resize(1200, 2.0);
-    assert_eq!(next_frame(&mut updates).targets[0].rect.width, 584.0);
+    assert_eq!(next_frame(&mut updates).targets[0].rect.width, 600.0);
 }

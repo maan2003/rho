@@ -12,7 +12,8 @@ use clap::Parser;
 use dioxus_native::prelude::*;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::HostSpec;
-use rho_gui2_frame::{Address, DESK, FrameView, Start, use_frame_root};
+use rho_gui2_content::IslandLook;
+use rho_gui2_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -34,6 +35,9 @@ thread_local! {
     /// Set by `main` before the window opens, taken once by [`app`]: the
     /// window runs on the thread that launched it.
     static START: RefCell<Option<Start>> = const { RefCell::new(None) };
+    /// The window's fonts and tokens, for the islands in messages; set and
+    /// taken as [`START`] is.
+    static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -71,6 +75,8 @@ fn run() -> Result<()> {
         .build()
         .context("start the tokio runtime")?;
     let (font_ctx, font) = fonts::load()?;
+    let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
+    LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
             db,
@@ -78,6 +84,7 @@ fn run() -> Result<()> {
             systems: vec![
                 rho_gui2_chat::make,
                 rho_gui2_desk::make,
+                rho_gui2_raw::make,
                 rho_gui2_notes::make,
             ],
             hosts,
@@ -105,6 +112,10 @@ fn run() -> Result<()> {
 }
 
 fn app() -> Element {
+    use_context_provider(|| {
+        LOOK.with(|look| look.borrow_mut().take())
+            .expect("main sets the look before the window opens")
+    });
     use_frame_root(|| {
         START
             .with(|start| start.borrow_mut().take())

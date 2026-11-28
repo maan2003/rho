@@ -54,6 +54,10 @@ impl System for Harness {
         Some(BenchScreen)
     }
 
+    fn css(&self) -> &'static str {
+        rho_gui2_raw::CSS
+    }
+
     fn title(&self, _: &Address) -> Option<String> {
         Some("bench · desktop".to_owned())
     }

@@ -953,14 +953,14 @@ impl AgentsSystem {
                         (this.registry.agent_workset(owner) == workset).then_some((owner, info))
                     })
                     .collect();
-                match commands::pick_terminal(agent, in_workset, new) {
-                    commands::TerminalPick::Start(terminal) => {
+                match rho_terminal::channel::pick_terminal(agent, in_workset, new) {
+                    rho_terminal::channel::TerminalPick::Start(terminal) => {
                         this.open_tool(AgentAddress::terminal(agent, terminal), card, cx)
                     }
-                    commands::TerminalPick::Open(owner, terminal) => {
+                    rho_terminal::channel::TerminalPick::Open(owner, terminal) => {
                         this.open_tool(AgentAddress::terminal(owner, terminal), card, cx)
                     }
-                    commands::TerminalPick::Ask(running) => {
+                    rho_terminal::channel::TerminalPick::Ask(running) => {
                         let choices = running
                             .into_iter()
                             .map(|(owner, info)| {
