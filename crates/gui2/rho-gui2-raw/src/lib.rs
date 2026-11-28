@@ -7,7 +7,7 @@
 //! frame's and drops the place into `NOR`, and the physical `escape`
 //! reaches the guest as its own.
 
-mod desktop;
+pub mod desktop;
 mod place;
 mod terminal;
 mod theme;

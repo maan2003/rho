@@ -23,6 +23,7 @@ const MAT: Color = Color::from_rgb8(0x16, 0x16, 0x16);
 /// The pixels a wheel line moves.
 const LINE: f64 = 15.0;
 
+/// The widget painting a [`Live`] desktop.
 pub struct View {
     live: Rc<RefCell<Live>>,
     generation: Signal<u64>,

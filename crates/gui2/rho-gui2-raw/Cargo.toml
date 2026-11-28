@@ -48,6 +48,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "vello-cpu-softbuffer",
 ] }
 rho-db.workspace = true
+rho-desktop-media = { workspace = true, features = ["decoder", "encoder"] }
 rho-rpc.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
