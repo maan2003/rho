@@ -25,6 +25,13 @@
 //! - **No shell.** The document gets no shell provider, so file dialogs,
 //!   clipboard reads and writes, cursor and window calls do nothing.
 //!
+//! # Look
+//!
+//! An island reads as part of the thread: it starts from rho's background
+//! and text colours, the user's font at the editor text size, one reading
+//! rhythm row per line, and no body margin ([`IslandLook`]). These are
+//! user-agent rules, so any rule of the island's own wins.
+//!
 //! # Keys
 //!
 //! An island is used without a mouse through hint labels, as in
@@ -52,7 +59,9 @@
 mod component;
 mod worker;
 
-use blitz_dom::{BaseDocument, Document as _, DocumentConfig, NodeId};
+use blitz_dom::{
+    BaseDocument, Document as _, DocumentConfig, FontContext, NodeId, UserAgentStylesheet,
+};
 use blitz_traits::events::{DomEvent, EventDispatchSource};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 pub use component::{Island, IslandHandle, IslandProps, use_island};
@@ -65,6 +74,36 @@ pub use worker::{ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, sp
 pub struct HtmlBlock {
     /// The block's text as the agent wrote it: an HTML document or fragment.
     pub source: String,
+}
+
+/// What an island takes from the window it is drawn in: the fonts the
+/// window lays text out with, and the look its document starts from. The
+/// app provides one as a Dioxus context; [`use_island`] requires it.
+#[derive(Clone)]
+pub struct IslandLook {
+    fonts: FontContext,
+    sheet: UserAgentStylesheet,
+}
+
+impl IslandLook {
+    /// `fonts` and the user's `family` and `weight` are the window's;
+    /// `tokens` are rho's design tokens as CSS custom properties on
+    /// `:root` (`rho_gui2_frame::TOKENS`), the colours, text size and row
+    /// the look is built from.
+    pub fn new(fonts: FontContext, family: &str, weight: u16, tokens: &str) -> Self {
+        let family = family.replace(['"', '\\'], "");
+        let css = format!(
+            "{tokens}\n\
+             html {{ background: var(--reading-surface); color: var(--reading-text); \
+             font-family: \"{family}\", \"Rho Font\", sans-serif; font-weight: {weight}; \
+             font-size: var(--editor-text); line-height: var(--row); }}\n\
+             body {{ margin: 0; }}\n"
+        );
+        Self {
+            fonts,
+            sheet: UserAgentStylesheet::parse(&css),
+        }
+    }
 }
 
 /// The URL every island document lives at.
@@ -112,17 +151,23 @@ impl ScriptFetcher for IslandFetcher {
     }
 }
 
-/// Builds the sandboxed document an island runs in. `config` carries what
-/// the app decides (viewport, fonts); the sandbox replaces its base URL and
-/// its net, navigation and shell providers. Scripts run on the document's
-/// first `poll`, or call
-/// [`execute_scripts`](ScriptDocument::execute_scripts).
-pub fn island_document(block: &HtmlBlock, config: DocumentConfig) -> ScriptDocument {
+/// Builds the sandboxed document an island runs in, in `look`. `config`
+/// carries what the app decides (the viewport); the sandbox replaces its
+/// base URL and its net, navigation and shell providers, and `look` its
+/// fonts and user-agent sheets. Scripts run on the document's first
+/// `poll`, or call [`execute_scripts`](ScriptDocument::execute_scripts).
+pub fn island_document(
+    block: &HtmlBlock,
+    look: &IslandLook,
+    config: DocumentConfig,
+) -> ScriptDocument {
     let config = DocumentConfig {
         base_url: Some(ISLAND_BASE_URL.to_owned()),
         net_provider: None,
         navigation_provider: None,
         shell_provider: None,
+        font_ctx: Some(look.fonts.clone()),
+        ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), look.sheet.clone()],
         ..config
     };
     let html = format!(

@@ -3,15 +3,40 @@
 //! shows hint labels over every island's targets; typing a label picks
 //! it; `escape` gives the keys back to the page.
 //!
+//! The page and its islands are set in rho's tokens and in Rho Font, or in
+//! the family `RHO_GUI_FONT_FAMILY` names.
+//!
 //! `cargo run -p rho-gui2-content --example try_island -- [message.md]`
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use blitz_dom::FontContext;
 use dioxus_native::prelude::*;
+use parley::fontique::Blob;
 use rho_gui2_content::hints::hint_labels;
-use rho_gui2_content::{Island, IslandHandle, Part, render_message, use_island};
+use rho_gui2_content::{Island, IslandHandle, IslandLook, Part, render_message, use_island};
+
+/// rho-gui2-frame's design tokens, read from their one home.
+const TOKENS: &str = include_str!("../../rho-gui2-frame/src/tokens.css");
+
+thread_local! {
+    static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };
+}
 
 fn main() {
+    let mut fonts = FontContext::default();
+    fonts.collection.register_fonts(
+        Blob::new(Arc::new(
+            include_bytes!("../../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf").to_vec(),
+        ) as _),
+        None,
+    );
+    let family = std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned());
+    LOOK.with(|look| {
+        *look.borrow_mut() = Some(IslandLook::new(fonts.clone(), &family, 400, TOKENS));
+    });
     let window = dioxus_native::WindowAttributes::default()
         .with_title("rho island")
         .with_surface_size(dioxus_native::LogicalSize::new(1280.0, 832.0));
@@ -19,7 +44,9 @@ fn main() {
         app,
         Vec::new(),
         vec![Box::new(
-            dioxus_native::Config::new().with_window_attributes(window),
+            dioxus_native::Config::new()
+                .with_window_attributes(window)
+                .with_font_ctx(fonts),
         )],
     );
 }
@@ -32,6 +59,9 @@ fn message() -> String {
 }
 
 fn app() -> Element {
+    use_context_provider(|| LOOK.with(|look| look.borrow_mut().take()).unwrap());
+    let family =
+        use_hook(|| std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned()));
     let parts = use_hook(|| render_message(&message()).parts);
     let mut islands: Signal<Vec<IslandHandle>> = use_signal(Vec::new);
     let mut hinting = use_signal(|| false);
@@ -95,9 +125,11 @@ fn app() -> Element {
     let labels = if hinting() { labelled() } else { Vec::new() };
     let mut island_at = 0;
     rsx! {
+        style { {TOKENS} }
         style { {CSS} }
         div {
             class: "root",
+            style: "font-family: \"{family}\", \"Rho Font\", sans-serif;",
             tabindex: "0",
             onmounted: move |event: MountedEvent| {
                 let element = event.data();
@@ -152,16 +184,17 @@ fn IslandSlot(props: IslandSlotProps) -> Element {
 }
 
 const CSS: &str = r#"
-.root { margin: 0; padding: 24px 32px; min-height: 100vh; background: #1f241e; color: #b5b0a5;
-        font: 15.5px/24px sans-serif; outline: none; }
+.root { margin: 0; padding: 24px 32px; min-height: 100vh; background: var(--reading-surface);
+        color: var(--reading-text); font-size: var(--editor-text); line-height: var(--row);
+        outline: none; }
 .rho-message { max-width: 760px; }
-a { color: #8fb7d9; }
-pre { background: #262c25; padding: 8px 10px; }
+a { color: var(--answer); }
+pre { background: var(--command-strip); padding: 8px 10px; }
 table { border-collapse: collapse; }
-td, th { border: 1px solid #3a4238; padding: 2px 8px; }
-.slot { position: relative; margin: 12px 0; border: 1px dashed #4b5548; }
-.rho-island-stopped { color: #7d8577; font-style: italic; }
+td, th { border: 1px solid var(--seam); padding: 2px 8px; }
+.slot { position: relative; margin: 12px 0; outline: 1px dashed var(--seam); }
+.rho-island-stopped { color: var(--quiet); }
 .hint { position: absolute; background: #e3b341; color: #1f241e; font-size: 12px;
         line-height: 14px; padding: 0 3px; }
-.mode { position: fixed; bottom: 8px; right: 16px; color: #7d8577; }
+.mode { position: fixed; bottom: 8px; right: 16px; color: var(--quiet); }
 "#;

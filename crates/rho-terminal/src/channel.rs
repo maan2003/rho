@@ -41,6 +41,39 @@ pub fn next_terminal_id(running: &[TerminalInfo]) -> u64 {
         .unwrap_or(0)
 }
 
+/// Which terminal `open terminal` opens in a workset.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TerminalPick<A> {
+    /// Start the owner's terminal with this number, or attach to it.
+    Start(u64),
+    /// The one that runs.
+    Open(A, u64),
+    /// Several run: the user says which.
+    Ask(Vec<(A, TerminalInfo)>),
+}
+
+/// What `open terminal` (or `new terminal`, with `new`) opens for `owner`,
+/// given the terminals that run in its workset and whose each is.
+pub fn pick_terminal<A: PartialEq + Clone>(
+    owner: A,
+    running: Vec<(A, TerminalInfo)>,
+    new: bool,
+) -> TerminalPick<A> {
+    if new {
+        let owned: Vec<TerminalInfo> = running
+            .iter()
+            .filter(|(agent, _)| *agent == owner)
+            .map(|(_, info)| info.clone())
+            .collect();
+        return TerminalPick::Start(next_terminal_id(&owned));
+    }
+    match running.as_slice() {
+        [] => TerminalPick::Start(0),
+        [(agent, info)] => TerminalPick::Open(agent.clone(), info.terminal_id),
+        _ => TerminalPick::Ask(running),
+    }
+}
+
 /// One attached terminal: a dedicated stream carrying
 /// [`crate::protocol`] frames after the handshake. Dropping the
 /// owner cancels the attachment; the terminal keeps running in the agent host.
@@ -103,4 +136,49 @@ async fn dial_terminal(
         input,
         transport,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running(agent: &'static str, terminal_id: u64) -> (&'static str, TerminalInfo) {
+        (
+            agent,
+            TerminalInfo {
+                agent: agent.to_owned(),
+                terminal_id,
+                title: String::new(),
+                cols: 80,
+                rows: 24,
+                clients: 0,
+            },
+        )
+    }
+
+    /// Every terminal that runs stays reachable: a second running one is
+    /// never hidden behind the first.
+    #[test]
+    fn terminal_asks_when_more_than_one_runs() {
+        let (lead, helper) = ("lead", "helper");
+        assert_eq!(pick_terminal(lead, vec![], false), TerminalPick::Start(0));
+        assert_eq!(
+            pick_terminal(lead, vec![running(lead, 1)], false),
+            TerminalPick::Open(lead, 1),
+            "the one that runs, whatever its number"
+        );
+        let two = vec![running(lead, 0), running(helper, 0)];
+        assert_eq!(
+            pick_terminal(lead, two.clone(), false),
+            TerminalPick::Ask(two),
+            "a helper's terminal in the workset is as reachable as the lead's"
+        );
+        // A new one is numbered after the owner's own, not the helper's.
+        let three = vec![running(lead, 0), running(lead, 4), running(helper, 9)];
+        assert_eq!(pick_terminal(lead, three, true), TerminalPick::Start(5));
+        assert_eq!(
+            pick_terminal(helper, vec![running(lead, 3)], true),
+            TerminalPick::Start(0)
+        );
+    }
 }
