@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The capture matrix: boots the heavy-workday rig (workday.sh), walks fixed
-# keystroke journeys through the real rho-gui at 1300x850, and writes the
+# keystroke journeys through the real rho-gui2 at 1300x850, and writes the
 # PNGs, two WebM flows and manifest.json to OUTPUT_DIRECTORY. It fails when
 # the window crashes, hangs or draws a blank frame. See README.md.
 set -euo pipefail
@@ -33,13 +33,13 @@ way() {
 # alive: the window's process runs, has not panicked and still has its
 # window.
 alive() {
-    kill -0 "$gui_pid" 2>/dev/null || fail "rho-gui (PID $gui_pid) exited"
+    kill -0 "$gui_pid" 2>/dev/null || fail "rho-gui2 (PID $gui_pid) exited"
     if grep -q 'panicked at' "$rig/device/gui.log"; then
-        fail "rho-gui panicked"
+        fail "rho-gui2 panicked"
     fi
     way tree | jq -e --argjson pid "$gui_pid" \
         '[.Windows[] | select(.pid == $pid)] | length == 1' >/dev/null ||
-        fail "rho-gui (PID $gui_pid) has no window"
+        fail "rho-gui2 (PID $gui_pid) has no window"
 }
 
 # keys STEP...: input steps, as `rho wayland input` takes them; they are

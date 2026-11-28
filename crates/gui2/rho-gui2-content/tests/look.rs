@@ -128,7 +128,7 @@ fn rho_font_only() -> FontContext {
     };
     fonts.collection.register_fonts(
         Blob::new(std::sync::Arc::new(
-            include_bytes!("../../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf").to_vec(),
+            include_bytes!("../../rho-gui2/assets/fonts/rho-font/RhoFont-Regular.ttf").to_vec(),
         ) as _),
         None,
     );
