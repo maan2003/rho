@@ -69,6 +69,12 @@ pub trait System: 'static {
         None
     }
 
+    /// What of its own wants the user now, given the user's marks: the
+    /// desk ranks every system's claims and deals them.
+    fn claims(&self, _marks: &rho_dealer::Marks, _now: jiff::Timestamp) -> Vec<rho_dealer::Claim> {
+        Vec::new()
+    }
+
     /// The host `address` lives on, when it lives on one.
     fn host(&self, _address: &Address) -> Option<HostId> {
         None

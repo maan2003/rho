@@ -1,8 +1,9 @@
 # The comint-style shell surface for a host-owned shell: the model that
 # projects the agent host's structured executions into a multibuffer, its
 # styles, its pager, and the actions that belong to it. rho-shell is the
-# kernel; this is the screen. Without the `client` feature it is the shell
-# protocol alone, for the host and the workset runtime.
+# kernel; this is the screen. Without features it is the shell protocol
+# alone, for the host and the workset runtime; `client` adds the dialing
+# and the state fold, `ui` the gpui surface.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -12,23 +13,22 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-client = [
-  "dep:anyhow",
+# Dialing a shell and folding what its host says, without drawing.
+client = ["dep:anyhow", "dep:futures", "dep:rho-agent-hosts", "dep:tokio"]
+
+# The shells as the frame shows them: the surface and its keys.
+ui = [
+  "client",
   "dep:editor",
-  "dep:futures",
   "dep:gpui",
   "dep:language",
   "dep:multi_buffer",
-  "dep:rho-agent-hosts",
+  "dep:rho-frame",
   "dep:rho-terminal",
   "dep:rho-window",
   "dep:text",
   "dep:theme",
-  "dep:tokio",
 ]
-
-# The shells as the frame shows them: the surface and its keys.
-ui = ["client", "dep:rho-frame"]
 
 [dependencies]
 bytes.workspace = true
