@@ -14829,6 +14829,7 @@ dependencies = [
  "rho-agent-types",
  "rho-agents-client",
  "rho-db",
+ "rho-dealer",
  "rho-rpc",
  "senax-encoder",
  "tempfile",
@@ -15347,6 +15348,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-gui2-frame"
+version = "0.1.0"
+dependencies = [
+ "dioxus-native",
+ "futures",
+ "rho-agent-hosts",
+ "rho-db",
+ "rho-dealer",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rho-image"
 version = "0.1.0"
 dependencies = [
@@ -15445,15 +15459,18 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "futures",
+ "jiff",
  "rand 0.10.3",
  "redb",
  "rho-agent-hosts",
  "rho-db",
+ "rho-dealer",
  "rho-ledger",
  "rho-rpc",
  "senax-encoder",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

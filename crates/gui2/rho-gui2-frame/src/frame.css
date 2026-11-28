@@ -1,0 +1,56 @@
+/* The rho design tokens (product/design.md), and the frame's rules. */
+:root, .frame {
+  --reading-surface: oklch(23.0% 0.018 150);
+  --reading-text: oklch(70.9% 0.012 95);
+  --title: oklch(78.0% 0.012 95);
+  --quiet: oklch(56.0% 0.012 110);
+  --lost: oklch(63.1% 0.160 21.6);
+  --failed: oklch(75.0% 0.145 25);
+  --answer: oklch(78.0% 0.105 230);
+  --marked: oklch(72.0% 0.072 185);
+  --marked-bar: oklch(60.0% 0.085 185);
+  --keys-in-motion: oklch(82.0% 0.125 185);
+  --current-answer: oklch(35.5% 0.022 150);
+  --seam: oklch(32.0% 0.018 150);
+  --soft-divider: oklch(27.8% 0.016 150);
+  --command-strip: oklch(25.4% 0.019 150);
+  --row: 24px;
+  --top-row: 32px;
+}
+html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surface); }
+.frame {
+  position: relative;
+  height: 100vh;
+  overflow: hidden;
+  outline: none;
+  background: var(--reading-surface);
+  color: var(--reading-text);
+  font-size: 15.5px;
+  line-height: var(--row);
+  font-weight: 400;
+}
+.screen { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+.screen.hidden { display: none; }
+.gone { padding: 14px 26px; color: var(--quiet); }
+.notch { position: absolute; top: 0; left: 50%; margin-left: -105px; width: 210px; height: var(--top-row); background: #000; }
+.status {
+  position: absolute; top: 0; right: 0; left: calc(50% + 105px);
+  height: var(--top-row); line-height: var(--top-row);
+  display: flex; justify-content: flex-end; gap: 2ch; padding-right: 24px;
+  font-size: 14.5px; color: var(--quiet);
+}
+.status .lost { color: var(--lost); }
+.status .echo { color: var(--reading-text); }
+.status .mode.ins { color: var(--keys-in-motion); font-weight: 700; }
+.dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
+.prompt {
+  position: absolute; top: 18%; left: 50%; width: 104ch; margin-left: -52ch;
+  background: var(--command-strip); border: 1px solid var(--seam);
+  padding: 6px 0;
+}
+.prompt .line { padding: 0 16px; color: var(--title); }
+.prompt .question { color: var(--quiet); }
+.prompt .caret { display: inline-block; width: 2px; height: 18px; vertical-align: -3px; background: var(--keys-in-motion); }
+.prompt .answer { display: flex; justify-content: space-between; padding: 0 16px; border-left: 2px solid transparent; }
+.prompt .answer.chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+.prompt .word { color: var(--quiet); }

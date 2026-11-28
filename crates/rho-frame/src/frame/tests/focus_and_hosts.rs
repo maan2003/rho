@@ -541,7 +541,7 @@ fn an_away_hosts_cached_cards_stay_answerable(cx: &mut gpui::TestAppContext) {
 
             world.borrow_mut().claims.clear();
             frame.verdict(&clock(), Verdict::Done, "done".into(), window, cx);
-            assert!(frame.attention.can_undo(), "the verdict is this device's");
+            assert!(!frame.undo.is_empty(), "the verdict is this device's");
             assert_eq!(
                 echo_of(frame).as_deref(),
                 Some("done: Flaky clock test · nothing waits · lab away")

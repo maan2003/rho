@@ -3,6 +3,8 @@
 //! conditionally append.
 
 #[cfg(feature = "client")]
+pub mod attention;
+#[cfg(feature = "client")]
 mod ledger;
 pub mod protocol;
 #[cfg(feature = "client")]
