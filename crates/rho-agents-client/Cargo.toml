@@ -13,11 +13,13 @@ version.workspace = true
 client = [
   "dep:anyhow",
   "dep:futures",
+  "dep:json-stream",
   "dep:prefix-id",
   "dep:redb",
   "dep:rho-agent-hosts",
   "dep:rho-db",
   "dep:rho-dealer",
+  "dep:serde_json",
   "dep:tokio",
   "dep:tracing",
 ]
@@ -31,6 +33,7 @@ senax-encoder.workspace = true
 
 anyhow = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
+json-stream = { workspace = true, optional = true }
 prefix-id = { workspace = true, default-features = false, features = [
   "redb",
 ], optional = true }
@@ -38,6 +41,7 @@ redb = { workspace = true, optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
 rho-db = { workspace = true, optional = true }
 rho-dealer = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
