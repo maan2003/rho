@@ -1,0 +1,48 @@
+# rho-gui: the rho window, drawn by Blitz through Dioxus Native. Only
+# the binary: the database, the fonts and the list of systems, handed to
+# the frame.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+clap.workspace = true
+# Both renderers, picked at start (`renderer.rs`): Vello on the GPU where
+# wgpu finds one, Vello's CPU renderer presented with softbuffer on the
+# agent desktops, which have none.
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  # Message bodies go in as HTML.
+  "html",
+  "prelude",
+  "system-fonts",
+  "vello-cpu-softbuffer",
+  "vello-gpu",
+] }
+dirs.workspace = true
+# The font collection the document is set from; Blitz's own version.
+parley = { version = "0.13", default-features = false, features = ["std"] }
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-db.workspace = true
+rho-gui-chat.workspace = true
+# The look islands in messages start from: the window's fonts and tokens.
+rho-gui-content.workspace = true
+rho-gui-desk.workspace = true
+rho-gui-frame.workspace = true
+rho-gui-notes.workspace = true
+rho-gui-raw.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[features]
+# Blitz prints how long each style, layout and paint pass took, to
+# stdout: how a slow key or frame is measured.
+timings = ["dioxus-native/log-times"]
+
