@@ -1246,19 +1246,31 @@ impl ElementCx<'_, '_> {
             let ox = (layout.padding.left + layout.border.left) as f64;
             let oy = (layout.padding.top + layout.border.top) as f64;
             let half_gap = mc.column_gap as f64 / 2.0;
-            for (index, &(start, end)) in mc.columns.iter().enumerate() {
-                let (dx, dy) = mc.column_offset(index);
-                let x0 = ox + dx as f64 - half_gap;
+            for (index, segments) in mc.columns.iter().enumerate() {
+                let x0 = ox + mc.column_x(index) as f64 - half_gap;
                 let x1 = x0 + (mc.column_width + mc.column_gap) as f64;
-                let clip = Rect::new(x0 * s, oy * s, x1 * s, (oy + (end - start) as f64) * s);
-                scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
-                let transform = parent_style_transform
-                    .pre_translate(kurbo::Vec2::new(dx as f64 * s, dy as f64 * s));
-                self.draw_regular_children(scene, transform, clip_rect);
-                scene.pop_layer();
+                for segment in segments {
+                    let top = oy + segment.top as f64;
+                    let clip = Rect::new(
+                        x0 * s,
+                        top * s,
+                        x1 * s,
+                        (top + (segment.end - segment.start) as f64) * s,
+                    );
+                    scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
+                    let transform = parent_style_transform.pre_translate(kurbo::Vec2::new(
+                        mc.column_x(index) as f64 * s,
+                        (segment.top - segment.start) as f64 * s,
+                    ));
+                    self.draw_regular_children(scene, transform, clip_rect, &mc.spanners);
+                    scene.pop_layer();
+                }
+            }
+            for &spanner in &mc.spanners {
+                self.render_node(scene, spanner, parent_style_transform, clip_rect);
             }
         } else {
-            self.draw_regular_children(scene, parent_style_transform, clip_rect);
+            self.draw_regular_children(scene, parent_style_transform, clip_rect, &[]);
         }
 
         // Positive z_index hoisted nodes
@@ -1284,9 +1296,13 @@ impl ElementCx<'_, '_> {
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        skip: &[blitz_dom::NodeId],
     ) {
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
+                if skip.contains(child_id) {
+                    continue;
+                }
                 // Fixed-position children of the root element are positioned against
                 // the viewport and do not scroll with it, so cancel out the viewport
                 // scroll (applied in `paint_scene`). A fixed box contained by a

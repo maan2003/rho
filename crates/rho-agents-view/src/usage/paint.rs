@@ -10,9 +10,10 @@ use gpui::{
     AnyElement, App, Bounds, Hsla, PathBuilder, Pixels, Point, TextAlign, TextStyle, Window,
     canvas, div, fill, point, px, rgb, size,
 };
+pub(super) use rho_agents_client::charts::Summary;
 use rho_agents_client::usage::{
-    AgentCostSummary, ChartPoint, CostSummary, DayMark, Legend, MODEL_BANDS, QuotaSummary,
-    SeriesColor, ShareSummary, dollars,
+    AgentCostSummary, ChartPoint, CostSummary, DayMark, MODEL_BANDS, QuotaSummary, SeriesColor,
+    ShareSummary, dollars,
 };
 use theme::ActiveTheme as _;
 
@@ -23,49 +24,10 @@ const MIN_CHART_HEIGHT: Pixels = px(220.);
 /// The band reserved under the picture for day labels.
 const FOOTER_HEIGHT: Pixels = px(22.);
 
-/// What the block paints: already the size of the picture.
-pub(super) enum Summary {
-    Quota(QuotaSummary),
-    Cost(CostSummary),
-    Share(ShareSummary),
-    AgentCost(AgentCostSummary),
-}
-
-impl Summary {
-    /// What each colour in the picture stands for. It is the buffer's
-    /// text, not the picture's, so the point can rest on it and a search
-    /// finds an account by name.
-    pub(super) fn legend(&self) -> &[Legend] {
-        match self {
-            Summary::Quota(quota) => &quota.legend,
-            Summary::Cost(cost) => &cost.legend,
-            Summary::Share(share) => &share.legend,
-            Summary::AgentCost(cost) => &cost.legend,
-        }
-    }
-
-    pub(super) fn has_picture(&self) -> bool {
-        match self {
-            Self::Quota(quota) => !quota.lines.is_empty(),
-            Self::Cost(cost) => cost.total > 0.0,
-            Self::Share(share) => !share.legend.is_empty(),
-            Self::AgentCost(cost) => !cost.curves[0].is_empty(),
-        }
-    }
-}
-
 /// Height including the footer, rounded down to whole editor lines: the
 /// editor gives a block an integral number of lines of space.
 pub(super) fn height_for(available: Pixels, line_height: Pixels, header_rows: u32) -> Pixels {
     (line_height * ((available / line_height).floor() - header_rows as f32)).max(MIN_CHART_HEIGHT)
-}
-
-pub(super) fn backfill_note(approximate: bool) -> &'static str {
-    if approximate {
-        " · includes estimates for older requests"
-    } else {
-        ""
-    }
 }
 
 /// The chart as a block under the header, sized by what it draws.

@@ -16,6 +16,7 @@ pub mod facts;
 pub mod marks;
 pub mod rank;
 pub mod until;
+pub mod when;
 
 pub use address::{Address, Addressed};
 pub use marks::Marks;

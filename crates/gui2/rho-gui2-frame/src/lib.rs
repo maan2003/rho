@@ -1,0 +1,52 @@
+//! The rho-gui2 window, and the contract between it and its screens
+//! (`product/window.md`).
+//!
+//! One screen is in view at a time and fills the window. The frame owns
+//! everything around the screens: the places the user has been, most
+//! recent first, which `space f` lists and `q` closes back through; the
+//! `Prompt` that `Places`, `Commands` and every question use; the echo
+//! and the top-right status bar; the global keys; the attached hosts; and
+//! the user's ledger ([`Frame::attention`]), which every host carries.
+//!
+//! Everything the user looks at belongs to a [`System`]: chat, desk,
+//! notes, agents, raw places. A system owns some kinds of [`Address`],
+//! opens a screen component for each, keeps its own streams to every
+//! host, offers its commands, and lists its places. The frame names no
+//! system; the binary hands it the list ([`Start::systems`]).
+//!
+//! A screen is a Dioxus component taking [`ScreenProps`]. It tells the
+//! frame how it behaves with [`use_screen`]: its keys, its commands, the
+//! card a verdict lands on, what the point is on. The frame keeps every
+//! open screen mounted, hidden while another is in view, so a screen
+//! keeps its scroll and cursor in its own hooks when revisited.
+//!
+//! Keys: every key reaches the frame's root element (Blitz bubbles a key
+//! from the focused element up; it has no capture phase). The frame takes
+//! its own first and passes the rest to the screen in view through
+//! [`Behaviour::keys`], whose answer says whether the key's default action
+//! (a textarea typing it) goes ahead. So a screen attaches no `onkeydown`
+//! of its own: one on an inner element would run before the frame's and
+//! could swallow `space`, `:` or `escape`. See [`keys`] for which keys
+//! are the frame's in `NOR` and `INS`.
+//!
+//! Mode: each screen has its own [`Here::mode`]. The screen sets `Insert`
+//! when it starts typing and focuses what types; `escape` sets `Normal`
+//! and the frame takes the focus back onto its root.
+
+mod command;
+mod frame;
+pub mod keys;
+mod prompt;
+mod screen;
+mod system;
+mod view;
+
+pub use command::{Command, Spelling, Target, Via};
+pub use frame::{DEAL_NEXT, DESK, Frame, HostView, NEW_THREAD, Start, use_frame, use_frame_root};
+pub use keys::{Keyed, Mode};
+pub use prompt::{Answer, Prompt};
+pub use rho_agent_hosts::HostId;
+pub use rho_dealer::Address;
+pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
+pub use system::{Found, Make, System};
+pub use view::{CSS, FrameView, Insets};

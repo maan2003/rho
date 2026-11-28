@@ -12,27 +12,34 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use rho_agent_types::{AgentId, Wpos};
-use rho_agents_client::TranscriptFold;
-use rho_agents_client::protocol::transcript::Draft;
-use rho_agents_client::protocol::worksets::LogEvent;
-use rho_agents_client::state::{UiAgentState, UiAgentStatus, UiBlock};
-use rho_agents_client::store::{AgentStore, FrameSummary, IncrementalUpdate, summarize, turn_open};
+use rho_agent_types::{AgentId, WorksetId, Wpos};
 
-use crate::render::block_visible;
-use crate::system::Scope;
+use crate::TranscriptFold;
+use crate::protocol::transcript::Draft;
+use crate::protocol::worksets::LogEvent;
+use crate::state::{UiAgentState, UiAgentStatus, UiBlock, block_visible};
+use crate::store::{AgentStore, FrameSummary, IncrementalUpdate, summarize, turn_open};
+
+/// What a transcript screen shows: a workset's work, every agent of it
+/// merged, or the same work narrowed to one agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Workset(WorksetId),
+    /// The agent's workset, narrowed to it.
+    Agent(AgentId),
+}
 
 /// One change to an agent's transcript: a delta to the runtime's live
 /// tail, or the fold of its mirror made again.
 pub enum TranscriptFrame {
-    Live(rho_agents_client::protocol::transcript::Live),
+    Live(crate::protocol::transcript::Live),
     /// The mirror's fold, whole. What an agent's first read hands, and
     /// nothing else: a transcript is handed once and appended to after.
     Fold(UiAgentState),
     /// The rows one telling of the mirror moved.
-    Folded(rho_agents_client::fold::FoldDelta),
+    Folded(crate::fold::FoldDelta),
     /// What the agent's runtime is doing, as its host tells every agent's.
-    Runtime(rho_agents_client::protocol::transcript::RuntimeState),
+    Runtime(crate::protocol::transcript::RuntimeState),
 }
 
 /// What a frame did, for a caller deciding what to redraw.
@@ -344,7 +351,7 @@ impl Transcripts {
         &mut self,
         agent_id: AgentId,
         rows: &[(Wpos, LogEvent)],
-    ) -> Option<rho_agents_client::fold::FoldDelta> {
+    ) -> Option<crate::fold::FoldDelta> {
         let fold = self.open.get_mut(&agent_id)?;
         let mut refolded = false;
         for (pos, event) in rows {
@@ -388,10 +395,10 @@ impl Transcripts {
 #[cfg(test)]
 mod tests {
     use rho_agent_types::{ChatSeq, MessageId, Role, UnixMs};
-    use rho_agents_client::protocol::worksets::{InputView, LogEvent};
-    use rho_agents_client::store::FrameSummary;
 
     use super::*;
+    use crate::protocol::worksets::{InputView, LogEvent};
+    use crate::store::FrameSummary;
 
     fn agent() -> AgentId {
         AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).expect("an agent id")
@@ -431,8 +438,8 @@ mod tests {
             .blocks
             .iter()
             .filter_map(|block| match &**block {
-                rho_agents_client::state::UiBlock::UserMessage { text }
-                | rho_agents_client::state::UiBlock::Delivered { text, .. } => Some(text.clone()),
+                crate::state::UiBlock::UserMessage { text }
+                | crate::state::UiBlock::Delivered { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -566,7 +573,7 @@ mod tests {
             Wpos(pos),
             LogEvent::Replied {
                 agent,
-                items: vec![rho_agents_client::protocol::transcript::Item::Text {
+                items: vec![crate::protocol::transcript::Item::Text {
                     text: text.to_owned(),
                     phase: None,
                 }],

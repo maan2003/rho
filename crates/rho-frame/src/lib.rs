@@ -53,8 +53,6 @@ pub mod system;
 mod text_search;
 pub mod thread;
 mod waiting;
-pub mod when;
-
 pub use command::{Command, Spelling};
 pub use commands::rank_spellings;
 pub use deal::dealer_policy_snapshot;
@@ -66,7 +64,7 @@ pub use minibuffer::{CancelHandler, Candidate, CandidateSource, SubmitHandler};
 pub use phone::{Layout, phone_editor_tap};
 pub use prefix::Row;
 pub use rho_agent_types::EndpointId;
-pub use rho_dealer::{Address, Addressed, Marks};
+pub use rho_dealer::{Address, Addressed, Marks, when};
 pub use surface::{AnySurface, CardHere, Mode, PhoneTool, Subject, Surface};
 pub use system::{
     AnySystem, Found, FoundText, FoundThread, Opening, Project, SearchPoint, System, TextPresenter,
