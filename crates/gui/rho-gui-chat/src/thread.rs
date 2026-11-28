@@ -472,7 +472,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         },
                         Editor {
                             editor,
-                            caret: typing,
+                            // Writing a private reply, the caret is there.
+                            caret: typing && open.is_none(),
                             class: if typing || cursor().is_none() { "draft here" } else { "draft" },
                         }
                     }
