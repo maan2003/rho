@@ -16259,6 +16259,7 @@ dependencies = [
  "rho-agent-hosts",
  "rho-db",
  "rho-gui2-chat",
+ "rho-gui2-content",
  "rho-gui2-frame",
  "rustls",
  "tokio",
@@ -16298,6 +16299,7 @@ dependencies = [
  "dioxus-native",
  "futures",
  "keyboard-types",
+ "parley",
  "url",
 ]
 

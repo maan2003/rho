@@ -15,7 +15,7 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
-use super::{HtmlBlock, IslandTarget, TargetAction};
+use super::{HtmlBlock, IslandLook, IslandTarget, TargetAction};
 
 /// The width an island is laid out at before its element is first
 /// painted, and the height `vh` units refer to: the user's screen, in
@@ -43,12 +43,14 @@ pub struct IslandHandle {
     mounted: Signal<Option<Rc<MountedData>>>,
 }
 
-/// Starts an island, once, for the component calling it.
+/// Starts an island, once, for the component calling it, in the
+/// [`IslandLook`] the app provides as a context.
 pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
     use_hook(|| {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        let look = consume_context::<IslandLook>();
         let viewport = Viewport::new(FIRST_WIDTH, WINDOW_HEIGHT, 1.0, ColorScheme::Dark);
-        let (control, mut updates) = spawn_island(block(), viewport, None);
+        let (control, mut updates) = spawn_island(block(), viewport, look);
         let shared = Rc::new(RefCell::new(Shared {
             control,
             frame: None,

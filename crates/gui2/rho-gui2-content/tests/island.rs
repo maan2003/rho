@@ -6,7 +6,16 @@ use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ClipboardError, ColorScheme, FileDialogFilter, ShellProvider, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use rho_gui2_content::island::{activate_target, island_document, island_targets};
-use rho_gui2_content::{HtmlBlock, TargetAction};
+use rho_gui2_content::{HtmlBlock, IslandLook, TargetAction};
+
+fn look() -> IslandLook {
+    IslandLook::new(
+        blitz_dom::FontContext::default(),
+        "Rho Font",
+        400,
+        ":root { --reading-surface: #222; --reading-text: #aaa; --editor-text: 15.5px; --row: 24px; }",
+    )
+}
 
 fn run(source: &str) -> ScriptDocument {
     let config = DocumentConfig {
@@ -17,6 +26,7 @@ fn run(source: &str) -> ScriptDocument {
         &HtmlBlock {
             source: source.to_owned(),
         },
+        &look(),
         config,
     );
     document.execute_scripts();
@@ -167,9 +177,10 @@ fn every_actionable_element_is_a_target_in_document_order() {
             .iter()
             .all(|target| target.rect.width > 0.0 && target.rect.height > 0.0)
     );
-    // The card is laid out at 200x40 below the 8 px body margin.
+    // The card is laid out at 200x40 at the island's left edge: the look
+    // takes the body margin away.
     let card = targets[1].rect;
-    assert_eq!((card.x, card.width, card.height), (8.0, 200.0, 40.0));
+    assert_eq!((card.x, card.width, card.height), (0.0, 200.0, 40.0));
 }
 
 #[test]
@@ -245,7 +256,7 @@ fn an_island_reaches_no_shell_even_when_the_app_passes_one() {
             </script>"#
             .to_owned(),
     };
-    let mut document = island_document(&block, config);
+    let mut document = island_document(&block, &look(), config);
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);
