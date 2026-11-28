@@ -33,6 +33,9 @@
 //! walks every agent asking what it is called. It answers what the user
 //! typed in the minibuffer, once per completion, and it is honest to say
 //! so here rather than to index it before anything is slow.
+//! `workset_agents` (and `workset_lead`, `scope_agents`, which read it)
+//! walks the map too: a workset's agents are asked for by the screens that
+//! show that workset, once per change, and an index waits until it is slow.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +79,26 @@ pub struct AgentFiling {
     /// `Property::Name` on the agent's own cell. `None` is an agent the
     /// user has not named, which reads as whatever the runtime titled it.
     pub name: Option<String>,
+}
+
+/// An agent as a thread names it: what mail knows of it, which the
+/// agents' directory answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Participant {
+    /// `name (eng-q9tz)`, or the bare id.
+    pub label: String,
+    /// Its short code, `eng-q9tz`: what tells two of a thread's agents
+    /// apart.
+    pub code: String,
+    pub runtime: Option<String>,
+    pub created_at: Option<rho_agent_types::UnixMs>,
+    /// `None` while its host has said nothing of it.
+    pub doing: Option<rho_agent_types::Doing>,
+    /// Why it stopped, in its host's words, while a failure stopped it.
+    pub stopped_because: Option<String>,
+    /// The agent that made it, for one another agent made: the user meets
+    /// its work in the thread of the work it helps.
+    pub parent: Option<AgentId>,
 }
 
 /// Uninterpreted chronology a view may read without folding the story
@@ -602,6 +625,47 @@ impl AgentMap {
     pub fn agent_place(&self, agent_id: AgentId) -> Option<rho_agent_types::Place> {
         self.agent_identity(agent_id).map(AgentIdentity::place)
     }
+    /// The agents of a workset, the one it started with first.
+    pub fn workset_agents(&self, workset: rho_agent_types::WorksetId) -> Vec<AgentId> {
+        let mut agents: Vec<_> = self
+            .agents
+            .keys()
+            .filter_map(|agent| Some((self.mirror.get(agent)?, *agent)))
+            .filter(|(mirrored, _)| mirrored.identity.entry.workset == workset)
+            .map(|(mirrored, agent)| (mirrored.identity.entry.created_at, agent))
+            .collect();
+        agents.sort();
+        agents.into_iter().map(|(_, agent)| agent).collect()
+    }
+
+    /// The agent the agent's workset is named after: the one it started
+    /// with.
+    pub fn workset_lead(&self, agent_id: AgentId) -> Option<AgentId> {
+        let workset = self.agent_workset(agent_id)?;
+        self.workset_agents(workset).first().copied()
+    }
+
+    /// The agent a scope's transcript is headed by, and every agent it
+    /// shows, the lead first; `None` while none is known.
+    pub fn scope_agents(&self, scope: crate::transcripts::Scope) -> Option<(AgentId, Vec<AgentId>)> {
+        let agents = match scope {
+            crate::transcripts::Scope::Workset(workset) => self.workset_agents(workset),
+            crate::transcripts::Scope::Agent(agent) => self
+                .mirrored(agent)
+                .map(|_| vec![agent])
+                .unwrap_or_default(),
+        };
+        Some((*agents.first()?, agents))
+    }
+
+    /// The workset a scope is the work of.
+    pub fn scope_workset(&self, scope: crate::transcripts::Scope) -> Option<rho_agent_types::WorksetId> {
+        match scope {
+            crate::transcripts::Scope::Workset(workset) => Some(workset),
+            crate::transcripts::Scope::Agent(agent) => self.agent_workset(agent),
+        }
+    }
+
     /// The workset the agent is in.
     pub fn agent_workset(&self, agent_id: AgentId) -> Option<rho_agent_types::WorksetId> {
         self.agent_identity(agent_id)
@@ -636,6 +700,42 @@ impl AgentMap {
     pub fn agent_last_active(&self, agent_id: AgentId) -> Option<rho_agent_types::UnixMs> {
         self.last_active.get(&agent_id).copied()
     }
+    /// What a thread of the host with this identity calls `agent` and
+    /// what it is doing, and `None` once the agent is gone. A host not
+    /// attached keeps every agent of its threads, by id, saying nothing
+    /// of what they do.
+    pub fn participant(&self, endpoint: EndpointId, agent: AgentId) -> Option<Participant> {
+        let attached = self
+            .hosts()
+            .map(|(host, _)| host)
+            .find(|host| self.host_endpoint(*host) == Some(endpoint));
+        let Some(host) = attached else {
+            return Some(Participant {
+                label: agent.encoded(),
+                code: agent.encoded(),
+                runtime: None,
+                created_at: None,
+                doing: None,
+                stopped_because: None,
+                parent: None,
+            });
+        };
+        let entry = self.mirrored(agent).filter(|entry| entry.host == host)?;
+        let heard = self.agent_facts(agent).runtime;
+        Some(Participant {
+            label: self.agent_display_label(agent),
+            code: self.agent_code(agent),
+            runtime: Some(entry.identity.entry.spec.runtime_label()),
+            created_at: Some(entry.identity.entry.created_at),
+            doing: heard.as_ref().map(Heard::doing),
+            stopped_because: heard
+                .as_ref()
+                .and_then(Heard::stopped_because)
+                .map(str::to_owned),
+            parent: entry.identity.parent(),
+        })
+    }
+
     /// What the host last said of the agent; nothing for an agent the
     /// directory has not named.
     pub fn agent_facts(&self, agent_id: AgentId) -> AgentFacts {

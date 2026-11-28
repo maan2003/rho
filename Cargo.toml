@@ -42,6 +42,7 @@ members = [
   "crates/gui2/rho-gui2-chat",
   "crates/gui2/rho-gui2-content",
   "crates/gui2/rho-gui2-editor",
+  "crates/gui2/rho-gui2-desk",
   "crates/gui2/rho-gui2-frame",
   "crates/gui2/rho-gui2-raw",
   "crates/json-stream",

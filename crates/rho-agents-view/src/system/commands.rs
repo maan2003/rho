@@ -124,7 +124,7 @@ impl AgentsSystem {
     pub(super) fn here(&self, point: &Point, cx: &App) -> Here {
         let known = |agent: &AgentId| self.registry.mirrored(*agent).is_some();
         let scope = Scope::from_address(&point.surface)
-            .and_then(|scope| Some((scope, self.scope_agents(scope)?.1)));
+            .and_then(|scope| Some((scope, self.registry.scope_agents(scope)?.1)));
         let tool_owner = AgentAddress::from_address(&point.surface)
             .map(|at| at.agent)
             .filter(known);
@@ -153,7 +153,7 @@ impl AgentsSystem {
             &subject,
             self.written_at(point, cx),
             members,
-            |agent| self.lead_of(agent).unwrap_or(agent),
+            |agent| self.registry.workset_lead(agent).unwrap_or(agent),
         )
     }
 
@@ -198,7 +198,7 @@ impl AgentsSystem {
     fn every_workset(&self) -> Vec<AgentId> {
         let mut leads = Vec::new();
         for agent in self.every_agent() {
-            if let Some(lead) = self.lead_of(agent)
+            if let Some(lead) = self.registry.workset_lead(agent)
                 && !leads.contains(&lead)
             {
                 leads.push(lead);
@@ -241,7 +241,7 @@ impl AgentsSystem {
         let agents = self
             .registry
             .agent_workset(lead)
-            .map_or(1, |workset| self.workset_agents(workset).len());
+            .map_or(1, |workset| self.registry.workset_agents(workset).len());
         if agents > 1 {
             description.push(format!("{agents} agents"));
         }
@@ -687,7 +687,7 @@ impl AgentsSystem {
             working(
                 &OPEN_THREAD,
                 Rc::new(|system, agent, frame, window, cx| {
-                    let lead = system.read(cx).lead_of(agent).unwrap_or(agent);
+                    let lead = system.read(cx).registry.workset_lead(agent).unwrap_or(agent);
                     match system.read(cx).agent_thread(lead, cx) {
                         Some(thread) => frame.open(thread.address(), window, cx),
                         None => frame.echo("the work has no thread", StyleClass::SystemInfo, cx),
@@ -768,7 +768,7 @@ fn filter(
             Scope::Workset(workset),
             Candidate {
                 value: WHOLE.to_owned(),
-                description: match system.workset_agents(workset).len() {
+                description: match system.registry.workset_agents(workset).len() {
                     1 => "1 agent".to_owned(),
                     agents => format!("{agents} agents"),
                 },
@@ -776,12 +776,12 @@ fn filter(
         )];
         choices.extend(
             system
-                .workset_agents(workset)
+                .registry.workset_agents(workset)
                 .into_iter()
                 .map(|agent| (Scope::Agent(agent), system.agent_candidate(agent, cx))),
         );
         let current = Scope::from_address(frame.current_address())
-            .filter(|scope| system.scope_workset(*scope) == Some(workset));
+            .filter(|scope| system.registry.scope_workset(*scope) == Some(workset));
         (Rc::new(choices), current)
     };
     let offered = choices.clone();

@@ -15740,6 +15740,7 @@ dependencies = [
  "bytes",
  "camino",
  "futures",
+ "json-stream",
  "prefix-id",
  "redb",
  "rho-agent-hosts",
@@ -15749,6 +15750,7 @@ dependencies = [
  "rho-dealer",
  "rho-rpc",
  "senax-encoder",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -15864,6 +15866,7 @@ dependencies = [
  "release_channel",
  "rho-agent-hosts",
  "rho-agent-types",
+ "rho-agents-client",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -16296,6 +16299,32 @@ dependencies = [
  "futures",
  "keyboard-types",
  "url",
+]
+
+[[package]]
+name = "rho-gui2-desk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "blitz-dom",
+ "clap",
+ "dioxus-native",
+ "futures",
+ "jiff",
+ "kurbo",
+ "peniko",
+ "rho-agent-hosts",
+ "rho-agents-client",
+ "rho-chat",
+ "rho-db",
+ "rho-dealer",
+ "rho-gui2-frame",
+ "rho-ledger",
+ "rustls",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

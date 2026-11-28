@@ -84,7 +84,7 @@ impl TranscriptSurface {
     /// their last good step, as its marker.
     fn page_heading(&self, cx: &App) -> Heading {
         let system = self.system.read(cx);
-        let Some((shown, _)) = system.scope_agents(self.scope) else {
+        let Some((shown, _)) = system.registry.scope_agents(self.scope) else {
             return Heading::default();
         };
         let runtime = system
@@ -114,7 +114,7 @@ impl TranscriptSurface {
     /// failing outweighs the rest working.
     fn activity(&self, cx: &App) -> Option<Activity> {
         let system = self.system.read(cx);
-        let (_, agents) = system.scope_agents(self.scope)?;
+        let (_, agents) = system.registry.scope_agents(self.scope)?;
         agents
             .into_iter()
             .filter_map(|agent| system.registry().agent_facts(agent).runtime)

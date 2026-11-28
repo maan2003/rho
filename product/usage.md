@@ -38,6 +38,10 @@ keys:
 - `space` (`f` places, `u` undo), `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
 starts: `Check what is left`
 
+## rule a host that cannot answer is named
+status: clarification needed · should a host's failed answer go to the echo line, or into the chart's words?
+when an attached host answers a chart's question with an error, then the echo line names the host and what went wrong, such as `lab: no such method`, and the chart shows what the other hosts answered.
+
 ## flow Check what is left
 runs: 2 a week
 day: Keep the work moving.
