@@ -1,11 +1,14 @@
 //! What the window shows of the mail, read from the [`Mailbox`]: the
 //! threads to pick from, and one thread's messages top to bottom.
 
-use rho_agent_types::{Address, Message, Revision, ThreadWork, UnixMs, Voice, content_text};
+use rho_agent_types::{
+    Address, AgentId, EndpointId, Message, Revision, ThreadWork, UnixMs, Voice, content_text,
+};
 use rho_chat::ThreadId;
 use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
 use rho_chat::outbox::OutgoingState;
+use rho_chat::voices::{short_tag, voices};
 
 /// One thread in the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +18,7 @@ pub struct ThreadRow {
     /// Its project's address: the project's name, with the host's when
     /// another host has a project of that name.
     pub project: String,
-    /// When anything in it was last written.
+    /// When anything in it was last written: the order, never shown.
     pub latest: UnixMs,
     pub work: Option<ThreadWork>,
 }
@@ -82,28 +85,73 @@ pub enum Standing {
 pub struct Shown {
     /// Stable across refreshes: the message id, or the local copy's time.
     pub key: String,
-    pub author: String,
+    /// The message it is, for what another system opens from it; `None`
+    /// for a reply still on its way.
+    pub id: Option<ThreadId>,
+    /// The quiet name line above it, when it has one: a third voice, or
+    /// one of several agents' live messages (`rho_chat::voices`).
+    pub voice: Option<String>,
     pub mine: bool,
+    /// rho's own word on the thread, such as `rho · stopped`.
+    pub system: bool,
+    /// When the user sent it, for a reply on its way: it reads as sent,
+    /// and turns quiet once the host is slow to have it.
     pub at: UnixMs,
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
     pub standing: Standing,
 }
 
+/// What the agents system says an agent of a host is called: its short
+/// code (`eng-b8os`) and its label (`name (eng-b8os)`), or `None` when it
+/// does not know the agent.
+pub type Participants<'a> = &'a dyn Fn(EndpointId, AgentId) -> Option<(String, String)>;
+
 /// A thread's head and its messages in reading order, the user's unsent
-/// replies last. Deleted messages and flashes are not shown.
-pub fn thread(mailbox: &Mailbox, id: ThreadId) -> Option<(String, Vec<Shown>)> {
+/// replies last, with how far the thread reads: the newest version shown,
+/// which a reply settles through. Deleted messages and flashes are not
+/// shown.
+pub fn thread(
+    mailbox: &Mailbox,
+    id: ThreadId,
+    participants: Participants,
+) -> Option<(String, Vec<Shown>, u64)> {
     let chat = mailbox.chat(id.host)?;
     let name = chat.name(id.message)?;
-    let mut shown: Vec<Shown> = chat
+    let order: Vec<&Message> = chat
         .reading_order(id.message)
         .filter(|mail| mail.voice != Voice::Flash && mail.revision != Revision::Deleted)
-        .map(logged)
+        .collect();
+    let tag = |agent: AgentId| {
+        let code = agent.encoded();
+        participants(id.host, agent)
+            .map(|(tag, _)| tag)
+            .filter(|tag| *tag != code)
+            .unwrap_or_else(|| short_tag(&code))
+    };
+    let named = |agent: AgentId| {
+        let code = agent.encoded();
+        participants(id.host, agent)
+            .map(|(_, label)| label)
+            .filter(|label| *label != code && !label.trim().is_empty())
+            .unwrap_or_else(|| tag(agent))
+    };
+    let mut voices = voices(&order, tag, named);
+    let through = order
+        .iter()
+        .map(|mail| mail.version().0.0)
+        .max()
+        .unwrap_or_default();
+    let mut shown: Vec<Shown> = order
+        .iter()
+        .map(|mail| logged(id, mail, voices.remove(&mail.id)))
         .collect();
     shown.extend(mailbox.local_in(id).into_iter().map(|outgoing| Shown {
         key: format!("local-{}", outgoing.at.0),
-        author: "you".to_owned(),
+        id: None,
+        voice: None,
         mine: true,
+        system: false,
         at: outgoing.at,
         text: content_text(&outgoing.content),
         standing: match &outgoing.state {
@@ -111,20 +159,24 @@ pub fn thread(mailbox: &Mailbox, id: ThreadId) -> Option<(String, Vec<Shown>)> {
             OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
         },
     }));
-    Some((name, shown))
+    Some((name, shown, through))
 }
 
-fn logged(mail: &Message) -> Shown {
-    let author = match mail.from {
-        Address::User => "you".to_owned(),
-        Address::Agent(agent) => agent.encoded(),
-        Address::System { stop, .. } => format!("rho · {}", stop.word()),
-        Address::StartFailed => "rho · start failed".to_owned(),
+fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
+    let (voice, system) = match mail.from {
+        Address::System { stop, .. } => (Some(format!("rho · {}", stop.word())), true),
+        Address::StartFailed => (Some("rho · start failed".to_owned()), true),
+        Address::User | Address::Agent(_) => (voice, false),
     };
     Shown {
         key: format!("m{}", mail.id.0.0),
-        author,
+        id: Some(ThreadId {
+            host: thread.host,
+            message: mail.id,
+        }),
+        voice,
         mine: mail.from == Address::User,
+        system,
         at: mail.at,
         text: content_text(&mail.content),
         standing: match mail.revision {
@@ -223,7 +275,7 @@ mod tests {
         assert_eq!(names, ["older thread", "newer thread"]);
         assert_eq!(rows[0].latest, UnixMs(10_000));
         assert_eq!(rows[0].project, "reef");
-        let (name, shown) = thread(&mailbox, rows[0].id).unwrap();
+        let (name, shown, _) = thread(&mailbox, rows[0].id, &|_, _| None).unwrap();
         assert_eq!(name, "older thread");
         let texts: Vec<_> = shown.iter().map(|shown| shown.text.as_str()).collect();
         assert_eq!(

@@ -111,6 +111,7 @@ pub fn app() -> Element {
             .map(|(_, (_, shown))| shown.iter().map(|shown| shown.key.clone()).collect())
             .unwrap_or_default();
         move |event: KeyboardEvent| {
+            println!("KEY {:?}", event.key());
             if keys() != Keys::Page {
                 return;
             }
