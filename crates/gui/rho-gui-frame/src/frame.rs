@@ -144,6 +144,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let mut recent = frame.recent;
         recent.set(places);
         frame.keep_heres();
+        crate::pairing::ask_first(frame);
         for spec in start.hosts {
             frame.attach(spec);
         }
@@ -624,6 +625,7 @@ impl Frame {
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
+        commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
         }
@@ -885,10 +887,16 @@ impl Frame {
         match event.key() {
             Key::Named(NamedKey::Escape) => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Character(c) if ctrl && c == "g" => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Named(NamedKey::Enter) => {
@@ -905,7 +913,13 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = format!("{} ", answer.text);
+                    open.line = if open.prompt.completes_last_word {
+                        let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
+                        format!("{}{} ", &open.line[..kept], answer.text)
+                    } else {
+                        format!("{} ", answer.text)
+                    };
+                    open.chosen = 0;
                 }
             }
             Key::Named(NamedKey::Backspace) => {
@@ -1025,6 +1039,8 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::hosts::ATTACH_HOST,
     &crate::hosts::DETACH_HOST,
     &crate::hosts::LIST_HOSTS,
+    &crate::pairing::PAIR_DEVICE,
+    &crate::pairing::SHOW_SECRET_PHRASE,
 ];
 
 fn own_commands() -> Vec<Command> {
