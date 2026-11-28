@@ -12,24 +12,23 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-client = [
-  "dep:anyhow",
-  "dep:futures",
-  "dep:gpui",
-  "dep:rho-agent-hosts",
-  "dep:settings",
-  "dep:theme",
-  "dep:theme_settings",
-]
+# What any window needs, without gpui: the dial, the viewport, the
+# palette.
+client = ["dep:anyhow", "dep:futures", "dep:rho-agent-hosts"]
 
-# The terminals as the frame shows them: the surface and its keys.
+# The terminals as rho-gui's frame shows them: the gpui surface and its
+# keys.
 ui = [
   "client",
   "dep:editor",
+  "dep:gpui",
   "dep:language",
   "dep:multi_buffer",
   "dep:rho-frame",
   "dep:rho-window",
+  "dep:settings",
+  "dep:theme",
+  "dep:theme_settings",
 ]
 
 [dependencies]
