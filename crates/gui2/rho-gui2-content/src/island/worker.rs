@@ -12,13 +12,15 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyrender::Scene;
-use blitz_dom::{Document as _, DocumentConfig, FontContext};
+use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::events::UiEvent;
 use blitz_traits::shell::Viewport;
 use blitz_vibey_script::ScriptDocument;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
-use super::{HtmlBlock, IslandTarget, activate_target, island_document, island_targets};
+use super::{
+    HtmlBlock, IslandLook, IslandTarget, activate_target, island_document, island_targets,
+};
 
 /// The longest one job of an island's worker may take before the island is
 /// dropped.
@@ -86,12 +88,12 @@ impl IslandControl {
 
 /// Starts `block` on a worker thread. `viewport` is the first size (the
 /// element's width; the window's height, which `vh` units refer to) and
-/// `font_ctx` the fonts the window lays text out with. Updates arrive on
-/// the receiver; it ends when the worker ends.
+/// `look` the window's fonts and the look the document starts from.
+/// Updates arrive on the receiver; it ends when the worker ends.
 pub fn spawn_island(
     block: HtmlBlock,
     viewport: Viewport,
-    font_ctx: Option<FontContext>,
+    look: IslandLook,
 ) -> (IslandControl, UnboundedReceiver<IslandUpdate>) {
     let (requests, incoming) = mpsc::channel();
     let (updates, receiver) = unbounded();
@@ -109,7 +111,7 @@ pub fn spawn_island(
         // Layout and the script engine recurse; give them a main thread's
         // stack.
         .stack_size(8 << 20)
-        .spawn(move || run(block, viewport, font_ctx, incoming, updates, busy))
+        .spawn(move || run(block, viewport, look, incoming, updates, busy))
         .expect("the OS starts a thread");
 
     (IslandControl { requests }, receiver)
@@ -184,7 +186,7 @@ struct Worker {
 fn run(
     block: HtmlBlock,
     viewport: Viewport,
-    font_ctx: Option<FontContext>,
+    look: IslandLook,
     requests: mpsc::Receiver<Request>,
     updates: UnboundedSender<IslandUpdate>,
     busy: Arc<Busy>,
@@ -192,11 +194,10 @@ fn run(
     busy.start();
     let config = DocumentConfig {
         viewport: Some(viewport.clone()),
-        font_ctx,
         ..Default::default()
     };
     // Timers are driven from here: no thread of the engine's own.
-    let mut document = island_document(&block, config).without_timer_thread();
+    let mut document = island_document(&block, &look, config).without_timer_thread();
     document.execute_scripts();
     let mut worker = Worker {
         document,
