@@ -86,6 +86,7 @@ fn run() -> Result<()> {
                 rho_gui2_desk::make,
                 rho_gui2_raw::make,
                 rho_gui2_agents::make,
+                rho_gui2_notes::make,
             ],
             hosts,
             first: Address::new(DESK, ""),

@@ -34,6 +34,12 @@ pub trait ShellProvider: Send + Sync + 'static {
         let _ = text;
         Err(ClipboardError)
     }
+    /// Put `bytes` on the clipboard as data of the MIME type `mime`, such as an
+    /// `image/png`. A provider that cannot hold that type returns an error.
+    fn set_clipboard_data(&self, mime: &str, bytes: Vec<u8>) -> Result<(), ClipboardError> {
+        let _ = (mime, bytes);
+        Err(ClipboardError)
+    }
     fn open_file_dialog(
         &self,
         multiple: bool,

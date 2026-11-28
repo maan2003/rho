@@ -33,6 +33,7 @@ rho-gui2-chat.workspace = true
 rho-gui2-content.workspace = true
 rho-gui2-desk.workspace = true
 rho-gui2-frame.workspace = true
+rho-gui2-notes.workspace = true
 rho-gui2-raw.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
