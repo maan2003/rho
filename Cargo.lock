@@ -16260,6 +16260,7 @@ dependencies = [
  "rho-db",
  "rho-gui2-chat",
  "rho-gui2-frame",
+ "rho-gui2-notes",
  "rustls",
  "tokio",
  "tracing",
@@ -16356,6 +16357,23 @@ dependencies = [
  "rho-ledger",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "rho-gui2-notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dioxus-native",
+ "jiff",
+ "rho-db",
+ "rho-dealer",
+ "rho-gui2-editor",
+ "rho-gui2-frame",
+ "rho-ledger",
+ "rho-notes",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
