@@ -10,14 +10,14 @@ use gpui::{
 };
 use language::Point;
 use multi_buffer::MultiBufferOffset;
-use rho_agents_client::{now_ms, usage};
+use rho_agents_client::{charts, now_ms};
 use rho_chat::ui::sheet::{self, Heading};
 use rho_frame::{Addressed as _, Surface};
 use text::Bias;
 use theme::ActiveTheme as _;
 
 use super::paint::{self, Summary};
-use super::{Chart, UsageChart, UsageMoved};
+use super::{UsageChart, UsageMoved};
 use crate::system::AgentsSystem;
 
 gpui::actions!(
@@ -122,48 +122,12 @@ impl UsageSurface {
     /// width, or the words that stand in the picture's place when there is
     /// nothing to draw.
     fn summary(&self, system: &AgentsSystem) -> Result<Summary, String> {
-        let now = now_ms();
-        let days = self.chart.days.count();
-        let columns = self.columns;
-        let waiting = || match system.attached_hosts() {
-            0 => "no agent host is attached".to_owned(),
-            _ => "waiting for the agent hosts' answer".to_owned(),
+        let answers = charts::Answers {
+            quota: system.quota_history(),
+            usage: system.usage(),
+            attached_hosts: system.attached_hosts(),
         };
-        let empty_spend = || format!("nothing spent in the last {days} days");
-        let summary = match self.chart.chart {
-            Chart::RateLimit => {
-                let (series, active) = system.quota_history().ok_or_else(waiting)?;
-                if series.iter().all(|series| series.points.is_empty()) {
-                    return Err("no account has reported its allowance yet".to_owned());
-                }
-                Summary::Quota(usage::quota_summary(&series, &active, days, now, columns))
-            }
-            Chart::ModelCost => Summary::Cost(usage::cost_summary(
-                &system.usage().spend(self.chart).ok_or_else(waiting)?,
-                days,
-                now,
-                columns,
-            )),
-            Chart::UsageShare => Summary::Share(usage::share_summary(
-                &system.usage().spend(self.chart).ok_or_else(waiting)?,
-                days,
-                now,
-                columns,
-            )),
-            Chart::AgentCost => Summary::AgentCost(usage::agent_cost_summary(
-                &system
-                    .usage()
-                    .agent_cost(self.chart.days)
-                    .ok_or_else(waiting)?,
-                days,
-                now,
-                columns,
-            )),
-        };
-        if !matches!(summary, Summary::Quota(_)) && !summary.has_picture() {
-            return Err(empty_spend());
-        }
-        Ok(summary)
+        charts::summarize(self.chart, &answers, now_ms(), self.columns)
     }
 
     /// Reduce what the system holds to the chart's width, write the header
@@ -185,31 +149,7 @@ impl UsageSurface {
     /// colour stands for — everything that is words rather than picture.
     /// The point goes to the answer, the first row after the title.
     fn write_header(&mut self, summary: Result<&Summary, &str>, cx: &mut Context<Self>) {
-        let mut lines = vec![format!(
-            "{} · last {} days",
-            self.chart.chart.title(),
-            self.chart.days.count()
-        )];
-        match summary {
-            Ok(Summary::Cost(cost)) => lines.push(format!(
-                "{} estimated API cost · {} request{}{}",
-                usage::dollars(cost.total),
-                cost.requests,
-                if cost.requests == 1 { "" } else { "s" },
-                paint::backfill_note(cost.approximate)
-            )),
-            Ok(Summary::Share(share)) => lines.push(format!(
-                "taller means more work · {} request{}{}",
-                share.requests,
-                if share.requests == 1 { "" } else { "s" },
-                paint::backfill_note(share.approximate)
-            )),
-            Ok(Summary::AgentCost(_)) => {
-                lines.push("estimated API cost per agent over a week".to_owned());
-            }
-            Ok(Summary::Quota(_)) => {}
-            Err(words) => lines.push(words.to_owned()),
-        }
+        let lines = charts::header(self.chart, summary);
         let mut text = lines.join("\n");
         let legend = summary.map_or(&[][..], Summary::legend);
         let mut entries = Vec::new();
