@@ -33,6 +33,9 @@
 //! walks every agent asking what it is called. It answers what the user
 //! typed in the minibuffer, once per completion, and it is honest to say
 //! so here rather than to index it before anything is slow.
+//! `workset_agents` (and `workset_lead`, `scope_agents`, which read it)
+//! walks the map too: a workset's agents are asked for by the screens that
+//! show that workset, once per change, and an index waits until it is slow.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -622,6 +625,47 @@ impl AgentMap {
     pub fn agent_place(&self, agent_id: AgentId) -> Option<rho_agent_types::Place> {
         self.agent_identity(agent_id).map(AgentIdentity::place)
     }
+    /// The agents of a workset, the one it started with first.
+    pub fn workset_agents(&self, workset: rho_agent_types::WorksetId) -> Vec<AgentId> {
+        let mut agents: Vec<_> = self
+            .agents
+            .keys()
+            .filter_map(|agent| Some((self.mirror.get(agent)?, *agent)))
+            .filter(|(mirrored, _)| mirrored.identity.entry.workset == workset)
+            .map(|(mirrored, agent)| (mirrored.identity.entry.created_at, agent))
+            .collect();
+        agents.sort();
+        agents.into_iter().map(|(_, agent)| agent).collect()
+    }
+
+    /// The agent the agent's workset is named after: the one it started
+    /// with.
+    pub fn workset_lead(&self, agent_id: AgentId) -> Option<AgentId> {
+        let workset = self.agent_workset(agent_id)?;
+        self.workset_agents(workset).first().copied()
+    }
+
+    /// The agent a scope's transcript is headed by, and every agent it
+    /// shows, the lead first; `None` while none is known.
+    pub fn scope_agents(&self, scope: crate::transcripts::Scope) -> Option<(AgentId, Vec<AgentId>)> {
+        let agents = match scope {
+            crate::transcripts::Scope::Workset(workset) => self.workset_agents(workset),
+            crate::transcripts::Scope::Agent(agent) => self
+                .mirrored(agent)
+                .map(|_| vec![agent])
+                .unwrap_or_default(),
+        };
+        Some((*agents.first()?, agents))
+    }
+
+    /// The workset a scope is the work of.
+    pub fn scope_workset(&self, scope: crate::transcripts::Scope) -> Option<rho_agent_types::WorksetId> {
+        match scope {
+            crate::transcripts::Scope::Workset(workset) => Some(workset),
+            crate::transcripts::Scope::Agent(agent) => self.agent_workset(agent),
+        }
+    }
+
     /// The workset the agent is in.
     pub fn agent_workset(&self, agent_id: AgentId) -> Option<rho_agent_types::WorksetId> {
         self.agent_identity(agent_id)

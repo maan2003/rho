@@ -274,7 +274,7 @@ impl AgentsSystem {
     /// it joined none, as a child does.
     fn work_name(&self, agent: AgentId, cx: &App) -> WorkName {
         let thread = self.agent_thread(agent, cx).or_else(|| {
-            self.lead_of(agent)
+            self.registry.workset_lead(agent)
                 .filter(|lead| *lead != agent)
                 .and_then(|lead| self.agent_thread(lead, cx))
         });
@@ -315,7 +315,7 @@ impl AgentsSystem {
 
     /// The project whose standing agent leads the agent's workset.
     fn standing_project(&self, agent: AgentId, cx: &App) -> Option<ThreadId> {
-        let lead = self.lead_of(agent).unwrap_or(agent);
+        let lead = self.registry.workset_lead(agent).unwrap_or(agent);
         let host = self
             .registry
             .host_endpoint(self.registry.mirrored(lead)?.host)?;
@@ -340,7 +340,7 @@ impl AgentsSystem {
     fn shares_workset(&self, agent: AgentId) -> bool {
         self.registry
             .agent_workset(agent)
-            .is_some_and(|workset| self.workset_agents(workset).len() > 1)
+            .is_some_and(|workset| self.registry.workset_agents(workset).len() > 1)
     }
 
     fn host_label(&self, agent: AgentId) -> String {
@@ -411,7 +411,7 @@ impl AgentsSystem {
                     .surfaces
                     .iter()
                     .filter(|(scope, _)| {
-                        self.scope_agents(**scope)
+                        self.registry.scope_agents(**scope)
                             .is_some_and(|(_, agents)| agents.contains(&agent_id))
                     })
                     .map(|(_, surface)| surface.clone())
@@ -461,49 +461,6 @@ impl AgentsSystem {
         }
     }
 
-    /// The agents of a workset, the one it started with first.
-    fn workset_agents(&self, workset: WorksetId) -> Vec<AgentId> {
-        let mut agents: Vec<_> = self
-            .registry
-            .known_agents()
-            .copied()
-            .filter(|agent| self.registry.agent_workset(*agent) == Some(workset))
-            .filter_map(|agent| {
-                let created = self.registry.mirrored(agent)?.identity.entry.created_at;
-                Some((created, agent))
-            })
-            .collect();
-        agents.sort();
-        agents.into_iter().map(|(_, agent)| agent).collect()
-    }
-
-    /// The agent a workset is named after: the one it started with.
-    fn lead_of(&self, agent: AgentId) -> Option<AgentId> {
-        let workset = self.registry.agent_workset(agent)?;
-        self.workset_agents(workset).first().copied()
-    }
-
-    /// The agent a scope's transcript is headed by, and every agent it
-    /// shows, the lead first; `None` while none is known.
-    fn scope_agents(&self, scope: Scope) -> Option<(AgentId, Vec<AgentId>)> {
-        let agents = match scope {
-            Scope::Workset(workset) => self.workset_agents(workset),
-            Scope::Agent(agent) => self
-                .registry
-                .mirrored(agent)
-                .map(|_| vec![agent])
-                .unwrap_or_default(),
-        };
-        Some((*agents.first()?, agents))
-    }
-
-    fn scope_workset(&self, scope: Scope) -> Option<WorksetId> {
-        match scope {
-            Scope::Workset(workset) => Some(workset),
-            Scope::Agent(agent) => self.registry.agent_workset(agent),
-        }
-    }
-
     /// Lands a frame on an agent's transcript and shows what moved on
     /// every screen of it.
     fn land(&mut self, agent: AgentId, frame: TranscriptFrame, cx: &mut Context<Self>) {
@@ -521,7 +478,7 @@ impl AgentsSystem {
         let (Some(model), Some(state), Some((lead, _))) = (
             self.models.get(&scope),
             self.transcripts.view(&scope),
-            self.scope_agents(scope),
+            self.registry.scope_agents(scope),
         ) else {
             return;
         };
@@ -601,7 +558,7 @@ impl AgentsSystem {
             return;
         };
         for (scope, model) in &self.models {
-            let Some((lead, _)) = self.scope_agents(*scope) else {
+            let Some((lead, _)) = self.registry.scope_agents(*scope) else {
                 continue;
             };
             if self.registry.host_of_agent(lead) != Some(host) || !self.surfaces.contains_key(scope)
@@ -675,7 +632,7 @@ impl AgentsSystem {
         self.registry.forget_agents(&agents);
         let emptied: BTreeSet<WorksetId> = worksets
             .into_iter()
-            .filter(|workset| self.workset_agents(*workset).is_empty())
+            .filter(|workset| self.registry.workset_agents(*workset).is_empty())
             .collect();
         let gone = |scope: &Scope| match scope {
             Scope::Agent(agent) => agents.contains(agent),
@@ -713,7 +670,7 @@ impl AgentsSystem {
     fn refresh_views(&mut self, cx: &mut Context<Self>) {
         let scopes: Vec<Scope> = self.models.keys().copied().collect();
         for scope in scopes {
-            let Some((lead, agents)) = self.scope_agents(scope) else {
+            let Some((lead, agents)) = self.registry.scope_agents(scope) else {
                 continue;
             };
             for agent in &agents {
@@ -734,7 +691,7 @@ impl AgentsSystem {
         let open: BTreeSet<AgentId> = self
             .surfaces
             .keys()
-            .filter_map(|scope| self.scope_agents(*scope))
+            .filter_map(|scope| self.registry.scope_agents(*scope))
             .flat_map(|(_, agents)| agents)
             .collect();
         self.client.follow(open.clone());
@@ -794,7 +751,7 @@ impl AgentsSystem {
             return model.clone();
         }
         let link = self
-            .scope_agents(scope)
+            .registry.scope_agents(scope)
             .and_then(|(lead, _)| self.agents_for(lead))
             .unwrap_or_else(AgentsLink::detached);
         let model = cx.new(|cx| AgentModel::new(link, cx));
@@ -805,7 +762,7 @@ impl AgentsSystem {
                     && this.models.get(&scope) == Some(&model)
                 {
                     this.sync(scope, FrameSummary::nothing(), cx);
-                    if let Some((lead, _)) = this.scope_agents(scope) {
+                    if let Some((lead, _)) = this.registry.scope_agents(scope) {
                         this.refresh_mail_labels(scope, lead, &model, cx);
                     }
                     this.ensure_timer(cx);
@@ -821,7 +778,7 @@ impl AgentsSystem {
     /// since shown.
     fn loaded_model(&mut self, scope: Scope, cx: &mut Context<Self>) -> Entity<AgentModel> {
         let model = self.model(scope, cx);
-        let Some((lead, agents)) = self.scope_agents(scope) else {
+        let Some((lead, agents)) = self.registry.scope_agents(scope) else {
             return model;
         };
         for agent in &agents {
@@ -1323,7 +1280,7 @@ impl System for AgentsSystem {
             }
         };
         if let Some(scope @ Scope::Workset(_)) = Scope::from_address(address) {
-            return match self.scope_agents(scope) {
+            return match self.registry.scope_agents(scope) {
                 Some(_) => Opening::Surface(self.open_transcript(scope, window, cx)),
                 None => unknown(),
             };
@@ -1448,7 +1405,7 @@ impl System for AgentsSystem {
             return Some((chart.title(), "usage".to_owned()));
         }
         if let Some(scope @ Scope::Workset(_)) = Scope::from_address(address) {
-            let (lead, _) = self.scope_agents(scope)?;
+            let (lead, _) = self.registry.scope_agents(scope)?;
             return Some(self.work_label(lead, cx));
         }
         let at = AgentAddress::from_address(address)?;
@@ -1469,7 +1426,7 @@ impl System for AgentsSystem {
     /// host; a workset's on its lead's.
     fn host(&self, address: &Address, _cx: &App) -> Option<HostId> {
         let agent = match Scope::from_address(address) {
-            Some(scope) => self.scope_agents(scope)?.0,
+            Some(scope) => self.registry.scope_agents(scope)?.0,
             None => AgentAddress::from_address(address)?.agent,
         };
         self.registry.host_of_agent(agent)
@@ -1479,10 +1436,10 @@ impl System for AgentsSystem {
     /// thread its work is for (or of the project its lead stands for).
     fn project(&self, address: &Address, cx: &App) -> Option<rho_frame::Project> {
         let agent = match Scope::from_address(address) {
-            Some(scope) => self.scope_agents(scope)?.0,
+            Some(scope) => self.registry.scope_agents(scope)?.0,
             None => AgentAddress::from_address(address)?.agent,
         };
-        let lead = self.lead_of(agent).unwrap_or(agent);
+        let lead = self.registry.workset_lead(agent).unwrap_or(agent);
         let thread = self
             .standing_project(lead, cx)
             .or_else(|| self.agent_thread(lead, cx))?;
