@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Result, bail};
+use rho_dealer::Addressed;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,6 +26,24 @@ impl FromStr for PageId {
         )?))
     }
 }
+
+/// `page:<uuid>`: the page id the extension minted, as it says it
+/// (`SPEC-page-addresses`).
+impl Addressed for PageId {
+    const KIND: &'static str = "page";
+
+    fn rest(&self) -> String {
+        self.0.hyphenated().to_string()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        let id = uuid::Uuid::try_parse(rest).ok()?;
+        // One page, one text: two addresses are the same thing only when
+        // their text is.
+        (id.hyphenated().to_string() == rest).then_some(Self(id))
+    }
+}
+
 
 /// Browser-owned metadata returned when the extension creates or lists a page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
