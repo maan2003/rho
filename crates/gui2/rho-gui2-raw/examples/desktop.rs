@@ -15,16 +15,13 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use dioxus_native::prelude::*;
-use dioxus_native::{Config, CustomWidgetAttr, LogicalSize, WindowAttributes};
+use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_desktop_media::FrameKind;
 use rho_desktop_media::codec::{Decoder, Encoder};
 use rho_desktop_proto::FrameId;
-use rho_gui2_frame::{
-    Address, Behaviour, CardHere, FrameView, Mode, ScreenProps, Start, System, use_frame_root,
-    use_screen,
-};
-use rho_gui2_raw::desktop::view::View;
-use rho_gui2_raw::desktop::{Live, Picture};
+use rho_gui2_frame::{Address, FrameView, ScreenProps, Start, System, use_frame_root};
+use rho_gui2_raw::desktop::Picture;
+use rho_gui2_raw::{DesktopPlace, Feed};
 
 #[derive(Parser)]
 struct Args {
@@ -65,70 +62,52 @@ impl System for Harness {
 
 #[allow(non_snake_case)]
 fn BenchScreen(_: ScreenProps) -> Element {
-    let generation = use_signal(|| 0u64);
-    let here = use_screen(|| Behaviour::new().card(|| CardHere::Inspected));
-    let mode = here.mode;
-    let view = use_hook(|| {
-        let (input, mut sent) = tokio::sync::mpsc::channel(256);
-        let (motion, _) = tokio::sync::watch::channel(None);
-        // What the app would hear goes nowhere.
-        tokio::spawn(async move { while sent.recv().await.is_some() {} });
-        let (live, _ended) = Live::new(input, motion);
-        let live = Rc::new(RefCell::new(live));
-        let view = CustomWidgetAttr::new(View::new(live.clone(), generation, mode));
-        spawn(play(live, generation));
-        view
+    let feed = use_hook(|| {
+        let (pictures, shown) = futures::channel::mpsc::channel::<Picture>(1);
+        play(pictures);
+        Feed::Made(Rc::new(RefCell::new(Some(shown))))
     });
     rsx! {
-        div { style: "position: absolute; top: 32px; left: 0; right: 0; bottom: 0;",
-            object {
-                style: "display: block; width: 100%; height: 100%;",
-                "data": view,
-                "data-generation": "{generation}",
-            }
-        }
-        if *mode.read() == Mode::Normal {
-            div { style: "position: absolute; top: 0; left: 26px; line-height: 32px; color: #888;",
-                "bench · desktop"
-            }
+        DesktopPlace {
+            feed,
+            agent: "bench".to_owned(),
+            name: "bench".to_owned(),
+            title: Some("bench · desktop".to_owned()),
         }
     }
 }
 
-/// Decodes the encoded pictures in a loop at the rate asked, off the
-/// window's thread, and shows each.
-async fn play(live: Rc<RefCell<Live>>, mut generation: Signal<u64>) {
+/// Decodes the encoded pictures in a loop at the rate asked, on a thread
+/// of its own as the viewer does, and hands each to the place.
+fn play(mut pictures: futures::channel::mpsc::Sender<Picture>) {
     let args = ARGS.get().expect("main sets them");
     let (width, height, rate, count) = (args.width, args.height, args.rate, args.pictures);
-    let (pictures, mut shown) = futures::channel::mpsc::channel::<Picture>(1);
     std::thread::spawn(move || {
         let started = Instant::now();
         let packets = encode(width, height, count);
         eprintln!("encoded {count} pictures of {width}x{height} in {:?}", started.elapsed());
         let mut decoder = Decoder::new().expect("a decoder");
-        let mut pictures = pictures;
         let period = Duration::from_secs(1) / rate.max(1);
         let mut next = Instant::now();
         let (mut decoding, mut converting, mut n) = (Duration::ZERO, Duration::ZERO, 0u32);
-        for (index, packet) in packets.iter().enumerate().cycle() {
+        let mut made = 0u64;
+        for packet in packets.iter().cycle() {
             let started = Instant::now();
             let planes = decoder.decode_planes(packet).expect("decodes").expect("a picture");
             let decoded = Instant::now();
+            // Pictures are told apart by when they were made.
+            made += 1;
             let id = FrameId {
                 epoch: 0,
-                timestamp_us: next.elapsed().as_micros() as u64 + index as u64,
+                timestamp_us: made,
             };
             let picture = Picture::convert(&planes, id, || {}).expect("converts");
             decoding += decoded - started;
             converting += decoded.elapsed();
             n += 1;
-            if n == 120 {
-                eprintln!(
-                    "decode {:?}, convert {:?} a picture",
-                    decoding / n,
-                    converting / n
-                );
-                (decoding, converting, n) = (Duration::ZERO, Duration::ZERO, 0);
+            if n % 120 == 0 {
+                eprintln!("decode {:?}, convert {:?} a picture", decoding / 120, converting / 120);
+                (decoding, converting) = (Duration::ZERO, Duration::ZERO);
             }
             if futures::executor::block_on(futures::SinkExt::send(&mut pictures, picture)).is_err() {
                 return;
@@ -137,10 +116,6 @@ async fn play(live: Rc<RefCell<Live>>, mut generation: Signal<u64>) {
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
-    while let Some(picture) = futures::StreamExt::next(&mut shown).await {
-        live.borrow_mut().show(picture);
-        generation += 1;
-    }
 }
 
 /// A desktop-like picture that moves everywhere: coloured bands scrolling

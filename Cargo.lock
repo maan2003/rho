@@ -16262,6 +16262,7 @@ dependencies = [
  "rho-gui2-content",
  "rho-gui2-desk",
  "rho-gui2-frame",
+ "rho-gui2-notes",
  "rho-gui2-raw",
  "rustls",
  "tokio",
@@ -16358,6 +16359,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-gui2-notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dioxus-native",
+ "jiff",
+ "rho-db",
+ "rho-dealer",
+ "rho-gui2-editor",
+ "rho-gui2-frame",
+ "rho-ledger",
+ "rho-notes",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "rho-gui2-raw"
 version = "0.1.0"
 dependencies = [
@@ -16373,6 +16391,7 @@ dependencies = [
  "kurbo",
  "parley",
  "peniko",
+ "png 0.18.1",
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",

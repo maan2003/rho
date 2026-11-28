@@ -783,9 +783,22 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
         false
     };
 
-    // If nothing is matched then clear focus
+    // With no default action of its own, a click focuses what was clicked: the
+    // nearest focusable element at or above the target (a button, a link, a
+    // `tabindex` element), and clicking anything else clears the focus.
     if !matched {
-        doc.clear_focus();
+        let mut focusable = Some(target);
+        while let Some(node_id) = focusable
+            && !doc.nodes[node_id].is_focussable()
+        {
+            focusable = doc.nodes[node_id].parent;
+        }
+        match focusable {
+            Some(node_id) => {
+                doc.set_focus_to(node_id);
+            }
+            None => doc.clear_focus(),
+        }
     }
 
     // Dispatch double-click event if this is the second click in quick succession
