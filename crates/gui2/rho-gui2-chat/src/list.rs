@@ -99,11 +99,11 @@ pub fn Threads(_: ScreenProps) -> Element {
             div {
                 class: "rows",
                 onresize: move |event: Event<ResizeData>| {
-                    if let Ok(size) = event.get_content_box_size() {
-                        if size.height > 0.0 {
-                            height.set(size.height);
-                            top.set(in_view(top(), cursor(), shown()));
-                        }
+                    if let Ok(size) = event.get_content_box_size()
+                        && size.height > 0.0
+                    {
+                        height.set(size.height);
+                        top.set(in_view(top(), cursor(), shown()));
                     }
                 },
                 {body}
