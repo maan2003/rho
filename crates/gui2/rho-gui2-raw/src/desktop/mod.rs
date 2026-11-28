@@ -23,6 +23,7 @@ use std::sync::Arc;
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
+use keyboard_types::NamedKey;
 use futures::channel::oneshot;
 use rho_desktop_client::viewer::{self, Viewer};
 use rho_desktop_media::codec::RetainedFrame;
@@ -260,7 +261,10 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                             let ctrl = event.modifiers().ctrl() && !event.modifiers().alt();
                             let character = |c: &str| key == Key::Character(c.into());
                             let drawing = live.borrow().drawing.is_some();
-                            if (plain && character("i")) || (drawing && ctrl && character("g")) {
+                            let escape = key == Key::Named(NamedKey::Escape);
+                            if (plain && character("i"))
+                                || (drawing && ((ctrl && character("g")) || escape))
+                            {
                                 let mut mode = mode;
                                 mode.set(Mode::Insert);
                                 return Keyed::Handled;
