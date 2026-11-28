@@ -97,6 +97,10 @@ pub struct Here {
     pub mode: Signal<Mode>,
     pub(crate) behaviour: CopyValue<Behaviour>,
     pub(crate) recent: Signal<Vec<Address>>,
+    /// The line to land on, which the frame sets when it opens the screen
+    /// for a place it shows (`System::shown_in`), open already or not.
+    /// The screen takes it: `here.at.take()`.
+    pub at: Signal<Option<Address>>,
 }
 
 impl Here {
@@ -107,6 +111,7 @@ impl Here {
             mode: Signal::new_in_scope(Mode::Normal, ScopeId::ROOT),
             behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
             recent,
+            at: Signal::new_in_scope(None, ScopeId::ROOT),
         }
     }
 
@@ -125,6 +130,7 @@ impl Here {
         self.address.manually_drop();
         self.mode.manually_drop();
         self.behaviour.manually_drop();
+        self.at.manually_drop();
     }
 }
 
