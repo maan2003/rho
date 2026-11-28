@@ -5039,6 +5039,7 @@ dependencies = [
  "anyrender_vello_gpu",
  "blitz-dom",
  "blitz-html",
+ "blitz-paint",
  "blitz-shell",
  "blitz-traits",
  "cfg-if",
