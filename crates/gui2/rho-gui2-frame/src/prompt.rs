@@ -17,6 +17,9 @@ pub struct Answer {
     pub text: String,
     /// The quiet word on what it is, shown after it.
     pub word: String,
+    /// The keys that do the same without the prompt, flush right:
+    /// `space d`. Empty for none.
+    pub keys: String,
     /// What the asker knows it by, such as an address key.
     pub key: String,
 }

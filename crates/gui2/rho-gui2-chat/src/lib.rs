@@ -62,11 +62,12 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         held.write().read_in(logs);
         pump(mailbox, events).await;
     });
-    Rc::new(Chat { mailbox })
+    Rc::new(Chat { mailbox, frame })
 }
 
 struct Chat {
     mailbox: Signal<Mailbox>,
+    frame: Frame,
 }
 
 pub static OPEN_THREADS: Spelling = Spelling {
@@ -103,6 +104,24 @@ impl System for Chat {
     fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
         let mut mailbox = self.mailbox;
         mailbox.write().streams(host, name, link)
+    }
+
+    /// The host's mail goes, and with it the screens of its threads.
+    fn detached(&self, host: HostId) {
+        let mut mailbox = self.mailbox;
+        let Some(endpoint) = mailbox.write().detached(host) else {
+            return;
+        };
+        for address in self.frame.recent() {
+            if ThreadId::from_address(&address).is_some_and(|id| id.host == endpoint) {
+                self.frame.close_place(&address);
+            }
+        }
+    }
+
+    fn host(&self, address: &Address) -> Option<HostId> {
+        let id = ThreadId::from_address(address)?;
+        self.mailbox.peek().host_of(id.host)
     }
 
     fn commands(&self, _frame: Frame) -> Vec<Command> {

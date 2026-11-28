@@ -15382,6 +15382,7 @@ dependencies = [
 name = "rho-gui2-frame"
 version = "0.1.0"
 dependencies = [
+ "blitz-traits",
  "dioxus-native",
  "futures",
  "jiff",

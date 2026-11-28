@@ -1,12 +1,13 @@
-//! `thread:<endpoint>/<message>`: one thread top to bottom, the draft at
-//! the bottom.
+//! `thread:<endpoint>/<message>`: one thread as rho-gui reads it, the
+//! draft at the top and the mail under it, newest first.
 //!
-//! The cursor is on a message (`j`/`k`, `g`/`G`); on the newest one it
-//! follows what comes next. `i`, `r` or `enter` write in the draft
-//! (`INS`), where `ctrl-enter` sends and `escape` gives the keys back.
-//! A message taller than [`STRIP_FROM`] is laid out as a strip of
-//! columns read sideways: `l` and `h` move the strip under the cursor one
-//! column on or back.
+//! The cursor starts on the draft; `j`/`k` move it a message at a time,
+//! `g` back to the draft and `G` to the oldest message. `i`, `a`, `r` or
+//! `enter` write in the draft (`INS`), where `ctrl-enter` sends and
+//! `escape` gives the keys back.
+//!
+//! A long message can be laid out as a strip of columns read sideways
+//! ([`STRIP`]); that is a later change to rho's look, so it is off.
 //!
 //! Each message is a component of its own whose props are what it shows
 //! and whether the cursor is on it, so a move draws the two messages it
@@ -36,8 +37,9 @@ use crate::{deliver, use_mailbox};
 /// twenty rows.
 const STRIP_FROM: f64 = 20.0 * 24.0;
 
-/// One column of a strip and the gap after it: how far `l` and `h` move.
-const COLUMN: f64 = 520.0 + 32.0;
+/// Whether a message taller than [`STRIP_FROM`] reads as a strip of
+/// columns. Off until rho's look takes it.
+const STRIP: bool = false;
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -84,20 +86,33 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             None => view::thread(&mailbox, id, &|_, _| None),
         }
     });
-    // Past the end: on the newest message, following what comes.
-    let cursor = use_signal(|| usize::MAX);
+    // The project it is in, beside its name.
+    let project = use_memo(move || {
+        let mailbox = mailbox.read();
+        let parent = mailbox.chat(id.host)?.message(id.message)?.parent?;
+        mailbox.project_address(ThreadId {
+            host: id.host,
+            message: parent,
+        })
+    });
+    // The message the cursor is on, newest first; `None` on the draft at
+    // the top, where a thread opens.
+    let cursor = use_signal(|| None::<usize>);
     // Bumped on each send: the draft starts again, empty.
     let generation = use_signal(|| 0u64);
     let handles = use_context_provider(Handles::default);
     let here = use_here();
     let mut mode = here.mode;
 
+    // The message under the cursor, as an index into reading order.
     let selected = move || {
         let count = opened
             .peek()
             .as_ref()
             .map_or(0, |(_, shown, _)| shown.len());
-        cursor().min(count.saturating_sub(1))
+        cursor()
+            .filter(|_| count > 0)
+            .map(|at| count - 1 - at.min(count - 1))
     };
     let keys = {
         let handles = handles.clone();
@@ -115,7 +130,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             deliver(mailbox, delivery);
                         }
                         generation += 1;
-                        cursor.set(usize::MAX);
+                        cursor.set(None);
                         mode.set(Mode::Normal);
                     }
                     return Keyed::Handled;
@@ -126,65 +141,62 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 .peek()
                 .as_ref()
                 .map_or(0, |(_, shown, _)| shown.len());
-            let key_of = |at: usize| {
-                opened
-                    .peek()
-                    .as_ref()
-                    .and_then(|(_, shown, _)| shown.get(at).map(|shown| shown.key.clone()))
-            };
+            // Rows top down: the draft, then the messages newest first.
+            let row = cursor().map_or(0, |at| at + 1);
             let step = match key.key() {
                 Key::Character(c) if !ctrl && c == "j" => Some(Step::By(1)),
                 Key::Character(c) if !ctrl && c == "k" => Some(Step::By(-1)),
                 Key::Named(NamedKey::ArrowDown) => Some(Step::By(1)),
                 Key::Named(NamedKey::ArrowUp) => Some(Step::By(-1)),
+                // `gg` in rho-gui: the draft.
                 Key::Character(c) if !ctrl && c == "g" => Some(Step::First),
+                // The oldest message.
                 Key::Character(c) if c == "G" => Some(Step::Last),
                 Key::Named(NamedKey::Home) => Some(Step::First),
                 Key::Named(NamedKey::End) => Some(Step::Last),
                 _ => None,
             };
             if let Some(step) = step {
-                if let Some(at) = step.apply(selected(), count) {
-                    // On the newest message the cursor follows what comes.
-                    cursor.set(if at + 1 == count { usize::MAX } else { at });
-                    if let (Some(scroller), Some(item)) = (
-                        handles.get(SCROLLER),
-                        key_of(at).and_then(|key| handles.get(&key)),
-                    ) {
+                if let Some(to) = step.apply(row, count + 1) {
+                    cursor.set(to.checked_sub(1));
+                    let item = match to.checked_sub(1) {
+                        None => handles.get(DRAFT),
+                        Some(at) => opened
+                            .peek()
+                            .as_ref()
+                            .and_then(|(_, shown, _)| handles.get(&shown[count - 1 - at].key)),
+                    };
+                    if let (Some(scroller), Some(item)) = (handles.get(SCROLLER), item) {
                         spawn(reveal(scroller, item));
                     }
                 }
                 return Keyed::Handled;
             }
             match key.key() {
-                Key::Character(c) if !ctrl && (c == "i" || c == "r") => {}
+                Key::Character(c) if !ctrl && (c == "i" || c == "r" || c == "a") => {}
                 Key::Named(NamedKey::Enter) => {}
-                Key::Character(c) if !ctrl && (c == "l" || c == "h") => {
-                    let by = if c == "l" { COLUMN } else { -COLUMN };
-                    if let Some(words) =
-                        key_of(selected()).and_then(|key| handles.get(&format!("words-{key}")))
-                    {
-                        spawn(slide(words, by));
-                    }
-                    return Keyed::Handled;
-                }
                 _ => return Keyed::Passed,
             }
+            cursor.set(None);
             mode.set(Mode::Insert);
             if let Some(draft) = handles.get(DRAFT) {
                 spawn(async move {
                     let _ = draft.set_focus(true).await;
                 });
             }
+            if let Some(scroller) = handles.get(SCROLLER) {
+                spawn(to_top(scroller));
+            }
             Keyed::Handled
         }
     };
+
     use_screen(move || {
         Behaviour::new()
             .keys(keys)
             .card(|| CardHere::Itself)
             .point(move || {
-                let at = selected();
+                let at = selected()?;
                 opened
                     .peek()
                     .as_ref()
@@ -209,13 +221,19 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         };
     };
-    let at = cursor().min(shown.len().saturating_sub(1));
+    let at = selected();
     let typing = (here.mode)() == Mode::Insert;
     let initial = mailbox.peek().draft(id).to_owned();
     let draft_key = format!("{id}-{}", generation());
+    let project = project.read().clone();
     rsx! {
         div { class: "chat-thread",
-            div { class: "top-left", span { class: "heading", "{name}" } }
+            div { class: "top-left sheet-aligned",
+                span { class: "heading", "{name}" }
+                if let Some(project) = project {
+                    span { class: "quiet", "{project}" }
+                }
+            }
             div {
                 class: "scroll",
                 onmounted: {
@@ -224,30 +242,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 },
                 div { class: "sheet",
                     Insets { address: address.clone() }
-                    div {
-                        class: "messages",
-                        // Laid out again: just opened, or a message came.
-                        // Following the newest, the end stays in view.
-                        onresize: {
-                            let handles = handles.clone();
-                            move |_| {
-                                if cursor() == usize::MAX && let Some(scroller) = handles.get(SCROLLER) {
-                                    spawn(to_bottom(scroller));
-                                }
-                            }
-                        },
-                        for (index, message) in shown.iter().enumerate() {
-                            MessageView {
-                                key: "{message.key}",
-                                shown: message.clone(),
-                                selected: index == at && !typing,
-                            }
-                        }
-                    }
+                    // The draft above the mail, newest first, as rho-gui
+                    // reads a thread.
                     textarea {
                         key: "{draft_key}",
-                        class: if typing { "draft writing" } else { "draft" },
-                        rows: "3",
+                        class: if typing || cursor().is_none() { "draft here" } else { "draft" },
+                        rows: "1",
                         value: "{initial}",
                         onmounted: {
                             let handles = handles.clone();
@@ -258,6 +258,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             let mut mailbox = mailbox;
                             mailbox.write().set_draft(id, event.value());
                         },
+                    }
+                    div { class: "messages",
+                        for (index, message) in shown.iter().enumerate().rev() {
+                            MessageView {
+                                key: "{message.key}",
+                                shown: message.clone(),
+                                selected: Some(index) == at && !typing,
+                            }
+                        }
                     }
                 }
             }
@@ -320,6 +329,7 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
                 },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(size) = event.get_border_box_size()
+                        && STRIP
                         && size.height > STRIP_FROM
                         && !strip()
                     {
@@ -385,32 +395,13 @@ async fn reveal(scroller: Rc<MountedData>, item: Rc<MountedData>) {
         .await;
 }
 
-/// Scrolls `scroller` to the end of its content.
-async fn to_bottom(scroller: Rc<MountedData>) {
-    let (Ok(size), Ok(offset)) = (
-        scroller.get_scroll_size().await,
-        scroller.get_scroll_offset().await,
-    ) else {
+/// Scrolls `scroller` back to its top, where the draft is.
+async fn to_top(scroller: Rc<MountedData>) {
+    let Ok(offset) = scroller.get_scroll_offset().await else {
         return;
     };
     let _ = scroller
-        .scroll(
-            PixelsVector2D::new(offset.x, size.height),
-            ScrollBehavior::Instant,
-        )
-        .await;
-}
-
-/// Moves a strip sideways by `by`.
-async fn slide(strip: Rc<MountedData>, by: f64) {
-    let Ok(offset) = strip.get_scroll_offset().await else {
-        return;
-    };
-    let _ = strip
-        .scroll(
-            PixelsVector2D::new((offset.x + by).max(0.0), offset.y),
-            ScrollBehavior::Instant,
-        )
+        .scroll(PixelsVector2D::new(offset.x, 0.0), ScrollBehavior::Instant)
         .await;
 }
 

@@ -22,6 +22,9 @@
 .chat-list .row .name { color: var(--reading-text); }
 
 /* thread: */
+/* The name sits over the words of the sheet, as in rho-gui. */
+.top-left.sheet-aligned { right: calc(50% + 105px); padding-left: max(26px, calc((100vw - 128ch) / 2 + 26px + 12px)); }
+.top-left .quiet { margin-left: 1ch; display: inline-block; }
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
 .chat-thread .scroll { position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0; overflow-y: auto; }
 .chat-thread .sheet { max-width: 128ch; margin: 0 auto; padding: 0 26px 24px 26px; }
@@ -49,10 +52,10 @@
 .rho-message a { color: var(--answer); text-decoration: none; }
 .rho-message blockquote { margin: 0 0 var(--row) 0; padding-left: 10px; border-left: 2px solid var(--seam); color: var(--quiet); }
 .draft {
-  display: block; width: 80ch; max-width: 100%; min-height: calc(3 * var(--row));
+  display: block; width: 80ch; max-width: 100%; min-height: var(--row); margin-bottom: var(--row);
   background: transparent; color: var(--marked);
   border: none; border-left: 2px solid var(--marked-bar); padding: 0 0 0 10px;
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
-.draft.writing { color: var(--keys-in-motion); caret-color: var(--keys-in-motion); }
+.draft.here { caret-color: var(--keys-in-motion); }
 .rho-island-stopped { color: var(--quiet); }
