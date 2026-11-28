@@ -166,6 +166,7 @@ rho-journal = { path = "crates/rho-journal" }
 rho-gui-chat = { path = "crates/gui/rho-gui-chat" }
 rho-gui-content = { path = "crates/gui/rho-gui-content" }
 rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
+rho-gui-editor = { path = "crates/gui/rho-gui-editor" }
 rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
 rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
 rho-gui-raw = { path = "crates/gui/rho-gui-raw" }

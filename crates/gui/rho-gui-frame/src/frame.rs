@@ -165,8 +165,28 @@ impl Frame {
     }
 
     /// Brings `address` into view: the screen kept for it as it was left,
-    /// or a new one.
+    /// or a new one. A place about a line another screen shows, such as
+    /// a private reply about a message, is read there: that screen opens
+    /// with [`Here::at`] on the line.
     pub fn open(&self, address: Address) {
+        let about = self.attention.peek().marks.get(&address).about.clone();
+        if let Some(about) = about
+            && let Some(screen) = self
+                .systems()
+                .iter()
+                .find_map(|system| system.shown_in(&about))
+        {
+            self.bring(screen.clone());
+            if let Some(here) = self.here_of(&screen) {
+                let mut at = here.at;
+                at.set(Some(about));
+            }
+            return;
+        }
+        self.bring(address);
+    }
+
+    fn bring(&self, address: Address) {
         let mut recent = self.recent;
         recent.with_mut(|recent| {
             recent.retain(|held| *held != address);

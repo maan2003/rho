@@ -42,6 +42,9 @@ thread_local! {
     /// The window's fonts and tokens, for the islands in messages; set and
     /// taken as [`START`] is.
     static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };
+    /// The window's fonts, for the text editors; set and taken as
+    /// [`START`] is.
+    static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -81,6 +84,7 @@ fn run() -> Result<()> {
     let (font_ctx, font) = fonts::load()?;
     let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
+    FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
             db,
@@ -125,6 +129,11 @@ fn app() -> Element {
     use_context_provider(|| {
         LOOK.with(|look| look.borrow_mut().take())
             .expect("main sets the look before the window opens")
+    });
+    use_context_provider(|| {
+        FONTS
+            .with(|fonts| fonts.borrow_mut().take())
+            .expect("main sets the fonts before the window opens")
     });
     use_frame_root(|| {
         START
