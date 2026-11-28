@@ -278,7 +278,7 @@ enum Command {
 #[derive(Parser)]
 #[command(
     name = "rho",
-    after_help = "Run `rho` alone for a link that pairs rho-gui with this machine's agent \
+    after_help = "Run `rho` alone for a link that pairs the GUI with this machine's agent \
                   host; it starts one, for as long as it runs, when none is running."
 )]
 struct Cli {
@@ -306,7 +306,7 @@ enum CliCommand {
     Gccp(GccpArgs),
     /// The git you run through the user's ssh login.
     Git(GitArgs),
-    /// Print a link that pairs rho-gui with this machine's agent host (what
+    /// Print a link that pairs the GUI with this machine's agent host (what
     /// `rho` alone does).
     Share(share::ShareArgs),
     Github(GithubArgs),

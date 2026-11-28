@@ -13,6 +13,10 @@ pub enum BlitzShellEvent {
     SetClipboardText {
         text: String,
     },
+    SetClipboardData {
+        hint: winit::data_transfer::TypeHint,
+        bytes: Vec<u8>,
+    },
     RequestClipboardText {
         window_id: WindowId,
     },

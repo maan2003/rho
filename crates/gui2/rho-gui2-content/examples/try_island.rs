@@ -29,7 +29,7 @@ fn main() {
     let mut fonts = FontContext::default();
     fonts.collection.register_fonts(
         Blob::new(Arc::new(
-            include_bytes!("../../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf").to_vec(),
+            include_bytes!("../../rho-gui2/assets/fonts/rho-font/RhoFont-Regular.ttf").to_vec(),
         ) as _),
         None,
     );

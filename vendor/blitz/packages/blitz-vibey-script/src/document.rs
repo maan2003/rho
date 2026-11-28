@@ -289,6 +289,15 @@ impl ScriptDocument {
         self.runtime.next_timer_deadline()
     }
 
+    /// The nodes a script listens on for any of `event_types` (`"click"`,
+    /// ...), in node id order: with a listener added by `addEventListener`,
+    /// or a function in an `on<type>` property. An embedder uses it to find
+    /// what a script made interactive, such as a `<div>` that a framework
+    /// gave a click handler.
+    pub fn nodes_listening_for(&mut self, event_types: &[&str]) -> Vec<blitz_dom::NodeId> {
+        self.runtime.nodes_listening_for(event_types)
+    }
+
     /// Dispatch a synthetic DOM event (e.g. a click created with
     /// [`Node::synthetic_click_event`](blitz_dom::Node::synthetic_click_event))
     /// through the document's event driver. The event is exposed to JavaScript

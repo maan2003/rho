@@ -140,6 +140,48 @@ impl ScriptRuntime {
         self.eval_internal(&script, "<body onload attribute>");
     }
 
+    /// The nodes with a listener for any of `event_types`, in node id order:
+    /// one added with `addEventListener`, or a callable `on<type>` property.
+    pub fn nodes_listening_for(&mut self, event_types: &[&str]) -> Vec<NodeId> {
+        let ctx = self.ctx.clone();
+        let state = ctx.state.borrow();
+        let mut nodes: Vec<NodeId> = state
+            .node_listeners
+            .iter()
+            .filter(|(_, map)| {
+                event_types.iter().any(|event_type| {
+                    map.get(*event_type)
+                        .is_some_and(|listeners| !listeners.is_empty())
+                })
+            })
+            .map(|(node_id, _)| *node_id)
+            .collect();
+        // `on<event>` handlers can only exist on nodes that script has touched
+        // (those with a cached wrapper). Reading the property runs any getter
+        // a script defined on it, so this query can run page script.
+        let wrappers: Vec<(NodeId, JsObject)> = state
+            .node_wrappers
+            .iter()
+            .filter(|(node_id, _)| !nodes.contains(node_id))
+            .map(|(node_id, wrapper)| (*node_id, wrapper.clone()))
+            .collect();
+        drop(state);
+        for (node_id, wrapper) in wrappers {
+            let has_handler = event_types.iter().any(|event_type| {
+                wrapper
+                    .get(JsString::from(format!("on{event_type}")), &mut self.context)
+                    .ok()
+                    .and_then(|handler| handler.as_object())
+                    .is_some_and(|handler| handler.is_callable())
+            });
+            if has_handler {
+                nodes.push(node_id);
+            }
+        }
+        nodes.sort_unstable();
+        nodes
+    }
+
     /// Dispatch a Blitz DOM event to JavaScript event listeners registered on
     /// the nodes in `chain` (which is ordered target-first).
     ///
