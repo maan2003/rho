@@ -5,7 +5,8 @@
 //! everything around the screens: the places the user has been, most
 //! recent first, which `space f` lists and `q` closes back through; the
 //! `Prompt` that `Places`, `Commands` and every question use; the echo
-//! and the top-right status bar; the global keys; and the attached hosts.
+//! and the top-right status bar; the global keys; the attached hosts; and
+//! the user's ledger ([`Frame::attention`]), which every host carries.
 //!
 //! Everything the user looks at belongs to a [`System`]: chat, desk,
 //! notes, agents, raw places. A system owns some kinds of [`Address`],

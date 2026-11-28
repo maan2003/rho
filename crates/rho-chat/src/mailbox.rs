@@ -7,22 +7,27 @@
 //!
 //! This is the delivery `ui::ChatSystem` does for rho-gui, without gpui and
 //! for plain replies only: no ideas, retries of failed starts, or projects.
+//! What the mail claims of the user's attention is [`Mailbox::claims`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
+use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{ContentPart, EndpointId, MessageId, UnixMs};
+use rho_dealer::facts::Seen;
+use rho_dealer::{Claim, Marks};
 use rho_rpc::protocol::Answer;
 
-use crate::ThreadId;
 use crate::cache::Cache;
 use crate::fold::HostChat;
+use crate::names::ProjectNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingState};
 use crate::protocol::Post;
 use crate::stream::{Cursors, MailEvent, MailStream};
+use crate::{ThreadId, cards};
 
 /// One attached host: what the user calls it, how to reach it, and whose
 /// log it carries once its session has said.
@@ -209,11 +214,52 @@ impl Mailbox {
         self.outbox.local_under(thread.host, Some(thread.message))
     }
 
+    /// Every thread on every host that wants the user, as a claim each
+    /// (`cards::claims`). A reply still in the outbox settles its thread
+    /// as a logged one does.
+    pub fn claims(&self, marks: &Marks, now: Timestamp) -> Vec<Claim> {
+        let hosts = self.hosts();
+        let names = ProjectNames::new(
+            hosts
+                .iter()
+                .filter_map(|(endpoint, _)| self.chat(*endpoint)),
+        );
+        let mut claims = Vec::new();
+        for (endpoint, name) in &hosts {
+            let Some(chat) = self.chat(*endpoint) else {
+                continue;
+            };
+            let host = cards::Host {
+                endpoint: *endpoint,
+                chat,
+                name,
+                names: &names,
+            };
+            claims.extend(cards::claims(
+                &host,
+                marks,
+                now,
+                None,
+                self.outbox.settlements(*endpoint),
+            ));
+        }
+        claims
+    }
+
     /// Writes `text` in `thread`: it goes in the outbox, onto disk, and to
     /// the host as soon as nothing else of the host's is on its way. The
-    /// thread's draft is spent.
-    pub fn reply(&mut self, thread: ThreadId, text: String) -> Option<Delivery> {
+    /// thread's draft is spent. `seen` is how far the user had read the
+    /// thread when they wrote, as a card says it: the reply settles every
+    /// ping in view (`deal.a reply settles the card`).
+    pub fn reply(
+        &mut self,
+        thread: ThreadId,
+        text: String,
+        seen: Option<Seen>,
+    ) -> Option<Delivery> {
         let parent = Some(thread.message);
+        let settles =
+            seen.and_then(|seen| cards::answered(self.chat(thread.host)?, thread.message, seen));
         let (_, kept) = self.outbox.keep(
             thread.host,
             rand::random(),
@@ -221,7 +267,7 @@ impl Mailbox {
                 at: UnixMs::now(),
                 parent,
                 failed_start: None,
-                settles: None,
+                settles,
                 content: vec![ContentPart::Text { text }],
                 delivery: outbox::Delivery::Mail,
                 runtime: None,
@@ -401,11 +447,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox.set_draft(THREAD, "first".into());
-        let delivery = mailbox.reply(THREAD, "first".into()).expect("sent at once");
+        let delivery = mailbox
+            .reply(THREAD, "first".into(), None)
+            .expect("sent at once");
         assert_eq!(delivery.endpoint, ENDPOINT);
         assert_eq!(mailbox.draft(THREAD), "", "sending spends the draft");
         assert!(
-            mailbox.reply(THREAD, "second".into()).is_none(),
+            mailbox.reply(THREAD, "second".into(), None).is_none(),
             "one post per host at a time"
         );
         let after_receipt = mailbox.delivered(ENDPOINT, Ok(Answer::Done(MessageId(ChatSeq(4)))));
@@ -435,7 +483,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox
-            .reply(THREAD, "hello?".into())
+            .reply(THREAD, "hello?".into(), None)
             .expect("sent at once");
         let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("not connected")));
         assert!(after.is_none(), "no retry until the host is back");
@@ -459,8 +507,10 @@ mod tests {
     fn a_refused_reply_stays_marked_and_the_next_goes() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
-        mailbox.reply(THREAD, "no".into()).expect("sent at once");
-        mailbox.reply(THREAD, "yes".into());
+        mailbox
+            .reply(THREAD, "no".into(), None)
+            .expect("sent at once");
+        mailbox.reply(THREAD, "yes".into(), None);
         let next = mailbox.delivered(
             ENDPOINT,
             Ok(Answer::Failed {
@@ -489,7 +539,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let mut mailbox = attached(dir.path());
-            mailbox.reply(THREAD, "kept".into());
+            mailbox.reply(THREAD, "kept".into(), None);
             mailbox.set_draft(THREAD, "half written".into());
             mailbox.cache.flush();
         }
@@ -516,5 +566,51 @@ mod tests {
             runtimes: RuntimeCatalogue::host(),
         });
         assert!(sent.is_some());
+    }
+
+    /// An agent's ask in the thread is a claim; the user's reply, still
+    /// in the outbox, settles it through what they had in view, and a
+    /// reply that saw nothing settles nothing.
+    #[test]
+    fn a_queued_reply_settles_the_thread_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let clock = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(4)),
+        };
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![
+                posted(4, Some(1), Address::User, "Flaky clock test"),
+                record(
+                    5,
+                    ChatEvent::Joined {
+                        thread: clock.message,
+                        agent,
+                    },
+                ),
+                posted(
+                    6,
+                    Some(4),
+                    Address::Agent(agent),
+                    "may I use a second clock?",
+                ),
+            ],
+        });
+        let now = jiff::Timestamp::from_second(10).unwrap();
+        let marks = Marks::default();
+        let claims = mailbox.claims(&marks, now);
+        assert_eq!(claims.len(), 1, "{claims:?}");
+        assert_eq!(claims[0].title, "Flaky clock test");
+        assert_eq!(claims[0].context, "reef");
+        let seen = claims[0].seen;
+
+        mailbox.reply(clock, "without reading".into(), None);
+        assert_eq!(mailbox.claims(&marks, now).len(), 1, "it saw nothing");
+        mailbox.reply(clock, "yes".into(), Some(seen));
+        assert_eq!(mailbox.claims(&marks, now), [], "the reply answers the ask");
     }
 }
