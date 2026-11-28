@@ -280,7 +280,7 @@ pub fn TerminalPlace(
 
     // An explicit open is to type: the place opens, or comes back into
     // view, in `INS` once the terminal is attached.
-    let shown = here.shown;
+    let shown = move || here.shown();
     let open = use_memo(move || matches!(*state.read(), State::Open { .. }));
     use_effect(move || {
         if shown() && open() {
