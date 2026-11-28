@@ -1,0 +1,520 @@
+//! Mail for a window that is not the frame's: each attached host's log
+//! folded into its forest, the disk copy it starts from, the user's
+//! drafts, and replies delivered through the outbox. Nothing here draws or
+//! runs: a delivery is handed back as a [`Delivery`] for the caller to
+//! await on any executor, and its answer comes back through
+//! [`Mailbox::delivered`].
+//!
+//! This is the delivery `ui::ChatSystem` does for rho-gui, without gpui and
+//! for plain replies only: no ideas, retries of failed starts, or projects.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::future::BoxFuture;
+use rho_agent_hosts::{HostId, HostStream, Link};
+use rho_agent_types::{ContentPart, EndpointId, MessageId, UnixMs};
+use rho_rpc::protocol::Answer;
+
+use crate::ThreadId;
+use crate::cache::Cache;
+use crate::fold::HostChat;
+use crate::outbox::{self, Outbox, Outgoing, OutgoingState};
+use crate::protocol::Post;
+use crate::stream::{Cursors, MailEvent, MailStream};
+
+/// One attached host: what the user calls it, how to reach it, and whose
+/// log it carries once its session has said.
+struct Slot {
+    name: String,
+    link: Link,
+    endpoint: Option<EndpointId>,
+}
+
+pub struct Mailbox {
+    cache: Cache,
+    cursors: Cursors,
+    logs: HashMap<EndpointId, HostChat>,
+    hosts: HashMap<HostId, Slot>,
+    outbox: Outbox,
+    drafts: HashMap<(EndpointId, Option<MessageId>), String>,
+    events: UnboundedSender<MailEvent>,
+}
+
+/// A post on its way to `endpoint`. Await `answer` and hand it to
+/// [`Mailbox::delivered`].
+pub struct Delivery {
+    pub endpoint: EndpointId,
+    pub answer: BoxFuture<'static, anyhow::Result<Answer<MessageId>>>,
+}
+
+impl Mailbox {
+    /// The mail as the copy in `db` holds it, and the receiver every
+    /// host's session reports to: each of its events goes to
+    /// [`Self::heard`].
+    pub fn open(db: rho_db::RhoDb) -> std::io::Result<(Self, UnboundedReceiver<MailEvent>)> {
+        let cache = Cache::open_on(db)?;
+        let loaded = cache.load();
+        let mut logs = HashMap::new();
+        for (endpoint, _) in &loaded.cursors {
+            let mut chat = HostChat::default();
+            for record in cache.read_log(*endpoint) {
+                chat.tell(&record);
+            }
+            logs.insert(*endpoint, chat);
+        }
+        let outbox = Outbox::load(
+            loaded
+                .outbox
+                .into_iter()
+                .map(|(host, client_id, mut outgoing)| {
+                    outgoing.import_addressed(|message| {
+                        logs.get(&host)
+                            .and_then(|chat| chat.message(message))
+                            .map_or(message.0, |mail| mail.version().0)
+                    });
+                    (host, client_id, outgoing)
+                })
+                .collect(),
+        );
+        let drafts = loaded
+            .drafts
+            .into_iter()
+            .map(|(endpoint, parent, text)| ((endpoint, parent), text))
+            .collect();
+        let (events, incoming) = unbounded();
+        let mailbox = Self {
+            cache,
+            cursors: Cursors::new(loaded.cursors),
+            logs,
+            hosts: HashMap::new(),
+            outbox,
+            drafts,
+            events,
+        };
+        Ok((mailbox, incoming))
+    }
+
+    /// The streams a newly attached host carries: its mail session.
+    pub fn streams(&mut self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
+        self.hosts.insert(
+            host,
+            Slot {
+                name: name.to_owned(),
+                link: link.clone(),
+                endpoint: None,
+            },
+        );
+        vec![Arc::new(MailStream::new(
+            host,
+            self.cursors.clone(),
+            self.events.clone(),
+        ))]
+    }
+
+    /// What one host's session said. Returns the post to deliver next,
+    /// when this freed one to go.
+    pub fn heard(&mut self, event: MailEvent) -> Option<Delivery> {
+        match event {
+            MailEvent::Hello {
+                host,
+                endpoint,
+                fresh,
+                ..
+            } => {
+                if let Some(slot) = self.hosts.get_mut(&host) {
+                    slot.endpoint = Some(endpoint);
+                }
+                if fresh {
+                    self.cache.reset(endpoint);
+                    self.logs.insert(endpoint, HostChat::default());
+                }
+                self.logs.entry(endpoint).or_default();
+                self.next_delivery(endpoint)
+            }
+            MailEvent::Records { host, records } => {
+                let endpoint = self.endpoint_of(host)?;
+                let chat = self.logs.entry(endpoint).or_default();
+                for record in &records {
+                    chat.tell(record);
+                }
+                if let Some(last) = records.last() {
+                    self.cursors.advance(endpoint, last.seq);
+                }
+                self.cache.write_records(endpoint, records);
+                self.finish_posted(endpoint)
+            }
+            MailEvent::Work { host, threads } => {
+                let endpoint = self.endpoint_of(host)?;
+                self.logs.entry(endpoint).or_default().set_work(threads);
+                None
+            }
+            MailEvent::Closed { host } => {
+                let endpoint = self.endpoint_of(host)?;
+                if let Some(chat) = self.logs.get_mut(&endpoint) {
+                    chat.set_work(Vec::new());
+                }
+                None
+            }
+        }
+    }
+
+    fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
+        self.hosts.get(&host).and_then(|slot| slot.endpoint)
+    }
+
+    /// Every host whose log is held, with what the user calls it: the
+    /// name it is attached under, or its identity once detached.
+    pub fn hosts(&self) -> Vec<(EndpointId, String)> {
+        let mut hosts: Vec<_> = self
+            .logs
+            .keys()
+            .map(|endpoint| (*endpoint, self.host_name(*endpoint)))
+            .collect();
+        hosts.sort_by(|a, b| a.1.cmp(&b.1));
+        hosts
+    }
+
+    pub fn host_name(&self, endpoint: EndpointId) -> String {
+        self.hosts
+            .values()
+            .find(|slot| slot.endpoint == Some(endpoint))
+            .map_or_else(|| endpoint.to_string(), |slot| slot.name.clone())
+    }
+
+    pub fn chat(&self, endpoint: EndpointId) -> Option<&HostChat> {
+        self.logs.get(&endpoint)
+    }
+
+    pub fn draft(&self, thread: ThreadId) -> &str {
+        self.drafts
+            .get(&(thread.host, Some(thread.message)))
+            .map_or("", String::as_str)
+    }
+
+    pub fn set_draft(&mut self, thread: ThreadId, text: String) {
+        let key = (thread.host, Some(thread.message));
+        self.cache.write_draft(key.0, key.1, text.clone());
+        if text.is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            self.drafts.insert(key, text);
+        }
+    }
+
+    /// What the user wrote in `thread` that its host has not logged yet,
+    /// oldest first.
+    pub fn local_in(&self, thread: ThreadId) -> Vec<&Outgoing> {
+        self.outbox.local_under(thread.host, Some(thread.message))
+    }
+
+    /// Writes `text` in `thread`: it goes in the outbox, onto disk, and to
+    /// the host as soon as nothing else of the host's is on its way. The
+    /// thread's draft is spent.
+    pub fn reply(&mut self, thread: ThreadId, text: String) -> Option<Delivery> {
+        let parent = Some(thread.message);
+        let (_, kept) = self.outbox.keep(
+            thread.host,
+            rand::random(),
+            Outgoing {
+                at: UnixMs::now(),
+                parent,
+                failed_start: None,
+                settles: None,
+                content: vec![ContentPart::Text { text }],
+                delivery: outbox::Delivery::Mail,
+                runtime: None,
+                mode: None,
+                state: OutgoingState::Queued,
+            },
+        );
+        let project = self
+            .chat(thread.host)
+            .map(|chat| chat.root_of(thread.message))
+            .filter(|root| {
+                self.chat(thread.host)
+                    .is_some_and(|chat| chat.is_project(*root))
+            });
+        self.cache.write_outbox(thread.host, kept, project);
+        self.set_draft(thread, String::new());
+        self.next_delivery(thread.host)
+    }
+
+    /// The host answered a delivery, or could not be reached. Returns the
+    /// next post to deliver, if this freed one to go.
+    pub fn delivered(
+        &mut self,
+        endpoint: EndpointId,
+        answer: anyhow::Result<Answer<MessageId>>,
+    ) -> Option<Delivery> {
+        match answer {
+            Ok(Answer::Done(message)) => {
+                self.outbox.posted(endpoint, message);
+                self.finish_posted(endpoint)
+            }
+            Ok(Answer::Failed { reason }) => {
+                let (_, kept) = self.outbox.refuse(endpoint, reason);
+                self.cache.write_outbox(endpoint, kept, None);
+                self.next_delivery(endpoint)
+            }
+            Err(error) => {
+                // Not a refusal: the same client id goes again when the
+                // host is back, and the host logs it once.
+                tracing::debug!(%error, "a reply waits for its host");
+                self.outbox.failed(endpoint);
+                None
+            }
+        }
+    }
+
+    /// The local copy of a posted reply goes once the host's log holds
+    /// it; a receipt and the log entry arrive in either order.
+    fn finish_posted(&mut self, endpoint: EndpointId) -> Option<Delivery> {
+        let message = self.outbox.receipt(endpoint)?;
+        self.chat(endpoint)?.message(message)?;
+        let (_, _, kept) = self.outbox.answered(endpoint)?;
+        self.cache.write_outbox(endpoint, kept, None);
+        self.next_delivery(endpoint)
+    }
+
+    /// The host's oldest unsent reply, unless one is on its way.
+    fn next_delivery(&mut self, endpoint: EndpointId) -> Option<Delivery> {
+        let link = self
+            .hosts
+            .values()
+            .find(|slot| slot.endpoint == Some(endpoint))?
+            .link
+            .clone();
+        let (client_id, outgoing) = self.outbox.next(endpoint)?;
+        assert_eq!(
+            outgoing.delivery,
+            outbox::Delivery::Mail,
+            "a mailbox queues only replies"
+        );
+        let post = Post {
+            client_id,
+            parent: outgoing.parent,
+            settles: outgoing.settles,
+            content: outgoing.content,
+        };
+        Some(Delivery {
+            endpoint,
+            answer: Box::pin(
+                link.run(move |dialer| async move { crate::stream::query(&dialer, post).await }),
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_agent_types::{
+        Address, ChatEvent, ChatRecord, ChatSeq, ProjectConfig, ProjectId, ProjectMode,
+        ProjectPlace, RuntimeCatalogue, RuntimeLabel, Voice,
+    };
+
+    use super::*;
+
+    const HOST: HostId = HostId(0);
+    const ENDPOINT: EndpointId = EndpointId([4; 32]);
+    const THREAD: ThreadId = ThreadId {
+        host: ENDPOINT,
+        message: MessageId(ChatSeq(2)),
+    };
+
+    fn record(seq: u64, event: ChatEvent) -> ChatRecord {
+        ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(seq * 1000),
+            event,
+        }
+    }
+
+    fn posted(seq: u64, parent: Option<u64>, from: Address, text: &str) -> ChatRecord {
+        record(
+            seq,
+            ChatEvent::Posted {
+                parent: parent.map(|parent| MessageId(ChatSeq(parent))),
+                retry_of: None,
+                thread_reply: None,
+                from,
+                voice: Voice::Message,
+                content: vec![ContentPart::Text { text: text.into() }],
+            },
+        )
+    }
+
+    /// A mailbox attached to one host whose session has said hello, with
+    /// a project (1) and a thread in it (2).
+    fn attached(dir: &std::path::Path) -> Mailbox {
+        let db = rho_db::client::open(dir).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HOST, "lab", &Link::detached());
+        let first = mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert!(first.is_none(), "nothing to send yet");
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![
+                posted(1, None, Address::User, "reef"),
+                record(
+                    3,
+                    ChatEvent::Project {
+                        project: ProjectId(MessageId(ChatSeq(1))),
+                        config: ProjectConfig {
+                            place: ProjectPlace::parse("/tmp/reef").unwrap(),
+                            mode: ProjectMode::One,
+                            runtime: RuntimeLabel::default(),
+                        },
+                    },
+                ),
+                posted(2, Some(1), Address::User, "a thread"),
+            ],
+        });
+        mailbox
+    }
+
+    fn local(mailbox: &Mailbox) -> Vec<(String, OutgoingState)> {
+        mailbox
+            .local_in(THREAD)
+            .into_iter()
+            .map(|outgoing| {
+                (
+                    rho_agent_types::content_text(&outgoing.content),
+                    outgoing.state.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The host's receipt comes before its log has the reply: the local
+    /// copy stays until the log does, and only then does the next reply
+    /// go, so the log holds them in the order written.
+    #[test]
+    fn a_reply_leaves_the_outbox_when_the_log_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox.set_draft(THREAD, "first".into());
+        let delivery = mailbox.reply(THREAD, "first".into()).expect("sent at once");
+        assert_eq!(delivery.endpoint, ENDPOINT);
+        assert_eq!(mailbox.draft(THREAD), "", "sending spends the draft");
+        assert!(
+            mailbox.reply(THREAD, "second".into()).is_none(),
+            "one post per host at a time"
+        );
+        let after_receipt = mailbox.delivered(ENDPOINT, Ok(Answer::Done(MessageId(ChatSeq(4)))));
+        assert!(after_receipt.is_none(), "the log has not caught up yet");
+        assert_eq!(
+            local(&mailbox),
+            [
+                ("first".to_owned(), OutgoingState::Queued),
+                ("second".to_owned(), OutgoingState::Queued)
+            ]
+        );
+        let next = mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(4, Some(2), Address::User, "first")],
+        });
+        assert!(next.is_some(), "the second goes once the first is logged");
+        assert_eq!(
+            local(&mailbox),
+            [("second".to_owned(), OutgoingState::Queued)]
+        );
+    }
+
+    /// A host that could not be reached is not a refusal: the reply stays
+    /// queued and goes again when the host says hello.
+    #[test]
+    fn an_unreached_host_gets_the_reply_again_on_its_next_hello() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox
+            .reply(THREAD, "hello?".into())
+            .expect("sent at once");
+        let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("not connected")));
+        assert!(after.is_none(), "no retry until the host is back");
+        assert_eq!(
+            local(&mailbox),
+            [("hello?".to_owned(), OutgoingState::Queued)]
+        );
+        let again = mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(3),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert!(again.is_some(), "the hello sends it again");
+    }
+
+    /// A refusal is the host's answer: the reply stays readable, marked,
+    /// and the next one goes.
+    #[test]
+    fn a_refused_reply_stays_marked_and_the_next_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox.reply(THREAD, "no".into()).expect("sent at once");
+        mailbox.reply(THREAD, "yes".into());
+        let next = mailbox.delivered(
+            ENDPOINT,
+            Ok(Answer::Failed {
+                reason: "thread is closed".into(),
+            }),
+        );
+        assert!(next.is_some());
+        assert_eq!(
+            local(&mailbox),
+            [
+                (
+                    "no".to_owned(),
+                    OutgoingState::Refused {
+                        reason: "thread is closed".into()
+                    }
+                ),
+                ("yes".to_owned(), OutgoingState::Queued)
+            ]
+        );
+    }
+
+    /// What is unsent and what is drafted survive a restart: the copy
+    /// holds them, and the next hello sends what waits.
+    #[test]
+    fn unsent_replies_and_drafts_outlive_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut mailbox = attached(dir.path());
+            mailbox.reply(THREAD, "kept".into());
+            mailbox.set_draft(THREAD, "half written".into());
+            mailbox.cache.flush();
+        }
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        assert_eq!(mailbox.draft(THREAD), "half written");
+        assert_eq!(
+            local(&mailbox),
+            [("kept".to_owned(), OutgoingState::Queued)]
+        );
+        assert_eq!(
+            mailbox
+                .chat(ENDPOINT)
+                .and_then(|chat| chat.name(THREAD.message)),
+            Some("a thread".to_owned()),
+            "the log comes back from the copy"
+        );
+        mailbox.streams(HOST, "lab", &Link::detached());
+        let sent = mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(3),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert!(sent.is_some());
+    }
+}

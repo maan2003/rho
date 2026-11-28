@@ -271,10 +271,7 @@ impl HostChat {
     }
 
     /// The opening mail and its immediate replies are shown in a thread.
-    pub(crate) fn reading_order(
-        &self,
-        thread: MessageId,
-    ) -> impl Iterator<Item = &Message> + Clone {
+    pub fn reading_order(&self, thread: MessageId) -> impl Iterator<Item = &Message> + Clone {
         std::iter::once(thread)
             .chain(self.children(Some(thread)).iter().copied())
             .filter_map(|id| self.message(id))

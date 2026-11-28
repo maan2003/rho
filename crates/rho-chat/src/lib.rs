@@ -18,6 +18,8 @@ pub mod cards;
 #[cfg(feature = "client")]
 pub mod fold;
 #[cfg(feature = "client")]
+pub mod mailbox;
+#[cfg(feature = "client")]
 pub mod names;
 #[cfg(feature = "client")]
 pub mod outbox;
