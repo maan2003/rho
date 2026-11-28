@@ -6,8 +6,8 @@ use crate::convert_events::{
 };
 use crate::dnd::IncomingDrag;
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};
-use anyrender::WindowRenderer;
-use blitz_dom::Document;
+use crate::{ScenePaint, ShellRenderer};
+use blitz_dom::{BaseDocument, Document};
 use blitz_paint::paint_scene;
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, BlitzWheelPhase,
@@ -52,13 +52,13 @@ fn content_size(size: PhysicalSize<u32>, insets: PhysicalInsets<u32>) -> (u32, u
     )
 }
 
-pub struct WindowConfig<Rend: WindowRenderer> {
+pub struct WindowConfig<Rend: ShellRenderer> {
     doc: Box<dyn Document>,
     pub(crate) attributes: WindowAttributes,
     renderer: Rend,
 }
 
-impl<Rend: WindowRenderer> WindowConfig<Rend> {
+impl<Rend: ShellRenderer> WindowConfig<Rend> {
     pub fn new(doc: Box<dyn Document>, renderer: Rend) -> Self {
         Self::with_attributes(doc, renderer, WindowAttributes::default())
     }
@@ -76,7 +76,7 @@ impl<Rend: WindowRenderer> WindowConfig<Rend> {
     }
 }
 
-pub struct View<Rend: WindowRenderer> {
+pub struct View<Rend: ShellRenderer> {
     pub doc: Box<dyn Document>,
 
     pub renderer: Rend,
@@ -135,7 +135,31 @@ pub struct View<Rend: WindowRenderer> {
     pub ios_request_redraw: std::cell::Cell<bool>,
 }
 
-impl<Rend: WindowRenderer> Drop for View<Rend> {
+/// A frame of `doc`, as [`paint_scene`] paints it.
+struct PaintDoc<'a> {
+    doc: &'a mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+}
+
+impl ScenePaint for PaintDoc<'_> {
+    fn paint<S: anyrender::PaintScene>(self, scene: &mut S) {
+        paint_scene(
+            scene,
+            self.doc,
+            self.scale,
+            self.width,
+            self.height,
+            self.x_offset,
+            self.y_offset,
+        )
+    }
+}
+
+impl<Rend: ShellRenderer> Drop for View<Rend> {
     fn drop(&mut self) {
         // Release the renderer's window surface before the window is dropped.
         // The renderer may be shared (e.g. provided as a context to user code),
@@ -146,7 +170,7 @@ impl<Rend: WindowRenderer> Drop for View<Rend> {
     }
 }
 
-impl<Rend: WindowRenderer> View<Rend> {
+impl<Rend: ShellRenderer> View<Rend> {
     pub fn init(
         config: WindowConfig<Rend>,
         event_loop: &dyn ActiveEventLoop,
@@ -300,12 +324,12 @@ impl<Rend: WindowRenderer> View<Rend> {
     }
 }
 
-impl<Rend: WindowRenderer> View<Rend> {
+impl<Rend: ShellRenderer> View<Rend> {
     /// Start resuming the renderer. Dispatches [`BlitzShellEvent::ResumeReady`]
     /// when initialization completes — synchronously on native, asynchronously
     /// on wasm32. The embedder must call [`complete_resume`](Self::complete_resume)
     /// in response. Renderers that are polled instead (see
-    /// [`WindowRenderer::is_pending`]) are completed from [`redraw`](Self::redraw).
+    /// [`ShellRenderer::is_pending`]) are completed from [`redraw`](Self::redraw).
     pub fn resume(&mut self) {
         let window_id = self.window_id();
         let animation_time = self.current_animation_time();
@@ -368,16 +392,13 @@ impl<Rend: WindowRenderer> View<Rend> {
             height + insets.top + insets.bottom,
         );
 
-        self.renderer.render(|scene| {
-            paint_scene(
-                scene,
-                &mut inner,
-                scale,
-                width,
-                height,
-                insets.left,
-                insets.top,
-            )
+        self.renderer.paint(PaintDoc {
+            doc: &mut inner,
+            scale,
+            width,
+            height,
+            x_offset: insets.left,
+            y_offset: insets.top,
         });
 
         true
@@ -454,16 +475,13 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
 
         if !is_blocked && is_visible {
-            self.renderer.render(|scene| {
-                paint_scene(
-                    scene,
-                    &mut inner,
-                    scale,
-                    width,
-                    height,
-                    insets.left,
-                    insets.top,
-                )
+            self.renderer.paint(PaintDoc {
+                doc: &mut inner,
+                scale,
+                width,
+                height,
+                x_offset: insets.left,
+                y_offset: insets.top,
             });
         }
 
