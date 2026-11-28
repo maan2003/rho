@@ -13,7 +13,7 @@ done when: the user acted on the reminder and no host or agent ever saw its text
 day: Keep their own memory.
 
 ## concept Note
-status: clarification needed · `unsnooze note` exists only in code (rho-gui's frame, carried into rho-gui2): keep it as a command beside `space d`, or drop it? rho-gui2 also refuses `space s` on a note with no text yet (`the note is empty`), where rho-gui set a reminder no card could carry; is that right?
+status: clarification needed · `unsnooze note` exists only in code (the old gpui frame had it, and the Blitz window keeps it): keep it as a command beside `space d`, or drop it? The Blitz window also refuses `space s` on a note with no text yet (`the note is empty`), where the gpui window set a reminder no card could carry; is that right?
 purpose: keep something the user wants to remember, in their own words, where no agent can read it.
 principle: the user thinks of something to check tomorrow; they run `new note` from `window.Commands`, type it, and optionally press `space` then `s` for tomorrow morning; the next morning it deals once on their devices, and is always findable in `window.Places` or `Notes`.
 sees: its first line, which is its title, or `untitled note`; open, its whole text, to edit like any text (with its scheduled reminder time in `design.quiet` in the note's top-left title row if snoozed).
