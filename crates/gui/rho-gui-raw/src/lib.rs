@@ -3,7 +3,7 @@
 //! terminal ([`TerminalScreen`]), its desktops ([`DesktopScreen`]), and
 //! browser pages ([`PageScreen`]).
 //!
-//! Each paints its guest in a Blitz custom widget below the 32 px top row
+//! Each paints its guest in a Blitz custom widget below the 34 px top row
 //! and takes, in `INS`, every key the frame passes it; `escape` is the
 //! frame's and drops the place into `NOR`, and the physical `escape`
 //! reaches the guest as its own.
