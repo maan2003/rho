@@ -1,22 +1,25 @@
 //! A push or a fetch that waits for the user's word (`agents.flow Approve
-//! a push or a fetch`): at the top of the thread of the work that asks,
-//! as an inset in the chat system's thread screen; as the card the thread
-//! deals; and `space a` / `space x` on it from the thread or the desk.
+//! a push or a fetch`): below the draft of the thread of the work that
+//! asks, as an inset in the chat system's thread screen; as the card the
+//! thread deals; and `space a` / `space x` on it in that thread, where it
+//! is read.
 //! The requests are [`rho_chat::git`]'s; this is where the window shows
 //! and answers them.
 
 use std::collections::BTreeMap;
 
 use dioxus_native::prelude::*;
+use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agent_hosts::protocol::GitDecision;
 use rho_chat::ThreadId;
 use rho_chat::git::{GitAsks, HINT, Waiting};
 use rho_chat::mailbox::{Delivery, Mailbox};
 use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
+use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_dealer::{Addressed as _, Claim};
 use rho_gui_frame::{
-    Answer, Command, Frame, Prompt, ScreenProps, Spelling, Target, Via, use_frame,
+    Address, Command, DEAL_NEXT, DESK, Frame, ScreenProps, Spelling, Target, Via, use_frame,
 };
 
 use crate::model::Model;
@@ -25,14 +28,20 @@ use crate::steer::{answered, with_names};
 
 pub static APPROVE_PUSH: Spelling = Spelling {
     name: "approve push",
-    aliases: &[("approve", 9), ("approve fetch", 8), ("allow push", 6)],
+    aliases: &[("approve", 9), ("allow push", 7), ("approve fetch", 6)],
     argument: None,
 };
 
 pub static DENY_PUSH: Spelling = Spelling {
     name: "deny push",
-    aliases: &[("deny", 9), ("deny fetch", 8), ("refuse push", 7)],
-    argument: Some("reply"),
+    aliases: &[
+        ("deny", 9),
+        ("refuse push", 7),
+        ("reject push", 7),
+        ("deny fetch", 6),
+    ],
+    // Only the thread's draft goes with a denial; the line only checks it.
+    argument: Some("the draft's words, which go with the denial"),
 };
 
 /// The thread the user meets the agent behind a request in, once the mail
@@ -92,7 +101,12 @@ pub fn claims(frame: Frame, model: Model) -> Vec<Claim> {
                     let root = chat.root_of(thread.message);
                     claim.context = names
                         .mail
-                        .and_then(|mail| mail.project_address(ThreadId { host: thread.host, message: root }))
+                        .and_then(|mail| {
+                            mail.project_address(ThreadId {
+                                host: thread.host,
+                                message: root,
+                            })
+                        })
                         .unwrap_or_default();
                 }
                 claim
@@ -101,11 +115,10 @@ pub fn claims(frame: Frame, model: Model) -> Vec<Claim> {
     })
 }
 
-/// The thread a verdict is about: the one in view, or the card under the
-/// desk's point.
+/// The thread in view, when it is one. A push is answered only on its own
+/// thread, where it is read; never from the desk or another screen.
 fn thread_here(frame: Frame) -> Option<ThreadId> {
-    let address = frame.here()?;
-    ThreadId::from_address(&address).or_else(|| ThreadId::from_address(&frame.point()?))
+    ThreadId::from_address(&frame.here()?)
 }
 
 /// What waits in `thread`, the oldest first, by id and title.
@@ -119,141 +132,148 @@ fn waiting_in(frame: Frame, model: Model, thread: ThreadId) -> Vec<(u64, String)
     })
 }
 
-/// `approve push` (`space a`) and `deny push` (`space x`), on the oldest
-/// request in the thread in view or under the desk's point.
+/// The thread of the oldest push that waits anywhere, which `approve push`
+/// and `deny push` open from elsewhere for the user to read first.
+fn first_waiting(frame: Frame, model: Model) -> Option<ThreadId> {
+    let asks = model.asks.peek();
+    with_names(frame, model, |names| {
+        asks.iter()
+            .filter_map(|(id, waiting)| {
+                Some((
+                    (waiting.ask.requested_at_ms, id),
+                    ask_thread(names, waiting)?,
+                ))
+            })
+            .min_by_key(|(oldest, _)| *oldest)
+            .map(|(_, thread)| thread)
+    })
+}
+
+/// Why the push `request` takes no answer now: its host is away, and an
+/// answer never waits offline for it (`deal.Verdict`).
+fn refused(frame: Frame, model: Model, request: u64) -> Option<String> {
+    let host = model
+        .asks
+        .peek()
+        .iter()
+        .find(|(id, _)| *id == request)
+        .map(|(_, waiting)| waiting.host)?;
+    let view = frame.hosts().into_iter().find(|view| view.id == host)?;
+    matches!(Reach::of(&view.status), Reach::Away | Reach::NeedsYou)
+        .then(|| format!("{} away · approve when it is back", view.name))
+}
+
+/// `approve push` (`space a`) and `deny push` (`space x`) answer the
+/// oldest push in the thread in view. From anywhere else `Commands` opens
+/// the thread of the oldest push to be read first, and the keys say no
+/// push is here.
 pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
-    let waiting = thread_here(frame).map(|thread| (thread, waiting_in(frame, model, thread)));
-    let target = match &waiting {
-        Some((_, asks)) if !asks.is_empty() => Target::Here(asks[0].1.clone()),
-        _ => Target::Pick("push"),
+    let here =
+        thread_here(frame).and_then(|thread| waiting_in(frame, model, thread).into_iter().next());
+    let elsewhere = here.is_none() && first_waiting(frame, model).is_some();
+    let target = |verb: &str| match (&here, elsewhere) {
+        (Some((_, title)), _) => Target::Here(title.clone()),
+        (None, true) => Target::Shown(format!("open thread to {verb}")),
+        (None, false) => Target::Shown("no push waits".to_owned()),
     };
     let approve = Command::new(&APPROVE_PUSH, move |frame, via, _| {
-        pick(frame, model, via, move |frame, thread, request| {
-            decide(frame, model, thread, request, GitDecision::Approve, None)
-        })
+        let Some((thread, request)) = on_screen(frame, model, via, &APPROVE_PUSH) else {
+            return;
+        };
+        decide(frame, model, thread, request, GitDecision::Approve)
     })
-    .target(target.clone())
+    .target(target("approve"))
     .keys("space a");
-    let deny = Command::new(&DENY_PUSH, move |frame, via, words| {
+    let deny = Command::new(&DENY_PUSH, move |frame, via, typed| {
+        let Some((thread, request)) = on_screen(frame, model, via, &DENY_PUSH) else {
+            return;
+        };
+        let draft = draft_of(frame, thread);
         if via == Via::Keys {
-            // `enter` confirms, with the draft's words as the reply.
-            if thread_here(frame).is_some_and(|thread| !waiting_in(frame, model, thread).is_empty()) {
-                let draft = frame.draft().unwrap_or_default();
-                frame.commands_prompt(&format!("{} {}", DENY_PUSH.name, draft.trim()));
-            } else {
-                frame.echo("not waiting here");
-            }
+            // `enter` confirms, with the draft's words to go with it.
+            frame.commands_prompt(&format!("{} {}", DENY_PUSH.name, words(&draft).join(" ")));
             return;
         }
-        pick(frame, model, via, move |frame, thread, request| {
-            decide(frame, model, thread, request, GitDecision::Deny, words.clone())
-        })
+        // Words on the line that are not the draft's would be lost.
+        let typed = typed.unwrap_or_default();
+        if !words(&typed).is_empty() && words(&typed) != words(&draft) {
+            frame.echo("deny push: only the draft's words go with it · write them in the draft");
+            return;
+        }
+        decide(frame, model, thread, request, GitDecision::Deny)
     })
-    .target(target)
+    .target(target("deny"))
     .keys("space x");
-    let here = waiting.is_some_and(|(_, asks)| !asks.is_empty());
-    if here {
-        vec![approve.here(), deny.here()]
-    } else {
-        vec![approve, deny]
+    match here {
+        Some(_) => vec![approve.here(), deny.here()],
+        None => vec![approve, deny],
     }
 }
 
-/// Runs `then` on the oldest request in the thread here; from `Commands`
-/// with none here, asks which of every waiting request.
-fn pick(frame: Frame, model: Model, via: Via, then: impl Fn(Frame, ThreadId, u64) + 'static) {
-    if let Some(thread) = thread_here(frame)
-        && let Some((request, _)) = waiting_in(frame, model, thread).first()
+fn words(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+/// The thread's draft, as the mailbox keeps it.
+fn draft_of(frame: Frame, thread: ThreadId) -> String {
+    crate::mailbox(frame)
+        .map(|mail| mail.peek().draft(thread).to_owned())
+        .unwrap_or_default()
+}
+
+/// The thread in view and the oldest push in it, when the push is there
+/// to answer. Otherwise the echo line says why; from `Commands`, the
+/// thread of the oldest push opens to be read.
+fn on_screen(frame: Frame, model: Model, via: Via, spelling: &Spelling) -> Option<(ThreadId, u64)> {
+    let here = thread_here(frame)
+        .and_then(|thread| Some((thread, waiting_in(frame, model, thread).first()?.0)));
+    if let Some((_, request)) = here
+        && let Some(reason) = refused(frame, model, request)
     {
-        return then(frame, thread, *request);
+        frame.echo(reason);
+        return None;
     }
-    if via == Via::Keys {
-        frame.echo("not waiting here");
-        return;
+    if here.is_some() {
+        return here;
     }
-    let every: Vec<(ThreadId, u64, Answer)> = {
-        let asks = model.asks.peek();
-        with_names(frame, model, |names| {
-            asks.iter()
-                .filter_map(|(id, waiting)| {
-                    let thread = ask_thread(names, waiting)?;
-                    let subject = names
-                        .mail
-                        .and_then(|mail| mail.chat(thread.host)?.name(thread.message))
-                        .unwrap_or_default();
-                    Some((
-                        thread,
-                        id,
-                        Answer {
-                            keys: String::new(),
-                            text: rho_chat::git::title(&waiting.ask),
-                            word: subject,
-                            key: format!("{id:016x}"),
-                        },
-                    ))
-                })
-                .collect()
-        })
-    };
-    if every.is_empty() {
-        frame.echo("nothing waits for your word");
-        return;
+    match (via, first_waiting(frame, model)) {
+        (Via::Keys, _) => frame.echo("no push here"),
+        (Via::Commands, Some(thread)) => {
+            frame.open(thread.address());
+            frame.echo(format!(
+                "{}: the push is on screen · read it, then answer",
+                spelling.name
+            ));
+        }
+        (Via::Commands, None) => frame.echo(format!("{}: no push waits", spelling.name)),
     }
-    let offered: Vec<Answer> = every.iter().map(|(_, _, answer)| answer.clone()).collect();
-    frame.ask(Prompt::new(
-        "push:",
-        move |line| {
-            let needle = line.trim().to_lowercase();
-            offered
-                .iter()
-                .filter(|answer| {
-                    answer.text.to_lowercase().contains(&needle)
-                        || answer.word.to_lowercase().contains(&needle)
-                })
-                .cloned()
-                .collect()
-        },
-        move |frame, _, answer| {
-            let Some((thread, request, _)) = answer.and_then(|answer| {
-                every.iter().find(|(_, _, offered)| offered.key == answer.key)
-            }) else {
-                frame.echo("no match");
-                return;
-            };
-            then(frame, *thread, *request)
-        },
-    ));
+    None
 }
 
 /// The user's word on `request` in `thread`, handed to its host. A denial
-/// carries `words` to the thread's agents as a reply. The echo line says
-/// what came of it.
-fn decide(
-    frame: Frame,
-    model: Model,
-    thread: ThreadId,
-    request: u64,
-    decision: GitDecision,
-    words: Option<String>,
-) {
+/// carries what the thread's draft holds to its agents, as a reply that
+/// settles the thread as far as it has come, and the draft empties. The
+/// thread is put away and the next card dealt; the echo line says what
+/// came of it.
+fn decide(frame: Frame, model: Model, thread: ThreadId, request: u64, decision: GitDecision) {
     let mut words_sent = false;
-    if decision == GitDecision::Deny
-        && let Some(words) = words.filter(|words| !words.trim().is_empty())
-    {
-        match crate::mailbox(frame) {
-            Some(mut mail) => {
-                // What the user had read is the chat screen's to say; the
-                // reply settles nothing it does not answer on its own.
-                let delivery = mail.write().reply(thread, words, None);
-                if let Some(delivery) = delivery {
-                    deliver(frame, mail, delivery);
-                }
-                words_sent = true;
+    if decision == GitDecision::Deny {
+        let Some(mut mail) = crate::mailbox(frame) else {
+            frame.echo("the mail is not read yet; nothing was denied");
+            return;
+        };
+        let draft = mail.peek().draft(thread).trim().to_owned();
+        if !draft.is_empty() {
+            let seen = mail
+                .peek()
+                .chat(thread.host)
+                .and_then(|chat| chat.newest_in(thread.message))
+                .map(|(seq, _)| Seen::Topic(seq.0));
+            let delivery = mail.write().reply(thread, draft, seen);
+            if let Some(delivery) = delivery {
+                deliver(frame, mail, delivery);
             }
-            None => {
-                frame.echo("the mail is not read yet; nothing was denied");
-                return;
-            }
+            words_sent = true;
         }
     }
     let hosts = frame.hosts();
@@ -266,6 +286,26 @@ fn decide(
     });
     if words_sent {
         said.push_str(" · your words went with it");
+    }
+    put_away(frame, thread, said);
+}
+
+/// Says `said`, and when the thread is in view, deals the next card from
+/// the desk, which is the thread again while anything in it still waits;
+/// the last card put away says the deal is empty too.
+fn put_away(frame: Frame, thread: ThreadId, said: String) {
+    if frame.here() != Some(thread.address()) {
+        return frame.echo(said);
+    }
+    // From the desk, so the thread is not passed over as if skipped. It
+    // stays among the places, as after a verdict.
+    frame.open(Address::new(DESK, ""));
+    frame.run_named(DEAL_NEXT.name, None);
+    if frame.here().is_some_and(|here| here.kind() == DESK) {
+        let hosts = frame.hosts();
+        let away =
+            HostsAway::from_statuses(hosts.iter().map(|host| (host.name.as_str(), &host.status)));
+        return frame.echo(format!("{said} · {}", away.nothing_waits(None)));
     }
     frame.echo(said);
 }
@@ -334,4 +374,3 @@ pub fn Waiting(ScreenProps { address }: ScreenProps) -> Element {
         }
     }
 }
-

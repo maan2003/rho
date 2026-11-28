@@ -8,6 +8,7 @@ use rho_gui_frame::{Spelling, rank_spellings};
 fn every_spelling() -> Vec<&'static Spelling> {
     [
         rho_gui_frame::SPELLINGS,
+        rho_gui_agents::SPELLINGS,
         rho_gui_chat::SPELLINGS,
         rho_gui_desk::SPELLINGS,
         rho_gui_notes::SPELLINGS,
