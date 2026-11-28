@@ -223,7 +223,8 @@ impl Mailbox {
         }
     }
 
-    fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
+    /// The log a host carries, once its session has said.
+    pub fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
         self.hosts.get(&host).and_then(|slot| slot.endpoint)
     }
 
@@ -248,6 +249,32 @@ impl Mailbox {
 
     pub fn chat(&self, endpoint: EndpointId) -> Option<&HostChat> {
         self.logs.get(&endpoint)
+    }
+
+    /// A project's address as the window shows it: its name, with the
+    /// host's when another host has a project of that name.
+    pub fn project_address(&self, root: ThreadId) -> Option<String> {
+        let hosts = self.hosts();
+        let names = ProjectNames::new(
+            hosts
+                .iter()
+                .filter_map(|(endpoint, _)| self.chat(*endpoint)),
+        );
+        let project = self.chat(root.host)?.project(root.message)?;
+        Some(names.address(&project.name, &self.host_name(root.host)))
+    }
+
+    /// What each write an agent's transcript names said, and to whom
+    /// ([`crate::cache::written_mail`]).
+    pub fn written_mail(
+        &self,
+        endpoint: EndpointId,
+        writes: &std::collections::HashSet<(MessageId, Option<rho_agent_types::ChatSeq>)>,
+    ) -> HashMap<(MessageId, Option<rho_agent_types::ChatSeq>), crate::cache::WrittenMail> {
+        let Some(log) = self.chat(endpoint) else {
+            return HashMap::new();
+        };
+        crate::cache::written_mail(log, &self.cache, endpoint, writes)
     }
 
     pub fn draft(&self, thread: ThreadId) -> &str {
@@ -703,5 +730,15 @@ mod tests {
         assert_eq!(mailbox.claims(&marks, now).len(), 1, "it saw nothing");
         mailbox.reply(clock, "yes".into(), Some(seen));
         assert_eq!(mailbox.claims(&marks, now), [], "the reply answers the ask");
+    }
+}
+
+impl crate::work::Mail for Mailbox {
+    fn chat(&self, host: EndpointId) -> Option<&HostChat> {
+        Mailbox::chat(self, host)
+    }
+
+    fn project_address(&self, root: ThreadId) -> Option<String> {
+        Mailbox::project_address(self, root)
     }
 }

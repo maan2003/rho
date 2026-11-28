@@ -10,9 +10,13 @@ use std::ops::Range;
 use std::time::Duration;
 
 use rho_agent_types::{AgentId, ChatSeq, MessageId};
-use rho_agents_client::protocol::transcript::ArgumentsFormat;
 pub use rho_agents_client::state::block_visible;
-use rho_agents_client::state::{FailureKind, UiBlock, UiMessagePhase, UiTool, UiToolStatus};
+use rho_agents_client::state::{UiBlock, UiMessagePhase, UiTool, UiToolStatus};
+use rho_agents_client::steps::ToolVerb;
+pub use rho_agents_client::steps::{
+    delivered_mail, failure_summary, format_running_duration, format_tool_duration, preview,
+    tool_detail, tool_duration_at, tool_heading, tool_label, tool_status_label,
+};
 use rho_window::style::StyleClass;
 
 /// A caption crosses from the agent directory or the mail log into the
@@ -386,30 +390,8 @@ fn render_labelled(
             ..
         } => {
             spans.extend(separator(prev, kind));
-            let cluster = if *times == 1 {
-                String::new()
-            } else {
-                format!(" ×{times}")
-            };
             let clock = rho_frame::thread::when(since.0 as i64);
-            let summary = match failure {
-                FailureKind::Retrying { runtime } => {
-                    let model = runtime.as_ref().map_or_else(
-                        || "its model".to_owned(),
-                        |label| format!("its model {label}"),
-                    );
-                    let problem =
-                        if text.contains("connecting to ") || text.contains("Connection refused") {
-                            format!("can't reach {model}")
-                        } else {
-                            format!("{model} did not answer")
-                        };
-                    format!("{problem} · retrying{cluster} · since {clock}")
-                }
-                FailureKind::Stopped => {
-                    format!("failed: {}{cluster} · since {clock}", preview(text))
-                }
-            };
+            let summary = failure_summary(failure, text, *times, &clock);
             spans.push(Span::new(format!("{summary}\n"), StyleClass::StatusError));
         }
         UiBlock::MailWritten { message, version } => {
@@ -439,48 +421,6 @@ fn render_labelled(
         visualizations,
         table_padding: Vec::new(),
     }
-}
-
-/// Strip the model's envelope, not mail text. The visible header comes
-/// from the same mail owner as the thread. The fallbacks cover old copies
-/// without a corresponding mail record.
-fn delivered_mail(text: &str) -> (Option<&str>, &str) {
-    fn numbered(header: &str) -> bool {
-        header
-            .strip_prefix("[#")
-            .and_then(|head| head.strip_suffix(']'))
-            .and_then(|head| head.split_once(' '))
-            .is_some_and(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    }
-    let Some((head, body)) = text.split_once('\n') else {
-        return (None, text);
-    };
-    // Copies from before chat say `Mail from` and `· mail #`.
-    if let Some((where_, sender)) = head
-        .split_once(" Message from ")
-        .or_else(|| head.split_once(" Mail from "))
-        && numbered(where_)
-        && let Some(sender) = sender.strip_suffix(':')
-    {
-        return (
-            Some(if sender == "the user" { "you" } else { sender }),
-            body,
-        );
-    }
-    if let Some(sender) = head
-        .strip_prefix("[message from ")
-        .and_then(|head| head.strip_suffix(']'))
-        && let Some((body, where_)) = body.rsplit_once("\n\n")
-        && let Some((where_, id)) = where_
-            .split_once(" · message #")
-            .or_else(|| where_.split_once(" · mail #"))
-        && !id.is_empty()
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && numbered(where_)
-    {
-        return (Some(sender), body);
-    }
-    (None, text)
 }
 
 fn spans_len(spans: &[Span]) -> usize {
@@ -617,7 +557,11 @@ fn next_tab_stop(column: usize) -> usize {
 /// timestamp get an empty position span instead: the live duration renders
 /// as an inlay there, so per-second ticks never edit the buffer.
 fn push_tool_spans(spans: &mut Vec<Span>, tool: &UiTool, now_ms: u64) -> Option<InlaySpec> {
-    let (source, class) = tool_label(&tool.name, &tool.arguments, tool.format);
+    let (source, verb) = tool_label(&tool.name, &tool.arguments, tool.format);
+    let class = match verb {
+        ToolVerb::Shell => StyleClass::ToolShell,
+        ToolVerb::Name => StyleClass::ToolName,
+    };
     let label = tool_heading(tool, &source);
     spans.push(Span::new(label, class));
     spans.push(Span::new(" · ", StyleClass::ToolDetail));
@@ -695,322 +639,6 @@ fn output_span(spans: &[Span], from: usize) -> Option<usize> {
         .find(|&index| !spans[index].text.trim().is_empty())
 }
 
-fn chat_preview(source: &str) -> Option<String> {
-    // Preview a literal, not an interpretation of Python.
-    let source = source.trim_start();
-    if let Some(args) = source.strip_prefix("chat.send(") {
-        return literal_argument(args.trim_start());
-    }
-    let args = source.strip_prefix("mail.send(")?.trim_start();
-    let body = args
-        .strip_prefix("\"user\"")
-        .or_else(|| args.strip_prefix("'user'"))?
-        .trim_start()
-        .strip_prefix(',')?
-        .trim_start();
-    literal_argument(body)
-}
-
-fn literal_argument(body: &str) -> Option<String> {
-    let quote = body.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-    let end = body[1..]
-        .char_indices()
-        .scan(false, |escape, (at, c)| {
-            let terminator = !*escape && c == quote;
-            *escape = !*escape && c == '\\';
-            Some(terminator.then_some(at + 2))
-        })
-        .flatten()
-        .next()?;
-    if !body[end..].trim_start().starts_with([',', ')']) {
-        return None;
-    }
-    let literal = &body[..end];
-    if quote == '"' {
-        serde_json::from_str::<String>(literal).ok()
-    } else {
-        Some(
-            literal[1..literal.len() - 1]
-                .replace("\\'", "'")
-                .replace("\\n", "\n"),
-        )
-    }
-}
-
-fn python_shell_command(source: &str) -> Option<String> {
-    let source = source.trim_start();
-    let args = source
-        .strip_prefix("await command(")
-        .or_else(|| source.strip_prefix("command("))?;
-    literal_argument(args.trim_start())
-}
-
-fn status_preview(source: &str) -> Option<String> {
-    let args = source.trim_start().strip_prefix("mail.status(")?;
-    let (thread, text) = args.split_once(',')?;
-    // If it is an expression rather than a bare id, the first comma may
-    // belong to that expression. Use the general caption in that case.
-    if !thread
-        .trim()
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || b"#_'\"".contains(&c))
-    {
-        return None;
-    }
-    literal_argument(text.trim_start())
-}
-
-// The two APIs share transcript vocabulary, including in old recordings.
-fn chat_call(source: &str) -> Option<&str> {
-    let source = source.trim_start();
-    source
-        .strip_prefix("chat.")
-        .or_else(|| source.strip_prefix("mail."))
-        .and_then(|call| call.split_once('('))
-        .map(|(name, _)| name)
-}
-
-fn chat_operation(source: &str) -> Option<&'static str> {
-    Some(match chat_call(source)? {
-        "status" => "set thread status",
-        "send" => "send a message",
-        "edit" => "edit a message",
-        "delete" => "delete a message",
-        "read" => "read messages",
-        "roots" => "list projects",
-        "search" => "search messages",
-        "fork" => "start a tangent",
-        "start" => "start a thread",
-        "join" => "follow a thread",
-        "leave" => "leave a thread",
-        "name" => "name a thread",
-        "move" => "move a message",
-        _ => return None,
-    })
-}
-
-fn tool_heading(tool: &UiTool, source: &str) -> String {
-    let native = matches!(tool.name.as_str(), "exec" | "mcp__py__exec");
-    if native && let Some(mail) = chat_preview(source) {
-        let verb = match tool.status {
-            UiToolStatus::Error | UiToolStatus::Cancelled => Some("tried to write to you"),
-            UiToolStatus::Running => Some("writing to you"),
-            _ => None, // Only the chat log says what was actually written.
-        };
-        if let Some(verb) = verb {
-            return format!("{verb}: {}", preview(&mail));
-        }
-    }
-    if native && let Some(status) = status_preview(source) {
-        return if status.is_empty() {
-            "cleared the status".to_owned()
-        } else {
-            format!("set status \"{}\"", preview(&status))
-        };
-    }
-    if native && let Some(action) = chat_operation(source) {
-        return action.to_owned();
-    }
-    if native && let Some(shell) = python_shell_command(source) {
-        return format!("$ {shell}");
-    }
-    if native && source.trim() == "end_turn()" {
-        return "ended the turn".into();
-    }
-    if native {
-        return format!("ran code: {}", source.trim_end());
-    }
-    source.trim_end().to_owned()
-}
-
-pub(crate) fn preview(text: &str) -> String {
-    let mut lines = text.trim().lines();
-    let line = lines.next().unwrap_or_default();
-    let mut result = line.chars().take(100).collect::<String>();
-    if result.len() < line.len() || lines.next().is_some() {
-        result.push('…');
-    }
-    result
-}
-
-fn tool_detail(tool: &UiTool, source: &str) -> Option<String> {
-    let mut detail = Vec::new();
-    if matches!(tool.name.as_str(), "exec" | "mcp__py__exec")
-        && let Some(mail) = chat_preview(source)
-        && preview(&mail) != mail
-    {
-        detail.push(mail);
-    }
-    if let Some(output) = tool.output.as_deref().or(tool.error.as_deref()) {
-        let output = output.trim_end();
-        detail.push(if chat_operation(source).is_some() {
-            output
-                .lines()
-                .map(|line| chat_output_line(source, line))
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            output.to_owned()
-        });
-    } else if tool.status == UiToolStatus::Error {
-        detail.push("the host recorded no output".into());
-    }
-    (!detail.is_empty()).then(|| {
-        detail
-            .join("\n")
-            .lines()
-            .map(|line| format!("  {line}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
-}
-
-fn number(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn unnumber(text: &str) -> Option<&str> {
-    let (key, text) = text.strip_prefix('#')?.split_once(' ')?;
-    number(key).then_some(text)
-}
-
-/// A few mail tools print a listing by putting numbers in front of each
-/// result. Keep the subject, writer, and excerpt instead of that notation.
-fn chat_output_line(source: &str, line: &str) -> String {
-    let call = chat_call(source);
-    if call == Some("search")
-        && let Some((subject, result)) = unnumber(line).and_then(|line| {
-            line.split_once(" · message #")
-                .or_else(|| line.split_once(" · mail #"))
-        })
-        && let Some((id, excerpt)) = result.split_once(" · ")
-        && number(id)
-    {
-        return format!("{subject} · {excerpt}");
-    }
-    if call == Some("roots") {
-        return unnumber(line).unwrap_or(line).to_owned();
-    }
-    if call == Some("read") {
-        if let Some(subject) = line
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .and_then(unnumber)
-        {
-            return subject.to_owned();
-        }
-        let line_without_arrow = line.strip_prefix("→ ").unwrap_or(line);
-        if let Some((writer, body)) =
-            unnumber(line_without_arrow).and_then(|line| line.split_once(": "))
-        {
-            let (label, marks) = read_writer(writer);
-            if label == "user"
-                || label == "system"
-                || label.starts_with("eng-")
-                || label.starts_with("adv-")
-            {
-                let mut writer = if label == "user" { "you" } else { label }.to_owned();
-                for mark in marks {
-                    writer.push_str(&format!(" ({mark})"));
-                }
-                let marker = if line_without_arrow == line {
-                    ""
-                } else {
-                    "→ "
-                };
-                return format!("{marker}{writer}: {body}");
-            }
-        }
-    }
-    chat_receipt(line).to_owned()
-}
-
-/// Split the marks `chat.read` puts after a writer's label: `(edited)`,
-/// `(flash)`, `(to eng-x)`, and `(retry of #3)` or the older
-/// `(reply to #3)`. Returns the label and the marks a reader needs, which
-/// leave out the machine id of a retry.
-fn read_writer(writer: &str) -> (&str, Vec<&str>) {
-    let mut label = writer;
-    let mut marks = Vec::new();
-    while let Some((rest, mark)) = label
-        .strip_suffix(')')
-        .and_then(|label| label.rsplit_once(" ("))
-    {
-        if mark == "edited"
-            || mark == "flash"
-            || mark.strip_prefix("to ").is_some_and(|to| !to.is_empty())
-        {
-            marks.push(mark);
-        } else if !mark
-            .strip_prefix("retry of #")
-            .or_else(|| mark.strip_prefix("reply to #"))
-            .is_some_and(number)
-        {
-            break;
-        }
-        label = rest;
-    }
-    marks.reverse();
-    (label, marks)
-}
-
-// These fixed receipts are useful to the model with their machine ids,
-// but in the transcript the writing step already points to the actual mail.
-fn chat_receipt(line: &str) -> &str {
-    for (prefix, words) in [
-        ("Sent mail #", "Sent a message."),
-        ("Started #", "Started the thread."),
-        ("Joined #", "Followed the thread."),
-        ("Left #", "Left the thread."),
-        ("Named #", "Named the thread."),
-    ] {
-        if let Some(number) = line
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix('.'))
-            && self::number(number)
-        {
-            return words;
-        }
-    }
-    if let Some((message, thread)) = line
-        .strip_prefix("Moved #")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .and_then(|rest| rest.split_once(" to #"))
-        && number(message)
-        && number(thread)
-    {
-        return "Moved the message.";
-    }
-    if let Some((number, advice)) = line
-        .strip_prefix("Mail #")
-        .and_then(|rest| rest.split_once(" has no user reply. If it is still live, "))
-        && self::number(number)
-    {
-        if advice == "ask its writer to use `mail.edit` for updates." {
-            return "The earlier message is unanswered. If it is still live, ask its writer to update it.";
-        }
-        if advice
-            .strip_prefix("use `mail.edit(")
-            .and_then(|rest| rest.strip_suffix(", ...)` for updates."))
-            == Some(number)
-        {
-            return "The earlier message is unanswered. If it is still live, update it instead.";
-        }
-    }
-    line
-}
-
-fn tool_status_label(status: UiToolStatus) -> &'static str {
-    match status {
-        UiToolStatus::Running => "…",
-        UiToolStatus::Success => "ok",
-        UiToolStatus::Reported => "reported",
-        UiToolStatus::Error => "error",
-        UiToolStatus::Cancelled => "cancelled",
-        UiToolStatus::Ended => "ended",
-    }
-}
-
 fn tool_status_class(status: UiToolStatus) -> StyleClass {
     match status {
         UiToolStatus::Running => StyleClass::StatusRunning,
@@ -1022,129 +650,12 @@ fn tool_status_class(status: UiToolStatus) -> StyleClass {
     }
 }
 
-/// How long a call ran, or has run while it still runs: a running one
-/// counts only once it reaches a second, a finished one says even a moment.
-pub fn tool_duration_at(tool: &UiTool, now_ms: u64) -> Option<Duration> {
-    let started_at = tool.started_at?.0;
-    match tool.finished_at {
-        Some(finished_at) => Some(Duration::from_millis(
-            finished_at.0.saturating_sub(started_at),
-        )),
-        None => {
-            let duration = Duration::from_millis(now_ms.saturating_sub(started_at));
-            (tool.status == UiToolStatus::Running && Duration::from_secs(1) <= duration)
-                .then_some(duration)
-        }
-    }
-}
-
-pub fn format_tool_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds == 0 {
-        format!("{}ms", duration.as_millis())
-    } else if seconds < 60 {
-        format!("{seconds}s")
-    } else {
-        format!("{}m{}s", seconds / 60, seconds % 60)
-    }
-}
-
-pub fn format_running_duration(started_at_ms: u64, now_ms: u64) -> String {
-    let duration = Duration::from_millis(now_ms.saturating_sub(started_at_ms));
-    if duration < Duration::from_secs(1) {
-        String::new()
-    } else {
-        format!(" {}", format_tool_duration(duration))
-    }
-}
-
-/// Label for a tool call, with the style class for its verb.
-///
-/// Shell-like tools (Codex `shell`/`shell_command`, Claude `Bash`) render as
-/// `$ command`. Code-mode cells (the native `exec` tool and Claude Code's
-/// `mcp__py__exec`) render as the source itself, with no tool name in front:
-/// the code is what the reader came for, and "exec" says nothing it does not.
-/// Claude's file tools render as `read/write/edit path` so the transcript
-/// shows the touched file instead of raw JSON arguments. Argument extraction
-/// tolerates the partial JSON seen while arguments stream.
-pub(crate) fn tool_label(
-    name: &str,
-    arguments: &str,
-    format: ArgumentsFormat,
-) -> (String, StyleClass) {
-    match name {
-        "shell" | "shell_command" | "Bash" => {
-            let command = shell_command_argument_label(arguments, format);
-            let label = if command.is_empty() {
-                "$".to_owned()
-            } else {
-                format!("$ {command}")
-            };
-            (label, StyleClass::ToolShell)
-        }
-        "exec" | "mcp__py__exec" => (exec_source_label(arguments, format), StyleClass::ToolShell),
-        "Read" | "Write" | "Edit" => {
-            let verb = name.to_ascii_lowercase();
-            let label = match json_text_field(arguments, "file_path", format) {
-                Some(path) if !path.is_empty() => format!("{verb} {path}"),
-                _ => verb,
-            };
-            (label, StyleClass::ToolName)
-        }
-        _ if arguments.is_empty() => (name.to_owned(), StyleClass::ToolName),
-        _ => (format!("{name} {arguments}"), StyleClass::ToolName),
-    }
-}
-
-/// The source of a code-mode cell. The native `exec` tool sends the source
-/// as its whole argument string; Claude Code's `mcp__py__exec` wraps it as
-/// `{"source": ...}`. Trailing blank lines are dropped so the status marker
-/// lands after the last line of code rather than on a line of its own.
-fn exec_source_label(arguments: &str, format: ArgumentsFormat) -> String {
-    let source = match format {
-        ArgumentsFormat::Text => arguments.to_owned(),
-        ArgumentsFormat::Json => json_text_field(arguments, "source", format).unwrap_or_default(),
-    };
-    source.trim_end().to_owned()
-}
-
-fn shell_command_argument_label(arguments: &str, format: ArgumentsFormat) -> String {
-    match format {
-        ArgumentsFormat::Text => arguments.to_owned(),
-        ArgumentsFormat::Json => json_text_field(arguments, "command", format).unwrap_or_default(),
-    }
-}
-
-fn json_text_field(arguments: &str, key: &str, format: ArgumentsFormat) -> Option<String> {
-    // Text arguments are what the model wrote, not an object with fields in
-    // it. Parsing them would be wrong as well as wasted.
-    if format == ArgumentsFormat::Text || !arguments.trim_start().starts_with('{') {
-        return None;
-    }
-
-    // Completed historical calls should be parsed in one pass. The streaming
-    // parser repairs its partial result after every character, which is useful
-    // for live arguments but quadratic for a large completed command.
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) {
-        return value.get(key)?.as_str().map(str::to_owned);
-    }
-
-    let mut parser = json_stream::JsonStreamParser::new();
-    for character in arguments.chars() {
-        if parser.add_char(character).is_err() {
-            return None;
-        }
-    }
-    parser
-        .get_result()
-        .get(key)
-        .and_then(|value| value.as_str())
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use rho_agent_types::UnixMs;
+    use rho_agents_client::protocol::transcript::ArgumentsFormat;
+    use rho_agents_client::state::FailureKind;
+    use rho_agents_client::steps::python_shell_command;
 
     use super::*;
 
@@ -1170,16 +681,6 @@ mod tests {
 
     /// A shell call reads its command out of the arguments the fold keeps
     /// whole.
-    #[test]
-    fn a_shell_call_labels_with_its_command() {
-        let (label, _) = tool_label(
-            "shell_command",
-            r#"{"command":"cargo build"}"#,
-            ArgumentsFormat::Json,
-        );
-        assert_eq!(label, "$ cargo build");
-    }
-
     #[test]
     fn table_padding_aligns_pipe_columns_without_changing_source() {
         let text = "## Results\n\n| Name | Outcome |\n| --- | --- |\n| one | passed |\n| longest name | failed |\n";
@@ -1267,121 +768,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn shell_command_argument_label_extracts_streaming_json() {
-        let json = ArgumentsFormat::Json;
-        assert_eq!(
-            shell_command_argument_label(r#"{"command":"echo"#, json),
-            "echo"
-        );
-        assert_eq!(shell_command_argument_label(r#"{"comm"#, json), "");
-        // Raw text is what `Text` is for; a `Json` tool with no object in it
-        // has no command to show.
-        assert_eq!(shell_command_argument_label("echo ok", json), "");
-        assert_eq!(
-            shell_command_argument_label("echo ok", ArgumentsFormat::Text),
-            "echo ok"
-        );
-    }
-
     /// The point of the format: a text tool's arguments are never offered to
     /// the JSON parser, so source that merely looks like an object is shown
     /// as the code it is instead of being read for fields it does not have.
-    #[test]
-    fn a_text_tool_is_never_parsed_as_json() {
-        let source = "{\"source\": 1}\nprint(2)\n";
-        assert_eq!(
-            tool_label("exec", source, ArgumentsFormat::Text),
-            (
-                "{\"source\": 1}\nprint(2)".to_owned(),
-                StyleClass::ToolShell
-            )
-        );
-        assert_eq!(
-            shell_command_argument_label("{ echo ok; }", ArgumentsFormat::Text),
-            "{ echo ok; }"
-        );
-    }
-
-    #[test]
-    fn claude_bash_renders_as_shell_prompt() {
-        assert_eq!(
-            tool_label(
-                "Bash",
-                r#"{"command":"cargo test","description":"Run tests"}"#,
-                ArgumentsFormat::Json,
-            ),
-            ("$ cargo test".to_owned(), StyleClass::ToolShell)
-        );
-        // Streaming partial JSON still resolves the command field.
-        assert_eq!(
-            tool_label("Bash", r#"{"command":"cargo te"#, ArgumentsFormat::Json),
-            ("$ cargo te".to_owned(), StyleClass::ToolShell)
-        );
-        assert_eq!(
-            tool_label("Bash", r#"{"desc"#, ArgumentsFormat::Json),
-            ("$".to_owned(), StyleClass::ToolShell)
-        );
-    }
-
-    #[test]
-    fn native_exec_renders_its_source_without_the_tool_name() {
-        let code = "x = 1\nprint(x)\n";
-        assert_eq!(
-            tool_label("exec", code, ArgumentsFormat::Text),
-            ("x = 1\nprint(x)".to_owned(), StyleClass::ToolShell)
-        );
-        assert_eq!(
-            tool_label("exec", "", ArgumentsFormat::Text),
-            (String::new(), StyleClass::ToolShell)
-        );
-    }
-
-    #[test]
-    fn claude_code_py_exec_renders_its_source_without_the_tool_name() {
-        assert_eq!(
-            tool_label(
-                "mcp__py__exec",
-                r#"{"source":"print(1)\n"}"#,
-                ArgumentsFormat::Json
-            ),
-            ("print(1)".to_owned(), StyleClass::ToolShell)
-        );
-        // Streaming partial JSON still resolves the source field.
-        assert_eq!(
-            tool_label("mcp__py__exec", r#"{"source":"comm"#, ArgumentsFormat::Json),
-            ("comm".to_owned(), StyleClass::ToolShell)
-        );
-        assert_eq!(
-            tool_label("mcp__py__exec", r#"{"sou"#, ArgumentsFormat::Json),
-            (String::new(), StyleClass::ToolShell)
-        );
-    }
-
-    #[test]
-    fn claude_file_tools_render_verb_and_path() {
-        assert_eq!(
-            tool_label(
-                "Read",
-                r#"{"file_path":"/tmp/a.rs","limit":40}"#,
-                ArgumentsFormat::Json
-            ),
-            ("read /tmp/a.rs".to_owned(), StyleClass::ToolName)
-        );
-        assert_eq!(
-            tool_label(
-                "Edit",
-                r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#,
-                ArgumentsFormat::Json,
-            ),
-            ("edit /tmp/a.rs".to_owned(), StyleClass::ToolName)
-        );
-        assert_eq!(
-            tool_label("Write", r#"{"file_p"#, ArgumentsFormat::Json),
-            ("write".to_owned(), StyleClass::ToolName)
-        );
-    }
-
     #[test]
     fn a_host_draft_and_its_step_both_show_in_user_words() {
         let mut exec = tool(UiToolStatus::Running);
@@ -1524,85 +913,6 @@ mod tests {
         let mut spans = Vec::new();
         push_tool_spans(&mut spans, &exec, 300);
         assert_eq!(text_of(&spans), "set thread status · ok\n");
-    }
-
-    #[test]
-    fn chat_receipts_leave_out_machine_keys_and_keep_other_output() {
-        let mut exec = tool(UiToolStatus::Success);
-        exec.name = "exec".into();
-        exec.format = ArgumentsFormat::Text;
-        exec.arguments = "mail.status(273, 'waiting')\nmail.send('user', reply)".into();
-        exec.output = Some(concat!(
-            "Sent mail #897.\n",
-            "Mail #273 has no user reply. If it is still live, use `mail.edit(273, ...)` for updates.\n",
-            "Check #273 in my tests."
-        ).into());
-        let source = exec.arguments.as_str();
-        assert_eq!(
-            tool_detail(&exec, source).as_deref(),
-            Some(concat!(
-                "  Sent a message.\n",
-                "  The earlier message is unanswered. If it is still live, update it instead.\n",
-                "  Check #273 in my tests."
-            ))
-        );
-        assert_eq!(
-            chat_receipt(
-                "Mail #16 has no user reply. If it is still live, ask its writer to use `mail.edit` for updates."
-            ),
-            "The earlier message is unanswered. If it is still live, ask its writer to update it."
-        );
-        assert_eq!(chat_receipt("Moved #976 to #2."), "Moved the message.");
-        assert_eq!(chat_receipt("Sent mail #unknown."), "Sent mail #unknown.");
-    }
-
-    #[test]
-    fn structured_chat_search_keeps_subjects_and_excerpts_not_tool_keys() {
-        for api in ["chat", "mail"] {
-            assert_eq!(
-                chat_output_line(
-                    &format!("{api}.search('race')"),
-                    "#14 Race on clock · mail #77 · Check #31 in the fixture"
-                ),
-                "Race on clock · Check #31 in the fixture"
-            );
-            assert_eq!(
-                chat_output_line(
-                    &format!("{api}.read(14)"),
-                    "→ #77 user (reply to #97): Keep #31 in the test"
-                ),
-                "→ you: Keep #31 in the test"
-            );
-            assert_eq!(
-                chat_output_line(&format!("{api}.read(14)"), "#31 in the human continuation"),
-                "#31 in the human continuation"
-            );
-        }
-        assert_eq!(
-            chat_output_line(
-                "chat.search('race')",
-                "#14 Race on clock · message #77 · Check #31 in the fixture"
-            ),
-            "Race on clock · Check #31 in the fixture"
-        );
-        for (line, shown) in [
-            (
-                "#78 user (edited) (retry of #77): Keep the clock",
-                "you (edited): Keep the clock",
-            ),
-            (
-                "→ #79 eng-ab (flash): Trying a seed",
-                "→ eng-ab (flash): Trying a seed",
-            ),
-            (
-                "#80 adv-cd (edited) (to eng-ab): Look at the boundary",
-                "adv-cd (edited) (to eng-ab): Look at the boundary",
-            ),
-            // An unknown mark leaves the line as the tool printed it.
-            ("#81 user (draft): Hi", "#81 user (draft): Hi"),
-        ] {
-            assert_eq!(chat_output_line("chat.read(14)", line), shown);
-        }
     }
 
     #[test]

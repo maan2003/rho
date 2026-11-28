@@ -1,26 +1,22 @@
-//! rho-gui2: a window on the agent hosts' threads, drawn by Blitz.
+//! rho-gui2: the rho window drawn by Blitz. The binary only composes:
+//! it opens the database, loads the fonts, lists the systems, and hands
+//! them to the frame (`rho-gui2-frame`), which attaches the hosts.
 
-mod app;
-mod content;
-mod shell;
-mod view;
+mod fonts;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
+use dioxus_native::prelude::*;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::HostSpec;
-use rho_agent_hosts::hosts::Hosts;
-use rho_chat::mailbox::Mailbox;
+use rho_gui2_frame::{FrameView, Start, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(
-    name = "rho-gui2",
-    about = "A window on the threads of running Rho agent hosts"
-)]
+#[command(name = "rho-gui2", about = "The rho window, drawn by Blitz")]
 struct Args {
     /// Attach an agent host as `<name>=local[:<runtime-dir>]`,
     /// `<name>=iroh:<endpoint-id>@<ssh-dest>`, `<name>=iroh:<endpoint-id>`
@@ -32,6 +28,12 @@ struct Args {
     /// Rho executable on SSH hosts.
     #[arg(long, value_name = "PATH", default_value = "rho")]
     remote_rho: String,
+}
+
+thread_local! {
+    /// Set by `main` before the window opens, taken once by [`app`]: the
+    /// window runs on the thread that launched it.
+    static START: RefCell<Option<Start>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -62,38 +64,49 @@ fn run() -> Result<()> {
     }
     let db = rho_db::client::open_shared(&state_dir()?).context("open the client database")?;
     rho_agent_hosts::fido::init(db.clone());
-    let specs = host_specs(&args, &db)?;
+    let hosts = host_specs(&args, &db)?;
+    rho_agent_hosts::saved::save(&db, &hosts);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
-    let (mailbox, mail_events) = Mailbox::open(db.clone()).context("open the mail copy")?;
-    let (host_sink, host_events) = futures::channel::mpsc::unbounded();
-    let mut shell = shell::Shell::new(mailbox, Hosts::new(Arc::new(host_sink)));
-    for spec in specs {
-        shell.attach(spec, runtime.handle());
-    }
-    rho_agent_hosts::saved::save(&db, &shell.specs());
-    app::START.with(|start| {
-        *start.borrow_mut() = Some(app::Start {
-            shell,
-            host_events,
-            mail_events,
+    let (font_ctx, font) = fonts::load()?;
+    START.with(|start| {
+        *start.borrow_mut() = Some(Start {
+            db,
+            runtime: runtime.handle().clone(),
+            systems: vec![rho_gui2_chat::make],
+            hosts,
+            first: rho_gui2_chat::threads(),
+            font,
         })
     });
     let window = WindowAttributes::default()
         .with_title("rho")
         .with_surface_size(LogicalSize::new(1280.0, 832.0));
     dioxus_native::launch_cfg(
-        app::app,
+        app,
         Vec::new(),
-        vec![Box::new(Config::new().with_window_attributes(window))],
+        vec![Box::new(
+            Config::new()
+                .with_window_attributes(window)
+                .with_font_ctx(font_ctx),
+        )],
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
     // would otherwise be polled into the runtime's shutdown.
     rho_agent_hosts::connection::close();
     drop(runtime);
     Ok(())
+}
+
+fn app() -> Element {
+    use_frame_root(|| {
+        START
+            .with(|start| start.borrow_mut().take())
+            .expect("main sets the start before the window opens")
+    });
+    rsx! { FrameView {} }
 }
 
 fn host_specs(args: &Args, db: &rho_db::RhoDb) -> Result<Vec<HostSpec>> {

@@ -39,8 +39,10 @@ members = [
   "agent-host/rho-web-search",
   "agent-host/slack-server",
   "crates/gui2/rho-gui2",
+  "crates/gui2/rho-gui2-chat",
   "crates/gui2/rho-gui2-content",
   "crates/gui2/rho-gui2-editor",
+  "crates/gui2/rho-gui2-desk",
   "crates/gui2/rho-gui2-frame",
   "crates/gui2/rho-gui2-raw",
   "crates/json-stream",
@@ -161,6 +163,8 @@ rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
+rho-gui2-chat = { path = "crates/gui2/rho-gui2-chat" }
+rho-gui2-frame = { path = "crates/gui2/rho-gui2-frame" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }
@@ -261,6 +265,35 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ste_checker]
+opt-level = 3
+
+# rho-gui2 paints on the CPU; unoptimized, one frame takes most of a
+# second and every key waits on it.
+[profile.dev.package.vello_cpu]
+opt-level = 3
+
+[profile.dev.package.vello_common]
+opt-level = 3
+
+[profile.dev.package.fearless_simd]
+opt-level = 3
+
+[profile.dev.package.kurbo]
+opt-level = 3
+
+[profile.dev.package.peniko]
+opt-level = 3
+
+[profile.dev.package.skrifa]
+opt-level = 3
+
+[profile.dev.package.read-fonts]
+opt-level = 3
+
+[profile.dev.package.anyrender_vello_cpu]
+opt-level = 3
+
+[profile.dev.package.softbuffer_window_renderer]
 opt-level = 3
 
 [profile.release]

@@ -1,0 +1,31 @@
+# rho-gui2-chat: the chat System for rho-gui2: the thread list, a
+# thread top to bottom with its draft, and the mail every other system
+# reads (published as the mailbox).
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui2-chat"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  # Message bodies go in as HTML.
+  "html",
+  "prelude",
+] }
+futures.workspace = true
+jiff.workspace = true
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-agent-types.workspace = true
+rho-chat = { workspace = true, features = ["client"] }
+rho-dealer.workspace = true
+rho-gui2-content = { path = "../rho-gui2-content" }
+rho-gui2-frame.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rho-db.workspace = true
+tempfile.workspace = true

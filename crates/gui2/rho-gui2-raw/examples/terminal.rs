@@ -133,6 +133,10 @@ fn main() -> anyhow::Result<()> {
             systems: vec![|frame| Rc::new(Harness { frame })],
             hosts,
             first,
+            font: rho_gui2_frame::Font {
+                family: "Rho Font".into(),
+                weight: 400,
+            },
         })
     });
     let window = WindowAttributes::default()

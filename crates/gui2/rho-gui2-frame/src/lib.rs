@@ -30,8 +30,10 @@
 //! are the frame's in `NOR` and `INS`.
 //!
 //! Mode: each screen has its own [`Here::mode`]. The screen sets `Insert`
-//! when it starts typing and focuses what types; `escape` sets `Normal`
-//! and the frame takes the focus back onto its root.
+//! when it starts typing and focuses what types; `escape` sets `Normal`.
+//! Whenever the screen in view is in `Normal`, the frame holds the focus
+//! on its root, so a screen that ends its own typing (a send) only sets
+//! `Normal`.
 
 mod command;
 mod frame;
@@ -42,7 +44,9 @@ mod system;
 mod view;
 
 pub use command::{Command, Spelling, Target, Via};
-pub use frame::{DEAL_NEXT, DESK, Frame, HostView, NEW_THREAD, Start, use_frame, use_frame_root};
+pub use frame::{
+    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, Start, use_frame, use_frame_root,
+};
 pub use keys::{Keyed, Mode};
 pub use prompt::{Answer, Prompt};
 pub use rho_agent_hosts::HostId;
