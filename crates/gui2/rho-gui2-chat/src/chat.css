@@ -16,10 +16,10 @@
   height: var(--row); line-height: var(--row);
   padding-left: 24px; border-left: 2px solid transparent;
   white-space: nowrap; overflow: hidden;
+  display: flex; gap: 2ch;
 }
 .chat-list .row.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .chat-list .row .name { color: var(--reading-text); }
-.chat-list .row .quiet { margin-left: 2ch; }
 
 /* thread: */
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
@@ -32,6 +32,8 @@
 .message.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .voice { color: var(--quiet); }
 .message .words { overflow-wrap: break-word; }
+/* A part's blocks are the words' own, so a strip breaks between them. */
+.message .words .part { display: contents; }
 .message .words.strip {
   height: 624px; column-width: 520px; column-gap: 32px;
   overflow-x: auto; overflow-y: hidden; max-width: none;
