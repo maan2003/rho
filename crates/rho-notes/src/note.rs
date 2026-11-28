@@ -11,6 +11,8 @@
 //! ([SPEC-note-addresses](../specs/SPEC-note-addresses.md)), and the list
 //! of them is `notes:all`.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use rho_dealer::curve::{Curve, REMINDER_HEAD_START};
 use rho_dealer::facts::{Fact, Snooze};
@@ -149,6 +151,124 @@ pub struct ReplyContext {
     pub thread: Option<String>,
 }
 
+impl ReplyContext {
+    /// What a private reply is about, as its row says it: the message's
+    /// first words, and the thread's subject when it is another.
+    pub fn said(&self) -> String {
+        match (&self.mail, &self.thread) {
+            (Some(mail), Some(thread)) if mail != thread => format!(
+                "{} · {}",
+                excerpt(mail.split_whitespace()),
+                excerpt(thread.split_whitespace())
+            ),
+            (Some(name), _) | (_, Some(name)) => excerpt(name.split_whitespace()),
+            (None, None) => "private reply".to_owned(),
+        }
+    }
+}
+
+/// The private reply the user keeps on `about`, if any: the oldest, the
+/// one `reply privately` edits again.
+pub fn private_reply(marks: &Marks, about: &Address) -> Option<NoteId> {
+    marks
+        .replies_to(about)
+        .into_iter()
+        .find_map(|(address, _)| NoteId::from_address(address))
+}
+
+/// A note as `Places` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub note: NoteId,
+    pub title: String,
+    /// `note`, or `private reply` for a note about something.
+    pub description: &'static str,
+    /// When it was last written, in milliseconds.
+    pub recency: u64,
+}
+
+/// Every note `Places` lists, by the first line `title` reads: a private
+/// reply as one, a note about nothing as a note, each as new as its last
+/// revision.
+pub fn placed(marks: &Marks, title: impl Fn(NoteId) -> String) -> Vec<Placed> {
+    marks
+        .notes()
+        .filter_map(|(address, held)| {
+            let note = NoteId::from_address(address)?;
+            Some(Placed {
+                note,
+                title: title(note),
+                description: match held.about {
+                    Some(_) => "private reply",
+                    None => "note",
+                },
+                recency: held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64,
+            })
+        })
+        .collect()
+}
+
+/// What the user typed into notes and is not written yet. Each note's
+/// typed text is its newest, whatever revision arrives from another
+/// device meanwhile, until it is written: every surface that edits a note
+/// reads and writes it through the one `Typing`.
+#[derive(Clone, Debug, Default)]
+pub struct Typing {
+    typed: HashMap<NoteId, (String, Edit)>,
+    edits: u64,
+}
+
+/// One keystroke's worth of typing into a note, to write once nothing is
+/// typed after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit(u64);
+
+impl Typing {
+    /// The text of `note`: as the user is typing it, else as written.
+    pub fn text(&self, marks: &Marks, note: NoteId) -> String {
+        match self.typed.get(&note) {
+            Some((text, _)) => text.clone(),
+            None => text_of(marks, note),
+        }
+    }
+
+    /// What `note` is called: its first line as the user is typing it,
+    /// else as written.
+    pub fn title(&self, marks: &Marks, note: NoteId) -> String {
+        title_of(&self.text(marks, note))
+    }
+
+    /// Whether the user typed into `note` and it is not written yet.
+    pub fn typing(&self, note: NoteId) -> bool {
+        self.typed.contains_key(&note)
+    }
+
+    /// The user typed: `text` is the note now.
+    pub fn typed(&mut self, note: NoteId, text: String) -> Edit {
+        self.edits += 1;
+        let edit = Edit(self.edits);
+        self.typed.insert(note, (text, edit));
+        edit
+    }
+
+    /// The revision to say for what was typed into `note`, which is then
+    /// no longer being typed; `None` when nothing was, or it says what the
+    /// ledger does.
+    pub fn write(&mut self, marks: &Marks, note: NoteId) -> Option<Write> {
+        let (text, _) = self.typed.remove(&note)?;
+        write_for(marks, note, text)
+    }
+
+    /// [`Typing::write`], when `edit` is still the last thing typed into
+    /// `note`: the pause after it.
+    pub fn write_after(&mut self, marks: &Marks, note: NoteId, edit: Edit) -> Option<Write> {
+        match self.typed.get(&note) {
+            Some((_, last)) if *last == edit => self.write(marks, note),
+            _ => None,
+        }
+    }
+}
+
 /// A visible row, derived from the latest ledger revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -213,3 +333,6 @@ pub fn excerpt<'a>(words: impl Iterator<Item = &'a str>) -> String {
     }
     result
 }
+
+#[cfg(test)]
+mod tests;
