@@ -25,22 +25,8 @@ jiff.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
-rho-gui2-frame = { path = "../rho-gui2-frame" }
+rho-gui2-frame.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 
-[dev-dependencies]
-anyhow.workspace = true
-clap.workspace = true
-dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
-  "html",
-  "prelude",
-  "system-fonts",
-  "vello-cpu-softbuffer",
-] }
-rho-chat = { workspace = true, features = ["client"] }
-rho-db.workspace = true
-rustls.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
