@@ -57,10 +57,6 @@ rejected:
 - an unread mark on what changed since the last glance · 2026-11-20 · the Desk is ambient; the deal orders what matters
 - `moving`, up to ten threads that are not waiting with the latest words · 2026-11-21 · what moves is one name away in `window.Places`, where `working:` lists active threads
 
-## rule a card weighs what it has waited
-status: clarification needed · is this the desk's visual mass, or does the visual lab pick another?
-when the desk draws what waits, then each waiting card is one slab of a pile. A fresh card is a thin slab, and a slab grows thicker the longer its card has waited: about four times as thick after a day, more slowly after that. A staged push is amber, a stop is red, and a card on an `away` host is fainter. A pile that would grow taller than the canvas allows is drawn thinner as a whole, keeping its proportions, so it never reaches the title row.
-
 ## flow Glance at what waits
 runs: 30 a day
 day: Know what wants them, and where they were.

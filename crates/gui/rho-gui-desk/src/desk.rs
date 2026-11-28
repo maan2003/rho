@@ -1,21 +1,13 @@
-//! The desk (`desk.Desk`): a calm canvas that says how much waits by its
-//! mass, not by a list. Each waiting card is a slab of the pile, thicker
-//! the longer it has waited; a push to approve and a failure carry a
-//! quiet colour of their own. Cards passed over wait apart, counted in the
-//! title row. `space-j` (or `enter`) deals the top card.
+//! The desk (`desk.Desk`): what waits in the dealer's hand, as a
+//! read-only sheet of one-line rows, card 1 on row 1, under its own name
+//! and count in the top-left corner. It is a glance: no cursor and no
+//! selected row. The deal walks the cards, and a click opens a row.
 
-use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
+use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
 use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, NEW_THREAD, ScreenProps, Via, use_screen};
 
-use crate::deal::{self, Slab, Tone};
 use crate::system::Desk;
-
-/// The tallest the pile is drawn; a heavier pile is drawn thinner per
-/// card rather than taller, so it never reaches the title row.
-const PILE_MAX: f32 = 420.0;
-/// Air between slabs.
-const GAP: f32 = 3.0;
 
 #[component]
 pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
@@ -27,25 +19,37 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
             .card(|| CardHere::None)
     });
     let hand = desk.hand.read();
-    let pile = deal::pile(&hand, |address| desk.away(address));
-    let slabs = drawn(&pile.slabs);
+    let rows = desk_rows(
+        &hand,
+        |card| desk.project_of(card),
+        |_| None,
+        |address| desk.away(address),
+    );
+    drop(hand);
+    let DeskRows {
+        wait_count,
+        waiting,
+        overflow,
+    } = rows;
+    let frame = desk.frame;
     rsx! {
         style { {CSS} }
         div { class: "desk",
             div { class: "heading",
                 span { class: "title", "desk" }
-                if pile.skipped > 0 {
-                    span { class: "skipped", " · {pile.skipped} skipped" }
-                }
+                span { class: "count", "{wait_count} wait" }
             }
-            div { class: "canvas",
-                div { class: "pile", style: "gap: {slabs.gap}px",
-                    for (index, (height, tone)) in slabs.slabs.into_iter().enumerate() {
-                        div {
-                            key: "{index}",
-                            class: "slab {tone}",
-                            style: "height: {height}px",
-                        }
+            div { class: "sheet",
+                div { class: "table",
+                    for row in waiting {
+                        Row { key: "{row.card}", row }
+                    }
+                }
+                if let Some(overflow) = overflow {
+                    div {
+                        class: "more",
+                        onclick: move |_| frame.open(overflow.first.clone()),
+                        "{overflow.words}"
                     }
                 }
             }
@@ -53,43 +57,39 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     }
 }
 
-/// The pile as drawn: the air between slabs, and each slab's height and
-/// its tone's class.
-#[derive(Debug, PartialEq)]
-struct Drawn {
-    gap: f32,
-    slabs: Vec<(f32, &'static str)>,
-}
-
-/// The slabs as drawn, top card on top. A pile too tall is shrunk whole,
-/// slabs and air alike, so it keeps its proportions; a slab stays at
-/// least a pixel thick.
-fn drawn(slabs: &[Slab]) -> Drawn {
-    let gaps = slabs.len().saturating_sub(1) as f32 * GAP;
-    let total: f32 = slabs.iter().map(|slab| slab.thickness).sum::<f32>() + gaps;
-    let scale = if total > PILE_MAX {
-        PILE_MAX / total
-    } else {
-        1.0
-    };
-    Drawn {
-        gap: GAP * scale,
-        slabs: slabs
-            .iter()
-            .map(|slab| {
-                let class = match slab.tone {
-                    Tone::Waits => "waits",
-                    Tone::Approve => "approve",
-                    Tone::Failed => "failed",
-                    Tone::Away => "away",
-                };
-                ((slab.thickness * scale).max(1.0), class)
-            })
-            .collect(),
+/// One waiting row: its subject and exception tag, its project and its
+/// age, each a cell of the table's own column. A click on any of them
+/// opens the row's card.
+#[component]
+fn Row(row: DeskRow) -> Element {
+    let desk = use_context::<Desk>();
+    let card = row.card.clone();
+    let open = move |_| desk.frame.open(card.clone());
+    let tag = row.tag.map(|tag| {
+        let tone = match tag.tone {
+            Tone::Approve => "approve",
+            Tone::Stop => "stop",
+            Tone::Away => "away",
+        };
+        (tag.words, tone)
+    });
+    rsx! {
+        div { class: "subject", onclick: open.clone(),
+            span { class: "words", "{first_line(&row.subject)}" }
+            if let Some((words, tone)) = tag {
+                span { class: "tag {tone}", "{words}" }
+            }
+        }
+        div { class: "project", onclick: open.clone(), "{first_line(&row.project)}" }
+        div { class: "age", onclick: open, "{first_line(&row.age)}" }
     }
 }
 
-/// `enter` deals, as `space-j` does; `i`, `A` and `o` start a thread.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// `i` starts a thread, as everywhere else a new idea is written.
 fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
     if mode != Mode::Normal {
         return Keyed::Passed;
@@ -99,8 +99,7 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
         return Keyed::Passed;
     }
     match key.key() {
-        Key::Named(NamedKey::Enter) => desk.pull(),
-        Key::Character(c) if c == "i" || c == "A" || c == "o" => {
+        Key::Character(c) if c == "i" => {
             let frame = desk.frame;
             match frame
                 .commands()
@@ -116,61 +115,37 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
     Keyed::Handled
 }
 
+/// The sheet is at most `92ch` wide and centred, with the reading inset
+/// on either side when the window is narrower; the heading stands on its
+/// left edge, left of the notch. The subjects take what the project
+/// column (at most a quarter of the sheet) and the ages leave; both are
+/// right-aligned, `24px` apart, and a tag stands `12px` after its subject.
 const CSS: &str = r#"
 .desk { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface); }
 .desk .heading {
   position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
-  left: max(26px, calc(50% - 64ch)); right: calc(50% + 117px);
-  white-space: nowrap; overflow: hidden;
+  left: max(24px, calc(50% - 46ch)); right: calc(50% + 117px);
+  display: flex; gap: 12px; white-space: nowrap; overflow: hidden;
 }
 .desk .title { color: var(--title); }
-.desk .skipped { color: var(--quiet); }
-.desk .canvas {
-  position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0;
+.desk .count { color: var(--quiet); }
+.desk .sheet {
+  position: absolute; top: calc(var(--top-row) + 14px); bottom: 0;
+  left: 0; right: 0; margin: 0 auto; width: min(calc(100% - 48px), 92ch);
+  overflow-y: auto;
 }
-.desk .pile {
-  position: absolute; left: 50%; width: 40ch; margin-left: -20ch; bottom: 38%;
-  display: flex; flex-direction: column-reverse;
+.desk .table {
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(25%) auto; column-gap: 24px;
 }
-.desk .slab { flex-shrink: 0; background: oklch(34.0% 0.020 150); }
-.desk .slab.approve { background: oklch(52.0% 0.090 78); }
-.desk .slab.failed { background: oklch(50.0% 0.090 25); }
-.desk .slab.away { background: oklch(29.0% 0.016 150); }
+.desk .subject, .desk .project, .desk .age, .desk .more {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.desk .subject { display: flex; color: var(--reading-text); }
+.desk .subject .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desk .subject .tag { flex-shrink: 0; margin-left: 12px; }
+.desk .tag.approve { color: var(--attention); }
+.desk .tag.stop { color: var(--failed); }
+.desk .tag.away { color: var(--quiet); }
+.desk .project, .desk .age { text-align: right; color: var(--quiet); }
+.desk .more { color: var(--quiet); }
 "#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn slab(thickness: f32, tone: Tone) -> Slab {
-        Slab { thickness, tone }
-    }
-
-    #[test]
-    fn a_light_pile_is_drawn_as_it_weighs() {
-        assert_eq!(
-            drawn(&[slab(6.0, Tone::Waits), slab(22.0, Tone::Approve)]),
-            Drawn {
-                gap: GAP,
-                slabs: vec![(6.0, "waits"), (22.0, "approve")],
-            }
-        );
-    }
-
-    /// A pile heavier than the canvas is shrunk whole, air included: drawn,
-    /// it is no taller than the most a pile is, and a card that waited
-    /// longer still looks thicker by the same ratio.
-    #[test]
-    fn a_heavy_pile_is_drawn_thinner_not_taller() {
-        let slabs: Vec<Slab> = (0..140)
-            .map(|index| slab(if index % 2 == 0 { 6.0 } else { 18.0 }, Tone::Waits))
-            .collect();
-        let drawn = drawn(&slabs);
-        let height: f32 = drawn.slabs.iter().map(|(height, _)| height).sum::<f32>()
-            + drawn.gap * (slabs.len() - 1) as f32;
-        assert!((height - PILE_MAX).abs() < 0.01, "{height}");
-        let (thin, thick) = (drawn.slabs[0].0, drawn.slabs[1].0);
-        assert!((thick / thin - 3.0).abs() < 0.01, "{thin} {thick}");
-        assert!(drawn.gap < GAP);
-    }
-}
