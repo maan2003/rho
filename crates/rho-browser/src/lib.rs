@@ -209,6 +209,14 @@ mod page_name_tests {
         assert!(typed_url("javascript:alert(1)").is_none());
     }
 
+    /// A link from a message reaches `open page <url>` whole: its path,
+    /// query and fragment open as they were written.
+    #[test]
+    fn a_full_link_opens_as_written() {
+        let link = "https://github.com/rho/rho/pull/12/files?diff=split&w=1#discussion_r9";
+        assert_eq!(typed_url(link).unwrap().as_str(), link);
+    }
+
     #[test]
     fn a_typed_local_server_is_plain_http() {
         for (typed, opened) in [
