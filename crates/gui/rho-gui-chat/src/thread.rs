@@ -415,15 +415,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 class: "scroll",
                 onmounted: move |event: MountedEvent| reader.scroller(event.data()),
                 div { class: "sheet",
-                    Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
-                    // reads a thread.
+                    // reads a thread; what other systems show in the
+                    // thread, such as a push to approve, right below it.
                     Editor {
                         editor,
                         // Writing a private reply, the caret is there.
                         caret: typing && open.is_none(),
                         class: if typing || at.is_none() { "draft here" } else { "draft" },
                     }
+                    Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
                             MessageView {
