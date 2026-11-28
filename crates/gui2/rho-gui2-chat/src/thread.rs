@@ -68,7 +68,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let mailbox = use_mailbox();
     // What the agents system calls each agent; a window without that
     // system names them by their codes, as for a host not attached.
-    let agents = use_hook(|| use_frame().published::<Signal<AgentMap>>());
+    let frame = use_frame();
+    let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
     let opened = use_memo(move || {
         let mailbox = mailbox.read();
         match agents {
@@ -277,9 +278,11 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
             return;
         }
         let waited = Duration::from_millis(rho_agent_types::UnixMs::now().0.saturating_sub(at.0));
+        let wait = SLOW_SEND.saturating_sub(waited);
+        // Made on the runtime: a tokio timer needs one to exist.
         let sleep = frame
             .runtime()
-            .spawn(tokio::time::sleep(SLOW_SEND.saturating_sub(waited)));
+            .spawn(async move { tokio::time::sleep(wait).await });
         spawn(async move {
             let _ = sleep.await;
             slow.set(true);
@@ -344,7 +347,7 @@ fn Words(text: String) -> Element {
     rsx! {
         for part in parts {
             match part {
-                Part::Html(html) => rsx! { div { dangerous_inner_html: html } },
+                Part::Html(html) => rsx! { div { class: "part", dangerous_inner_html: html } },
                 Part::Island(block) => rsx! { Mock { block } },
             }
         }

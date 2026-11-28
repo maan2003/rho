@@ -32,6 +32,8 @@
 .message.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .voice { color: var(--quiet); }
 .message .words { overflow-wrap: break-word; }
+/* A part's blocks are the words' own, so a strip breaks between them. */
+.message .words .part { display: contents; }
 .message .words.strip {
   height: 624px; column-width: 520px; column-gap: 32px;
   overflow-x: auto; overflow-y: hidden; max-width: none;
