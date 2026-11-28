@@ -62,3 +62,11 @@ does:
 
 Bookmarks sync across paired devices through the user's sealed ledger, the same way as verdicts and notes; see `hosts.Pair this device`.
 captures: [a saved bookmark in the phone palette](design/phone-bookmark.png).
+
+## rule a tab closed in the browser closes its page
+status: clarification needed · rho-gui does this, and it is written nowhere else; should the page instead stay and say its tab went?
+when a page's tab closes in the browser itself, such as a site closing its own window, then the page's screen closes too, wherever it is among the places, and the page leaves `window.Places`.
+
+## rule a bookmark opens the tab already at its address
+status: clarification needed · rho-gui reuses the open tab; should a bookmark always open a fresh one?
+when the user opens a `Bookmark` and a page is already open at exactly its address, then that page comes into view rather than a second tab at the same address.

@@ -13,7 +13,6 @@
 //! and drops the view when the frame lets the place go.
 
 mod draw;
-mod keys;
 mod view;
 
 use std::cell::RefCell;
@@ -34,6 +33,7 @@ use rho_gui_frame::{
 };
 use tokio::sync::{mpsc, watch};
 
+use crate::keys;
 use crate::place::{LinkHandle, repaint, use_link};
 
 pub static DRAW_ON_DESKTOP: Spelling = Spelling {
@@ -47,10 +47,6 @@ pub static BACK_TO_LIVE: Spelling = Spelling {
     aliases: &[("live", 8), ("stop drawing", 8), ("resume desktop", 6)],
     argument: None,
 };
-
-/// Every command the raw system spells, for a test that ranks all systems'
-/// together.
-pub static SPELLINGS: &[&Spelling] = &[&DRAW_ON_DESKTOP, &BACK_TO_LIVE];
 
 /// One decoded picture, ready to paint: its pixels as RGBA, which
 /// picture of the stream it is, and how to tell the host it was shown.
@@ -230,7 +226,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     let mut mode = use_here().mode;
     let heading = title.unwrap_or_else(|| format!("{agent} · desktop {name}"));
     // The clipboard, for a drawing's picture.
-    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
+    let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
     let here = use_screen({
         let heading = heading.clone();
@@ -424,7 +420,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     };
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", "{heading}" }
+            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
             div { class: "raw-surface", {body} }
         }
     }

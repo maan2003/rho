@@ -3,8 +3,10 @@
 
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
+use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
+use crate::pairing::UNPAIRED;
 use crate::{Address, Mode};
 
 /// The design tokens (`product/design.md`) as CSS custom properties. A
@@ -45,9 +47,13 @@ pub fn FrameView() -> Element {
             )
             .into_iter()
             .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
+            let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             rsx! {
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
+                }
+                if unpaired {
+                    span { class: "quiet", "{UNPAIRED}" }
                 }
             }
         }

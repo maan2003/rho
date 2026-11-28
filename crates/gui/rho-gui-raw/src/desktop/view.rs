@@ -196,14 +196,20 @@ impl View {
             // Only a key the frame passed on gets here.
             UiEvent::KeyDown(key) if self.live() => {
                 let mut live = self.live.borrow_mut();
-                if let Some(input) = live.held.down(key) {
-                    live.send(input);
+                if let Some(code) = live.held.down(key) {
+                    live.send(Input::Physical {
+                        code,
+                        pressed: true,
+                    });
                 }
             }
             UiEvent::KeyUp(key) => {
                 let mut live = self.live.borrow_mut();
-                if let Some(input) = live.held.up(key) {
-                    live.send(input);
+                if let Some(code) = live.held.up(key) {
+                    live.send(Input::Physical {
+                        code,
+                        pressed: false,
+                    });
                 }
             }
             UiEvent::PointerMove(pointer) => {

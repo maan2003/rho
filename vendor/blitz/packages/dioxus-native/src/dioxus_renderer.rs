@@ -51,7 +51,9 @@ pub use anyrender_vello_gpu::wgpu::{Features, Limits};
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renderer {
-    /// `anyrender_vello_gpu` on a wgpu device.
+    /// `anyrender_vello_gpu` on a wgpu device, or `anyrender_vello_cpu`
+    /// when no device presents to the window's surface
+    /// ([`crate::GpuOrCpuRenderer`]).
     VelloGpu,
     /// `anyrender_vello_cpu`, presented the way the `vello-cpu-*` feature says.
     VelloCpu,
@@ -170,25 +172,21 @@ impl DioxusNativeWindowRenderer {
     feature = "vello-cpu-base",
     not(target_arch = "wasm32")
 ))]
-impl DioxusNativeWindowRenderer<anyrender_vello_gpu::VelloGpuWindowRenderer> {
-    /// The GPU renderer, whatever the build's features would pick.
-    pub fn vello_gpu(options: RendererOptions) -> Self {
-        let mut config = RendererConfig::default();
-        config.base_color = options.base_color;
-        config.composite_alpha_mode = options.alpha_mode;
-        let mut inner_options: anyrender_vello_gpu::VelloGpuRendererOptions = config.into();
-        if let Some(features) = options.features {
-            inner_options = inner_options.features(features);
-        }
-        if let Some(limits) = options.limits {
-            inner_options = inner_options.limits(limits);
-        }
-        Self {
-            inner: Rc::new(RefCell::new(
-                anyrender_vello_gpu::VelloGpuWindowRenderer::with_options(inner_options),
-            )),
-        }
+/// The GPU renderer, whatever the build's features would pick.
+pub(crate) fn vello_gpu_renderer(
+    options: RendererOptions,
+) -> anyrender_vello_gpu::VelloGpuWindowRenderer {
+    let mut config = RendererConfig::default();
+    config.base_color = options.base_color;
+    config.composite_alpha_mode = options.alpha_mode;
+    let mut inner_options: anyrender_vello_gpu::VelloGpuRendererOptions = config.into();
+    if let Some(features) = options.features {
+        inner_options = inner_options.features(features);
     }
+    if let Some(limits) = options.limits {
+        inner_options = inner_options.limits(limits);
+    }
+    anyrender_vello_gpu::VelloGpuWindowRenderer::with_options(inner_options)
 }
 
 #[cfg(all(

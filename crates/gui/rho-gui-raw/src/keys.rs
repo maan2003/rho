@@ -1,16 +1,16 @@
-//! A desktop's keys as the app hears them: each physical key by its Linux
-//! evdev code, pressed and released, whatever the layout. The host's
-//! compositor turns codes into the app's keys with its own keymap.
+//! A raw place's keys as its guest hears them: each physical key by its
+//! Linux evdev code, pressed and released, whatever the layout. The
+//! guest's compositor (the host's for a desktop, the browser's own for a
+//! page) turns codes into keys with its own keymap.
 //!
 //! The frame sees a key first. One it takes (`escape`, `ctrl-shift-;`)
-//! never reaches the widget's key-down, so the app never hears it
-//! pressed; [`Held`] lets go only of what the app was told was pressed.
+//! never reaches the widget's key-down, so the guest never hears it
+//! pressed; [`Held`] lets go only of what the guest was told was pressed.
 
 use std::collections::BTreeSet;
 
 use blitz_traits::events::BlitzKeyEvent;
 use keyboard_types::Code;
-use rho_desktop_proto::Input;
 
 /// evdev's `escape`: the physical `escape` (`F9`) sends it, as `escape`
 /// itself is the window's.
@@ -142,35 +142,31 @@ pub fn evdev(code: Code) -> Option<u32> {
     })
 }
 
-/// The keys the app has been told are down.
+/// The keys the guest has been told are down.
 #[derive(Default)]
 pub struct Held(BTreeSet<u32>);
 
 impl Held {
-    /// A key-down the frame left to the place. The app repeats a held key
+    /// A key-down the frame left to the place. The guest repeats a held key
     /// itself, so a repeat says nothing new.
-    pub fn down(&mut self, event: &BlitzKeyEvent) -> Option<Input> {
+    /// The code the guest is to hear pressed, if any.
+    pub fn down(&mut self, event: &BlitzKeyEvent) -> Option<u32> {
         if event.is_auto_repeating || event.is_composing {
             return None;
         }
         let code = evdev(event.code)?;
-        self.0.insert(code).then_some(Input::Physical {
-            code,
-            pressed: true,
-        })
+        self.0.insert(code).then_some(code)
     }
 
-    /// A key-up, which the frame never takes: only a key the app heard
+    /// A key-up, which the frame never takes: only a key the guest heard
     /// pressed is released.
-    pub fn up(&mut self, event: &BlitzKeyEvent) -> Option<Input> {
+    /// The code the guest is to hear released, if any.
+    pub fn up(&mut self, event: &BlitzKeyEvent) -> Option<u32> {
         let code = evdev(event.code)?;
-        self.0.remove(&code).then_some(Input::Physical {
-            code,
-            pressed: false,
-        })
+        self.0.remove(&code).then_some(code)
     }
 
-    /// Lets go of everything, as the app is told by `Input::ReleaseAll`.
+    /// Lets go of everything, as the guest is told separately.
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -196,18 +192,12 @@ mod tests {
         }
     }
 
-    fn press(code: u32) -> Option<Input> {
-        Some(Input::Physical {
-            code,
-            pressed: true,
-        })
+    fn press(code: u32) -> Option<u32> {
+        Some(code)
     }
 
-    fn release(code: u32) -> Option<Input> {
-        Some(Input::Physical {
-            code,
-            pressed: false,
-        })
+    fn release(code: u32) -> Option<u32> {
+        Some(code)
     }
 
     /// The codes are evdev's (linux/input-event-codes.h), checked at the
@@ -234,10 +224,10 @@ mod tests {
         }
     }
 
-    /// `ctrl-shift-;` opens `Commands`: the app hears the modifiers it
+    /// `ctrl-shift-;` opens `Commands`: the guest hears the modifiers it
     /// cannot act on alone, never the `;`, and is let go of what it held.
     #[test]
-    fn a_key_the_window_takes_never_reaches_the_app() {
+    fn a_key_the_window_takes_never_reaches_the_guest() {
         let mut held = Held::default();
         assert_eq!(
             held.down(&event(Code::ControlLeft, KeyState::Pressed, false)),
@@ -267,7 +257,7 @@ mod tests {
             release(30)
         );
         assert_eq!(held.up(&event(Code::KeyA, KeyState::Released, false)), None);
-        // After the app let go of everything, nothing is left to release.
+        // After the guest let go of everything, nothing is left to release.
         assert_eq!(
             held.down(&event(Code::KeyK, KeyState::Pressed, false)),
             press(37)

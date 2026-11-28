@@ -29,10 +29,10 @@ use crate::theme::TerminalColors;
 /// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
 const FAMILY: &str = "Lilex, monospace";
 const FONTS: [&[u8]; 4] = [
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Regular.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Bold.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Italic.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-BoldItalic.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Regular.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Bold.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Italic.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-BoldItalic.ttf"),
 ];
 
 /// `editor text` (product/design.md): 15.5 px on 24 px rows, in logical
