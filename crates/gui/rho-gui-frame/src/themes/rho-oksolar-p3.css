@@ -1,0 +1,38 @@
+/* Rho OKSolar P3, the bundled theme: the colours of the rho design tokens
+   (product/design.md), as CSS custom properties. */
+:root, .frame {
+  --reading-surface: oklch(23.0% 0.018 150);
+  --reading-text: oklch(70.9% 0.012 95);
+  --title: oklch(78.0% 0.012 95);
+  --quiet: oklch(56.0% 0.012 110);
+  --attention: oklch(79.5% 0.145 78);
+  --lost: oklch(63.1% 0.160 21.6);
+  --failed: oklch(75.0% 0.145 25);
+  --answer: oklch(78.0% 0.105 230);
+  --marked: oklch(72.0% 0.072 185);
+  --marked-bar: oklch(60.0% 0.085 185);
+  --keys-in-motion: oklch(82.0% 0.125 185);
+  --current-answer: oklch(35.5% 0.022 150);
+  --seam: oklch(32.0% 0.018 150);
+  --soft-divider: oklch(27.8% 0.016 150);
+  --command-strip: oklch(25.4% 0.019 150);
+  /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
+  --terminal-foreground: oklch(78.0% 0.012 95);
+  --terminal-background: oklch(23.0% 0.018 150);
+  --terminal-black: oklch(30.5% 0.020 150);
+  --terminal-red: oklch(64.0% 0.135 25);
+  --terminal-green: oklch(66.0% 0.120 135);
+  --terminal-yellow: oklch(70.0% 0.120 95);
+  --terminal-blue: oklch(65.0% 0.120 245);
+  --terminal-magenta: oklch(66.0% 0.100 305);
+  --terminal-cyan: oklch(67.0% 0.100 185);
+  --terminal-white: oklch(78.0% 0.012 95);
+  --terminal-bright-black: oklch(56.0% 0.012 100);
+  --terminal-bright-red: oklch(75.0% 0.145 25);
+  --terminal-bright-green: oklch(78.0% 0.140 135);
+  --terminal-bright-yellow: oklch(82.0% 0.140 95);
+  --terminal-bright-blue: oklch(76.0% 0.140 245);
+  --terminal-bright-magenta: oklch(76.0% 0.130 305);
+  --terminal-bright-cyan: oklch(78.0% 0.120 185);
+  --terminal-bright-white: oklch(92.0% 0.012 95);
+}

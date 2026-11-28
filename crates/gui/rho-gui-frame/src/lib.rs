@@ -48,6 +48,7 @@ mod prompt;
 mod ranking;
 mod screen;
 mod system;
+mod theme;
 mod view;
 
 pub use command::{Command, Spelling, Target, Via};
@@ -61,4 +62,5 @@ pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
 pub use system::{Found, Make, System};
-pub use view::{CSS, FrameView, Insets, TOKENS};
+pub use theme::Theme;
+pub use view::{CSS, FrameView, Insets};
