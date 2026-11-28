@@ -1,11 +1,23 @@
-use rho_gui2_content::{ISLAND_ATTRIBUTE, Island, render_message};
+use rho_gui2_content::{HtmlBlock, Part, render_message};
+
+/// The message's HTML parts joined, and its islands.
+fn render(source: &str) -> (String, Vec<HtmlBlock>) {
+    let mut html = String::new();
+    let mut islands = Vec::new();
+    for part in render_message(source).parts {
+        match part {
+            Part::Html(chunk) => html.push_str(&chunk),
+            Part::Island(block) => islands.push(block),
+        }
+    }
+    (html, islands)
+}
 
 #[test]
 fn raw_html_in_prose_is_shown_as_text() {
-    let rendered = render_message(
+    let (html, islands) = render(
         "Hi <img src=x onerror=alert(1)> there\n\n<script>alert(2)</script>\n\n<div onclick=\"x()\">block</div>\n",
     );
-    let html = &rendered.html;
     assert!(!html.contains("<img"), "{html}");
     assert!(!html.contains("<script"), "{html}");
     assert!(!html.contains("<div onclick"), "{html}");
@@ -17,15 +29,14 @@ fn raw_html_in_prose_is_shown_as_text() {
         html.contains("&lt;script&gt;alert(2)&lt;/script&gt;"),
         "{html}"
     );
-    assert!(rendered.islands.is_empty());
+    assert!(islands.is_empty());
 }
 
 #[test]
 fn dangerous_link_targets_are_dropped() {
-    let html = render_message(
+    let (html, _) = render(
         "[a](javascript:alert(1)) [b](file:///etc/passwd) [c](https://rho.example/x) <javascript:alert(3)>\n",
-    )
-    .html;
+    );
     assert!(!html.contains("href=\"javascript"), "{html}");
     assert!(!html.contains("href=\"file"), "{html}");
     assert_eq!(html.matches("<a href=\"\">").count(), 3, "{html}");
@@ -37,10 +48,9 @@ fn dangerous_link_targets_are_dropped() {
 
 #[test]
 fn gfm_that_agents_write_renders() {
-    let html = render_message(
+    let (html, _) = render(
         "| a | b |\n|---|---|\n| 1 | 2 |\n\n~~old~~ see https://rho.example/run\n\n- [x] done\n- [ ] todo\n",
-    )
-    .html;
+    );
     assert!(html.contains("<table>"), "{html}");
     assert!(html.contains("<td>2</td>"), "{html}");
     assert!(html.contains("<del>old</del>"), "{html}");
@@ -52,44 +62,52 @@ fn gfm_that_agents_write_renders() {
 }
 
 #[test]
-fn html_fences_become_islands_in_order_and_leave_only_placeholders() {
-    let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n";
-    let rendered = render_message(source);
+fn top_level_html_fences_become_island_parts_in_order() {
+    let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n```html\n<i>three</i>\n```\n";
+    let parts = render_message(source).parts;
+    let block = |source: &str| {
+        Part::Island(HtmlBlock {
+            source: source.to_owned(),
+        })
+    };
     assert_eq!(
-        rendered.islands,
+        parts,
         vec![
-            Island {
-                source: "<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n"
-                    .to_owned()
-            },
-            Island {
-                source: "<p>two &amp; more</p>\n".to_owned()
-            },
+            Part::Html("<p>Before</p>\n".to_owned()),
+            block("<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n"),
+            Part::Html("<p>Middle</p>\n".to_owned()),
+            block("<p>two &amp; more</p>\n"),
+            block("<i>three</i>\n"),
         ]
     );
-    let html = &rendered.html;
-    assert!(!html.contains("<button"), "{html}");
-    assert!(!html.contains("<script"), "{html}");
-    let first = html.find(&format!(
-        "<div class=\"rho-island\" {ISLAND_ATTRIBUTE}=\"0\"></div>"
-    ));
-    let second = html.find(&format!(
-        "<div class=\"rho-island\" {ISLAND_ATTRIBUTE}=\"1\"></div>"
-    ));
-    let middle = html.find("<p>Middle</p>");
+}
+
+#[test]
+fn an_html_fence_inside_a_list_or_quote_stays_code() {
+    let (html, islands) =
+        render("- item\n\n  ```html\n  <b>x</b>\n  ```\n\n> ```html\n> <i>y</i>\n> ```\n");
+    assert!(islands.is_empty(), "{islands:?}");
+    assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+    assert!(html.contains("&lt;i&gt;y&lt;/i&gt;"), "{html}");
     assert!(
-        first < middle && middle < second && first.is_some(),
+        html.contains("</ul>") && html.contains("</blockquote>"),
         "{html}"
     );
 }
 
 #[test]
+fn source_text_cannot_forge_an_island_split() {
+    let (html, islands) =
+        render("a <!--rho-island--> b\n\n<!--rho-island-->\n\n`<!--rho-island-->`\n");
+    assert!(islands.is_empty());
+    assert_eq!(html.matches("&lt;!--rho-island--&gt;").count(), 3, "{html}");
+}
+
+#[test]
 fn other_fences_stay_escaped_code() {
-    let rendered = render_message(
-        "```typst\n#let x = <y>\n```\n\n```htmlx\n<b>no</b>\n```\n\n    <i>indented</i>\n",
-    );
-    let html = &rendered.html;
-    assert!(rendered.islands.is_empty(), "{:?}", rendered.islands);
+    let (html, islands) =
+        render("```typst\n#let x = <y>\n```\n\n```htmlx\n<b>no</b>\n```\n\n    <i>indented</i>\n");
+    assert!(islands.is_empty(), "{islands:?}");
     assert!(
         html.contains("<pre><code class=\"language-typst\">#let x = &lt;y&gt;\n</code></pre>"),
         "{html}"

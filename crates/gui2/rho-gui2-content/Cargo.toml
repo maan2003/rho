@@ -9,14 +9,30 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+anyrender = "0.15"
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "custom-widget",
+] }
+# `svg`: islands draw inline SVG, as diagrams do.
+blitz-paint = { path = "../../../vendor/blitz/packages/blitz-paint" }
 blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 blitz-vibey-script = { path = "../../../vendor/blitz/packages/blitz-vibey-script" }
 comrak = { version = "0.56", default-features = false }
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
 keyboard-types = "0.8"
 url.workspace = true
 
 [dev-dependencies]
+# `file-input`: the sandbox test clicks a live file input.
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "file-input",
   "system-fonts",
+] }
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+  "system-fonts",
+  "vello-cpu-softbuffer",
 ] }
