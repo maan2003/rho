@@ -18,9 +18,9 @@ use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Via};
 use crate::keys::{self, Route};
-use crate::prompt::{Answer, Prompt};
+use crate::prompt::{Answer, Prompt, Shape};
 use crate::screen::{Behaviour, CardHere, Here};
-use crate::system::{Found, Make, System};
+use crate::system::{Make, System};
 use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
@@ -386,12 +386,23 @@ impl Frame {
     /// Opens a prompt; it takes every key until it closes.
     pub fn ask(&self, prompt: Prompt) {
         let line = prompt.line.clone();
+        let typed = prompt.typed.clone();
         let mut asking = self.asking;
         asking.set(Some(Asking {
             prompt,
-            line,
+            line: line.clone(),
             chosen: 0,
         }));
+        if let Some(typed) = typed {
+            typed(*self, &line);
+        }
+    }
+
+    /// The open prompt's answers moved without a key, as `Places`' words
+    /// found in messages come in: it is drawn again.
+    pub(crate) fn answers_moved(&self) {
+        let mut asking = self.asking;
+        asking.write();
     }
 
     /// The user's ledger: read `attention().read().marks` in a component
@@ -606,7 +617,7 @@ impl Frame {
 
     /// The one system that owns `address`. Two owners is a bug in one of
     /// them, said in debug builds.
-    fn system_of(&self, address: &Address) -> Option<Rc<dyn System>> {
+    pub(crate) fn system_of(&self, address: &Address) -> Option<Rc<dyn System>> {
         let mut owners = self
             .systems()
             .into_iter()
@@ -832,64 +843,6 @@ impl Frame {
         event.stop_propagation();
     }
 
-    /// `space f`: every place by name, the recent ones first.
-    pub fn places(&self) {
-        let frame = *self;
-        let found: Rc<Vec<Found>> = Rc::new(
-            self.systems()
-                .iter()
-                .flat_map(|system| system.find())
-                .collect(),
-        );
-        let recent = self.recent();
-        let answers = move |line: &str| -> Vec<Answer> {
-            let mut rows: Vec<(u32, Answer)> = Vec::new();
-            let title_of = |address: &Address| {
-                found
-                    .iter()
-                    .find(|place| place.address == *address)
-                    .map(|place| place.title.clone())
-                    .or_else(|| frame.title(address))
-                    .unwrap_or_else(|| address.to_string())
-            };
-            if line.trim().is_empty() {
-                for address in recent.iter().skip(1) {
-                    rows.push((0, place_answer(address, title_of(address), String::new())));
-                }
-                return rows.into_iter().map(|(_, answer)| answer).collect();
-            }
-            for place in found.iter() {
-                let words = std::iter::once(place.title.as_str())
-                    .chain(place.also.iter().map(String::as_str));
-                if let Some(score) = words.filter_map(|words| matches(line, words)).max() {
-                    let lift = recent
-                        .iter()
-                        .position(|held| *held == place.address)
-                        .map_or(0, |at| if at == 0 { 0 } else { 1 });
-                    rows.push((
-                        score * 2 + lift,
-                        place_answer(
-                            &place.address,
-                            place.title.clone(),
-                            place.description.clone(),
-                        ),
-                    ));
-                }
-            }
-            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-            rows.into_iter().map(|(_, answer)| answer).collect()
-        };
-        self.ask(Prompt::new(
-            "places:",
-            answers,
-            move |frame, line, answer| match answer.and_then(|answer| Address::parse(&answer.key)) {
-                Some(address) => frame.open(address),
-                None if line.trim().is_empty() => {}
-                None => frame.echo("no match"),
-            },
-        ));
-    }
-
     /// Runs `command`, and keeps it among the commands run last, which an
     /// empty `:` lists first.
     fn run(&self, command: &Command, via: Via, argument: Option<String>) {
@@ -929,20 +882,26 @@ impl Frame {
                 .into_iter()
                 .map(|pick| {
                     let command = &listed[pick.index];
-                    // The words given after the name, else what it acts on.
-                    let word = match (&pick.argument, &command.target) {
-                        (Some(argument), _) => argument.clone(),
-                        (None, Some(crate::Target::Shown(words) | crate::Target::Here(words))) => {
+                    // The words given after the name, then what it acts on.
+                    let word = match &command.target {
+                        Some(crate::Target::Shown(words) | crate::Target::Here(words)) => {
                             words.clone()
                         }
-                        (None, Some(crate::Target::Pick(noun))) => format!("pick {noun}…"),
-                        (None, None) => String::new(),
+                        Some(crate::Target::Pick(noun)) => format!("pick {noun}…"),
+                        None => String::new(),
+                    };
+                    let shape = match pick.argument {
+                        Some(given) => Shape::Given(given),
+                        None => Shape::Row,
                     };
                     Answer {
                         text: command.spelling.name.to_owned(),
+                        marks: pick.marks,
                         word,
                         keys: command.keys.unwrap_or_default().to_owned(),
                         key: pick.index.to_string(),
+                        shape,
+                        ..Default::default()
                     }
                 })
                 .collect()
@@ -973,6 +932,7 @@ impl Frame {
             return;
         };
         let ctrl = event.modifiers().contains(Modifiers::CONTROL);
+        let line = open.line.clone();
         let answers = (open.prompt.answers)(&open.line);
         let count = answers.len();
         match event.key() {
@@ -1022,7 +982,14 @@ impl Frame {
             }
             _ => return,
         }
+        let typed = (open.line != line)
+            .then(|| open.prompt.typed.clone())
+            .flatten();
+        let line = open.line.clone();
         asking.set(Some(open));
+        if let Some(typed) = typed {
+            typed(*self, &line);
+        }
     }
 }
 
@@ -1037,15 +1004,6 @@ fn views(hosts: &Hosts) -> Vec<HostView> {
         .collect()
 }
 
-fn place_answer(address: &Address, title: String, word: String) -> Answer {
-    Answer {
-        text: title,
-        word,
-        keys: String::new(),
-        key: address.key().to_owned(),
-    }
-}
-
 fn next(at: usize, count: usize, by: isize) -> usize {
     if count == 0 {
         return 0;
@@ -1056,33 +1014,6 @@ fn next(at: usize, count: usize, by: isize) -> usize {
 fn delete_word(line: &mut String) {
     let kept = line.trim_end().rfind(' ').map_or(0, |at| at + 1);
     line.truncate(kept);
-}
-
-/// How well `query` finds `words`: every typed word must be in it. A
-/// name that starts with what is typed beats words in order, which beat
-/// words in any order. `None` when a word is missing.
-pub(crate) fn matches(query: &str, words: &str) -> Option<u32> {
-    let query = query.trim().to_lowercase();
-    let words = words.to_lowercase();
-    if query.is_empty() {
-        return Some(0);
-    }
-    if words.starts_with(&query) {
-        return Some(3);
-    }
-    let typed: Vec<&str> = query.split_whitespace().collect();
-    if !typed.iter().all(|word| words.contains(word)) {
-        return None;
-    }
-    let mut from = 0;
-    let in_order = typed.iter().all(|word| match words[from..].find(word) {
-        Some(at) => {
-            from += at + word.len();
-            true
-        }
-        None => false,
-    });
-    Some(if in_order { 2 } else { 1 })
 }
 
 pub static OPEN_PLACES: Spelling = Spelling {
@@ -1147,14 +1078,6 @@ fn own_commands() -> Vec<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_that_starts_with_the_words_beats_words_in_order_beats_any_order() {
-        assert_eq!(matches("stop", "stop agent"), Some(3));
-        assert_eq!(matches("agent", "stop agent"), Some(2));
-        assert_eq!(matches("agent stop", "stop agent"), Some(1));
-        assert_eq!(matches("agent go", "stop agent"), None);
-    }
 
     #[test]
     fn the_choice_wraps_at_both_ends() {

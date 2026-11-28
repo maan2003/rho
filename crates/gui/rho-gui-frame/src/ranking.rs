@@ -6,6 +6,7 @@
 //! argument begins; anything less is a search for a command.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 
 use crate::command::Spelling;
 
@@ -49,6 +50,9 @@ pub(crate) struct Ranked<'a> {
 pub(crate) struct Pick {
     pub index: usize,
     pub argument: Option<String>,
+    /// The bytes of the name the command words matched; none when an
+    /// alias, which is not shown, found it.
+    pub marks: Vec<Range<usize>>,
 }
 
 /// The commands `input` means among `commands`, best first. Nothing typed
@@ -69,6 +73,7 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
             .map(|index| Pick {
                 index,
                 argument: None,
+                marks: Vec::new(),
             })
             .collect();
     }
@@ -76,7 +81,7 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
         .iter()
         .map(|(_, token)| token.to_lowercase())
         .collect();
-    let mut rows: Vec<(usize, Tier, u8, usize, Option<String>)> = commands
+    let mut rows: Vec<(usize, Tier, u8, usize, Option<String>, Vec<Range<usize>>)> = commands
         .iter()
         .enumerate()
         .filter_map(|(index, command)| {
@@ -114,12 +119,18 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
                 [searched, named].into_iter().flatten().min_by_key(
                     |(tier, weight, naming, _)| (Reverse(*naming), *tier, Reverse(*weight)),
                 )?;
-            Some((index, tier, weight, naming, argument))
+            let marks = match tier {
+                Tier::Name | Tier::NamePrefix | Tier::NameWords | Tier::InName => {
+                    rho_places::matching::name_marks(command.spelling.name, &terms[..naming])
+                }
+                Tier::Alias | Tier::AliasPrefix | Tier::AliasWords | Tier::InAlias => Vec::new(),
+            };
+            Some((index, tier, weight, naming, argument, marks))
         })
         .collect();
     // Command words first: the more of the line that names a command, the
     // surer it is.
-    rows.sort_by_key(|(index, tier, weight, naming, _)| {
+    rows.sort_by_key(|(index, tier, weight, naming, _, _)| {
         let command = &commands[*index];
         (
             Reverse(*naming),
@@ -131,7 +142,11 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
         )
     });
     rows.into_iter()
-        .map(|(index, _, _, _, argument)| Pick { index, argument })
+        .map(|(index, _, _, _, argument, marks)| Pick {
+            index,
+            argument,
+            marks,
+        })
         .collect()
 }
 
@@ -347,6 +362,29 @@ mod tests {
     fn first(commands: &[Ranked<'static>], input: &str) -> (&'static str, Option<String>) {
         let pick = rank(commands, input).into_iter().next().expect("a command");
         (commands[pick.index].spelling.name, pick.argument)
+    }
+
+    /// Marks fall where the command words hit the name, as rho-gui drew
+    /// them: never on an alias, which is not shown, nor on the argument.
+    #[test]
+    fn marks_fall_on_the_name_the_words_matched() {
+        let commands = ranked(&[], &[]);
+        let marks = |input: &str| {
+            let pick = rank(&commands, input)
+                .into_iter()
+                .next()
+                .expect("a command");
+            (commands[pick.index].spelling.name, pick.marks)
+        };
+        assert_eq!(marks("ag run"), ("set agent runtime", vec![4..6, 10..13]));
+        assert_eq!(marks("kill"), ("stop agent", vec![]));
+        assert_eq!(marks("model sol-medium"), ("set agent runtime", vec![]));
+        assert_eq!(
+            marks("rename thread New name"),
+            ("rename thread", vec![0..6, 7..13])
+        );
+        // The start of a word, though an alias has the word too.
+        assert_eq!(marks("cach"), ("reset agent cache", vec![12..16]));
     }
 
     /// Nothing typed: the commands run last, most recent first, then the

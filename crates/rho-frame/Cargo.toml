@@ -33,11 +33,11 @@ rho-db.workspace = true
 rho-dealer.workspace = true
 rho-journal.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
+rho-places.workspace = true
 rho-transcript.workspace = true
 rho-window.workspace = true
 senax-encoder = { workspace = true, features = ["jiff"] }
 settings = { path = "../../vendor/zed/crates/settings" }
-sum_tree = { path = "../../vendor/zed/crates/sum_tree" }
 text = { path = "../../vendor/zed/crates/text" }
 theme = { path = "../../vendor/zed/crates/theme" }
 tokio = { workspace = true, features = ["rt"] }
@@ -51,7 +51,6 @@ vim_mode_setting = { path = "../../vendor/zed/crates/vim_mode_setting" }
 
 [dev-dependencies]
 assets = { path = "../../vendor/zed/crates/assets" }
-criterion = "0.8.2"
 gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
   "test-support",
 ] }

@@ -797,6 +797,7 @@ fn open_link(frame: Frame, mut found: Vec<String>) {
                     word: String::new(),
                     keys: String::new(),
                     key: link.clone(),
+                    ..Default::default()
                 })
                 .collect()
         },

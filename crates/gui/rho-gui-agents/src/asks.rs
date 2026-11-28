@@ -189,6 +189,7 @@ fn pick(frame: Frame, model: Model, via: Via, then: impl Fn(Frame, ThreadId, u64
                             text: rho_chat::git::title(&waiting.ask),
                             word: subject,
                             key: format!("{id:016x}"),
+                            ..Default::default()
                         },
                     ))
                 })

@@ -158,6 +158,7 @@ impl System for Agents {
             address: worksets::address(),
             title: worksets::TITLE.to_owned(),
             description: String::new(),
+            thread: None,
             recency: 0,
             also: vec!["agents".to_owned()],
         }]

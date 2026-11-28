@@ -113,6 +113,7 @@ impl System for NotesSystem {
             address: notes_address(),
             title: NOTES.to_owned(),
             description: "every note".to_owned(),
+            thread: None,
             recency: 0,
             also: vec![LIST_NOTES.name.to_owned()],
         };
@@ -122,6 +123,7 @@ impl System for NotesSystem {
                 address: placed.note.address(),
                 title: placed.title,
                 description: placed.description.to_owned(),
+                thread: None,
                 recency: placed.recency,
                 also: Vec::new(),
             });

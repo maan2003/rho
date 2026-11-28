@@ -5,22 +5,14 @@ use std::sync::Arc;
 
 use dioxus_native::prelude::Component;
 use rho_agent_hosts::{HostId, HostStream, Link};
+pub use rho_places::{Found, FoundText, FoundThread, SearchPoint};
+use rho_places::{TextHit, TextSearch};
 
 use crate::{Address, Command, Frame, ScreenProps};
 
-/// A place `Places` lists by name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    pub address: Address,
-    pub title: String,
-    /// The card words when it waits, the latest words otherwise.
-    pub description: String,
-    /// When it last moved, for ordering unvisited places; zero when
-    /// nothing says.
-    pub recency: u64,
-    /// Words that find it and are not shown, such as `tide@lab`.
-    pub also: Vec<String>,
-}
+/// Says what a remembered line a search found is, when it is the
+/// system's: the place it is in and its words ([`System::text_presenter`]).
+pub type TextPresenter<'a> = Box<dyn FnMut(&TextHit) -> Option<FoundText> + 'a>;
 
 /// A project as the window calls it, which the places in it belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,9 +81,23 @@ pub trait System: 'static {
         Vec::new()
     }
 
-    /// Its places for `Places`.
+    /// Every place of its own that `Places` lists by name: threads,
+    /// projects, pages, bookmarks, notes and charts, never a command. The
+    /// frame joins them with the cards that wait and the places the user
+    /// visited.
     fn find(&self) -> Vec<Found> {
         Vec::new()
+    }
+
+    /// Hands `search` a snapshot of each text index it keeps, for the
+    /// kinds the search includes: `Places` searches the words in messages
+    /// and notes on a thread of its own. `current` is the place in view,
+    /// whose draft is searched too.
+    fn text_sources(&self, _search: &mut TextSearch, _current: Option<&Address>) {}
+
+    /// Says what each hit the search found in its sources is.
+    fn text_presenter(&self) -> Option<TextPresenter<'_>> {
+        None
     }
 
     /// What it shows inside another system's screen at the top, such as a

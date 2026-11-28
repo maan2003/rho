@@ -1,13 +1,15 @@
 //! The window as drawn: the screens, the notch mask, the top-right status
 //! bar, and the prompt over a dimmed screen.
 
+use std::ops::Range;
+
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
 use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, DESK, FocusNote, Lamp, Mode};
+use crate::{Address, Answer, DESK, FocusNote, Lamp, Mode, Shape};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
@@ -20,7 +22,7 @@ pub fn FrameView() -> Element {
     let kept = frame.kept();
     let asking = frame.asking();
     let class = if asking.is_some() {
-        "frame asking"
+        "frame frame-asking"
     } else {
         "frame"
     };
@@ -32,7 +34,7 @@ pub fn FrameView() -> Element {
         frame.mode()
     };
     let status = match frame.echo_line() {
-        Some(echo) => rsx! { span { class: "echo", "{echo}" } },
+        Some(echo) => rsx! { span { class: "frame-echo", "{echo}" } },
         None => {
             let needed = frame.host_here();
             let hosts = frame.hosts();
@@ -47,18 +49,27 @@ pub fn FrameView() -> Element {
                 needed,
             )
             .into_iter()
-            .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
+            .map(|notice| {
+                (
+                    notice.words,
+                    if notice.alarm {
+                        "frame-lost"
+                    } else {
+                        "frame-quiet"
+                    },
+                )
+            });
             let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
             rsx! {
                 if let Some(focus) = focus {
-                    span { class: "quiet", "{focus}" }
+                    span { class: "frame-quiet", "{focus}" }
                 }
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
                 if unpaired {
-                    span { class: "quiet", "{UNPAIRED}" }
+                    span { class: "frame-quiet", "{UNPAIRED}" }
                 }
             }
         }
@@ -80,17 +91,17 @@ pub fn FrameView() -> Element {
             for address in kept {
                 ScreenSlot { key: "{address}", address }
             }
-            div { class: "notch" }
-            div { class: "status",
+            div { class: "frame-notch" }
+            div { class: "frame-status",
                 {status}
                 if lit {
-                    span { class: "lamp", "●" }
+                    span { class: "frame-lamp", "●" }
                 }
-                span { class: if mode == Mode::Insert { "mode ins" } else { "mode" }, "{mode.word()}" }
+                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{mode.word()}" }
             }
             if let Some(open) = asking {
-                div { class: "dim" }
-                div { class: "prompt",
+                div { class: "frame-dim" }
+                div { class: "frame-prompt",
                     {
                         let answers = (open.prompt.answers)(&open.line);
                         let count = answers.len();
@@ -98,21 +109,28 @@ pub fn FrameView() -> Element {
                         // The rows shown keep the chosen one among them.
                         let first = open.chosen.saturating_sub(SHOWN - 1);
                         rsx! {
-                            div { class: "line",
-                                span { class: "question", "{open.prompt.question}" }
+                            div { class: "frame-line",
+                                span { class: "frame-question", "{open.prompt.question}" }
                                 span { "{open.line}" }
-                                span { class: "caret" }
+                                span { class: "frame-caret" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
                                 if count > 0 && !open.prompt.completes_last_word {
-                                    span { class: "count", "{at}/{count}" }
+                                    span { class: "frame-count", "{at}/{count}" }
                                 }
                             }
-                            for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
-                                div { class: if index == open.chosen { "answer chosen" } else { "answer" },
-                                    span { class: "text", "{answer.text}" }
-                                    span { class: "word", "{answer.word}" }
-                                    span { class: "keys", "{answer.keys}" }
+                            if answers.iter().any(|answer| matches!(answer.shape, Shape::Place { .. } | Shape::Found { .. })) {
+                                {places(&answers, first, open.chosen)}
+                            } else {
+                                for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
+                                    div { class: if index == open.chosen { "frame-answer frame-chosen" } else { "frame-answer" },
+                                        span { class: "frame-text", {marked(&answer.text, &answer.marks)} }
+                                        if let Shape::Given(given) = &answer.shape {
+                                            span { class: "frame-given", "{given}" }
+                                        }
+                                        span { class: "frame-word", "{answer.word}" }
+                                        span { class: "frame-keys", "{answer.keys}" }
+                                    }
                                 }
                             }
                         }
@@ -125,6 +143,128 @@ pub fn FrameView() -> Element {
 
 /// How many answers the prompt shows at once, as rho-gui does.
 const SHOWN: usize = 8;
+
+/// `Places`' rows, as rho-gui drew them: each place's name, detail and
+/// word in a column every shown place shares, so they line up; a column
+/// no place in the first rows fills takes no room. Words found in a
+/// message or note take a row of two lines, its place over its line.
+/// A row is a grid row: its background is one cell across it, under its
+/// own cells.
+fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
+    let has = |column: fn(&Answer) -> bool| {
+        answers
+            .iter()
+            .filter(|answer| matches!(answer.shape, Shape::Place { .. }))
+            .take(SHOWN)
+            .any(column)
+    };
+    let detail =
+        has(|answer| matches!(&answer.shape, Shape::Place { detail, .. } if !detail.is_empty()));
+    let word = has(|answer| !answer.word.is_empty());
+    let mut columns = vec!["minmax(0, max-content)"];
+    let detail_column = detail.then(|| {
+        columns.push("auto");
+        columns.len()
+    });
+    let word_column = word.then(|| {
+        columns.push("auto");
+        columns.len()
+    });
+    columns.push("1fr");
+    let keys_column = columns.len();
+    let style = format!("grid-template-columns: {};", columns.join(" "));
+    rsx! {
+        div { class: "frame-places", style,
+            for (row, (index, answer)) in answers.iter().enumerate().skip(first).take(SHOWN).enumerate() {
+                {place_row(answer, row + 1, index == chosen, detail_column, word_column, keys_column)}
+            }
+        }
+    }
+}
+
+fn place_row(
+    answer: &Answer,
+    row: usize,
+    chosen: bool,
+    detail_column: Option<usize>,
+    word_column: Option<usize>,
+    keys_column: usize,
+) -> Element {
+    let at = |column: usize| format!("grid-row: {row}; grid-column: {column};");
+    let back = format!("grid-row: {row}; grid-column: 1 / -1;");
+    let class = if chosen {
+        "frame-back frame-chosen"
+    } else {
+        "frame-back"
+    };
+    match &answer.shape {
+        Shape::Found { line, line_marks } => rsx! {
+            div { class, style: back }
+            div { class: "frame-found", style: "grid-row: {row}; grid-column: 1 / -1;",
+                div { class: "frame-text", {marked(&answer.text, &answer.marks)} }
+                div { class: "frame-found-line", {marked(line, line_marks)} }
+            }
+        },
+        Shape::Place {
+            detail,
+            detail_marks,
+            word_marks,
+            waits,
+        } => rsx! {
+            div { class, style: back }
+            div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
+            if let Some(column) = detail_column {
+                div { class: if *waits { "frame-detail frame-waits" } else { "frame-detail" }, style: at(column),
+                    {marked(detail, detail_marks)}
+                }
+            }
+            if let Some(column) = word_column {
+                div { class: "frame-word", style: at(column), {marked(&answer.word, word_marks)} }
+            }
+            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+        },
+        Shape::Row | Shape::Given(_) => rsx! {
+            div { class, style: back }
+            div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
+            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+        },
+    }
+}
+
+/// `text` with the bytes in `marks` drawn `marked`: the letters the typed
+/// words matched. Marks are display ranges on character boundaries; one
+/// past the end is cut.
+fn marked(text: &str, marks: &[Range<usize>]) -> Element {
+    let mut parts: Vec<(bool, &str)> = Vec::new();
+    let mut at = 0;
+    for mark in marks {
+        let end = mark.end.min(text.len());
+        if mark.start < at
+            || mark.start >= end
+            || !text.is_char_boundary(mark.start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        if mark.start > at {
+            parts.push((false, &text[at..mark.start]));
+        }
+        parts.push((true, &text[mark.start..end]));
+        at = end;
+    }
+    if at < text.len() {
+        parts.push((false, &text[at..]));
+    }
+    rsx! {
+        for (is_mark, part) in parts {
+            if is_mark {
+                span { class: "frame-mark", "{part}" }
+            } else {
+                "{part}"
+            }
+        }
+    }
+}
 
 /// One kept screen: its hold on the frame, and the system's component.
 #[component]
@@ -146,10 +286,10 @@ fn ScreenSlot(address: Address) -> Element {
     });
     let screen = frame.screen_of(&address);
     rsx! {
-        div { class: if here.shown() { "screen" } else { "screen hidden" },
+        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" },
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
-                None => rsx! { div { class: "gone", "nothing is at {address}" } },
+                None => rsx! { div { class: "frame-gone", "nothing is at {address}" } },
             }
         }
     }

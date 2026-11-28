@@ -350,6 +350,7 @@ impl Browsing {
                         word: metadata.url,
                         keys: String::new(),
                         key: page.address().key().to_owned(),
+                        ..Default::default()
                     })
                     .collect()
             },
@@ -422,6 +423,7 @@ impl Browsing {
                 address: id.address(),
                 title: title(id),
                 description: format!("{PLACE} · {}", metadata.url),
+                thread: None,
                 recency: metadata.last_accessed_ms,
                 also: Vec::new(),
             })
@@ -429,6 +431,7 @@ impl Browsing {
                 address: bookmark.id.address(),
                 title: bookmark.title,
                 description: format!("bookmark · {}", bookmark.url.host_str().unwrap_or_default()),
+                thread: None,
                 recency: 0,
                 also: Vec::new(),
             }))
@@ -448,6 +451,7 @@ fn ask_bookmark_name(frame: Frame, url: Url, title: String) {
                     word: String::new(),
                     keys: String::new(),
                     key: title.clone(),
+                    ..Default::default()
                 })
                 .into_iter()
                 .collect()
@@ -496,6 +500,7 @@ fn remove_bookmark(frame: Frame, current: Option<Url>, named: Option<String>) {
                     word: kept.url.to_string(),
                     keys: String::new(),
                     key: kept.title.clone(),
+                    ..Default::default()
                 })
                 .collect()
         },

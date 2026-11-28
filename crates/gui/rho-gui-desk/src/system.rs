@@ -86,6 +86,9 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
     provide_context(desk);
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
+    // The whole ranked hand, the focus not applied: `Places` lists what
+    // waits with its card words.
+    frame.publish(desk.hand);
     spawn(desk.rank());
     Rc::new(DeskSystem { desk })
 }
@@ -631,6 +634,7 @@ impl System for DeskSystem {
                 address: chart.address(),
                 title: chart.title(),
                 description: "usage".to_owned(),
+                thread: None,
                 recency: 0,
                 also: vec![format!("usage {}", chart.title())],
             })
