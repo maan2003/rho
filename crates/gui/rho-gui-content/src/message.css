@@ -1,0 +1,33 @@
+/* A message's words, as render_message writes them, read the way the
+   thread has always shown a message's Markdown: one size and one left
+   edge, a blank row between blocks, list markers and `>` kept, and no
+   panels around code, quotes or tables. Every colour is a token. */
+.rho-message p, .rho-message ul, .rho-message ol, .rho-message pre,
+.rho-message blockquote, .rho-message .rho-quote, .rho-message table, .rho-message hr,
+.rho-message h1, .rho-message h2, .rho-message h3,
+.rho-message h4, .rho-message h5, .rho-message h6 { margin: 0 0 var(--row) 0; }
+.rho-message > :last-child { margin-bottom: 0; }
+.rho-message h1, .rho-message h2, .rho-message h3,
+.rho-message h4, .rho-message h5, .rho-message h6 { font-size: inherit; font-weight: inherit; }
+.rho-message strong { font-weight: 600; }
+.rho-message code, .rho-message pre { font-family: inherit; font-size: inherit; }
+.rho-message pre { white-space: pre-wrap; }
+.rho-message a { color: var(--answer); text-decoration: underline; }
+/* Items hang under their words, after the marker. */
+.rho-message ul, .rho-message ol { padding: 0 0 0 2ch; list-style-position: outside; }
+.rho-message ul { list-style-type: "- "; }
+.rho-message ol { padding-left: 3ch; list-style-type: decimal; }
+.rho-message li > ul, .rho-message li > ol { margin: 0; }
+.rho-message li > p { margin: 0; }
+.rho-message blockquote { position: relative; padding-left: 2ch; margin-left: 0; margin-right: 0; color: var(--quiet); }
+.rho-message blockquote::before { content: ">"; position: absolute; left: 0; }
+.rho-message blockquote > :last-child { margin-bottom: 0; }
+/* A quote of more than a line comes in both forms; `open` shows it whole. */
+.rho-message .rho-quote > div > blockquote { margin-bottom: 0; }
+.rho-message .rho-quote-whole, .rho-message .rho-quote.open > .rho-quote-folded { display: none; }
+.rho-message .rho-quote.open > .rho-quote-whole { display: block; }
+.rho-message table { border-collapse: collapse; }
+.rho-message th, .rho-message td { padding: 0 1ch; border: 1px solid var(--seam); font-weight: inherit; text-align: left; }
+.rho-message hr { border: none; border-top: 1px solid var(--seam); height: 0; margin-top: calc(var(--row) / 2); margin-bottom: calc(var(--row) / 2); }
+.rho-message del { text-decoration: line-through; }
+.rho-island-stopped { color: var(--quiet); }

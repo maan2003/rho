@@ -12,7 +12,7 @@ use crate::text_decorations::{
     ResolvedTextShadow, WinAscentCache, draw_line_text_shadows, flush_line_decorations,
     resolve_decoration_entry,
 };
-use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
+use crate::{SELECTION_COLOR, TEXT_RENDERING, TextRendering};
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -123,6 +123,7 @@ pub(crate) fn stroke_text<'a>(
     path_scratch.clear();
     deco_boxes.clear();
     run_records.clear();
+    let ink = GlyphInk::for_inline_root(doc, inline_root_id);
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
@@ -275,12 +276,13 @@ pub(crate) fn stroke_text<'a>(
                 transform,
                 options,
                 inline_root_id,
+                ink,
             );
         }
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, ink);
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -319,12 +321,51 @@ pub(crate) fn glyph_runs<'a, 'b>(
     })
 }
 
+/// How the glyphs of one inline formatting context are adjusted before
+/// filling, to imitate a platform's text rendering (see [`TextRendering`]).
+#[derive(Clone, Copy)]
+pub(crate) enum GlyphInk {
+    Outline,
+    AppleSmoothing,
+    /// Over `backdrop`, the colour behind the text.
+    LinearLight {
+        backdrop: Color,
+    },
+}
+
+impl GlyphInk {
+    pub(crate) fn for_inline_root(doc: &BaseDocument, inline_root_id: NodeId) -> Self {
+        match TEXT_RENDERING {
+            TextRendering::Outline => Self::Outline,
+            TextRendering::AppleSmoothing => Self::AppleSmoothing,
+            TextRendering::LinearLight => Self::LinearLight {
+                backdrop: backdrop_color(doc, inline_root_id),
+            },
+        }
+    }
+
+    fn embolden(self, font_size: f64, color: Color, transform: Affine) -> kurbo::Vec2 {
+        match self {
+            Self::Outline => kurbo::Vec2::default(),
+            Self::AppleSmoothing => font_embolden(font_size, color, transform),
+            Self::LinearLight { backdrop } => linear_light_embolden(color, backdrop, transform),
+        }
+    }
+
+    /// Vertical hinting snaps outlines to the pixel grid, which neither
+    /// imitated platform does.
+    fn hint(self) -> bool {
+        matches!(self, Self::Outline)
+    }
+}
+
 /// Draw a glyph run's glyphs in a single colour.
 pub(crate) fn draw_glyph_run(
     scene: &mut impl PaintScene,
     glyph_run: &GlyphRun<'_, TextBrush>,
     color: Color,
     transform: Affine,
+    ink: GlyphInk,
 ) {
     let run = glyph_run.run();
     let font_size = run.font_size();
@@ -338,19 +379,13 @@ pub(crate) fn draw_glyph_run(
         .skew()
         .map(|angle| Affine::skew(-angle.to_radians().tan() as f64, 0.0));
 
-    let embolden = if FONT_EMBOLDEN_ENABLED {
-        font_embolden(font_size as f64, color, transform)
-    } else {
-        kurbo::Vec2::default()
-    };
-
     let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
     scene.draw_glyphs(
         run.font(),
         font_size,
-        !FONT_EMBOLDEN_ENABLED,
+        ink.hint(),
         normalized_coords,
-        embolden,
+        ink.embolden(font_size as f64, color, transform),
         Fill::NonZero,
         &anyrender::Paint::from(color),
         1.0,
@@ -386,12 +421,7 @@ pub(crate) fn draw_text_selection(
     selection_start: usize,
     selection_end: usize,
 ) {
-    let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
-    let selection = Selection::new(anchor, focus);
-
-    selection.geometry_with(layout, |rect, _line_idx| {
-        let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+    for rect in text_range_rects(layout, selection_start, selection_end) {
         scene.fill(
             Fill::NonZero,
             transform,
@@ -400,7 +430,18 @@ pub(crate) fn draw_text_selection(
             &rect,
             AntiAliasing::Enabled,
         );
+    }
+}
+
+/// The boxes that cover the text from byte `start` to byte `end` of `layout`, a box per line.
+pub(crate) fn text_range_rects(layout: &Layout<TextBrush>, start: usize, end: usize) -> Vec<Rect> {
+    let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
+    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
+    let mut rects = Vec::new();
+    Selection::new(anchor, focus).geometry_with(layout, |rect, _line_idx| {
+        rects.push(Rect::new(rect.x0, rect.y0, rect.x1, rect.y1));
     });
+    rects
 }
 
 /// Approximates macOS font smoothing (stem dilation). CoreGraphics dilates each side by an amount
@@ -439,4 +480,154 @@ fn embolden_scale(color: Color) -> f64 {
         prev = *point;
     }
     prev.1
+}
+
+/// Approximates GPUI's text on Linux (`gpui_wgpu`). It corrects glyph coverage
+/// for contrast and gamma (Windows Terminal's DirectWrite shader, at GPUI's
+/// defaults: enhanced contrast 1, gamma 1.8) and blends it in linear light on
+/// an sRGB framebuffer. Blending in linear light makes light text on a dark
+/// backdrop heavier and dark text on a light one lighter. The outlines are
+/// dilated, or eroded, in proportion to the coverage the model adds to an
+/// average edge pixel; the factor makes the ink of Rho Font and sans-serif
+/// text at 11-28px match the model's within about 10%. glifo applies the
+/// embolden in user units, so the device amount is divided by the
+/// transform's scale.
+fn linear_light_embolden(color: Color, backdrop: Color, transform: Affine) -> kurbo::Vec2 {
+    const DEVICE_PX_PER_COVERAGE: f64 = 0.86;
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (scale_x, scale_y) = (a.hypot(b), c.hypot(d));
+    if scale_x == 0.0 || scale_y == 0.0 {
+        return kurbo::Vec2::default();
+    }
+    let device = DEVICE_PX_PER_COVERAGE * linear_light_added_coverage(color, backdrop);
+    kurbo::Vec2::new(device / scale_x, device / scale_y)
+}
+
+/// The coverage that GPUI's text model adds, on average over edge pixels of
+/// every coverage, to what a fill blended in sRGB shows: positive when it
+/// shows `color` heavier over `backdrop`, negative when lighter.
+fn linear_light_added_coverage(color: Color, backdrop: Color) -> f64 {
+    // GPUI's gamma ratios for gamma 1.8, as `get_gamma_correction_ratios`
+    // scales them.
+    const GAMMA_RATIOS: [f64; 4] = [
+        0.1469 * 65536.0 / 65025.0,
+        -0.8911 * 256.0 / 255.0,
+        1.4644 * 65536.0 / 65025.0,
+        -0.3234 * 256.0 / 255.0,
+    ];
+    const SAMPLES: usize = 16;
+
+    let backdrop = backdrop.discard_alpha();
+    // The text colour as it shows over the backdrop.
+    let [r, g, b, alpha] = color.components;
+    let fg: [f64; 3] = std::array::from_fn(|i| {
+        let back = backdrop.components[i];
+        (alpha * [r, g, b][i] + (1.0 - alpha) * back) as f64
+    });
+    let bg: [f64; 3] = std::array::from_fn(|i| backdrop.components[i] as f64);
+    let contrast: f64 = (0..3).map(|i| (fg[i] - bg[i]).abs()).sum();
+    if contrast < 1e-6 {
+        return 0.0;
+    }
+    let fg_linear = fg.map(srgb_to_linear);
+    let bg_linear = bg.map(srgb_to_linear);
+    let brightness = 0.30 * fg_linear[0] + 0.59 * fg_linear[1] + 0.11 * fg_linear[2];
+    let enhanced_contrast = (4.0 * (0.75 - brightness)).clamp(0.0, 1.0);
+    let [g0, g1, g2, g3] = GAMMA_RATIOS;
+
+    let mut added = 0.0;
+    for sample in 0..SAMPLES {
+        let coverage = (sample as f64 + 0.5) / SAMPLES as f64;
+        let k = enhanced_contrast;
+        let contrasted = coverage * (k + 1.0) / (coverage * k + 1.0);
+        let correction = (g0 * brightness + g1) * contrasted + (g2 * brightness + g3);
+        let corrected = (contrasted + contrasted * (1.0 - contrasted) * correction).clamp(0.0, 1.0);
+        // What the model shows, as coverage of an sRGB blend, weighting each
+        // channel by how far the text is from the backdrop in it.
+        let shown: f64 = (0..3)
+            .map(|i| {
+                let linear = corrected * fg_linear[i] + (1.0 - corrected) * bg_linear[i];
+                (linear_to_srgb(linear) - bg[i]) * (fg[i] - bg[i]).signum()
+            })
+            .sum::<f64>()
+            / contrast;
+        added += shown - coverage;
+    }
+    added / SAMPLES as f64
+}
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The colour behind the text of `node_id`: its own and its ancestors'
+/// background colours composited, over white where they leave it
+/// transparent. Background images, and boxes that overlap without being
+/// ancestors, are not seen.
+fn backdrop_color(doc: &BaseDocument, node_id: NodeId) -> Color {
+    // Composited front to back, premultiplied.
+    let mut premultiplied = [0.0f32; 3];
+    let mut alpha = 0.0f32;
+    let mut next = Some(node_id);
+    while let Some(node) = next.and_then(|id| doc.get_node(id)) {
+        if let Some(style) = node.primary_styles() {
+            let layer = style
+                .get_background()
+                .background_color
+                .resolve_to_absolute(&style.clone_color())
+                .as_srgb_color();
+            let weight = (1.0 - alpha) * layer.components[3];
+            for (channel, value) in premultiplied.iter_mut().zip(layer.components) {
+                *channel += weight * value;
+            }
+            alpha += weight;
+            if alpha >= 1.0 - f32::EPSILON {
+                break;
+            }
+        }
+        next = node.parent;
+    }
+    let [r, g, b] = premultiplied.map(|channel| channel + (1.0 - alpha));
+    Color::new([r, g, b, 1.0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color::from_rgb8(r, g, b)
+    }
+
+    // Expected values come from a separate Python model of the gpui_wgpu
+    // shader (linear-light blend after its contrast and gamma correction).
+    #[test]
+    fn linear_light_weighs_light_text_up_and_dark_text_down() {
+        let cases = [
+            (rgb(110, 180, 170), rgb(23, 31, 24), 0.2058),
+            (rgb(255, 255, 255), rgb(0, 0, 0), 0.2856),
+            (rgb(0, 0, 0), rgb(255, 255, 255), -0.2061),
+            (rgb(34, 34, 34), rgb(244, 241, 234), -0.165),
+            (rgb(90, 90, 90), rgb(90, 90, 90), 0.0),
+        ];
+        for (color, backdrop, expected) in cases {
+            let added = linear_light_added_coverage(color, backdrop);
+            assert!(
+                (added - expected).abs() < 0.002,
+                "{color:?} over {backdrop:?}: {added} != {expected}"
+            );
+        }
+    }
 }
