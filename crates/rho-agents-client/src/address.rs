@@ -1,31 +1,29 @@
-//! Where under an agent an address points
-//! ([SPEC-agent-address](../../specs/SPEC-agent-address.md)).
+//! Where under an agent or a workset an address points
+//! ([SPEC-agent-address](../specs/SPEC-agent-address.md)).
 
 use std::fmt;
 
 use rho_agent_types::{AgentId, WorksetId};
-use rho_chat::AgentRef;
-use rho_frame::{Address, Addressed};
+use rho_dealer::{Address, Addressed};
 
-/// What a transcript screen shows: a workset's work, every agent of it
-/// merged, or the same work narrowed to one agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Scope {
-    /// `workset:<id>`.
-    Workset(WorksetId),
-    /// `agent:<id>`: the agent's workset, narrowed to it.
-    Agent(AgentId),
+pub use crate::transcripts::Scope;
+
+/// A transcript's scope as the frame addresses it: `workset:<id>` for a
+/// workset's work, `agent:<id>` narrowed to one agent.
+pub trait ScopeAddress: Sized {
+    fn address(self) -> Address;
+    fn from_address(address: &Address) -> Option<Self>;
 }
 
-impl Scope {
-    pub fn address(self) -> Address {
+impl ScopeAddress for Scope {
+    fn address(self) -> Address {
         match self {
             Self::Workset(workset) => WorksetAddress(workset).address(),
             Self::Agent(agent) => AgentAddress::transcript(agent).address(),
         }
     }
 
-    pub fn from_address(address: &Address) -> Option<Self> {
+    fn from_address(address: &Address) -> Option<Self> {
         if let Some(WorksetAddress(workset)) = WorksetAddress::from_address(address) {
             return Some(Self::Workset(workset));
         }
@@ -53,6 +51,22 @@ impl Addressed for WorksetAddress {
 
     fn from_rest(rest: &str) -> Option<Self> {
         rest.parse().ok().map(Self)
+    }
+}
+
+/// `workset:<id>/diff`: a workset's live diff against its base (`Change`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChangeAddress(pub WorksetId);
+
+impl Addressed for ChangeAddress {
+    const KIND: &'static str = WorksetAddress::KIND;
+
+    fn rest(&self) -> String {
+        format!("{}/diff", self.0)
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        rest.strip_suffix("/diff")?.parse().ok().map(Self)
     }
 }
 
@@ -109,10 +123,11 @@ impl AgentAddress {
 }
 
 impl Addressed for AgentAddress {
-    const KIND: &'static str = AgentRef::KIND;
+    /// The kind a thread's participants are named by (`rho_chat::AgentRef`).
+    const KIND: &'static str = "agent";
 
     fn rest(&self) -> String {
-        let id = AgentRef(self.agent).rest();
+        let id = self.agent.encoded();
         match &self.part {
             Part::Transcript => id,
             Part::Terminal(terminal) => format!("{id}/term/{terminal}"),
@@ -126,7 +141,7 @@ impl Addressed for AgentAddress {
             Some((id, part)) => (id, Some(part)),
             None => (rest, None),
         };
-        let agent = AgentRef::from_rest(id)?.0;
+        let agent = AgentId::from_encoded(id).ok()?;
         let part = match part.map(|part| part.split_once('/').unwrap_or((part, ""))) {
             None => Part::Transcript,
             Some(("shell", "")) => Part::Shell,
@@ -151,8 +166,6 @@ impl fmt::Display for Part {
 
 #[cfg(test)]
 mod tests {
-    use rho_frame::Address;
-
     use super::*;
 
     fn agent() -> AgentId {
@@ -180,8 +193,32 @@ mod tests {
     }
 
     #[test]
+    fn a_workset_diff_reads_back_and_is_no_transcript() {
+        let workset: WorksetId = "0123456789ab".parse().unwrap();
+        let change = ChangeAddress(workset).address();
+        assert_eq!(change.key(), "workset:0123456789ab/diff");
+        assert_eq!(
+            ChangeAddress::from_address(&change),
+            Some(ChangeAddress(workset))
+        );
+        assert_eq!(Scope::from_address(&change), None);
+        assert_eq!(WorksetAddress::from_address(&change), None);
+        let transcript = WorksetAddress(workset).address();
+        assert_eq!(ChangeAddress::from_address(&transcript), None);
+        for bad in [
+            "workset:0123456789ab/dif",
+            "workset:/diff",
+            "workset:0123456789ab/diff/x",
+        ] {
+            let read =
+                Address::parse(bad).and_then(|address| ChangeAddress::from_address(&address));
+            assert_eq!(read, None, "{bad}");
+        }
+    }
+
+    #[test]
     fn every_part_reads_back() {
-        let id = AgentRef(agent()).rest();
+        let id = agent().encoded();
         for (address, rest) in [
             (AgentAddress::transcript(agent()), id.clone()),
             (AgentAddress::terminal(agent(), 3), format!("{id}/term/3")),
@@ -199,16 +236,8 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_form_is_the_participants_one() {
-        assert_eq!(
-            AgentAddress::transcript(agent()).address(),
-            AgentRef(agent()).address()
-        );
-    }
-
-    #[test]
     fn a_part_needs_its_shape() {
-        let id = AgentRef(agent()).rest();
+        let id = agent().encoded();
         for rest in [
             format!("{id}/"),
             format!("{id}/term"),

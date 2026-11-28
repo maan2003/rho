@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use rho_agent_types::{AgentId, ChatSeq, MessageId};
 use rho_agents_client::protocol::transcript::ArgumentsFormat;
+pub use rho_agents_client::state::block_visible;
 use rho_agents_client::state::{FailureKind, UiBlock, UiMessagePhase, UiTool, UiToolStatus};
 use rho_window::style::StyleClass;
 
@@ -146,27 +147,6 @@ pub fn block_kind(block: &UiBlock) -> BlockKind {
         | UiBlock::Failure { .. }
         | UiBlock::Responded => BlockKind::Response { working: true },
         UiBlock::Status { .. } => BlockKind::QueuedUser,
-    }
-}
-
-/// Whether a block renders to anything at all, answered without rendering
-/// it. History is composed only when a reader asks for it, so the shape of
-/// the transcript — which blocks a reader could see, which turn an elision
-/// plan covers — has to be answerable for blocks whose spans do not exist.
-/// [`RenderedBlock::visible`] is the same question asked of the spans.
-pub fn block_visible(block: &UiBlock) -> bool {
-    match block {
-        UiBlock::Reasoning { .. } | UiBlock::Responded => false,
-        UiBlock::Tool(_)
-        | UiBlock::MailWritten { .. }
-        | UiBlock::Failure { .. }
-        | UiBlock::AgentHeading { .. } => true,
-        UiBlock::UserMessage { text }
-        | UiBlock::AssistantMessage { text, .. }
-        | UiBlock::MessageDraft { text, .. }
-        | UiBlock::Notice { text, .. }
-        | UiBlock::Status { text }
-        | UiBlock::Delivered { text, .. } => !text.is_empty(),
     }
 }
 
