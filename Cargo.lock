@@ -15326,6 +15326,7 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-gui-content",
+ "rho-gui-editor",
  "rho-gui-frame",
  "tempfile",
  "tokio",
