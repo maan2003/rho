@@ -17,7 +17,6 @@ camino.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ciborium.workspace = true
 clap.workspace = true
-clock.workspace = true
 dirs.workspace = true
 futures.workspace = true
 google-server.workspace = true
