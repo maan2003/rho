@@ -23,7 +23,7 @@ use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
-use rho_gui2_content::render_message;
+use rho_gui2_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui2_frame::{
     Behaviour, CardHere, Insets, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
 };
@@ -306,7 +306,7 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
                         strip.set(true);
                     }
                 },
-                dangerous_inner_html: render_message(&shown.text).html,
+                Words { text: shown.text.clone() }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -316,6 +316,29 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
             }
         }
     }
+}
+
+/// A message's words as the content renderer gives them: prose as HTML,
+/// and each `html` block as an island of its own. Its own component, so
+/// moving the cursor over the message does not render the words again.
+#[component]
+fn Words(text: String) -> Element {
+    let parts = render_message(&text).parts;
+    rsx! {
+        for part in parts {
+            match part {
+                Part::Html(html) => rsx! { div { dangerous_inner_html: html } },
+                Part::Island(block) => rsx! { Mock { block } },
+            }
+        }
+    }
+}
+
+/// An `html` block, run sandboxed off the window's thread.
+#[component]
+fn Mock(block: HtmlBlock) -> Element {
+    let island = use_island(move || block.clone());
+    rsx! { Island { island } }
 }
 
 /// Scrolls `scroller` the least that shows all of `item`, as
