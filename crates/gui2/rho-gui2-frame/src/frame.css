@@ -1,22 +1,4 @@
-/* The rho design tokens (product/design.md), and the frame's rules. */
-:root, .frame {
-  --reading-surface: oklch(23.0% 0.018 150);
-  --reading-text: oklch(70.9% 0.012 95);
-  --title: oklch(78.0% 0.012 95);
-  --quiet: oklch(56.0% 0.012 110);
-  --lost: oklch(63.1% 0.160 21.6);
-  --failed: oklch(75.0% 0.145 25);
-  --answer: oklch(78.0% 0.105 230);
-  --marked: oklch(72.0% 0.072 185);
-  --marked-bar: oklch(60.0% 0.085 185);
-  --keys-in-motion: oklch(82.0% 0.125 185);
-  --current-answer: oklch(35.5% 0.022 150);
-  --seam: oklch(32.0% 0.018 150);
-  --soft-divider: oklch(27.8% 0.016 150);
-  --command-strip: oklch(25.4% 0.019 150);
-  --row: 24px;
-  --top-row: 32px;
-}
+/* The frame's rules, in the tokens of tokens.css. */
 html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surface); }
 .frame {
   position: relative;
@@ -25,7 +7,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   outline: none;
   background: var(--reading-surface);
   color: var(--reading-text);
-  font-size: 15.5px;
+  font-size: var(--editor-text);
   line-height: var(--row);
   font-weight: 400;
 }

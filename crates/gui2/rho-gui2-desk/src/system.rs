@@ -1,9 +1,11 @@
 //! The desk system: the hand every screen deals from, the verdicts, and
 //! the places it owns, the desk itself and the usage charts.
 //!
-//! The frame holds no queue. The hand is ranked afresh whenever anything
-//! it reads moves: what any system claims, what the user said (the
-//! frame's ledger), the skips, or the time its words next change. A pull
+//! The frame holds no queue. The hand is ranked afresh when anything it
+//! read moves (what any system claims, what the user said in the frame's
+//! ledger, the skips) or the time its words next change comes, but at
+//! most every [`RANK_AT_MOST_EVERY`]: a host catching up writes its mail
+//! hundreds of times a minute, and each rank reads every thread. A pull
 //! passes over the card in view and opens the top of the rest. A verdict
 //! is a fact in the ledger; `space u` takes the last one back by
 //! retracting it, and takes a skip back by forgetting it.
@@ -11,7 +13,9 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
 use dioxus_native::prelude::*;
+use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agents_client::charts::UsageChart;
@@ -36,37 +40,36 @@ const PUSH_WAITS: &str = "a push waits · space a approves, space x denies";
 /// The longest the hand goes unranked with nobody touching anything: a
 /// claim's recency bonus fades by the minute.
 const RANK_AT_LEAST_EVERY: Duration = Duration::from_secs(60);
+/// The least time between two ranks. What waits is seen this much late at
+/// worst; a pull and a verdict rank afresh themselves.
+const RANK_AT_MOST_EVERY: Duration = Duration::from_millis(250);
 
 /// The desk's state, which its screens and its system share. Cheap to
 /// copy into closures; given to the screens as context.
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
     pub(crate) frame: Frame,
-    /// The ranking as of the last change.
-    pub(crate) hand: Memo<Hand>,
-    /// Moved on when the hand changes by itself, such as a card's words
-    /// saying another age.
-    tick: Signal<u64>,
+    /// The ranking as of the last rank ([`Desk::rank`]).
+    pub(crate) hand: Signal<Hand>,
     /// What the hosts answered for the charts.
     pub(crate) answers: Signal<Answers>,
 }
 
 /// Makes the desk system at the window's root.
 pub fn make(frame: Frame) -> Rc<dyn System> {
-    let tick = Signal::new(0u64);
-    let hand = Memo::new(move || {
-        tick.read();
-        rank_now(frame)
-    });
     let desk = Desk {
         frame,
-        hand,
-        tick,
+        hand: Signal::new(Hand::default()),
         answers: Signal::new(Answers::default()),
     };
     provide_context(desk);
-    spawn(desk.clock());
+    spawn(desk.rank());
     Rc::new(DeskSystem { desk })
+}
+
+/// [`rank_now`], with `watch` told when anything it read moves.
+fn rank_now_watched(watch: &ReactiveContext, frame: Frame) -> Hand {
+    watch.reset_and_run_in(|| rank_now(frame))
 }
 
 /// Every system's claims, ranked against what the user said, now.
@@ -74,32 +77,60 @@ fn rank_now(frame: Frame) -> Hand {
     let attention = frame.attention();
     let attention = attention.read();
     let now = Zoned::now();
+    let started = std::time::Instant::now();
     let claims: Vec<Claim> = frame
         .systems()
         .iter()
         .flat_map(|system| system.claims(&attention.marks, now.timestamp()))
         .collect();
-    deal::rank(&claims, &attention.marks, &attention.skips, &now)
+    let claimed = started.elapsed();
+    let hand = deal::rank(&claims, &attention.marks, &attention.skips, &now);
+    tracing::debug!(
+        claims = claims.len(),
+        ?claimed,
+        took = ?started.elapsed(),
+        "ranked the hand"
+    );
+    hand
 }
 
 impl Desk {
-    /// Ranks again when the hand next changes by itself, and at least once
-    /// a minute. The first rank after the window starts comes at once:
-    /// the hand made with the systems still being made claimed nothing.
-    async fn clock(self) {
-        let mut tick = self.tick;
+    /// Keeps [`Desk::hand`] ranked. The first rank comes once the window
+    /// runs: the systems are still being made when the desk is.
+    async fn rank(self) {
+        let (watch, mut moved) = ReactiveContext::new();
+        let mut hand = self.hand;
         loop {
-            tick += 1;
-            let wait = self
-                .hand
-                .peek()
-                .next_change
+            let ranked = rank_now_watched(&watch, self.frame);
+            let ranked_at = std::time::Instant::now();
+            let next_change = ranked.next_change;
+            if *hand.peek() != ranked {
+                hand.set(ranked);
+            }
+            let by_itself = next_change
                 .and_then(|at| Duration::try_from(Timestamp::now().duration_until(at)).ok())
                 .unwrap_or(RANK_AT_LEAST_EVERY)
-                .clamp(Duration::from_millis(200), RANK_AT_LEAST_EVERY);
-            let sleep = self.frame.runtime().spawn(tokio::time::sleep(wait));
-            let _ = sleep.await;
+                .min(RANK_AT_LEAST_EVERY);
+            let clock = self.sleep(by_itself);
+            futures::pin_mut!(clock);
+            futures::future::select(moved.next(), clock).await;
+            let rested = ranked_at.elapsed();
+            if rested < RANK_AT_MOST_EVERY {
+                self.sleep(RANK_AT_MOST_EVERY - rested).await;
+            }
+            // What moved while it rested is in this rank.
+            while moved.try_recv().is_ok() {}
         }
+    }
+
+    /// Waits `wait` on the runtime's clock: the window's thread is outside
+    /// the runtime, so the timer is made on it.
+    async fn sleep(self, wait: Duration) {
+        let _ = self
+            .frame
+            .runtime()
+            .spawn(async move { tokio::time::sleep(wait).await })
+            .await;
     }
 
     /// The card the screen in view is, when it is a thread or a note: a

@@ -18,7 +18,9 @@ use comrak::{Arena, Options, create_formatter, parse_document};
 pub mod hints;
 pub mod island;
 
-pub use island::{HtmlBlock, Island, IslandHandle, IslandTarget, TargetAction, use_island};
+pub use island::{
+    HtmlBlock, Island, IslandHandle, IslandLook, IslandTarget, TargetAction, use_island,
+};
 
 /// A message rendered for the thread: its parts in order.
 #[derive(Debug, Clone, PartialEq)]

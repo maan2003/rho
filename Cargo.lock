@@ -16259,6 +16259,8 @@ dependencies = [
  "rho-agent-hosts",
  "rho-db",
  "rho-gui2-chat",
+ "rho-gui2-content",
+ "rho-gui2-desk",
  "rho-gui2-frame",
  "rho-gui2-raw",
  "rustls",
@@ -16304,6 +16306,7 @@ dependencies = [
  "jiff",
  "rho-agent-hosts",
  "rho-agent-types",
+ "rho-agents-client",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -16327,6 +16330,7 @@ dependencies = [
  "dioxus-native",
  "futures",
  "keyboard-types",
+ "parley",
  "url",
 ]
 
@@ -16334,10 +16338,8 @@ dependencies = [
 name = "rho-gui2-desk"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "anyrender",
  "blitz-dom",
- "clap",
  "dioxus-native",
  "futures",
  "jiff",
@@ -16345,15 +16347,11 @@ dependencies = [
  "peniko",
  "rho-agent-hosts",
  "rho-agents-client",
- "rho-chat",
- "rho-db",
  "rho-dealer",
  "rho-gui2-frame",
  "rho-ledger",
- "rustls",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
