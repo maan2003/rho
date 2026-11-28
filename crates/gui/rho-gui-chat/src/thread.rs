@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
+use rho_agent_types::Address;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
@@ -105,6 +106,10 @@ struct Writing {
 
 /// The page system's command that opens a web address.
 const OPEN_PAGE: &str = "open page";
+
+/// The agents system's command that opens the transcript at the step that
+/// wrote the message under the point.
+const OPEN_TRANSCRIPT: &str = "open transcript";
 
 /// The `thread:` screen.
 #[allow(non_snake_case)]
@@ -228,6 +233,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let shown = opened.as_ref()?.1.get(at)?;
         Some((shown.id?, excerpt(shown.text.split_whitespace())))
     };
+    // An agent wrote the message under the cursor, or rho said it for one.
+    let under_agent = move || {
+        let Some(at) = selected() else {
+            return false;
+        };
+        let opened = opened.peek();
+        opened
+            .as_ref()
+            .and_then(|(_, shown, _)| shown.get(at))
+            .is_some_and(|shown| matches!(shown.from, Address::Agent(_) | Address::System { .. }))
+    };
     let reply_privately = move || match (under(), typed_notes) {
         (Some((message, _)), Some(typing)) => {
             tail.open(frame, typing, mode, message, None);
@@ -302,12 +318,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
             Key::Named(NamedKey::Enter) => {
-                // A link under the point opens as a page; elsewhere `enter`
-                // writes in the draft.
+                // A link under the point opens as a page; elsewhere in a
+                // message an agent wrote, the work that wrote it opens.
+                // Anywhere else `enter` writes in the draft.
                 if reader.point().is_some()
                     && let Some(link) = reader.link()
                 {
                     frame.run_named(OPEN_PAGE, Some(link));
+                    return Keyed::Handled;
+                }
+                if under_agent() {
+                    frame.run_named(OPEN_TRANSCRIPT, None);
                     return Keyed::Handled;
                 }
             }
@@ -478,8 +499,11 @@ fn MessageView(
     });
     let mut class = String::from("message");
     for (on, word) in [
-        (shown.mine, " mine"),
-        (shown.system, " system"),
+        (shown.from == Address::User, " mine"),
+        (
+            matches!(shown.from, Address::System { .. } | Address::StartFailed),
+            " system",
+        ),
         (selected, " selected"),
         (sending && slow(), " slow"),
         (strip(), " has-strip"),
