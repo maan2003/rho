@@ -739,11 +739,15 @@ impl Frame {
             Route::Normal => {
                 // A screen may give `escape` a meaning of its own in `NOR`
                 // (a desktop's drawing goes back to live); only when it
-                // passes does the frame go to `NOR`.
-                let keyed = self
-                    .behaviour()
-                    .keys
-                    .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode));
+                // passes does the frame go to `NOR`. In `INS` escape is the
+                // frame's alone: a terminal would hand it to its shell.
+                let keyed = match mode {
+                    Mode::Normal => self
+                        .behaviour()
+                        .keys
+                        .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode)),
+                    Mode::Insert => crate::Keyed::Passed,
+                };
                 if keyed == crate::Keyed::Handled {
                     event.prevent_default();
                     event.stop_propagation();
