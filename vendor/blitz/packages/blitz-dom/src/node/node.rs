@@ -797,6 +797,22 @@ impl Node {
             let height = self.final_layout().content_box_height();
             shell_provider.set_ime_cursor_area(pos.x, pos.y, width, height);
         }
+
+        // A custom widget may take text too: it is told, and gets the IME
+        #[cfg(feature = "custom-widget")]
+        if let Some(widget_data) = self
+            .element_data_mut()
+            .and_then(|el| el.custom_widget_data_mut())
+            && widget_data.widget.focus_changed(true)
+        {
+            shell_provider.set_ime_enabled(true);
+            let mut pos = self.absolute_position(0.0, 0.0);
+            pos.x += self.final_layout().content_box_x();
+            pos.y += self.final_layout().content_box_y();
+            let width = self.final_layout().content_box_width();
+            let height = self.final_layout().content_box_height();
+            shell_provider.set_ime_cursor_area(pos.x, pos.y, width, height);
+        }
     }
 
     pub fn blur(&mut self, shell_provider: Arc<dyn ShellProvider>) {
@@ -811,6 +827,15 @@ impl Node {
             .element_data()
             .and_then(|elem| elem.text_input_data())
             .is_some()
+        {
+            shell_provider.set_ime_enabled(false);
+        }
+
+        #[cfg(feature = "custom-widget")]
+        if let Some(widget_data) = self
+            .element_data_mut()
+            .and_then(|el| el.custom_widget_data_mut())
+            && widget_data.widget.focus_changed(false)
         {
             shell_provider.set_ime_enabled(false);
         }

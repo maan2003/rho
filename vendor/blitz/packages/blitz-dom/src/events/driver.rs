@@ -385,10 +385,24 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 EventDispatchSource::Input,
             )),
             UiEvent::Paste(text) => {
+                let mut doc = self.doc.inner_mut();
+                // A focused custom widget takes the clipboard text itself
+                #[cfg(feature = "custom-widget")]
+                if let Some(widget_data) = doc
+                    .get_node_mut(target)
+                    .and_then(|node| node.element_data_mut())
+                    .and_then(|el| el.custom_widget_data_mut())
+                {
+                    widget_data.widget.handle_event(&UiEvent::Paste(text));
+                    drop(doc);
+                    self.flush_pending_events();
+                    return;
+                }
                 super::ime::handle_ime_event(
-                    &mut self.doc.inner_mut(),
+                    &mut doc,
                     blitz_traits::events::BlitzImeEvent::Commit(text),
                 );
+                drop(doc);
                 self.flush_pending_events();
             }
             UiEvent::AppleStandardKeybinding(data) => {

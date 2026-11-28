@@ -44,6 +44,7 @@ use multi_buffer::{MultiBuffer, PathKey, ToOffset as _};
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::state::{UiAgentState, UiBlock};
 use rho_agents_client::store::{FrameSummary, IncrementalUpdate};
+pub use rho_agents_client::transcripts::{FrameChange, TranscriptFrame, Transcripts};
 use rho_chat::ui::sheet::token;
 use rho_window::highlights::excerpt_range;
 use rho_window::style::{Region, StyleClass};
@@ -51,10 +52,6 @@ use text::{Anchor, Buffer as TextBuffer, ToOffset as _};
 
 use crate::render::{self, BlockKind, Label, Labels, RenderedBlock, block_kind, block_visible};
 use crate::visualization::Visualization;
-
-mod store;
-
-pub use store::{FrameChange, TranscriptFrame, Transcripts};
 
 pub struct TranscriptModel {
     multi_buffer: Entity<MultiBuffer>,
