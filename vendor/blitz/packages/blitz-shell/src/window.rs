@@ -457,10 +457,10 @@ impl<Rend: ShellRenderer> View<Rend> {
     }
 
     pub fn request_redraw(&self) {
-        if timing::observer().is_some() && self.frame_requested.get().is_none() {
-            self.frame_requested.set(Some(Instant::now()));
-        }
         if self.renderer.is_active() {
+            if timing::observer().is_some() && self.frame_requested.get().is_none() {
+                self.frame_requested.set(Some(Instant::now()));
+            }
             self.window.request_redraw();
             #[cfg(target_os = "ios")]
             self.ios_request_redraw.set(true);
@@ -481,13 +481,14 @@ impl<Rend: ShellRenderer> View<Rend> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.refresh_safe_area();
 
-        let start = Instant::now();
+        let observer = timing::observer();
+        let start = observer.map(|_| Instant::now());
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
 
         self.doc
             .resolve_and_settle(animation_time, self.waker.as_ref());
-        let resolved = Instant::now();
+        let resolved = observer.map(|_| Instant::now());
 
         let mut inner = self.doc.inner_mut();
 
@@ -524,7 +525,7 @@ impl<Rend: ShellRenderer> View<Rend> {
 
         drop(inner);
 
-        if let Some(observer) = timing::observer() {
+        if let (Some(observer), Some(start), Some(resolved)) = (observer, start, resolved) {
             observer.frame(&FrameTiming {
                 requested: self.frame_requested.take(),
                 start,
@@ -536,6 +537,8 @@ impl<Rend: ShellRenderer> View<Rend> {
 
         if !is_blocked && is_visible && is_animating {
             self.request_redraw();
+            // The animation asks for its next frame itself; nothing waits on it.
+            self.frame_requested.set(None);
         }
     }
 
@@ -706,8 +709,10 @@ impl<Rend: ShellRenderer> View<Rend> {
     }
 
     pub fn handle_winit_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {
-        let observer = timing::observer();
-        if observer.is_none() || matches!(event, WindowEvent::RedrawRequested) {
+        let Some(observer) = timing::observer() else {
+            return self.handle_window_event(event_loop, event);
+        };
+        if matches!(event, WindowEvent::RedrawRequested) {
             return self.handle_window_event(event_loop, event);
         }
         let start = Instant::now();
@@ -715,13 +720,11 @@ impl<Rend: ShellRenderer> View<Rend> {
         self.handle_window_event(event_loop, event);
         let end = Instant::now();
         self.asked_since(asked_before, start);
-        if let Some(observer) = observer {
-            observer.work(&WorkTiming {
-                kind: WorkKind::Event,
-                start,
-                end,
-            });
-        }
+        observer.work(&WorkTiming {
+            kind: WorkKind::Event,
+            start,
+            end,
+        });
     }
 
     fn handle_window_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {

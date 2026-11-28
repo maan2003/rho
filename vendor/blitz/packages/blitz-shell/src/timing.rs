@@ -12,10 +12,13 @@ use web_time::Instant;
 pub struct FrameTiming {
     /// When the first event or document change since the previous frame
     /// that asked for a frame began; `None` for a frame the windowing
-    /// system asked for alone (an expose, a resize).
+    /// system asked for alone (an expose, a resize) and for an
+    /// animation's next frame.
     pub requested: Option<Instant>,
     pub start: Instant,
     pub resolved: Instant,
+    /// When painting returned: the scene is built and handed to the
+    /// renderer, which for a GPU is submitted, not yet on screen.
     pub end: Instant,
     /// Whether it was painted: a hidden window, or a document waiting on a
     /// stylesheet or font, only resolves.
