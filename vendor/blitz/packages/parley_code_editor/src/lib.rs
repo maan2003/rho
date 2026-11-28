@@ -13,7 +13,8 @@ mod paint;
 mod style;
 mod text;
 
-pub use editor::{CodeEditor, EditorResponse};
+pub use editor::{CodeEditor, Command, EditorResponse, Movement, MultiSelectCommand};
+pub use floem_editor_core::command::EditCommand;
 pub use floem_editor_core::xi_rope::Rope;
 #[cfg(feature = "syntaxmate")]
 pub use highlight::SyntaxmateHighlighter;
