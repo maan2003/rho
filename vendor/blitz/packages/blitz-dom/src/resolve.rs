@@ -328,16 +328,15 @@ impl BaseDocument {
 
     /// Every layout child must point back at its container via
     /// `layout_parent`, which `propagate_damage_flags` relies on to reach
-    /// anonymous boxes.
+    /// anonymous boxes. Checked over the layout tree as laid out: under a
+    /// `display: none` box, which construction does not visit, a node keeps
+    /// the layout children it had when it was last shown, some of them gone
+    /// since, until it is shown and reconstructed.
     #[cfg(debug_assertions)]
     fn assert_layout_parents_consistent(&self) {
-        use crate::node::NodeFlags;
-
-        for (parent_id, node) in self.nodes.iter() {
-            if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
-                continue;
-            }
-            let Some(children) = node.layout_children.borrow().clone() else {
+        let mut containers = vec![self.root_node().id];
+        while let Some(parent_id) = containers.pop() {
+            let Some(children) = self.nodes[parent_id].layout_children.borrow().clone() else {
                 continue;
             };
             for child_id in children {
@@ -349,6 +348,7 @@ impl BaseDocument {
                     Some(parent_id),
                     "layout_parent of {child_id:?} does not point at its layout container {parent_id:?}"
                 );
+                containers.push(child_id);
             }
         }
     }
