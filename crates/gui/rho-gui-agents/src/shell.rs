@@ -234,7 +234,16 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let cursor = use_signal(|| None::<usize>);
     let mut tick = use_signal(|| 0u64);
     let scroller = Scroller::use_new();
-    use_hook(move || attach(frame, model, agent, session, scroller));
+    // The shell is dialled once the agent's host is attached: a window
+    // that opens on it attaches its hosts after.
+    let attached = use_memo(move || model.attached(agent));
+    let mut dialled = use_signal(|| false);
+    use_effect(move || {
+        if attached() && !*dialled.peek() {
+            dialled.set(true);
+            attach(frame, model, agent, session, scroller);
+        }
+    });
 
     let held = use_here();
     let here = use_screen(move || {
@@ -291,16 +300,23 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
                         div { class: "agents-failed", "{why}" }
                     }
                     if !terminal.is_empty() {
-                        div { class: "out", "{terminal}" }
+                        div { class: "out", "{expand_tabs(&terminal)}" }
                     }
                     for (index, (prompt, command, output)) in ran.into_iter().enumerate() {
                         div {
                             key: "{index}",
                             class: if at == Some(index) { "agents-step current" } else { "agents-step" },
                             onmounted: move |event| scroller.item(format!("ran-{index}"), event.data()),
-                            div { span { class: "note", "{prompt}" } span { class: "ran", "{command}" } }
+                            div {
+                                if at == Some(index) {
+                                    span { class: "shell-prompt point", "{prompt}" }
+                                } else {
+                                    span { class: "shell-prompt", "{prompt}" }
+                                }
+                                span { class: "ran", "{command}" }
+                            }
                             if !output.is_empty() {
-                                div { class: "out", "{output}" }
+                                div { class: "out", "{expand_tabs(&output)}" }
                             }
                         }
                     }
@@ -309,7 +325,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
                     }
                     div { class: "input",
                         onmounted: move |event| scroller.item("input".to_owned(), event.data()),
-                        span { class: "prompt-words", "{prompt}" }
+                        span { class: "shell-prompt", "{prompt}" }
                         Editor { editor, caret: typing, class: "line-editor" }
                     }
                 }
@@ -322,7 +338,6 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
 /// in what the host says of it until it ends or the host drops.
 fn attach(frame: Frame, model: Model, agent: AgentId, mut session: Signal<Session>, scroller: Scroller) {
     let Some(link) = model.host_link(agent) else {
-        session.write().phase = Phase::Refused(NOT_ATTACHED.to_owned());
         return;
     };
     answered(
@@ -523,9 +538,45 @@ fn write(mut mode: Signal<Mode>, editor: rho_gui_editor::TextEditor, scroller: S
     scroller.reveal("input");
 }
 
+/// `text` with each tab spread to the next stop of 8 columns, as a
+/// terminal shows it: the window draws a tab as no glyph.
+fn expand_tabs(text: &str) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut column = 0;
+    for ch in text.chars() {
+        match ch {
+            '\t' => {
+                let spaces = 8 - column % 8;
+                out.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+            }
+            '\n' => {
+                out.push(ch);
+                column = 0;
+            }
+            _ => {
+                out.push(ch);
+                column += 1;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_stop_every_eight_columns_from_each_line_start() {
+        assert_eq!(expand_tabs("a\tb"), "a       b");
+        assert_eq!(expand_tabs("abcdefgh\tx"), "abcdefgh        x");
+        assert_eq!(expand_tabs("abc\n\tz"), "abc\n        z");
+        assert_eq!(expand_tabs("ab\t\tc"), format!("ab{}c", " ".repeat(14)));
+    }
 
     fn ran(execution: u64, command: &str) -> ShellExecution {
         ShellExecution {
@@ -558,3 +609,4 @@ mod tests {
         assert_eq!(recall(&state, None, false), None, "down on the line does nothing");
     }
 }
+
