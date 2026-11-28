@@ -29,7 +29,8 @@ pub fn load() -> Result<(FontContext, Font)> {
             system_fonts: true,
         }),
     };
-    for font in BUNDLED {
+    // rho's own, and a terminal's face, which its copy in `NOR` is set in.
+    for font in BUNDLED.into_iter().chain(rho_gui_raw::TERMINAL_FONTS) {
         ctx.collection
             .register_fonts(Blob::new(Arc::new(font.to_vec()) as _), None);
     }

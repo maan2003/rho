@@ -3,10 +3,11 @@
 //! [`grid::Grid`] from the screen the host sends.
 //!
 //! It opens typing (`INS`): every key the frame passes goes to the pty,
-//! and the physical `escape` reaches the program as its `escape`. In
-//! `NOR` the window's keys work and `j`/`k`, `ctrl-d`/`ctrl-u`, `gg`/`G`
-//! move through the scrollback; `i` or `a` types again, back on the live
-//! screen.
+//! and the physical `escape` reaches the program as its `escape`; the
+//! wheel moves through the scrollback, or reaches a program that asks for
+//! it. In `NOR` the window's keys work over a read-only copy of the screen
+//! and its scrollback ([`reader`]): the Helix moves, `/` and `?` search,
+//! `n` and `N`, `y`; `i` or `a` types again, back on the live screen.
 //!
 //! The screen holds no stream to the host while it is not mounted: it
 //! dials the terminal when it mounts and drops the attachment when the
@@ -14,6 +15,7 @@
 
 pub mod grid;
 pub mod keys;
+mod reader;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,15 +26,18 @@ use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use rho_gui_editor::{
+    Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
+};
 use rho_gui_frame::{
-    Behaviour, CardHere, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Frame, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
 use rho_terminal::viewport::Viewport;
 
-use self::keys::Reading;
 use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
+use crate::theme::TerminalColors;
 
 /// Client-side scrollback retention; the host replays up to its own cap.
 const SCROLLBACK_LIMIT: usize = 8192;
@@ -155,11 +160,16 @@ pub fn TerminalPlace(
     // focused grid as a paste.
     let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
+    // `NOR`'s read-only copy, and the search `n` and `N` repeat.
+    let editor = use_editor(|| Options::new("", Height::Fill).read_only());
+    let last_search = use_hook(|| Rc::new(RefCell::new(None::<(String, bool)>)));
+    let frame = use_frame();
+
     let here = use_screen({
         let shell = shell.clone();
+        let last_search = last_search.clone();
         move || {
-            // The first `g` of `gg`, waiting for the second.
-            let after_g = std::cell::Cell::new(false);
+            let last_search = last_search.clone();
             Behaviour::new()
                 .card(|| CardHere::Inspected)
                 .keys(move |event, keys_mode| {
@@ -187,19 +197,21 @@ pub fn TerminalPlace(
                             Keyed::Handled
                         }
                         Mode::Normal => {
-                            let Some(reading) = keys::reading(&key, modifiers, after_g.get())
-                            else {
-                                after_g.set(false);
-                                return Keyed::Passed;
-                            };
-                            after_g.set(reading == Reading::Prefix);
-                            if reading == Reading::Type {
-                                let mut mode = mode;
-                                mode.set(Mode::Insert);
+                            let mut editor = editor;
+                            match reading_key(frame, &mut editor, &last_search, event) {
+                                Some(keyed) => keyed,
+                                None => match editor.normal_key(event) {
+                                    NormalKey::Handled => Keyed::Handled,
+                                    NormalKey::Passed => Keyed::Passed,
+                                    NormalKey::Insert => {
+                                        live.borrow_mut().viewport.show_live();
+                                        let mut mode = mode;
+                                        mode.set(Mode::Insert);
+                                        repaint(generation);
+                                        Keyed::Handled
+                                    }
+                                },
                             }
-                            read(&mut live.borrow_mut(), reading);
-                            repaint(generation);
-                            Keyed::Handled
                         }
                     }
                 })
@@ -241,6 +253,21 @@ pub fn TerminalPlace(
             });
         }
     });
+    // Escaped, the copy is made from where the user was looking.
+    use_effect(move || {
+        if mode() != Mode::Normal {
+            return;
+        }
+        if let State::Open { live, .. } = &*state.peek() {
+            let live = live.borrow();
+            let reading = rho_terminal::reading::reading(&live.screen, live.viewport.offset());
+            let mut editor = editor;
+            editor.set_text(&reading.text);
+            editor.set_highlighter(reader::painted(&reading, TerminalColors::bundled()));
+            let at = reader::line_start(&reading.text, reading.row);
+            editor.select(at, at);
+        }
+    });
     let typing = mode() == Mode::Insert;
     if let State::Open { live, .. } = &*state.read() {
         live.borrow_mut().typing = typing;
@@ -259,14 +286,25 @@ pub fn TerminalPlace(
             disconnected,
         } => {
             let ended = live.borrow().ended(*disconnected);
+            let colors = TerminalColors::bundled();
             rsx! {
+                // The grid stays mounted under the copy: Blitz takes its
+                // widget once, as it mounts.
                 object {
                     class: "raw-guest",
+                    style: if !typing { "display: none;" },
                     tabindex: 0,
                     onmounted: move |event: MountedEvent| guest.set(Some(event.data())),
                     "data": grid.clone(),
                     "data-generation": "{generation}",
                     "data-typing": "{typing}",
+                }
+                if !typing {
+                    div {
+                        class: "raw-reader",
+                        style: "background: {css(colors.background)}; color: {css(colors.foreground)};",
+                        Editor { editor, caret: true, class: "raw-guest" }
+                    }
                 }
                 if let Some(ended) = ended {
                     div { class: "raw-ended", "{ended}" }
@@ -290,23 +328,73 @@ pub fn TerminalPlace(
     }
 }
 
-/// Moves through the scrollback, or back to typing.
-fn read(live: &mut Live, reading: Reading) {
-    let Live {
-        screen, viewport, ..
-    } = live;
-    let half = (screen.rows.len() / 2).max(1) as isize;
-    match reading {
-        Reading::Type | Reading::Live => viewport.show_live(),
-        Reading::Scroll(lines) => {
-            viewport.scroll_by(lines, screen);
-        }
-        Reading::HalfPage(halves) => {
-            viewport.scroll_by(halves * half, screen);
-        }
-        Reading::Oldest => viewport.to_oldest(screen),
-        Reading::Prefix | Reading::Nothing => {}
+/// The keys `NOR` takes before the copy's editor does: `/` and `?` ask
+/// `search:`, `n` and `N` search again, `ctrl-d` and `ctrl-u` page, and
+/// `enter` does nothing. `None` for any other key.
+fn reading_key(
+    frame: Frame,
+    editor: &mut TextEditor,
+    last: &Rc<RefCell<Option<(String, bool)>>>,
+    event: &KeyboardData,
+) -> Option<Keyed> {
+    let modifiers = event.modifiers();
+    if modifiers.contains(Modifiers::ALT) || modifiers.contains(Modifiers::META) {
+        return None;
     }
+    let ctrl = modifiers.contains(Modifiers::CONTROL);
+    match event.key() {
+        Key::Character(c) if ctrl => match c.as_str() {
+            "d" => editor.run(Command::Move(Movement::PageDown)),
+            "u" => editor.run(Command::Move(Movement::PageUp)),
+            _ => return None,
+        },
+        Key::Character(c) if c == "/" || c == "?" => {
+            let backwards = c == "?";
+            let question = if backwards { "search back:" } else { "search:" };
+            let (editor, last) = (*editor, last.clone());
+            frame.ask(Prompt::new(
+                question,
+                |_| Vec::new(),
+                move |frame, query, _| {
+                    if query.is_empty() {
+                        return;
+                    }
+                    *last.borrow_mut() = Some((query.clone(), backwards));
+                    search(frame, editor, &query, backwards);
+                },
+            ));
+        }
+        Key::Character(c) if c == "n" || c == "N" => {
+            let Some((query, backwards)) = last.borrow().clone() else {
+                frame.echo("search: nothing searched yet");
+                return Some(Keyed::Handled);
+            };
+            search(frame, *editor, &query, backwards != (c == "N"));
+        }
+        Key::Named(NamedKey::Enter) => {}
+        _ => return None,
+    }
+    Some(Keyed::Handled)
+}
+
+/// Selects the next match of `query` and says which it is, as every
+/// editor screen does.
+fn search(frame: Frame, mut editor: TextEditor, query: &str, backwards: bool) {
+    frame.echo(match editor.search(query, backwards) {
+        None => format!("search: no {query}"),
+        Some(found) if found.wrapped => format!(
+            "search: {} of {}, from the other end",
+            found.at + 1,
+            found.of
+        ),
+        Some(found) => format!("search: {} of {}", found.at + 1, found.of),
+    });
+}
+
+/// A colour as CSS.
+fn css(color: peniko::Color) -> String {
+    let [r, g, b, a] = color.to_rgba8().to_u8_array();
+    format!("rgba({r}, {g}, {b}, {})", f32::from(a) / 255.0)
 }
 
 /// Shows an attached terminal and folds in what its host says, until the

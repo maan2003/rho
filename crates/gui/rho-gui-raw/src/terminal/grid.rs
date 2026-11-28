@@ -28,7 +28,9 @@ use crate::theme::TerminalColors;
 
 /// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
 const FAMILY: &str = "Lilex, monospace";
-const FONTS: [&[u8]; 4] = [
+/// Lilex, for the grid and for the window's fonts, which set a terminal's
+/// copy in `NOR`.
+pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/lilex/Lilex-Regular.ttf"),
     include_bytes!("../../assets/fonts/lilex/Lilex-Bold.ttf"),
     include_bytes!("../../assets/fonts/lilex/Lilex-Italic.ttf"),

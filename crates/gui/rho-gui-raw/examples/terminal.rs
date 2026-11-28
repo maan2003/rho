@@ -46,6 +46,11 @@ enum Bench {
 static BENCH: OnceLock<(Link, Bench, u32)> = OnceLock::new();
 static FIRST: OnceLock<Address> = OnceLock::new();
 
+thread_local! {
+    static FONTS: std::cell::RefCell<Option<blitz_dom::FontContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Owns the one terminal address the window opens, on the first host.
 struct Harness {
     frame: Frame,
@@ -95,6 +100,13 @@ thread_local! {
 }
 
 fn app() -> Element {
+    use_context_provider(|| {
+        rho_gui_editor::Fonts(
+            FONTS
+                .with(|fonts| fonts.borrow_mut().take())
+                .expect("main sets the fonts"),
+        )
+    });
     use_frame_root(|| {
         START
             .with(|start| start.borrow_mut().take())
@@ -149,13 +161,32 @@ fn main() -> anyhow::Result<()> {
             },
         })
     });
+    // The system's fonts and Lilex, as rho-gui's window has them.
+    let mut font_ctx = blitz_dom::FontContext {
+        source_cache: parley::fontique::SourceCache::new_shared(),
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        }),
+    };
+    for font in rho_gui_raw::TERMINAL_FONTS {
+        font_ctx.collection.register_fonts(
+            parley::fontique::Blob::new(std::sync::Arc::new(font.to_vec()) as _),
+            None,
+        );
+    }
+    FONTS.with(|fonts| *fonts.borrow_mut() = Some(font_ctx.clone()));
     let window = WindowAttributes::default()
         .with_title("rho raw places")
         .with_surface_size(LogicalSize::new(1280.0, 832.0));
     dioxus_native::launch_cfg(
         app,
         Vec::new(),
-        vec![Box::new(Config::new().with_window_attributes(window))],
+        vec![Box::new(
+            Config::new()
+                .with_window_attributes(window)
+                .with_font_ctx(font_ctx),
+        )],
     );
     rho_agent_hosts::connection::close();
     drop(runtime);
