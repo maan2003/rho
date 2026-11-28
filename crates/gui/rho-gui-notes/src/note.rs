@@ -50,11 +50,7 @@ pub(crate) const CSS: &str = include_str!("notes.css");
 #[allow(non_snake_case)]
 pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
-    let notes: Notes = use_hook(|| {
-        frame
-            .published()
-            .expect("rho_gui_notes::make publishes it")
-    });
+    let notes: Notes = use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
     let note = NoteId::from_address(&address).expect("the notes system opens only notes");
     let started = use_hook(|| notes.take_started(note));
     let first = use_hook(|| match &started {

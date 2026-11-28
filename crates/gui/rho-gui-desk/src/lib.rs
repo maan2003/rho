@@ -15,4 +15,5 @@ mod plot;
 mod spell;
 mod system;
 
+pub use spell::SPELLINGS;
 pub use system::make;

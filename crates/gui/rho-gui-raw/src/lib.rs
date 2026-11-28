@@ -21,6 +21,16 @@ pub use page::PageScreen;
 pub use place::LinkHandle;
 pub use system::make;
 
+/// Every command the raw system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
+    &desktop::DRAW_ON_DESKTOP,
+    &desktop::BACK_TO_LIVE,
+    &page::OPEN_PAGE,
+    &page::BOOKMARK_PAGE,
+    &page::REMOVE_BOOKMARK,
+];
+
 /// The raw places' look, on the frame's design tokens.
 pub const CSS: &str = include_str!("raw.css");
 pub use terminal::{TerminalPlace, TerminalScreen};

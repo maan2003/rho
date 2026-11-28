@@ -23,6 +23,7 @@ rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
 rho-gui-content = { path = "../rho-gui-content" }
+rho-gui-editor = { path = "../rho-gui-editor" }
 rho-gui-frame.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true

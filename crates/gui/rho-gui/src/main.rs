@@ -3,6 +3,8 @@
 //! them to the frame (`rho-gui-frame`), which attaches the hosts.
 
 mod application;
+#[cfg(test)]
+mod command_ranking;
 mod fonts;
 mod renderer;
 

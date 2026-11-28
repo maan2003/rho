@@ -4,7 +4,8 @@
 //! The cursor starts on the draft; `j`/`k` move it a message at a time,
 //! `g` back to the draft and `G` to the oldest message. `i`, `a`, `r` or
 //! `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back.
+//! `escape` gives the keys back. On a message with a web link, `enter`
+//! opens the link as a page instead, asking which when there are several.
 //!
 //! A long message can be laid out as a strip of columns read sideways
 //! ([`STRIP`]); that is a later change to rho's look, so it is off.
@@ -15,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -26,8 +28,10 @@ use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
+use rho_gui_editor::{Editor, Height, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Insets, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
+    Answer, Behaviour, CardHere, Frame, Insets, Keyed, Mode, Prompt, ScreenProps, use_frame,
+    use_here, use_screen,
 };
 
 use crate::view::{self, Shown, Standing};
@@ -61,6 +65,8 @@ impl Handles {
 }
 
 const SCROLLER: &str = "scroller";
+/// The page system's command that opens a web address.
+const OPEN_PAGE: &str = "open page";
 const DRAFT: &str = "draft";
 
 /// The `thread:` screen.
@@ -98,11 +104,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // The message the cursor is on, newest first; `None` on the draft at
     // the top, where a thread opens.
     let cursor = use_signal(|| None::<usize>);
-    // Bumped on each send: the draft starts again, empty.
-    let generation = use_signal(|| 0u64);
+    // The draft, as the mailbox keeps it; every change is written back.
+    let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
+    use_effect(move || {
+        let text = editor.text();
+        if mailbox.peek().draft(id) != text {
+            let mut mailbox = mailbox;
+            mailbox.write().set_draft(id, text);
+        }
+    });
     let handles = use_context_provider(Handles::default);
     let here = use_here();
-    let mut mode = here.mode;
+    let mode = here.mode;
 
     // The message under the cursor, as an index into reading order.
     let selected = move || {
@@ -117,8 +130,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let keys = {
         let handles = handles.clone();
         move |key: &KeyboardData, now: Mode| -> Keyed {
-            let (mut mailbox, mut cursor, mut generation, mut mode) =
-                (mailbox, cursor, generation, mode);
+            let (mut mailbox, mut cursor, mut editor, mut mode) = (mailbox, cursor, editor, mode);
             let ctrl = key.modifiers().contains(Modifiers::CONTROL);
             if now == Mode::Insert {
                 if key.key() == Key::Named(NamedKey::Enter) && ctrl {
@@ -129,10 +141,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         if let Some(delivery) = delivery {
                             deliver(mailbox, delivery);
                         }
-                        generation += 1;
+                        editor.set_text("");
                         cursor.set(None);
                         mode.set(Mode::Normal);
                     }
+                    return Keyed::Handled;
+                }
+                // Typed on straight after `i`, before the draft has the
+                // keyboard.
+                if editor.type_ahead(key) {
                     return Keyed::Handled;
                 }
                 return Keyed::Passed;
@@ -174,16 +191,36 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             match key.key() {
                 Key::Character(c) if !ctrl && (c == "i" || c == "r" || c == "a") => {}
-                Key::Named(NamedKey::Enter) => {}
+                Key::Named(NamedKey::Enter) => {
+                    // A link in the message opens as a page; without one,
+                    // `enter` writes in the draft.
+                    let text = selected().and_then(|at| {
+                        opened
+                            .peek()
+                            .as_ref()
+                            .and_then(|(_, shown, _)| Some(shown.get(at)?.text.clone()))
+                    });
+                    let text = text.unwrap_or_default();
+                    let mut found: Vec<String> = Vec::new();
+                    for link in links(&text) {
+                        let link = &text[link];
+                        // `[url](url)` names one link twice.
+                        if !found.iter().any(|seen| seen == link) {
+                            found.push(link.to_owned());
+                        }
+                    }
+                    if !found.is_empty() {
+                        open_link(frame, found);
+                        return Keyed::Handled;
+                    }
+                }
                 _ => return Keyed::Passed,
             }
             cursor.set(None);
             mode.set(Mode::Insert);
-            if let Some(draft) = handles.get(DRAFT) {
-                spawn(async move {
-                    let _ = draft.set_focus(true).await;
-                });
-            }
+            let end = editor.text().len();
+            editor.select(end, end);
+            editor.focus();
             if let Some(scroller) = handles.get(SCROLLER) {
                 spawn(to_top(scroller));
             }
@@ -223,8 +260,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let typing = (here.mode)() == Mode::Insert;
-    let initial = mailbox.peek().draft(id).to_owned();
-    let draft_key = format!("{id}-{}", generation());
     let project = project.read().clone();
     rsx! {
         div { class: "chat-thread",
@@ -244,20 +279,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
                     // reads a thread.
-                    textarea {
-                        key: "{draft_key}",
-                        class: if typing || cursor().is_none() { "draft here" } else { "draft" },
-                        rows: "1",
-                        value: "{initial}",
+                    div {
                         onmounted: {
                             let handles = handles.clone();
                             move |event: MountedEvent| handles.keep(DRAFT.to_owned(), event.data())
                         },
-                        onfocus: move |_| mode.set(Mode::Insert),
-                        oninput: move |event: FormEvent| {
-                            let mut mailbox = mailbox;
-                            mailbox.write().set_draft(id, event.value());
-                        },
+                        Editor {
+                            editor,
+                            caret: typing,
+                            class: if typing || cursor().is_none() { "draft here" } else { "draft" },
+                        }
                     }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
@@ -405,6 +436,69 @@ async fn to_top(scroller: Rc<MountedData>) {
         .await;
 }
 
+/// Opens a link as a page with the page system's `open page`; of several,
+/// asks which.
+fn open_link(frame: Frame, mut found: Vec<String>) {
+    if found.len() == 1 {
+        return frame.run_named(OPEN_PAGE, found.pop());
+    }
+    frame.ask(Prompt::new(
+        "open link:",
+        move |line| {
+            let needle = line.trim().to_lowercase();
+            found
+                .iter()
+                .filter(|link| link.to_lowercase().contains(&needle))
+                .map(|link| Answer {
+                    text: link.clone(),
+                    word: String::new(),
+                    keys: String::new(),
+                    key: link.clone(),
+                })
+                .collect()
+        },
+        |frame, _, answer| {
+            if let Some(answer) = answer {
+                frame.run_named(OPEN_PAGE, Some(answer.key));
+            }
+        },
+    ));
+}
+
+/// Where `text` holds a web link: each `http://` or `https://` up to the
+/// next space, without the punctuation that closes a sentence around it.
+fn links(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = text[at..].find("http") {
+        let start = at + offset;
+        let rest = &text[start..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|scheme| rest.starts_with(scheme));
+        let word_start = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric());
+        let Some(scheme) = scheme.filter(|_| word_start) else {
+            at = start + "http".len();
+            continue;
+        };
+        let length = rest
+            .find(|character: char| {
+                character.is_whitespace() || character == '<' || character == '>'
+            })
+            .unwrap_or(rest.len());
+        let link = rest[..length]
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')', ']', '}']);
+        if link.len() > scheme.len() {
+            found.push(start..start + link.len());
+        }
+        at = start + length.max(scheme.len());
+    }
+    found
+}
+
 /// A cursor move among the messages.
 enum Step {
     By(isize),
@@ -421,5 +515,25 @@ impl Step {
             Self::First => 0,
             Self::Last => last,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::links;
+
+    #[test]
+    fn a_link_runs_to_the_space_without_the_sentence_around_it() {
+        let text = "see https://github.com/o/r/pull/7. and (http://a.b/c?d=1), not xhttps://no or https:// alone";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://github.com/o/r/pull/7", "http://a.b/c?d=1"]);
+        // A link that ends the text, and two on one line.
+        let text = "https://x.y/a https://x.y/b";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://x.y/a", "https://x.y/b"]);
+        // A markdown link gives its target.
+        let text = "[the PR](https://x.y/pr/9).";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://x.y/pr/9"]);
     }
 }
