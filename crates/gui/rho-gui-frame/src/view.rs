@@ -29,7 +29,13 @@ pub fn FrameView() -> Element {
     } else {
         "frame"
     };
-    let mode = frame.mode();
+    // A prompt types what it is given, so the mode says INS while one is
+    // open, as rho-gui's did.
+    let mode = if asking.is_some() {
+        Mode::Insert
+    } else {
+        frame.mode()
+    };
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "echo", "{echo}" } },
         None => {
@@ -90,7 +96,11 @@ pub fn FrameView() -> Element {
                                 span { class: "question", "{open.prompt.question}" }
                                 span { "{open.line}" }
                                 span { class: "caret" }
-                                span { class: "count", "{at}/{count}" }
+                                // Only a choice among rows is counted, as in
+                                // rho-gui: not a line typed whole.
+                                if count > 0 && !open.prompt.completes_last_word {
+                                    span { class: "count", "{at}/{count}" }
+                                }
                             }
                             for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
                                 div { class: if index == open.chosen { "answer chosen" } else { "answer" },
