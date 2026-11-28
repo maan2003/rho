@@ -39,6 +39,8 @@ pub use protocol::snippets;
 #[cfg(feature = "client")]
 pub mod state;
 #[cfg(feature = "client")]
+pub mod steering;
+#[cfg(feature = "client")]
 pub mod steps;
 #[cfg(feature = "client")]
 pub mod store;

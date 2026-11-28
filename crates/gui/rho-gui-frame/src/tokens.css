@@ -1,20 +1,6 @@
-/* The rho design tokens (product/design.md), as CSS custom properties. */
+/* The rho design tokens (product/design.md) that every theme shares, as CSS
+   custom properties; a theme (`themes/`) gives the colours. */
 :root, .frame {
-  --reading-surface: oklch(23.0% 0.018 150);
-  --reading-text: oklch(70.9% 0.012 95);
-  --title: oklch(78.0% 0.012 95);
-  --quiet: oklch(56.0% 0.012 110);
-  --attention: oklch(79.5% 0.145 78);
-  --lost: oklch(63.1% 0.160 21.6);
-  --failed: oklch(75.0% 0.145 25);
-  --answer: oklch(78.0% 0.105 230);
-  --marked: oklch(72.0% 0.072 185);
-  --marked-bar: oklch(60.0% 0.085 185);
-  --keys-in-motion: oklch(82.0% 0.125 185);
-  --current-answer: oklch(35.5% 0.022 150);
-  --seam: oklch(32.0% 0.018 150);
-  --soft-divider: oklch(27.8% 0.016 150);
-  --command-strip: oklch(25.4% 0.019 150);
   --editor-text: 15.5px;
   --row: 24px;
   --top-row: 34px;

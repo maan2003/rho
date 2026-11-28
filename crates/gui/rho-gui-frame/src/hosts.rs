@@ -140,7 +140,7 @@ fn detach(frame: Frame, name: &str) {
 }
 
 /// The attached hosts whose names hold the line, each with how it is.
-fn answers(frame: Frame, line: &str) -> Vec<Answer> {
+pub(crate) fn answers(frame: Frame, line: &str) -> Vec<Answer> {
     frame
         .hosts()
         .into_iter()

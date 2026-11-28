@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or_else(|_| "DejaVu Sans".to_owned()),
                 weight: 400,
             },
+            theme: rho_gui_frame::Theme::OkSolarP3,
         })
     });
     let window = WindowAttributes::default()
