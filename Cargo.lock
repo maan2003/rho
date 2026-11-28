@@ -5057,8 +5057,10 @@ dependencies = [
  "keyboard-types",
  "manganis",
  "peniko",
+ "pollster 0.4.0",
  "slotmap",
  "webbrowser",
+ "wgpu_context",
  "winit",
 ]
 
@@ -14718,7 +14720,6 @@ dependencies = [
  "chrono",
  "ciborium",
  "clap",
- "clock",
  "dirs 7.0.0",
  "futures",
  "google-server",
@@ -15054,7 +15055,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "text",
  "tokio",
  "tracing",
  "uuid",
