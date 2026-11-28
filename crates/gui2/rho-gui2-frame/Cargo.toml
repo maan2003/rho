@@ -14,6 +14,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "prelude",
 ] }
 futures.workspace = true
+jiff.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-db.workspace = true
 rho-dealer.workspace = true
