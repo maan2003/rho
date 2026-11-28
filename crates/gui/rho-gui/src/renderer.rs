@@ -2,7 +2,8 @@
 //! has: Vello on the GPU when wgpu finds a device that is one, else Vello on
 //! the CPU, presented with softbuffer. The user's laptop has a GPU; the
 //! agent desktops have none, or only a software Vulkan (lavapipe) that
-//! Vello's CPU renderer outdraws.
+//! Vello's CPU renderer outdraws. A GPU found here can still fail to present
+//! to the window once it opens; dioxus-native then draws on the CPU instead.
 //!
 //! `RHO_GUI_RENDERER=gpu|cpu` overrides the choice, for testing one path on
 //! a machine that would pick the other.
