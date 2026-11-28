@@ -65,6 +65,13 @@ pub trait System: 'static {
 
     fn detached(&self, _host: HostId) {}
 
+    /// Opening `address` does something other than show a screen, such as
+    /// a bookmark opening its page: the system does it and says `true`,
+    /// and `address` never enters the places the user has been.
+    fn visit(&self, _address: &Address) -> bool {
+        false
+    }
+
     /// Its commands, given the screen in view (`frame.here()`), which
     /// list whether or not the screen is its own (`window.commands are
     /// global`).
@@ -88,6 +95,13 @@ pub trait System: 'static {
     /// desk ranks every system's claims and deals them.
     fn claims(&self, _marks: &rho_dealer::Marks, _now: jiff::Timestamp) -> Vec<rho_dealer::Claim> {
         Vec::new()
+    }
+
+    /// The screen that shows `address` as one of its lines, when it has
+    /// one: a message, the thread it is read in. A place about such a line
+    /// (a private reply) opens there.
+    fn shown_in(&self, _address: &Address) -> Option<Address> {
+        None
     }
 
     /// The host `address` lives on, when it lives on one.

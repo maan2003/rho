@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
+use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
@@ -85,13 +86,20 @@ pub struct TextEditor {
     focus_on_mount: Signal<bool>,
 }
 
+/// The fonts the document is set in, given at the root so an editor's
+/// text is in the window's font too: without it the editor sees only the
+/// system's fonts, not those the window bundles.
+#[derive(Clone)]
+pub struct Fonts(pub blitz_dom::FontContext);
+
 /// Makes an editor, once, for the component calling it.
 pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
     use_hook(|| {
         let options = options();
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        let fonts = try_consume_context::<Fonts>();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
-        let core = Rc::new(RefCell::new(Core::new(&options, shell, changes)));
+        let core = Rc::new(RefCell::new(Core::new(&options, shell, fonts, changes)));
         let mut version = Signal::new(0u64);
         // Before the first paint knows the width: a row per line.
         let first = core.borrow_mut().settle().unwrap_or_default();
@@ -183,6 +191,30 @@ impl TextEditor {
         }
     }
 
+    /// A key the screen got in `INS` before the element holds the focus,
+    /// as when the user types on straight after opening it: a letter (or,
+    /// unless the editor is one line, `enter`) is typed in as if the focus
+    /// were there. Returns whether it was; once the element has the focus
+    /// it never is, and the key reaches the widget itself.
+    pub fn type_ahead(&mut self, key: &KeyboardData) -> bool {
+        let modifiers = key.modifiers();
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
+            return false;
+        }
+        let core = self.core.read().clone();
+        if core.borrow().dom_focused() {
+            return false;
+        }
+        let text = match key.key() {
+            Key::Character(text) => text,
+            Key::Named(NamedKey::Enter) if core.borrow().height != Height::Line => "\n".to_owned(),
+            _ => return false,
+        };
+        let changed = core.borrow_mut().type_in(text);
+        self.after_change(&core, changed);
+        true
+    }
+
     /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
@@ -251,6 +283,19 @@ pub fn Editor(props: EditorProps) -> Element {
         Height::Fill => None,
     };
     let style = format!("display: block; {}", height.unwrap_or_default());
+    // An editor may outlive its element, shown again later (a private
+    // reply under a message): the next element takes the focus anew.
+    {
+        let core = editor.core;
+        use_drop(move || {
+            if let Ok(mut mounted) = mounted.try_write() {
+                *mounted = None;
+            }
+            if let Ok(core) = core.try_read() {
+                core.borrow_mut().unmounted();
+            }
+        });
+    }
     // Blitz takes the widget out of the attribute once, as the element
     // mounts.
     let widget = use_hook(|| CustomWidgetAttr::new(EditorWidget::new(editor.core.read().clone())));

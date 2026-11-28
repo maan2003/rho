@@ -196,7 +196,10 @@ mod tests {
 
     #[test]
     fn modifiers_alone_and_super_chords_send_nothing() {
-        assert_eq!(keystroke(&Key::Named(NamedKey::Shift), Modifiers::SHIFT), None);
+        assert_eq!(
+            keystroke(&Key::Named(NamedKey::Shift), Modifiers::SHIFT),
+            None
+        );
         assert_eq!(keystroke(&ch("c"), Modifiers::META), None);
     }
 
@@ -214,11 +217,20 @@ mod tests {
         let none = Modifiers::empty();
         assert_eq!(reading(&ch("g"), none, false), Some(Reading::Prefix));
         assert_eq!(reading(&ch("g"), none, true), Some(Reading::Oldest));
-        assert_eq!(reading(&ch("G"), Modifiers::SHIFT, true), Some(Reading::Live));
+        assert_eq!(
+            reading(&ch("G"), Modifiers::SHIFT, true),
+            Some(Reading::Live)
+        );
         assert_eq!(reading(&ch("k"), none, false), Some(Reading::Scroll(1)));
         assert_eq!(reading(&ch("j"), none, false), Some(Reading::Scroll(-1)));
-        assert_eq!(reading(&ch("u"), Modifiers::CONTROL, false), Some(Reading::HalfPage(1)));
-        assert_eq!(reading(&ch("d"), Modifiers::CONTROL, false), Some(Reading::HalfPage(-1)));
+        assert_eq!(
+            reading(&ch("u"), Modifiers::CONTROL, false),
+            Some(Reading::HalfPage(1))
+        );
+        assert_eq!(
+            reading(&ch("d"), Modifiers::CONTROL, false),
+            Some(Reading::HalfPage(-1))
+        );
         assert_eq!(reading(&ch("i"), none, false), Some(Reading::Type));
         // The window's keys are not the terminal's.
         assert_eq!(reading(&ch("x"), none, false), None);

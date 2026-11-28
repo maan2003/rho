@@ -333,6 +333,22 @@ pub struct DealerPolicySnapshot {
     pub agent_recency_window_ms: i64,
 }
 
+impl DealerPolicySnapshot {
+    /// The dealer's constants in this build, as a session records them.
+    pub fn current() -> Self {
+        use rho_dealer::curve::*;
+        Self {
+            skip_cooldown_minutes: SKIP_HOLD.as_mins(),
+            blocked_reply_head_start: AGENT_BLOCKED_HEAD_START,
+            blocked_reply_slope_per_day: WAITING_SLOPE_PER_DAY,
+            lamp_threshold: LAMP_THRESHOLD,
+            chime_threshold: CHIME_THRESHOLD,
+            agent_recency_bonus: AGENT_RECENCY_BONUS,
+            agent_recency_window_ms: AGENT_RECENCY_WINDOW.as_millis() as i64,
+        }
+    }
+}
+
 /// What the GUI records. Only what some site records is here: a variant
 /// is known on disk by a hash of its name, not by its place, so one that
 /// nothing records any more goes, and a row an older build wrote for it is
@@ -613,7 +629,7 @@ static GLOBAL: OnceLock<Journal> = OnceLock::new();
 
 /// Takes the journal's tables in the client's database, which `main` opens
 /// at startup and hands here before any window exists.
-pub fn init(db: RhoDb, dealer_policy: DealerPolicySnapshot) -> std::io::Result<()> {
+pub fn init(db: RhoDb) -> std::io::Result<()> {
     let journal = Journal::open_on(db)?;
     GLOBAL.set(journal).map_err(|_| {
         std::io::Error::new(
@@ -626,7 +642,7 @@ pub fn init(db: RhoDb, dealer_policy: DealerPolicySnapshot) -> std::io::Result<(
             version: env!("CARGO_PKG_VERSION").to_owned(),
             git_commit: option_env!("RHO_BUILD_GIT_COMMIT").map(str::to_owned),
         },
-        dealer_policy,
+        dealer_policy: DealerPolicySnapshot::current(),
     });
     Ok(())
 }

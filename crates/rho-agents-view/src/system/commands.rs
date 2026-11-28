@@ -11,112 +11,9 @@ use rho_chat::ui::Event as MailEvent;
 use rho_frame::{Addressed as _, Candidate, Command, Frame, Point, Spelling, Subject};
 use rho_window::style::StyleClass;
 
+use rho_chat::work::{Draft, Here, Target, Written, read_here};
+
 use super::{AgentAddress, AgentsSystem, Scope, ScopeAddress as _, steer};
-
-/// What a command may mean, as the screen in view says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Target {
-    /// One, unambiguously: the command acts on it.
-    One(AgentId),
-    /// Several the screen is about: the command asks among them.
-    Among(Vec<AgentId>),
-    /// The screen says nothing: the command asks among all.
-    Anything,
-}
-
-impl Target {
-    fn of(mut agents: Vec<AgentId>) -> Self {
-        agents.dedup();
-        match agents.as_slice() {
-            [] => Self::Anything,
-            [agent] => Self::One(*agent),
-            _ => Self::Among(agents),
-        }
-    }
-}
-
-/// The step that wrote a message the screen shows: what `open transcript`
-/// opens.
-#[derive(Clone)]
-pub(super) struct Written {
-    pub agent: AgentId,
-    pub mail: Message,
-    /// The message is the one under the point, where `enter` opens it too.
-    pub under_point: bool,
-}
-
-/// What the screen in view is about, for the commands.
-#[derive(Clone)]
-pub(super) struct Here {
-    /// The agents a steering command means.
-    pub steer: Target,
-    /// The worksets a command about the work means, each by the agent its
-    /// new tools start under.
-    pub work: Target,
-    pub written: Option<Written>,
-}
-
-/// What the screen in view is about, read from the agents the screen
-/// names: a transcript's, the owner of a tool, or, in a thread, the
-/// draft's worker, the writer of the message under the point, or the
-/// thread's members. `leads` maps an agent to its workset's lead.
-pub(super) fn read_here(
-    scope: Option<(Scope, Vec<AgentId>)>,
-    tool_owner: Option<AgentId>,
-    subject: &Subject,
-    written: Option<Written>,
-    members: Vec<AgentId>,
-    lead: impl Fn(AgentId) -> AgentId,
-) -> Here {
-    if let Some((scope, agents)) = scope {
-        let work = match scope {
-            Scope::Agent(agent) => Target::One(agent),
-            Scope::Workset(_) => Target::of(agents.first().copied().into_iter().collect()),
-        };
-        return Here {
-            steer: Target::of(agents),
-            work,
-            written: None,
-        };
-    }
-    if let Some(agent) = tool_owner {
-        return Here {
-            steer: Target::One(agent),
-            work: Target::One(agent),
-            written: None,
-        };
-    }
-    let steer = match (subject, &written) {
-        (
-            Subject::Draft {
-                worker: Some(agent),
-            },
-            _,
-        ) => Target::One(*agent),
-        (Subject::Draft { worker: None }, _) => Target::of(members),
-        (_, Some(written)) if written.under_point => Target::One(written.agent),
-        _ => Target::of(members),
-    };
-    let work = match &steer {
-        Target::One(agent) => Target::One(lead(*agent)),
-        Target::Among(agents) => {
-            let mut leads = Vec::new();
-            for agent in agents {
-                let lead = lead(*agent);
-                if !leads.contains(&lead) {
-                    leads.push(lead);
-                }
-            }
-            Target::of(leads)
-        }
-        Target::Anything => Target::Anything,
-    };
-    Here {
-        steer,
-        work,
-        written,
-    }
-}
 
 impl AgentsSystem {
     /// What the screen in view is about.
@@ -127,11 +24,11 @@ impl AgentsSystem {
         let tool_owner = AgentAddress::from_address(&point.surface)
             .map(|at| at.agent)
             .filter(known);
-        let subject = match &point.subject {
-            Subject::Draft {
-                worker: Some(worker),
-            } if !known(worker) => Subject::Draft { worker: None },
-            subject => subject.clone(),
+        let draft = match &point.subject {
+            Subject::Draft { worker } => Some(Draft {
+                worker: worker.filter(known),
+            }),
+            _ => None,
         };
         let members = self
             .thread_at(point, cx)
@@ -149,7 +46,7 @@ impl AgentsSystem {
         read_here(
             scope,
             tool_owner,
-            &subject,
+            draft,
             self.written_at(point, cx),
             members,
             |agent| self.registry.workset_lead(agent).unwrap_or(agent),
@@ -185,68 +82,30 @@ impl AgentsSystem {
     }
 
     /// Every agent, the most recently active first.
-    fn every_agent(&self) -> Vec<AgentId> {
-        let mut agents: Vec<_> = self.registry.known_agents().copied().collect();
-        agents.sort_by_key(|agent| {
-            std::cmp::Reverse(self.registry.agent_last_active(*agent).map_or(0, |at| at.0))
-        });
-        agents
+    fn every_agent(&self, cx: &App) -> Vec<AgentId> {
+        self.work(cx).every_agent()
     }
 
     /// Every workset by its lead, the most recently active first.
-    fn every_workset(&self) -> Vec<AgentId> {
-        let mut leads = Vec::new();
-        for agent in self.every_agent() {
-            if let Some(lead) = self.registry.workset_lead(agent)
-                && !leads.contains(&lead)
-            {
-                leads.push(lead);
-            }
-        }
-        leads
+    fn every_workset(&self, cx: &App) -> Vec<AgentId> {
+        self.work(cx).every_workset()
     }
 
-    /// An agent as a prompt offers it: its label, and where and how it is.
+    /// An agent as a prompt offers it.
     fn agent_candidate(&self, agent: AgentId, cx: &App) -> Candidate {
-        let (label, host) = self.label(agent, cx);
-        let mut description = vec![host];
-        description.extend(
-            self.registry
-                .agent_spec(agent)
-                .map(|spec| spec.runtime_label()),
-        );
-        description.extend(
-            self.registry
-                .agent_facts(agent)
-                .runtime
-                .map(|heard| heard.state.activity().word().to_owned()),
-        );
+        let choice = self.work(cx).agent_choice(agent);
         Candidate {
-            value: label,
-            description: description.join(" · "),
+            value: choice.label,
+            description: choice.about,
         }
     }
 
-    /// A workset as a prompt offers it, by its lead: where it works, and
-    /// how many agents work in it.
+    /// A workset as a prompt offers it, by its lead.
     fn workset_candidate(&self, lead: AgentId, cx: &App) -> Candidate {
-        let (label, host) = self.work_label(lead, cx);
-        let mut description = vec![host];
-        description.extend(
-            self.registry
-                .working_directory(lead)
-                .map(|directory| directory.to_string()),
-        );
-        let agents = self
-            .registry
-            .agent_workset(lead)
-            .map_or(1, |workset| self.registry.workset_agents(workset).len());
-        if agents > 1 {
-            description.push(format!("{agents} agents"));
-        }
+        let choice = self.work(cx).workset_choice(lead);
         Candidate {
-            value: label,
-            description: description.join(" · "),
+            value: choice.label,
+            description: choice.about,
         }
     }
 }
@@ -275,8 +134,8 @@ fn choose(
         Target::One(agent) => return then(system, *agent, frame, window, cx),
         Target::Among(agents) => agents.clone(),
         Target::Anything => match ask {
-            Ask::Agent => system.read(cx).every_agent(),
-            Ask::Workset => system.read(cx).every_workset(),
+            Ask::Agent => system.read(cx).every_agent(cx),
+            Ask::Workset => system.read(cx).every_workset(cx),
         },
     };
     let choices: Rc<Vec<(AgentId, Candidate)>> = Rc::new({
@@ -830,129 +689,4 @@ fn filter(
         window,
         cx,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use rho_agent_types::{AgentIdDomain, ChatSeq, Message, MessageId, Revision, UnixMs};
-
-    use super::*;
-
-    fn agent(n: u64) -> AgentId {
-        AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
-    }
-
-    fn written(agent: AgentId, under_point: bool) -> Written {
-        Written {
-            agent,
-            mail: Message {
-                id: MessageId(ChatSeq(4)),
-                at: UnixMs(1),
-                parent: None,
-                retry_of: None,
-                thread_reply: None,
-                from: Party::Agent(agent),
-                voice: rho_agent_types::Voice::Message,
-                content: Vec::new(),
-                revision: Revision::Original,
-            },
-            under_point,
-        }
-    }
-
-    /// A transcript of a whole workset steers one of its agents only when
-    /// there is one; its tools are the workset's, by its lead.
-    #[test]
-    fn a_workset_transcript_steers_its_one_agent_or_asks() {
-        let (lead, helper) = (agent(1), agent(2));
-        let workset = "0123456789ab".parse().unwrap();
-        let here = |scope, agents| {
-            read_here(
-                Some((scope, agents)),
-                None,
-                &Subject::Own,
-                None,
-                Vec::new(),
-                |agent| agent,
-            )
-        };
-        let alone = here(Scope::Workset(workset), vec![lead]);
-        assert_eq!(alone.steer, Target::One(lead));
-        assert_eq!(alone.work, Target::One(lead));
-        let shared = here(Scope::Workset(workset), vec![lead, helper]);
-        assert_eq!(shared.steer, Target::Among(vec![lead, helper]));
-        assert_eq!(
-            shared.work,
-            Target::One(lead),
-            "one workset, however many agents"
-        );
-        let narrowed = here(Scope::Agent(helper), vec![helper]);
-        assert_eq!(narrowed.steer, Target::One(helper));
-        assert_eq!(narrowed.work, Target::One(helper));
-    }
-
-    /// In a thread, the message under the point names its writer; a draft
-    /// names its worker; otherwise the thread's members, asked among when
-    /// there are several. Elsewhere nothing is in view and commands ask.
-    #[test]
-    fn a_thread_names_the_agent_from_the_point_outwards() {
-        let (lead, helper, other) = (agent(1), agent(2), agent(3));
-        let leads = move |agent| if agent == helper { lead } else { agent };
-        let thread = |subject: Subject, written, members| {
-            read_here(None, None, &subject, written, members, leads)
-        };
-        let point_on_helper = thread(
-            Subject::Own,
-            Some(written(helper, true)),
-            vec![lead, helper],
-        );
-        assert_eq!(point_on_helper.steer, Target::One(helper));
-        assert_eq!(
-            point_on_helper.work,
-            Target::One(lead),
-            "the helper's workset is its lead's"
-        );
-
-        let draft = thread(Subject::Draft { worker: None }, None, vec![lead, other]);
-        assert_eq!(draft.steer, Target::Among(vec![lead, other]));
-        assert_eq!(draft.work, Target::Among(vec![lead, other]));
-
-        let shared_workset = thread(Subject::None, None, vec![lead, helper]);
-        assert_eq!(shared_workset.steer, Target::Among(vec![lead, helper]));
-        assert_eq!(
-            shared_workset.work,
-            Target::One(lead),
-            "two agents of one workset leave no doubt which workset"
-        );
-
-        let worker = thread(
-            Subject::Draft {
-                worker: Some(other),
-            },
-            Some(written(helper, false)),
-            vec![lead, other],
-        );
-        assert_eq!(worker.steer, Target::One(other));
-
-        // The desk names a card's newest writer for `open transcript`
-        // without pinning a steering target on it.
-        let desk = thread(
-            Subject::None,
-            Some(written(helper, false)),
-            vec![lead, other],
-        );
-        assert_eq!(desk.steer, Target::Among(vec![lead, other]));
-
-        let nowhere = read_here(None, None, &Subject::None, None, Vec::new(), leads);
-        assert_eq!(nowhere.steer, Target::Anything);
-        assert_eq!(nowhere.work, Target::Anything);
-
-        let tool = read_here(None, Some(helper), &Subject::Own, None, Vec::new(), leads);
-        assert_eq!(tool.steer, Target::One(helper));
-        assert_eq!(
-            tool.work,
-            Target::One(helper),
-            "a tool screen's new tools start beside it"
-        );
-    }
 }

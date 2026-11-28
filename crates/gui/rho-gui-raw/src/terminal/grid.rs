@@ -16,7 +16,9 @@ use blitz_traits::events::UiEvent;
 use dioxus_native::Widget;
 use dioxus_native::prelude::Signal;
 use kurbo::{Affine, Rect, Stroke, Vec2};
-use parley::{FontContext, FontData, FontFamily, FontStyle, FontWeight, LayoutContext, StyleProperty};
+use parley::{
+    FontContext, FontData, FontFamily, FontStyle, FontWeight, LayoutContext, StyleProperty,
+};
 use peniko::{Color, Fill};
 use rho_terminal::protocol::{TermCell, TermCellFlags, TermClientFrame, TermCursorShape, TermRow};
 use rho_terminal::viewport::VisibleLine;
@@ -27,10 +29,10 @@ use crate::theme::TerminalColors;
 /// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
 const FAMILY: &str = "Lilex, monospace";
 const FONTS: [&[u8]; 4] = [
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Regular.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Bold.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Italic.ttf"),
-    include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-BoldItalic.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Regular.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Bold.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-Italic.ttf"),
+    include_bytes!("../../assets/fonts/lilex/Lilex-BoldItalic.ttf"),
 ];
 
 /// `editor text` (product/design.md): 15.5 px on 24 px rows, in logical
@@ -41,13 +43,22 @@ pub const ROW: f32 = 24.0;
 /// The widget the terminal screen puts in its `<object>`.
 pub struct Grid {
     live: Rc<RefCell<Live>>,
+    colors: &'static TerminalColors,
     /// The screen's: bumped, it paints again.
     generation: Signal<u64>,
 }
 
 impl Grid {
-    pub fn new(live: Rc<RefCell<Live>>, generation: Signal<u64>) -> Self {
-        Self { live, generation }
+    pub fn new(
+        live: Rc<RefCell<Live>>,
+        colors: &'static TerminalColors,
+        generation: Signal<u64>,
+    ) -> Self {
+        Self {
+            live,
+            colors,
+            generation,
+        }
     }
 }
 
@@ -73,7 +84,7 @@ impl Widget for Grid {
         let started = Instant::now();
         let mut scene = Scene::new();
         let mut live = self.live.borrow_mut();
-        let colors = TerminalColors::bundled();
+        let colors = self.colors;
         SHAPER.with(|shaper| {
             let mut shaper = shaper.borrow_mut();
             let metrics = shaper.metrics(scale as f32);
@@ -95,9 +106,11 @@ impl Widget for Grid {
             for (index, line) in lines.iter().enumerate() {
                 let top = index as f32 * metrics.row;
                 match *line {
-                    VisibleLine::Row { row, cursor } => {
-                        painter.row(row, top, cursor.map(|col| (col, live.screen.cursor.shape, typing)))
-                    }
+                    VisibleLine::Row { row, cursor } => painter.row(
+                        row,
+                        top,
+                        cursor.map(|col| (col, live.screen.cursor.shape, typing)),
+                    ),
                     VisibleLine::Gap(lost) => painter.gap(lost, top),
                 }
             }
@@ -252,7 +265,11 @@ impl Shaper {
                     continue;
                 };
                 let run = glyph_run.run();
-                let coords = run.normalized_coords().iter().map(|coord| coord.to_bits()).collect();
+                let coords = run
+                    .normalized_coords()
+                    .iter()
+                    .map(|coord| coord.to_bits())
+                    .collect();
                 let face = self.face(run.font(), coords, run.synthesis());
                 placed.extend(glyph_run.positioned_glyphs().map(|glyph| Placed {
                     face,
@@ -365,7 +382,13 @@ impl Painter<'_> {
     /// Paints columns `start..end` of a row in `color`.
     fn cells(&mut self, color: Color, start: usize, end: usize, top: f32) {
         let cw = self.metrics.cell_width;
-        self.rect(color, start as f32 * cw, top, end as f32 * cw, top + self.metrics.row);
+        self.rect(
+            color,
+            start as f32 * cw,
+            top,
+            end as f32 * cw,
+            top + self.metrics.row,
+        );
     }
 
     fn rect(&mut self, color: Color, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -421,7 +444,12 @@ impl Painter<'_> {
             };
             let x = column as f32 * cw;
             if look.underline {
-                decorations.push((look.fg, x, span as f32 * cw, self.metrics.baseline + 2.0 * self.scale));
+                decorations.push((
+                    look.fg,
+                    x,
+                    span as f32 * cw,
+                    self.metrics.baseline + 2.0 * self.scale,
+                ));
             }
             if look.strikeout {
                 decorations.push((look.fg, x, span as f32 * cw, self.metrics.baseline * 0.65));
@@ -470,7 +498,14 @@ impl Painter<'_> {
 
     /// A cursor that is not the typing block, which [`Self::row`] paints
     /// as an inverted cell. Past the row's end it is a block too.
-    fn cursor(&mut self, row: &TermRow, top: f32, col: usize, shape: TermCursorShape, typing: bool) {
+    fn cursor(
+        &mut self,
+        row: &TermRow,
+        top: f32,
+        col: usize,
+        shape: TermCursorShape,
+        typing: bool,
+    ) {
         let Metrics {
             cell_width: cw,
             row: height,

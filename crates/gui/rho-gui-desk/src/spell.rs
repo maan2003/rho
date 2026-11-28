@@ -76,3 +76,14 @@ pub(crate) static OPEN_USAGE: Spelling = Spelling {
     ],
     argument: None,
 };
+
+/// Every command the desk spells, for a test that ranks all systems' together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &DONE,
+    &MUTE,
+    &UNMUTE,
+    &SNOOZE_THREAD,
+    &UNSNOOZE_THREAD,
+    &UNDO,
+    &OPEN_USAGE,
+];

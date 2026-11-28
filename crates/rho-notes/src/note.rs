@@ -1,7 +1,7 @@
 //! Notes as the user's ledger holds them, apart from any window: what a
 //! note is called, what is written when the user leaves its text, the
 //! reminder on it and the card it claims once due, and the list `Notes`
-//! shows. rho-gui and rho-gui both read notes through here.
+//! shows. rho-gui and the old gpui `ui` both read notes through here.
 //!
 //! A note is the user's own text, a private message: the ledger keeps a
 //! revision per save and the newest is the note. The machine never writes
@@ -167,12 +167,13 @@ impl ReplyContext {
     }
 }
 
-/// The private reply the user keeps on `about`, if any: the oldest, the
+/// The private reply the user keeps on `about`, if any: the newest, the
 /// one `reply privately` edits again.
 pub fn private_reply(marks: &Marks, about: &Address) -> Option<NoteId> {
     marks
         .replies_to(about)
         .into_iter()
+        .rev()
         .find_map(|(address, _)| NoteId::from_address(address))
 }
 
@@ -207,6 +208,10 @@ pub fn placed(marks: &Marks, title: impl Fn(NoteId) -> String) -> Vec<Placed> {
         })
         .collect()
 }
+
+/// How long after the last keystroke what was typed into a note is
+/// written: [`Typing::write_after`] that pause.
+pub const WRITE_AFTER: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// What the user typed into notes and is not written yet. Each note's
 /// typed text is its newest, whatever revision arrives from another

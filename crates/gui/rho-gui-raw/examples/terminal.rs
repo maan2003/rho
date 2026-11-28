@@ -95,7 +95,11 @@ thread_local! {
 }
 
 fn app() -> Element {
-    use_frame_root(|| START.with(|start| start.borrow_mut().take()).expect("main sets it"));
+    use_frame_root(|| {
+        START
+            .with(|start| start.borrow_mut().take())
+            .expect("main sets it")
+    });
     rsx! { FrameView {} }
 }
 
@@ -107,7 +111,9 @@ fn main() -> anyhow::Result<()> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     // The in-process host's stream pumps spawn on tokio from the window's
     // thread.
     let _entered = runtime.enter();
@@ -141,6 +147,7 @@ fn main() -> anyhow::Result<()> {
                 family: "Rho Font".into(),
                 weight: 400,
             },
+            theme: rho_gui_frame::Theme::OkSolarP3,
         })
     });
     let window = WindowAttributes::default()
@@ -163,7 +170,6 @@ fn tempdir() -> std::path::PathBuf {
 }
 
 mod synthetic {
-    use super::*;
     use futures::{SinkExt as _, StreamExt as _};
     use rho_rpc::protocol::{Answer, Opened, read_frame, write_frame};
     use rho_terminal::protocol::{
@@ -171,13 +177,11 @@ mod synthetic {
         TermCursorShape, TermRow, TermScreen, TermServerFrame, TerminalInfo,
     };
 
+    use super::*;
+
     /// Answers the window's terminal streams the way an agent host does,
     /// with a terminal whose output it makes up.
-    pub async fn host(
-        mut streams: rho_agent_hosts::InProcessHost,
-        bench: Bench,
-        rate: u32,
-    ) {
+    pub async fn host(mut streams: rho_agent_hosts::InProcessHost, bench: Bench, rate: u32) {
         while let Some(mut stream) = streams.recv().await {
             tokio::spawn(async move {
                 let open: rho_rpc::protocol::Open = read_frame(&mut stream).await?;
@@ -216,8 +220,12 @@ mod synthetic {
         let mut tick = tokio::time::interval(Duration::from_secs(1) / rate.max(1));
         let mut n: u64 = 0;
         let mut screen: Vec<TermRow> = (0..rows).map(|row| line(row as u64, cols)).collect();
-        let _ = frames.send(TermServerFrame::Snapshot(snapshot(&screen, cols))).await;
-        let _ = frames.send(TermServerFrame::Title("synthetic".to_owned())).await;
+        let _ = frames
+            .send(TermServerFrame::Snapshot(snapshot(&screen, cols)))
+            .await;
+        let _ = frames
+            .send(TermServerFrame::Title("synthetic".to_owned()))
+            .await;
         loop {
             tokio::select! {
                 _ = tick.tick() => {
@@ -276,7 +284,16 @@ mod synthetic {
 
     /// A full line of a colourful log, different for every `n`.
     fn line(n: u64, cols: u16) -> TermRow {
-        const WORDS: [&str; 8] = ["compile", "rho-gui", "warning:", "ok", "src/lib.rs:42", "→", "frame", "τ=0.25"];
+        const WORDS: [&str; 8] = [
+            "compile",
+            "rho-gui",
+            "warning:",
+            "ok",
+            "src/lib.rs:42",
+            "→",
+            "frame",
+            "τ=0.25",
+        ];
         let mut cells = Vec::with_capacity(usize::from(cols));
         let mut word = n as usize;
         while cells.len() < usize::from(cols) {
@@ -294,12 +311,22 @@ mod synthetic {
                 7 => TermCellFlags::UNDERLINE,
                 _ => 0,
             };
-            let bg = if word % 11 == 3 { TermColor::Indexed(4) } else { TermColor::Background };
+            let bg = if word % 11 == 3 {
+                TermColor::Indexed(4)
+            } else {
+                TermColor::Background
+            };
             for c in text.chars().chain([' ']) {
                 if cells.len() == usize::from(cols) {
                     break;
                 }
-                cells.push(TermCell { c, extra: None, fg, bg, flags });
+                cells.push(TermCell {
+                    c,
+                    extra: None,
+                    fg,
+                    bg,
+                    flags,
+                });
             }
             word += 1;
         }

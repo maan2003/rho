@@ -50,11 +50,7 @@ pub(crate) const CSS: &str = include_str!("notes.css");
 #[allow(non_snake_case)]
 pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
-    let notes: Notes = use_hook(|| {
-        frame
-            .published()
-            .expect("rho_gui_notes::make publishes it")
-    });
+    let notes: Notes = use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
     let note = NoteId::from_address(&address).expect("the notes system opens only notes");
     let started = use_hook(|| notes.take_started(note));
     let first = use_hook(|| match &started {
@@ -74,7 +70,15 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     use_screen(move || {
         Behaviour::new()
             .keys(move |event, keys| match keys {
-                Mode::Insert => Keyed::Passed,
+                // Typed on before the editor has the keyboard, as straight
+                // after `o`: it goes in all the same.
+                Mode::Insert => {
+                    let mut editor = editor;
+                    match editor.type_ahead(event) {
+                        true => Keyed::Handled,
+                        false => Keyed::Passed,
+                    }
+                }
                 Mode::Normal => {
                     let (mut editor, mut mode) = (editor, mode);
                     match editor.normal_key(event) {
@@ -140,11 +144,12 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         notes.leave(note);
     });
 
+    let minute = crate::clock::use_minute(frame);
     let text = editor.text();
     let title = title_of(&text);
     let attention = frame.attention();
     let reminder = reminder(&attention.read().marks, &address).map(|snooze| {
-        let now = Zoned::now();
+        let now = minute();
         reminder_said(&snooze.until.to_zoned(now.time_zone().clone()), &now)
     });
     rsx! {
@@ -153,7 +158,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             div { class: "heading",
                 span { class: "title", "{title}" }
                 if let Some(reminder) = reminder {
-                    span { class: "quiet", "  {reminder}" }
+                    span { class: "marker", "{reminder}" }
                 }
             }
             div { class: "note-text",
