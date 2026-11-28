@@ -223,6 +223,25 @@ impl Mailbox {
         }
     }
 
+    /// Lets a detached host's mail go: its log, and how far it was read,
+    /// come back from the host when it is attached again. Drafts and
+    /// unsent replies stay. The identity of its log, when it had said it.
+    pub fn detached(&mut self, host: HostId) -> Option<EndpointId> {
+        let endpoint = self.hosts.remove(&host)?.endpoint?;
+        self.logs.remove(&endpoint);
+        self.cursors.reset(endpoint);
+        self.cache.reset(endpoint);
+        Some(endpoint)
+    }
+
+    /// The attached host that carries `endpoint`'s log.
+    pub fn host_of(&self, endpoint: EndpointId) -> Option<HostId> {
+        self.hosts
+            .iter()
+            .find(|(_, slot)| slot.endpoint == Some(endpoint))
+            .map(|(host, _)| *host)
+    }
+
     /// The log a host carries, once its session has said.
     pub fn endpoint_of(&self, host: HostId) -> Option<EndpointId> {
         self.hosts.get(&host).and_then(|slot| slot.endpoint)
@@ -651,6 +670,26 @@ mod tests {
             runtimes: RuntimeCatalogue::host(),
         });
         assert!(sent.is_some());
+    }
+
+    /// Detaching a host lets its mail go but keeps what the user wrote:
+    /// the draft and the unsent reply.
+    #[test]
+    fn a_detached_host_takes_its_mail_and_leaves_the_users_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox.reply(THREAD, "kept".into(), None);
+        mailbox.set_draft(THREAD, "half written".into());
+        assert_eq!(mailbox.host_of(ENDPOINT), Some(HOST));
+        assert_eq!(mailbox.detached(HOST), Some(ENDPOINT));
+        assert!(mailbox.chat(ENDPOINT).is_none(), "its log is gone");
+        assert_eq!(mailbox.host_of(ENDPOINT), None);
+        assert_eq!(mailbox.draft(THREAD), "half written");
+        assert_eq!(
+            local(&mailbox),
+            [("kept".to_owned(), OutgoingState::Queued)]
+        );
+        assert_eq!(mailbox.detached(HOST), None, "detached once");
     }
 
     /// A window draws before the logs are folded: the drafts are there

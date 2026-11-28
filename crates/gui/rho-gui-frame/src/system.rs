@@ -65,6 +65,13 @@ pub trait System: 'static {
 
     fn detached(&self, _host: HostId) {}
 
+    /// Opening `address` does something other than show a screen, such as
+    /// a bookmark opening its page: the system does it and says `true`,
+    /// and `address` never enters the places the user has been.
+    fn visit(&self, _address: &Address) -> bool {
+        false
+    }
+
     /// Its commands, given the screen in view (`frame.here()`), which
     /// list whether or not the screen is its own (`window.commands are
     /// global`).
