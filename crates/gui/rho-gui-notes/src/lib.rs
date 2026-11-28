@@ -46,6 +46,15 @@ pub static LIST_NOTES: Spelling = Spelling {
     argument: None,
 };
 
+/// Every command the notes system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &NEW_NOTE,
+    &LIST_NOTES,
+    &note::SNOOZE_NOTE,
+    &note::UNSNOOZE_NOTE,
+];
+
 /// Makes the notes system, for [`rho_gui_frame::Start::systems`].
 pub fn make(frame: Frame) -> Rc<dyn System> {
     // Every screen that edits a note, a private reply in its thread too,

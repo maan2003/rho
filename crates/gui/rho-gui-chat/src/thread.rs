@@ -110,7 +110,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     });
     let handles = use_context_provider(Handles::default);
     let here = use_here();
-    let mut mode = here.mode;
+    let mode = here.mode;
 
     // The message under the cursor, as an index into reading order.
     let selected = move || {

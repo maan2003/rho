@@ -14,8 +14,8 @@ use futures::StreamExt as _;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agents_client::AgentMap;
 use rho_agents_client::address::{AgentAddress, Part};
-use rho_dealer::Addressed as _;
 use rho_chat::mailbox::Mailbox;
+use rho_dealer::Addressed as _;
 use rho_desktop_client::stream::{DesktopStreams, Desktops};
 use rho_gui_frame::{Address, Frame, ScreenProps, System};
 

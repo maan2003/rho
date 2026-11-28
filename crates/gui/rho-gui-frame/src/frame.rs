@@ -982,23 +982,28 @@ pub(crate) fn matches(query: &str, words: &str) -> Option<u32> {
 
 pub static OPEN_PLACES: Spelling = Spelling {
     name: "open places",
-    aliases: &[("go", 6), ("find", 5), ("switch", 4)],
+    aliases: &[
+        ("places", 9),
+        ("go to", 7),
+        ("find place", 6),
+        ("switch to", 5),
+    ],
     argument: None,
 };
 pub static CLOSE_SCREEN: Spelling = Spelling {
     name: "close screen",
-    aliases: &[("quit screen", 4), ("back", 3)],
+    aliases: &[("close", 9), ("close page", 6)],
     argument: None,
 };
 pub static OPEN_DESK: Spelling = Spelling {
     name: "open desk",
-    aliases: &[("home", 5), ("cards", 4)],
+    aliases: &[("desk", 9), ("home", 6), ("what waits", 5)],
     argument: None,
 };
 /// Spelled here so `space j` finds it; the system that deals lists it.
 pub static DEAL_NEXT: Spelling = Spelling {
     name: "deal next",
-    aliases: &[("next", 7), ("deal", 9)],
+    aliases: &[("deal", 9), ("next card", 8), ("next", 6), ("skip", 5)],
     argument: None,
 };
 
@@ -1009,6 +1014,18 @@ pub static NEW_THREAD: Spelling = Spelling {
     aliases: &[("idea", 6), ("write", 4)],
     argument: None,
 };
+
+/// Every command the frame spells, for a test that ranks all systems' together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &OPEN_PLACES,
+    &CLOSE_SCREEN,
+    &OPEN_DESK,
+    &DEAL_NEXT,
+    &NEW_THREAD,
+    &crate::hosts::ATTACH_HOST,
+    &crate::hosts::DETACH_HOST,
+    &crate::hosts::LIST_HOSTS,
+];
 
 fn own_commands() -> Vec<Command> {
     vec![

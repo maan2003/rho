@@ -86,7 +86,14 @@ fn paint_strokes(scene: &mut Scene, transform: Affine, strokes: &[Vec<(u32, u32)
         };
         if stroke.len() == 1 {
             let dot = kurbo::Circle::new((x as f64, y as f64), 2.0);
-            scene.fill(Fill::NonZero, transform, red, None, &dot, AntiAliasing::Enabled);
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                red,
+                None,
+                &dot,
+                AntiAliasing::Enabled,
+            );
             continue;
         }
         let mut path = kurbo::BezPath::new();
@@ -122,7 +129,14 @@ impl Widget for View {
         let started = Instant::now();
         let mut scene = Scene::new();
         let place = Rect::new(0.0, 0.0, width as f64, height as f64);
-        scene.fill(Fill::NonZero, Affine::IDENTITY, MAT, None, &place, AntiAliasing::Disabled);
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            MAT,
+            None,
+            &place,
+            AntiAliasing::Disabled,
+        );
         let live = self.live.borrow();
         // Drawing, the picture held still and its lines; live, the newest.
         let (pixels, strokes) = match (&live.drawing, &live.picture) {
@@ -193,7 +207,10 @@ impl View {
                 }
             }
             UiEvent::PointerMove(pointer) => {
-                let at = self.position(pointer.coords.client_x as f64, pointer.coords.client_y as f64);
+                let at = self.position(
+                    pointer.coords.client_x as f64,
+                    pointer.coords.client_y as f64,
+                );
                 let mut live = self.live.borrow_mut();
                 match (&mut live.drawing, at) {
                     (Some(drawing), Some(at)) => {
@@ -212,7 +229,10 @@ impl View {
             // A click on the app is live input again.
             UiEvent::PointerDown(pointer) => {
                 let (Some((x, y)), Some(button)) = (
-                    self.position(pointer.coords.client_x as f64, pointer.coords.client_y as f64),
+                    self.position(
+                        pointer.coords.client_x as f64,
+                        pointer.coords.client_y as f64,
+                    ),
                     button_code(pointer.button),
                 ) else {
                     return;
@@ -274,8 +294,14 @@ mod tests {
     #[test]
     fn a_picture_fits_whole_and_centred() {
         let band = fit((100.0, 200.0), (400, 100));
-        assert_eq!((band.x0, band.y0, band.x1, band.y1), (0.0, 87.5, 100.0, 112.5));
+        assert_eq!(
+            (band.x0, band.y0, band.x1, band.y1),
+            (0.0, 87.5, 100.0, 112.5)
+        );
         let column = fit((300.0, 100.0), (50, 100));
-        assert_eq!((column.x0, column.y0, column.x1, column.y1), (125.0, 0.0, 175.0, 100.0));
+        assert_eq!(
+            (column.x0, column.y0, column.x1, column.y1),
+            (125.0, 0.0, 175.0, 100.0)
+        );
     }
 }
