@@ -62,7 +62,6 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     };
     let here = use_here();
     let mode = here.mode;
-    let shown = here.shown;
     let find = move || {
         let mut mode = mode;
         mode.set(Mode::Insert);
@@ -115,7 +114,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     });
     // Back from a note: it is picked, among every row again.
     use_effect(move || {
-        if !shown() {
+        if !here.shown() {
             return;
         }
         if let Some(note) = notes.take_left() {
@@ -128,7 +127,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     let now = Zoned::now();
     let rows = rows.read();
     let at = at();
-    let finding = shown() && mode() == Mode::Insert;
+    let finding = here.shown() && mode() == Mode::Insert;
     let empty = match (rows.is_empty(), query.text().trim().is_empty()) {
         (false, _) => None,
         (true, true) => Some("no notes yet · i or o to start"),

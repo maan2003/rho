@@ -71,7 +71,6 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     });
     let here = use_here();
     let mut mode = here.mode;
-    let shown = here.shown;
     use_screen(move || {
         Behaviour::new()
             .keys(move |event, keys| match keys {
@@ -127,7 +126,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
     use_effect(move || {
-        let shown = shown();
+        let shown = here.shown();
         if !shown || mode() == Mode::Normal {
             notes.save(note);
         }
