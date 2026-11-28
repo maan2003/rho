@@ -77,6 +77,30 @@ pub(crate) static OPEN_USAGE: Spelling = Spelling {
     argument: None,
 };
 
+pub(crate) static SET_DEALER_FOCUS: Spelling = Spelling {
+    name: "set dealer focus",
+    aliases: &[
+        ("focus", 9),
+        ("quiet", 9),
+        ("dnd", 9),
+        ("do not disturb", 8),
+        ("focus on", 8),
+        ("mute everything", 4),
+    ],
+    argument: Some("a project, quiet 45m, or off"),
+};
+
+pub(crate) static CLEAR_DEALER_FOCUS: Spelling = Spelling {
+    name: "clear dealer focus",
+    aliases: &[
+        ("focus off", 9),
+        ("unfocus", 9),
+        ("focus all", 7),
+        ("unquiet", 7),
+    ],
+    argument: None,
+};
+
 /// Every command the desk spells, for a test that ranks all systems' together.
 pub static SPELLINGS: &[&Spelling] = &[
     &DONE,
@@ -86,4 +110,6 @@ pub static SPELLINGS: &[&Spelling] = &[
     &UNSNOOZE_THREAD,
     &UNDO,
     &OPEN_USAGE,
+    &SET_DEALER_FOCUS,
+    &CLEAR_DEALER_FOCUS,
 ];

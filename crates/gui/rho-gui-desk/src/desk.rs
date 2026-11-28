@@ -21,7 +21,7 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     let hand = desk.hand.read();
     let rows = desk_rows(
         &hand,
-        |card| desk.project_of(card),
+        |card| desk.project(&card.address).map(|project| project.name),
         |_| None,
         |address| desk.away(address),
     );
