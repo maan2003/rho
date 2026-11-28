@@ -547,41 +547,6 @@ fn css_cursor(cursor: BrowserCursor) -> &'static str {
     }
 }
 
-/// Closes the screen of `address`, in view or not.
-///
-/// The frame closes only the screen in view so far; until it closes any,
-/// a page whose tab went while out of view keeps its screen, which says
-/// the browser is active elsewhere.
-trait ClosePlace {
-    fn close_place(&self, address: &Address);
-}
-
-impl ClosePlace for Frame {
-    fn close_place(&self, address: &Address) {
-        if self.here().as_ref() == Some(address) {
-            self.close();
-        }
-    }
-}
-
-/// `bookmark:<id>`, chosen in `Places`: it opens its page and is no
-/// screen of its own, so it closes as it opens.
-#[allow(non_snake_case)]
-pub fn BookmarkScreen(props: ScreenProps) -> Element {
-    let frame = use_frame();
-    let address = props.address;
-    use_effect(move || {
-        if let (Some(id), Some(browsing)) = (
-            BookmarkId::from_address(&address),
-            frame.published::<Browsing>(),
-        ) {
-            browsing.visit(id);
-        }
-        frame.close_place(&address);
-    });
-    rsx! {}
-}
-
 /// The screen for `page:<id>`.
 #[allow(non_snake_case)]
 pub fn PageScreen(props: ScreenProps) -> Element {

@@ -23,7 +23,7 @@ use rho_dealer::Addressed as _;
 use rho_desktop_client::stream::{DesktopStreams, Desktops};
 use rho_gui_frame::{Address, Frame, ScreenProps, System};
 
-use crate::page::{BookmarkScreen, Browsing, PageScreen, heading};
+use crate::page::{Browsing, PageScreen, heading};
 use crate::{DesktopScreen, TerminalScreen};
 
 /// The raw places' system, made once at the window's root.
@@ -83,9 +83,6 @@ impl System for Raw {
         if PageId::from_address(address).is_some() {
             return Some(PageScreen);
         }
-        if BookmarkId::from_address(address).is_some() {
-            return Some(BookmarkScreen);
-        }
         let (agent, part) = place(address)?;
         Some(match part {
             Part::Terminal(_) => TerminalScreen,
@@ -138,6 +135,15 @@ impl System for Raw {
     fn detached(&self, host: HostId) {
         let mut desktops = self.desktops;
         desktops.write().forget(host);
+    }
+
+    /// A bookmark opens its page and is no place of its own.
+    fn visit(&self, address: &Address) -> bool {
+        let Some(bookmark) = BookmarkId::from_address(address) else {
+            return false;
+        };
+        self.browsing.visit(bookmark);
+        true
     }
 
     fn commands(&self, frame: Frame) -> Vec<rho_gui_frame::Command> {
