@@ -5,10 +5,10 @@ use std::cell::RefCell;
 
 use jiff::SignedDuration;
 use rho_agent_hosts::hosts::HostStatus;
+use rho_dealer::focus::DealerFocus;
 
 use super::*;
 use crate::command::Spelling;
-use crate::focus::DealerFocus;
 use crate::hosts::Notice;
 use crate::system::FoundThread;
 

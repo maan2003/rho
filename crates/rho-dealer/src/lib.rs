@@ -15,6 +15,7 @@ pub mod awake;
 pub mod curve;
 pub mod desk;
 pub mod facts;
+pub mod focus;
 pub mod marks;
 pub mod rank;
 pub mod signal;

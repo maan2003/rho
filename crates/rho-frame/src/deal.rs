@@ -13,13 +13,13 @@ use gpui::{Context, Window};
 use jiff::{Timestamp, Zoned};
 use rho_dealer::awake::Awake;
 use rho_dealer::facts::Seen;
+use rho_dealer::focus::DealerFocus;
 use rho_dealer::rank::{CardKind, Hand, Sources, Trace};
 use rho_dealer::{Address, Card, Claim};
 use rho_window::style::StyleClass;
 
 use crate::attention::{Attention, Takeback, Undo, Verdict, Write, journal_verdict};
 use crate::desk::{HostsAway, desk_rows};
-use crate::focus::DealerFocus;
 use crate::frame::Frame;
 use crate::phone::Layout;
 use crate::system::Project;
