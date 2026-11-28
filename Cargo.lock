@@ -15299,7 +15299,9 @@ dependencies = [
  "parley",
  "rho-agent-hosts",
  "rho-agents-client",
+ "rho-browser",
  "rho-db",
+ "rho-gui-agents",
  "rho-gui-chat",
  "rho-gui-content",
  "rho-gui-desk",
@@ -15319,7 +15321,31 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "rho-gui-agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dioxus-native",
+ "futures",
+ "jiff",
+ "rho-agent-hosts",
+ "rho-agent-types",
+ "rho-agents-client",
+ "rho-chat",
+ "rho-dealer",
+ "rho-desktop-client",
+ "rho-gui-editor",
+ "rho-gui-frame",
+ "rho-shell-view",
+ "rho-terminal",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -15336,10 +15362,13 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-gui-content",
+ "rho-gui-editor",
  "rho-gui-frame",
+ "rho-notes",
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -15409,6 +15438,7 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-ledger",
+ "rho-rpc",
  "senax-encoder",
  "tokio",
  "tracing",
@@ -15437,11 +15467,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "anyrender",
+ "async-channel 2.5.0",
  "blitz-dom",
  "blitz-traits",
  "clap",
  "color",
  "dioxus-native",
+ "dirs 7.0.0",
  "futures",
  "keyboard-types",
  "kurbo",
@@ -15451,6 +15483,8 @@ dependencies = [
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
+ "rho-browser",
+ "rho-browser-wayland",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -15464,6 +15498,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

@@ -7,36 +7,38 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-# Pages as the frame shows them: the `page` system and its surfaces.
+# Pages as the gpui frame shows them: the page views, the `page` system
+# and its surfaces.
 ui = [
-  "dep:blake3",
-  "dep:redb",
-  "dep:rho-db",
-  "dep:rho-dealer",
+  "dep:gpui",
+  "dep:image",
   "dep:rho-frame",
   "dep:rho-window",
+  "dep:smallvec",
+  "dep:theme",
 ]
 
 [dependencies]
 anyhow.workspace = true
 async-channel = "2"
-blake3 = { workspace = true, optional = true }
+blake3.workspace = true
 dirs.workspace = true
-gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
+gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, optional = true, features = [
   "wayland",
 ] }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, optional = true }
 libc.workspace = true
-redb = { workspace = true, optional = true }
+redb.workspace = true
 rho-browser-wayland.workspace = true
-rho-db = { workspace = true, optional = true }
-rho-dealer = { workspace = true, optional = true }
+rho-db.workspace = true
+rho-dealer.workspace = true
+rho-ledger = { workspace = true, features = ["client"] }
 rho-frame = { workspace = true, optional = true }
 rho-window = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-smallvec = "1"
-theme = { path = "../../vendor/zed/crates/theme" }
+smallvec = { version = "1", optional = true }
+theme = { path = "../../vendor/zed/crates/theme", optional = true }
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -44,7 +46,6 @@ uuid.workspace = true
 [dev-dependencies]
 futures-lite = "2"
 jiff.workspace = true
-rho-ledger = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 # The fake browser example is a Wayland client: rho's browser compositor
 # tears a page down if no top-level window ever binds.

@@ -35,6 +35,11 @@ pub struct Prompt {
     /// Takes the typed line and the chosen answer, if any fits. The
     /// prompt is closed before it runs.
     pub answer: Rc<dyn Fn(Frame, String, Option<Answer>)>,
+    /// What `escape` means beyond closing it, as declining to pair.
+    pub cancel: Option<Rc<dyn Fn(Frame)>>,
+    /// The answers are words for the last word on the line, which `tab`
+    /// completes, rather than whole lines.
+    pub completes_last_word: bool,
 }
 
 impl Prompt {
@@ -48,7 +53,19 @@ impl Prompt {
             line: String::new(),
             answers: Rc::new(answers),
             answer: Rc::new(answer),
+            cancel: None,
+            completes_last_word: false,
         }
+    }
+
+    pub fn on_cancel(mut self, cancel: impl Fn(Frame) + 'static) -> Self {
+        self.cancel = Some(Rc::new(cancel));
+        self
+    }
+
+    pub fn completes_last_word(mut self) -> Self {
+        self.completes_last_word = true;
+        self
     }
 
     pub fn line(mut self, line: impl Into<String>) -> Self {

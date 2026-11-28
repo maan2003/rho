@@ -85,7 +85,10 @@ fn play(mut pictures: futures::channel::mpsc::Sender<Picture>) {
     std::thread::spawn(move || {
         let started = Instant::now();
         let packets = encode(width, height, count);
-        eprintln!("encoded {count} pictures of {width}x{height} in {:?}", started.elapsed());
+        eprintln!(
+            "encoded {count} pictures of {width}x{height} in {:?}",
+            started.elapsed()
+        );
         let mut decoder = Decoder::new().expect("a decoder");
         let period = Duration::from_secs(1) / rate.max(1);
         let mut next = Instant::now();
@@ -93,7 +96,10 @@ fn play(mut pictures: futures::channel::mpsc::Sender<Picture>) {
         let mut made = 0u64;
         for packet in packets.iter().cycle() {
             let started = Instant::now();
-            let planes = decoder.decode_planes(packet).expect("decodes").expect("a picture");
+            let planes = decoder
+                .decode_planes(packet)
+                .expect("decodes")
+                .expect("a picture");
             let decoded = Instant::now();
             // Pictures are told apart by when they were made.
             made += 1;
@@ -106,10 +112,15 @@ fn play(mut pictures: futures::channel::mpsc::Sender<Picture>) {
             converting += decoded.elapsed();
             n += 1;
             if n % 120 == 0 {
-                eprintln!("decode {:?}, convert {:?} a picture", decoding / 120, converting / 120);
+                eprintln!(
+                    "decode {:?}, convert {:?} a picture",
+                    decoding / 120,
+                    converting / 120
+                );
                 (decoding, converting) = (Duration::ZERO, Duration::ZERO);
             }
-            if futures::executor::block_on(futures::SinkExt::send(&mut pictures, picture)).is_err() {
+            if futures::executor::block_on(futures::SinkExt::send(&mut pictures, picture)).is_err()
+            {
                 return;
             }
             next += period;
@@ -133,7 +144,14 @@ fn encode(width: usize, height: usize, count: usize) -> Vec<Vec<u8>> {
                         [220, 220, 220, 255]
                     } else {
                         let shade = ((x + n * 7) % 256) as u8 / 4;
-                        [[40, 30, 25], [60, 40, 30], [30, 60, 40], [70, 50, 20], [30, 30, 70], [50, 20, 60]][band]
+                        [
+                            [40, 30, 25],
+                            [60, 40, 30],
+                            [30, 60, 40],
+                            [70, 50, 20],
+                            [30, 30, 70],
+                            [50, 20, 60],
+                        ][band]
                             .map(|c: u8| c.saturating_add(shade))
                             .into_iter()
                             .chain([255])
@@ -145,7 +163,11 @@ fn encode(width: usize, height: usize, count: usize) -> Vec<Vec<u8>> {
                     bgra[at..at + 4].copy_from_slice(&pixel);
                 }
             }
-            let kind = if n == 0 { FrameKind::Key } else { FrameKind::State };
+            let kind = if n == 0 {
+                FrameKind::Key
+            } else {
+                FrameKind::State
+            };
             let mut packets = encoder.encode(&bgra, kind).expect("encodes");
             packets.remove(0).data.to_vec()
         })
@@ -157,7 +179,11 @@ thread_local! {
 }
 
 fn app() -> Element {
-    use_frame_root(|| START.with(|start| start.borrow_mut().take()).expect("main sets it"));
+    use_frame_root(|| {
+        START
+            .with(|start| start.borrow_mut().take())
+            .expect("main sets it")
+    });
     rsx! { FrameView {} }
 }
 
@@ -166,7 +192,9 @@ fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
     let _ = ARGS.set(Args::parse());
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     let _entered = runtime.enter();
     let state = std::env::temp_dir().join(format!("rho-gui-raw-{}", std::process::id()));
     std::fs::create_dir_all(&state)?;

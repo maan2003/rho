@@ -76,6 +76,10 @@ pub static OPEN_THREADS: Spelling = Spelling {
     argument: None,
 };
 
+/// Every command the chat system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[&OPEN_THREADS, &thread::REPLY_PRIVATELY];
+
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
         &[THREADS, ThreadId::KIND]
@@ -117,6 +121,26 @@ impl System for Chat {
                 self.frame.close_place(&address);
             }
         }
+    }
+
+    /// A message is read in its thread: under its parent, or its own
+    /// when it opens a thread of a project.
+    fn shown_in(&self, address: &Address) -> Option<Address> {
+        let id = ThreadId::from_address(address)?;
+        let mailbox = self.mailbox.peek();
+        let chat = mailbox.chat(id.host)?;
+        let parent = chat.message(id.message)?.parent?;
+        let message = match chat.is_project(parent) {
+            true => id.message,
+            false => parent,
+        };
+        Some(
+            ThreadId {
+                host: id.host,
+                message,
+            }
+            .address(),
+        )
     }
 
     fn host(&self, address: &Address) -> Option<HostId> {

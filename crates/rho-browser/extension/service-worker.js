@@ -97,7 +97,9 @@ async function rememberPage(id, tab, createdAt = Date.now(), launchUrl = tab.url
   const origin = openedFrom || old?.opened_from || "";
   if (origin) pageOrigins.set(id, origin);
   reportTabState("registered", tab, id);
-  reportPageMetadata(tab, id);
+  // Read again: a page that loaded while it was being registered had its
+  // title and address changes dropped, as `tabPages` did not know it yet.
+  reportPageMetadata(await chrome.tabs.get(tab.id).catch(() => tab), id);
   await chrome.storage.local.set({
     [key]: {
       id,

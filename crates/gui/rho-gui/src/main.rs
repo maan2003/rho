@@ -3,7 +3,10 @@
 //! them to the frame (`rho-gui-frame`), which attaches the hosts.
 
 mod application;
+#[cfg(test)]
+mod command_ranking;
 mod fonts;
+mod idle;
 mod renderer;
 mod settings;
 mod telemetry;
@@ -100,6 +103,14 @@ thread_local! {
 }
 
 fn main() {
+    // The browser starts this binary as its extension's native host.
+    if rho_browser::native_host::is_invocation(&std::env::args().collect::<Vec<_>>()) {
+        if let Err(error) = rho_browser::native_host::run() {
+            eprintln!("rho browser native host: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -150,6 +161,7 @@ fn run() -> Result<()> {
     if let Err(error) = rho_journal::init(db.clone()) {
         tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
     }
+    idle::watch();
     rho_agent_hosts::fido::init(db.clone());
     if let Err(error) = rho_agents_client::cache::init(db.clone()) {
         tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");
@@ -198,6 +210,7 @@ fn run() -> Result<()> {
                 rho_gui_chat::make,
                 rho_gui_desk::make,
                 rho_gui_raw::make,
+                rho_gui_agents::make,
                 rho_gui_notes::make,
                 telemetry::make,
             ],

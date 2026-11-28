@@ -21,7 +21,7 @@ use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Found, Make, System};
-use crate::{Address, Mode, Theme, place};
+use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
 pub const DESK: &str = "desk";
@@ -77,6 +77,8 @@ struct Shared {
     shell: Option<crate::hosts::Shell>,
     /// Writes down where the user is, for the next start.
     place: place::Writer,
+    /// The commands run last, by name, most recent first.
+    ran: Vec<String>,
 }
 
 /// The prompt while it is open.
@@ -113,6 +115,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
         let (attention, mut ledger_events) = Attention::open(start.db.clone());
         let place = place::Writer::spawn(start.db.clone());
+        let ran = place::ran(&start.db);
         let frame = Frame {
             recent: Signal::new(Vec::new()),
             echo: Signal::new(None),
@@ -132,6 +135,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 font: start.font,
                 theme: start.theme,
                 shell: try_consume_context::<crate::hosts::Shell>(),
+                ran,
                 place,
             })),
         };
@@ -144,6 +148,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let mut recent = frame.recent;
         recent.set(places);
         frame.keep_heres();
+        crate::pairing::ask_first(frame);
         for spec in start.hosts {
             frame.attach(spec);
         }
@@ -457,6 +462,11 @@ impl Frame {
         }
     }
 
+    /// Whether a prompt has the keys.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking.peek().is_some()
+    }
+
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
         self.shared.read().borrow().shell.clone()
     }
@@ -629,6 +639,8 @@ impl Frame {
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
+        commands.extend(crate::devices::commands());
+        commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
         }
@@ -638,13 +650,16 @@ impl Frame {
         commands
     }
 
-    fn run_named(&self, name: &str) {
+    /// Runs the command spelled `name` with `argument` typed after it, as
+    /// `:` would: how a screen runs another system's command, such as chat
+    /// opening a link with `open page`.
+    pub fn run_named(&self, name: &str, argument: Option<String>) {
         match self
             .commands()
             .into_iter()
             .find(|command| command.spelling.name == name)
         {
-            Some(command) => (command.run)(*self, Via::Keys, None),
+            Some(command) => self.run(&command, Via::Keys, argument),
             None => self.echo(format!("nothing here runs `{name}`")),
         }
     }
@@ -699,18 +714,18 @@ impl Frame {
                     .into_iter()
                     .find(|command| command.chord() == Some(key.as_str()));
                 match command {
-                    Some(command) => (command.run)(*self, Via::Keys, None),
+                    Some(command) => self.run(&command, Via::Keys, None),
                     None => self.echo(format!("space {key} does nothing here")),
                 }
             }
             Route::Places => self.places(),
             Route::Commands => self.commands_prompt(""),
             Route::Close => self.close(),
-            Route::Deal => self.run_named(DEAL_NEXT.name),
-            Route::NewThread => self.run_named(NEW_THREAD.name),
+            Route::Deal => self.run_named(DEAL_NEXT.name, None),
+            Route::NewThread => self.run_named(NEW_THREAD.name, None),
             Route::CloseAndDeal => {
                 self.close();
-                self.run_named(DEAL_NEXT.name);
+                self.run_named(DEAL_NEXT.name, None);
             }
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);
@@ -802,46 +817,59 @@ impl Frame {
         ));
     }
 
+    /// Runs `command`, and keeps it among the commands run last, which an
+    /// empty `:` lists first.
+    fn run(&self, command: &Command, via: Via, argument: Option<String>) {
+        let name = command.spelling.name.to_owned();
+        {
+            let shared = self.shared.read();
+            let mut shared = shared.borrow_mut();
+            shared.ran.retain(|ran| *ran != name);
+            shared.ran.insert(0, name);
+            shared.ran.truncate(place::RAN_KEPT);
+            let ran = shared.ran.clone();
+            shared.place.write(place::Write::Commands(ran));
+        }
+        (command.run)(*self, via, argument);
+    }
+
     /// `:`: every command by name, starting from `line`.
     pub fn commands_prompt(&self, line: &str) {
         let commands = Rc::new(self.commands());
         let listed = commands.clone();
+        let ran = self.shared.read().borrow().ran.clone();
+        let rank = move |commands: &[Command], line: &str| {
+            let ranked: Vec<_> = commands
+                .iter()
+                .map(|command| ranking::Ranked {
+                    spelling: command.spelling,
+                    here: command.here,
+                    recent: ran.iter().position(|name| name == command.spelling.name),
+                })
+                .collect();
+            ranking::rank(&ranked, line)
+        };
+        let rank = Rc::new(rank);
+        let ranks = rank.clone();
         let answers = move |line: &str| -> Vec<Answer> {
-            let mut rows: Vec<(u32, usize)> = Vec::new();
-            for (index, command) in listed.iter().enumerate() {
-                let (words, _) = split_argument(command, line);
-                let name = matches(words, command.spelling.name).map(|score| score * 10);
-                let alias = command
-                    .spelling
-                    .aliases
-                    .iter()
-                    .filter_map(|(alias, weight)| {
-                        matches(words, alias).map(|score| score * u32::from(*weight))
-                    })
-                    .max();
-                if let Some(score) = name.max(alias) {
-                    rows.push((score * 2 + u32::from(command.here), index));
-                }
-            }
-            if line.trim().is_empty() {
-                rows = (0..listed.len()).map(|index| (0, index)).collect();
-            }
-            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-            rows.into_iter()
-                .map(|(_, index)| {
-                    let command = &listed[index];
-                    let word = match &command.target {
-                        Some(crate::Target::Shown(words) | crate::Target::Here(words)) => {
+            ranks(&listed, line)
+                .into_iter()
+                .map(|pick| {
+                    let command = &listed[pick.index];
+                    // The words given after the name, else what it acts on.
+                    let word = match (&pick.argument, &command.target) {
+                        (Some(argument), _) => argument.clone(),
+                        (None, Some(crate::Target::Shown(words) | crate::Target::Here(words))) => {
                             words.clone()
                         }
-                        Some(crate::Target::Pick(noun)) => format!("pick {noun}…"),
-                        None => String::new(),
+                        (None, Some(crate::Target::Pick(noun))) => format!("pick {noun}…"),
+                        (None, None) => String::new(),
                     };
                     Answer {
                         text: command.spelling.name.to_owned(),
                         word,
                         keys: command.keys.unwrap_or_default().to_owned(),
-                        key: index.to_string(),
+                        key: pick.index.to_string(),
                     }
                 })
                 .collect()
@@ -855,8 +883,12 @@ impl Frame {
                     frame.echo("no match");
                     return;
                 };
-                let (_, argument) = split_argument(command, &line);
-                (command.run)(frame, Via::Commands, argument);
+                let index = commands.iter().position(|held| std::ptr::eq(held, command));
+                let argument = rank(&commands, &line)
+                    .into_iter()
+                    .find(|pick| Some(pick.index) == index)
+                    .and_then(|pick| pick.argument);
+                frame.run(command, Via::Commands, argument);
             })
             .line(line),
         );
@@ -873,10 +905,16 @@ impl Frame {
         match event.key() {
             Key::Named(NamedKey::Escape) => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Character(c) if ctrl && c == "g" => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Named(NamedKey::Enter) => {
@@ -893,7 +931,13 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = format!("{} ", answer.text);
+                    open.line = if open.prompt.completes_last_word {
+                        let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
+                        format!("{}{} ", &open.line[..kept], answer.text)
+                    } else {
+                        format!("{} ", answer.text)
+                    };
+                    open.chosen = 0;
                 }
             }
             Key::Named(NamedKey::Backspace) => {
@@ -941,25 +985,6 @@ fn delete_word(line: &mut String) {
     line.truncate(kept);
 }
 
-/// The words of `line` that name `command`, and those after its name,
-/// which only a command that takes an argument gets.
-fn split_argument<'a>(command: &Command, line: &'a str) -> (&'a str, Option<String>) {
-    let name = command.spelling.name;
-    match line
-        .strip_prefix(name)
-        .and_then(|rest| rest.strip_prefix(' '))
-    {
-        Some(rest) if command.spelling.argument.is_some() => {
-            let rest = rest.trim();
-            (
-                &line[..name.len()],
-                (!rest.is_empty()).then(|| rest.to_owned()),
-            )
-        }
-        _ => (line, None),
-    }
-}
-
 /// How well `query` finds `words`: every typed word must be in it. A
 /// name that starts with what is typed beats words in order, which beat
 /// words in any order. `None` when a word is missing.
@@ -989,23 +1014,28 @@ pub(crate) fn matches(query: &str, words: &str) -> Option<u32> {
 
 pub static OPEN_PLACES: Spelling = Spelling {
     name: "open places",
-    aliases: &[("go", 6), ("find", 5), ("switch", 4)],
+    aliases: &[
+        ("places", 9),
+        ("go to", 7),
+        ("find place", 6),
+        ("switch to", 5),
+    ],
     argument: None,
 };
 pub static CLOSE_SCREEN: Spelling = Spelling {
     name: "close screen",
-    aliases: &[("quit screen", 4), ("back", 3)],
+    aliases: &[("close", 9), ("close page", 6)],
     argument: None,
 };
 pub static OPEN_DESK: Spelling = Spelling {
     name: "open desk",
-    aliases: &[("home", 5), ("cards", 4)],
+    aliases: &[("desk", 9), ("home", 6), ("what waits", 5)],
     argument: None,
 };
 /// Spelled here so `space j` finds it; the system that deals lists it.
 pub static DEAL_NEXT: Spelling = Spelling {
     name: "deal next",
-    aliases: &[("next", 7), ("deal", 9)],
+    aliases: &[("deal", 9), ("next card", 8), ("next", 6), ("skip", 5)],
     argument: None,
 };
 
@@ -1016,6 +1046,22 @@ pub static NEW_THREAD: Spelling = Spelling {
     aliases: &[("idea", 6), ("write", 4)],
     argument: None,
 };
+
+/// Every command the frame spells, for a test that ranks all systems' together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &OPEN_PLACES,
+    &CLOSE_SCREEN,
+    &OPEN_DESK,
+    &DEAL_NEXT,
+    &NEW_THREAD,
+    &crate::hosts::ATTACH_HOST,
+    &crate::hosts::DETACH_HOST,
+    &crate::hosts::LIST_HOSTS,
+    &crate::devices::LIST_DEVICES,
+    &crate::devices::REVOKE_DEVICE,
+    &crate::pairing::PAIR_DEVICE,
+    &crate::pairing::SHOW_SECRET_PHRASE,
+];
 
 fn own_commands() -> Vec<Command> {
     vec![
@@ -1035,30 +1081,6 @@ mod tests {
         assert_eq!(matches("agent", "stop agent"), Some(2));
         assert_eq!(matches("agent stop", "stop agent"), Some(1));
         assert_eq!(matches("agent go", "stop agent"), None);
-    }
-
-    #[test]
-    fn only_a_command_that_takes_an_argument_gets_the_words_after_its_name() {
-        static SNOOZE: Spelling = Spelling {
-            name: "snooze thread",
-            aliases: &[],
-            argument: Some("until"),
-        };
-        let snooze = Command::new(&SNOOZE, |_, _, _| {});
-        assert_eq!(
-            split_argument(&snooze, "snooze thread 3h"),
-            ("snooze thread", Some("3h".into()))
-        );
-        assert_eq!(
-            split_argument(&snooze, "snooze thread "),
-            ("snooze thread", None)
-        );
-        assert_eq!(split_argument(&snooze, "snooze"), ("snooze", None));
-        let desk = Command::new(&OPEN_DESK, |_, _, _| {});
-        assert_eq!(
-            split_argument(&desk, "open desk now"),
-            ("open desk now", None)
-        );
     }
 
     #[test]

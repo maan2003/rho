@@ -127,6 +127,21 @@ pub enum MailAudience {
 }
 
 impl WrittenMail {
+    /// What a transcript's writing step says of it: `wrote to you: "…"`.
+    pub fn caption(&self) -> String {
+        let verb = match self.audience {
+            MailAudience::System => "reported",
+            MailAudience::User => "wrote to you",
+            MailAudience::Agent => "wrote to an agent",
+        };
+        let words = rho_agents_client::steps::preview(&self.words);
+        if words.is_empty() {
+            verb.to_owned()
+        } else {
+            format!("{verb}: \"{words}\"")
+        }
+    }
+
     pub(crate) fn from_content(from: Address, voice: Voice, content: &[ContentPart]) -> Self {
         let audience = match (from, voice) {
             (Address::System { .. } | Address::StartFailed, _) => MailAudience::System,

@@ -1,0 +1,343 @@
+//! A transcript as the screen shows it: each block of the merged view a
+//! step, in the words every transcript uses ([`rho_agents_client::steps`]).
+//! Blocks that show nothing (reasoning, a response's end) are no step,
+//! and nothing the work was given is shortened.
+
+use std::sync::Arc;
+
+use rho_agent_types::{AgentId, ChatSeq, MessageId};
+use rho_agents_client::state::{UiBlock, UiToolStatus};
+use rho_agents_client::steps::{self, ToolVerb};
+
+/// What kind of step it is, which is how it looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The user's words, as typed.
+    You,
+    /// A message the agent was handed, under who wrote it and when.
+    Mail,
+    /// What the agent said.
+    Said,
+    /// What an agent is still writing, under who.
+    Writing,
+    /// Whose work follows, in a workset of several agents.
+    Agent,
+    /// A call: its heading, how it went, how long it ran, and its output.
+    Call {
+        verb: ToolVerb,
+        status: UiToolStatus,
+        took: String,
+    },
+    Notice,
+    Failure,
+    /// The point where the agent wrote a message.
+    Wrote,
+    /// What the agent says it is doing.
+    Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Its block in the merged view.
+    pub block: usize,
+    pub kind: Kind,
+    /// The line above the words: who, or the call.
+    pub head: String,
+    pub body: String,
+}
+
+impl Step {
+    /// A step that went wrong, which `]e` and `[e` move between.
+    pub fn is_error(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Failure
+                | Kind::Call {
+                    status: UiToolStatus::Error,
+                    ..
+                }
+        )
+    }
+
+    /// Everything it says, for search.
+    pub fn text(&self) -> String {
+        match (self.head.is_empty(), self.body.is_empty()) {
+            (false, false) => format!("{}\n{}", self.head, self.body),
+            (false, true) => self.head.clone(),
+            _ => self.body.clone(),
+        }
+    }
+}
+
+/// What the steps need from the directory and the mail.
+pub trait Captions {
+    /// An agent as its work's heading names it.
+    fn agent(&self, agent: AgentId) -> String;
+    /// `you · 12:22` for a message handed over.
+    fn delivery(&self, message: MessageId) -> Option<String>;
+    /// `wrote to you: "…"` for a write.
+    fn write(&self, message: MessageId, version: Option<ChatSeq>) -> Option<String>;
+}
+
+/// The steps of `blocks`, at `now_ms` for what still runs.
+pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> Vec<Step> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(block, value)| step(block, value, now_ms, captions))
+        .collect()
+}
+
+fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) -> Option<Step> {
+    let step = |kind, head: String, body: String| {
+        Some(Step {
+            block,
+            kind,
+            head,
+            body,
+        })
+    };
+    let nonempty = |text: &str| (!text.is_empty()).then_some(());
+    match value {
+        UiBlock::Reasoning { .. } | UiBlock::Responded => None,
+        UiBlock::UserMessage { text } => {
+            nonempty(text)?;
+            step(Kind::You, "you".to_owned(), text.clone())
+        }
+        UiBlock::Delivered { message, text } => {
+            nonempty(text)?;
+            let (fallback, body) = steps::delivered_mail(text);
+            let head = captions
+                .delivery(*message)
+                .or_else(|| fallback.map(str::to_owned))
+                .unwrap_or_default();
+            step(Kind::Mail, head, body.to_owned())
+        }
+        UiBlock::AssistantMessage { text, .. } => {
+            nonempty(text)?;
+            step(Kind::Said, String::new(), text.trim_end().to_owned())
+        }
+        UiBlock::MessageDraft { from, text } => {
+            nonempty(text)?;
+            step(
+                Kind::Writing,
+                format!("{} · writing…", captions.agent(*from)),
+                text.trim_end().to_owned(),
+            )
+        }
+        UiBlock::AgentHeading { agent } => step(Kind::Agent, captions.agent(*agent), String::new()),
+        UiBlock::Tool(tool) => {
+            let (source, verb) = steps::tool_label(&tool.name, &tool.arguments, tool.format);
+            let head = steps::tool_heading(tool, &source);
+            let took = if tool.status == UiToolStatus::Running {
+                tool.started_at
+                    .map(|at| steps::format_running_duration(at.0, now_ms).trim().to_owned())
+                    .unwrap_or_default()
+            } else {
+                steps::tool_duration_at(tool, now_ms)
+                    .map(steps::format_tool_duration)
+                    .unwrap_or_default()
+            };
+            let body = steps::tool_detail(tool, &source).unwrap_or_default();
+            step(
+                Kind::Call {
+                    verb,
+                    status: tool.status,
+                    took,
+                },
+                head,
+                body,
+            )
+        }
+        UiBlock::Notice { text, times } => {
+            nonempty(text)?;
+            let mut text = text.trim_end_matches('\n').to_owned();
+            if *times > 1 {
+                text.push_str(&format!(" ×{times}"));
+            }
+            step(Kind::Notice, String::new(), text)
+        }
+        UiBlock::Failure {
+            kind,
+            text,
+            times,
+            since,
+            ..
+        } => step(
+            Kind::Failure,
+            String::new(),
+            steps::failure_summary(kind, text, *times, &crate::clock(*since)),
+        ),
+        UiBlock::MailWritten { message, version } => step(
+            Kind::Wrote,
+            String::new(),
+            captions
+                .write(*message, *version)
+                .unwrap_or_else(|| "wrote a message".to_owned()),
+        ),
+        UiBlock::Status { text } => {
+            nonempty(text)?;
+            step(Kind::Status, String::new(), text.clone())
+        }
+    }
+}
+
+/// The step at or after `block`, for a landing on a block that shows
+/// nothing itself.
+pub fn at_block(steps: &[Step], block: usize) -> Option<usize> {
+    steps
+        .iter()
+        .position(|step| step.block >= block)
+        .or_else(|| steps.len().checked_sub(1))
+}
+
+/// The next (or, `back`, the previous) step from `from` that `wanted`.
+pub fn seek(steps: &[Step], from: usize, back: bool, wanted: impl Fn(&Step) -> bool) -> Option<usize> {
+    if back {
+        (0..from.min(steps.len())).rev().find(|at| wanted(&steps[*at]))
+    } else {
+        (from + 1..steps.len()).find(|at| wanted(&steps[*at]))
+    }
+}
+
+/// Whether `step` holds `query`, ignoring case.
+pub fn finds(step: &Step, query: &str) -> bool {
+    !query.is_empty() && step.text().to_lowercase().contains(&query.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_agent_types::UnixMs;
+    use rho_agents_client::protocol::transcript::ArgumentsFormat;
+    use rho_agents_client::state::{FailureKind, UiTool};
+
+    use super::*;
+
+    struct Fixed;
+
+    impl Captions for Fixed {
+        fn agent(&self, agent: AgentId) -> String {
+            format!("agent {}", agent.encoded())
+        }
+        fn delivery(&self, message: MessageId) -> Option<String> {
+            (message.0.0 == 7).then(|| "you · 12:22".to_owned())
+        }
+        fn write(&self, message: MessageId, _: Option<ChatSeq>) -> Option<String> {
+            (message.0.0 == 9).then(|| "wrote to you: \"done\"".to_owned())
+        }
+    }
+
+    fn tool(status: UiToolStatus, started: u64, finished: Option<u64>) -> UiTool {
+        UiTool {
+            id: "1".into(),
+            name: "shell_command".into(),
+            arguments: "cargo test".into(),
+            format: ArgumentsFormat::Text,
+            preview: None,
+            status,
+            output: Some("ok\nfailed: clock".into()),
+            error: None,
+            started_at: Some(UnixMs(started)),
+            finished_at: finished.map(UnixMs),
+            timing: Default::default(),
+        }
+    }
+
+    fn blocks(values: Vec<UiBlock>) -> Vec<Arc<UiBlock>> {
+        values.into_iter().map(Arc::new).collect()
+    }
+
+    /// What shows nothing is no step, but every step keeps its block, so
+    /// a landing on a block finds its step; mail is headed by who wrote it
+    /// and keeps its words whole.
+    #[test]
+    fn steps_keep_their_blocks_and_skip_what_shows_nothing() {
+        let long = "line\n".repeat(40);
+        let shown = steps(
+            &blocks(vec![
+                UiBlock::Reasoning { text: "hm".into() },
+                UiBlock::Delivered {
+                    message: MessageId(ChatSeq(7)),
+                    text: long.clone(),
+                },
+                UiBlock::Responded,
+                UiBlock::AssistantMessage {
+                    text: "Looking.\n".into(),
+                    phase: None,
+                },
+                UiBlock::MailWritten {
+                    message: MessageId(ChatSeq(9)),
+                    version: None,
+                },
+                UiBlock::MailWritten {
+                    message: MessageId(ChatSeq(10)),
+                    version: None,
+                },
+            ]),
+            0,
+            &Fixed,
+        );
+        let at: Vec<_> = shown.iter().map(|step| step.block).collect();
+        assert_eq!(at, [1, 3, 4, 5]);
+        assert_eq!(shown[0].head, "you · 12:22");
+        assert_eq!(shown[0].body, long, "nothing is shortened");
+        assert_eq!(shown[1].body, "Looking.");
+        assert_eq!(shown[2].body, "wrote to you: \"done\"");
+        assert_eq!(shown[3].body, "wrote a message", "a write mail does not know");
+        assert_eq!(at_block(&shown, 2), Some(1), "lands on the next step");
+        assert_eq!(at_block(&shown, 0), Some(0));
+        assert_eq!(at_block(&shown, 99), Some(3), "past the end, the last");
+        assert_eq!(at_block(&[], 0), None);
+    }
+
+    /// A call reads as it ran, with how it went and how long it took; a
+    /// running one counts from its start; its output is kept whole under
+    /// it. A failed call and a failure are errors, nothing else is.
+    #[test]
+    fn calls_say_how_they_went_and_errors_are_found_both_ways() {
+        let shown = steps(
+            &blocks(vec![
+                UiBlock::Tool(tool(UiToolStatus::Success, 1_000, Some(4_000))),
+                UiBlock::Tool(tool(UiToolStatus::Error, 5_000, Some(5_200))),
+                UiBlock::Notice {
+                    text: "retrying".into(),
+                    times: 3,
+                },
+                UiBlock::Failure {
+                    kind: FailureKind::Stopped,
+                    text: "bad request".into(),
+                    times: 1,
+                    since: UnixMs(0),
+                    at: UnixMs(0),
+                },
+                UiBlock::Tool(tool(UiToolStatus::Running, 10_000, None)),
+            ]),
+            72_000,
+            &Fixed,
+        );
+        assert_eq!(shown[0].head, "$ cargo test");
+        assert_eq!(
+            shown[0].kind,
+            Kind::Call {
+                verb: ToolVerb::Shell,
+                status: UiToolStatus::Success,
+                took: "3s".into()
+            }
+        );
+        assert_eq!(shown[0].body, "  ok\n  failed: clock");
+        assert!(matches!(&shown[1].kind, Kind::Call { took, .. } if took == "200ms"));
+        assert!(matches!(&shown[4].kind, Kind::Call { took, .. } if took == "1m2s"));
+        assert_eq!(shown[2].body, "retrying ×3");
+        assert!(shown[3].body.starts_with("failed: bad request · since "));
+        let errors: Vec<_> = shown.iter().map(Step::is_error).collect();
+        assert_eq!(errors, [false, true, false, true, false]);
+        assert_eq!(seek(&shown, 0, false, Step::is_error), Some(1));
+        assert_eq!(seek(&shown, 1, false, Step::is_error), Some(3));
+        assert_eq!(seek(&shown, 3, false, Step::is_error), None, "none after the last");
+        assert_eq!(seek(&shown, 3, true, Step::is_error), Some(1));
+        assert_eq!(seek(&shown, 1, true, Step::is_error), None);
+        assert!(finds(&shown[0], "FAILED: CLOCK"), "search reads the output, any case");
+        assert!(!finds(&shown[2], "clock"));
+        assert!(!finds(&shown[2], ""), "nothing typed finds nothing");
+    }
+}

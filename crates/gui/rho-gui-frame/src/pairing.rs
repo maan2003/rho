@@ -1,0 +1,148 @@
+//! Pairing this device (`hosts.Pair this device`): the question a new
+//! device asks once, `pair device`, and `show secret phrase`. A device
+//! holds the user's phrase or keeps what it says to itself; until it is
+//! paired the status line says so.
+
+use dioxus_native::prelude::*;
+use rho_ledger::attention::PAIRED;
+use rho_ledger::{Pairing, Secret};
+
+use crate::command::{Command, Spelling, Target};
+use crate::{Answer, Frame, Prompt};
+
+pub(crate) static PAIR_DEVICE: Spelling = Spelling {
+    name: "pair device",
+    aliases: &[("pair", 9), ("sync", 6), ("link device", 6), ("phone", 4)],
+    argument: None,
+};
+
+pub(crate) static SHOW_SECRET_PHRASE: Spelling = Spelling {
+    name: "show secret phrase",
+    aliases: &[
+        ("secret", 8),
+        ("phrase", 8),
+        ("recovery words", 5),
+        ("pairing words", 5),
+    ],
+    argument: None,
+};
+
+/// What the status line says while the device is not paired.
+pub(crate) const UNPAIRED: &str = "verdicts stay on this device until it is paired";
+
+const UNVERIFIED: &str = "secret phrase kept · it is checked when the first host answers";
+
+pub(crate) fn commands(frame: Frame) -> Vec<Command> {
+    let paired = frame.attention().peek().secret().is_some();
+    vec![
+        Command::new(&PAIR_DEVICE, |frame, _, _| {
+            if frame.attention().peek().secret().is_some() {
+                frame.echo(
+                    "pair device: this device is paired · show secret phrase shows its words",
+                );
+            } else {
+                ask(frame, String::new(), None);
+            }
+        })
+        .target(Target::Shown(
+            if paired { "paired" } else { "not paired" }.to_owned(),
+        )),
+        Command::new(&SHOW_SECRET_PHRASE, |frame, _, _| {
+            match frame.attention().peek().secret() {
+                Some(secret) => show(frame, secret, "your secret phrase · enter:"),
+                None => frame.echo("show secret phrase: this device is not paired"),
+            }
+        }),
+    ]
+}
+
+/// A device the user has not said anything about yet asks, once.
+pub(crate) fn ask_first(frame: Frame) {
+    if frame.attention().peek().pairing() == Pairing::Unasked {
+        ask(frame, String::new(), None);
+    }
+}
+
+/// The phrase another device made, word by word with completion, or
+/// nothing for a new user, who is given one to write down. A phrase that
+/// is wrong asks again with what was typed, and says what is wrong with
+/// it. Escape keeps the device to itself.
+fn ask(frame: Frame, typed: String, problem: Option<String>) {
+    let question = match problem {
+        Some(problem) => format!("secret phrase ({problem}):"),
+        None => "secret phrase · enter alone makes a new one:".to_owned(),
+    };
+    frame.ask(
+        Prompt::new(question, words, |frame, line, _| answer(frame, line))
+            .line(typed)
+            .completes_last_word()
+            .on_cancel(|frame| frame.attention().peek().decline()),
+    );
+}
+
+/// The phrase words the last word begun may be.
+fn words(line: &str) -> Vec<Answer> {
+    let begun = line.rsplit(' ').next().unwrap_or_default().to_lowercase();
+    if begun.is_empty() {
+        return Vec::new();
+    }
+    Secret::words_starting(&begun)
+        .map(|word| Answer {
+            text: word.to_owned(),
+            word: String::new(),
+            keys: String::new(),
+            key: word.to_owned(),
+        })
+        .collect()
+}
+
+fn answer(frame: Frame, line: String) {
+    if line.trim().is_empty() {
+        match frame.attention().peek().make_secret() {
+            Ok(secret) => show(
+                frame,
+                secret,
+                "write down your secret phrase · it pairs your other devices · enter:",
+            ),
+            Err(problem) => ask(frame, line, Some(problem.to_string())),
+        }
+        reread(frame);
+        return;
+    }
+    let paired = Secret::from_words(&line).and_then(|secret| {
+        frame
+            .attention()
+            .peek()
+            .pair(secret)
+            .map_err(|e| e.to_string())
+    });
+    match paired {
+        Ok(Pairing::Paired) => frame.echo(PAIRED),
+        Ok(_) => frame.echo(UNVERIFIED),
+        Err(problem) => ask(frame, line, Some(problem)),
+    }
+    reread(frame);
+}
+
+/// Whether the device is paired is read from the ledger: what shows it
+/// reads again.
+fn reread(frame: Frame) {
+    let mut attention = frame.attention();
+    attention.with_mut(|_| {});
+}
+
+/// The phrase as a row under the question, for the user to write down.
+/// Enter or escape puts it away.
+fn show(frame: Frame, secret: Secret, question: &'static str) {
+    let phrase = Answer {
+        text: secret.to_words(),
+        word: "your secret phrase".to_owned(),
+        keys: String::new(),
+        key: String::new(),
+    };
+    frame.ask(Prompt::new(
+        question,
+        move |_| vec![phrase.clone()],
+        |_, _, _| {},
+    ));
+}
