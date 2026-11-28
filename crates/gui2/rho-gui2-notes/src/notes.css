@@ -11,13 +11,16 @@
 /* The title row beside the notch: from the words' left edge, cut a band
    gap before the notch mask. */
 .notes-sheet .heading {
-  flex: none; height: var(--top-row); line-height: var(--top-row);
+  flex: none; display: flex; gap: 12px;
+  height: var(--top-row); line-height: var(--top-row);
   padding-left: 12px; max-width: calc(50% - 129px);
   overflow: hidden; white-space: pre;
 }
+.notes-sheet .heading .title { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.notes-sheet .heading .marker { flex: none; }
 .notes-sheet .title { color: var(--title); }
 .notes-sheet .quiet { color: var(--quiet); }
-.notes-sheet .marker { color: var(--quiet); padding-left: 12px; }
+.notes-sheet .marker { color: var(--quiet); }
 .note-text {
   position: relative; flex: 1; min-height: 0; margin-top: 14px;
   padding-left: 12px; max-width: calc(81ch + 12px);
