@@ -1,0 +1,63 @@
+# rho-gui-raw: the raw places of rho-gui, the screens that hand the
+# keyboard to a guest: a workset's terminal, its desktops, and browser
+# pages. Each paints its guest in a Blitz custom widget and takes the keys
+# the frame passes it in INS.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui-raw"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# The versions Blitz paints with (vendor/blitz/Cargo.toml).
+anyrender = "0.15.1"
+async-channel = "2"
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "custom-widget",
+] }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
+color = "0.3.3"
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+dirs.workspace = true
+futures.workspace = true
+keyboard-types = "0.8.3"
+kurbo = "0.13.1"
+parley = { version = "0.13", default-features = false, features = ["system"] }
+peniko = "0.6.1"
+png = "0.18.1"
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-agent-types.workspace = true
+rho-agents-client = { workspace = true, features = ["client"] }
+rho-browser.workspace = true
+rho-browser-wayland.workspace = true
+rho-chat = { workspace = true, features = ["client"] }
+rho-dealer.workspace = true
+rho-desktop-client = { workspace = true, features = ["client"] }
+rho-desktop-media = { workspace = true, features = ["decoder"] }
+rho-desktop-proto.workspace = true
+rho-gui-frame = { path = "../rho-gui-frame" }
+rho-terminal = { workspace = true, features = ["client"] }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+  "system-fonts",
+  "vello-cpu-softbuffer",
+] }
+rho-db.workspace = true
+rho-desktop-media = { workspace = true, features = ["decoder", "encoder"] }
+rho-rpc.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

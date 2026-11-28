@@ -15282,7 +15282,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2"
+name = "rho-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -15294,12 +15294,12 @@ dependencies = [
  "rho-agent-hosts",
  "rho-browser",
  "rho-db",
- "rho-gui2-chat",
- "rho-gui2-content",
- "rho-gui2-desk",
- "rho-gui2-frame",
- "rho-gui2-notes",
- "rho-gui2-raw",
+ "rho-gui-chat",
+ "rho-gui-content",
+ "rho-gui-desk",
+ "rho-gui-frame",
+ "rho-gui-notes",
+ "rho-gui-raw",
  "rustls",
  "tokio",
  "tracing",
@@ -15307,7 +15307,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2-chat"
+name = "rho-gui-chat"
 version = "0.1.0"
 dependencies = [
  "dioxus-native",
@@ -15319,15 +15319,15 @@ dependencies = [
  "rho-chat",
  "rho-db",
  "rho-dealer",
- "rho-gui2-content",
- "rho-gui2-frame",
+ "rho-gui-content",
+ "rho-gui-frame",
  "tempfile",
  "tokio",
  "tracing",
 ]
 
 [[package]]
-name = "rho-gui2-content"
+name = "rho-gui-content"
 version = "0.1.0"
 dependencies = [
  "anyrender",
@@ -15344,7 +15344,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2-desk"
+name = "rho-gui-desk"
 version = "0.1.0"
 dependencies = [
  "anyrender",
@@ -15357,14 +15357,14 @@ dependencies = [
  "rho-agent-hosts",
  "rho-agents-client",
  "rho-dealer",
- "rho-gui2-frame",
+ "rho-gui-frame",
  "rho-ledger",
  "tokio",
  "tracing",
 ]
 
 [[package]]
-name = "rho-gui2-editor"
+name = "rho-gui-editor"
 version = "0.1.0"
 dependencies = [
  "anyrender",
@@ -15380,7 +15380,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2-frame"
+name = "rho-gui-frame"
 version = "0.1.0"
 dependencies = [
  "dioxus-native",
@@ -15395,7 +15395,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2-notes"
+name = "rho-gui-notes"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -15403,8 +15403,8 @@ dependencies = [
  "jiff",
  "rho-db",
  "rho-dealer",
- "rho-gui2-editor",
- "rho-gui2-frame",
+ "rho-gui-editor",
+ "rho-gui-frame",
  "rho-ledger",
  "rho-notes",
  "tokio",
@@ -15412,7 +15412,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-gui2-raw"
+name = "rho-gui-raw"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -15441,7 +15441,7 @@ dependencies = [
  "rho-desktop-client",
  "rho-desktop-media",
  "rho-desktop-proto",
- "rho-gui2-frame",
+ "rho-gui-frame",
  "rho-rpc",
  "rho-terminal",
  "rustls",

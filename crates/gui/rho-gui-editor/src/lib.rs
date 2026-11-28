@@ -1,0 +1,273 @@
+//! The text editor rho-gui types in: a note, the thread draft, the
+//! prompt line.
+//!
+//! The text, selections, undo, IME composition and soft wrap are
+//! [`parley_code_editor`]'s; this crate puts it in the page as a Blitz
+//! custom widget (an `<object>` element) and gives it rho's keys. Its
+//! font, size, weight, slant, line height, colour and caret colour are the
+//! CSS of that element, so a draft is `color: var(--marked)` and a private
+//! reply is `font-style: italic`, as any other text on the page. It wraps
+//! at the element's width: give it `max-width: 80ch` for the prose
+//! measure.
+//!
+//! The editor has no `onkeydown` of its own: the frame's root takes every
+//! key first (`rho_gui_frame::keys`). In `INS` the element holds the DOM
+//! focus and a key the screen passes reaches the widget as its default
+//! action: typing, `ctrl-z`, `ctrl-shift-z`, `ctrl-c`/`x`/`v`, word moves on
+//! `ctrl-arrow`, selection on `shift`. In `NOR` the frame holds the focus,
+//! and the screen hands the editor its keys with [`TextEditor::normal_key`].
+//!
+//! ```ignore
+//! let editor = use_editor(|| Options::new(text, Height::Content));
+//! rsx! { Editor { editor, caret: true, class: "draft" } }
+//! ```
+
+mod keys;
+mod look;
+mod widget;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use blitz_traits::shell::ShellProvider;
+use dioxus_native::CustomWidgetAttr;
+use dioxus_native::prelude::{ModifiersInteraction as _, *};
+use futures::StreamExt as _;
+pub use keys::NormalKey;
+pub use parley_code_editor::{Command, EditCommand, Movement};
+use widget::{Core, EditorWidget};
+
+/// How tall the editor is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Height {
+    /// As tall as its text, a row at the least: it grows as the text
+    /// wraps (the thread draft).
+    Content,
+    /// As tall as the element's own CSS makes it; it scrolls its text to
+    /// keep the caret in view (a note).
+    Fill,
+    /// One row that never wraps and scrolls sideways (the prompt line).
+    Line,
+}
+
+/// What an editor starts with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub text: String,
+    pub height: Height,
+    /// Whether the wrapped rows of a list item or quote hang under the
+    /// words after its marker (`design.Message`).
+    pub hanging_indent: bool,
+}
+
+impl Options {
+    pub fn new(text: impl Into<String>, height: Height) -> Self {
+        Self {
+            text: text.into(),
+            height,
+            hanging_indent: height != Height::Line,
+        }
+    }
+}
+
+/// One editor, as the screen that shows it holds it. Cheap to copy.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TextEditor {
+    core: CopyValue<Rc<RefCell<Core>>>,
+    /// Bumped on every change of the text, from the widget or the API.
+    version: Signal<u64>,
+    /// How tall the text is, for [`Height::Content`]; 0 until first laid
+    /// out.
+    height: Signal<f64>,
+    mounted: Signal<Option<Rc<MountedData>>>,
+    /// [`TextEditor::focus`] was asked before the element mounted.
+    focus_on_mount: Signal<bool>,
+}
+
+/// Makes an editor, once, for the component calling it.
+pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
+    use_hook(|| {
+        let options = options();
+        let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        let (changes, mut changed) = futures::channel::mpsc::unbounded();
+        let core = Rc::new(RefCell::new(Core::new(&options, shell, changes)));
+        let mut version = Signal::new(0u64);
+        // Before the first paint knows the width: a row per line.
+        let first = core.borrow_mut().settle().unwrap_or_default();
+        let mut height = Signal::new(first);
+        let editor = TextEditor {
+            core: CopyValue::new(core.clone()),
+            version,
+            height,
+            mounted: Signal::new(None),
+            focus_on_mount: Signal::new(false),
+        };
+        // What the widget did while it had the keys or the mouse, told
+        // here, where signals may be written.
+        spawn(async move {
+            while let Some(change) = changed.next().await {
+                if change.text {
+                    version += 1;
+                }
+                if let Some(rows) = change.height
+                    && *height.peek() != rows
+                {
+                    height.set(rows);
+                }
+            }
+        });
+        editor
+    })
+}
+
+impl TextEditor {
+    /// The whole text. Reading it subscribes to its changes.
+    pub fn text(&self) -> String {
+        let _ = (self.version)();
+        self.core.read().borrow().editor.text()
+    }
+
+    /// Bumps on every change of the text; read it to follow them.
+    pub fn version(&self) -> u64 {
+        (self.version)()
+    }
+
+    /// Replaces the whole text, as from elsewhere (another device): the
+    /// undo history and selection start again.
+    pub fn set_text(&mut self, text: &str) {
+        let core = self.core.read().clone();
+        {
+            let mut core = core.borrow_mut();
+            if core.editor.text() == text {
+                return;
+            }
+            core.editor.set_text(text);
+        }
+        self.after_change(&core, true);
+    }
+
+    /// The caret, as a byte offset into [`TextEditor::text`].
+    pub fn caret(&self) -> usize {
+        self.core.read().borrow().editor.caret()
+    }
+
+    /// Puts the caret at `offset` (clamped to the text), selecting from
+    /// `anchor`.
+    pub fn select(&mut self, anchor: usize, caret: usize) {
+        let core = self.core.read().clone();
+        {
+            let Core { editor, cx, .. } = &mut *core.borrow_mut();
+            editor.select(cx, anchor, caret);
+        }
+        self.after_change(&core, false);
+    }
+
+    /// Runs `command` as a key binding of the editor would.
+    pub fn run(&mut self, command: Command) {
+        let core = self.core.read().clone();
+        let changed = core.borrow_mut().run(command);
+        self.after_change(&core, changed);
+    }
+
+    /// Gives the element the keyboard: call it as the screen sets
+    /// `Insert`. Typing then reaches the widget. Asked before the element
+    /// mounts, it takes the keyboard as it mounts.
+    pub fn focus(&self) {
+        match self.mounted.peek().clone() {
+            Some(element) => focus(element),
+            None => {
+                let mut focus_on_mount = self.focus_on_mount;
+                focus_on_mount.set(true);
+            }
+        }
+    }
+
+    /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen
+    /// sets `Insert` and calls [`TextEditor::focus`] on
+    /// [`NormalKey::Insert`].
+    pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
+        let core = self.core.read().clone();
+        let (answer, changed) = core.borrow_mut().normal_key(&key.key(), key.modifiers());
+        if answer != NormalKey::Passed {
+            self.after_change(&core, changed);
+        }
+        answer
+    }
+
+    fn after_change(&mut self, core: &Rc<RefCell<Core>>, text: bool) {
+        let height = core.borrow_mut().settle();
+        if text {
+            self.version += 1;
+        }
+        if let Some(height) = height
+            && *self.height.peek() != height
+        {
+            self.height.set(height);
+        }
+        core.borrow().redraw();
+    }
+}
+
+fn focus(element: Rc<MountedData>) {
+    spawn(async move {
+        let _ = element.set_focus(true).await;
+    });
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct EditorProps {
+    pub editor: TextEditor,
+    /// Whether the caret shows. In `INS` it shows while the element has
+    /// the focus anyway; in `NOR` the screen says whether the editor is
+    /// where its point is.
+    #[props(default)]
+    pub caret: bool,
+    #[props(default)]
+    pub class: String,
+}
+
+/// The editor in the page.
+#[component]
+pub fn Editor(props: EditorProps) -> Element {
+    let EditorProps {
+        editor,
+        caret,
+        class,
+    } = props;
+    let mut mounted = editor.mounted;
+    let mut focus_on_mount = editor.focus_on_mount;
+    {
+        let core = editor.core.read().clone();
+        if core.borrow_mut().set_caret_shown(caret) {
+            core.borrow().redraw();
+        }
+    }
+    let height = match editor.core.read().borrow().height {
+        Height::Content | Height::Line => {
+            let rows = (editor.height)();
+            (rows > 0.0).then(|| format!("height: {rows}px;"))
+        }
+        Height::Fill => None,
+    };
+    let style = format!("display: block; {}", height.unwrap_or_default());
+    // Blitz takes the widget out of the attribute once, as the element
+    // mounts.
+    let widget = use_hook(|| CustomWidgetAttr::new(EditorWidget::new(editor.core.read().clone())));
+    rsx! {
+        object {
+            class: "rho-editor {class}",
+            style,
+            tabindex: "0",
+            "data": widget,
+            onmounted: move |event: MountedEvent| {
+                let element = event.data();
+                mounted.set(Some(element.clone()));
+                if focus_on_mount() {
+                    focus_on_mount.set(false);
+                    focus(element);
+                }
+            },
+        }
+    }
+}

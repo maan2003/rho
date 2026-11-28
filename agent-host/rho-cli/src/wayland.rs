@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn classifies_forward_vs_record_invocations() -> Result<()> {
         assert!(matches!(
-            classify_invocation(&os(&["start", "--", "rho-gui2"]))?,
+            classify_invocation(&os(&["start", "--", "rho-gui"]))?,
             Invocation::Forward {
                 print_record_help: false
             }
