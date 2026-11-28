@@ -13,6 +13,7 @@ mod convert_events;
 mod dnd;
 mod event;
 mod net;
+mod renderer;
 mod window;
 
 #[cfg(feature = "accessibility")]
@@ -22,6 +23,7 @@ mod devtools;
 
 pub use crate::application::BlitzApplication;
 pub use crate::event::{BlitzShellEvent, BlitzShellProxy};
+pub use crate::renderer::{ScenePaint, ShellRenderer};
 pub use crate::window::{View, WindowConfig};
 
 #[cfg(feature = "data-uri")]

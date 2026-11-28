@@ -14,6 +14,12 @@ mod config;
 mod contexts;
 mod dioxus_application;
 mod dioxus_renderer;
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+mod fallback_renderer;
 mod event_handlers;
 mod hooks;
 mod link_handler;
@@ -30,6 +36,18 @@ pub use dioxus_native_dom::*;
 use assets::DioxusNativeNetProvider;
 pub use dioxus_application::{DioxusNativeApplication, DioxusNativeEvent};
 pub use dioxus_renderer::{DioxusNativeWindowRenderer, RendererOptions};
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+pub use {dioxus_renderer::Renderer, fallback_renderer::GpuOrCpuRenderer};
+#[cfg(all(feature = "vello-gpu", not(target_arch = "wasm32")))]
+pub use {
+    anyrender_vello_gpu::wgpu::{AdapterInfo, DeviceType},
+    dioxus_renderer::probe_gpu,
+    wgpu_context::WgpuContextError,
+};
 
 #[doc(inline)]
 pub use anyrender::CompositeAlphaMode;
@@ -220,23 +238,52 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
             net_provider: Some(net_provider),
             html_parser_provider,
             navigation_provider,
-            font_ctx: config.font_ctx,
+            font_ctx: config.font_ctx.take(),
             style_threading: StyleThreading::Parallel,
             ..Default::default()
         },
     );
     #[cfg(any(feature = "vello", feature = "vello-gpu"))]
-    let renderer = DioxusNativeWindowRenderer::with_options(RendererOptions {
+    let options = RendererOptions {
         base_color: config.base_color,
         alpha_mode: config.alpha_mode,
         features,
         limits,
-    });
+    };
     #[cfg(not(any(feature = "vello", feature = "vello-gpu")))]
-    let renderer = DioxusNativeWindowRenderer::with_options(RendererOptions {
+    let options = RendererOptions {
         base_color: config.base_color,
         alpha_mode: config.alpha_mode,
-    });
+    };
+    #[cfg(all(
+        feature = "vello-gpu",
+        feature = "vello-cpu-base",
+        not(target_arch = "wasm32")
+    ))]
+    match config.renderer {
+        Some(Renderer::VelloGpu) => {
+            let renderer = GpuOrCpuRenderer::new(options);
+            return run(event_loop, proxy, event_queue, doc, renderer, config);
+        }
+        Some(Renderer::VelloCpu) => {
+            let renderer = DioxusNativeWindowRenderer::vello_cpu(options);
+            return run(event_loop, proxy, event_queue, doc, renderer, config);
+        }
+        None => {}
+    }
+    let renderer = DioxusNativeWindowRenderer::with_options(options);
+    run(event_loop, proxy, event_queue, doc, renderer, config);
+}
+
+/// Opens the document's window with `renderer` and runs the event loop.
+fn run<Rend: blitz_shell::ShellRenderer + Clone + 'static>(
+    event_loop: winit::event_loop::EventLoop,
+    proxy: BlitzShellProxy,
+    event_queue: std::sync::mpsc::Receiver<BlitzShellEvent>,
+    doc: DioxusDocument,
+    renderer: Rend,
+    #[allow(unused_mut)] mut config: Config,
+) {
     #[cfg(feature = "devtools")]
     let devtools_shortcuts = std::mem::take(&mut config.devtools_shortcuts);
     let config =

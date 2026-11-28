@@ -683,7 +683,13 @@ impl BaseDocument {
         }
     }
 
-    /// Scroll the viewport so that the given element has the requested alignment in each axis.
+    /// Scroll the element into view, with the requested alignment in each axis,
+    /// in each of its scrolling boxes from the innermost out: the scroll
+    /// containers on its containing-block chain, then the viewport (CSSOM
+    /// View "scroll an element into view").
+    ///
+    /// Only one scroller can animate at a time: when the element needs more
+    /// than one to move, all but the outermost of them jump.
     pub fn scroll_into_view(
         &mut self,
         node_id: NodeId,
@@ -694,30 +700,120 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
-        let target =
-            node.absolute_position(node.scroll_offset().x as f32, node.scroll_offset().y as f32);
-        let target_size = node.final_layout().size;
         let Some(root_id) = self.try_root_element().map(|root| root.id) else {
             return;
         };
-        let scale = self.viewport.scale() as f64;
-        let viewport_width = self.viewport.window_size.0 as f64 / scale;
-        let viewport_height = self.viewport.window_size.1 as f64 / scale;
-        let x = Self::aligned_scroll_offset(
-            self.viewport_scroll().x,
-            viewport_width,
-            target.x as f64,
-            target_size.width as f64,
-            horizontal,
-        );
-        let y = Self::aligned_scroll_offset(
-            self.viewport_scroll().y,
-            viewport_height,
-            target.y as f64,
-            target_size.height as f64,
-            vertical,
-        );
-        self.scroll_to(root_id, x, y, behavior);
+
+        // The element's border box in document coordinates (in the column box
+        // that shows it, when a multicol container lays it out), moved
+        // below as each scroller scrolls.
+        let size = node.final_layout().size;
+        let scroll = node.scroll_offset();
+        let (left, top) = (scroll.x as f32, scroll.y as f32);
+        let mut target = node.absolute_rect(taffy::Rect {
+            left,
+            right: left + size.width,
+            top,
+            bottom: top + size.height,
+        });
+
+        // Where each scroller has to go, innermost first.
+        let mut moves: Vec<(ScrollTarget, Point<f64>)> = Vec::new();
+        let mut scroller = node.containing_block();
+        loop {
+            let (scroll_target, port) = match scroller {
+                Some(id) if id != root_id => {
+                    let node = &self.nodes[id];
+                    scroller = node.containing_block();
+                    if !node.is_scroll_container() {
+                        continue;
+                    }
+                    // The scrollport is the padding box, less the scrollbars.
+                    let scroll = node.scroll_offset();
+                    let origin = node.absolute_position(scroll.x as f32, scroll.y as f32);
+                    let border = node.final_layout().border;
+                    let port = taffy::Rect {
+                        left: origin.x + border.left,
+                        right: origin.x + border.left + node.client_width(),
+                        top: origin.y + border.top,
+                        bottom: origin.y + border.top + node.client_height(),
+                    };
+                    (ScrollTarget::Node(id), port)
+                }
+                _ => {
+                    let scale = self.viewport.scale();
+                    let scroll = self.viewport_scroll();
+                    let (left, top) = (scroll.x as f32, scroll.y as f32);
+                    let port = taffy::Rect {
+                        left,
+                        right: left + self.viewport.window_size.0 as f32 / scale,
+                        top,
+                        bottom: top + self.viewport.window_size.1 as f32 / scale,
+                    };
+                    (ScrollTarget::Viewport, port)
+                }
+            };
+
+            let (current, min, max) = self.scroll_state(scroll_target, true);
+            let align =
+                |current: f64, port_start: f32, port_end: f32, start: f32, end: f32, position| {
+                    // The target relative to the scrolled content's origin.
+                    Self::aligned_scroll_offset(
+                        current,
+                        (port_end - port_start) as f64,
+                        (start - port_start) as f64 + current,
+                        (end - start) as f64,
+                        position,
+                    )
+                };
+            let end = Point {
+                x: align(
+                    current.x,
+                    port.left,
+                    port.right,
+                    target.left,
+                    target.right,
+                    horizontal,
+                )
+                .clamp(min.x, max.x),
+                y: align(
+                    current.y,
+                    port.top,
+                    port.bottom,
+                    target.top,
+                    target.bottom,
+                    vertical,
+                )
+                .clamp(min.y, max.y),
+            };
+            if end != current {
+                moves.push((scroll_target, end));
+                let (dx, dy) = ((end.x - current.x) as f32, (end.y - current.y) as f32);
+                target = taffy::Rect {
+                    left: target.left - dx,
+                    right: target.right - dx,
+                    top: target.top - dy,
+                    bottom: target.bottom - dy,
+                };
+            }
+            if scroll_target == ScrollTarget::Viewport {
+                break;
+            }
+        }
+
+        let last = moves.len().saturating_sub(1);
+        for (index, (scroll_target, end)) in moves.into_iter().enumerate() {
+            let behavior = if index == last {
+                behavior
+            } else {
+                ScrollBehavior::Instant
+            };
+            let (x, y) = (end.x, end.y);
+            match scroll_target {
+                ScrollTarget::Node(id) => self.scroll_to(id, x, y, behavior),
+                ScrollTarget::Viewport => self.scroll_to(root_id, x, y, behavior),
+            }
+        }
     }
 
     /// Resolve a URL fragment (the `#...` part of a URL) to a scroll target.

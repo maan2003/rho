@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyrender::WindowRenderer;
+use crate::ShellRenderer;
 use blitz_vibey_cdp_server::{CdpServer, DevtoolsWaker, DocumentProvider, PickerEvent, documents};
 use webbrowser::Browser;
 use winit::event::{ElementState, WindowEvent};
@@ -32,11 +32,11 @@ impl DevtoolsWaker for BlitzShellProxy {
 }
 
 /// Adapter that gives the CDP server access to the application's documents
-struct WindowsDocumentProvider<'a, Rend: WindowRenderer> {
+struct WindowsDocumentProvider<'a, Rend: ShellRenderer> {
     windows: &'a mut HashMap<WindowId, View<Rend>>,
 }
 
-impl<Rend: WindowRenderer> DocumentProvider for WindowsDocumentProvider<'_, Rend> {
+impl<Rend: ShellRenderer> DocumentProvider for WindowsDocumentProvider<'_, Rend> {
     fn document_ids(&self) -> Vec<usize> {
         let mut ids = Vec::new();
         for view in self.windows.values() {
@@ -54,7 +54,7 @@ impl<Rend: WindowRenderer> DocumentProvider for WindowsDocumentProvider<'_, Rend
     }
 }
 
-impl<Rend: WindowRenderer> BlitzApplication<Rend> {
+impl<Rend: ShellRenderer> BlitzApplication<Rend> {
     /// Opt-in Chrome DevTools Protocol server: enabled by setting the
     /// BLITZ_CDP_PORT environment variable to the port to listen on
     pub(crate) fn start_cdp_server_from_env(&mut self) {

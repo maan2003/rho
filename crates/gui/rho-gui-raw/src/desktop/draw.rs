@@ -158,7 +158,9 @@ mod tests {
         let mut pixels = vec![7u8; 6 * 3 * 4];
         pixels[(2 * 6 + 5) * 4..(2 * 6 + 5) * 4 + 4].copy_from_slice(&RED);
         let png = png(&pixels, (6, 3)).unwrap();
-        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
         let mut back = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut back).unwrap();
         assert_eq!((info.width, info.height), (6, 3));

@@ -214,6 +214,21 @@ impl Desk {
         })
     }
 
+    /// The project a card is in, as the window calls it: the card's
+    /// context, unless that only names the host of a thread in no project.
+    pub(crate) fn project_of(&self, card: &Card) -> Option<String> {
+        let host = self
+            .frame
+            .systems()
+            .iter()
+            .find_map(|system| system.host(&card.address));
+        let hosts = self.frame.hosts();
+        let on_host = hosts
+            .iter()
+            .any(|view| Some(view.id) == host && view.name == card.context);
+        (!on_host && !card.context.is_empty()).then(|| card.context.clone())
+    }
+
     /// What the echo line says when a pull finds nothing to deal, and,
     /// calmly, which hosts are away, so an empty deal is not taken for an
     /// empty desk.

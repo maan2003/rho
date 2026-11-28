@@ -90,6 +90,10 @@ pub(crate) fn resolve_calc_value(calc: CalcHandle, parent_size: f32) -> f32 {
 /// paginated layout — and delegates everything else to Blitz).
 pub struct LayoutPassState<'doc> {
     doc: &'doc mut BaseDocument,
+    /// While the flow of a multicol container with spanners is laid out: the
+    /// container and the width of a page of its columns, across which its
+    /// spanners are laid out (see `layout::multicol`).
+    pub(crate) multicol_spanners: Option<(DomNodeId, f32)>,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -137,6 +141,7 @@ impl<'doc> LayoutPassState<'doc> {
                 doc.root_layout_wm(id)
             }),
             doc,
+            multicol_spanners: None,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -270,6 +275,12 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         if let Some(params) = self.multicol_params(node_id) {
             return self.compute_multicol_layout(node_id, inputs, params);
+        }
+        if inputs.run_mode == RunMode::PerformLayout
+            && let Some(el) = self.nodes[dom_node_id(node_id)].element_data_mut()
+        {
+            // No longer a multicol container
+            el.multicol = None;
         }
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
@@ -826,6 +837,7 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
+        let inputs = self.spanner_inputs(node_id, inputs);
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
         })

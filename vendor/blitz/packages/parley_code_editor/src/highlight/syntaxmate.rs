@@ -63,6 +63,8 @@ impl SyntaxmateHighlighter {
             selection: color("editor.selectionBackground")
                 .map_or(default.selection, |c| c.with_alpha(0.3)),
             caret: color("editorCursor.foreground").unwrap_or(default.caret),
+            // The letter a block cursor covers
+            caret_text: color("editorCursor.background").unwrap_or(background),
         }
     }
 

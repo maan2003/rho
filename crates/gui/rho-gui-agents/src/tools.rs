@@ -147,6 +147,7 @@ fn ask(frame: Frame, model: Model, question: &'static str, tools: Vec<(AgentAddr
             .iter()
             .enumerate()
             .map(|(index, (at, word))| Answer {
+                keys: String::new(),
                 text: tool_title(&names.work_name(at.agent).work(), &at.part),
                 word: word.clone(),
                 key: index.to_string(),

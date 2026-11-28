@@ -13,6 +13,7 @@
 //! stop and at once when they leave the note, so a revision from another device
 //! never replaces text being typed.
 
+mod clock;
 mod list;
 mod model;
 mod note;
@@ -44,6 +45,15 @@ pub static LIST_NOTES: Spelling = Spelling {
     aliases: &[("notes", 9), ("my notes", 7), ("find note", 5)],
     argument: None,
 };
+
+/// Every command the notes system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &NEW_NOTE,
+    &LIST_NOTES,
+    &note::SNOOZE_NOTE,
+    &note::UNSNOOZE_NOTE,
+];
 
 /// Makes the notes system, for [`rho_gui_frame::Start::systems`].
 pub fn make(frame: Frame) -> Rc<dyn System> {
