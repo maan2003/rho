@@ -24,11 +24,11 @@ use crate::{
     layout::{
         LayoutPassState,
         construct::{
-            ConstructionTask, ConstructionTaskData, ConstructionTaskResult,
-            ConstructionTaskResultData, LayoutChildren, collect_layout_children,
+            ConstructionTaskData, ConstructionTaskResult, ConstructionTaskResultData,
+            LayoutChildren, collect_layout_children,
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
-        inline::build_inline_layout_into,
+        inline::{build_inline_layout_into, inside_marker_owner},
     },
     node::TextBrush,
 };
@@ -368,13 +368,21 @@ impl BaseDocument {
         deferred_construction_nodes.sort_unstable_by_key(|task| task.node_id);
         deferred_construction_nodes.dedup_by_key(|task| task.node_id);
 
+        // Found up front: the parallel builds must not touch `RefCell`s.
+        let marker_owners: Vec<NodeId> = deferred_construction_nodes
+            .iter()
+            .map(|task| inside_marker_owner(&self.nodes, task.node_id))
+            .collect();
+
         #[cfg(feature = "parallel-construct")]
-        let iter = deferred_construction_nodes.into_par_iter();
+        let iter = deferred_construction_nodes
+            .into_par_iter()
+            .zip(marker_owners);
         #[cfg(not(feature = "parallel-construct"))]
-        let iter = deferred_construction_nodes.into_iter();
+        let iter = deferred_construction_nodes.into_iter().zip(marker_owners);
 
         let results: Vec<ConstructionTaskResult> = iter
-            .map(|task: ConstructionTask| match task.data {
+            .map(|(task, marker_owner_id)| match task.data {
                 ConstructionTaskData::InlineLayout(mut layout) => {
                     #[cfg(feature = "parallel-construct")]
                     let mut layout_ctx = LAYOUT_CTX
@@ -404,6 +412,7 @@ impl BaseDocument {
                         &mut layout,
                         self.viewport.scale(),
                         task.node_id,
+                        marker_owner_id,
                     );
 
                     #[cfg(feature = "parallel-construct")]

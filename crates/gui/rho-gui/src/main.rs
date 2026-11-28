@@ -22,7 +22,8 @@ use clap::{Parser, Subcommand};
 use dioxus_native::prelude::*;
 use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
-use futures::channel::oneshot;
+use futures::StreamExt as _;
+use futures::channel::{mpsc, oneshot};
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
 use rho_gui_frame::{Address, DESK, Frame, FrameView, Start, System, use_frame_root};
@@ -98,6 +99,10 @@ thread_local! {
     static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Says which termination signal came; set and taken as [`START`] is.
     static QUIT: RefCell<Option<oneshot::Receiver<&'static str>>> = const { RefCell::new(None) };
+    /// How long the user was away, each time they come back to the device
+    /// ([`idle::watch`]); set and taken as [`START`] is.
+    static RETURNED: RefCell<Option<mpsc::UnboundedReceiver<std::time::Duration>>> =
+        const { RefCell::new(None) };
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
     static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
@@ -167,7 +172,9 @@ fn run() -> Result<()> {
     if let Err(error) = rho_journal::init(db.clone()) {
         tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
     }
-    idle::watch();
+    let (returned, returns) = mpsc::unbounded();
+    idle::watch(returned);
+    RETURNED.with(|slot| *slot.borrow_mut() = Some(returns));
     rho_agent_hosts::fido::init(db.clone());
     if let Err(error) = rho_agents_client::cache::init(db.clone()) {
         tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");
@@ -291,6 +298,16 @@ fn app() -> Element {
                 if let Ok(signal) = quitting.await {
                     tracing::info!(signal, "termination signal received; quitting");
                     shell.request_window_close();
+                }
+            });
+        }
+    });
+    // Back after a cold return, the desk is on screen.
+    use_hook(move || {
+        if let Some(mut returns) = RETURNED.with(|slot| slot.borrow_mut().take()) {
+            spawn(async move {
+                while let Some(away) = returns.next().await {
+                    frame.returned(away);
                 }
             });
         }
