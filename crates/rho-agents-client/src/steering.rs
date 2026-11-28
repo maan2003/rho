@@ -3,7 +3,7 @@
 //! it may switch to, and what the echo says once turns are taken back.
 
 use rho_agent_hosts::HostStatus;
-use rho_agent_types::{Rewind, RuntimeCatalogue};
+use rho_agent_types::{Activity, Rewind, RuntimeCatalogue};
 
 use crate::protocol::transcript::RuntimeKind;
 
@@ -68,6 +68,19 @@ pub fn rewound(label: &str, back: Rewind, taken_back: &[String]) -> String {
     }
     echo.push_str(" · waiting for you");
     echo
+}
+
+/// How much an agent doing this wants looking at: lower is more. Work in
+/// motion outweighs waiting: an agent between turns waits too, and an ask
+/// reaches the user as a card anyway.
+pub fn pressing(activity: Activity) -> u8 {
+    match activity {
+        Activity::Failed | Activity::Lost => 0,
+        Activity::Retrying => 1,
+        Activity::Working => 2,
+        Activity::Waiting => 3,
+        Activity::Archived => 4,
+    }
 }
 
 #[cfg(test)]
