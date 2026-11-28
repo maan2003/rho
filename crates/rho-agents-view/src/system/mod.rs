@@ -40,6 +40,7 @@ use rho_agents_client::protocol::{AgentCostDistribution, GlobalUsage, QuotaHisto
 use rho_agents_client::quota::{ActiveAccount, Quotas};
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::store::FrameSummary;
+use rho_agents_client::work_name::WorkName;
 use rho_agents_client::{AgentMap, Heard, now_ms};
 use rho_chat::ui::{ChatSystem, Event as MailEvent, MailAudience, Participant};
 use rho_chat::{AgentRef, ThreadId};
@@ -55,7 +56,6 @@ use rho_shell_view::ui::ShellSurface;
 use rho_terminal::ui::TerminalSurface;
 use rho_window::style::StyleClass;
 use surface::TranscriptSurface;
-use work_name::WorkName;
 
 use crate::agent_view::{AgentModel, AgentModelEvent};
 use crate::render::{self, Label, Labels};

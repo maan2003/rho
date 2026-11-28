@@ -48,6 +48,8 @@ pub mod stream;
 pub mod transcripts;
 #[cfg(feature = "client")]
 pub mod usage;
+#[cfg(feature = "client")]
+pub mod work_name;
 
 #[cfg(feature = "client")]
 pub use find::AgentHit;
