@@ -15371,6 +15371,7 @@ dependencies = [
  "rho-gui-content",
  "rho-gui-editor",
  "rho-gui-frame",
+ "rho-gui-reading",
  "rho-notes",
  "tempfile",
  "tokio",
@@ -15500,6 +15501,7 @@ dependencies = [
  "rho-desktop-client",
  "rho-desktop-media",
  "rho-desktop-proto",
+ "rho-gui-editor",
  "rho-gui-frame",
  "rho-rpc",
  "rho-terminal",
@@ -15508,6 +15510,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "rho-gui-reading"
+version = "0.1.0"
+dependencies = [
+ "blitz-dom",
+ "blitz-traits",
+ "dioxus-native",
+ "futures",
+ "parley",
+ "peniko",
+ "rho-gui-frame",
 ]
 
 [[package]]

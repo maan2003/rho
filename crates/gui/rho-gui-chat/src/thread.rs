@@ -1,11 +1,14 @@
 //! `thread:<endpoint>/<message>`: one thread as rho-gui reads it, the
 //! draft at the top and the mail under it, newest first.
 //!
-//! The cursor starts on the draft; `j`/`k` move it a message at a time,
-//! `g` back to the draft and `G` to the oldest message. `i`, `a`, `r` or
-//! `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back. On a message with a web link, `enter`
-//! opens the link as a page instead, asking which when there are several.
+//! The point starts on the draft. The messages read as rho-gui read a
+//! read-only buffer ([`rho_gui_reading`]): `j`/`k` go a line at a time
+//! into and through them, `gg` back to the draft and `G` to the oldest
+//! message, with Helix's motions, selections, `/` search and `y`; `>`
+//! quotes the lines selected in one message into the draft. `i`, `a`, `r`
+//! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
+//! `escape` gives the keys back. On a link, `enter` opens it as a page
+//! instead.
 //!
 //! The user's private replies hang under the message they are about,
 //! quiet and slanted: notes only their devices hold. `alt-r` (`reply
@@ -21,13 +24,8 @@
 //! and whether the cursor is on it, so a move draws the two messages it
 //! changes and no other.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::ops::Range;
-use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use rho_agents_client::AgentMap;
@@ -37,9 +35,10 @@ use rho_dealer::facts::Seen;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Answer, Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, Prompt, ScreenProps,
-    Spelling, Target, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
+    use_frame, use_here, use_screen,
 };
+use rho_gui_reading::{Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing};
@@ -56,21 +55,6 @@ const STRIP: bool = false;
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
 const SLOW_SEND: Duration = Duration::from_secs(2);
-
-/// Mounted elements by name: each message under its key, its words under
-/// `words-<key>`, the scrolling column and the draft.
-#[derive(Clone, Default)]
-struct Handles(Rc<RefCell<HashMap<String, Rc<MountedData>>>>);
-
-impl Handles {
-    fn keep(&self, name: String, element: Rc<MountedData>) {
-        self.0.borrow_mut().insert(name, element);
-    }
-
-    fn get(&self, name: &str) -> Option<Rc<MountedData>> {
-        self.0.borrow().get(name).cloned()
-    }
-}
 
 pub static REPLY_PRIVATELY: Spelling = Spelling {
     name: "reply privately",
@@ -119,10 +103,8 @@ struct Writing {
     editor: TextEditor,
 }
 
-const SCROLLER: &str = "scroller";
 /// The page system's command that opens a web address.
 const OPEN_PAGE: &str = "open page";
-const DRAFT: &str = "draft";
 
 /// The `thread:` screen.
 #[allow(non_snake_case)]
@@ -156,9 +138,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             message: parent,
         })
     });
-    // The message the cursor is on, newest first; `None` on the draft at
-    // the top, where a thread opens.
-    let cursor = use_signal(|| None::<usize>);
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
     use_effect(move || {
@@ -168,9 +147,26 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             mailbox.write().set_draft(id, text);
         }
     });
-    let handles = use_context_provider(Handles::default);
     let here = use_here();
     let mode = here.mode;
+    // `>`: the lines go in above the line the draft's caret is on, which
+    // stays where it was in its text, beneath them.
+    let reader = use_reader(Some(Callback::new(move |quote: Quote| {
+        let mut editor = editor;
+        let text = editor.text();
+        let caret = editor.caret().min(text.len());
+        let line = text[..caret].rfind('\n').map_or(0, |at| at + 1);
+        editor.insert(line, &quote.text);
+        let caret = caret + quote.text.len();
+        editor.select(caret, caret);
+        frame.echo(match quote.lines {
+            1 => "quoted 1 line".to_owned(),
+            lines => format!("quoted {lines} lines"),
+        });
+    })));
+    use_context_provider(|| reader);
+    // Writing, the point is not drawn among the messages.
+    use_effect(move || reader.show(mode() != Mode::Insert));
     // The notes' one `Typing`; a window without notes writes no private
     // replies.
     let typed_notes = use_hook(move || frame.published::<Signal<Typing>>());
@@ -218,15 +214,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
     });
 
-    // The message under the cursor, as an index into reading order.
+    // The message the point is in, as an index into reading order; `None`
+    // on the draft at the top, where a thread opens.
     let selected = move || {
-        let count = opened
-            .peek()
-            .as_ref()
-            .map_or(0, |(_, shown, _)| shown.len());
-        cursor()
-            .filter(|_| count > 0)
-            .map(|at| count - 1 - at.min(count - 1))
+        let key = reader.point()?;
+        let opened = opened.peek();
+        opened.as_ref()?.1.iter().position(|shown| shown.key == key)
     };
     // The message under the cursor.
     let under = move || -> Option<(ThreadId, String)> {
@@ -243,153 +236,89 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         _ => false,
     };
     // Opened for a private reply under one of its messages (from
-    // `Notes`): the cursor lands on that message.
-    {
-        let handles = handles.clone();
-        use_effect(move || {
-            let mut at = here.at;
-            let Some(address) = at() else {
-                return;
-            };
-            let opened = opened.read();
-            // The mail is still being read: once it is in.
-            let Some((_, shown, _)) = opened.as_ref() else {
-                return;
-            };
-            at.set(None);
-            let Some(index) = shown
-                .iter()
-                .position(|shown| shown.id.is_some_and(|id| id.address() == address))
-            else {
-                return;
-            };
-            let mut cursor = cursor;
-            cursor.set(Some(shown.len() - 1 - index));
-            if let (Some(scroller), Some(item)) =
-                (handles.get(SCROLLER), handles.get(&shown[index].key))
-            {
-                spawn(reveal(scroller, item));
+    // `Notes`): the point lands on that message.
+    use_effect(move || {
+        let mut at = here.at;
+        let Some(address) = at() else {
+            return;
+        };
+        let opened = opened.read();
+        // The mail is still being read: once it is in.
+        let Some((_, shown, _)) = opened.as_ref() else {
+            return;
+        };
+        at.set(None);
+        if let Some(shown) = shown
+            .iter()
+            .find(|shown| shown.id.is_some_and(|id| id.address() == address))
+        {
+            reader.to(shown.key.clone());
+        }
+    });
+    let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
+        let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
+        let ctrl = key.modifiers().contains(Modifiers::CONTROL);
+        let alt = key.modifiers().contains(Modifiers::ALT);
+        // Writing a private reply: what is typed before its editor
+        // has the keys goes in all the same, and nothing is sent.
+        if now == Mode::Insert && private.peek().is_some() {
+            if key.key() == Key::Named(NamedKey::Enter) && ctrl {
+                return Keyed::Handled;
             }
-        });
-    }
-    let keys = {
-        let handles = handles.clone();
-        move |key: &KeyboardData, now: Mode| -> Keyed {
-            let (mut mailbox, mut cursor, mut editor, mut mode) = (mailbox, cursor, editor, mode);
-            let ctrl = key.modifiers().contains(Modifiers::CONTROL);
-            let alt = key.modifiers().contains(Modifiers::ALT);
-            // Writing a private reply: what is typed before its editor
-            // has the keys goes in all the same, and nothing is sent.
-            if now == Mode::Insert && private.peek().is_some() {
-                if key.key() == Key::Named(NamedKey::Enter) && ctrl {
-                    return Keyed::Handled;
-                }
-                let mut editor = private_editor;
-                return match editor.type_ahead(key) {
-                    true => Keyed::Handled,
-                    false => Keyed::Passed,
-                };
-            }
-            if now == Mode::Insert {
-                if key.key() == Key::Named(NamedKey::Enter) && ctrl {
-                    let text = mailbox.peek().draft(id).trim().to_owned();
-                    if !text.is_empty() {
-                        let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
-                        let delivery = mailbox.write().reply(id, text, Some(Seen::Topic(through)));
-                        if let Some(delivery) = delivery {
-                            deliver(mailbox, delivery);
-                        }
-                        editor.set_text("");
-                        cursor.set(None);
-                        mode.set(Mode::Normal);
+            let mut editor = private_editor;
+            return match editor.type_ahead(key) {
+                true => Keyed::Handled,
+                false => Keyed::Passed,
+            };
+        }
+        if now == Mode::Insert {
+            if key.key() == Key::Named(NamedKey::Enter) && ctrl {
+                let text = mailbox.peek().draft(id).trim().to_owned();
+                if !text.is_empty() {
+                    let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
+                    let delivery = mailbox.write().reply(id, text, Some(Seen::Topic(through)));
+                    if let Some(delivery) = delivery {
+                        deliver(mailbox, delivery);
                     }
-                    return Keyed::Handled;
-                }
-                // Typed on straight after `i`, before the draft has the
-                // keyboard.
-                if editor.type_ahead(key) {
-                    return Keyed::Handled;
-                }
-                return Keyed::Passed;
-            }
-            let count = opened
-                .peek()
-                .as_ref()
-                .map_or(0, |(_, shown, _)| shown.len());
-            // Rows top down: the draft, then the messages newest first.
-            let row = cursor().map_or(0, |at| at + 1);
-            let step = match key.key() {
-                Key::Character(c) if !ctrl && c == "j" => Some(Step::By(1)),
-                Key::Character(c) if !ctrl && c == "k" => Some(Step::By(-1)),
-                Key::Named(NamedKey::ArrowDown) => Some(Step::By(1)),
-                Key::Named(NamedKey::ArrowUp) => Some(Step::By(-1)),
-                // `gg` in rho-gui: the draft.
-                Key::Character(c) if !ctrl && c == "g" => Some(Step::First),
-                // The oldest message.
-                Key::Character(c) if c == "G" => Some(Step::Last),
-                Key::Named(NamedKey::Home) => Some(Step::First),
-                Key::Named(NamedKey::End) => Some(Step::Last),
-                _ => None,
-            };
-            if let Some(step) = step {
-                if let Some(to) = step.apply(row, count + 1) {
-                    cursor.set(to.checked_sub(1));
-                    let item = match to.checked_sub(1) {
-                        None => handles.get(DRAFT),
-                        Some(at) => opened
-                            .peek()
-                            .as_ref()
-                            .and_then(|(_, shown, _)| handles.get(&shown[count - 1 - at].key)),
-                    };
-                    if let (Some(scroller), Some(item)) = (handles.get(SCROLLER), item) {
-                        spawn(reveal(scroller, item));
-                    }
+                    editor.set_text("");
+                    reader.leave();
+                    mode.set(Mode::Normal);
                 }
                 return Keyed::Handled;
             }
-            if alt && !ctrl && key.code() == Code::KeyR {
-                return match reply_privately() {
-                    true => Keyed::Handled,
-                    false => Keyed::Passed,
-                };
+            // Typed on straight after `i`, before the draft has the
+            // keyboard.
+            if editor.type_ahead(key) {
+                return Keyed::Handled;
             }
-            match key.key() {
-                Key::Character(c) if !ctrl && (c == "i" || c == "r" || c == "a") => {}
-                Key::Named(NamedKey::Enter) => {
-                    // A link in the message opens as a page; without one,
-                    // `enter` writes in the draft.
-                    let text = selected().and_then(|at| {
-                        opened
-                            .peek()
-                            .as_ref()
-                            .and_then(|(_, shown, _)| Some(shown.get(at)?.text.clone()))
-                    });
-                    let text = text.unwrap_or_default();
-                    let mut found: Vec<String> = Vec::new();
-                    for link in links(&text) {
-                        let link = &text[link];
-                        // `[url](url)` names one link twice.
-                        if !found.iter().any(|seen| seen == link) {
-                            found.push(link.to_owned());
-                        }
-                    }
-                    if !found.is_empty() {
-                        open_link(frame, found);
-                        return Keyed::Handled;
-                    }
-                }
-                _ => return Keyed::Passed,
-            }
-            cursor.set(None);
-            mode.set(Mode::Insert);
-            let end = editor.text().len();
-            editor.select(end, end);
-            editor.focus();
-            if let Some(scroller) = handles.get(SCROLLER) {
-                spawn(to_top(scroller));
-            }
-            Keyed::Handled
+            return Keyed::Passed;
         }
+        if alt && !ctrl && key.code() == Code::KeyR {
+            return match reply_privately() {
+                true => Keyed::Handled,
+                false => Keyed::Passed,
+            };
+        }
+        match key.key() {
+            Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
+            Key::Named(NamedKey::Enter) => {
+                // A link under the point opens as a page; elsewhere `enter`
+                // writes in the draft.
+                if reader.point().is_some()
+                    && let Some(link) = reader.link()
+                {
+                    frame.run_named(OPEN_PAGE, Some(link));
+                    return Keyed::Handled;
+                }
+            }
+            _ => return reader.key(key),
+        }
+        reader.leave();
+        mode.set(Mode::Insert);
+        let end = editor.text().len();
+        editor.select(end, end);
+        editor.focus();
+        Keyed::Handled
     };
 
     use_screen(move || {
@@ -477,32 +406,23 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
             div { class: "top-left sheet-aligned",
-                span { class: "heading", "{name}" }
+                span { class: if open.is_some() { "heading slanted" } else { "heading" }, "{name}" }
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
             }
             div {
                 class: "scroll",
-                onmounted: {
-                    let handles = handles.clone();
-                    move |event: MountedEvent| handles.keep(SCROLLER.to_owned(), event.data())
-                },
+                onmounted: move |event: MountedEvent| reader.scroller(event.data()),
                 div { class: "sheet",
                     Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
                     // reads a thread.
-                    div {
-                        onmounted: {
-                            let handles = handles.clone();
-                            move |event: MountedEvent| handles.keep(DRAFT.to_owned(), event.data())
-                        },
-                        Editor {
-                            editor,
-                            // Writing a private reply, the caret is there.
-                            caret: typing && open.is_none(),
-                            class: if typing || cursor().is_none() { "draft here" } else { "draft" },
-                        }
+                    Editor {
+                        editor,
+                        // Writing a private reply, the caret is there.
+                        caret: typing && open.is_none(),
+                        class: if typing || at.is_none() { "draft here" } else { "draft" },
                     }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
@@ -535,7 +455,7 @@ fn MessageView(
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
-    let handles = use_context::<Handles>();
+    let reader = use_context::<Reader>();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
     let mut slow = use_signal(|| false);
@@ -569,23 +489,15 @@ fn MessageView(
         }
     }
     let key = shown.key.clone();
-    let words = format!("words-{key}");
     rsx! {
         div {
             class,
-            onmounted: {
-                let handles = handles.clone();
-                move |event: MountedEvent| handles.keep(key.clone(), event.data())
-            },
+            onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
             if let Some(voice) = &shown.voice {
                 div { class: "voice", "{voice}" }
             }
             div {
                 class: if strip() { "words strip" } else { "words" },
-                onmounted: {
-                    let handles = handles.clone();
-                    move |event: MountedEvent| handles.keep(words.clone(), event.data())
-                },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(size) = event.get_border_box_size()
                         && STRIP
@@ -743,141 +655,5 @@ fn when(at_ms: i64) -> String {
     match at.date() == now.date() {
         true => at.strftime("%H:%M").to_string(),
         false => at.strftime("%a %-d %b %H:%M").to_string(),
-    }
-}
-
-/// Scrolls `scroller` the least that shows all of `item`, as
-/// `scrollIntoView({block: "nearest"})` would.
-async fn reveal(scroller: Rc<MountedData>, item: Rc<MountedData>) {
-    let (Ok(view), Ok(item), Ok(offset)) = (
-        scroller.get_client_rect().await,
-        item.get_client_rect().await,
-        scroller.get_scroll_offset().await,
-    ) else {
-        return;
-    };
-    let top = item.min_y() - view.min_y() + offset.y;
-    let bottom = top + item.height();
-    let y = if top < offset.y || item.height() > view.height() {
-        top
-    } else if bottom > offset.y + view.height() {
-        bottom - view.height()
-    } else {
-        return;
-    };
-    let _ = scroller
-        .scroll(PixelsVector2D::new(offset.x, y), ScrollBehavior::Instant)
-        .await;
-}
-
-/// Scrolls `scroller` back to its top, where the draft is.
-async fn to_top(scroller: Rc<MountedData>) {
-    let Ok(offset) = scroller.get_scroll_offset().await else {
-        return;
-    };
-    let _ = scroller
-        .scroll(PixelsVector2D::new(offset.x, 0.0), ScrollBehavior::Instant)
-        .await;
-}
-
-/// Opens a link as a page with the page system's `open page`; of several,
-/// asks which.
-fn open_link(frame: Frame, mut found: Vec<String>) {
-    if found.len() == 1 {
-        return frame.run_named(OPEN_PAGE, found.pop());
-    }
-    frame.ask(Prompt::new(
-        "open link:",
-        move |line| {
-            let needle = line.trim().to_lowercase();
-            found
-                .iter()
-                .filter(|link| link.to_lowercase().contains(&needle))
-                .map(|link| Answer {
-                    text: link.clone(),
-                    word: String::new(),
-                    keys: String::new(),
-                    key: link.clone(),
-                })
-                .collect()
-        },
-        |frame, _, answer| {
-            if let Some(answer) = answer {
-                frame.run_named(OPEN_PAGE, Some(answer.key));
-            }
-        },
-    ));
-}
-
-/// Where `text` holds a web link: each `http://` or `https://` up to the
-/// next space, without the punctuation that closes a sentence around it.
-fn links(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(offset) = text[at..].find("http") {
-        let start = at + offset;
-        let rest = &text[start..];
-        let scheme = ["https://", "http://"]
-            .into_iter()
-            .find(|scheme| rest.starts_with(scheme));
-        let word_start = text[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|before| !before.is_alphanumeric());
-        let Some(scheme) = scheme.filter(|_| word_start) else {
-            at = start + "http".len();
-            continue;
-        };
-        let length = rest
-            .find(|character: char| {
-                character.is_whitespace() || character == '<' || character == '>'
-            })
-            .unwrap_or(rest.len());
-        let link = rest[..length]
-            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')', ']', '}']);
-        if link.len() > scheme.len() {
-            found.push(start..start + link.len());
-        }
-        at = start + length.max(scheme.len());
-    }
-    found
-}
-
-/// A cursor move among the messages.
-enum Step {
-    By(isize),
-    First,
-    Last,
-}
-
-impl Step {
-    fn apply(&self, at: usize, len: usize) -> Option<usize> {
-        let last = len.checked_sub(1)?;
-        let at = at.min(last);
-        Some(match self {
-            Self::By(step) => at.saturating_add_signed(*step).min(last),
-            Self::First => 0,
-            Self::Last => last,
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::links;
-
-    #[test]
-    fn a_link_runs_to_the_space_without_the_sentence_around_it() {
-        let text = "see https://github.com/o/r/pull/7. and (http://a.b/c?d=1), not xhttps://no or https:// alone";
-        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
-        assert_eq!(found, ["https://github.com/o/r/pull/7", "http://a.b/c?d=1"]);
-        // A link that ends the text, and two on one line.
-        let text = "https://x.y/a https://x.y/b";
-        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
-        assert_eq!(found, ["https://x.y/a", "https://x.y/b"]);
-        // A markdown link gives its target.
-        let text = "[the PR](https://x.y/pr/9).";
-        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
-        assert_eq!(found, ["https://x.y/pr/9"]);
     }
 }

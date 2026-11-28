@@ -107,8 +107,12 @@ impl Browsing {
             frame,
             browser: Rc::new(RefCell::new(browser)),
             pages: Rc::new(RefCell::new(Pages::default())),
-            heard: Signal::new(0),
-            tabs: Signal::new(rho_browser::native_host::page_metadata_revision()),
+            // Owned by the root, where the work that writes them runs.
+            heard: Signal::new_in_scope(0, ScopeId::ROOT),
+            tabs: Signal::new_in_scope(
+                rho_browser::native_host::page_metadata_revision(),
+                ScopeId::ROOT,
+            ),
         };
         dioxus_vdom::spawn_forever(browsing.clone().run(work));
         dioxus_vdom::spawn_forever(browsing.clone().read_tabs());

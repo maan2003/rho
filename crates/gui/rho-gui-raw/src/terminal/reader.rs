@@ -1,0 +1,158 @@
+//! A terminal in `NOR` (`agents.Terminal`): a read-only copy of its
+//! screen and scrollback in the window's editor, in the terminal's
+//! colours, where the Helix moves, `/` search and `y` work as on any
+//! editor screen. It is made as the user escapes, from where they were
+//! looking, and holds still while the terminal goes on.
+
+use std::rc::Rc;
+
+use peniko::Color;
+use rho_gui_editor::{SpanStyle, StyledSpan, SyntaxHighlighter};
+use rho_terminal::protocol::TermCellFlags;
+use rho_terminal::reading::{CellPaint, Reading};
+
+use crate::theme::TerminalColors;
+
+/// The terminal's colours over the copy, line by line.
+#[derive(Clone)]
+pub(crate) struct Painted {
+    lines: Rc<Vec<Vec<StyledSpan>>>,
+}
+
+impl SyntaxHighlighter for Painted {
+    /// The line the editor is on.
+    type State = usize;
+
+    fn initial_state(&self) -> usize {
+        0
+    }
+
+    fn highlight_line(&mut self, _line: &str, line: &mut usize, spans: &mut Vec<StyledSpan>) {
+        if let Some(painted) = self.lines.get(*line) {
+            spans.extend(painted.iter().cloned());
+        }
+        *line += 1;
+    }
+}
+
+/// Where each paint of `reading` runs, as spans within its lines. Runs
+/// in the default colours are left to the editor's own.
+pub(crate) fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(reading.text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut lines = vec![Vec::new(); starts.len()];
+    for (paint, ranges) in &reading.runs {
+        let Some(style) = span_style(*paint, colors) else {
+            continue;
+        };
+        for range in ranges {
+            // A run never crosses a line: a row is one line, or part of
+            // one when it wrapped.
+            let line = starts.partition_point(|&start| start <= range.start) - 1;
+            let start = starts[line];
+            lines[line].push(StyledSpan {
+                range: range.start - start..range.end - start,
+                style,
+            });
+        }
+    }
+    for line in &mut lines {
+        line.sort_by_key(|span| span.range.start);
+    }
+    Painted {
+        lines: Rc::new(lines),
+    }
+}
+
+/// How a run paints in the editor, which draws no backgrounds: its
+/// colour (an inverse run keeps it, so it can still be read), bold,
+/// italic and underline. `None` for the default look.
+fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
+    let hidden = paint.flags & TermCellFlags::HIDDEN != 0;
+    let foreground: Option<Color> = match hidden {
+        true => Some(colors.bg(paint.bg).unwrap_or(colors.background)),
+        false => {
+            (paint.fg != rho_terminal::protocol::TermColor::Foreground).then(|| colors.fg(paint.fg))
+        }
+    };
+    let style = SpanStyle {
+        foreground,
+        bold: paint.flags & TermCellFlags::BOLD != 0,
+        italic: paint.flags & TermCellFlags::ITALIC != 0,
+        underline: paint.flags & TermCellFlags::UNDERLINE != 0,
+    };
+    let plain = style.foreground.is_none() && !style.bold && !style.italic && !style.underline;
+    (!plain).then_some(style)
+}
+
+/// Where the caret starts: at the start of line `row`.
+pub(crate) fn line_start(text: &str, row: usize) -> usize {
+    match row {
+        0 => 0,
+        row => text
+            .match_indices('\n')
+            .nth(row - 1)
+            .map_or(text.len(), |(at, _)| at + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use rho_terminal::protocol::TermColor;
+
+    use super::*;
+
+    fn paint(fg: TermColor, flags: u16) -> CellPaint {
+        CellPaint {
+            fg,
+            bg: TermColor::Background,
+            flags,
+        }
+    }
+
+    #[test]
+    fn a_run_is_painted_where_it_is_in_its_own_line() {
+        let red = paint(TermColor::Indexed(1), 0);
+        let bold = paint(TermColor::Foreground, TermCellFlags::BOLD);
+        let reading = Reading {
+            text: "ab\ncdef\ng".into(),
+            row: 1,
+            runs: HashMap::from([
+                (red, vec![1..2, 5..7]),
+                (bold, std::iter::once(8..9).collect()),
+                (
+                    paint(TermColor::Foreground, 0),
+                    std::iter::once(0..1).collect(),
+                ),
+            ]),
+        };
+        let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
+        let painted = painted(&reading, colors);
+        let ranges = |line: usize| -> Vec<_> {
+            painted.lines[line]
+                .iter()
+                .map(|span| span.range.clone())
+                .collect()
+        };
+        // "b" in the first line, "ef" in the second at 2..4, "g" bold.
+        assert_eq!(ranges(0), vec![1..2]);
+        assert_eq!(ranges(1), vec![2..4]);
+        assert_eq!(ranges(2), vec![0..1]);
+        assert_eq!(
+            painted.lines[0][0].style.foreground,
+            Some(colors.fg(TermColor::Indexed(1)))
+        );
+        assert!(painted.lines[2][0].style.bold && painted.lines[2][0].style.foreground.is_none());
+    }
+
+    #[test]
+    fn the_caret_starts_at_the_line_in_view() {
+        assert_eq!(line_start("ab\ncdef\ng", 0), 0);
+        assert_eq!(line_start("ab\ncdef\ng", 1), 3);
+        assert_eq!(line_start("ab\ncdef\ng", 2), 8);
+        assert_eq!(line_start("ab", 5), 2);
+    }
+}

@@ -233,10 +233,7 @@ impl Frame {
         }
         let about = self.attention.peek().marks.get(&address).about.clone();
         if let Some(about) = about
-            && let Some(screen) = self
-                .systems()
-                .iter()
-                .find_map(|system| system.shown_in(&about))
+            && let Some(screen) = self.shown_in(&about)
         {
             self.bring(screen.clone());
             if let Some(here) = self.here_of(&screen) {
@@ -460,6 +457,14 @@ impl Frame {
     /// What `address` is called, by the system that holds it.
     pub fn title(&self, address: &Address) -> Option<String> {
         self.system_of(address)?.title(address)
+    }
+
+    /// The screen that shows `address` as one of its lines, if one does
+    /// ([`crate::System::shown_in`]): the thread a message is read in.
+    pub fn shown_in(&self, address: &Address) -> Option<Address> {
+        self.systems()
+            .iter()
+            .find_map(|system| system.shown_in(address))
     }
 
     /// Dials `spec`'s host with every system's streams. A machine named
