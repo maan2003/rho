@@ -15404,6 +15404,7 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-ledger",
+ "rho-rpc",
  "senax-encoder",
  "tokio",
  "tracing",

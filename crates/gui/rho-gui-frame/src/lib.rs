@@ -38,6 +38,7 @@
 //! `Normal`.
 
 mod command;
+mod devices;
 mod frame;
 mod hosts;
 pub mod keys;

@@ -458,6 +458,11 @@ impl Frame {
         }
     }
 
+    /// Whether a prompt has the keys.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking.peek().is_some()
+    }
+
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
         self.shared.read().borrow().shell.clone()
     }
@@ -625,6 +630,7 @@ impl Frame {
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
+        commands.extend(crate::devices::commands());
         commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
@@ -1042,6 +1048,8 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::hosts::ATTACH_HOST,
     &crate::hosts::DETACH_HOST,
     &crate::hosts::LIST_HOSTS,
+    &crate::devices::LIST_DEVICES,
+    &crate::devices::REVOKE_DEVICE,
     &crate::pairing::PAIR_DEVICE,
     &crate::pairing::SHOW_SECRET_PHRASE,
 ];
