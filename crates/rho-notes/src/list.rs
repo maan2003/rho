@@ -19,11 +19,11 @@ use rho_frame::minibuffer::delete_word;
 use rho_frame::{FrameLink, Layout, Mode, PhoneTool, Surface, keys, phone_editor_tap};
 use rho_transcript::{Item, Transcript};
 
-use crate::sheet::{self, Heading, token};
-use crate::{
+use super::{
     Listed, NoteId, NoteSystem, NoteViewed, ReplyContext, excerpt, listed, make_note,
     notes_address, start_note,
 };
+use crate::sheet::{self, Heading, token};
 
 gpui::actions!(
     rho_notes,

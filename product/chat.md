@@ -97,6 +97,21 @@ rejected:
 
 Agents can search messages. A message written while the host is away waits on the device and goes out when the host is back. A newly started thread sent offline says `queued` and enters `window.Places` MRU immediately (using its first line until titled) until the host's thread takes its place.
 
+## concept Mock
+status: not built yet · today a message shows an agent's HTML as code
+purpose: let an agent show a small working page inside its message, such as a form, a control or a chart, so the user tries it instead of imagining it.
+principle: an agent proposes a counter and puts it in the message as a mock; without touching the mouse, the user presses its `+` twice and types a name into its field, then replies with what felt wrong.
+sees: the page drawn in place between the message's words, as tall as its content; once stopped, one quiet line in its place, `mock stopped: busy for more than 2 s`. A mock written inside a list or a quote shows as its code.
+does:
+- pick by label `f` (proposed key): every link in the thread and every control in its mocks shows a short label of home-row letters, a bigger target a shorter one, as in `browser.Page`; typing a label presses that control, or puts the keys in that field until `escape`
+- move `tab` / `shift-tab` while a mock has the keys: go to its next or previous control
+- stop by itself: a mock that keeps working for more than two seconds at a stretch is stopped, and the thread never waits for it
+- reach nothing: a mock loads nothing from the network or the user's files, opens no file picker or link, and cannot read or write the clipboard
+
+## rule a message's markup never acts
+status: not built yet · today the thread shows a message's Markdown as text, so tags already read as typed
+when a message's words hold HTML tags or a link to a script then the user sees the tags as typed text and the link as dead text; only a `Mock` runs, and only inside itself.
+
 ## concept Flash
 purpose: let an agent say what it is doing or about to do, for the user who happens to be there, without a card and without a trace.
 principle: an agent writes `I plan to drop the cache layer, say no in 20 min` and starts; the user who is in the thread replies `no`, and the agent changes course; the user who is away never sees it, and the thread does not grow.

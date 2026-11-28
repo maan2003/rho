@@ -1,6 +1,6 @@
-//! Writes a static preview of a rendered message: the message HTML with
-//! each island's DOM, after its scripts ran, inlined into its placeholder
-//! and its hint labels drawn over its targets. Open the output with Blitz's
+//! Writes a static preview of a rendered message: its HTML parts, and in
+//! place of each island the island's DOM after its scripts ran, with hint
+//! labels drawn over its targets. Open the output with Blitz's
 //! `screenshot` example.
 //!
 //! Usage: `cargo run -p rho-gui2-content --example preview -- <message.md>
@@ -8,7 +8,9 @@
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ColorScheme, Viewport};
-use rho_gui2_content::{ISLAND_ATTRIBUTE, island_document, island_hints, render_message};
+use rho_gui2_content::hints::hint_labels;
+use rho_gui2_content::island::{island_document, island_targets};
+use rho_gui2_content::{Part, render_message};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,37 +19,47 @@ fn main() {
     let source = std::fs::read_to_string(&input).expect("readable message");
     let rendered = render_message(&source);
 
-    let mut html = rendered.html.clone();
-    for (index, island) in rendered.islands.iter().enumerate() {
+    let mut html = String::new();
+    for part in rendered.parts {
+        let block = match part {
+            Part::Html(chunk) => {
+                html.push_str(&chunk);
+                continue;
+            }
+            Part::Island(block) => block,
+        };
         let config = DocumentConfig {
             viewport: Some(Viewport::new(720, 400, 1.0, ColorScheme::Dark)),
             ..Default::default()
         };
-        let mut document = island_document(island, config);
+        let mut document = island_document(&block, config);
         document.execute_scripts();
         document.poll(None);
         document.inner_mut().resolve(0.0);
-        let labels: String = island_hints(&document)
+        let targets = island_targets(&document);
+        let weights: Vec<f64> = targets
             .iter()
-            .map(|hint| {
+            .map(|target| f64::from(target.rect.width * target.rect.height))
+            .collect();
+        let labels: String = targets
+            .iter()
+            .zip(hint_labels(&weights))
+            .map(|(target, label)| {
                 format!(
-                    "<span class=\"hint\" style=\"left:{}px;top:{}px\">{}</span>",
-                    hint.rect.x, hint.rect.y, hint.label
+                    "<span class=\"hint\" style=\"left:{}px;top:{}px\">{label}</span>",
+                    target.rect.x, target.rect.y
                 )
             })
             .collect();
         document.eval("__blitz_send_message(document.body.innerHTML)");
         let body = document.take_messages().pop().expect("the island's body");
         for error in document.take_js_errors() {
-            eprintln!("island {index}: {error}");
+            eprintln!("island: {error}");
         }
-        let placeholder =
-            format!("<div class=\"rho-island\" {ISLAND_ATTRIBUTE}=\"{index}\"></div>");
-        let filled = format!(
-            "<div class=\"rho-island\" {ISLAND_ATTRIBUTE}=\"{index}\">{}{labels}</div>",
+        html.push_str(&format!(
+            "<div class=\"rho-island\">{}{labels}</div>",
             strip_scripts(&body)
-        );
-        html = html.replace(&placeholder, &filled);
+        ));
     }
 
     let fonts = concat!(
@@ -68,7 +80,7 @@ td, th {{ border: 1px solid #3a4238; padding: 2px 8px; }}
 .rho-island {{ position: relative; border: 1px dashed #4b5548; margin: 12px 0; }}
 .hint {{ position: absolute; background: #e3b341; color: #1f241e; font-size: 12px;
          line-height: 14px; padding: 0 3px; }}
-</style></head><body>{html}</body></html>"#
+</style></head><body><article class="rho-message">{html}</article></body></html>"#
     );
     std::fs::write(&output, page).expect("writable output");
 }
