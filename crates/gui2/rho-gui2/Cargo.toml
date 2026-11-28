@@ -31,6 +31,8 @@ rho-gui2-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui2-content.workspace = true
 rho-gui2-desk.workspace = true
+# The window's fonts, handed to the text editors.
+rho-gui2-editor.workspace = true
 rho-gui2-frame.workspace = true
 rho-gui2-notes.workspace = true
 rho-gui2-raw.workspace = true

@@ -55,13 +55,18 @@ impl Core {
     pub fn new(
         options: &Options,
         shell: Option<Arc<dyn ShellProvider>>,
+        fonts: Option<crate::Fonts>,
         changes: UnboundedSender<Change>,
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
         editor.set_caret_blink(None);
+        let mut cx = TextContext::new();
+        if let Some(crate::Fonts(fonts)) = fonts {
+            cx.font_cx = fonts;
+        }
         let mut core = Self {
             editor,
-            cx: TextContext::new(),
+            cx,
             height: options.height,
             hanging_indent: options.hanging_indent,
             shell,
@@ -359,7 +364,7 @@ mod tests {
 
     fn core(text: &str, height: Height) -> Core {
         let (changes, _) = futures::channel::mpsc::unbounded();
-        Core::new(&Options::new(text, height), None, changes)
+        Core::new(&Options::new(text, height), None, None, changes)
     }
 
     #[test]

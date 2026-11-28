@@ -15296,6 +15296,7 @@ dependencies = [
  "rho-gui2-chat",
  "rho-gui2-content",
  "rho-gui2-desk",
+ "rho-gui2-editor",
  "rho-gui2-frame",
  "rho-gui2-notes",
  "rho-gui2-raw",

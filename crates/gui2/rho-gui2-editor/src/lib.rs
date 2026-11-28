@@ -86,13 +86,20 @@ pub struct TextEditor {
     focus_on_mount: Signal<bool>,
 }
 
+/// The fonts the document is set in, given at the root so an editor's
+/// text is in the window's font too: without it the editor sees only the
+/// system's fonts, not those the window bundles.
+#[derive(Clone)]
+pub struct Fonts(pub blitz_dom::FontContext);
+
 /// Makes an editor, once, for the component calling it.
 pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
     use_hook(|| {
         let options = options();
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        let fonts = try_consume_context::<Fonts>();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
-        let core = Rc::new(RefCell::new(Core::new(&options, shell, changes)));
+        let core = Rc::new(RefCell::new(Core::new(&options, shell, fonts, changes)));
         let mut version = Signal::new(0u64);
         // Before the first paint knows the width: a row per line.
         let first = core.borrow_mut().settle().unwrap_or_default();
