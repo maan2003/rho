@@ -1097,6 +1097,16 @@ impl ChatSystem {
     }
 }
 
+impl crate::work::Mail for ChatSystem {
+    fn chat(&self, host: EndpointId) -> Option<&HostChat> {
+        self.host_chat(host)
+    }
+
+    fn project_address(&self, root: ThreadId) -> Option<String> {
+        ChatSystem::project_address(self, root)
+    }
+}
+
 impl System for ChatSystem {
     fn kinds(&self) -> &'static [&'static str] {
         &[ThreadId::KIND, PendingIdeaId::KIND, idea::KIND]

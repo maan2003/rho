@@ -14823,6 +14823,7 @@ dependencies = [
  "bytes",
  "camino",
  "futures",
+ "json-stream",
  "prefix-id",
  "redb",
  "rho-agent-hosts",
@@ -14832,6 +14833,7 @@ dependencies = [
  "rho-dealer",
  "rho-rpc",
  "senax-encoder",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -14947,6 +14949,7 @@ dependencies = [
  "release_channel",
  "rho-agent-hosts",
  "rho-agent-types",
+ "rho-agents-client",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -15345,6 +15348,26 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rho-gui2-agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dioxus-native",
+ "futures",
+ "jiff",
+ "rho-agent-hosts",
+ "rho-agent-types",
+ "rho-agents-client",
+ "rho-chat",
+ "rho-dealer",
+ "rho-gui2-frame",
+ "rho-shell-view",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

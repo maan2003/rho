@@ -269,61 +269,17 @@ impl AgentsSystem {
         steer::unreachable(host.map(|host| &host.status))
     }
 
-    /// What the agent's work is called (`work_name`): the project and
-    /// subject of the thread it works for, or of its workset's lead when
-    /// it joined none, as a child does.
+    /// What the agent's work is called ([`rho_chat::work`]).
     fn work_name(&self, agent: AgentId, cx: &App) -> WorkName {
-        let thread = self.agent_thread(agent, cx).or_else(|| {
-            self.registry.workset_lead(agent)
-                .filter(|lead| *lead != agent)
-                .and_then(|lead| self.agent_thread(lead, cx))
-        });
-        let mail = self.mail.read(cx);
-        let standing = self.standing_project(agent, cx);
-        if let Some(root) = standing {
-            return WorkName {
-                project: mail.project_address(root),
-                subject: None,
-                code: self.registry.agent_code(agent),
-                shared: self.shares_workset(agent),
-                standing: true,
-            };
-        }
-        let (project, subject) = thread
-            .and_then(|thread| {
-                let root = mail.host_chat(thread.host)?.root_of(thread.message);
-                let project = mail.project_address(ThreadId {
-                    host: thread.host,
-                    message: root,
-                });
-                // A project's own root is not a piece of work's thread.
-                let subject = (thread.message != root)
-                    .then(|| mail.host_chat(thread.host)?.name(thread.message))
-                    .flatten()
-                    .filter(|subject| !subject.trim().is_empty());
-                Some((project, subject))
-            })
-            .unwrap_or_default();
-        WorkName {
-            project,
-            subject,
-            code: self.registry.agent_code(agent),
-            shared: self.shares_workset(agent),
-            standing: false,
-        }
+        self.work(cx).name(agent)
     }
 
-    /// The project whose standing agent leads the agent's workset.
-    fn standing_project(&self, agent: AgentId, cx: &App) -> Option<ThreadId> {
-        let lead = self.registry.workset_lead(agent).unwrap_or(agent);
-        let host = self
-            .registry
-            .host_endpoint(self.registry.mirrored(lead)?.host)?;
-        let root = self.mail.read(cx).host_chat(host)?.standing_for(lead)?;
-        Some(ThreadId {
-            host,
-            message: root,
-        })
+    /// The agents and the mail, read together.
+    fn work<'a>(&'a self, cx: &'a App) -> rho_chat::work::Work<'a, ChatSystem> {
+        rho_chat::work::Work {
+            agents: &self.registry,
+            mail: self.mail.read(cx),
+        }
     }
 
     /// The agent whose step stands at `block` of the transcript of `scope`,
@@ -334,13 +290,6 @@ impl AgentsSystem {
         block: usize,
     ) -> Option<(AgentId, rho_agent_types::Wpos)> {
         self.transcripts.told_at(&scope, block)
-    }
-
-    /// Another agent works in the agent's workset.
-    fn shares_workset(&self, agent: AgentId) -> bool {
-        self.registry
-            .agent_workset(agent)
-            .is_some_and(|workset| self.registry.workset_agents(workset).len() > 1)
     }
 
     fn host_label(&self, agent: AgentId) -> String {
@@ -907,25 +856,11 @@ impl AgentsSystem {
     }
 
     fn agent_thread(&self, agent: AgentId, cx: &App) -> Option<ThreadId> {
-        let mirrored = self.registry.mirrored(agent)?;
-        let host = self.registry.host_endpoint(mirrored.host)?;
-        let chat = self.mail.read(cx).host_chat(host)?;
-        let message = chat.agent_thread(agent).or_else(|| {
-            mirrored
-                .identity
-                .origin()
-                .map(|origin| chat.thread_of(origin))
-        })?;
-        Some(ThreadId { host, message })
+        self.work(cx).agent_thread(agent)
     }
 
     fn brief(&self, agent: AgentId, cx: &App) -> Option<String> {
-        let mirrored = self.registry.mirrored(agent)?;
-        let host = self.registry.host_endpoint(mirrored.host)?;
-        let chat = self.mail.read(cx).host_chat(host)?;
-        let origin = mirrored.identity.origin()?;
-        let brief = chat.message(origin)?.text();
-        (!brief.trim().is_empty()).then_some(brief)
+        self.work(cx).brief(agent)
     }
 
     fn open_transcript(
@@ -1440,9 +1375,10 @@ impl System for AgentsSystem {
             None => AgentAddress::from_address(address)?.agent,
         };
         let lead = self.registry.workset_lead(agent).unwrap_or(agent);
-        let thread = self
-            .standing_project(lead, cx)
-            .or_else(|| self.agent_thread(lead, cx))?;
+        let work = self.work(cx);
+        let thread = work
+            .standing_project(lead)
+            .or_else(|| work.agent_thread(lead))?;
         rho_frame::System::project(self.mail.read(cx), &thread.address(), cx)
     }
 
