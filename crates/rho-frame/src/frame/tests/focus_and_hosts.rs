@@ -377,8 +377,11 @@ fn the_chime_counts_only_time_awake(cx: &mut gpui::TestAppContext) {
     // The lid was shut for the last nine hours.
     settle(&frame, cx, |frame, _, _| {
         let awake = &mut frame.signals.awake;
-        awake.observe(Timestamp::now() - hours(9), crate::awake::awake_clock());
-        awake.observe(Timestamp::now(), crate::awake::awake_clock());
+        awake.observe(
+            Timestamp::now() - hours(9),
+            rho_dealer::awake::awake_clock(),
+        );
+        awake.observe(Timestamp::now(), rho_dealer::awake::awake_clock());
         assert!(awake.has_slept());
     });
     world

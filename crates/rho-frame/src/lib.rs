@@ -27,7 +27,6 @@
 //! to close back to the place before) and by the deal (`space-j`).
 
 pub mod attention;
-mod awake;
 pub mod command;
 mod commands;
 pub mod deal;

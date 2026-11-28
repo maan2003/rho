@@ -11,11 +11,13 @@
 //! are tuned by hand, so their constants all sit in [`curve`].
 
 pub mod address;
+pub mod awake;
 pub mod curve;
 pub mod desk;
 pub mod facts;
 pub mod marks;
 pub mod rank;
+pub mod signal;
 pub mod until;
 pub mod when;
 
