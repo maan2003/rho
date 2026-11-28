@@ -25,7 +25,7 @@ use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextNodeData,
 };
-use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
+use blitz_dom::{BaseDocument, ElementData, Node, NodeId, TextHighlight, local_name};
 use blitz_traits::devtools::DevtoolSettings;
 use blitz_traits::events::Point as BlitzPoint;
 
@@ -135,6 +135,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// The document's text highlights by inline root, in paint order
+    pub(crate) text_highlights: HashMap<NodeId, Vec<TextHighlight>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -156,6 +158,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .into_iter()
             .map(|(node_id, start, end)| (node_id, (start, end)))
             .collect();
+
+        let mut text_highlights: HashMap<NodeId, Vec<TextHighlight>> = HashMap::new();
+        for highlight in dom.text_highlights() {
+            text_highlights
+                .entry(highlight.node)
+                .or_default()
+                .push(highlight.clone());
+        }
 
         let layer_manager = LayerManager::default();
         let root_element_id = dom.try_root_element().map(|el| el.id);
@@ -193,6 +203,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            text_highlights,
             custom_widget_scenes,
         }
     }
@@ -1051,6 +1062,26 @@ impl ElementCx<'_, '_> {
                 self.node.id,
             );
 
+            // Render the text highlights behind the text, and behind the selection. A highlight
+            // with a colour of its own fills its background when it recolours the text below.
+            let highlights = self.context.text_highlights.get(&self.node.id);
+            for highlight in highlights.into_iter().flatten() {
+                if highlight.color.is_some() {
+                    continue;
+                }
+                let (start, end) = (highlight.range.start, highlight.range.end);
+                for rect in crate::text::text_range_rects(&text_layout.layout, start, end) {
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        highlight.background,
+                        None,
+                        &rect,
+                        AntiAliasing::Enabled,
+                    );
+                }
+            }
+
             // Render text selection highlight (if any) using cached selection ranges
             if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
                 crate::text::draw_text_selection(
@@ -1076,6 +1107,46 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
             );
+
+            // A highlight with a colour of its own covers the text in its boxes, and the selection
+            // with it, and draws that text again in its colour, like a block cursor
+            let recoloured = highlights
+                .into_iter()
+                .flatten()
+                .filter_map(|highlight| Some((highlight, highlight.color?)));
+            for (highlight, color) in recoloured {
+                let (start, end) = (highlight.range.start, highlight.range.end);
+                for rect in crate::text::text_range_rects(&text_layout.layout, start, end) {
+                    scene.push_clip_layer(Fill::NonZero, transform, &rect);
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        highlight.background,
+                        None,
+                        &rect,
+                        AntiAliasing::Enabled,
+                    );
+                    // Only the lines that meet the box can draw in it
+                    let lines = text_layout.layout.lines().filter(|line| {
+                        let metrics = line.metrics();
+                        (metrics.block_min_coord as f64) < rect.y1
+                            && (metrics.block_max_coord as f64) > rect.y0
+                    });
+                    crate::text::stroke_text(
+                        scene,
+                        lines,
+                        self.context.dom,
+                        transform,
+                        TextPaintOptions {
+                            scale: self.scale,
+                            brush_override: Some(color),
+                        },
+                        self.node.id,
+                        &mut draw_text_context,
+                    );
+                    scene.pop_layer();
+                }
+            }
         }
     }
 

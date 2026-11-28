@@ -5,18 +5,23 @@
 //! the used column width. Column boxes are then windows onto that single tall
 //! flow: each column box shows one or more flow ranges ("segments"), translated
 //! into place. Breaks are chosen only between block boxes and between line
-//! boxes (honouring `orphans: 2` and `widows: 2`), so no box or line is cut in
-//! two unless a single unbreakable box is taller than a column.
+//! boxes (preferring breaks that honour `orphans: 2` and `widows: 2`), so no
+//! line or monolithic box is cut in two unless it is taller than a column.
+//! A block box with no break inside that fits is cut where the column ends.
 //!
 //! Supported: `column-width`, `column-count`, `column-gap`, a definite block
 //! size (columns then overflow in the inline direction, as in continuous media)
-//! and balancing when the block size is `auto`.
+//! and balancing when the block size is `auto`. Content that overflows a
+//! column's inline edges stays visible; only the block direction is clipped
+//! per column box. Without a definite width, columns are as wide as the
+//! content's intrinsic width (at least `column-width`).
 //!
 //! `column-span: all` on a child of a multicol container with a definite block
 //! size is laid out like a top float in a paginated layout: the columns that
 //! fit in the container's width form a "page", and the spanning child is placed
 //! at the top of the page in which it occurs, across all of that page's
-//! columns. The columns of that page start below it. (In continuous media with
+//! columns. The columns of that page start below it. A spanner establishes a
+//! new block formatting context, so the columns' floats do not reach it. (In continuous media with
 //! inline overflow, css-multicol-2 does not define spanners well; this follows
 //! what a reader of a horizontal strip expects.)
 //!
@@ -116,15 +121,17 @@ impl MulticolLayout {
         }
     }
 
-    /// The area of the border box that shows `segment`, extended by half the
-    /// gap on either side so that content overflowing a column's inline
-    /// edges stays visible up to the middle of the gap.
+    /// The band of the border box that shows `segment`. Only its block
+    /// extent is bounded: content that overflows a column's inline edges
+    /// is not clipped (css-multicol-1 §8.1), but each column box shows only
+    /// its own range of the flow.
     pub fn segment_rect(&self, segment: &Segment) -> taffy::Rect<f32> {
-        let left = self.content_origin.x + self.column_x(segment.column) - self.column_gap / 2.0;
+        // Unbounded for any real content, and finite for the renderer.
+        const INLINE_EXTENT: f32 = 1.0e7;
         let top = self.content_origin.y + segment.top;
         taffy::Rect {
-            left,
-            right: left + self.column_width + self.column_gap,
+            left: -INLINE_EXTENT,
+            right: INLINE_EXTENT,
             top,
             bottom: top + (segment.end - segment.start),
         }
@@ -231,6 +238,9 @@ pub(crate) struct MulticolParams {
 struct Break {
     end: f32,
     next: f32,
+    /// False for a break between lines that leaves fewer than `orphans` or
+    /// `widows` lines: it is taken only when no preferred break fits.
+    preferred: bool,
 }
 
 /// A `column-span: all` child, by its range in the single flow.
@@ -319,13 +329,36 @@ impl LayoutPassState<'_> {
         let pb_w = pb.left + pb.right;
         let pb_h = pb.top + pb.bottom;
 
-        // The container's inner inline size.
-        let outer_width = inputs.known_dimensions.width.or(style_size.width).or(
-            match inputs.available_space.width {
-                AvailableSpace::Definite(w) => Some(w),
-                _ => None,
-            },
-        );
+        // The container's inner inline size. A block box laid out without a
+        // known width (an inline-block, a float, a flex item being measured)
+        // takes its shrink-to-fit width: the intrinsic width, clamped to the
+        // available space.
+        let intrinsic_columns = |state: &mut Self, available: AvailableSpace| {
+            let mut content_inputs = inputs;
+            content_inputs.run_mode = RunMode::ComputeSize;
+            content_inputs.known_dimensions = taffy::Size::NONE;
+            content_inputs.available_space = taffy::Size {
+                width: available,
+                height: AvailableSpace::MaxContent,
+            };
+            let content = compute_block_layout(state, node_id, content_inputs, None);
+            let column_width = (content.size.width - pb_w)
+                .max(0.0)
+                .max(params.width.unwrap_or(0.0));
+            (params.count.unwrap_or(1), column_width)
+        };
+        let outer_width = match (
+            inputs.known_dimensions.width.or(style_size.width),
+            inputs.available_space.width,
+        ) {
+            (Some(w), _) => Some(w),
+            (None, AvailableSpace::Definite(w)) => {
+                let (n, column_width) = intrinsic_columns(self, AvailableSpace::MaxContent);
+                let n = n as f32;
+                Some((n * column_width + (n - 1.0) * gap + pb_w).min(w))
+            }
+            (None, _) => None,
+        };
         let inner_width = outer_width.map(|w| (w - pb_w).max(0.0));
 
         // css-multicol-1 §3.4 pseudo-algorithm.
@@ -339,9 +372,10 @@ impl LayoutPassState<'_> {
                 let n = n.min((((u + gap) / (w + gap)).floor() as u32).max(1));
                 (n, ((u + gap) / n as f32) - gap)
             }
-            (None, Some(w), n) => (n.unwrap_or(1), w),
-            (None, None, Some(n)) => (n, 0.0),
-            (_, None, None) => unreachable!(),
+            (Some(_), None, None) => unreachable!(),
+            // Min- or max-content sizing: each column is as wide as the
+            // content's intrinsic size, and at least `column-width`.
+            (None, _, _) => intrinsic_columns(self, inputs.available_space.width),
         };
         let column_width = column_width.max(0.0);
         let page_columns = count as usize;
@@ -392,14 +426,16 @@ impl LayoutPassState<'_> {
         self.multicol_spanners = outer_spanners;
 
         let mut breaks = Vec::new();
+        let mut tallest_atom = 0.0;
         let flow_end = self
-            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks)
+            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut tallest_atom)
             .max(pb.top);
         breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
         let flow = Flow {
             breaks: &breaks,
             start: pb.top,
             end: flow_end,
+            tallest_atom,
         };
 
         let spanners: Vec<SpannerInFlow> = spanner_ids
@@ -509,21 +545,19 @@ impl LayoutPassState<'_> {
         output
     }
 
-    /// The inputs with which a block container lays out `node_id`: a spanner of
-    /// the multicol container whose flow is being laid out is sized against
-    /// a page of columns, not against the column (see
-    /// [`LayoutPassState::multicol_spanners`]).
+    /// The inputs with which a block container lays out `node_id` when it is a
+    /// spanner of the multicol container whose flow is being laid out: it is
+    /// sized against a page of columns, not against the column (see
+    /// [`LayoutPassState::multicol_spanners`]). `None` for any other child.
     pub(crate) fn spanner_inputs(
         &self,
         node_id: NodeId,
         mut inputs: taffy::LayoutInput,
-    ) -> taffy::LayoutInput {
-        let Some((container, page_width)) = self.multicol_spanners else {
-            return inputs;
-        };
+    ) -> Option<taffy::LayoutInput> {
+        let (container, page_width) = self.multicol_spanners?;
         let node = &self.nodes[dom_node_id(node_id)];
         if node.layout_parent.get() != Some(container) || !is_spanner(node) {
-            return inputs;
+            return None;
         }
         let style = self.get_block_child_style(node_id);
         let parent = Some(page_width);
@@ -536,7 +570,7 @@ impl LayoutPassState<'_> {
         inputs.available_space.width = AvailableSpace::Definite(page_width);
         inputs.known_dimensions.width =
             width_is_auto.then(|| (page_width - margin.left - margin.right).max(0.0));
-        inputs
+        Some(inputs)
     }
 
     /// In-flow children of `dom_id` with `column-span: all`.
@@ -561,6 +595,7 @@ impl LayoutPassState<'_> {
         y: f32,
         skip: &[DomNodeId],
         breaks: &mut Vec<Break>,
+        tallest_atom: &mut f32,
     ) -> f32 {
         let node = &self.nodes[dom_id];
         let mut bottom = y;
@@ -575,18 +610,26 @@ impl LayoutPassState<'_> {
             let top = y + layout.padding.top + layout.border.top + text.block_offset;
             let lines: Vec<_> = text.layout.lines().map(|l| *l.metrics()).collect();
             // CSS `orphans` and `widows` default to 2 (Stylo only has them for
-            // Gecko): never leave a single line of a paragraph
+            // Gecko): avoid leaving a single line of a paragraph
             // alone at the bottom or the top of a column.
             const ORPHANS: usize = 2;
             const WIDOWS: usize = 2;
+            // A break that leaves fewer is still taken when no other break fits
+            // (as in Blink), rather than cutting through a line.
             let count = lines.len();
+            for line in &lines {
+                *tallest_atom =
+                    tallest_atom.max((line.block_max_coord - line.block_min_coord) / scale);
+            }
             for (index, pair) in lines.windows(2).enumerate() {
-                if index + 1 < ORPHANS || count - (index + 1) < WIDOWS {
-                    continue;
-                }
+                // The next column starts right after the line, not at the next
+                // line: what lies between (floats pushed past by clearance)
+                // must still be shown.
+                let end = top + pair[0].block_max_coord / scale;
                 breaks.push(Break {
-                    end: top + pair[0].block_max_coord / scale,
-                    next: top + pair[1].block_min_coord / scale,
+                    end,
+                    next: end,
+                    preferred: index + 1 >= ORPHANS && count - (index + 1) >= WIDOWS,
                 });
             }
             if let Some(last) = lines.last() {
@@ -617,12 +660,18 @@ impl LayoutPassState<'_> {
                 breaks.push(Break {
                     end: prev,
                     next: child_top,
+                    preferred: true,
                 });
             }
-            let inner_bottom = if skip.contains(&child_id) || is_monolithic(child) {
+            let inner_bottom = if skip.contains(&child_id) {
+                child_bottom
+            } else if is_monolithic(child) {
+                if is_unsplittable(child) {
+                    *tallest_atom = tallest_atom.max(layout.size.height);
+                }
                 child_bottom
             } else {
-                self.collect_breaks(child_id, child_top, &[], breaks)
+                self.collect_breaks(child_id, child_top, &[], breaks, tallest_atom)
                     .max(child_bottom)
             };
             bottom = bottom.max(inner_bottom);
@@ -642,7 +691,8 @@ fn is_spanner(node: &crate::node::Node) -> bool {
     })
 }
 
-/// Boxes that are never split between columns.
+/// Boxes inside which no break is looked for: they move to the next column
+/// whole when they fit in one, and are cut where a column ends otherwise.
 fn is_monolithic(node: &crate::node::Node) -> bool {
     let Some(el) = node.element_data() else {
         return true;
@@ -659,13 +709,30 @@ fn is_monolithic(node: &crate::node::Node) -> bool {
     let Some(styles) = node.primary_styles() else {
         return true;
     };
-    let b = styles.get_box();
-    use style::values::computed::Overflow;
     // A nested multicol container is not fragmented (yet): it moves to the next
     // column whole.
-    styles.get_column().is_multicol()
-        || b.overflow_x != Overflow::Visible
-        || b.overflow_y != Overflow::Visible
+    styles.get_column().is_multicol() || is_scroll_container(&styles)
+}
+
+/// Boxes that css-break-3 calls monolithic (replaced elements and scroll
+/// containers): balancing makes columns tall enough not to cut one. Other
+/// boxes that [`is_monolithic`] keeps whole (tables, flex and grid
+/// containers, nested multicol containers) are fragmentable in CSS, so
+/// cutting one where a column ends stands in for fragmenting it.
+fn is_unsplittable(node: &crate::node::Node) -> bool {
+    let Some(el) = node.element_data() else {
+        return false;
+    };
+    crate::layout::replaced::is_replaced_element(&el.name.local)
+        || node
+            .primary_styles()
+            .is_some_and(|styles| is_scroll_container(&styles))
+}
+
+fn is_scroll_container(styles: &style::properties::ComputedValues) -> bool {
+    use style::values::computed::Overflow;
+    let b = styles.get_box();
+    b.overflow_x != Overflow::Visible || b.overflow_y != Overflow::Visible
 }
 
 /// The single laid-out flow of a multicol container, in flow coordinates.
@@ -676,6 +743,9 @@ struct Flow<'a> {
     start: f32,
     /// Bottom of the content.
     end: f32,
+    /// Height of the tallest line or unsplittable box (see
+    /// [`is_unsplittable`]).
+    tallest_atom: f32,
 }
 
 impl Flow<'_> {
@@ -687,9 +757,16 @@ impl Flow<'_> {
         if self.end <= limit + EPS {
             return (self.end, self.end);
         }
-        // The last break that fits.
+        // The last preferred break that fits, or else the last break that fits.
         let fits = self.breaks.partition_point(|b| b.end <= limit + EPS);
-        let best = self.breaks[..fits].last().filter(|b| b.end > start + EPS);
+        let candidates = &self.breaks[..fits];
+        let after_start = |b: &&Break| b.end > start + EPS;
+        let best = candidates
+            .iter()
+            .rev()
+            .take_while(after_start)
+            .find(|b| b.preferred)
+            .or_else(|| candidates.last().filter(after_start));
         match best {
             Some(b) => (b.end, b.next.max(b.end)),
             None if force => (limit, limit),
@@ -725,7 +802,13 @@ fn balance(flow: &Flow, count: usize) -> f32 {
     if count <= 1 || height <= 0.0 {
         return height;
     }
-    let (mut lo, mut hi) = (height / count as f32, height);
+    // A column is at least as tall as the tallest line group or monolithic
+    // box, so that balancing never cuts through one when a taller column
+    // would not.
+    let (mut lo, mut hi) = (
+        (height / count as f32).max(flow.tallest_atom.min(height)),
+        height,
+    );
     if fragment(flow, lo).len() <= count {
         return lo;
     }

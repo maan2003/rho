@@ -163,7 +163,13 @@ mod tests {
         let view = Viewport::new(&screen);
         let lines = view.lines(&screen);
         assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), ["s0", "s1"]);
-        assert!(matches!(lines[1], VisibleLine::Row { cursor: Some(2), .. }));
+        assert!(matches!(
+            lines[1],
+            VisibleLine::Row {
+                cursor: Some(2),
+                ..
+            }
+        ));
         assert!(matches!(lines[0], VisibleLine::Row { cursor: None, .. }));
     }
 
@@ -181,7 +187,10 @@ mod tests {
         );
         history(&mut screen, &["h3"], 5);
         view.follow(&screen);
-        assert_eq!(view.lines(&screen).iter().map(text).collect::<Vec<_>>(), ["h1", "h2"]);
+        assert_eq!(
+            view.lines(&screen).iter().map(text).collect::<Vec<_>>(),
+            ["h1", "h2"]
+        );
         assert_eq!(view.offset(), 4, "a gap and a line arrived below");
     }
 
@@ -195,14 +204,23 @@ mod tests {
         let mut view = Viewport::new(&screen);
         view.follow(&screen);
         view.scroll_by(2, &screen);
-        assert_eq!(view.lines(&screen).iter().map(text).collect::<Vec<_>>(), ["h2", "h3"]);
+        assert_eq!(
+            view.lines(&screen).iter().map(text).collect::<Vec<_>>(),
+            ["h2", "h3"]
+        );
         history(&mut screen, &["h4"], 0);
         view.follow(&screen);
-        assert_eq!(view.lines(&screen).iter().map(text).collect::<Vec<_>>(), ["h2", "h3"]);
+        assert_eq!(
+            view.lines(&screen).iter().map(text).collect::<Vec<_>>(),
+            ["h2", "h3"]
+        );
         // The oldest line goes; the view clamps at the oldest kept.
         history(&mut screen, &["h5", "h6", "h7"], 0);
         view.follow(&screen);
-        assert_eq!(view.lines(&screen).iter().map(text).collect::<Vec<_>>(), ["h4", "h5"]);
+        assert_eq!(
+            view.lines(&screen).iter().map(text).collect::<Vec<_>>(),
+            ["h4", "h5"]
+        );
     }
 
     #[test]

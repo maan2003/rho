@@ -61,11 +61,6 @@ impl Names<'_> {
         self.work().brief(lead)
     }
 
-    /// The host the agent is on, as the user calls it.
-    pub fn host_name(&self, agent: AgentId) -> String {
-        self.work().host_name(agent)
-    }
-
     /// Who wrote a message the agent was handed, and when: `you · 12:22`.
     pub fn delivery(&self, agent: AgentId, message: MessageId) -> Option<String> {
         let mail = self.mail?.chat(self.endpoint(agent)?)?.message(message)?;

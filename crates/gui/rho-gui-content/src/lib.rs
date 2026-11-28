@@ -12,11 +12,15 @@
 use std::fmt::Write as _;
 
 use comrak::html::ChildRendering;
-use comrak::nodes::NodeValue;
+use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options, create_formatter, parse_document};
 
 pub mod hints;
 pub mod island;
+
+/// How a message's words read: the rules for [`render_message`]'s HTML,
+/// inside an element of class `rho-message`, in the frame's tokens.
+pub const CSS: &str = include_str!("message.css");
 
 pub use island::{
     HtmlBlock, Island, IslandHandle, IslandLook, IslandTarget, TargetAction, use_island,
@@ -46,6 +50,33 @@ pub fn render_message(source: &str) -> Rendered {
     let arena = Arena::new();
     let options = markdown_options();
     let root = parse_document(&arena, source, &options);
+    // An image would load its URL from the network when the thread draws
+    // it, at the request of whoever wrote the message. It shows as a link
+    // to that URL instead, its alt text as the link's words.
+    for node in root.descendants() {
+        let mut data = node.data_mut();
+        if let NodeValue::Image(link) = &data.value {
+            data.value = NodeValue::Link(link.clone());
+        }
+    }
+    // A quote mostly repeats lines the reader has already read: one of
+    // more than a line shows folded to its first line and an ellipsis,
+    // with the whole quote beside it for the thread to open.
+    let quotes: Vec<_> = root
+        .descendants()
+        .filter(|node| {
+            let position = node.data().sourcepos;
+            matches!(node.data().value, NodeValue::BlockQuote)
+                && position.end.line > position.start.line
+                && !node
+                    .ancestors()
+                    .skip(1)
+                    .any(|above| matches!(above.data().value, NodeValue::BlockQuote))
+        })
+        .collect();
+    for quote in quotes {
+        both_forms(&arena, quote);
+    }
     let mut html = String::new();
     let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
         .expect("formatting into a String cannot fail");
@@ -67,15 +98,75 @@ pub fn render_message(source: &str) -> Rendered {
     Rendered { parts }
 }
 
+/// Puts a quote in both forms its thread shows: folded, then whole.
+/// The class `open` on `rho-quote` picks the whole one (see
+/// `message.css`).
+fn both_forms<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
+    let raw = |html: &str| arena.alloc(NodeValue::Raw(html.to_owned()).into());
+    let folded = deep_copy(arena, quote);
+    fold(arena, folded);
+    quote.insert_before(raw(
+        r#"<div class="rho-quote"><div class="rho-quote-folded">"#,
+    ));
+    quote.insert_before(folded);
+    quote.insert_before(raw(r#"</div><div class="rho-quote-whole">"#));
+    quote.insert_after(raw("</div></div>\n"));
+}
+
+fn deep_copy<'a>(arena: &'a Arena<'a>, node: &'a AstNode<'a>) -> &'a AstNode<'a> {
+    let copy = arena.alloc(node.data().clone().into());
+    for child in node.children() {
+        copy.append(deep_copy(arena, child));
+    }
+    copy
+}
+
+/// Leaves a quote with only its first line, then ` …`.
+fn fold<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
+    // Down the first block of each container to the line it starts with.
+    let mut node = quote;
+    while let Some(first) = node.first_child() {
+        while let Some(next) = first.next_sibling() {
+            next.detach();
+        }
+        node = first;
+        let mut data = node.data_mut();
+        if data.value.contains_inlines() {
+            drop(data);
+            let line_break = node.children().find(|inline| {
+                matches!(
+                    inline.data().value,
+                    NodeValue::SoftBreak | NodeValue::LineBreak
+                )
+            });
+            if let Some(line_break) = line_break {
+                while let Some(next) = line_break.next_sibling() {
+                    next.detach();
+                }
+                line_break.detach();
+            }
+            node.append(arena.alloc(NodeValue::Text(" …".into()).into()));
+            return;
+        }
+        if let NodeValue::CodeBlock(block) = &mut data.value {
+            let first_line = block.literal.lines().next().unwrap_or_default();
+            block.literal = format!("{first_line} …\n");
+            return;
+        }
+    }
+}
+
 /// CommonMark with the GitHub extensions agents write: tables,
-/// strikethrough, task lists, footnotes and bare-URL autolinks.
+/// strikethrough, footnotes and bare-URL autolinks. A task list item
+/// keeps its `[x]` as text, and every line of the source stays a line, as
+/// the thread has always shown a message's Markdown.
 fn markdown_options() -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = true;
     options.extension.strikethrough = true;
-    options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.autolink = true;
+    options.render.hardbreaks = true;
     // Raw HTML in the source is shown as text, never parsed as markup.
     options.render.escape = true;
     // Keep comrak's default of dropping `javascript:`, `vbscript:`,

@@ -25,6 +25,7 @@ rho-dealer.workspace = true
 rho-gui-content = { path = "../rho-gui-content" }
 rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
+rho-gui-reading.workspace = true
 # A private reply is a note: its model, and the typing shared with Notes.
 rho-notes.workspace = true
 tokio = { workspace = true, features = ["time"] }

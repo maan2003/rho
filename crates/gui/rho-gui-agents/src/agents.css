@@ -6,8 +6,8 @@
   overflow: hidden; white-space: nowrap; font-size: 15.5px;
 }
 .agents-title .title { color: var(--title); }
-.agents-title .context { color: var(--quiet); margin-left: 2ch; }
-.agents-title .marker { margin-left: 2ch; color: var(--quiet); }
+.agents-title .context { color: var(--quiet); margin-left: 1.5ch; display: inline-block; }
+.agents-title .marker { margin-left: 1.3ch; display: inline-block; color: var(--quiet); }
 .agents-title .marker.failed { color: var(--failed); }
 .agents-title .marker.attention { color: var(--attention, oklch(79.5% 0.145 78)); }
 .agents-scroll {
@@ -22,30 +22,43 @@
 .agents-failed { color: var(--failed); }
 .agents-brief { margin: 0 0 var(--row) 0; }
 .agents-brief .label { color: var(--quiet); }
-.agents-brief .text, .agents-step .body { max-width: 80ch; white-space: pre-wrap; }
-.agents-step { margin-top: 10px; padding-left: 12px; border-left: 2px solid transparent; }
-.agents-step.current { border-left-color: var(--keys-in-motion); }
-.agents-step .head { color: var(--quiet); }
-.agents-step .head .who { color: var(--marked); font-weight: 650; }
-.agents-step.you .body { color: var(--marked); }
-.agents-step.call .head { color: var(--reading-text); }
-.agents-step.call .head .took { color: var(--quiet); margin-left: 2ch; }
-.agents-step.call .body { color: var(--quiet); }
-.agents-step.error .head, .agents-step.failure .body { color: var(--failed); }
-.agents-step.notice .body, .agents-step.status .body, .agents-step.wrote .body { color: var(--quiet); }
-.agents-step.agent .head { color: var(--title); }
+.agents-brief .text { max-width: 80ch; white-space: pre-wrap; }
+/* rho-gui's transcript: one column of text, the steps packed, a blank
+   line before each turn; gutter bars hang in the margin left of it. */
+.agents-step .head, .agents-step .body { white-space: pre-wrap; }
+.agents-step.turn { margin-top: var(--row); }
+.agents-step.you, .agents-step.mail, .agents-step.doing { margin-bottom: var(--row); }
+.agents-step.you .body {
+  color: var(--marked); margin-left: -16px; padding-left: 14px;
+  border-left: 2px solid var(--marked-bar);
+}
+.agents-step.mail .who { color: var(--marked); font-weight: 700; }
+.agents-step.mail .when { color: var(--quiet); }
+.agents-step.call .ran { color: var(--title); }
+.agents-step.call .took, .agents-step .state.quiet { color: var(--quiet); }
+.agents-step .state.ok { color: oklch(74.0% 0.130 145); }
+.agents-step .state.running { color: var(--answer); }
+.agents-step .state.error { color: var(--failed); }
+.agents-step .state.cancelled { color: var(--attention, oklch(79.5% 0.145 78)); }
+.agents-step.call .body {
+  margin-left: -16px; padding-left: 14px; border-left: 2px solid var(--seam);
+}
+.agents-step.writing .head, .agents-step.agent .head { color: var(--quiet); }
+.agents-step.notice .body, .agents-step.doing .body, .agents-step.wrote .body { color: var(--quiet); }
+.agents-step.failure .body { color: var(--failed); }
+.agents-step .point { background: var(--quiet); color: var(--reading-surface); }
 .agents-step .match { background: oklch(35.0% 0.085 85); }
 .agents-row { display: flex; gap: 2ch; padding-left: 12px; border-left: 2px solid transparent; }
 .agents-row.current { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .agents-row .label { color: var(--reading-text); }
 .agents-row .label.failed { color: var(--failed); }
 .agents-row .about { color: var(--quiet); }
-.agents-ask { padding: 0 0 var(--row) 12px; border-left: 2px solid var(--attention, oklch(79.5% 0.145 78)); }
-.agents-ask .line { white-space: pre-wrap; }
+.agents-ask { padding-bottom: var(--row); }
+.agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
 .agents-ask .hint { color: var(--quiet); }
-.agents-shell .out { white-space: pre-wrap; max-width: 80ch; }
+.agents-shell .out { white-space: pre-wrap; }
 .agents-shell .ran { color: var(--marked); }
 .agents-shell .note { color: var(--quiet); }
 .agents-shell .input { display: flex; }
-.agents-shell .prompt-words { color: var(--quiet); white-space: pre; }
+.agents-shell .shell-prompt { color: oklch(74.0% 0.130 145); white-space: pre; }
 .agents-shell .line-editor { flex: 1; color: var(--marked); }
