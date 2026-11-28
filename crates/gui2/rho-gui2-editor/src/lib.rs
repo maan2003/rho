@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
+use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
@@ -181,6 +182,30 @@ impl TextEditor {
                 focus_on_mount.set(true);
             }
         }
+    }
+
+    /// A key the screen got in `INS` before the element holds the focus,
+    /// as when the user types on straight after opening it: a letter (or,
+    /// unless the editor is one line, `enter`) is typed in as if the focus
+    /// were there. Returns whether it was; once the element has the focus
+    /// it never is, and the key reaches the widget itself.
+    pub fn type_ahead(&mut self, key: &KeyboardData) -> bool {
+        let modifiers = key.modifiers();
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
+            return false;
+        }
+        let core = self.core.read().clone();
+        if core.borrow().dom_focused() {
+            return false;
+        }
+        let text = match key.key() {
+            Key::Character(text) => text,
+            Key::Named(NamedKey::Enter) if core.borrow().height != Height::Line => "\n".to_owned(),
+            _ => return false,
+        };
+        let changed = core.borrow_mut().type_in(text);
+        self.after_change(&core, changed);
+        true
     }
 
     /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen

@@ -102,6 +102,20 @@ impl Core {
         self.look = Some(look);
     }
 
+    /// Whether the element holds the DOM focus.
+    pub(crate) fn dom_focused(&self) -> bool {
+        self.dom_focused
+    }
+
+    /// Types `text` in at the carets, as a paste would.
+    pub(crate) fn type_in(&mut self, text: String) -> bool {
+        let response = self
+            .editor
+            .handle_input(&mut self.cx, EditorInput::Paste(text));
+        self.respond(&response);
+        response.text_changed
+    }
+
     pub fn run(&mut self, command: Command) -> bool {
         let response = self.editor.run(&mut self.cx, command);
         self.respond(&response);
