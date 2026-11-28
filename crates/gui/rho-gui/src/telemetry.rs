@@ -420,7 +420,10 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
         .with_context(|| format!("write {}", path.display()))
 }
 
-pub static UPLOAD_PERFORMANCE_REPORT: Spelling = Spelling {
+/// Its commands' spellings, ranked with every other system's.
+pub static SPELLINGS: &[&Spelling] = &[&UPLOAD_PERFORMANCE_REPORT];
+
+static UPLOAD_PERFORMANCE_REPORT: Spelling = Spelling {
     name: "upload performance report",
     aliases: &[
         ("slow", 7),
