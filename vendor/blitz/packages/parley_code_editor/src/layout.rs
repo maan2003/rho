@@ -6,7 +6,7 @@ use floem_editor_core::buffer::{Buffer, InvalLines, rope_text::RopeText};
 use kurbo::Point;
 use parley::{
     Affinity, Alignment, AlignmentOptions, BoundingBox, Cursor, FontFamily, FontStyle, FontWeight,
-    Layout, LineHeight, StyleProperty,
+    IndentOptions, Layout, LineHeight, StyleProperty,
 };
 use peniko::Color;
 
@@ -73,6 +73,9 @@ pub(crate) fn build_layout(
         style.font_family.as_str().into(),
     )));
     builder.push_default(StyleProperty::FontSize(style.font_size));
+    builder.push_default(StyleProperty::FontWeight(FontWeight::new(
+        style.font_weight,
+    )));
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(
         metrics.line_height as f32,
     )));
@@ -113,7 +116,40 @@ pub(crate) fn build_layout(
     let mut layout = builder.build(&display);
     layout.set_alignment(Alignment::Start, AlignmentOptions::default());
     layout.break_all_lines(*wrap_width);
+    if style.hanging_indent
+        && wrap_width.is_some()
+        && layout.len() > 1
+        && let Some(marker) = list_marker_len(text)
+    {
+        // The marker is on the first row: its end is where the wrapped rows start
+        let indent = caret_point(&layout, marker).x as f32;
+        let options = IndentOptions {
+            hanging: true,
+            ..IndentOptions::default()
+        };
+        layout.set_text_indent(indent, options);
+        layout.break_all_lines(*wrap_width);
+    }
     layout
+}
+
+/// The length in bytes of the list or quote marker that starts `line`, with the indentation
+/// before it and the spaces after it: `- `, `* `, `+ `, `> `, `1. ` or `1) `
+pub(crate) fn list_marker_len(line: &str) -> Option<usize> {
+    let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[indent..];
+    let marker = match rest.as_bytes() {
+        [b'-' | b'*' | b'+' | b'>', b' ', ..] => 1,
+        _ => {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            match rest.as_bytes().get(digits..digits + 2) {
+                Some([b'.' | b')', b' ']) if (1..=9).contains(&digits) => digits + 1,
+                _ => return None,
+            }
+        }
+    };
+    let spaces = rest[marker..].len() - rest[marker..].trim_start_matches(' ').len();
+    Some(indent + marker + spaces)
 }
 
 /// The top-left corner of the caret before byte `col` of a line layout. With soft wrapping, the

@@ -116,6 +116,13 @@ pub trait Widget {
         let _ = event;
     }
 
+    /// The widget's node gained (`true`) or lost (`false`) focus. Return `true` if the widget
+    /// takes text input, to have the IME enabled while it is focused (and disabled on blur).
+    fn focus_changed(&mut self, focused: bool) -> bool {
+        let _ = focused;
+        false
+    }
+
     /// The widget's intrinsic dimensions: an intrinsic width, height and
     /// aspect ratio, each of which may independently be absent.
     ///
