@@ -1,8 +1,9 @@
-//! The user's font: `RHO_GUI_FONT_FAMILY`
-//! and `RHO_GUI_FONT_WEIGHT` choose it, `RHO_GUI_FONTS` names a directory
-//! of `.ttf` and `.otf` files licensed to the user, and rho's own Rho Font
-//! (and Noto Color Emoji) are bundled so a window reads the same on a
-//! machine with nothing installed. The system's fonts are there too.
+//! The user's font: settings (`buffer_font_family`, `buffer_font_weight`)
+//! choose it, then `RHO_GUI_FONT_FAMILY` and `RHO_GUI_FONT_WEIGHT`;
+//! `RHO_GUI_FONTS` names a directory of `.ttf` and `.otf` files licensed to the
+//! user, and rho's own Rho Font (and Noto Color Emoji) are bundled so a window
+//! reads the same on a machine with nothing installed. The system's fonts are
+//! there too.
 
 use std::sync::Arc;
 
@@ -10,6 +11,8 @@ use anyhow::{Context as _, Result};
 use blitz_dom::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use rho_gui_frame::Font;
+
+use crate::settings::Settings;
 
 /// rho's own family, which the user's falls back to.
 const RHO_FONT: &str = "Rho Font";
@@ -21,7 +24,7 @@ const BUNDLED: [&[u8]; 3] = [
 ];
 
 /// The fonts the document can use, and the one it is set in.
-pub fn load() -> Result<(FontContext, Font)> {
+pub fn load(settings: &Settings) -> Result<(FontContext, Font)> {
     let mut ctx = FontContext {
         source_cache: SourceCache::new_shared(),
         collection: Collection::new(CollectionOptions {
@@ -51,21 +54,26 @@ pub fn load() -> Result<(FontContext, Font)> {
         }
     }
     let font = chosen(
-        std::env::var("RHO_GUI_FONT_FAMILY").ok(),
-        std::env::var("RHO_GUI_FONT_WEIGHT").ok(),
+        settings
+            .font_family
+            .clone()
+            .or_else(|| std::env::var("RHO_GUI_FONT_FAMILY").ok()),
+        settings.font_weight.or_else(|| {
+            std::env::var("RHO_GUI_FONT_WEIGHT")
+                .ok()
+                .and_then(|weight| weight.trim().parse().ok())
+        }),
     );
     Ok((ctx, font))
 }
 
-/// The family and weight the environment chose, rho's where it did not.
-fn chosen(family: Option<String>, weight: Option<String>) -> Font {
+/// The family and weight the user chose, rho's where they did not.
+fn chosen(family: Option<String>, weight: Option<f32>) -> Font {
     Font {
         family: family
             .filter(|family| !family.trim().is_empty())
             .unwrap_or_else(|| RHO_FONT.to_owned()),
-        weight: weight
-            .and_then(|weight| weight.trim().parse::<f32>().ok())
-            .map_or(400, |weight| weight.round().clamp(1.0, 1000.0) as u16),
+        weight: weight.map_or(400, |weight| weight.round().clamp(1.0, 1000.0) as u16),
     }
 }
 
@@ -74,18 +82,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_environment_chooses_the_font_and_rho_fills_in() {
+    fn the_user_chooses_the_font_and_rho_fills_in() {
         assert_eq!(
-            chosen(Some("ABC Sans".into()), Some("300".into())),
+            chosen(Some("ABC Sans".into()), Some(300.0)),
             Font {
                 family: "ABC Sans".into(),
                 weight: 300
             }
         );
         // A weight may be written with a fraction.
-        assert_eq!(chosen(None, Some("350.0".into())).weight, 350);
+        assert_eq!(chosen(None, Some(350.4)).weight, 350);
         assert_eq!(
-            chosen(Some(" ".into()), Some("heavy".into())),
+            chosen(Some(" ".into()), None),
             Font {
                 family: RHO_FONT.into(),
                 weight: 400

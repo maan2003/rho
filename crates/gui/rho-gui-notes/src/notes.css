@@ -25,7 +25,7 @@
   position: relative; flex: 1; min-height: 0; margin-top: 14px;
   padding-left: 12px; max-width: calc(81ch + 12px);
 }
-.note-editor { height: 100%; caret-color: var(--title); }
+.note-editor { height: 100%; caret-color: var(--title); background: var(--reading-surface); }
 .note-text .placeholder { position: absolute; top: 0; left: 12px; color: var(--quiet); }
 /* The find line, over a soft seam, then the rows straight under it. */
 .find {

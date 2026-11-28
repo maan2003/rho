@@ -45,6 +45,7 @@ pub const ROW: f32 = 24.0;
 /// The widget the terminal screen puts in its `<object>`.
 pub struct Grid {
     live: Rc<RefCell<Live>>,
+    colors: &'static TerminalColors,
     /// The screen's: bumped, it paints again.
     generation: Signal<u64>,
     /// A cell's width in logical pixels, once the grid has painted: where
@@ -53,9 +54,14 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(live: Rc<RefCell<Live>>, generation: Signal<u64>) -> Self {
+    pub fn new(
+        live: Rc<RefCell<Live>>,
+        colors: &'static TerminalColors,
+        generation: Signal<u64>,
+    ) -> Self {
         Self {
             live,
+            colors,
             generation,
             cell_width: None,
         }
@@ -144,7 +150,7 @@ impl Widget for Grid {
         let started = Instant::now();
         let mut scene = Scene::new();
         let mut live = self.live.borrow_mut();
-        let colors = TerminalColors::bundled();
+        let colors = self.colors;
         SHAPER.with(|shaper| {
             let mut shaper = shaper.borrow_mut();
             let metrics = shaper.metrics(scale as f32);

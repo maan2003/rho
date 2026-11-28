@@ -14,6 +14,7 @@ mod dnd;
 mod event;
 mod net;
 mod renderer;
+pub mod timing;
 mod window;
 
 #[cfg(feature = "accessibility")]

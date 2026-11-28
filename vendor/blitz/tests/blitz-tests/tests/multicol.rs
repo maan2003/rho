@@ -245,3 +245,27 @@ fn text_directly_in_a_multicol_is_laid_out_in_columns() {
     let (x, y, _, _) = rect(&doc, "#last");
     assert_eq!((x, y), (440.0, 20.0));
 }
+
+#[test]
+fn balancing_cuts_a_plain_block_but_not_a_scroll_container() {
+    // An 80px empty block balances into two columns of 40px; an 80px scroll
+    // container cannot be cut, so the columns are as tall as it is.
+    let body = "<div id=plain style='columns: 2; column-gap: 20px'>\
+                <div style='height: 80px'></div></div>\
+                <div id=scroller style='columns: 2; column-gap: 20px'>\
+                <div id=inner style='height: 80px; overflow: hidden'></div></div>";
+    let doc = doc_with("", body, false);
+    assert_eq!(rect(&doc, "#plain").3, 40.0);
+    assert_eq!(rect(&doc, "#scroller").3, 80.0);
+    assert_eq!(rect(&doc, "#inner"), (0.0, 50.0, 200.0, 80.0));
+}
+
+#[test]
+fn a_shrink_to_fit_multicol_is_as_wide_as_its_columns_of_content() {
+    // Two columns of the content's 100px, with a 20px gap.
+    let body = "<div id=mc style='display: inline-block; columns: 2; column-gap: 20px'>\
+                <div style='width: 100px; height: 80px'></div></div>";
+    let doc = doc_with("", body, false);
+    let (_, _, width, height) = rect(&doc, "#mc");
+    assert_eq!((width, height), (220.0, 40.0));
+}

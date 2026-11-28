@@ -11,8 +11,10 @@
 mod chart;
 mod deal;
 mod desk;
+mod focus;
 mod plot;
 mod spell;
 mod system;
 
+pub use spell::SPELLINGS;
 pub use system::make;

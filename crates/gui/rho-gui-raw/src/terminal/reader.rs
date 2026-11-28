@@ -129,7 +129,7 @@ mod tests {
                 ),
             ]),
         };
-        let colors = TerminalColors::bundled();
+        let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
         let painted = painted(&reading, colors);
         let ranges = |line: usize| -> Vec<_> {
             painted.lines[line]

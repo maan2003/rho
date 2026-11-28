@@ -159,6 +159,7 @@ fn main() -> anyhow::Result<()> {
                 family: "Rho Font".into(),
                 weight: 400,
             },
+            theme: rho_gui_frame::Theme::OkSolarP3,
         })
     });
     // The system's fonts and Lilex, as rho-gui's window has them.

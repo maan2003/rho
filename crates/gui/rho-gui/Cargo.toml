@@ -11,7 +11,11 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# A performance report's CPU profile segments, in its JSON.
+base64.workspace = true
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+# What the shell measures of each frame, for a performance report.
+blitz-shell = { path = "../../../vendor/blitz/packages/blitz-shell", default-features = false }
 # The window's shell: a termination signal closes the window.
 blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 clap.workspace = true
@@ -35,6 +39,7 @@ rho-agents-client = { workspace = true, features = ["client"] }
 # Chrome starts the binary as the browser extension's native host.
 rho-browser.workspace = true
 rho-db.workspace = true
+rho-gui-agents.workspace = true
 rho-gui-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui-content.workspace = true
@@ -46,10 +51,23 @@ rho-gui-notes.workspace = true
 rho-gui-raw.workspace = true
 rho-iroh-auth.workspace = true
 rho-journal.workspace = true
+rho-profiling.workspace = true
+# The chime: PulseAudio before ALSA, what drv apps and PipeWire desktops
+# offer.
+rodio = { git = "https://github.com/RustAudio/rodio", rev = "3ee9745862279ce1d18db593155016e7ce024aeb", default-features = false, features = [
+  "playback",
+  "pulseaudio",
+  "wav",
+] }
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The settings file is JSON with comments, as gui1 wrote it.
+serde_json_lenient.workspace = true
 # unprefixed_malloc routes C-library allocations (freetype, fontconfig,
 # drivers) through jemalloc too; profiling stays inert until MALLOC_CONF
 # turns it on.
+tempfile.workspace = true
 tikv-jemallocator = { version = "0.7", features = [
   "profiling",
   "unprefixed_malloc_on_supported_platforms",
@@ -57,7 +75,15 @@ tikv-jemallocator = { version = "0.7", features = [
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# The compositor's word on whether the user is at the device (`idle.rs`).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus.workspace = true
+
+[dev-dependencies]
+# A report's CPU profile segments decode as Dial9 traces.
+dial9-trace-format = "0.5.1"
+flate2 = "1"
 
 [features]
 # Blitz prints how long each style, layout and paint pass took, to

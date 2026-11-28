@@ -38,23 +38,41 @@
 //! `Normal`.
 
 mod command;
+mod devices;
 mod frame;
 mod hosts;
 pub mod keys;
+mod pairing;
 mod place;
 mod prompt;
+mod ranking;
 mod screen;
 mod system;
+mod theme;
 mod view;
 
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, Start, use_frame, use_frame_root,
+    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS, Start, use_frame, use_frame_root,
 };
 pub use keys::{Keyed, Mode};
 pub use prompt::{Answer, Prompt};
+pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
-pub use system::{Found, Make, System};
-pub use view::{CSS, FrameView, Insets, TOKENS};
+pub use system::{Found, Make, Project, System};
+pub use theme::Theme;
+pub use view::{CSS, FrameView, Insets};
+
+/// Whether the lamp is lit: a card waits elsewhere, past the lamp's line.
+/// The system that deals publishes it ([`Frame::publish`]); the status
+/// bar shows it as `●`.
+#[derive(Clone, Copy)]
+pub struct Lamp(pub dioxus_native::prelude::Signal<bool>);
+
+/// What the deal answers to while it is narrowed, such as `focus tide` or
+/// `quiet 45m`; `None` while every card counts. The system that deals
+/// publishes it; the status bar shows it while no echo has the room.
+#[derive(Clone, Copy)]
+pub struct FocusNote(pub dioxus_native::prelude::Signal<Option<String>>);

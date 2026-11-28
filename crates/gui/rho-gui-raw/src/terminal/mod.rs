@@ -152,6 +152,7 @@ pub fn TerminalPlace(
     terminal: u64,
     title: Option<String>,
 ) -> Element {
+    let frame = use_frame();
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the screen changes: the grid paints again.
     let generation = use_signal(|| 0u64);
@@ -163,7 +164,6 @@ pub fn TerminalPlace(
     // `NOR`'s read-only copy, and the search `n` and `N` repeat.
     let editor = use_editor(|| Options::new("", Height::Fill).read_only());
     let last_search = use_hook(|| Rc::new(RefCell::new(None::<(String, bool)>)));
-    let frame = use_frame();
 
     let here = use_screen({
         let shell = shell.clone();
@@ -224,9 +224,10 @@ pub fn TerminalPlace(
         && !dialed.replace(true)
     {
         let dial = channel::open(link, agent.clone(), terminal, DIAL_SIZE.0, DIAL_SIZE.1);
+        let colors = TerminalColors::of(frame.theme());
         spawn(async move {
             match dial.await {
-                Ok(channel) => attached(channel, state, generation).await,
+                Ok(channel) => attached(channel, colors, state, generation).await,
                 Err(error) => state.set(State::Failed(format!("{error:#}"))),
             }
         });
@@ -263,7 +264,7 @@ pub fn TerminalPlace(
             let reading = rho_terminal::reading::reading(&live.screen, live.viewport.offset());
             let mut editor = editor;
             editor.set_text(&reading.text);
-            editor.set_highlighter(reader::painted(&reading, TerminalColors::bundled()));
+            editor.set_highlighter(reader::painted(&reading, TerminalColors::of(frame.theme())));
             let at = reader::line_start(&reading.text, reading.row);
             editor.select(at, at);
         }
@@ -286,7 +287,7 @@ pub fn TerminalPlace(
             disconnected,
         } => {
             let ended = live.borrow().ended(*disconnected);
-            let colors = TerminalColors::bundled();
+            let colors = TerminalColors::of(frame.theme());
             rsx! {
                 // The grid stays mounted under the copy: Blitz takes its
                 // widget once, as it mounts.
@@ -399,7 +400,12 @@ fn css(color: peniko::Color) -> String {
 
 /// Shows an attached terminal and folds in what its host says, until the
 /// terminal exits or the stream ends.
-async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation: Signal<u64>) {
+async fn attached(
+    channel: TerminalChannel,
+    colors: &'static TerminalColors,
+    mut state: Signal<State>,
+    generation: Signal<u64>,
+) {
     let TerminalChannel {
         mut frames,
         input,
@@ -408,7 +414,7 @@ async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation
     } = channel;
     let _transport = transport;
     let live = Rc::new(RefCell::new(Live::new(input)));
-    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), generation));
+    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), colors, generation));
     state.set(State::Open {
         live: live.clone(),
         grid,

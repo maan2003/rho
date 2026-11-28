@@ -28,7 +28,7 @@ use rho_chat::ThreadId;
 use rho_chat::mailbox::{Delivery, Mailbox};
 use rho_chat::stream::MailEvent;
 use rho_dealer::{Addressed as _, Claim, Marks};
-use rho_gui_frame::{Address, Command, Found, Frame, ScreenProps, Spelling, System};
+use rho_gui_frame::{Address, Command, Found, Frame, Project, ScreenProps, Spelling, System};
 
 /// The list of every thread.
 pub const THREADS: &str = "threads";
@@ -76,6 +76,10 @@ pub static OPEN_THREADS: Spelling = Spelling {
     argument: None,
 };
 
+/// Every command the chat system spells, for a test that ranks all systems'
+/// together.
+pub static SPELLINGS: &[&Spelling] = &[&OPEN_THREADS, &thread::REPLY_PRIVATELY];
+
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
         &[THREADS, ThreadId::KIND]
@@ -117,6 +121,32 @@ impl System for Chat {
                 self.frame.close_place(&address);
             }
         }
+    }
+
+    /// A message is read in its thread: under its parent, or its own
+    /// when it opens a thread of a project.
+    fn shown_in(&self, address: &Address) -> Option<Address> {
+        let id = ThreadId::from_address(address)?;
+        let mailbox = self.mailbox.peek();
+        let chat = mailbox.chat(id.host)?;
+        let parent = chat.message(id.message)?.parent?;
+        let message = match chat.is_project(parent) {
+            true => id.message,
+            false => parent,
+        };
+        Some(
+            ThreadId {
+                host: id.host,
+                message,
+            }
+            .address(),
+        )
+    }
+
+    /// A thread is in the project at its root, by the name the window
+    /// calls it; a project's own thread is in itself.
+    fn project(&self, address: &Address) -> Option<Project> {
+        view::project(&self.mailbox.peek(), address)
     }
 
     fn host(&self, address: &Address) -> Option<HostId> {

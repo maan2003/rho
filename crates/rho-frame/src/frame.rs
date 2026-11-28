@@ -142,7 +142,7 @@ pub struct Frame {
     mode_indicator: Entity<vim::ModeIndicator>,
     pub(crate) signals: Signals,
     /// What the deal, the lamp and the chime answer to, kept on this device.
-    pub(crate) dealer_focus: crate::focus::DealerFocus,
+    pub(crate) dealer_focus: rho_dealer::focus::DealerFocus,
     pub(crate) chime: Rc<dyn Fn()>,
     /// The last `/` or `?`, which `n` and `N` repeat in any surface.
     pub(crate) search: Option<Search>,

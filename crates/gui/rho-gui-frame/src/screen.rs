@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 
+use crate::frame::Place;
 use crate::{Address, Command, Keyed, Mode};
 
 /// What every screen component takes: the place it shows. The frame
@@ -96,7 +97,7 @@ pub struct Here {
     /// back on its root.
     pub mode: Signal<Mode>,
     pub(crate) behaviour: CopyValue<Behaviour>,
-    pub(crate) recent: Signal<Vec<Address>>,
+    pub(crate) recent: Signal<Vec<Place>>,
     /// Keys that came after the place opened and before its screen said
     /// how it takes them; [`use_screen`] hands them over, in order.
     pub(crate) early: CopyValue<Vec<Rc<KeyboardData>>>,
@@ -107,7 +108,7 @@ pub struct Here {
 }
 
 impl Here {
-    pub(crate) fn new(address: Address, recent: Signal<Vec<Address>>) -> Self {
+    pub(crate) fn new(address: Address, recent: Signal<Vec<Place>>) -> Self {
         // Owned by the window, not by whatever handler opened the place.
         Self {
             address: CopyValue::new_in_scope(address, ScopeId::ROOT),
@@ -126,7 +127,7 @@ impl Here {
     /// Whether the screen is the one in view; reading it in a component
     /// or effect follows it.
     pub fn shown(&self) -> bool {
-        self.recent.read().first() == Some(&*self.address.read())
+        self.recent.read().first().map(|place| &place.address) == Some(&*self.address.read())
     }
 
     /// Gives back what the window held for the screen.

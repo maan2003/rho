@@ -16,8 +16,8 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
 use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
 use parley_code_editor::{
-    CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key, KeyInput,
-    Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
+    CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
+    KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -125,6 +125,14 @@ impl Core {
         self.dom_focused
     }
 
+    /// The element left the page, which tells its widget nothing: it no
+    /// longer holds the focus, so a later [`crate::TextEditor::type_ahead`]
+    /// types again.
+    pub(crate) fn unmounted(&mut self) {
+        self.dom_focused = false;
+        self.sync_focus();
+    }
+
     /// Types `text` in at the carets, as a paste would.
     pub(crate) fn type_in(&mut self, text: String) -> bool {
         let response = self
@@ -152,6 +160,13 @@ impl Core {
     }
 
     fn sync_focus(&mut self) {
+        // Writing (`INS`) holds the DOM focus; the screen shows the caret
+        // without it in `NOR`, where it covers a letter as rho's other
+        // carets do.
+        self.editor.set_caret_shape(match self.dom_focused {
+            true => CaretShape::Bar,
+            false => CaretShape::Block,
+        });
         let focused = self.caret_shown || self.dom_focused;
         if self.editor.is_focused() != focused {
             // The IME follows the DOM focus (Widget::focus_changed), not this.
@@ -397,7 +412,13 @@ pub(crate) fn key_input(key: &DomKey, mods: DomModifiers, text: Option<&str>) ->
             _ => return None,
         },
     };
+    // `alt` with a key is a chord (`alt-r`), not text, except on macOS,
+    // where Option types letters of its own (`å`); `ctrl-alt` is AltGr.
+    let chord = !cfg!(target_os = "macos")
+        && mods.contains(DomModifiers::ALT)
+        && !mods.contains(DomModifiers::CONTROL);
     let text = match (&key, text) {
+        _ if chord => None,
         (_, Some(text)) => Some(text.to_owned()),
         // A character key types itself when the shell says nothing.
         (Key::Character(c), None) => Some(c.clone()),
@@ -467,6 +488,21 @@ mod tests {
             None,
             "the deal gesture is not the editor's"
         );
+    }
+
+    /// `alt-r` asks for a private reply; written in an editor, it must
+    /// not type an `r` as well. AltGr (`ctrl-alt`) still types.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_alt_chord_types_nothing() {
+        let r = DomKey::Character("r".into());
+        let chord = key_input(&r, DomModifiers::ALT, Some("r")).expect("a key");
+        assert_eq!(chord.text, None);
+        let bare = key_input(&r, DomModifiers::ALT, None).expect("a key");
+        assert_eq!(bare.text, None, "nor from the key itself");
+        let at = DomKey::Character("@".into());
+        let alt_gr = key_input(&at, DomModifiers::ALT | DomModifiers::CONTROL, Some("@"));
+        assert_eq!(alt_gr.and_then(|key| key.text).as_deref(), Some("@"));
     }
 
     #[test]

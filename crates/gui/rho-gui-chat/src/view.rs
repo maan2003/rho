@@ -9,6 +9,7 @@ use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
 use rho_chat::outbox::OutgoingState;
 use rho_chat::voices::{short_tag, voices};
+use rho_dealer::Addressed as _;
 
 /// One thread in the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,26 @@ pub fn threads(mailbox: &Mailbox) -> Vec<ThreadRow> {
     }
     rows.sort_by(|a, b| b.latest.cmp(&a.latest).then(b.id.cmp(&a.id)));
     rows
+}
+
+/// The project the thread at `address` is in, by the name the window
+/// calls it: the project at its root. A project's own thread is in
+/// itself; a thread under a root that is no project is in none.
+pub fn project(
+    mailbox: &Mailbox,
+    address: &rho_gui_frame::Address,
+) -> Option<rho_gui_frame::Project> {
+    let id = ThreadId::from_address(address)?;
+    let chat = mailbox.chat(id.host)?;
+    chat.message(id.message)?;
+    let root = ThreadId {
+        host: id.host,
+        message: chat.root_of(id.message),
+    };
+    Some(rho_gui_frame::Project {
+        name: mailbox.project_address(root)?,
+        address: root.address(),
+    })
 }
 
 /// Where a shown message stands.
@@ -275,6 +296,25 @@ mod tests {
         assert_eq!(names, ["older thread", "newer thread"]);
         assert_eq!(rows[0].latest, UnixMs(10_000));
         assert_eq!(rows[0].project, "reef");
+        // A thread, a reply deep in it and the project's own thread are in
+        // the project at the root; a root that is no project is in none.
+        let at = |seq: u64| {
+            ThreadId {
+                host: ENDPOINT,
+                message: MessageId(ChatSeq(seq)),
+            }
+            .address()
+        };
+        let reef = Some(rho_gui_frame::Project {
+            address: at(1),
+            name: "reef".to_owned(),
+        });
+        for seq in [1, 3, 10] {
+            assert_eq!(super::project(&mailbox, &at(seq)), reef, "{seq}");
+        }
+        for seq in [5, 6, 99] {
+            assert_eq!(super::project(&mailbox, &at(seq)), None, "{seq}");
+        }
         let (name, shown, _) = thread(&mailbox, rows[0].id, &|_, _| None).unwrap();
         assert_eq!(name, "older thread");
         let texts: Vec<_> = shown.iter().map(|shown| shown.text.as_str()).collect();

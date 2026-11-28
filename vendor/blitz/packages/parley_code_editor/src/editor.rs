@@ -16,8 +16,8 @@ use kurbo::{Point, Rect, Size, Vec2};
 use crate::highlight::{HighlightCache, SyntaxHighlighter};
 use crate::layout::{LayoutConfig, LineCache, Metrics, caret_point, col_at_point};
 use crate::{
-    EditorInput, EditorStyle, ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta,
-    TextContext, Theme,
+    CaretShape, EditorInput, EditorStyle, ImeInput, Key, KeyInput, Modifiers, PointerButton,
+    ScrollDelta, TextContext, Theme,
 };
 pub use multi_selection::MultiSelectCommand;
 
@@ -145,6 +145,7 @@ pub struct CodeEditor {
     pub(crate) preedit: Option<Preedit>,
     drag: Option<Drag>,
     caret_blink: Option<Duration>,
+    pub(crate) caret_shape: CaretShape,
     /// Whether the caret is in the visible half of its blink cycle
     pub(crate) caret_visible: bool,
 }
@@ -169,6 +170,7 @@ impl CodeEditor {
             preedit: None,
             drag: None,
             caret_blink: Some(DEFAULT_CARET_BLINK),
+            caret_shape: CaretShape::Bar,
             caret_visible: true,
         }
     }
@@ -239,6 +241,11 @@ impl CodeEditor {
     pub fn set_caret_blink(&mut self, interval: Option<Duration>) {
         self.caret_blink = interval;
         self.caret_visible = true;
+    }
+
+    /// Sets how a collapsed caret shows
+    pub fn set_caret_shape(&mut self, shape: CaretShape) {
+        self.caret_shape = shape;
     }
 
     /// The selected byte ranges, as `(anchor, caret)` pairs
