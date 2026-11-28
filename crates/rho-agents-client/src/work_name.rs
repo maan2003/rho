@@ -74,6 +74,39 @@ pub fn distinct(labels: &mut [(String, String)]) {
     }
 }
 
+/// A transcript's heading (`agents.Transcript`): the subject of its work,
+/// then quietly the project, the code of the one agent it is narrowed to
+/// when the workset has several, and the runtime the agent thinks with.
+/// Where the work runs, its host and folder, is the transcript's to show,
+/// not its name's: a folder is often a temporary path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptHeading {
+    pub title: String,
+    /// What follows the title quietly, in order; never empty words.
+    pub context: Vec<String>,
+}
+
+pub fn transcript_heading(
+    name: &WorkName,
+    narrowed: bool,
+    runtime: Option<&str>,
+) -> TranscriptHeading {
+    let (title, project) = match (&name.subject, &name.project) {
+        (Some(subject), project) if !name.standing => (subject.clone(), project.clone()),
+        (_, Some(project)) => (project.clone(), None),
+        (_, None) => (name.code.clone(), None),
+    };
+    let code = (narrowed && name.shared)
+        .then(|| name.code.clone())
+        .filter(|code| *code != title);
+    let context = [project, code, runtime.map(str::to_owned)]
+        .into_iter()
+        .flatten()
+        .filter(|words| !words.is_empty())
+        .collect();
+    TranscriptHeading { title, context }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +220,39 @@ mod tests {
                 "reef · Docs",
                 "tide · Flaky clock test · eng-dddd",
             ]
+        );
+    }
+
+    /// The transcript is headed by its subject, project and model, and
+    /// never by where it runs: a folder such as `/tmp/rho-workday.x/w` is
+    /// no name.
+    #[test]
+    fn a_transcript_is_headed_by_subject_project_and_model() {
+        let heading = |name: &WorkName, narrowed, runtime| {
+            let heading = transcript_heading(name, narrowed, runtime);
+            std::iter::once(heading.title)
+                .chain(heading.context)
+                .collect::<Vec<_>>()
+        };
+        let alone = name(Some("tide"), Some("Flaky clock test"), false);
+        assert_eq!(
+            heading(&alone, false, Some("opus-high")),
+            ["Flaky clock test", "tide", "opus-high"]
+        );
+        // Narrowed to one of two agents, its code follows the project.
+        let shared = name(Some("tide"), Some("Flaky clock test"), true);
+        assert_eq!(
+            heading(&shared, true, Some("sol-low")),
+            ["Flaky clock test", "tide", "eng-q9tz", "sol-low"]
+        );
+        assert_eq!(
+            heading(&shared, false, Some("sol-low")),
+            ["Flaky clock test", "tide", "sol-low"]
+        );
+        assert_eq!(heading(&standing(false), false, None), ["tide"]);
+        assert_eq!(
+            heading(&name(None, None, false), false, Some("sol-low")),
+            ["eng-q9tz", "sol-low"]
         );
     }
 }
