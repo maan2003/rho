@@ -65,7 +65,6 @@ struct Shared {
     systems: Vec<Rc<dyn System>>,
     hosts: Hosts,
     links: HashMap<HostId, Link>,
-    screens: HashMap<Address, Here>,
     db: rho_db::RhoDb,
     runtime: tokio::runtime::Handle,
     root: Option<Rc<MountedData>>,
@@ -91,9 +90,8 @@ pub struct Frame {
     asking: Signal<Option<Asking>>,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
-    /// Bumped when a screen mounts or unmounts, so what reads the screen
-    /// in view (the mode word) follows.
-    screens: Signal<u64>,
+    /// Each kept place's screen, made when the place is opened.
+    heres: Signal<HashMap<Address, Here>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     shared: CopyValue<RefCell<Shared>>,
@@ -113,13 +111,12 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             asking: Signal::new(None),
             hosts: Signal::new(Vec::new()),
             armed: Signal::new(false),
-            screens: Signal::new(0),
+            heres: Signal::new(HashMap::new()),
             attention: Signal::new(attention),
             shared: CopyValue::new(RefCell::new(Shared {
                 systems: Vec::new(),
                 hosts: Hosts::new(Arc::new(sink)),
                 links: HashMap::new(),
-                screens: HashMap::new(),
                 db: start.db,
                 runtime: start.runtime,
                 root: None,
@@ -127,6 +124,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             })),
         };
         provide_context(frame);
+        frame.keep_heres();
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
         frame.shared.read().borrow_mut().systems = systems;
         for spec in start.hosts {
@@ -161,10 +159,6 @@ impl Frame {
         self.recent.read().first().cloned()
     }
 
-    pub(crate) fn recent_first(&self) -> Option<Address> {
-        self.recent.read().first().cloned()
-    }
-
     /// The places most recent first, the one in view first.
     pub fn recent(&self) -> Vec<Address> {
         self.recent.read().clone()
@@ -174,21 +168,63 @@ impl Frame {
     /// or a new one.
     pub fn open(&self, address: Address) {
         let mut recent = self.recent;
-        let mut recent = recent.write();
-        recent.retain(|held| *held != address);
-        recent.insert(0, address);
+        recent.with_mut(|recent| {
+            recent.retain(|held| *held != address);
+            recent.insert(0, address);
+        });
+        self.keep_heres();
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
     pub fn close(&self) {
         let mut recent = self.recent;
-        let mut recent = recent.write();
-        if !recent.is_empty() {
-            recent.remove(0);
+        recent.with_mut(|recent| {
+            if !recent.is_empty() {
+                recent.remove(0);
+            }
+            if recent.is_empty() {
+                recent.push(Address::new(DESK, ""));
+            }
+        });
+        self.keep_heres();
+    }
+
+    /// Makes the screen of every kept place that has none, and gives back
+    /// those of places no longer kept: their screens start afresh.
+    fn keep_heres(&self) {
+        let kept = self.kept();
+        let mut heres = self.heres;
+        let (missing, gone): (Vec<_>, Vec<_>) = {
+            let held = heres.peek();
+            (
+                kept.iter()
+                    .filter(|address| !held.contains_key(*address))
+                    .cloned()
+                    .collect(),
+                held.keys()
+                    .filter(|address| !kept.contains(address))
+                    .cloned()
+                    .collect(),
+            )
+        };
+        if missing.is_empty() && gone.is_empty() {
+            return;
         }
-        if recent.is_empty() {
-            recent.push(Address::new(DESK, ""));
+        let mut heres = heres.write();
+        for address in gone {
+            if let Some(here) = heres.remove(&address) {
+                here.drop_all();
+            }
         }
+        for address in missing {
+            heres.insert(address.clone(), Here::new(address, self.recent));
+        }
+    }
+
+    /// The screen kept for `address`, which the frame made when it was
+    /// opened.
+    pub(crate) fn here_of(&self, address: &Address) -> Option<Here> {
+        self.heres.peek().get(address).copied()
     }
 
     /// Says something on the echo line for a few seconds.
@@ -197,7 +233,10 @@ impl Frame {
         echo.set(Some(words.into()));
         let id = echoes() + 1;
         echoes.set(id);
-        let sleep = self.runtime().spawn(tokio::time::sleep(ECHO));
+        // Made on the runtime: a tokio timer needs one to exist.
+        let sleep = self
+            .runtime()
+            .spawn(async { tokio::time::sleep(ECHO).await });
         spawn(async move {
             let _ = sleep.await;
             if echoes() == id {
@@ -396,9 +435,8 @@ impl Frame {
     }
 
     fn current(&self) -> Option<Here> {
-        let _ = (self.screens)();
         let here = self.here()?;
-        self.shared.read().borrow().screens.get(&here).copied()
+        self.heres.read().get(&here).copied()
     }
 
     fn behaviour(&self) -> Behaviour {
@@ -409,19 +447,6 @@ impl Frame {
 
     pub(crate) fn kept(&self) -> Vec<Address> {
         self.recent.read().iter().take(KEPT).cloned().collect()
-    }
-
-    pub(crate) fn mounted(&self, here: Here) {
-        let address = here.address();
-        self.shared
-            .read()
-            .borrow_mut()
-            .screens
-            .insert(address, here);
-    }
-
-    pub(crate) fn unmounted(&self, address: &Address) {
-        self.shared.read().borrow_mut().screens.remove(address);
     }
 
     /// The window's root is in the document: it takes the keys, as it

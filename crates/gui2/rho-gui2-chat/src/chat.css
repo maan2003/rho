@@ -53,3 +53,4 @@
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.writing { color: var(--keys-in-motion); caret-color: var(--keys-in-motion); }
+.rho-island-stopped { color: var(--quiet); }
