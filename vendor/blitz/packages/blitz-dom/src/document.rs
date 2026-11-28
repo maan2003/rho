@@ -1941,19 +1941,35 @@ impl BaseDocument {
         }
     }
 
+    /// Move focus to the next focussable node in the document, and scroll it
+    /// into view
     pub fn focus_next_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
         let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
         self.set_focus_to(id);
+        self.scroll_focus_into_view(id);
         Some(id)
     }
 
-    /// Move focus to the previous focussable node in the document
+    /// Move focus to the previous focussable node in the document, and scroll
+    /// it into view
     pub fn focus_prev_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
         let id = self.prev_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
         self.set_focus_to(id);
+        self.scroll_focus_into_view(id);
         Some(id)
+    }
+
+    /// Scroll a node that just got the focus into view, as the HTML focusing
+    /// steps do (unless `preventScroll`). Layout must be up to date.
+    pub fn scroll_focus_into_view(&mut self, node_id: NodeId) {
+        self.scroll_into_view(
+            node_id,
+            crate::ScrollBehavior::Auto,
+            crate::ScrollLogicalPosition::Nearest,
+            crate::ScrollLogicalPosition::Nearest,
+        );
     }
 
     /// Clear the focussed node, queueing blur and focusout events for it
@@ -2732,9 +2748,47 @@ impl BaseDocument {
             let node = &self.nodes[id];
             pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
             pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            pos = node.point_in_columns(pos);
             current = node.containing_block();
         }
         (pos, *self.nodes[node_id].unrounded_layout())
+    }
+
+    /// The document-relative bounding box of `rect` (relative to `node_id`'s
+    /// border box, as in [`Node::absolute_rect`]) in unrounded layout, if a
+    /// multicol container shows it through its column boxes: then the rect
+    /// may be in parts, in several column boxes. `None` when no multicol
+    /// container is on the way, or one with a vertical writing mode is (see
+    /// `layout::multicol`).
+    fn unrounded_rect_in_columns(
+        &self,
+        node_id: NodeId,
+        mut rect: taffy::Rect<f32>,
+    ) -> Option<taffy::Rect<f32>> {
+        let mut in_columns = false;
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let node = &self.nodes[id];
+            #[cfg(feature = "writing-mode")]
+            if node.layout_data().writing_mode.is_vertical() {
+                return None;
+            }
+            let location = node.unrounded_layout().location;
+            let dx = location.x - node.scroll_offset().x as f32;
+            let dy = location.y - node.scroll_offset().y as f32;
+            rect = taffy::Rect {
+                left: rect.left + dx,
+                right: rect.right + dx,
+                top: rect.top + dy,
+                bottom: rect.bottom + dy,
+            };
+            if let Some(columns) = node.columns_showing() {
+                rect = columns.map_rect(rect);
+                in_columns = true;
+            }
+            current = node.containing_block();
+        }
+        in_columns.then_some(rect)
     }
 
     /// Computes the size and position of the `Node` relative to the viewport
@@ -2745,7 +2799,21 @@ impl BaseDocument {
             return rects.reduce(BoundingRect::union);
         }
 
-        self.get_node(node_id)?;
+        let node = self.get_node(node_id)?;
+        // A box that column boxes show in parts covers all of them.
+        let size = node.unrounded_layout().size;
+        if let Some(rect) = self.unrounded_rect_in_columns(
+            node_id,
+            taffy::Rect {
+                left: 0.0,
+                right: size.width,
+                top: 0.0,
+                bottom: size.height,
+            },
+        ) {
+            return Some(self.viewport_rect(rect));
+        }
+
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
 
@@ -2847,13 +2915,30 @@ impl BaseDocument {
         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
         let origin_x = root_pos.x as f64 - self.viewport_scroll().x;
         let origin_y = root_pos.y as f64 - self.viewport_scroll().y;
+        let root_id = inline_root.id;
 
-        Some(fragments.map(move |rect| BoundingRect {
-            x: snap_to_layout_unit(origin_x + rect.left as f64),
-            y: snap_to_layout_unit(origin_y + rect.top as f64),
+        Some(fragments.map(move |rect| {
+            // The lines of an inline root may be in different column boxes.
+            if let Some(rect) = self.unrounded_rect_in_columns(root_id, rect) {
+                return self.viewport_rect(rect);
+            }
+            BoundingRect {
+                x: snap_to_layout_unit(origin_x + rect.left as f64),
+                y: snap_to_layout_unit(origin_y + rect.top as f64),
+                width: snap_to_layout_unit((rect.right - rect.left) as f64),
+                height: snap_to_layout_unit((rect.bottom - rect.top) as f64),
+            }
+        }))
+    }
+
+    /// A document-relative rect as a viewport-relative [`BoundingRect`].
+    fn viewport_rect(&self, rect: taffy::Rect<f32>) -> BoundingRect {
+        BoundingRect {
+            x: snap_to_layout_unit(rect.left as f64 - self.viewport_scroll().x),
+            y: snap_to_layout_unit(rect.top as f64 - self.viewport_scroll().y),
             width: snap_to_layout_unit((rect.right - rect.left) as f64),
             height: snap_to_layout_unit((rect.bottom - rect.top) as f64),
-        }))
+        }
     }
 
     /// The first element in tree order with the given tag name. The root element and

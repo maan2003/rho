@@ -1636,6 +1636,16 @@ impl Node {
             }
         }
 
+        // A multicol container shows its flow through column boxes: find the
+        // flow position shown at the point (see `layout::multicol`).
+        let columns = self
+            .element_data()
+            .and_then(|el| el.multicol.as_deref())
+            .map(|columns| {
+                let shown = columns.translation_at_point(taffy::Point { x, y });
+                (columns, shown)
+            });
+
         // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
         for child_id in self.paint_children.borrow().iter().flatten().rev() {
             let Some(child) = self.tree().get(*child_id) else {
@@ -1644,6 +1654,15 @@ impl Node {
             let child_position = child.taffy_position();
             let mut child_x = x;
             let mut child_y = y;
+            if let Some((columns, shown)) = columns
+                && columns.shows_in_columns(self.id, child)
+            {
+                let Some(translation) = shown else {
+                    continue;
+                };
+                child_x -= translation.x;
+                child_y -= translation.y;
+            }
             if child_position.is_out_of_flow() {
                 // Fixed-position children of the root element are positioned
                 // against the viewport and do not scroll with it. (A fixed box
@@ -1816,15 +1835,75 @@ impl Node {
             .or_else(|| self.layout_parent.get())
     }
 
+    /// The multicol container (see `layout::multicol`) whose column boxes show
+    /// this box, which is then in its flow: this box's location is a
+    /// position in that flow, not on screen.
+    pub fn columns_showing(&self) -> Option<&crate::layout::multicol::MulticolLayout> {
+        let container = self.tree().get(self.containing_block()?)?;
+        let columns = container.element_data()?.multicol.as_deref()?;
+        columns.fragments(self).then_some(columns)
+    }
+
+    /// Where `rect`, in the border-box coordinates of this box's containing
+    /// block (those of this box's location), shows on screen relative to
+    /// that border box: moved into the column boxes that show it when the
+    /// containing block lays this box out in columns.
+    pub fn rect_in_columns(&self, rect: taffy::Rect<f32>) -> taffy::Rect<f32> {
+        match self.columns_showing() {
+            Some(columns) => columns.map_rect(rect),
+            None => rect,
+        }
+    }
+
+    /// [`rect_in_columns`](Self::rect_in_columns) for a point.
+    pub fn point_in_columns(&self, point: crate::util::Point<f32>) -> crate::util::Point<f32> {
+        match self.columns_showing() {
+            Some(columns) => {
+                let t = columns.translation_at(point.y);
+                crate::util::Point {
+                    x: point.x + t.x,
+                    y: point.y + t.y,
+                }
+            }
+            None => point,
+        }
+    }
+
     /// Computes the Document-relative coordinates of the `Node`
     pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
-        let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-        let y = y + self.final_layout().location.y - self.scroll_offset().y as f32;
+        let rect = self.absolute_rect(taffy::Rect {
+            left: x,
+            right: x,
+            top: y,
+            bottom: y,
+        });
+        crate::util::Point {
+            x: rect.left,
+            y: rect.top,
+        }
+    }
+
+    /// The Document-relative bounding box of `rect`, given relative to this
+    /// node's (scrolled) border box like the point of
+    /// [`absolute_position`](Self::absolute_position). A rect
+    /// that a multicol container shows in several column boxes covers all of
+    /// them.
+    pub fn absolute_rect(&self, rect: taffy::Rect<f32>) -> taffy::Rect<f32> {
+        let location = self.final_layout().location;
+        let dx = location.x - self.scroll_offset().x as f32;
+        let dy = location.y - self.scroll_offset().y as f32;
+        let rect = self.rect_in_columns(taffy::Rect {
+            left: rect.left + dx,
+            right: rect.right + dx,
+            top: rect.top + dy,
+            bottom: rect.bottom + dy,
+        });
 
         // Recurse up the positioning hierarchy
-        self.containing_block()
-            .map(|i| self.with(i).absolute_position(x, y))
-            .unwrap_or(crate::util::Point { x, y })
+        match self.containing_block() {
+            Some(id) => self.with(id).absolute_rect(rect),
+            None => rect,
+        }
     }
 
     /// Whether this node can act as an [`offset_parent`](Self::offset_parent): a positioned
@@ -1999,6 +2078,9 @@ impl Node {
             let layout = current.final_layout();
             x += layout.location.x;
             y += layout.location.y;
+            let shown = current.point_in_columns(crate::util::Point { x, y });
+            x = shown.x;
+            y = shown.y;
 
             let Some(parent_id) = current.containing_block() else {
                 break;

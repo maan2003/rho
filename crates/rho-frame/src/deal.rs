@@ -643,21 +643,6 @@ impl Frame {
     }
 }
 
-/// The dealer's policy constants as the journal records them at session
-/// start.
-pub fn dealer_policy_snapshot() -> rho_journal::DealerPolicySnapshot {
-    use rho_dealer::curve::*;
-    rho_journal::DealerPolicySnapshot {
-        skip_cooldown_minutes: SKIP_HOLD.as_mins(),
-        blocked_reply_head_start: AGENT_BLOCKED_HEAD_START,
-        blocked_reply_slope_per_day: WAITING_SLOPE_PER_DAY,
-        lamp_threshold: LAMP_THRESHOLD,
-        chime_threshold: CHIME_THRESHOLD,
-        agent_recency_bonus: AGENT_RECENCY_BONUS,
-        agent_recency_window_ms: AGENT_RECENCY_WINDOW.as_millis() as i64,
-    }
-}
-
 pub(crate) fn journal_card(address: &Address) -> rho_journal::DealerCardIdentity {
     rho_journal::DealerCardIdentity {
         host: 0,

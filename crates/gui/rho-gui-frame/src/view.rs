@@ -2,9 +2,11 @@
 //! bar, and the prompt over a dimmed screen.
 
 use dioxus_native::prelude::*;
-use rho_agent_hosts::hosts::HostStatus;
+use rho_agent_hosts::hosts::{Reach, notice};
+use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
+use crate::pairing::UNPAIRED;
 use crate::{Address, Mode};
 
 /// The design tokens (`product/design.md`) as CSS custom properties. A
@@ -31,19 +33,27 @@ pub fn FrameView() -> Element {
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "echo", "{echo}" } },
         None => {
-            let notices = frame
-                .hosts()
-                .into_iter()
-                .filter_map(|host| match host.status {
-                    HostStatus::Recovering(_) | HostStatus::Disconnected(_) => {
-                        Some((format!("{} away", host.name), "quiet"))
-                    }
-                    HostStatus::Unenrolled(_) => Some((format!("{} needs you", host.name), "lost")),
-                    HostStatus::Online | HostStatus::Connecting => None,
-                });
+            let needed = frame.host_here();
+            let hosts = frame.hosts();
+            let needed = hosts
+                .iter()
+                .find(|host| Some(host.id) == needed)
+                .map(|host| host.name.as_str());
+            let notices = notice(
+                hosts
+                    .iter()
+                    .map(|host| (host.name.as_str(), Reach::of(&host.status))),
+                needed,
+            )
+            .into_iter()
+            .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
+            let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             rsx! {
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
+                }
+                if unpaired {
+                    span { class: "quiet", "{UNPAIRED}" }
                 }
             }
         }
@@ -69,15 +79,26 @@ pub fn FrameView() -> Element {
             if let Some(open) = asking {
                 div { class: "dim" }
                 div { class: "prompt",
-                    div { class: "line",
-                        span { class: "question", "{open.prompt.question} " }
-                        span { "{open.line}" }
-                        span { class: "caret" }
-                    }
-                    for (index, answer) in (open.prompt.answers)(&open.line).into_iter().enumerate() {
-                        div { class: if index == open.chosen { "answer chosen" } else { "answer" },
-                            span { "{answer.text}" }
-                            span { class: "word", "{answer.word}" }
+                    {
+                        let answers = (open.prompt.answers)(&open.line);
+                        let count = answers.len();
+                        let at = if count == 0 { 0 } else { open.chosen.min(count - 1) + 1 };
+                        // The rows shown keep the chosen one among them.
+                        let first = open.chosen.saturating_sub(SHOWN - 1);
+                        rsx! {
+                            div { class: "line",
+                                span { class: "question", "{open.prompt.question}" }
+                                span { "{open.line}" }
+                                span { class: "caret" }
+                                span { class: "count", "{at}/{count}" }
+                            }
+                            for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
+                                div { class: if index == open.chosen { "answer chosen" } else { "answer" },
+                                    span { class: "text", "{answer.text}" }
+                                    span { class: "word", "{answer.word}" }
+                                    span { class: "keys", "{answer.keys}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -85,6 +106,9 @@ pub fn FrameView() -> Element {
         }
     }
 }
+
+/// How many answers the prompt shows at once, as rho-gui does.
+const SHOWN: usize = 8;
 
 /// One kept screen: its hold on the frame, and the system's component.
 #[component]

@@ -10,7 +10,7 @@
 //!
 //! The timers are the system's, the one thing that outlives every surface;
 //! this is the bookkeeping that says when one starts and stops, kept
-//! apart from gpui so it can be read and tested on its own. A timer is
+//! apart from any UI so it can be read and tested on its own. A timer is
 //! held as `T`: dropping it is what cancels it.
 
 use std::collections::{HashMap, HashSet};
@@ -19,9 +19,9 @@ use std::time::Duration;
 use crate::PageId;
 
 /// How long a tab no screen shows is kept before it is closed.
-pub(crate) const GRACE: Duration = Duration::from_secs(10 * 60);
+pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) struct Pages<T> {
+pub struct Pages<T> {
     /// The tabs the browser said it has open.
     live: HashSet<PageId>,
     /// The pages a surface shows.
@@ -32,7 +32,7 @@ pub(crate) struct Pages<T> {
 
 /// What a change in the browser's tabs asks of the system.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Moved {
+pub struct Moved {
     /// Live pages nothing shows that have no timer yet.
     pub start: Vec<PageId>,
     /// Pages a surface shows that the browser no longer has: the tab

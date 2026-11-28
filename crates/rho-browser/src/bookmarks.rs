@@ -9,12 +9,12 @@
 
 use rho_dealer::facts::Fact;
 use rho_dealer::{Addressed, Marks};
-use rho_frame::attention::Write;
+use rho_ledger::attention::Write;
 use url::Url;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BookmarkId(Uuid);
+pub struct BookmarkId(Uuid);
 
 impl BookmarkId {
     /// The one bookmark of `url`.
@@ -43,14 +43,14 @@ impl Addressed for BookmarkId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Bookmark {
+pub struct Bookmark {
     pub id: BookmarkId,
     pub title: String,
     pub url: Url,
 }
 
 /// Every bookmark the user keeps, by title.
-pub(super) fn named(marks: &Marks) -> Vec<Bookmark> {
+pub fn named(marks: &Marks) -> Vec<Bookmark> {
     let mut named: Vec<_> = marks
         .bookmarks()
         .filter_map(|(node, held)| {
@@ -65,7 +65,7 @@ pub(super) fn named(marks: &Marks) -> Vec<Bookmark> {
     named
 }
 
-pub(super) fn get(marks: &Marks, id: BookmarkId) -> Option<Bookmark> {
+pub fn get(marks: &Marks, id: BookmarkId) -> Option<Bookmark> {
     let held = marks.get(&id.address()).bookmark.as_ref()?;
     Some(Bookmark {
         id,
@@ -75,7 +75,7 @@ pub(super) fn get(marks: &Marks, id: BookmarkId) -> Option<Bookmark> {
 }
 
 /// Keeps `url` under `title`; a page already kept is renamed.
-pub(super) fn save(title: &str, url: &Url) -> Write {
+pub fn save(title: &str, url: &Url) -> Write {
     Write::Fact(Fact::Bookmarked {
         node: BookmarkId::of(url).address(),
         title: title.to_owned(),
@@ -83,13 +83,13 @@ pub(super) fn save(title: &str, url: &Url) -> Write {
     })
 }
 
-pub(super) fn remove(id: BookmarkId) -> Write {
+pub fn remove(id: BookmarkId) -> Write {
     Write::Fact(Fact::Unbookmarked { node: id.address() })
 }
 
 /// Every bookmark, the one of `current` first when it has one: what
 /// `remove bookmark…` offers.
-pub(super) fn removable(marks: &Marks, current: Option<&Url>) -> Vec<Bookmark> {
+pub fn removable(marks: &Marks, current: Option<&Url>) -> Vec<Bookmark> {
     let mut all = named(marks);
     if let Some(at) = current.and_then(|url| all.iter().position(|kept| kept.url == *url)) {
         let here = all.remove(at);
@@ -98,7 +98,7 @@ pub(super) fn removable(marks: &Marks, current: Option<&Url>) -> Vec<Bookmark> {
     all
 }
 
-pub(super) fn page_url(value: &str) -> Option<Url> {
+pub fn page_url(value: &str) -> Option<Url> {
     crate::store::validate_launch_url(value).ok()?;
     let url = Url::parse(value).ok()?;
     (url.username().is_empty() && url.password().is_none()).then_some(url)
@@ -107,13 +107,13 @@ pub(super) fn page_url(value: &str) -> Option<Url> {
 /// What builds before the ledger kept on this device alone: its bookmarks
 /// are said once into the ledger, then the table goes. Remove once every
 /// device has opened a build with it.
-pub(super) mod local {
+pub mod local {
     use redb::{TableDefinition, TableHandle as _};
     use rho_db::RhoDb;
 
     use super::*;
 
-    pub(in super::super) const BOOKMARKS: TableDefinition<&str, (&str, &str)> =
+    pub const BOOKMARKS: TableDefinition<&str, (&str, &str)> =
         TableDefinition::new("gui_browser_bookmark_v1");
 
     /// What the old table holds that the ledger does not, as writes;

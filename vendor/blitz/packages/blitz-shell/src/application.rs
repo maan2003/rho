@@ -1,6 +1,6 @@
 use crate::event::{BlitzShellEvent, BlitzShellProxy};
 
-use anyrender::WindowRenderer;
+use crate::ShellRenderer;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use winit::application::ApplicationHandler;
@@ -18,7 +18,7 @@ use winit::platform::macos::ApplicationHandlerExtMacOS;
 
 use crate::{View, WindowConfig};
 
-pub struct BlitzApplication<Rend: WindowRenderer> {
+pub struct BlitzApplication<Rend: ShellRenderer> {
     pub windows: HashMap<WindowId, View<Rend>>,
     pub pending_windows: Vec<WindowConfig<Rend>>,
     pub proxy: BlitzShellProxy,
@@ -41,7 +41,7 @@ fn document_contains_id(doc: &blitz_dom::BaseDocument, doc_id: usize) -> bool {
     })
 }
 
-impl<Rend: WindowRenderer> BlitzApplication<Rend> {
+impl<Rend: ShellRenderer> BlitzApplication<Rend> {
     pub fn new(proxy: BlitzShellProxy, event_queue: Receiver<BlitzShellEvent>) -> Self {
         #[allow(unused_mut)]
         let mut app = BlitzApplication {
@@ -170,7 +170,7 @@ impl<Rend: WindowRenderer> BlitzApplication<Rend> {
     }
 }
 
-impl<Rend: WindowRenderer> ApplicationHandler for BlitzApplication<Rend> {
+impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         // Resume existing windows
         for view in self.windows.values_mut() {
@@ -277,7 +277,7 @@ impl<Rend: WindowRenderer> ApplicationHandler for BlitzApplication<Rend> {
 }
 
 #[cfg(target_os = "macos")]
-impl<Rend: WindowRenderer> ApplicationHandlerExtMacOS for BlitzApplication<Rend> {
+impl<Rend: ShellRenderer> ApplicationHandlerExtMacOS for BlitzApplication<Rend> {
     fn standard_key_binding(
         &mut self,
         _event_loop: &dyn ActiveEventLoop,

@@ -40,6 +40,38 @@ pub use anyrender_vello::wgpu::{Features, Limits};
 #[cfg(all(feature = "vello-gpu", not(feature = "vello")))]
 pub use anyrender_vello_gpu::wgpu::{Features, Limits};
 
+/// A renderer picked at run time, when both `vello-gpu` and a `vello-cpu-*`
+/// feature are built in: an application that draws on the GPU where it can
+/// and on the CPU where it cannot. See [`crate::Config::with_renderer`] and
+/// [`crate::probe_gpu`]. Without it, the build's features pick one.
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderer {
+    /// `anyrender_vello_gpu` on a wgpu device, or `anyrender_vello_cpu`
+    /// when no device presents to the window's surface
+    /// ([`crate::GpuOrCpuRenderer`]).
+    VelloGpu,
+    /// `anyrender_vello_cpu`, presented the way the `vello-cpu-*` feature says.
+    VelloCpu,
+}
+
+/// The adapter and device the GPU renderer would get, found without a
+/// window: what an application measures before it picks a [`Renderer`].
+/// It asks the way the renderer does (`WGPU_ADAPTER_NAME` and `WGPU_BACKEND`
+/// apply), so a device found here is the one it would draw with, though
+/// whether it presents to the window's surface is only known once there is
+/// one.
+#[cfg(all(feature = "vello-gpu", not(target_arch = "wasm32")))]
+pub fn probe_gpu() -> Result<anyrender_vello_gpu::wgpu::AdapterInfo, wgpu_context::WgpuContextError> {
+    let context = wgpu_context::WGPUContext::new();
+    let device = pollster::block_on(context.create_device_handle(None))?;
+    Ok(device.adapter.get_info())
+}
+
 /// Renderer configuration for [`DioxusNativeWindowRenderer`].
 ///
 /// Fields that only apply to the GPU-backed `vello`/`vello-gpu` renderers
@@ -58,9 +90,19 @@ pub struct RendererOptions {
     pub limits: Option<Limits>,
 }
 
-#[derive(Clone)]
-pub struct DioxusNativeWindowRenderer {
-    inner: Rc<RefCell<InnerRenderer>>,
+/// A window renderer shared between the window and the document's context.
+/// `R` is the one the build's features pick unless the application picked a
+/// [`Renderer`] at run time.
+pub struct DioxusNativeWindowRenderer<R = InnerRenderer> {
+    inner: Rc<RefCell<R>>,
+}
+
+impl<R> Clone for DioxusNativeWindowRenderer<R> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Rc::clone(&self.inner),
+        }
+    }
 }
 
 impl Default for DioxusNativeWindowRenderer {
@@ -125,7 +167,49 @@ impl DioxusNativeWindowRenderer {
     }
 }
 
-impl RenderContext for DioxusNativeWindowRenderer {
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+/// The GPU renderer, whatever the build's features would pick.
+pub(crate) fn vello_gpu_renderer(
+    options: RendererOptions,
+) -> anyrender_vello_gpu::VelloGpuWindowRenderer {
+    let mut config = RendererConfig::default();
+    config.base_color = options.base_color;
+    config.composite_alpha_mode = options.alpha_mode;
+    let mut inner_options: anyrender_vello_gpu::VelloGpuRendererOptions = config.into();
+    if let Some(features) = options.features {
+        inner_options = inner_options.features(features);
+    }
+    if let Some(limits) = options.limits {
+        inner_options = inner_options.limits(limits);
+    }
+    anyrender_vello_gpu::VelloGpuWindowRenderer::with_options(inner_options)
+}
+
+#[cfg(all(
+    feature = "vello-gpu",
+    feature = "vello-cpu-base",
+    not(target_arch = "wasm32")
+))]
+impl DioxusNativeWindowRenderer<anyrender_vello_cpu::VelloCpuWindowRenderer> {
+    /// The CPU renderer, whatever the build's features would pick.
+    /// `features` and `limits` are the GPU's and are ignored.
+    pub fn vello_cpu(options: RendererOptions) -> Self {
+        let mut config = RendererConfig::default();
+        config.base_color = options.base_color;
+        config.composite_alpha_mode = options.alpha_mode;
+        Self {
+            inner: Rc::new(RefCell::new(
+                anyrender_vello_cpu::VelloCpuWindowRenderer::with_options(config),
+            )),
+        }
+    }
+}
+
+impl<R: RenderContext> RenderContext for DioxusNativeWindowRenderer<R> {
     fn try_register_custom_resource(
         &mut self,
         resource: Box<dyn Any>,
@@ -143,9 +227,9 @@ impl RenderContext for DioxusNativeWindowRenderer {
         self.inner.borrow_mut().renderer_specific_context()
     }
 }
-impl WindowRenderer for DioxusNativeWindowRenderer {
+impl<R: WindowRenderer + 'static> WindowRenderer for DioxusNativeWindowRenderer<R> {
     type ScenePainter<'a>
-        = <InnerRenderer as WindowRenderer>::ScenePainter<'a>
+        = <R as WindowRenderer>::ScenePainter<'a>
     where
         Self: 'a;
 

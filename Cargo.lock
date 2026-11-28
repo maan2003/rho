@@ -5057,8 +5057,10 @@ dependencies = [
  "keyboard-types",
  "manganis",
  "peniko",
+ "pollster 0.4.0",
  "slotmap",
  "webbrowser",
+ "wgpu_context",
  "winit",
 ]
 
@@ -14724,7 +14726,6 @@ dependencies = [
  "chrono",
  "ciborium",
  "clap",
- "clock",
  "dirs 7.0.0",
  "futures",
  "google-server",
@@ -15060,7 +15061,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "text",
  "tokio",
  "tracing",
  "uuid",
@@ -15293,23 +15293,32 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blitz-dom",
+ "blitz-traits",
  "clap",
  "dioxus-native",
  "dirs 7.0.0",
+ "futures",
  "parley",
  "rho-agent-hosts",
+ "rho-agents-client",
+ "rho-browser",
  "rho-db",
  "rho-gui-chat",
  "rho-gui-content",
  "rho-gui-desk",
+ "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-notes",
  "rho-gui-raw",
+ "rho-iroh-auth",
+ "rho-journal",
  "rodio",
  "rustls",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -15326,10 +15335,13 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-gui-content",
+ "rho-gui-editor",
  "rho-gui-frame",
+ "rho-notes",
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -15389,13 +15401,17 @@ dependencies = [
 name = "rho-gui-frame"
 version = "0.1.0"
 dependencies = [
+ "blitz-traits",
+ "bytes",
  "dioxus-native",
  "futures",
  "jiff",
+ "redb",
  "rho-agent-hosts",
  "rho-db",
  "rho-dealer",
  "rho-ledger",
+ "senax-encoder",
  "tokio",
  "tracing",
 ]
@@ -15423,11 +15439,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "anyrender",
+ "async-channel 2.5.0",
  "blitz-dom",
  "blitz-traits",
  "clap",
  "color",
  "dioxus-native",
+ "dirs 7.0.0",
  "futures",
  "keyboard-types",
  "kurbo",
@@ -15437,6 +15455,8 @@ dependencies = [
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
+ "rho-browser",
+ "rho-browser-wayland",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -15451,6 +15471,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
