@@ -30,7 +30,9 @@
 //! are the frame's in `NOR` and `INS`.
 //!
 //! Mode: each screen has its own [`Here::mode`]. The screen sets `Insert`
-//! when it starts typing and focuses what types; `escape` sets `Normal`.
+//! when it starts typing and focuses what types; `escape` sets `Normal`
+//! unless the screen's keys answer it first (a desktop's drawing goes
+//! back to live).
 //! Whenever the screen in view is in `Normal`, the frame holds the focus
 //! on its root, so a screen that ends its own typing (a send) only sets
 //! `Normal`.

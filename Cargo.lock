@@ -16278,6 +16278,7 @@ dependencies = [
  "jiff",
  "rho-agent-hosts",
  "rho-agent-types",
+ "rho-agents-client",
  "rho-chat",
  "rho-db",
  "rho-dealer",
