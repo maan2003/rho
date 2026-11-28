@@ -42,7 +42,7 @@ use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::store::FrameSummary;
 use rho_agents_client::work_name::WorkName;
 use rho_agents_client::{AgentMap, Heard, now_ms};
-use rho_chat::ui::{ChatSystem, Event as MailEvent, MailAudience, Participant};
+use rho_chat::ui::{ChatSystem, Event as MailEvent, Participant};
 use rho_chat::{AgentRef, ThreadId};
 use rho_desktop_client::protocol::DesktopSession;
 use rho_desktop_client::stream::{DesktopStreams, DesktopsEvent};
@@ -58,7 +58,7 @@ use rho_window::style::StyleClass;
 use surface::TranscriptSurface;
 
 use crate::agent_view::{AgentModel, AgentModelEvent};
-use crate::render::{self, Label, Labels};
+use crate::render::{Label, Labels};
 use crate::transcript::{TranscriptFrame, Transcripts};
 use crate::usage::{OPEN_USAGE, Request, Usage, UsageChart, UsageMoved, UsageSurface};
 
@@ -483,18 +483,7 @@ impl AgentsSystem {
             && let Some(endpoint) = endpoint
         {
             for ((id, version), written) in mail.written_mail(endpoint, &writes) {
-                let verb = match written.audience {
-                    MailAudience::System => "reported",
-                    MailAudience::User => "wrote to you",
-                    MailAudience::Agent => "wrote to an agent",
-                };
-                let words = render::preview(&written.words);
-                let caption = if words.is_empty() {
-                    verb.to_owned()
-                } else {
-                    format!("{verb}: \"{words}\"")
-                };
-                labels.insert(Label::Write(id, version), caption);
+                labels.insert(Label::Write(id, version), written.caption());
             }
         }
         labels

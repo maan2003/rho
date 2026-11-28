@@ -2,21 +2,35 @@
 //! it opens the database, loads the fonts, lists the systems, and hands
 //! them to the frame (`rho-gui-frame`), which attaches the hosts.
 
+mod application;
+#[cfg(test)]
+mod command_ranking;
 mod fonts;
+mod idle;
 mod renderer;
+mod settings;
+mod telemetry;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use clap::Parser;
+use blitz_traits::shell::ShellProvider;
+use clap::{Parser, Subcommand};
 use dioxus_native::prelude::*;
 use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
+use futures::channel::oneshot;
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
-use rho_gui_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
+use rho_gui_frame::{Address, DESK, FrameView, Start, use_frame_root};
 use tracing_subscriber::EnvFilter;
+
+use crate::application::{Claim, Service};
+
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[derive(Parser)]
 #[command(name = "rho-gui", about = "The rho window, drawn by Blitz")]
@@ -31,6 +45,39 @@ struct Args {
     /// Rho executable on SSH hosts.
     #[arg(long, value_name = "PATH", default_value = "rho")]
     remote_rho: String,
+
+    /// A pairing link (`rho://…`, which `rho` prints on the host) to name,
+    /// attach and pair with. With a rho-gui already running, it goes to that
+    /// one.
+    #[arg(value_name = "LINK")]
+    link: Option<String>,
+
+    /// Write a Dial9 CPU profile of the whole run on exit, with each frame's
+    /// resolve and paint and the events and polls between frames on its
+    /// timeline, and the frames as JSON beside it.
+    #[arg(long, value_name = "FILE")]
+    cpu_profile: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Read the client-only action journal.
+    Journal {
+        #[command(subcommand)]
+        command: JournalCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum JournalCommand {
+    /// Print faithful JSONL records after the GUI has exited.
+    Dump {
+        #[arg(long)]
+        kind: Option<String>,
+    },
 }
 
 /// The window's Wayland app_id, which names its desktop entry.
@@ -43,12 +90,27 @@ thread_local! {
     /// The window's fonts and tokens, for the islands in messages; set and
     /// taken as [`START`] is.
     static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };
+    /// What the desktop asks of this rho-gui, with the link it was started
+    /// with first; set and taken as [`START`] is. With no session bus there
+    /// is none, and the link is [`LINK`].
+    static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
+    static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Says which termination signal came; set and taken as [`START`] is.
+    static QUIT: RefCell<Option<oneshot::Receiver<&'static str>>> = const { RefCell::new(None) };
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
     static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
 }
 
 fn main() {
+    // The browser starts this binary as its extension's native host.
+    if rho_browser::native_host::is_invocation(&std::env::args().collect::<Vec<_>>()) {
+        if let Err(error) = rho_browser::native_host::run() {
+            eprintln!("rho browser native host: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -60,46 +122,102 @@ fn main() {
     }
 }
 
-/// The window's own database. The one the gpui rho-gui kept, under the
-/// state directory's `rho`, stays where it was, untouched.
+/// The client's state: one database, the one every rho-gui before this
+/// one kept too.
 fn state_dir() -> Result<PathBuf> {
     let base = dirs::state_dir().context("state directory not available")?;
-    Ok(base.join("rho-gui"))
+    Ok(base.join("rho"))
 }
 
 fn run() -> Result<()> {
     let args = Args::parse();
+    let state_dir = state_dir()?;
+    if let Some(Command::Journal {
+        command: JournalCommand::Dump { kind },
+    }) = &args.command
+    {
+        return rho_journal::dump(&state_dir, kind.as_deref(), std::io::stdout().lock());
+    }
+    // The name before the database: a second rho-gui hands its link (or, with
+    // none, asks to be brought forward) to the one that runs, and one that is
+    // starting already gets what is asked of it meanwhile.
+    match application::claim(args.link.clone()) {
+        Ok(Claim::Ours(service)) => SERVICE.with(|slot| *slot.borrow_mut() = Some(service)),
+        Ok(Claim::HandedOff) => return Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, "no {} on the session bus; links from elsewhere cannot reach this rho-gui", application::NAME);
+            LINK.with(|slot| *slot.borrow_mut() = args.link.clone());
+        }
+    }
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .map_err(|_| anyhow::anyhow!("failed to install the AWS-LC rustls crypto provider"))?;
     }
-    let db = rho_db::client::open_shared(&state_dir()?).context("open the client database")?;
+    // Opened before anything else: the hosts to attach are in it, and
+    // everything that keeps a cache is handed it now. A second rho stops
+    // at the door rather than running on with none of its own state.
+    let db = rho_db::client::open_shared(&state_dir).context("open the client database")?;
+    if let Err(error) = rho_journal::init(db.clone()) {
+        tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
+    }
+    idle::watch();
     rho_agent_hosts::fido::init(db.clone());
+    if let Err(error) = rho_agents_client::cache::init(db.clone()) {
+        tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");
+    }
+    rho_agents_client::cache::set_state_dir(state_dir);
     let hosts = host_specs(&args, &db)?;
     rho_agent_hosts::saved::save(&db, &hosts);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
+    let (quit, quitting) = oneshot::channel();
+    runtime.spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut terminate), Ok(mut interrupt)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            tracing::error!("failed to register the termination signal handlers");
+            return;
+        };
+        let signal = tokio::select! {
+            _ = terminate.recv() => "SIGTERM",
+            _ = interrupt.recv() => "SIGINT",
+        };
+        let _ = quit.send(signal);
+    });
+    QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
+    let telemetry = telemetry::start(args.cpu_profile.clone())?;
     let renderer = renderer::choose()?;
-    let (font_ctx, font) = fonts::load()?;
-    let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
+    let settings = settings::load()?;
+    let (font_ctx, font) = fonts::load(&settings)?;
+    let look = IslandLook::new(
+        font_ctx.clone(),
+        &font.family,
+        font.weight,
+        settings.theme.tokens(),
+    );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
-            db,
+            db: db.clone(),
             runtime: runtime.handle().clone(),
             systems: vec![
                 rho_gui_chat::make,
                 rho_gui_desk::make,
                 rho_gui_raw::make,
+                rho_gui_agents::make,
                 rho_gui_notes::make,
+                telemetry::make,
             ],
             hosts,
             first: Address::new(DESK, ""),
             font,
+            theme: settings.theme,
         })
     });
     // Wayland compositors find the launcher icon by matching the app_id
@@ -124,6 +242,19 @@ fn run() -> Result<()> {
     // Before the runtime goes: a host still waiting out a reconnect delay
     // would otherwise be polled into the runtime's shutdown.
     rho_agent_hosts::connection::close();
+    rho_journal::flush();
+    rho_agents_client::cache::close();
+    if let Err(error) = telemetry.finish() {
+        eprintln!("rho-gui: {error:#}");
+    }
+    // The window is gone and everything it ran has written what it keeps.
+    // Settled, the file opens at once on the next start instead of being
+    // repaired as after a crash. Its write lock is never let go, so
+    // nothing still running on another thread commits after it.
+    let closed = runtime
+        .block_on(db.settle())
+        .context("close the client database")?;
+    std::mem::forget(closed);
     drop(runtime);
     Ok(())
 }
@@ -138,11 +269,38 @@ fn app() -> Element {
             .with(|fonts| fonts.borrow_mut().take())
             .expect("main sets the fonts before the window opens")
     });
-    use_frame_root(|| {
+    let frame = use_frame_root(|| {
         START
             .with(|start| start.borrow_mut().take())
             .expect("main sets the start before the window opens")
     });
+    let window = dioxus_native::use_window();
+    // A termination signal closes the window as the user would, so what
+    // follows it in `run` settles the database.
+    use_hook(|| {
+        let quitting = QUIT.with(|slot| slot.borrow_mut().take());
+        let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        if let (Some(quitting), Some(shell)) = (quitting, shell) {
+            spawn(async move {
+                if let Ok(signal) = quitting.await {
+                    tracing::info!(signal, "termination signal received; quitting");
+                    shell.request_window_close();
+                }
+            });
+        }
+    });
+    use_hook(
+        move || match SERVICE.with(|slot| slot.borrow_mut().take()) {
+            Some(service) => {
+                spawn(application::serve(service, frame, window));
+            }
+            None => {
+                if let Some(link) = LINK.with(|slot| slot.borrow_mut().take()) {
+                    application::open(frame, link);
+                }
+            }
+        },
+    );
     rsx! { FrameView {} }
 }
 

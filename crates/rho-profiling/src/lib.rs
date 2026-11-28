@@ -33,37 +33,31 @@ pub struct CpuProfiler {
     recorder: Recorder,
 }
 
-/// A GPUI frame span to place on the same monotonic timeline as CPU samples.
-pub struct GpuiFrameSpan {
-    pub kind: GpuiFrameSpanKind,
+/// What the GUI was doing over a span of time, placed on the same
+/// monotonic timeline as the CPU samples.
+pub struct GuiSpan {
+    pub kind: GuiSpanKind,
     pub start: Instant,
     pub end: Instant,
+    /// The thread the work ran on, so it lands on that thread's samples.
     pub tid: u64,
+    /// Which frame it belongs to, counted from the start; the event or
+    /// poll that asked for a frame carries that frame's number.
     pub frame: u64,
-    pub window: u64,
-    pub invalidations: u64,
 }
 
-pub enum GpuiFrameSpanKind {
-    Latency,
-    Draw,
-}
-
-pub struct EditorStageSpan {
-    pub kind: u64,
-    pub start: Instant,
-    pub end: Instant,
-    pub tid: u64,
-    pub input_edits: u64,
-    pub input_start: u64,
-    pub input_rows: u64,
-    pub output_edits: u64,
-    pub output_start: u64,
-    pub output_rows: u64,
-    pub old_rows: u64,
-    pub new_rows: u64,
-    pub pending_batches: u64,
-    pub flags: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuiSpanKind {
+    /// From what asked for a frame to the frame's end.
+    Latency = 0,
+    /// Resolving the document: styles and layout.
+    Resolve = 1,
+    /// Painting the resolved document.
+    Paint = 2,
+    /// Handling one window event.
+    Event = 3,
+    /// Polling the document.
+    Poll = 4,
 }
 
 #[derive(TraceEvent)]
@@ -74,44 +68,14 @@ struct RhoProfileSession {
 }
 
 #[derive(TraceEvent)]
-struct RhoGpuiLatencyV1 {
+struct RhoGuiSpanV1 {
     #[traceevent(timestamp)]
     timestamp_ns: u64,
     duration_ns: u64,
     tid: u64,
-    frame: u64,
-    window: u64,
-    invalidations: u64,
-}
-
-#[derive(TraceEvent)]
-struct RhoGpuiDrawV1 {
-    #[traceevent(timestamp)]
-    timestamp_ns: u64,
-    duration_ns: u64,
-    tid: u64,
-    frame: u64,
-    window: u64,
-    invalidations: u64,
-}
-
-#[derive(TraceEvent)]
-struct RhoEditorStageV1 {
-    #[traceevent(timestamp)]
-    timestamp_ns: u64,
-    duration_ns: u64,
-    tid: u64,
+    /// A [`GuiSpanKind`].
     kind: u64,
-    input_edits: u64,
-    input_start: u64,
-    input_rows: u64,
-    output_edits: u64,
-    output_start: u64,
-    output_rows: u64,
-    old_rows: u64,
-    new_rows: u64,
-    pending_batches: u64,
-    flags: u64,
+    frame: u64,
 }
 
 /// The newest rolling segments a running profiler has on disk, oldest first.
@@ -309,61 +273,20 @@ impl CpuProfiler {
     }
 
     pub fn finish(self) -> anyhow::Result<PathBuf> {
-        self.finish_with_gpui_spans([])
-    }
-
-    pub fn finish_with_gpui_spans(
-        self,
-        spans: impl IntoIterator<Item = GpuiFrameSpan>,
-    ) -> anyhow::Result<PathBuf> {
-        self.finish_with_gui_spans(spans, [])
+        self.finish_with_gui_spans([])
     }
 
     pub fn finish_with_gui_spans(
         self,
-        frame_spans: impl IntoIterator<Item = GpuiFrameSpan>,
-        editor_spans: impl IntoIterator<Item = EditorStageSpan>,
+        spans: impl IntoIterator<Item = GuiSpan>,
     ) -> anyhow::Result<PathBuf> {
-        for span in frame_spans {
-            let timestamp_ns = instant_ns(span.start, self.start_instant, self.start_monotonic_ns);
-            let duration_ns = duration_ns(span.end.saturating_duration_since(span.start));
-            match span.kind {
-                GpuiFrameSpanKind::Latency => {
-                    self.recorder.handle().record_event(RhoGpuiLatencyV1 {
-                        timestamp_ns,
-                        duration_ns,
-                        tid: span.tid,
-                        frame: span.frame,
-                        window: span.window,
-                        invalidations: span.invalidations,
-                    })
-                }
-                GpuiFrameSpanKind::Draw => self.recorder.handle().record_event(RhoGpuiDrawV1 {
-                    timestamp_ns,
-                    duration_ns,
-                    tid: span.tid,
-                    frame: span.frame,
-                    window: span.window,
-                    invalidations: span.invalidations,
-                }),
-            }
-        }
-        for span in editor_spans {
-            self.recorder.handle().record_event(RhoEditorStageV1 {
+        for span in spans {
+            self.recorder.handle().record_event(RhoGuiSpanV1 {
                 timestamp_ns: instant_ns(span.start, self.start_instant, self.start_monotonic_ns),
                 duration_ns: duration_ns(span.end.saturating_duration_since(span.start)),
                 tid: span.tid,
-                kind: span.kind,
-                input_edits: span.input_edits,
-                input_start: span.input_start,
-                input_rows: span.input_rows,
-                output_edits: span.output_edits,
-                output_start: span.output_start,
-                output_rows: span.output_rows,
-                old_rows: span.old_rows,
-                new_rows: span.new_rows,
-                pending_batches: span.pending_batches,
-                flags: span.flags,
+                kind: span.kind as u64,
+                frame: span.frame,
             });
         }
         self.recorder.graceful_shutdown(Duration::from_secs(30));
@@ -475,6 +398,8 @@ fn absolute_path(path: PathBuf) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     /// Dial9 runs one recorder per process, so the tests that start one take
     /// turns.
     static RECORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -494,36 +419,36 @@ mod tests {
         }
         let span_start = std::time::Instant::now();
         let output = profiler
-            .finish_with_gui_spans(
-                [super::GpuiFrameSpan {
-                    kind: super::GpuiFrameSpanKind::Draw,
-                    start: span_start,
-                    end: span_start + std::time::Duration::from_millis(1),
-                    tid: super::current_tid(),
-                    frame: 1,
-                    window: 2,
-                    invalidations: 3,
-                }],
-                [super::EditorStageSpan {
-                    kind: 5,
-                    start: span_start,
-                    end: span_start + std::time::Duration::from_millis(2),
-                    tid: super::current_tid(),
-                    input_edits: 1,
-                    input_start: 172,
-                    input_rows: 1,
-                    output_edits: 1,
-                    output_start: 0,
-                    output_rows: 173,
-                    old_rows: 172,
-                    new_rows: 173,
-                    pending_batches: 1,
-                    flags: 0,
-                }],
-            )
+            .finish_with_gui_spans([super::GuiSpan {
+                kind: super::GuiSpanKind::Paint,
+                start: span_start,
+                end: span_start + std::time::Duration::from_millis(1),
+                tid: super::current_tid(),
+                frame: 7,
+            }])
             .unwrap();
         assert_eq!(output, directory.path().join("cpu.0.bin.gz"));
-        assert!(std::fs::metadata(output).unwrap().len() > 0);
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&output).unwrap())
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let mut spans = Vec::new();
+        dial9_trace_format::decoder::Decoder::new(&bytes)
+            .unwrap()
+            .for_each_event(|event| {
+                if event.name == "RhoGuiSpanV1" {
+                    let fields: std::collections::HashMap<_, _> = event
+                        .field_names()
+                        .zip(event.fields.iter().cloned())
+                        .collect();
+                    spans.push(format!(
+                        "{:?} {:?} {:?}",
+                        fields["kind"], fields["frame"], fields["duration_ns"]
+                    ));
+                }
+            })
+            .unwrap();
+        assert_eq!(spans, ["Varint(2) Varint(7) Varint(1000000)"]);
     }
 
     /// A freeze is recorded in the segment still being written, because the

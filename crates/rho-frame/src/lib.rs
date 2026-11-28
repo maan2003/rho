@@ -55,7 +55,6 @@ pub mod thread;
 mod waiting;
 pub use command::{Command, Spelling};
 pub use commands::rank_spellings;
-pub use deal::dealer_policy_snapshot;
 pub use frame::{CardInspection, Frame, Point};
 pub use hosts::OnHost;
 pub use keys::normal_contexts;

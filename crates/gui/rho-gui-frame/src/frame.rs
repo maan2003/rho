@@ -10,6 +10,7 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
+use jiff::Timestamp;
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
@@ -20,7 +21,7 @@ use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Found, Make, System};
-use crate::{Address, Mode};
+use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
 pub const DESK: &str = "desk";
@@ -39,10 +40,12 @@ pub struct Start {
     /// Every system, in the order the frame asks them.
     pub systems: Vec<Make>,
     pub hosts: Vec<HostSpec>,
-    /// The place in view at first.
+    /// The place in view when this device kept none to return to.
     pub first: Address,
     /// The user's font.
     pub font: Font,
+    /// The user's theme.
+    pub theme: Theme,
 }
 
 /// The font everything is set in: the family the user chose, at the
@@ -69,6 +72,13 @@ struct Shared {
     runtime: tokio::runtime::Handle,
     root: Option<Rc<MountedData>>,
     font: Font,
+    theme: Theme,
+    /// The window's shell, for the clipboard; none in a test.
+    shell: Option<crate::hosts::Shell>,
+    /// Writes down where the user is, for the next start.
+    place: place::Writer,
+    /// The commands run last, by name, most recent first.
+    ran: Vec<String>,
 }
 
 /// The prompt while it is open.
@@ -104,8 +114,10 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let start = start();
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
         let (attention, mut ledger_events) = Attention::open(start.db.clone());
+        let place = place::Writer::spawn(start.db.clone());
+        let ran = place::ran(&start.db);
         let frame = Frame {
-            recent: Signal::new(vec![start.first]),
+            recent: Signal::new(Vec::new()),
             echo: Signal::new(None),
             echoes: Signal::new(0),
             asking: Signal::new(None),
@@ -121,12 +133,22 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 runtime: start.runtime,
                 root: None,
                 font: start.font,
+                theme: start.theme,
+                shell: try_consume_context::<crate::hosts::Shell>(),
+                ran,
+                place,
             })),
         };
         provide_context(frame);
-        frame.keep_heres();
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
         frame.shared.read().borrow_mut().systems = systems;
+        let places = place::load(&frame.db(), start.first, Timestamp::now(), |address| {
+            frame.system_of(address).is_some()
+        });
+        let mut recent = frame.recent;
+        recent.set(places);
+        frame.keep_heres();
+        crate::pairing::ask_first(frame);
         for spec in start.hosts {
             frame.attach(spec);
         }
@@ -169,6 +191,12 @@ impl Frame {
     /// a private reply about a message, is read there: that screen opens
     /// with [`Here::at`] on the line.
     pub fn open(&self, address: Address) {
+        if self
+            .system_of(&address)
+            .is_some_and(|system| system.visit(&address))
+        {
+            return;
+        }
         let about = self.attention.peek().marks.get(&address).about.clone();
         if let Some(about) = about
             && let Some(screen) = self
@@ -193,6 +221,7 @@ impl Frame {
             recent.insert(0, address);
         });
         self.keep_heres();
+        self.keep_place();
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
@@ -207,6 +236,31 @@ impl Frame {
             }
         });
         self.keep_heres();
+        self.keep_place();
+    }
+
+    /// Closes `address` wherever it is among the places, in view or not
+    /// (a page whose tab went away); with nothing left, the desk.
+    pub fn close_place(&self, address: &Address) {
+        let mut recent = self.recent;
+        recent.with_mut(|recent| {
+            recent.retain(|held| held != address);
+            if recent.is_empty() {
+                recent.push(Address::new(DESK, ""));
+            }
+        });
+        self.keep_heres();
+        self.keep_place();
+    }
+
+    /// Writes the places down, for the next start.
+    fn keep_place(&self) {
+        let places = self.recent.peek().clone();
+        self.shared
+            .read()
+            .borrow()
+            .place
+            .write(place::Write::Places(places));
     }
 
     /// Makes the screen of every kept place that has none, and gives back
@@ -380,6 +434,53 @@ impl Frame {
         drop(shared);
         let mut hosts = self.hosts;
         hosts.set(views);
+        self.save_hosts();
+    }
+
+    /// Lets `host` go: every system forgets what it held of it, and the
+    /// next start does not attach it. Drafts and unsent messages stay.
+    pub fn detach(&self, host: HostId) {
+        for system in self.systems() {
+            system.detached(host);
+        }
+        let views = {
+            let shared = self.shared.read();
+            let mut shared = shared.borrow_mut();
+            shared.hosts.detach(host);
+            shared.links.remove(&host);
+            views(&shared.hosts)
+        };
+        let mut hosts = self.hosts;
+        hosts.set(views);
+        self.save_hosts();
+    }
+
+    /// Dials an away host now instead of at its next try.
+    pub(crate) fn dial_again(&self, host: HostId) {
+        if let Some(connection) = self.shared.read().borrow().hosts.connection(host) {
+            connection.retry_now();
+        }
+    }
+
+    /// Whether a prompt has the keys.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking.peek().is_some()
+    }
+
+    pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
+        self.shared.read().borrow().shell.clone()
+    }
+
+    /// Writes the attached set down, so the next start attaches the same
+    /// hosts in the same order.
+    fn save_hosts(&self) {
+        rho_agent_hosts::saved::save(&self.db(), &self.specs());
+    }
+
+    /// The host the screen in view lives on, by the system that holds it.
+    pub(crate) fn host_here(&self) -> Option<HostId> {
+        let here = self.here()?;
+        self.system_of(&here)?.host(&here)
     }
 
     /// The attached hosts, as they would be attached again.
@@ -396,6 +497,10 @@ impl Frame {
             .collect()
     }
 
+    fn host_name(&self, host: HostId) -> String {
+        self.shared.read().borrow().hosts.host_label(host)
+    }
+
     fn host_event(&self, HostEvent { host, event }: HostEvent) {
         let status = match event {
             ConnEvent::Ready | ConnEvent::Recovered => HostStatus::Online,
@@ -406,12 +511,24 @@ impl Frame {
                 return;
             }
             ConnEvent::ServerError(message) => {
-                tracing::warn!(%host, %message, "the host reported an error");
+                self.echo(format!("{}: {message}", self.host_name(host)));
                 return;
             }
             ConnEvent::Recovering(elapsed) => HostStatus::Recovering(elapsed),
-            ConnEvent::Disconnected(reason) => HostStatus::Disconnected(reason),
-            ConnEvent::Unenrolled { command } => HostStatus::Unenrolled(command),
+            ConnEvent::Disconnected(reason) => {
+                // Away is an everyday state: said once, calmly.
+                self.echo(format!("{} away · {reason}", self.host_name(host)));
+                HostStatus::Disconnected(reason)
+            }
+            ConnEvent::Unenrolled { command } => {
+                let status = HostStatus::Unenrolled(command);
+                self.echo(format!(
+                    "{}: {}",
+                    self.host_name(host),
+                    rho_agent_hosts::hosts::status_words(&status)
+                ));
+                status
+            }
         };
         let views = {
             let shared = self.shared.read();
@@ -477,6 +594,11 @@ impl Frame {
         self.refocus();
     }
 
+    /// The theme the window is drawn in.
+    pub fn theme(&self) -> Theme {
+        self.shared.read().borrow().theme
+    }
+
     /// The rules the document is drawn with: the font, then every
     /// system's.
     pub(crate) fn css(&self) -> String {
@@ -516,6 +638,9 @@ impl Frame {
     /// Every command: the window's, each system's, and the screen's.
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = own_commands();
+        commands.extend(crate::hosts::commands(*self));
+        commands.extend(crate::devices::commands());
+        commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
         }
@@ -525,13 +650,16 @@ impl Frame {
         commands
     }
 
-    fn run_named(&self, name: &str) {
+    /// Runs the command spelled `name` with `argument` typed after it, as
+    /// `:` would: how a screen runs another system's command, such as chat
+    /// opening a link with `open page`.
+    pub fn run_named(&self, name: &str, argument: Option<String>) {
         match self
             .commands()
             .into_iter()
             .find(|command| command.spelling.name == name)
         {
-            Some(command) => (command.run)(*self, Via::Keys, None),
+            Some(command) => self.run(&command, Via::Keys, argument),
             None => self.echo(format!("nothing here runs `{name}`")),
         }
     }
@@ -541,6 +669,11 @@ impl Frame {
         // What a slow key is measured from
         // (`RUST_LOG=rho_gui_frame::keys=trace`).
         tracing::trace!(target: "rho_gui_frame::keys", key = ?event.key(), "key");
+        self.shared
+            .read()
+            .borrow()
+            .place
+            .write(place::Write::Input(Timestamp::now()));
         if self.asking.peek().is_some() {
             self.prompt_key(event);
             event.prevent_default();
@@ -555,10 +688,18 @@ impl Frame {
         }
         match route {
             Route::Screen => {
-                let keyed = self
-                    .behaviour()
-                    .keys
-                    .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode));
+                let keys = self.behaviour().keys;
+                let Some(keys) = keys else {
+                    // The screen just opened and has not said how it takes
+                    // keys: it gets this one when it does.
+                    if let Some(here) = self.current() {
+                        here.hold(event.data());
+                        event.prevent_default();
+                        event.stop_propagation();
+                    }
+                    return;
+                };
+                let keyed = keys(&event.data(), mode);
                 if keyed == crate::Keyed::Handled {
                     event.prevent_default();
                     event.stop_propagation();
@@ -573,18 +714,18 @@ impl Frame {
                     .into_iter()
                     .find(|command| command.chord() == Some(key.as_str()));
                 match command {
-                    Some(command) => (command.run)(*self, Via::Keys, None),
+                    Some(command) => self.run(&command, Via::Keys, None),
                     None => self.echo(format!("space {key} does nothing here")),
                 }
             }
             Route::Places => self.places(),
             Route::Commands => self.commands_prompt(""),
             Route::Close => self.close(),
-            Route::Deal => self.run_named(DEAL_NEXT.name),
-            Route::NewThread => self.run_named(NEW_THREAD.name),
+            Route::Deal => self.run_named(DEAL_NEXT.name, None),
+            Route::NewThread => self.run_named(NEW_THREAD.name, None),
             Route::CloseAndDeal => {
                 self.close();
-                self.run_named(DEAL_NEXT.name);
+                self.run_named(DEAL_NEXT.name, None);
             }
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);
@@ -598,11 +739,15 @@ impl Frame {
             Route::Normal => {
                 // A screen may give `escape` a meaning of its own in `NOR`
                 // (a desktop's drawing goes back to live); only when it
-                // passes does the frame go to `NOR`.
-                let keyed = self
-                    .behaviour()
-                    .keys
-                    .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode));
+                // passes does the frame go to `NOR`. In `INS` escape is the
+                // frame's alone: a terminal would hand it to its shell.
+                let keyed = match mode {
+                    Mode::Normal => self
+                        .behaviour()
+                        .keys
+                        .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode)),
+                    Mode::Insert => crate::Keyed::Passed,
+                };
                 if keyed == crate::Keyed::Handled {
                     event.prevent_default();
                     event.stop_propagation();
@@ -666,7 +811,7 @@ impl Frame {
             rows.into_iter().map(|(_, answer)| answer).collect()
         };
         self.ask(Prompt::new(
-            "go to",
+            "places:",
             answers,
             move |frame, line, answer| match answer.and_then(|answer| Address::parse(&answer.key)) {
                 Some(address) => frame.open(address),
@@ -676,49 +821,59 @@ impl Frame {
         ));
     }
 
+    /// Runs `command`, and keeps it among the commands run last, which an
+    /// empty `:` lists first.
+    fn run(&self, command: &Command, via: Via, argument: Option<String>) {
+        let name = command.spelling.name.to_owned();
+        {
+            let shared = self.shared.read();
+            let mut shared = shared.borrow_mut();
+            shared.ran.retain(|ran| *ran != name);
+            shared.ran.insert(0, name);
+            shared.ran.truncate(place::RAN_KEPT);
+            let ran = shared.ran.clone();
+            shared.place.write(place::Write::Commands(ran));
+        }
+        (command.run)(*self, via, argument);
+    }
+
     /// `:`: every command by name, starting from `line`.
     pub fn commands_prompt(&self, line: &str) {
         let commands = Rc::new(self.commands());
         let listed = commands.clone();
+        let ran = self.shared.read().borrow().ran.clone();
+        let rank = move |commands: &[Command], line: &str| {
+            let ranked: Vec<_> = commands
+                .iter()
+                .map(|command| ranking::Ranked {
+                    spelling: command.spelling,
+                    here: command.here,
+                    recent: ran.iter().position(|name| name == command.spelling.name),
+                })
+                .collect();
+            ranking::rank(&ranked, line)
+        };
+        let rank = Rc::new(rank);
+        let ranks = rank.clone();
         let answers = move |line: &str| -> Vec<Answer> {
-            let mut rows: Vec<(u32, usize)> = Vec::new();
-            for (index, command) in listed.iter().enumerate() {
-                let (words, _) = split_argument(command, line);
-                let name = matches(words, command.spelling.name).map(|score| score * 10);
-                let alias = command
-                    .spelling
-                    .aliases
-                    .iter()
-                    .filter_map(|(alias, weight)| {
-                        matches(words, alias).map(|score| score * u32::from(*weight))
-                    })
-                    .max();
-                if let Some(score) = name.max(alias) {
-                    rows.push((score * 2 + u32::from(command.here), index));
-                }
-            }
-            if line.trim().is_empty() {
-                rows = (0..listed.len()).map(|index| (0, index)).collect();
-            }
-            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-            rows.into_iter()
-                .map(|(_, index)| {
-                    let command = &listed[index];
-                    let word = match &command.target {
-                        Some(crate::Target::Shown(words) | crate::Target::Here(words)) => {
+            ranks(&listed, line)
+                .into_iter()
+                .map(|pick| {
+                    let command = &listed[pick.index];
+                    // The words given after the name, else what it acts on.
+                    let word = match (&pick.argument, &command.target) {
+                        (Some(argument), _) => argument.clone(),
+                        (None, Some(crate::Target::Shown(words) | crate::Target::Here(words))) => {
                             words.clone()
                         }
-                        Some(crate::Target::Pick(noun)) => format!("pick {noun}…"),
-                        None => String::new(),
+                        (None, Some(crate::Target::Pick(noun))) => format!("pick {noun}…"),
+                        (None, None) => String::new(),
                     };
-                    let keys = command
-                        .keys
-                        .map(|keys| format!("  {keys}"))
-                        .unwrap_or_default();
                     Answer {
                         text: command.spelling.name.to_owned(),
-                        word: format!("{word}{keys}"),
-                        key: index.to_string(),
+                        word,
+                        keys: command.keys.unwrap_or_default().to_owned(),
+                        key: pick.index.to_string(),
                     }
                 })
                 .collect()
@@ -732,8 +887,12 @@ impl Frame {
                     frame.echo("no match");
                     return;
                 };
-                let (_, argument) = split_argument(command, &line);
-                (command.run)(frame, Via::Commands, argument);
+                let index = commands.iter().position(|held| std::ptr::eq(held, command));
+                let argument = rank(&commands, &line)
+                    .into_iter()
+                    .find(|pick| Some(pick.index) == index)
+                    .and_then(|pick| pick.argument);
+                frame.run(command, Via::Commands, argument);
             })
             .line(line),
         );
@@ -750,10 +909,16 @@ impl Frame {
         match event.key() {
             Key::Named(NamedKey::Escape) => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Character(c) if ctrl && c == "g" => {
                 asking.set(None);
+                if let Some(cancel) = &open.prompt.cancel {
+                    cancel(*self);
+                }
                 return;
             }
             Key::Named(NamedKey::Enter) => {
@@ -770,7 +935,13 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = format!("{} ", answer.text);
+                    open.line = if open.prompt.completes_last_word {
+                        let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
+                        format!("{}{} ", &open.line[..kept], answer.text)
+                    } else {
+                        format!("{} ", answer.text)
+                    };
+                    open.chosen = 0;
                 }
             }
             Key::Named(NamedKey::Backspace) => {
@@ -801,6 +972,7 @@ fn place_answer(address: &Address, title: String, word: String) -> Answer {
     Answer {
         text: title,
         word,
+        keys: String::new(),
         key: address.key().to_owned(),
     }
 }
@@ -815,25 +987,6 @@ fn next(at: usize, count: usize, by: isize) -> usize {
 fn delete_word(line: &mut String) {
     let kept = line.trim_end().rfind(' ').map_or(0, |at| at + 1);
     line.truncate(kept);
-}
-
-/// The words of `line` that name `command`, and those after its name,
-/// which only a command that takes an argument gets.
-fn split_argument<'a>(command: &Command, line: &'a str) -> (&'a str, Option<String>) {
-    let name = command.spelling.name;
-    match line
-        .strip_prefix(name)
-        .and_then(|rest| rest.strip_prefix(' '))
-    {
-        Some(rest) if command.spelling.argument.is_some() => {
-            let rest = rest.trim();
-            (
-                &line[..name.len()],
-                (!rest.is_empty()).then(|| rest.to_owned()),
-            )
-        }
-        _ => (line, None),
-    }
 }
 
 /// How well `query` finds `words`: every typed word must be in it. A
@@ -865,23 +1018,28 @@ pub(crate) fn matches(query: &str, words: &str) -> Option<u32> {
 
 pub static OPEN_PLACES: Spelling = Spelling {
     name: "open places",
-    aliases: &[("go", 6), ("find", 5), ("switch", 4)],
+    aliases: &[
+        ("places", 9),
+        ("go to", 7),
+        ("find place", 6),
+        ("switch to", 5),
+    ],
     argument: None,
 };
 pub static CLOSE_SCREEN: Spelling = Spelling {
     name: "close screen",
-    aliases: &[("quit screen", 4), ("back", 3)],
+    aliases: &[("close", 9), ("close page", 6)],
     argument: None,
 };
 pub static OPEN_DESK: Spelling = Spelling {
     name: "open desk",
-    aliases: &[("home", 5), ("cards", 4)],
+    aliases: &[("desk", 9), ("home", 6), ("what waits", 5)],
     argument: None,
 };
 /// Spelled here so `space j` finds it; the system that deals lists it.
 pub static DEAL_NEXT: Spelling = Spelling {
     name: "deal next",
-    aliases: &[("next", 7), ("deal", 9)],
+    aliases: &[("deal", 9), ("next card", 8), ("next", 6), ("skip", 5)],
     argument: None,
 };
 
@@ -892,6 +1050,22 @@ pub static NEW_THREAD: Spelling = Spelling {
     aliases: &[("idea", 6), ("write", 4)],
     argument: None,
 };
+
+/// Every command the frame spells, for a test that ranks all systems' together.
+pub static SPELLINGS: &[&Spelling] = &[
+    &OPEN_PLACES,
+    &CLOSE_SCREEN,
+    &OPEN_DESK,
+    &DEAL_NEXT,
+    &NEW_THREAD,
+    &crate::hosts::ATTACH_HOST,
+    &crate::hosts::DETACH_HOST,
+    &crate::hosts::LIST_HOSTS,
+    &crate::devices::LIST_DEVICES,
+    &crate::devices::REVOKE_DEVICE,
+    &crate::pairing::PAIR_DEVICE,
+    &crate::pairing::SHOW_SECRET_PHRASE,
+];
 
 fn own_commands() -> Vec<Command> {
     vec![
@@ -911,30 +1085,6 @@ mod tests {
         assert_eq!(matches("agent", "stop agent"), Some(2));
         assert_eq!(matches("agent stop", "stop agent"), Some(1));
         assert_eq!(matches("agent go", "stop agent"), None);
-    }
-
-    #[test]
-    fn only_a_command_that_takes_an_argument_gets_the_words_after_its_name() {
-        static SNOOZE: Spelling = Spelling {
-            name: "snooze thread",
-            aliases: &[],
-            argument: Some("until"),
-        };
-        let snooze = Command::new(&SNOOZE, |_, _, _| {});
-        assert_eq!(
-            split_argument(&snooze, "snooze thread 3h"),
-            ("snooze thread", Some("3h".into()))
-        );
-        assert_eq!(
-            split_argument(&snooze, "snooze thread "),
-            ("snooze thread", None)
-        );
-        assert_eq!(split_argument(&snooze, "snooze"), ("snooze", None));
-        let desk = Command::new(&OPEN_DESK, |_, _, _| {});
-        assert_eq!(
-            split_argument(&desk, "open desk now"),
-            ("open desk now", None)
-        );
     }
 
     #[test]

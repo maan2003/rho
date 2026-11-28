@@ -1,5 +1,4 @@
-use anyrender::WindowRenderer;
-use blitz_shell::{BlitzApplication, BlitzShellProxy, View};
+use blitz_shell::{BlitzApplication, BlitzShellProxy, ShellRenderer, View};
 use dioxus_history::{History, MemoryHistory};
 use dioxus_vdom::{ScopeId, provide_context};
 use std::rc::Rc;
@@ -37,7 +36,7 @@ pub enum DioxusNativeEvent {
     },
 }
 
-pub struct DioxusNativeApplication<Rend: WindowRenderer = DioxusNativeWindowRenderer> {
+pub struct DioxusNativeApplication<Rend: ShellRenderer = DioxusNativeWindowRenderer> {
     pending_window: Option<WindowConfig<Rend>>,
     inner: BlitzApplication<Rend>,
     event_handlers: Rc<WindowEventHandlers>,
@@ -55,7 +54,7 @@ struct DevtoolsShortcuts {
     pressed: Option<PhysicalKey>,
 }
 
-impl<Rend: WindowRenderer + Clone + 'static> DioxusNativeApplication<Rend> {
+impl<Rend: ShellRenderer + Clone + 'static> DioxusNativeApplication<Rend> {
     pub fn new(
         proxy: BlitzShellProxy,
         event_queue: std::sync::mpsc::Receiver<BlitzShellEvent>,
@@ -170,7 +169,7 @@ impl<Rend: WindowRenderer + Clone + 'static> DioxusNativeApplication<Rend> {
     }
 }
 
-impl<Rend: WindowRenderer + Clone + 'static> ApplicationHandler for DioxusNativeApplication<Rend> {
+impl<Rend: ShellRenderer + Clone + 'static> ApplicationHandler for DioxusNativeApplication<Rend> {
     #[cfg(target_os = "macos")]
     fn macos_handler(&mut self) -> Option<&mut dyn ApplicationHandlerExtMacOS> {
         self.inner.macos_handler()

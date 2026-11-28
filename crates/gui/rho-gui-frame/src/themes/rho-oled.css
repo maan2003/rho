@@ -1,0 +1,38 @@
+/* Rho OLED: the colours of the rho design tokens on true black, for an OLED
+   display, after the Rho OKSolar palette. */
+:root, .frame {
+  --reading-surface: #000000;
+  --reading-text: #c2bdad;
+  --title: #aaa69a;
+  --quiet: #77766c;
+  --attention: #aaa15f;
+  --lost: #b66f68;
+  --failed: #c0847c;
+  --answer: #738fa0;
+  --marked: #aaa45c;
+  --marked-bar: #777347;
+  --keys-in-motion: #777347;
+  --current-answer: #1b1c18;
+  --seam: #20211e;
+  --soft-divider: #171815;
+  --command-strip: #000000;
+  /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
+  --terminal-foreground: #c2bdad;
+  --terminal-background: #000000;
+  --terminal-black: #10110f;
+  --terminal-red: #b66f68;
+  --terminal-green: #83a47a;
+  --terminal-yellow: #aaa15f;
+  --terminal-blue: #738fa0;
+  --terminal-magenta: #9a7f99;
+  --terminal-cyan: #729d91;
+  --terminal-white: #bdb9aa;
+  --terminal-bright-black: #77766c;
+  --terminal-bright-red: #c0847c;
+  --terminal-bright-green: #9ab68c;
+  --terminal-bright-yellow: #bbb06c;
+  --terminal-bright-blue: #8ba4b0;
+  --terminal-bright-magenta: #ad95ab;
+  --terminal-bright-cyan: #8aafa3;
+  --terminal-bright-white: #d0cab8;
+}

@@ -2,17 +2,14 @@
 //! bar, and the prompt over a dimmed screen.
 
 use dioxus_native::prelude::*;
-use rho_agent_hosts::hosts::HostStatus;
+use rho_agent_hosts::hosts::{Reach, notice};
+use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
+use crate::pairing::UNPAIRED;
 use crate::{Address, Mode};
 
-/// The design tokens (`product/design.md`) as CSS custom properties. A
-/// screen styles itself with `var(--quiet)` and the rest, and an island
-/// (rho-gui-content) starts from them too, so the tokens have one home.
-pub const TOKENS: &str = include_str!("tokens.css");
-
-/// The frame's own rules, in the [`TOKENS`].
+/// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
 
 /// The whole window; the binary's root component renders it once, under
@@ -27,30 +24,44 @@ pub fn FrameView() -> Element {
     } else {
         "frame"
     };
-    let mode = frame.mode();
+    // A prompt types what it is given, so the mode says INS while one is
+    // open, as rho-gui's did.
+    let mode = if asking.is_some() {
+        Mode::Insert
+    } else {
+        frame.mode()
+    };
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "echo", "{echo}" } },
         None => {
-            let notices = frame
-                .hosts()
-                .into_iter()
-                .filter_map(|host| match host.status {
-                    HostStatus::Recovering(_) | HostStatus::Disconnected(_) => {
-                        Some((format!("{} away", host.name), "quiet"))
-                    }
-                    HostStatus::Unenrolled(_) => Some((format!("{} needs you", host.name), "lost")),
-                    HostStatus::Online | HostStatus::Connecting => None,
-                });
+            let needed = frame.host_here();
+            let hosts = frame.hosts();
+            let needed = hosts
+                .iter()
+                .find(|host| Some(host.id) == needed)
+                .map(|host| host.name.as_str());
+            let notices = notice(
+                hosts
+                    .iter()
+                    .map(|host| (host.name.as_str(), Reach::of(&host.status))),
+                needed,
+            )
+            .into_iter()
+            .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
+            let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             rsx! {
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
+                }
+                if unpaired {
+                    span { class: "quiet", "{UNPAIRED}" }
                 }
             }
         }
     };
     let css = use_hook(|| frame.css());
     rsx! {
-        style { {TOKENS} }
+        style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
         div {
@@ -69,15 +80,30 @@ pub fn FrameView() -> Element {
             if let Some(open) = asking {
                 div { class: "dim" }
                 div { class: "prompt",
-                    div { class: "line",
-                        span { class: "question", "{open.prompt.question} " }
-                        span { "{open.line}" }
-                        span { class: "caret" }
-                    }
-                    for (index, answer) in (open.prompt.answers)(&open.line).into_iter().enumerate() {
-                        div { class: if index == open.chosen { "answer chosen" } else { "answer" },
-                            span { "{answer.text}" }
-                            span { class: "word", "{answer.word}" }
+                    {
+                        let answers = (open.prompt.answers)(&open.line);
+                        let count = answers.len();
+                        let at = if count == 0 { 0 } else { open.chosen.min(count - 1) + 1 };
+                        // The rows shown keep the chosen one among them.
+                        let first = open.chosen.saturating_sub(SHOWN - 1);
+                        rsx! {
+                            div { class: "line",
+                                span { class: "question", "{open.prompt.question}" }
+                                span { "{open.line}" }
+                                span { class: "caret" }
+                                // Only a choice among rows is counted, as in
+                                // rho-gui: not a line typed whole.
+                                if count > 0 && !open.prompt.completes_last_word {
+                                    span { class: "count", "{at}/{count}" }
+                                }
+                            }
+                            for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
+                                div { class: if index == open.chosen { "answer chosen" } else { "answer" },
+                                    span { class: "text", "{answer.text}" }
+                                    span { class: "word", "{answer.word}" }
+                                    span { class: "keys", "{answer.keys}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -85,6 +111,9 @@ pub fn FrameView() -> Element {
         }
     }
 }
+
+/// How many answers the prompt shows at once, as rho-gui does.
+const SHOWN: usize = 8;
 
 /// One kept screen: its hold on the frame, and the system's component.
 #[component]

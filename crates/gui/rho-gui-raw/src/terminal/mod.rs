@@ -31,9 +31,9 @@ use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
 use rho_terminal::viewport::Viewport;
 
-use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
-
 use self::keys::Reading;
+use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
+use crate::theme::TerminalColors;
 
 /// Client-side scrollback retention; the host replays up to its own cap.
 const SCROLLBACK_LIMIT: usize = 8192;
@@ -148,20 +148,21 @@ pub fn TerminalPlace(
     terminal: u64,
     title: Option<String>,
 ) -> Element {
+    let frame = use_frame();
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the screen changes: the grid paints again.
     let generation = use_signal(|| 0u64);
     let mut mode = use_here().mode;
     // The clipboard: `ctrl-shift-v` asks for it, and it comes back to the
     // focused grid as a paste.
-    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
+    let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
     let here = use_screen({
         let shell = shell.clone();
         move || {
-        // The first `g` of `gg`, waiting for the second.
-        let after_g = std::cell::Cell::new(false);
-        Behaviour::new()
+            // The first `g` of `gg`, waiting for the second.
+            let after_g = std::cell::Cell::new(false);
+            Behaviour::new()
                 .card(|| CardHere::Inspected)
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {
@@ -188,7 +189,8 @@ pub fn TerminalPlace(
                             Keyed::Handled
                         }
                         Mode::Normal => {
-                            let Some(reading) = keys::reading(&key, modifiers, after_g.get()) else {
+                            let Some(reading) = keys::reading(&key, modifiers, after_g.get())
+                            else {
                                 after_g.set(false);
                                 return Keyed::Passed;
                             };
@@ -212,9 +214,10 @@ pub fn TerminalPlace(
         && !dialed.replace(true)
     {
         let dial = channel::open(link, agent.clone(), terminal, DIAL_SIZE.0, DIAL_SIZE.1);
+        let colors = TerminalColors::of(frame.theme());
         spawn(async move {
             match dial.await {
-                Ok(channel) => attached(channel, state, generation).await,
+                Ok(channel) => attached(channel, colors, state, generation).await,
                 Err(error) => state.set(State::Failed(format!("{error:#}"))),
             }
         });
@@ -232,7 +235,8 @@ pub fn TerminalPlace(
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
     use_effect(move || {
-        if here.shown() && mode() == Mode::Insert
+        if here.shown()
+            && mode() == Mode::Insert
             && let Some(guest) = guest()
         {
             spawn(async move {
@@ -283,7 +287,7 @@ pub fn TerminalPlace(
     }
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", "{heading}" }
+            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
             div { class: "raw-surface", {body} }
         }
     }
@@ -310,7 +314,12 @@ fn read(live: &mut Live, reading: Reading) {
 
 /// Shows an attached terminal and folds in what its host says, until the
 /// terminal exits or the stream ends.
-async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation: Signal<u64>) {
+async fn attached(
+    channel: TerminalChannel,
+    colors: &'static TerminalColors,
+    mut state: Signal<State>,
+    generation: Signal<u64>,
+) {
     let TerminalChannel {
         mut frames,
         input,
@@ -319,7 +328,7 @@ async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation
     } = channel;
     let _transport = transport;
     let live = Rc::new(RefCell::new(Live::new(input)));
-    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), generation));
+    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), colors, generation));
     state.set(State::Open {
         live: live.clone(),
         grid,

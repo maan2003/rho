@@ -20,5 +20,5 @@ pub use floem_editor_core::xi_rope::Rope;
 pub use highlight::SyntaxmateHighlighter;
 pub use highlight::{SpanStyle, StyledSpan, SyntaxHighlighter};
 pub use input::{EditorInput, ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta};
-pub use style::{EditorStyle, Theme};
+pub use style::{CaretShape, EditorStyle, Theme};
 pub use text::{TextBrush, TextContext};

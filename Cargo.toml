@@ -39,6 +39,7 @@ members = [
   "agent-host/rho-web-search",
   "agent-host/slack-server",
   "crates/gui/rho-gui",
+  "crates/gui/rho-gui-agents",
   "crates/gui/rho-gui-chat",
   "crates/gui/rho-gui-content",
   "crates/gui/rho-gui-editor",
@@ -163,6 +164,7 @@ rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
+rho-gui-agents = { path = "crates/gui/rho-gui-agents" }
 rho-gui-chat = { path = "crates/gui/rho-gui-chat" }
 rho-gui-content = { path = "crates/gui/rho-gui-content" }
 rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
@@ -196,6 +198,8 @@ rustls = { version = "0.23", default-features = false, features = [
 senax-encoder = { path = "crates/senax-encoder" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# JSON with comments and trailing commas: rho-gui's settings file.
+serde_json_lenient = "0.2"
 serde_yaml = "0.9"
 sha2 = "0.11"
 slack-server = { path = "agent-host/slack-server" }

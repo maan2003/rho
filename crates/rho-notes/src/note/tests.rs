@@ -518,7 +518,7 @@ fn a_row_says_when_its_reminder_is_due() {
     assert_eq!(row(&world, set + 2 + 25 * 60), "reminder due");
 }
 
-/// The reply `reply privately` edits again is the oldest one the message
+/// The reply `reply privately` edits again is the newest one the message
 /// has; a deleted one is none, and a note about another message is not
 /// this one's.
 #[test]
@@ -534,10 +534,10 @@ fn a_message_has_one_private_reply_to_edit() {
             about: Some(self::thread(thread)),
         });
     }
-    assert_eq!(private_reply(&world.marks, &thread(7)), Some(first));
-    assert_eq!(private_reply(&world.marks, &thread(8)), Some(other));
-    world.write(first, "first", true);
     assert_eq!(private_reply(&world.marks, &thread(7)), Some(later));
+    assert_eq!(private_reply(&world.marks, &thread(8)), Some(other));
+    world.write(later, "later", true);
+    assert_eq!(private_reply(&world.marks, &thread(7)), Some(first));
 }
 
 /// What the user types is the note's text until it is written, whatever
