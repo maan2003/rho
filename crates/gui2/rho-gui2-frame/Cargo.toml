@@ -1,0 +1,21 @@
+# rho-gui2-frame: the window every rho-gui2 screen sits in, and the
+# contract a screen crate builds against: what a screen is, how it gets
+# keys, what it offers `Commands`, and how it reaches places and hosts.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui2-frame"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-db.workspace = true
+rho-dealer.workspace = true
+tokio.workspace = true
+tracing.workspace = true
