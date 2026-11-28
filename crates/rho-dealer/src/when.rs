@@ -2,7 +2,8 @@
 //! "tomorrow") as times named on their clock, and back into words.
 
 use jiff::{SignedDuration, Zoned};
-use rho_dealer::Until;
+
+use crate::Until;
 
 /// The units a snooze is counted in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

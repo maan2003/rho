@@ -39,6 +39,7 @@ members = [
   "agent-host/rho-web-search",
   "agent-host/slack-server",
   "crates/gui2/rho-gui2",
+  "crates/gui2/rho-gui2-content",
   "crates/gui2/rho-gui2-editor",
   "crates/gui2/rho-gui2-frame",
   "crates/json-stream",
