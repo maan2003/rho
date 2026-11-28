@@ -1234,7 +1234,57 @@ impl ElementCx<'_, '_> {
             }
         }
 
-        // Regular children
+        // Regular children. A multi-column container shows its single laid-out flow once
+        // per column box, translated and clipped (see `blitz_dom::layout::multicol`).
+        if let Some(mc) = self
+            .node
+            .element_data()
+            .and_then(|el| el.multicol.as_deref())
+        {
+            let layout = self.node.final_layout();
+            let s = self.scale;
+            let ox = (layout.padding.left + layout.border.left) as f64;
+            let oy = (layout.padding.top + layout.border.top) as f64;
+            let half_gap = mc.column_gap as f64 / 2.0;
+            for (index, &(start, end)) in mc.columns.iter().enumerate() {
+                let (dx, dy) = mc.column_offset(index);
+                let x0 = ox + dx as f64 - half_gap;
+                let x1 = x0 + (mc.column_width + mc.column_gap) as f64;
+                let clip = Rect::new(x0 * s, oy * s, x1 * s, (oy + (end - start) as f64) * s);
+                scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
+                let transform = parent_style_transform
+                    .pre_translate(kurbo::Vec2::new(dx as f64 * s, dy as f64 * s));
+                self.draw_regular_children(scene, transform, clip_rect);
+                scene.pop_layer();
+            }
+        } else {
+            self.draw_regular_children(scene, parent_style_transform, clip_rect);
+        }
+
+        // Positive z_index hoisted nodes
+        if let Some(hoisted) = &self.node.stacking_context {
+            for hoisted_child in hoisted.pos_z_hoisted_children() {
+                let position = hoisted_child.position(self.node.tree(), self.node.id);
+                let pos = kurbo::Vec2 {
+                    x: position.x as f64 * self.scale,
+                    y: position.y as f64 * self.scale,
+                };
+                self.render_node(
+                    scene,
+                    hoisted_child.node_id,
+                    parent_style_transform.pre_translate(pos),
+                    clip_rect,
+                );
+            }
+        }
+    }
+
+    fn draw_regular_children(
+        &self,
+        scene: &mut impl PaintScene,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
                 // Fixed-position children of the root element are positioned against
@@ -1262,22 +1312,6 @@ impl ElementCx<'_, '_> {
             }
         }
 
-        // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
-            }
-        }
     }
 
     #[cfg(feature = "svg")]

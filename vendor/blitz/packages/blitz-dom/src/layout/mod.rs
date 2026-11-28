@@ -28,6 +28,7 @@ pub(crate) mod construct;
 pub(crate) mod damage;
 pub(crate) mod inline;
 pub(crate) mod list;
+pub mod multicol;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod table;
@@ -267,6 +268,9 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        if let Some(params) = self.multicol_params(node_id) {
+            return self.compute_multicol_layout(node_id, inputs, params);
+        }
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
 
