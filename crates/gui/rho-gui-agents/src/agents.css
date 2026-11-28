@@ -6,8 +6,8 @@
   overflow: hidden; white-space: nowrap; font-size: 15.5px;
 }
 .agents-title .title { color: var(--title); }
-.agents-title .context { color: var(--quiet); margin-left: 2ch; }
-.agents-title .marker { margin-left: 2ch; color: var(--quiet); }
+.agents-title .context { color: var(--quiet); padding-left: 20px; }
+.agents-title .marker { padding-left: 20px; color: var(--quiet); }
 .agents-title .marker.failed { color: var(--failed); }
 .agents-title .marker.attention { color: var(--attention, oklch(79.5% 0.145 78)); }
 .agents-scroll {
@@ -22,18 +22,31 @@
 .agents-failed { color: var(--failed); }
 .agents-brief { margin: 0 0 var(--row) 0; }
 .agents-brief .label { color: var(--quiet); }
-.agents-brief .text, .agents-step .body { max-width: 80ch; white-space: pre-wrap; }
-.agents-step { margin-top: 10px; padding-left: 12px; border-left: 2px solid transparent; }
-.agents-step.current { border-left-color: var(--keys-in-motion); }
-.agents-step .head { color: var(--quiet); }
-.agents-step .head .who { color: var(--marked); font-weight: 650; }
-.agents-step.you .body { color: var(--marked); }
-.agents-step.call .head { color: var(--reading-text); }
-.agents-step.call .head .took { color: var(--quiet); margin-left: 2ch; }
-.agents-step.call .body { color: var(--quiet); }
-.agents-step.error .head, .agents-step.failure .body { color: var(--failed); }
+.agents-brief .text { max-width: 80ch; white-space: pre-wrap; }
+/* rho-gui's transcript: one column of text, the steps packed, a blank
+   line before each turn; gutter bars hang in the margin left of it. */
+.agents-step .head, .agents-step .body { max-width: 80ch; white-space: pre-wrap; }
+.agents-step.turn { margin-top: var(--row); }
+.agents-step.you, .agents-step.mail, .agents-step.status { margin-bottom: var(--row); }
+.agents-step.you .body {
+  color: var(--marked); margin-left: -16px; padding-left: 14px;
+  border-left: 2px solid var(--marked-bar);
+}
+.agents-step.mail .who { color: var(--marked); font-weight: 700; }
+.agents-step.mail .when { color: var(--quiet); }
+.agents-step.call .ran { color: var(--title); }
+.agents-step.call .took, .agents-step .status.quiet { color: var(--quiet); }
+.agents-step .status.ok { color: oklch(74.0% 0.130 145); }
+.agents-step .status.running { color: var(--answer); }
+.agents-step .status.error { color: var(--failed); }
+.agents-step .status.cancelled { color: var(--attention, oklch(79.5% 0.145 78)); }
+.agents-step.call .body {
+  margin-left: -16px; padding-left: 14px; border-left: 2px solid var(--seam);
+}
+.agents-step.writing .head, .agents-step.agent .head { color: var(--quiet); }
 .agents-step.notice .body, .agents-step.status .body, .agents-step.wrote .body { color: var(--quiet); }
-.agents-step.agent .head { color: var(--title); }
+.agents-step.failure .body { color: var(--failed); }
+.agents-step .point { background: var(--quiet); color: var(--reading-surface); }
 .agents-step .match { background: oklch(35.0% 0.085 85); }
 .agents-row { display: flex; gap: 2ch; padding-left: 12px; border-left: 2px solid transparent; }
 .agents-row.current { background: var(--current-answer); border-left-color: var(--keys-in-motion); }

@@ -1,8 +1,8 @@
 //! A workset's transcript (`agents.screen Transcript`): what happened in
 //! the work and on what brief. The top-left says what the work is called,
 //! its project and runtime, and what its agents do with how many errors
-//! since their last good step; the sheet holds the host and folder, the
-//! brief once, then every step in order, nothing shortened.
+//! since their last good step; the sheet holds the brief once, then every
+//! step in order, nothing shortened, laid out as rho-gui's transcript was.
 //!
 //! The cursor is on one step; with none chosen it follows the newest.
 //! `j`/`k`, `g`/`G`, `ctrl-d`/`ctrl-u` move it, `]e`/`[e` go to the next
@@ -17,7 +17,7 @@ use std::time::Duration;
 use dioxus_native::prelude::*;
 use rho_agent_types::{Activity, ChatSeq, MessageId, Rewind};
 use rho_agents_client::address::{Scope, ScopeAddress as _};
-use rho_agents_client::state::UiBlock;
+use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
@@ -48,8 +48,6 @@ struct Shown {
     context: Vec<String>,
     /// `working · 2 errors`.
     marker: Option<(String, Tone)>,
-    /// `lab · /src/tide`.
-    place: String,
     brief: Option<String>,
     steps: Vec<Step>,
     /// Some call still runs, so its time counts up.
@@ -97,7 +95,6 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
             title: "transcript".to_owned(),
             context: Vec::new(),
             marker: None,
-            place: String::new(),
             brief: None,
             steps: Vec::new(),
             running: false,
@@ -136,8 +133,6 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
     });
     let trouble = activity.is_some_and(|activity| pressing(activity) < pressing(Activity::Working))
         && errors != 0;
-    let mut place = vec![names.host_name(lead)];
-    place.extend(map.working_directory(lead).map(|folder| folder.to_string()));
     let endpoint = names.endpoint(lead);
     let writes: HashSet<(MessageId, Option<ChatSeq>)> = blocks
         .iter()
@@ -164,7 +159,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         matches!(
             step.kind,
             Kind::Call {
-                status: rho_agents_client::state::UiToolStatus::Running,
+                status: UiToolStatus::Running,
                 ..
             }
         )
@@ -186,7 +181,6 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         title: heading.title,
         context: heading.context,
         marker,
-        place: place.join(" · "),
         brief: names.brief(lead),
         steps,
         running,
@@ -325,7 +319,6 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             div { class: "agents-scroll",
                 onmounted: move |event| scroller.mounted(event.data()),
                 div { class: "agents-column",
-                    div { class: "agents-place", "{shown.place}" }
                     if let Some(brief) = &shown.brief {
                         div { class: "agents-brief",
                             div { class: "label", "brief" }
@@ -340,6 +333,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                             key: "{step.block}",
                             index,
                             step: step.clone(),
+                            after: index.checked_sub(1).map(|before| shown.steps[before].kind.clone()),
                             current: Some(index) == current,
                             found: lines::finds(step, &needle),
                             scroller,
@@ -352,7 +346,14 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
 }
 
 #[component]
-fn StepView(index: usize, step: Step, current: bool, found: bool, scroller: Scroller) -> Element {
+fn StepView(
+    index: usize,
+    step: Step,
+    after: Option<Kind>,
+    current: bool,
+    found: bool,
+    scroller: Scroller,
+) -> Element {
     let kind = match &step.kind {
         Kind::You => "you",
         Kind::Mail => "mail",
@@ -366,35 +367,88 @@ fn StepView(index: usize, step: Step, current: bool, found: bool, scroller: Scro
         Kind::Status => "status",
     };
     let mut class = format!("agents-step {kind}");
-    if step.is_error() {
-        class.push_str(" error");
-    }
-    if current {
-        class.push_str(" current");
+    // A new turn, or another agent's work, starts after a blank line.
+    let turn = match (&after, &step.kind) {
+        (None, _) => false,
+        (Some(_), Kind::Agent) => true,
+        (Some(before), Kind::You | Kind::Mail | Kind::Status) => {
+            !matches!(before, Kind::You | Kind::Mail | Kind::Status)
+        }
+        _ => false,
+    };
+    if turn {
+        class.push_str(" turn");
     }
     if found {
         class.push_str(" found");
     }
-    let took = match &step.kind {
-        Kind::Call { took, .. } => took.clone(),
-        _ => String::new(),
+    // The point sits on the step's first letter, as a block.
+    let (head, body) = (step.head.clone(), step.body.clone());
+    let (point, head, body) = match (current, head.is_empty()) {
+        (false, _) => (String::new(), head, body),
+        (true, false) => {
+            let (first, rest) = split_first(&head);
+            (first, rest, body)
+        }
+        (true, true) => {
+            let (first, rest) = split_first(&body);
+            (first, head, rest)
+        }
+    };
+    let on_head = current && !step.head.is_empty();
+    let on_body = current && step.head.is_empty();
+    let head_view = match &step.kind {
+        Kind::Mail => {
+            let (who, when) = match head.rsplit_once(" · ") {
+                Some((who, when)) => (who.to_owned(), format!(" · {when}")),
+                None => (head.clone(), String::new()),
+            };
+            rsx! {
+                span { class: "who", if on_head { span { class: "point", "{point}" } } "{who}" }
+                span { class: "when", "{when}" }
+            }
+        }
+        Kind::Call { status, took, .. } => {
+            let status_class = match status {
+                UiToolStatus::Running => "status running",
+                UiToolStatus::Success => "status ok",
+                UiToolStatus::Error => "status error",
+                UiToolStatus::Cancelled => "status cancelled",
+                UiToolStatus::Reported | UiToolStatus::Ended => "status quiet",
+            };
+            let label = rho_agents_client::steps::tool_status_label(*status);
+            rsx! {
+                span { class: "ran", if on_head { span { class: "point", "{point}" } } "{head}" }
+                span { class: "sep", " · " }
+                span { class: status_class, "{label}" }
+                if !took.is_empty() {
+                    span { class: "took", " {took}" }
+                }
+            }
+        }
+        _ => rsx! { if on_head { span { class: "point", "{point}" } } "{head}" },
     };
     rsx! {
         div { class,
             onmounted: move |event| scroller.item(format!("step-{index}"), event.data()),
             if !step.head.is_empty() {
-                div { class: "head",
-                    span { class: if matches!(step.kind, Kind::You) { "who" } else { "" }, "{step.head}" }
-                    if !took.is_empty() {
-                        span { class: "took", "{took}" }
-                    }
-                }
+                div { class: "head", {head_view} }
             }
             if !step.body.is_empty() {
-                div { class: if found { "body match" } else { "body" }, "{step.body}" }
+                div { class: if found { "body match" } else { "body" },
+                    if on_body { span { class: "point", "{point}" } }
+                    "{body}"
+                }
             }
         }
     }
+}
+
+/// The first letter of `text` and the rest, for the point's block.
+fn split_first(text: &str) -> (String, String) {
+    let mut chars = text.chars();
+    let first = chars.next().map(String::from).unwrap_or_default();
+    (first, chars.as_str().to_owned())
 }
 
 /// The screen's keys in `NOR`.
