@@ -5,7 +5,7 @@ use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::HostStatus;
 
 use crate::frame::use_frame;
-use crate::{Address, Behaviour, Here, Mode};
+use crate::{Address, Mode};
 
 /// The design tokens (`product/design.md`) as CSS custom properties, and
 /// the frame's own rules. A screen styles itself with `var(--quiet)` and
@@ -87,29 +87,22 @@ pub fn FrameView() -> Element {
 fn ScreenSlot(address: Address) -> Element {
     let frame = use_frame();
     let held = address.clone();
-    let shown = use_memo(move || frame.recent_first() == Some(held.clone()));
-    let here = use_context_provider(|| Here {
-        address: CopyValue::new(address.clone()),
-        mode: Signal::new(Mode::Normal),
-        behaviour: CopyValue::new(Behaviour::default()),
-        shown: shown.into(),
+    let here = use_context_provider(move || {
+        frame
+            .here_of(&held)
+            .expect("the frame makes a screen's hold when it opens the place")
     });
-    // After the first render, so the frame's view that reads the screen
-    // in view is not written to while it draws.
-    use_effect(move || frame.mounted(here));
-    let gone = address.clone();
-    use_drop(move || frame.unmounted(&gone));
     // In `NOR` the keys are the window's: whenever the screen in view
     // leaves `INS` (`escape`, or the screen itself after a send), the
     // focus goes back from what typed to the frame.
     use_effect(move || {
-        if shown() && (here.mode)() == Mode::Normal {
+        if here.shown() && (here.mode)() == Mode::Normal {
             frame.refocus();
         }
     });
     let screen = frame.screen_of(&address);
     rsx! {
-        div { class: if shown() { "screen" } else { "screen hidden" },
+        div { class: if here.shown() { "screen" } else { "screen hidden" },
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
                 None => rsx! { div { class: "gone", "nothing is at {address}" } },
