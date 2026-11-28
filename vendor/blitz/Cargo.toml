@@ -1,0 +1,334 @@
+[workspace]
+members = [
+    "packages/accesskit_xplat",
+    "packages/debug_timer",
+    "packages/blitz-traits",
+    "packages/blitz-dom",
+    "packages/blitz-html",
+    "packages/blitz-net",
+    "packages/blitz-paint",
+    "packages/blitz-vibey-script",
+    "packages/blitz-shell",
+    "packages/blitz-vibey-cdp-server",
+    "packages/blitz",
+    "packages/stylo_taffy",
+    "packages/dioxus-native",
+    "packages/dioxus-native-dom",
+    "packages/blitz-test-harness",
+    "packages/parley_code_editor",
+    "apps/browser",
+    "apps/browser/persistence",
+    "apps/readme",
+    "wpt/runner",
+    "tests/blitz-tests",
+    "examples/counter",
+    "examples/transparent",
+    "examples/seven_guis",
+    "examples/todomvc",
+    "examples/wgpu_texture",
+    "examples/wasm_hello",
+]
+exclude = ["sites"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0-beta.6"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dioxuslabs/blitz"
+categories = ["gui"]
+edition = "2024"
+rust-version = "1.91.0"
+
+[workspace.dependencies]
+# Blitz dependencies(in-repo)
+blitz = { version = "=0.3.0-beta.6", path = "./packages/blitz" }
+blitz-dom = { version = "=0.3.0-beta.6", path = "./packages/blitz-dom", default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", path = "./packages/blitz-html", default-features = false }
+blitz-net = { version = "=0.3.0-beta.6", path = "./packages/blitz-net", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", path = "./packages/blitz-paint", default-features = false }
+blitz-vibey-script = { version = "=0.3.0-beta.6", path = "./packages/blitz-vibey-script", default-features = false }
+blitz-shell = { version = "=0.3.0-beta.6", path = "./packages/blitz-shell", default-features = false }
+blitz-vibey-cdp-server = { version = "=0.3.0-beta.6", path = "./packages/blitz-vibey-cdp-server", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.6", path = "./packages/blitz-traits", default-features = false }
+stylo_taffy = { version = "=0.3.0-beta.6", path = "./packages/stylo_taffy", default-features = false }
+dioxus-native = { version = "0.7.0", path = "./packages/dioxus-native", default-features = false }
+dioxus-native-dom = { version = "0.7.0", path = "./packages/dioxus-native-dom", default-features = false }
+debug_timer = { version = "0.1.2", path = "./packages/debug_timer" }
+accesskit_xplat = { version = "0.2", path = "./packages/accesskit_xplat", default-features = false }
+browser-persistence = { path = "./apps/browser/persistence" }
+blitz-test-harness = { path = "./packages/blitz-test-harness" }
+
+# Servo dependencies
+style = { version = "0.24.0", package = "stylo" }
+style_traits = { version = "0.24.0", package = "stylo_traits" }
+style_atoms = { version = "0.24.0", package = "stylo_atoms" }
+style_config = { version = "0.24.0", package = "stylo_static_prefs" }
+style_dom = { version = "0.24.0", package = "stylo_dom" }
+selectors = { version = "0.43.0", package = "selectors" }
+cssparser = { version = "0.38.0" }
+
+# HTML5ever dependencies
+markup5ever = "0.40.0" # needs to match stylo web_atoms version
+html5ever = "0.40.1"   # needs to match stylo web_atoms version
+xml5ever = "0.40.0"    # needs to match stylo web_atoms version
+
+# Other Servo dependencies
+euclid = "0.22"
+atomic_refcell = "0.1.13"
+app_units = "0.7.5"
+smallvec = "1"
+thin-vec = "0.2"
+
+# DioxusLabs dependencies
+dioxus-core = { version = "0.8.0-alpha.4" }
+dioxus-vdom = { version = "0.8.0-alpha.4" }
+dioxus-html = { version = "0.8.0-alpha.4" }
+dioxus-hooks = { version = "0.8.0-alpha.4" }
+dioxus-signals = { version = "0.8.0-alpha.4" }
+dioxus-stores = { version = "0.8.0-alpha.4" }
+dioxus-asset-resolver = { version = "0.8.0-alpha.4" }
+manganis = { version = "0.8.0-alpha.4" }
+dioxus-document = { version = "0.8.0-alpha.4" }
+dioxus-history = { version = "0.8.0-alpha.4" }
+
+# Dioxus hot reload
+dioxus-devtools = { version = "0.8.0-alpha.4" }
+dioxus-cli-config = { version = "0.8.0-alpha.4" }
+
+# Dioxus Prelude
+dioxus-vdom-macro = { version = "0.8.0-alpha.4" }
+
+# Taffy + Parley + Fontations
+taffy = { version = "0.16.0", default-features = false, features = [
+    "std",
+    "flexbox",
+    "flexbox_balance",
+    "grid",
+    "block_layout",
+    "content_size",
+    "calc",
+    "detailed_layout_info",
+] }
+parley = { version = "0.13", default-features = false, features = ["std"] }
+skrifa = { version = "0.49", default-features = false, features = [
+    "std",
+] } # Should match parley and vello versions
+
+# AnyRender
+anyrender = "0.15.0"
+anyrender_serialize = "0.9.0"
+anyrender_skia = "0.13.0"
+anyrender_vello = "0.16.0"
+anyrender_vello_cpu = "0.19.0"
+anyrender_vello_gpu = "0.12.0"
+anyrender_svg = "0.16.0"
+wgpu_context = "0.11.0"
+anyrender_tiny_skia = "0.1.0"
+
+# Linebender + Fontations + WGPU + SVG
+color = "0.3"
+linebender_resource_handle = "0.1"
+peniko = "0.6.0"
+kurbo = "0.13.1"
+wgpu = "30"
+usvg = "0.50.0"
+svgtypes = "0.16.2" # Should match usvg's version
+
+# Windowing & Input
+raw-window-handle = "0.6.0"
+winit = { version = "=0.31.0-beta.4" }
+accesskit = "0.25"
+rfd = { version = "0.17.1", default-features = false }
+keyboard-types = "0.8"
+cursor-icon = "1"
+
+# IO & Networking
+url = "2.5.0"
+http = "1.1.0"
+data-url = "0.3.1"
+tokio = "1.42"
+reqwest = { version = "0.13", default-features = false }
+reqwest-middleware = { version = "0.5.1", default-features = false }
+http-cache-reqwest = { version = "=1.0.0-alpha.6", default-features = false }
+http-cache = { version = "=1.0.0-alpha.6", default-features = false }
+
+# Media & Decoding
+image = { version = "0.25.6", default-features = false }
+wuff = "0.2"
+html-escape = "0.2.13"
+percent-encoding = "2.3.1"
+png = "0.18"
+serde = "1"
+serde_json = "1"
+tungstenite = "0.30"
+blitz-chrome-devtools-frontend = "0.1"
+
+# Dioxus Native
+webbrowser = "1.0"
+directories = "6.0.0"
+
+# WASM
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+tracing-wasm = "0.2.1"
+web-sys = "0.3.98"
+web-time = "1"
+console_error_panic_hook = "0.1"
+
+# JavaScript engine (Boa)
+boa_engine = "0.22"
+boa_runtime = "0.22"
+boa_gc = "0.22"
+
+# Other dependencies
+rustc-hash = "2.1.2"
+bytes = "1.7.1"
+slotmap = "1.0.7"
+tracing = "0.1.40"
+tracing-subscriber = "0.3"
+futures-util = "0.3.30"
+futures-intrusive = "0.5.0"
+pollster = "0.4"
+smol_str = "0.3"
+bitflags = "2.8.0"
+bytemuck = "1"
+rayon = "1"
+test-that = "0.6.0"
+thread_local = "1"
+
+# Unicode (ICU4X)
+icu_casemap = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.3", default-features = false }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+writeable = { version = "0.6", default-features = false }
+
+[profile.profile]
+inherits = "release"
+debug = true
+
+[profile.production]
+inherits = "release"
+opt-level = 3
+debug = false
+lto = true
+codegen-units = 1
+strip = true
+incremental = false
+
+[profile.p2]
+inherits = "production"
+opt-level = 2
+
+[profile.small]
+inherits = "production"
+opt-level = "s"
+panic = "abort"
+
+[profile.small-panic]
+inherits = "small"
+panic = "unwind"
+
+[profile.tiny]
+inherits = "small"
+opt-level = "z"
+
+[profile.tiny.package.fearless_simd]
+opt-level = 3
+[profile.tiny.package.vello_cpu]
+opt-level = 3
+[profile.tiny.package.taffy]
+opt-level = 3
+[profile.tiny.package.harfrust]
+opt-level = 3
+[profile.tiny.package.skrifa]
+opt-level = 3
+
+# This is a "virtual package"
+# It is not meant to be published, but is used so "cargo run --example XYZ" works properly
+[package]
+name = "blitz-examples"
+version = "0.0.1"
+authors = ["Jonathan Kelley"]
+edition = "2024"
+description = "Top level crate for Blitz"
+license = "MIT OR Apache-2.0"
+keywords = ["dom", "ui", "gui", "react", "wasm"]
+rust-version = "1.91.0"
+publish = false
+
+[features]
+log-times = ["log-frame-times", "log-phase-times"]
+log-frame-times = ["dioxus-native/log-frame-times"]
+log-phase-times = ["dioxus-native/log-phase-times"]
+
+[dev-dependencies]
+anyrender = { workspace = true }
+anyrender_vello = { workspace = true }
+anyrender_vello_cpu = { workspace = true, features = ["multithreading"] }
+anyrender_vello_gpu = { workspace = true }
+blitz-dom = { workspace = true, features = ["default"] }
+blitz-html = { workspace = true }
+blitz-traits = { workspace = true }
+blitz-paint = { workspace = true }
+blitz-shell = { workspace = true }
+blitz-net = { workspace = true }
+blitz-vibey-script = { workspace = true }
+blitz = { workspace = true, features = ["net"] }
+dioxus-native = { workspace = true, features = [
+    "vello-gpu",
+    "floats",
+    "svg",
+    "prelude",
+    "data-uri",
+    "net",
+    "html",
+] }
+euclid = { workspace = true }
+url = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+image = { workspace = true }
+png = { workspace = true }
+rand = "0.9"
+peniko = { workspace = true }
+color = { workspace = true }
+env_logger = "0.11"
+tracing-subscriber = "0.3"
+vello = "0.12"
+vello_cpu = "0.4"
+vello_gpu = "0.4"
+wgpu = { workspace = true }
+wgpu_context = { workspace = true }
+
+# [patch.crates-io]
+# anyrender = { path = "../anyrender/crates/anyrender" }
+# anyrender_skia = { path = "../anyrender/crates/anyrender_skia" }
+# anyrender_vello = { path = "../anyrender/crates/anyrender_vello" }
+# anyrender_vello_cpu = { path = "../anyrender/crates/anyrender_vello_cpu" }
+# anyrender_vello_gpu = { path = "../anyrender/crates/anyrender_vello_gpu" }
+# anyrender_svg = { path = "../anyrender/crates/anyrender_svg" }
+# wgpu_context = { path = "../anyrender/crates/wgpu_context" }
+
+# vello = { path = "../vello/vello" }
+# vello_cpu = { path = "../vello/sparse_strips/vello_cpu" }
+# vello_gpu = { path = "../vello/sparse_strips/vello_gpu" }
+# vello_common = { path = "../vello/sparse_strips/vello_common" }
+# glifo = { path = "../vello/glifo" }
+
+# [patch.crates-io]
+# style = { path = "../stylo/style", package = "stylo" }
+# style_traits = { path = "../stylo/style_traits", package = "stylo_traits" }
+# style_atoms = { path = "../stylo/stylo_atoms", package = "stylo_atoms" }
+# style_config = { path = "../stylo/stylo_config", package = "stylo_config" }
+# style_dom = { path = "../stylo/stylo_dom", package = "stylo_dom" }
+# selectors = { path = "../stylo/selectors", package = "selectors" }
+
+# [patch.crates-io]
+# [patch."https://github.com/dioxuslabs/taffy"]
+# taffy = { path = "../taffy" }
+
+# [patch."https://github.com/linebender/parley"]
+# parley = { path = "../parley/parley" }
+# fontique = { path = "../parley/fontique" }
+
