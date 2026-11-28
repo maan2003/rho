@@ -584,13 +584,13 @@ impl Frame {
         self.refocus();
     }
 
-    /// The rules the document is drawn with: the font, then every
-    /// system's.
     /// The theme the window is drawn in.
     pub fn theme(&self) -> Theme {
         self.shared.read().borrow().theme
     }
 
+    /// The rules the document is drawn with: the font, then every
+    /// system's.
     pub(crate) fn css(&self) -> String {
         let shared = self.shared.read();
         let shared = shared.borrow();
