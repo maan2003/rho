@@ -81,6 +81,8 @@ pub struct TextEditor {
     /// out.
     height: Signal<f64>,
     mounted: Signal<Option<Rc<MountedData>>>,
+    /// [`TextEditor::focus`] was asked before the element mounted.
+    focus_on_mount: Signal<bool>,
 }
 
 /// Makes an editor, once, for the component calling it.
@@ -99,6 +101,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             version,
             height,
             mounted: Signal::new(None),
+            focus_on_mount: Signal::new(false),
         };
         // What the widget did while it had the keys or the mouse, told
         // here, where signals may be written.
@@ -168,12 +171,15 @@ impl TextEditor {
     }
 
     /// Gives the element the keyboard: call it as the screen sets
-    /// `Insert`. Typing then reaches the widget.
+    /// `Insert`. Typing then reaches the widget. Asked before the element
+    /// mounts, it takes the keyboard as it mounts.
     pub fn focus(&self) {
-        if let Some(element) = self.mounted.peek().clone() {
-            spawn(async move {
-                let _ = element.set_focus(true).await;
-            });
+        match self.mounted.peek().clone() {
+            Some(element) => focus(element),
+            None => {
+                let mut focus_on_mount = self.focus_on_mount;
+                focus_on_mount.set(true);
+            }
         }
     }
 
@@ -203,6 +209,12 @@ impl TextEditor {
     }
 }
 
+fn focus(element: Rc<MountedData>) {
+    spawn(async move {
+        let _ = element.set_focus(true).await;
+    });
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct EditorProps {
     pub editor: TextEditor,
@@ -224,6 +236,7 @@ pub fn Editor(props: EditorProps) -> Element {
         class,
     } = props;
     let mut mounted = editor.mounted;
+    let mut focus_on_mount = editor.focus_on_mount;
     {
         let core = editor.core.read().clone();
         if core.borrow_mut().set_caret_shown(caret) {
@@ -247,7 +260,14 @@ pub fn Editor(props: EditorProps) -> Element {
             style,
             tabindex: "0",
             "data": widget,
-            onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
+            onmounted: move |event: MountedEvent| {
+                let element = event.data();
+                mounted.set(Some(element.clone()));
+                if focus_on_mount() {
+                    focus_on_mount.set(false);
+                    focus(element);
+                }
+            },
         }
     }
 }

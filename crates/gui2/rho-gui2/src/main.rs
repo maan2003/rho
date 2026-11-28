@@ -81,7 +81,12 @@ fn run() -> Result<()> {
         *start.borrow_mut() = Some(Start {
             db,
             runtime: runtime.handle().clone(),
-            systems: vec![rho_gui2_chat::make, rho_gui2_desk::make, rho_gui2_raw::make],
+            systems: vec![
+                rho_gui2_chat::make,
+                rho_gui2_desk::make,
+                rho_gui2_raw::make,
+                rho_gui2_notes::make,
+            ],
             hosts,
             first: Address::new(DESK, ""),
             font,
