@@ -635,13 +635,16 @@ impl Frame {
         commands
     }
 
-    fn run_named(&self, name: &str) {
+    /// Runs the command spelled `name` with `argument` typed after it, as
+    /// `:` would: how a screen runs another system's command, such as chat
+    /// opening a link with `open page`.
+    pub fn run_named(&self, name: &str, argument: Option<String>) {
         match self
             .commands()
             .into_iter()
             .find(|command| command.spelling.name == name)
         {
-            Some(command) => self.run(&command, Via::Keys, None),
+            Some(command) => self.run(&command, Via::Keys, argument),
             None => self.echo(format!("nothing here runs `{name}`")),
         }
     }
@@ -703,11 +706,11 @@ impl Frame {
             Route::Places => self.places(),
             Route::Commands => self.commands_prompt(""),
             Route::Close => self.close(),
-            Route::Deal => self.run_named(DEAL_NEXT.name),
-            Route::NewThread => self.run_named(NEW_THREAD.name),
+            Route::Deal => self.run_named(DEAL_NEXT.name, None),
+            Route::NewThread => self.run_named(NEW_THREAD.name, None),
             Route::CloseAndDeal => {
                 self.close();
-                self.run_named(DEAL_NEXT.name);
+                self.run_named(DEAL_NEXT.name, None);
             }
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);

@@ -4,7 +4,8 @@
 //! The cursor starts on the draft; `j`/`k` move it a message at a time,
 //! `g` back to the draft and `G` to the oldest message. `i`, `a`, `r` or
 //! `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back.
+//! `escape` gives the keys back. On a message with a web link, `enter`
+//! opens the link as a page instead, asking which when there are several.
 //!
 //! A long message can be laid out as a strip of columns read sideways
 //! ([`STRIP`]); that is a later change to rho's look, so it is off.
@@ -15,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,7 +30,8 @@ use rho_dealer::facts::Seen;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui_editor::{Editor, Height, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Insets, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
+    Answer, Behaviour, CardHere, Frame, Insets, Keyed, Mode, Prompt, ScreenProps, use_frame,
+    use_here, use_screen,
 };
 
 use crate::view::{self, Shown, Standing};
@@ -62,6 +65,8 @@ impl Handles {
 }
 
 const SCROLLER: &str = "scroller";
+/// The page system's command that opens a web address.
+const OPEN_PAGE: &str = "open page";
 const DRAFT: &str = "draft";
 
 /// The `thread:` screen.
@@ -186,7 +191,29 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             match key.key() {
                 Key::Character(c) if !ctrl && (c == "i" || c == "r" || c == "a") => {}
-                Key::Named(NamedKey::Enter) => {}
+                Key::Named(NamedKey::Enter) => {
+                    // A link in the message opens as a page; without one,
+                    // `enter` writes in the draft.
+                    let text = selected().and_then(|at| {
+                        opened
+                            .peek()
+                            .as_ref()
+                            .and_then(|(_, shown, _)| Some(shown.get(at)?.text.clone()))
+                    });
+                    let text = text.unwrap_or_default();
+                    let mut found: Vec<String> = Vec::new();
+                    for link in links(&text) {
+                        let link = &text[link];
+                        // `[url](url)` names one link twice.
+                        if !found.iter().any(|seen| seen == link) {
+                            found.push(link.to_owned());
+                        }
+                    }
+                    if !found.is_empty() {
+                        open_link(frame, found);
+                        return Keyed::Handled;
+                    }
+                }
                 _ => return Keyed::Passed,
             }
             cursor.set(None);
@@ -409,6 +436,69 @@ async fn to_top(scroller: Rc<MountedData>) {
         .await;
 }
 
+/// Opens a link as a page with the page system's `open page`; of several,
+/// asks which.
+fn open_link(frame: Frame, mut found: Vec<String>) {
+    if found.len() == 1 {
+        return frame.run_named(OPEN_PAGE, found.pop());
+    }
+    frame.ask(Prompt::new(
+        "open link:",
+        move |line| {
+            let needle = line.trim().to_lowercase();
+            found
+                .iter()
+                .filter(|link| link.to_lowercase().contains(&needle))
+                .map(|link| Answer {
+                    text: link.clone(),
+                    word: String::new(),
+                    keys: String::new(),
+                    key: link.clone(),
+                })
+                .collect()
+        },
+        |frame, _, answer| {
+            if let Some(answer) = answer {
+                frame.run_named(OPEN_PAGE, Some(answer.key));
+            }
+        },
+    ));
+}
+
+/// Where `text` holds a web link: each `http://` or `https://` up to the
+/// next space, without the punctuation that closes a sentence around it.
+fn links(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = text[at..].find("http") {
+        let start = at + offset;
+        let rest = &text[start..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|scheme| rest.starts_with(scheme));
+        let word_start = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric());
+        let Some(scheme) = scheme.filter(|_| word_start) else {
+            at = start + "http".len();
+            continue;
+        };
+        let length = rest
+            .find(|character: char| {
+                character.is_whitespace() || character == '<' || character == '>'
+            })
+            .unwrap_or(rest.len());
+        let link = rest[..length]
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')', ']', '}']);
+        if link.len() > scheme.len() {
+            found.push(start..start + link.len());
+        }
+        at = start + length.max(scheme.len());
+    }
+    found
+}
+
 /// A cursor move among the messages.
 enum Step {
     By(isize),
@@ -425,5 +515,25 @@ impl Step {
             Self::First => 0,
             Self::Last => last,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::links;
+
+    #[test]
+    fn a_link_runs_to_the_space_without_the_sentence_around_it() {
+        let text = "see https://github.com/o/r/pull/7. and (http://a.b/c?d=1), not xhttps://no or https:// alone";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://github.com/o/r/pull/7", "http://a.b/c?d=1"]);
+        // A link that ends the text, and two on one line.
+        let text = "https://x.y/a https://x.y/b";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://x.y/a", "https://x.y/b"]);
+        // A markdown link gives its target.
+        let text = "[the PR](https://x.y/pr/9).";
+        let found: Vec<&str> = links(text).into_iter().map(|link| &text[link]).collect();
+        assert_eq!(found, ["https://x.y/pr/9"]);
     }
 }
