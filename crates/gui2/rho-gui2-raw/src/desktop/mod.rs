@@ -262,10 +262,9 @@ pub fn DesktopPlace(
     }
 
     // An explicit open is to use the app: live once the view is open.
-    let shown = here.shown;
     let open = use_memo(move || matches!(*state.read(), State::Open { .. }));
     use_effect(move || {
-        if shown() && open() {
+        if here.shown() && open() {
             mode.set(Mode::Insert);
         }
     });
@@ -282,7 +281,7 @@ pub fn DesktopPlace(
     // they bubble, and the view hears what the frame leaves.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
     use_effect(move || {
-        if shown()
+        if here.shown()
             && mode() == Mode::Insert
             && let Some(guest) = guest()
         {
