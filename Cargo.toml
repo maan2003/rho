@@ -61,7 +61,6 @@ members = [
   "crates/rho-desktop-media",
   "crates/rho-desktop-proto",
   "crates/rho-frame",
-  "crates/rho-gui",
   "crates/rho-iroh-auth",
   "crates/rho-journal",
   "crates/rho-ledger",

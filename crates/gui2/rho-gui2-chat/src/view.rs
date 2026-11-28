@@ -24,7 +24,7 @@ pub struct ThreadRow {
 }
 
 /// Every thread the user reads, newest first: the messages right under
-/// each project, as `Places` lists them in rho-gui. One agent's words to
+/// each project, as `Places` listed them in rho-gui. One agent's words to
 /// another and roots that are not projects are not the user's.
 pub fn threads(mailbox: &Mailbox) -> Vec<ThreadRow> {
     let hosts = mailbox.hosts();

@@ -42,7 +42,7 @@ fn main() {
 /// one-shot conversions' reports of what they did to the user's store —
 /// was written to a subscriber that did not exist and was lost. Under
 /// systemd stderr is what journald keeps, so that is where this writes,
-/// and the level rule is rho-gui's: `RUST_LOG` when it is set, info when
+/// and the level rule is the GUI's: `RUST_LOG` when it is set, info when
 /// it is not.
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
