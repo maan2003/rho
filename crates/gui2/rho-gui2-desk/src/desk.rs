@@ -125,9 +125,9 @@ const CSS: &str = r#"
 .desk .heading {
   position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
   left: max(24px, calc(50% - 46ch)); right: calc(50% + 117px);
-  white-space: nowrap; overflow: hidden;
+  display: flex; gap: 12px; white-space: nowrap; overflow: hidden;
 }
-.desk .title { color: var(--title); margin-right: 12px; }
+.desk .title { color: var(--title); }
 .desk .count { color: var(--quiet); }
 .desk .sheet {
   position: absolute; top: calc(var(--top-row) + 14px); bottom: 0;
