@@ -16375,6 +16375,7 @@ dependencies = [
  "kurbo",
  "parley",
  "peniko",
+ "png 0.18.1",
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
