@@ -5057,8 +5057,10 @@ dependencies = [
  "keyboard-types",
  "manganis",
  "peniko",
+ "pollster 0.4.0",
  "slotmap",
  "webbrowser",
+ "wgpu_context",
  "winit",
 ]
 

@@ -17,7 +17,8 @@
   # What the binaries link: rho-gui2's fontconfig and the host's VP8.
   libraries,
   # What rho-gui2 opens at run time rather than links: winit's and
-  # softbuffer's Wayland or X11. Every binary's runpath names them.
+  # softbuffer's Wayland or X11, and the Vulkan loader. Every binary's
+  # runpath names them.
   runtimeLibraries,
 }:
 

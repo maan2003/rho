@@ -13,14 +13,16 @@ version.workspace = true
 anyhow.workspace = true
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
 clap.workspace = true
-# No GPU on the agent desktops: Vello's CPU renderer, presented with
-# softbuffer.
+# Both renderers, picked at start (`renderer.rs`): Vello on the GPU where
+# wgpu finds one, Vello's CPU renderer presented with softbuffer on the
+# agent desktops, which have none.
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   # Message bodies go in as HTML.
   "html",
   "prelude",
   "system-fonts",
   "vello-cpu-softbuffer",
+  "vello-gpu",
 ] }
 dirs.workspace = true
 # The font collection the document is set from; Blitz's own version.

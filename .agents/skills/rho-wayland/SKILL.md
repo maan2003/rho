@@ -19,11 +19,11 @@ The default output matches a 13-inch MacBook display: 2560×1664 physical
 pixels at 2× scale (1280×832 logical pixels). Override `--width`, `--height`,
 or `--scale` when a test needs different geometry.
 
-For `rho-gui`, pass the agent host socket explicitly when testing a local agent host:
+For `rho-gui2`, pass the agent host socket explicitly when testing a local agent host:
 
 ```bash
 rho_socket="$XDG_RUNTIME_DIR/rho/rho.sock"
-rho wayland --session gui start -- rho-gui --attach "local=unix:$rho_socket"
+rho wayland --session gui start -- rho-gui2 --attach "local=unix:$rho_socket"
 ```
 
 Inside agent commands, desktops are scoped to `RHO_AGENT_ID` and advertised to

@@ -3,6 +3,7 @@
 //! them to the frame (`rho-gui2-frame`), which attaches the hosts.
 
 mod fonts;
+mod renderer;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -78,6 +79,7 @@ fn run() -> Result<()> {
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
+    let renderer = renderer::choose()?;
     let (font_ctx, font) = fonts::load()?;
     let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
@@ -111,7 +113,8 @@ fn run() -> Result<()> {
         vec![Box::new(
             Config::new()
                 .with_window_attributes(window)
-                .with_font_ctx(font_ctx),
+                .with_font_ctx(font_ctx)
+                .with_renderer(renderer),
         )],
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
