@@ -249,7 +249,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
                     .runtime()
                     .spawn(tokio::time::sleep(Duration::from_secs(1)))
                     .await;
-                if (here.shown)() && session.peek().running_since().is_some() {
+                if here.shown() && session.peek().running_since().is_some() {
                     tick += 1;
                 }
             }
