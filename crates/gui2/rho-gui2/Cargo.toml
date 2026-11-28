@@ -28,6 +28,7 @@ parley = { version = "0.13", default-features = false, features = ["std"] }
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-db.workspace = true
 rho-gui2-chat.workspace = true
+rho-gui2-desk.workspace = true
 rho-gui2-frame.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
