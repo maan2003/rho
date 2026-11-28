@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::protocol::transcript::ArgumentsFormat;
-use crate::state::{FailureKind, UiTool, UiToolStatus};
+use crate::state::{FailureKind, UiBlock, UiTool, UiToolStatus};
 
 /// What kind of verb heads a call: a command or code that was run, or a
 /// tool by name.
@@ -515,6 +515,94 @@ pub fn json_text_field(arguments: &str, key: &str, format: ArgumentsFormat) -> O
         .get(key)
         .and_then(|value| value.as_str())
         .map(str::to_owned)
+}
+
+/// Every step that went wrong among `blocks`: its block, how many times
+/// in a row it was said, and when, where it says.
+pub fn error_blocks(
+    blocks: &[std::sync::Arc<UiBlock>],
+) -> impl DoubleEndedIterator<Item = (usize, u32, Option<u64>)> + '_ {
+    blocks.iter().enumerate().filter_map(|(block, value)| {
+        let (times, at) = match &**value {
+            UiBlock::Failure { times, at, .. } => (*times, Some(at.0)),
+            UiBlock::Tool(tool) if tool.status == UiToolStatus::Error => {
+                (1, tool.finished_at.or(tool.started_at).map(|at| at.0))
+            }
+            _ => return None,
+        };
+        Some((block, times, at))
+    })
+}
+
+/// The errors since the last step that went right: what a transcript
+/// says it is stuck on.
+pub fn current_errors(blocks: &[std::sync::Arc<UiBlock>]) -> u32 {
+    let last_ok = blocks.iter().rposition(|block| match &**block {
+        UiBlock::Responded => true,
+        UiBlock::Tool(tool) => tool.status == UiToolStatus::Success,
+        _ => false,
+    });
+    error_blocks(&blocks[last_ok.map_or(0, |block| block + 1)..])
+        .map(|(_, times, _)| times)
+        .sum()
+}
+
+/// The block of the step that wrote `mail`: where its post was recorded,
+/// or for a failed stop the error that stopped it. An old transcript
+/// without the record lands on the one call that ran while it was sent.
+pub fn mail_block(
+    blocks: &[std::sync::Arc<UiBlock>],
+    mail: &rho_agent_types::Message,
+) -> Option<usize> {
+    use rho_agent_types::Address;
+    let (version, _) = mail.version();
+    let written = blocks
+        .iter()
+        .rposition(|item| {
+            matches!(&**item,
+                UiBlock::MailWritten { message, version: Some(recorded) }
+                    if *message == mail.id && *recorded == version
+            )
+        })
+        .or_else(|| {
+            blocks.iter().rposition(|item| {
+                matches!(&**item,
+                    UiBlock::MailWritten { message, version: None } if *message == mail.id
+                )
+            })
+        });
+    if let Address::System { since, stop, .. } = mail.from {
+        if stop == rho_agent_types::Stop::Failed {
+            // A stop is posted after the runtime writes why it stopped.
+            let error = error_blocks(blocks).rev().find(|(block, _, at)| {
+                written.is_none_or(|written| *block < written)
+                    && at.is_some_and(|at| at >= since.0 && at <= mail.at.0)
+            });
+            if let Some((block, _, _)) = error {
+                return Some(block);
+            }
+        }
+        return written;
+    }
+    if written.is_some() {
+        return written;
+    }
+
+    if mail.revision != rho_agent_types::Revision::Original {
+        return None;
+    }
+    // Older transcripts lack the send event. Jump only when the recorded
+    // cell overlaps the send, not merely to the latest unrelated command.
+    let mut overlapping = blocks.iter().enumerate().filter_map(|(block, item)| {
+        let UiBlock::Tool(tool) = &**item else {
+            return None;
+        };
+        let start = tool.started_at?;
+        let end = tool.finished_at?;
+        (start <= mail.at && mail.at <= end).then_some(block)
+    });
+    let only = overlapping.next()?;
+    overlapping.next().is_none().then_some(only)
 }
 
 #[cfg(test)]
