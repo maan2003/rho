@@ -1,5 +1,6 @@
 [workspace]
 exclude = [
+  "vendor/blitz",
   "vendor/brush",
   "vendor/devenv",
   "vendor/libvpx-rs",
@@ -37,6 +38,7 @@ members = [
   "agent-host/rho-watch",
   "agent-host/rho-web-search",
   "agent-host/slack-server",
+  "crates/gui2/rho-gui2-content",
   "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",

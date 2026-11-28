@@ -1,0 +1,22 @@
+# One message's source text as HTML for rho-gui2: Markdown prose and
+# `html` blocks as sandboxed islands.
+[package]
+edition.workspace = true
+license.workspace = true
+name = "rho-gui2-content"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
+blitz-vibey-script = { path = "../../../vendor/blitz/packages/blitz-vibey-script" }
+comrak = { version = "0.56", default-features = false }
+keyboard-types = "0.8"
+url.workspace = true
+
+[dev-dependencies]
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "system-fonts",
+] }
