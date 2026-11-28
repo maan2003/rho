@@ -73,14 +73,18 @@ impl CodeEditor {
                 .filter(|r| r.end >= range.start && r.end <= range.end)
                 .map(|region| {
                     let mut col = region.end - range.start;
+                    // In composition text, the caret's letter is not in the buffer
+                    let mut composing = false;
                     if let Some((preedit_col, p)) = &preedit
                         && region.end == selection.get_cursor_offset()
                     {
                         col = preedit_col + p.cursor.map_or(p.text.len(), |c| c.1);
+                        composing = true;
                     }
                     let origin = caret_point(layout, col);
                     let width = match self.caret_shape {
                         CaretShape::Bar => CARET_WIDTH,
+                        CaretShape::Block if composing => self.metrics.char_width,
                         CaretShape::Block => {
                             let next = self.buffer.next_grapheme_offset(region.end, 1, range.end);
                             block_width(layout, origin, col, next - range.start)
