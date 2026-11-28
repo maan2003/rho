@@ -1,6 +1,7 @@
 //! The `Notes` screen: `Find or start` at the top, then every note, last
 //! written first.
 
+use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use jiff::Zoned;
@@ -16,6 +17,7 @@ use crate::Notes;
 #[allow(non_snake_case)]
 pub fn NotesScreen(_: ScreenProps) -> Element {
     let frame = use_frame();
+    let minute = crate::clock::use_minute(frame);
     let notes: Notes = use_hook(|| {
         frame
             .published()
@@ -60,6 +62,14 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
             None => notes.start(query.text()),
         }
     };
+    // The rows scroll the least that keeps the picked one in view.
+    let mut scroller = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    use_effect(move || {
+        let (at, count) = (at(), rows.read().len());
+        if let Some(scroller) = scroller() {
+            spawn(reveal(scroller, at, count));
+        }
+    });
     let here = use_here();
     let mode = here.mode;
     let find = move || {
@@ -89,6 +99,8 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
                     mode.set(Mode::Normal);
                     open();
                 }
+                // Typed on before the find line has the keyboard.
+                (Mode::Insert, _) if query.type_ahead(event) => {}
                 (Mode::Insert, _) => return Keyed::Passed,
                 (Mode::Normal, _) if ctrl => return Keyed::Passed,
                 (Mode::Normal, Key::Named(NamedKey::ArrowDown)) => pick(1),
@@ -124,34 +136,72 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         }
     });
 
-    let now = Zoned::now();
+    let now = minute();
     let rows = rows.read();
     let at = at();
     let finding = here.shown() && mode() == Mode::Insert;
+    // As rho-gui's list, an editor in `NOR`: the picked row holds a block
+    // cursor on its first letter while the find line does not type.
+    let cursor = !finding;
     let empty = match (rows.is_empty(), query.text().trim().is_empty()) {
         (false, _) => None,
         (true, true) => Some("no notes yet · i or o to start"),
         (true, false) => Some("no match · enter to start a note"),
     };
+    let asking = query.text().is_empty();
     rsx! {
         div { class: "notes",
         div { class: "notes-sheet",
             div { class: "heading", span { class: "title", "notes" } }
             div { class: "find",
                 span { class: "question", "find or start: " }
-                Editor { editor: query, caret: finding, class: "find-line" }
+                div { class: "query",
+                    if asking {
+                        div { class: "placeholder", "words from a note" }
+                    }
+                    Editor { editor: query, caret: finding, class: "find-line" }
+                }
             }
-            div { class: "rows",
+            div { class: "rows", onmounted: move |mounted| scroller.set(Some(mounted.data())),
                 if let Some(empty) = empty {
-                    div { class: "empty", "{empty}" }
+                    div { class: "row picked",
+                        Cursored { text: empty.to_owned(), cursor, class: "left" }
+                    }
                 }
                 for (index, row) in rows.iter().enumerate() {
-                    Row { key: "{row.note.0}", row: row.clone(), picked: index == at, now: now.clone() }
+                    Row { key: "{row.note.0}", row: row.clone(), picked: index == at, cursor, now: now.clone() }
                 }
             }
         }
         }
     }
+}
+
+/// Scrolls `scroller`, which holds `count` rows of one height, the least
+/// that shows row `at`, as `scrollIntoView({block: "nearest"})` would.
+async fn reveal(scroller: std::rc::Rc<MountedData>, at: usize, count: usize) {
+    let (Ok(view), Ok(size), Ok(offset)) = (
+        scroller.get_client_rect().await,
+        scroller.get_scroll_size().await,
+        scroller.get_scroll_offset().await,
+    ) else {
+        return;
+    };
+    if count == 0 {
+        return;
+    }
+    let row = size.height / count as f64;
+    let top = row * at as f64;
+    let y = if top < offset.y {
+        top
+    } else if top + row > offset.y + view.height() {
+        top + row - view.height()
+    } else {
+        return;
+    };
+    let _ = scroller
+        .scroll(PixelsVector2D::new(offset.x, y), ScrollBehavior::Instant)
+        .await;
 }
 
 /// Whether the user holds no notes at all.
@@ -163,7 +213,7 @@ fn listed_none(frame: &rho_gui2_frame::Frame) -> bool {
 /// private reply is about, and flush right, when its reminder comes due
 /// and how long ago it was written.
 #[component]
-fn Row(row: Listed, picked: bool, now: Zoned) -> Element {
+fn Row(row: Listed, picked: bool, cursor: bool, now: Zoned) -> Element {
     let reply = row.reply.as_ref().map(ReplyContext::said);
     let reminder = row
         .reminder
@@ -172,20 +222,35 @@ fn Row(row: Listed, picked: bool, now: Zoned) -> Element {
     rsx! {
         div { class: if picked { "row picked" } else { "row" },
             span { class: "left",
-                span { class: "title", "{row.title}" }
+                Cursored { text: row.title.clone(), cursor: picked && cursor, class: "title" }
                 if !row.preview.is_empty() {
-                    span { class: "quiet", "  {row.preview}" }
+                    "  {row.preview}"
                 }
                 if let Some(reply) = reply {
-                    span { class: "quiet", "  ↳ {reply}" }
+                    "  ↳ {reply}"
                 }
             }
-            span { class: "right quiet",
+            span { class: "right",
                 if let Some(reminder) = reminder {
                     "{reminder}  "
                 }
                 "{written}"
             }
+        }
+    }
+}
+
+/// `text`, with the block cursor on its first letter when `cursor`.
+#[component]
+fn Cursored(text: String, cursor: bool, class: &'static str) -> Element {
+    let first = text.chars().next().filter(|_| cursor);
+    let rest = first.map_or(text.as_str(), |first| &text[first.len_utf8()..]);
+    rsx! {
+        span { class,
+            if let Some(first) = first {
+                span { class: "cursor", "{first}" }
+            }
+            "{rest}"
         }
     }
 }

@@ -13,6 +13,7 @@
 //! stop and at once when they leave the note, so a revision from another device
 //! never replaces text being typed.
 
+mod clock;
 mod list;
 mod model;
 mod note;
