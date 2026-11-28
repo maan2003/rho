@@ -119,6 +119,26 @@ impl System for Chat {
         }
     }
 
+    /// A message is read in its thread: under its parent, or its own
+    /// when it opens a thread of a project.
+    fn shown_in(&self, address: &Address) -> Option<Address> {
+        let id = ThreadId::from_address(address)?;
+        let mailbox = self.mailbox.peek();
+        let chat = mailbox.chat(id.host)?;
+        let parent = chat.message(id.message)?.parent?;
+        let message = match chat.is_project(parent) {
+            true => id.message,
+            false => parent,
+        };
+        Some(
+            ThreadId {
+                host: id.host,
+                message,
+            }
+            .address(),
+        )
+    }
+
     fn host(&self, address: &Address) -> Option<HostId> {
         let id = ThreadId::from_address(address)?;
         self.mailbox.peek().host_of(id.host)
