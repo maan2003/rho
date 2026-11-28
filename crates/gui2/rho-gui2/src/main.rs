@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use dioxus_native::prelude::*;
+use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::HostSpec;
 use rho_gui2_content::IslandLook;
@@ -30,6 +31,9 @@ struct Args {
     #[arg(long, value_name = "PATH", default_value = "rho")]
     remote_rho: String,
 }
+
+/// The window's Wayland app_id, which names its desktop entry.
+const APP_ID: &str = "rho-gui";
 
 thread_local! {
     /// Set by `main` before the window opens, taken once by [`app`]: the
@@ -52,8 +56,8 @@ fn main() {
     }
 }
 
-/// rho-gui2 keeps a database of its own, beside rho-gui's: the two run
-/// side by side, and each file has one opener.
+/// rho-gui2 keeps a database of its own; the one rho-gui kept stays
+/// where it was, untouched.
 fn state_dir() -> Result<PathBuf> {
     let base = dirs::state_dir().context("state directory not available")?;
     Ok(base.join("rho-gui2"))
@@ -92,9 +96,15 @@ fn run() -> Result<()> {
             font,
         })
     });
+    // Wayland compositors find the launcher icon by matching the app_id
+    // against the desktop entry: `rho-gui.desktop`, which installs
+    // `assets/icons/rho-gui.svg`.
     let window = WindowAttributes::default()
         .with_title("rho")
-        .with_surface_size(LogicalSize::new(1280.0, 832.0));
+        .with_surface_size(LogicalSize::new(1280.0, 832.0))
+        .with_platform_attributes(Box::new(
+            WindowAttributesWayland::default().with_name(APP_ID, ""),
+        ));
     dioxus_native::launch_cfg(
         app,
         Vec::new(),

@@ -24,7 +24,7 @@ use rho_terminal::viewport::VisibleLine;
 use super::Live;
 use crate::theme::TerminalColors;
 
-/// The grid's face: Lilex, the face rho-gui's terminal uses (`.ZedMono`).
+/// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
 const FAMILY: &str = "Lilex, monospace";
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../../../vendor/zed/assets/fonts/lilex/Lilex-Regular.ttf"),

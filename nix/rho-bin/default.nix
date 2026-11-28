@@ -14,8 +14,11 @@
   pythonSitePackages,
   findutils,
   cargoSharedCache,
-  # What rho-gui links: the GUI side's libraries for this machine.
+  # What the binaries link: rho-gui2's fontconfig and the host's VP8.
   libraries,
+  # What rho-gui2 opens at run time rather than links: winit's and
+  # softbuffer's Wayland or X11. Every binary's runpath names them.
+  runtimeLibraries,
 }:
 
 let
@@ -55,6 +58,7 @@ stdenv.mkDerivation {
   preFixup = ''
     addAutoPatchelfSearchPath $out/share/rho/lib
   '';
+  runtimeDependencies = runtimeLibraries;
 
   meta = {
     description = "Rho's CLI and agent host, prebuilt";
