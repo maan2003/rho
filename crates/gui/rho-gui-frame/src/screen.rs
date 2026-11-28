@@ -100,6 +100,10 @@ pub struct Here {
     /// Keys that came after the place opened and before its screen said
     /// how it takes them; [`use_screen`] hands them over, in order.
     pub(crate) early: CopyValue<Vec<Rc<KeyboardData>>>,
+    /// The line to land on, which the frame sets when it opens the screen
+    /// for a place it shows (`System::shown_in`), open already or not.
+    /// The screen takes it: `here.at.take()`.
+    pub at: Signal<Option<Address>>,
 }
 
 impl Here {
@@ -111,6 +115,7 @@ impl Here {
             behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
             recent,
             early: CopyValue::new_in_scope(Vec::new(), ScopeId::ROOT),
+            at: Signal::new_in_scope(None, ScopeId::ROOT),
         }
     }
 
@@ -130,6 +135,7 @@ impl Here {
         self.mode.manually_drop();
         self.behaviour.manually_drop();
         self.early.manually_drop();
+        self.at.manually_drop();
     }
 
     /// Holds a key for the screen until it says how it takes keys; a

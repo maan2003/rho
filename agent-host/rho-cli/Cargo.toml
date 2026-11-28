@@ -39,7 +39,6 @@ rho-visualizations.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-text.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 uuid.workspace = true

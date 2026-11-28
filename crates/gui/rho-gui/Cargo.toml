@@ -15,14 +15,16 @@ blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-feature
 # The window's shell: a termination signal closes the window.
 blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 clap.workspace = true
-# No GPU on the agent desktops: Vello's CPU renderer, presented with
-# softbuffer.
+# Both renderers, picked at start (`renderer.rs`): Vello on the GPU where
+# wgpu finds one, Vello's CPU renderer presented with softbuffer on the
+# agent desktops, which have none.
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   # Message bodies go in as HTML.
   "html",
   "prelude",
   "system-fonts",
   "vello-cpu-softbuffer",
+  "vello-gpu",
 ] }
 dirs.workspace = true
 futures.workspace = true
@@ -35,6 +37,8 @@ rho-gui-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui-content.workspace = true
 rho-gui-desk.workspace = true
+# The window's fonts, handed to the text editors.
+rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
 rho-gui-notes.workspace = true
 rho-gui-raw.workspace = true

@@ -58,7 +58,10 @@ impl Notes {
         let mut typing = self.typing;
         let edit = typing.write().typed(note, text);
         let frame = self.frame;
-        let sleep = frame.runtime().spawn(tokio::time::sleep(SAVE_AFTER));
+        // The timer is made on the runtime: the window's thread has no reactor.
+        let sleep = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(SAVE_AFTER).await });
         // At the root, so it is written even if the screen is gone by then.
         dioxus_vdom::spawn_forever(async move {
             let _ = sleep.await;

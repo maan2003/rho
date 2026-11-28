@@ -55,13 +55,18 @@ impl Core {
     pub fn new(
         options: &Options,
         shell: Option<Arc<dyn ShellProvider>>,
+        fonts: Option<crate::Fonts>,
         changes: UnboundedSender<Change>,
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
         editor.set_caret_blink(None);
+        let mut cx = TextContext::new();
+        if let Some(crate::Fonts(fonts)) = fonts {
+            cx.font_cx = fonts;
+        }
         let mut core = Self {
             editor,
-            cx: TextContext::new(),
+            cx,
             height: options.height,
             hanging_indent: options.hanging_indent,
             shell,
@@ -100,6 +105,20 @@ impl Core {
             }
         }
         self.look = Some(look);
+    }
+
+    /// Whether the element holds the DOM focus.
+    pub(crate) fn dom_focused(&self) -> bool {
+        self.dom_focused
+    }
+
+    /// Types `text` in at the carets, as a paste would.
+    pub(crate) fn type_in(&mut self, text: String) -> bool {
+        let response = self
+            .editor
+            .handle_input(&mut self.cx, EditorInput::Paste(text));
+        self.respond(&response);
+        response.text_changed
     }
 
     pub fn run(&mut self, command: Command) -> bool {
@@ -345,7 +364,7 @@ mod tests {
 
     fn core(text: &str, height: Height) -> Core {
         let (changes, _) = futures::channel::mpsc::unbounded();
-        Core::new(&Options::new(text, height), None, changes)
+        Core::new(&Options::new(text, height), None, None, changes)
     }
 
     #[test]

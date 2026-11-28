@@ -97,6 +97,13 @@ pub trait System: 'static {
         Vec::new()
     }
 
+    /// The screen that shows `address` as one of its lines, when it has
+    /// one: a message, the thread it is read in. A place about such a line
+    /// (a private reply) opens there.
+    fn shown_in(&self, _address: &Address) -> Option<Address> {
+        None
+    }
+
     /// The host `address` lives on, when it lives on one.
     fn host(&self, _address: &Address) -> Option<HostId> {
         None

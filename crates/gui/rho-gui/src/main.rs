@@ -4,6 +4,7 @@
 
 mod application;
 mod fonts;
+mod renderer;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -82,6 +83,9 @@ thread_local! {
     static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Says which termination signal came; set and taken as [`START`] is.
     static QUIT: RefCell<Option<oneshot::Receiver<&'static str>>> = const { RefCell::new(None) };
+    /// The window's fonts, for the text editors; set and taken as
+    /// [`START`] is.
+    static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -163,9 +167,11 @@ fn run() -> Result<()> {
         let _ = quit.send(signal);
     });
     QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
+    let renderer = renderer::choose()?;
     let (font_ctx, font) = fonts::load()?;
     let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
+    FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
             db: db.clone(),
@@ -196,7 +202,8 @@ fn run() -> Result<()> {
         vec![Box::new(
             Config::new()
                 .with_window_attributes(window)
-                .with_font_ctx(font_ctx),
+                .with_font_ctx(font_ctx)
+                .with_renderer(renderer),
         )],
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
@@ -220,6 +227,11 @@ fn app() -> Element {
     use_context_provider(|| {
         LOOK.with(|look| look.borrow_mut().take())
             .expect("main sets the look before the window opens")
+    });
+    use_context_provider(|| {
+        FONTS
+            .with(|fonts| fonts.borrow_mut().take())
+            .expect("main sets the fonts before the window opens")
     });
     let frame = use_frame_root(|| {
         START

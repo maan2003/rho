@@ -8,9 +8,10 @@
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
 use blitz_dom::node::ComputedStyles;
-use kurbo::{Affine, BezPath, Circle, Stroke};
+use kurbo::{Affine, BezPath, Rect, Stroke};
+use peniko::color::{AlphaColor, Oklch};
 use peniko::{Color, Fill};
-use rho_agents_client::usage::ChartPoint;
+use rho_agents_client::usage::{ChartPoint, pchip_slopes};
 
 /// One thing the picture draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +20,7 @@ pub(crate) enum Mark {
     Row(f32),
     /// A faint rule down the picture at this `x`: a midnight.
     Column(f32),
-    /// A series, straight from point to point; one point is a dot.
+    /// A series, smoothed through its points; one point is a square dot.
     Line {
         points: Vec<ChartPoint>,
         color: Color,
@@ -31,9 +32,14 @@ pub(crate) enum Mark {
     },
 }
 
-/// The grid: rho's quiet, faint.
-const GRID: Color = Color::from_rgba8(140, 145, 130, 56);
+/// The grid: rho's quiet (`text.muted`) at 22%.
+fn grid() -> Color {
+    AlphaColor::<Oklch>::new([0.56, 0.012, 110.0, 0.22]).convert()
+}
+
 const LINE_WIDTH: f64 = 2.0;
+/// The side of the square a series of one point is drawn as.
+const DOT: f64 = 4.0;
 
 /// Paints `marks` at whatever size the picture is laid out at.
 pub(crate) struct Picture {
@@ -62,6 +68,52 @@ fn path(points: &[ChartPoint], width: f64, height: f64, close: bool) -> BezPath 
     path
 }
 
+/// A series in pixels, smoothed through its points, at most one point to
+/// a column of `scale` pixels, as rho-gui drew it: the last one in it stands.
+fn curve(points: &[ChartPoint], width: f64, height: f64, scale: f64) -> BezPath {
+    let points = points
+        .iter()
+        .map(|(x, y)| (f64::from(*x) * width, f64::from(*y) * height))
+        .fold(Vec::<(f64, f64)>::new(), |mut points, point| {
+            match points.last_mut() {
+                Some(previous) if (point.0 / scale).floor() <= (previous.0 / scale).floor() => {
+                    *previous = point
+                }
+                _ => points.push(point),
+            }
+            points
+        });
+    let mut path = BezPath::new();
+    let Some(&first) = points.first() else {
+        return path;
+    };
+    path.move_to(first);
+    if points.len() < 3 {
+        for &point in &points[1..] {
+            path.line_to(point);
+        }
+        return path;
+    }
+    let xs: Vec<f64> = points.iter().map(|point| point.0).collect();
+    let ys: Vec<f64> = points.iter().map(|point| point.1).collect();
+    let slopes = pchip_slopes(&xs, &ys);
+    for index in 0..points.len() - 1 {
+        let step = xs[index + 1] - xs[index];
+        path.curve_to(
+            (
+                xs[index] + step / 3.0,
+                ys[index] + slopes[index] * step / 3.0,
+            ),
+            (
+                xs[index + 1] - step / 3.0,
+                ys[index + 1] - slopes[index + 1] * step / 3.0,
+            ),
+            points[index + 1],
+        );
+    }
+    path
+}
+
 impl Widget for Picture {
     fn paint(
         &mut self,
@@ -74,9 +126,8 @@ impl Widget for Picture {
         let mut scene = Scene::new();
         let (width, height) = (f64::from(width), f64::from(height));
         let hairline = Stroke::new(scale.max(1.0));
-        let line = Stroke::new(LINE_WIDTH * scale)
-            .with_join(kurbo::Join::Round)
-            .with_caps(kurbo::Cap::Round);
+        let grid = grid();
+        let line = Stroke::new(LINE_WIDTH * scale);
         for mark in &self.marks {
             match mark {
                 Mark::Row(y) => {
@@ -87,7 +138,7 @@ impl Widget for Picture {
                     scene.stroke(
                         &hairline,
                         Affine::IDENTITY,
-                        GRID,
+                        grid,
                         None,
                         &rule,
                         AntiAliasing::Enabled,
@@ -101,7 +152,7 @@ impl Widget for Picture {
                     scene.stroke(
                         &hairline,
                         Affine::IDENTITY,
-                        GRID,
+                        grid,
                         None,
                         &rule,
                         AntiAliasing::Enabled,
@@ -110,27 +161,27 @@ impl Widget for Picture {
                 Mark::Line { points, color } => match points.as_slice() {
                     [] => {}
                     [(x, y)] => {
-                        let dot = Circle::new(
-                            (f64::from(*x) * width, f64::from(*y) * height),
-                            LINE_WIDTH * scale,
-                        );
+                        // Kept whole inside the picture, as a point on its
+                        // edge is.
+                        let side = DOT * scale;
+                        let left = (f64::from(*x) * width - side / 2.0).clamp(0.0, width - side);
+                        let top = (f64::from(*y) * height - side / 2.0).clamp(0.0, height - side);
                         scene.fill(
                             Fill::NonZero,
                             Affine::IDENTITY,
                             *color,
                             None,
-                            &dot,
+                            &Rect::new(left, top, left + side, top + side),
                             AntiAliasing::Enabled,
                         );
                     }
                     points => {
-                        let path = path(points, width, height, false);
                         scene.stroke(
                             &line,
                             Affine::IDENTITY,
                             *color,
                             None,
-                            &path,
+                            &curve(points, width, height, scale),
                             AntiAliasing::Enabled,
                         );
                     }
