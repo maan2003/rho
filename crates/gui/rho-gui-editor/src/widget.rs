@@ -360,7 +360,13 @@ pub(crate) fn key_input(key: &DomKey, mods: DomModifiers, text: Option<&str>) ->
             _ => return None,
         },
     };
+    // `alt` with a key is a chord (`alt-r`), not text, except on macOS,
+    // where Option types letters of its own (`å`); `ctrl-alt` is AltGr.
+    let chord = !cfg!(target_os = "macos")
+        && mods.contains(DomModifiers::ALT)
+        && !mods.contains(DomModifiers::CONTROL);
     let text = match (&key, text) {
+        _ if chord => None,
         (_, Some(text)) => Some(text.to_owned()),
         // A character key types itself when the shell says nothing.
         (Key::Character(c), None) => Some(c.clone()),
@@ -430,6 +436,21 @@ mod tests {
             None,
             "the deal gesture is not the editor's"
         );
+    }
+
+    /// `alt-r` asks for a private reply; written in an editor, it must
+    /// not type an `r` as well. AltGr (`ctrl-alt`) still types.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_alt_chord_types_nothing() {
+        let r = DomKey::Character("r".into());
+        let chord = key_input(&r, DomModifiers::ALT, Some("r")).expect("a key");
+        assert_eq!(chord.text, None);
+        let bare = key_input(&r, DomModifiers::ALT, None).expect("a key");
+        assert_eq!(bare.text, None, "nor from the key itself");
+        let at = DomKey::Character("@".into());
+        let alt_gr = key_input(&at, DomModifiers::ALT | DomModifiers::CONTROL, Some("@"));
+        assert_eq!(alt_gr.and_then(|key| key.text).as_deref(), Some("@"));
     }
 
     #[test]
