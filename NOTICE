@@ -7,8 +7,8 @@ Exceptions:
   MPL-2.0.
 - crates/cli/rho-term-ui is derived from dpc/tau's terminal crates
   (https://github.com/dpc/tau) and is licensed under MPL-2.0.
-- crates/gui2/rho-gui2 is licensed under GPL-3.0-or-later, as its Cargo.toml
-  declares. Its license text is in crates/gui2/rho-gui2/LICENSE.
+- crates/gui/rho-gui is licensed under GPL-3.0-or-later, as its Cargo.toml
+  declares. Its license text is in crates/gui/rho-gui/LICENSE.
 - crates/senax-encoder and crates/senax-encoder/derive are vendored upstream
   projects licensed under MIT OR Apache-2.0. Their license texts remain in
   crates/senax-encoder/LICENSE-MIT and crates/senax-encoder/LICENSE-APACHE.
