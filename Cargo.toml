@@ -166,6 +166,7 @@ rho-journal = { path = "crates/rho-journal" }
 rho-gui2-chat = { path = "crates/gui2/rho-gui2-chat" }
 rho-gui2-desk = { path = "crates/gui2/rho-gui2-desk" }
 rho-gui2-frame = { path = "crates/gui2/rho-gui2-frame" }
+rho-gui2-raw = { path = "crates/gui2/rho-gui2-raw" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }

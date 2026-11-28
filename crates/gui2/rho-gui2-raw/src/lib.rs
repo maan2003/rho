@@ -9,9 +9,14 @@
 
 pub mod desktop;
 mod place;
+mod system;
 mod terminal;
 mod theme;
 
 pub use desktop::{DesktopPlace, DesktopScreen};
 pub use place::LinkHandle;
+pub use system::make;
+
+/// The raw places' look, on the frame's design tokens.
+pub const CSS: &str = include_str!("raw.css");
 pub use terminal::{TerminalPlace, TerminalScreen};
