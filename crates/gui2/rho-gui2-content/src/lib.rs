@@ -2,10 +2,12 @@
 //!
 //! A message is Markdown. Its prose becomes HTML with every raw HTML tag
 //! escaped, because message text is untrusted: agents, Slack and model
-//! output all reach this function. A fenced ```` ```html ```` block is
-//! more than code: it becomes an [`Island`]. The page leaves a placeholder
-//! and the app runs the block in a document of its own ([`island`]
-//! explains the sandbox and the keys).
+//! output all reach this function. A fenced ```` ```html ```` block at
+//! the top level of the message is more than code: it becomes an island,
+//! run in a document of its own on a thread of its own ([`island`]
+//! explains the sandbox and the keys). An `html` block nested in a list or
+//! a quote stays code, since a part of the message cannot sit inside
+//! another.
 
 use std::fmt::Write as _;
 
@@ -16,35 +18,51 @@ use comrak::{Arena, Options, create_formatter, parse_document};
 pub mod hints;
 pub mod island;
 
-pub use island::{HintAction, Island, IslandHint, activate_hint, island_document, island_hints};
+pub use island::{HtmlBlock, Island, IslandHandle, IslandTarget, TargetAction, use_island};
 
-/// A message rendered for the thread.
+/// A message rendered for the thread: its parts in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
-    /// An HTML fragment: one `<article class="rho-message">`. It holds no
-    /// scripts and no raw HTML from the source.
-    pub html: String,
-    /// The message's `html` blocks in source order. Island `i` belongs in
-    /// the placeholder element whose [`ISLAND_ATTRIBUTE`] is `i`.
-    pub islands: Vec<Island>,
+    pub parts: Vec<Part>,
 }
 
-/// The attribute that marks an island's placeholder in [`Rendered::html`];
-/// its value is the island's index in [`Rendered::islands`].
-pub const ISLAND_ATTRIBUTE: &str = "data-rho-island";
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    /// An HTML fragment of whole blocks. It holds no scripts and no raw
+    /// HTML from the source.
+    Html(String),
+    /// An `html` block, to run as an [`Island`].
+    Island(HtmlBlock),
+}
+
+/// Where an island splits the formatter's output. The source cannot
+/// produce it: every `<` from the source is escaped.
+const SPLIT: &str = "<!--rho-island-->";
 
 /// Renders one message's source text.
 pub fn render_message(source: &str) -> Rendered {
     let arena = Arena::new();
     let options = markdown_options();
     let root = parse_document(&arena, source, &options);
-    let mut body = String::new();
-    let islands = MessageFormatter::format_document(root, &options, &mut body, Vec::new())
+    let mut html = String::new();
+    let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
         .expect("formatting into a String cannot fail");
-    Rendered {
-        html: format!("<article class=\"rho-message\">\n{body}</article>\n"),
-        islands,
+    let mut blocks = blocks.into_iter();
+    let mut parts = Vec::new();
+    for (index, chunk) in html.split(SPLIT).enumerate() {
+        let chunk = if index > 0 {
+            let block = blocks.next().expect("one block per split");
+            parts.push(Part::Island(block));
+            // The block after an island starts on a line of its own.
+            chunk.strip_prefix('\n').unwrap_or(chunk)
+        } else {
+            chunk
+        };
+        if !chunk.trim().is_empty() {
+            parts.push(Part::Html(chunk.to_owned()));
+        }
     }
+    Rendered { parts }
 }
 
 /// CommonMark with the GitHub extensions agents write: tables,
@@ -69,13 +87,14 @@ fn block_language(info: &str) -> &str {
     info.split_whitespace().next().unwrap_or("")
 }
 
-create_formatter!(MessageFormatter<Vec<Island>>, {
+create_formatter!(MessageFormatter<Vec<HtmlBlock>>, {
     NodeValue::CodeBlock(ref block) => |context, node, entering| {
-        if entering && block.fenced && block_language(&block.info) == "html" {
-            context.cr()?;
-            let index = context.user.len();
-            context.user.push(Island { source: block.literal.clone() });
-            writeln!(context, "<div class=\"rho-island\" {ISLAND_ATTRIBUTE}=\"{index}\"></div>")?;
+        let top_level = node
+            .parent()
+            .is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
+        if entering && top_level && block.fenced && block_language(&block.info) == "html" {
+            context.user.push(HtmlBlock { source: block.literal.clone() });
+            context.write_str(SPLIT)?;
             return Ok(ChildRendering::Skip);
         }
         return comrak::html::format_node_default(context, node, entering);

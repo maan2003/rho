@@ -22,17 +22,23 @@
 //!
 //! [`protocol`] is what a client and a host say about terminals; the host
 //! and the workset runtime use it alone, without the `client` feature.
-//! With `ui`, [`ui`] is the terminals as the frame shows them: the surface
-//! and its keys.
+//! `client` adds what any window needs without gpui: dialing a terminal
+//! ([`channel`]), where a viewer looks ([`viewport`]) and the colours a
+//! terminal names ([`palette`]). With `ui`, [`ui`] is the terminals as
+//! rho-gui's frame shows them: the gpui surface and its keys.
 
 pub mod protocol;
 
 #[cfg(feature = "client")]
 pub mod channel;
 #[cfg(feature = "client")]
+pub mod palette;
+#[cfg(feature = "ui")]
 mod surface;
 #[cfg(feature = "ui")]
 pub mod ui;
-
 #[cfg(feature = "client")]
+pub mod viewport;
+
+#[cfg(feature = "ui")]
 pub use surface::*;
