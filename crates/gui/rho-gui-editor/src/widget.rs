@@ -16,8 +16,8 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
 use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
 use parley_code_editor::{
-    CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key, KeyInput,
-    Modifiers, PointerButton, TextContext,
+    CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
+    KeyInput, Modifiers, PointerButton, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -139,6 +139,13 @@ impl Core {
     }
 
     fn sync_focus(&mut self) {
+        // Writing (`INS`) holds the DOM focus; the screen shows the caret
+        // without it in `NOR`, where it covers a letter as rho's other
+        // carets do.
+        self.editor.set_caret_shape(match self.dom_focused {
+            true => CaretShape::Bar,
+            false => CaretShape::Block,
+        });
         let focused = self.caret_shown || self.dom_focused;
         if self.editor.is_focused() != focused {
             // The IME follows the DOM focus (Widget::focus_changed), not this.
