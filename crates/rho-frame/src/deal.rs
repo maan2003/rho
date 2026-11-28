@@ -648,7 +648,10 @@ impl Frame {
     pub(crate) fn refresh_desk(&mut self, hand: &Hand, hold: bool, cx: &mut Context<Self>) {
         let rows = desk_rows(
             hand,
-            |address| self.project_of(address, cx),
+            |card| {
+                self.project_of(&card.address, cx)
+                    .map(|project| project.name)
+            },
             |address| {
                 self.systems
                     .iter()

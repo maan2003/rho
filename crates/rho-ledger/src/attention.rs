@@ -5,7 +5,7 @@
 //! among them. [`Attention`] holds this device's ledger and the marks the
 //! facts fold into; a window reads the marks and says new facts through
 //! [`Attention::say`]. A verdict is a fact the user said, and a retract
-//! takes it back. Nothing here draws; rho-gui's frame and rho-gui2 both
+//! takes it back. Nothing here draws; rho-gui's frame and rho-gui both
 //! hold one.
 
 use std::collections::BTreeSet;
@@ -68,6 +68,39 @@ pub struct Attention {
     device: Device,
     pub marks: Marks,
     pub skips: Skips,
+    /// What the user said this session that `undo` takes back, the last
+    /// last. Whoever says a verdict pushes it here, so one `undo` takes
+    /// back the last of them, whichever screen said it.
+    pub said: Vec<Said>,
+}
+
+/// One thing `undo` takes back: what was said, in the words that said it.
+#[derive(Clone, Debug)]
+pub struct Said {
+    /// The verdict as the echo line names it: `done`, `snooze note`.
+    pub verb: String,
+    pub address: Address,
+    pub taken: Taken,
+}
+
+/// How a [`Said`] is taken back.
+#[derive(Clone, Debug)]
+pub enum Taken {
+    /// Retracting the entries it wrote.
+    Facts(Vec<Takeback>),
+    /// Clearing a skip, which lives in [`Attention::skips`] only.
+    Skip,
+}
+
+impl Said {
+    /// What `Attention::say` wrote for `verb` on `address`.
+    pub fn facts(verb: impl Into<String>, address: Address, taken: Vec<Takeback>) -> Self {
+        Self {
+            verb: verb.into(),
+            address,
+            taken: Taken::Facts(taken),
+        }
+    }
 }
 
 impl Attention {
@@ -83,6 +116,7 @@ impl Attention {
             device,
             marks,
             skips: Skips::default(),
+            said: Vec::new(),
         };
         (attention, events)
     }

@@ -33,7 +33,7 @@ data-uri = ["blitz-shell/data-uri"]
 
 # Renderer features
 vello = ["dep:anyrender_vello", "dep:wgpu_context"]
-vello-gpu = ["dep:anyrender_vello_gpu", "dep:wgpu_context"]
+vello-gpu = ["dep:anyrender_vello_gpu", "dep:wgpu_context", "dep:pollster"]
 skia = ["dep:anyrender_skia"]
 skia-pixels = ["skia-raster-base", "anyrender_skia/pixels_window_renderer"]
 skia-softbuffer = ["skia-raster-base", "anyrender_skia/softbuffer_window_renderer"]
@@ -76,7 +76,7 @@ blitz-html = { workspace = true, optional = true }
 blitz-net = { workspace = true, optional = true }
 blitz-paint = { workspace = true, optional = true, features = ["custom-widget"] }
 blitz-traits = { workspace = true }
-blitz-shell = { workspace = true }
+blitz-shell = { workspace = true, features = ["custom-widget"] }
 
 # AnyRender dependencies
 anyrender = { workspace = true }
@@ -86,6 +86,8 @@ anyrender_vello_gpu = { workspace = true, optional = true}
 anyrender_vello_cpu = { workspace = true, optional = true}
 anyrender_skia = { workspace = true, optional = true}
 wgpu_context = { workspace = true, optional = true}
+# Blocks on the adapter probe (`probe_gpu`) before the event loop starts.
+pollster = { workspace = true, optional = true }
 
 # DioxusLabs dependencies
 dioxus-vdom = { workspace = true }

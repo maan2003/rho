@@ -37,7 +37,7 @@ CACHE = "/tmp/costx-cache"
 CACHE_VERSION = 12
 TEXT_KEEP = 1500  # chars of block text kept in the cache (grep/show snippets)
 
-# $/M tokens. Matches rho-gui bucket_cost_usd fallback used for gpt.
+# $/M tokens. The fallback price rho-gui used for gpt.
 PRICE = {"input": 5.0, "cached": 0.5, "output": 30.0}
 
 # chars per token, calibrated on attributed sessions (2026-09-03)
@@ -208,7 +208,7 @@ def classify_segment(seg, raw_cmd):
         return (w, "remote/copy")
     if w in ("tailscale", "ping", "nc", "curl", "wget", "dig", "ip", "ss", "networkctl", "iw", "nmcli"):
         return (w, "remote/net")
-    if w in ("rho", "rho-daemon", "rho-agent-host", "rho-gui", "rho-cli"):
+    if w in ("rho", "rho-daemon", "rho-agent-host", "rho-gui", "rho-gui", "rho-cli"):
         return (f"{w}:{sub}" if sub else w, "proc/rho")
     if w in ("ps", "kill", "pkill", "pgrep", "fuser", "lsof", "systemctl", "journalctl", "swaymsg", "hyprctl", "loginctl"):
         return (w, "proc/manage")

@@ -20,6 +20,7 @@ use rho_db::{RhoDb, Sen, SenValue};
 use senax_encoder::{Decode, Encode};
 
 use crate::ThreadId;
+use crate::fold::HostChat;
 use crate::outbox::{Kept, Outgoing};
 
 /// A host in a key: its iroh identity's bytes.
@@ -226,12 +227,7 @@ impl Cache {
 
     /// A host's whole log in order.
     pub fn read_log(&self, host: EndpointId) -> Vec<ChatRecord> {
-        self.db
-            .read()
-            .open_table(LOG)
-            .range((host.0, 0)..=(host.0, u64::MAX))
-            .map(|(_, value)| value.value().into_owned())
-            .collect()
+        read_log(&self.db, host)
     }
 
     pub(crate) fn written_mail(
@@ -465,6 +461,55 @@ fn frame_idea_draft(db: &RhoDb) -> Option<IdeaDraft> {
         text: text.to_owned(),
         ..IdeaDraft::default()
     })
+}
+
+/// What each write in `writes` said, and to whom: the words as `log`
+/// holds them now when the write is the message's current version, else
+/// as the copy recorded that version. A write the log no longer has is
+/// left out.
+pub fn written_mail(
+    log: &HostChat,
+    cache: &Cache,
+    endpoint: EndpointId,
+    writes: &HashSet<(MessageId, Option<ChatSeq>)>,
+) -> HashMap<(MessageId, Option<ChatSeq>), WrittenMail> {
+    use rho_agent_types::Revision;
+    let mut result = HashMap::new();
+    let mut historical = HashSet::new();
+    for &(id, version) in writes {
+        let Some(mail) = log.message(id) else {
+            continue;
+        };
+        let current = match mail.revision {
+            Revision::Original => version.unwrap_or(id.0) == id.0,
+            Revision::Edited { seq, .. } | Revision::Recovered { seq, .. } => version == Some(seq),
+            Revision::TakenBack { .. } | Revision::Deleted => false,
+        };
+        if current {
+            result.insert(
+                (id, version),
+                WrittenMail::from_content(mail.from, mail.voice, &mail.content),
+            );
+        } else if let Some(version) = version {
+            historical.insert((id, version));
+        }
+    }
+    result.extend(
+        cache
+            .written_mail(endpoint, &historical)
+            .into_iter()
+            .map(|((id, version), written)| ((id, Some(version)), written)),
+    );
+    result
+}
+
+/// A host's whole log in order, from any thread.
+pub(crate) fn read_log(db: &RhoDb, host: EndpointId) -> Vec<ChatRecord> {
+    db.read()
+        .open_table(LOG)
+        .range((host.0, 0)..=(host.0, u64::MAX))
+        .map(|(_, value)| value.value().into_owned())
+        .collect()
 }
 
 #[cfg(test)]

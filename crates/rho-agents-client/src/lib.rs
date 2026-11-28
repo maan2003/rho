@@ -39,6 +39,8 @@ pub use protocol::snippets;
 #[cfg(feature = "client")]
 pub mod state;
 #[cfg(feature = "client")]
+pub mod steps;
+#[cfg(feature = "client")]
 pub mod store;
 #[cfg(feature = "client")]
 pub mod stream;
@@ -46,13 +48,15 @@ pub mod stream;
 pub mod transcripts;
 #[cfg(feature = "client")]
 pub mod usage;
+#[cfg(feature = "client")]
+pub mod work_name;
 
 #[cfg(feature = "client")]
 pub use find::AgentHit;
 #[cfg(feature = "client")]
 pub use fold::{AgentIdentity, MirroredAgent, TranscriptFold, transcript};
 #[cfg(feature = "client")]
-pub use map::{AgentFacts, AgentFiling, AgentLife, AgentMap, Heard};
+pub use map::{AgentFacts, AgentFiling, AgentLife, AgentMap, Heard, Participant};
 #[cfg(feature = "client")]
 pub use rho_agent_hosts::HostId;
 

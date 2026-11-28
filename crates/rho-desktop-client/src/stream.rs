@@ -1,6 +1,7 @@
 //! Each host's desktops stream: the desktops the host's agents run,
 //! whole, each time they change.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::channel::mpsc as futures_mpsc;
@@ -9,6 +10,26 @@ use rho_agent_hosts::{Dialer, HostId, HostStream};
 use rho_rpc::protocol::{read_frame, write_open};
 
 use crate::protocol::{DesktopSession, Open};
+
+/// Every attached host's desktops, as each last said; a host that has not
+/// said yet has none listed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Desktops(HashMap<HostId, Vec<DesktopSession>>);
+
+impl Desktops {
+    pub fn heard(&mut self, DesktopsEvent { host, sessions }: DesktopsEvent) {
+        self.0.insert(host, sessions);
+    }
+
+    pub fn forget(&mut self, host: HostId) {
+        self.0.remove(&host);
+    }
+
+    /// The desktops `host` runs; `None` until it has said.
+    pub fn of_host(&self, host: HostId) -> Option<&[DesktopSession]> {
+        self.0.get(&host).map(Vec::as_slice)
+    }
+}
 
 /// A host's desktops, as it now has them.
 pub struct DesktopsEvent {

@@ -172,28 +172,42 @@ pub use vpx::RetainedFrame;
 pub fn export_bgra(frame: &RetainedFrame) -> Result<Image> {
     let (width, height) = (frame.width(), frame.height());
     let mut bgra = vec![0; width * height * 4];
-    let planar = yuv::YuvPlanarImage {
+    yuv::yuv444_to_bgra(&planar(frame), &mut bgra, width as u32 * 4, RANGE, MATRIX)?;
+    Ok(Image {
+        width,
+        height,
+        bgra,
+    })
+}
+
+/// The frame as packed, top-to-bottom, opaque RGBA8: what a CPU renderer
+/// paints from.
+#[cfg(feature = "decoder")]
+pub fn export_rgba(frame: &RetainedFrame) -> Result<Vec<u8>> {
+    let (width, height) = (frame.width(), frame.height());
+    let mut rgba = vec![0; width * height * 4];
+    yuv::yuv444_to_rgba(&planar(frame), &mut rgba, width as u32 * 4, RANGE, MATRIX)?;
+    Ok(rgba)
+}
+
+/// The colour model the encoder writes its planes in.
+#[cfg(feature = "decoder")]
+const RANGE: yuv::YuvRange = yuv::YuvRange::Full;
+#[cfg(feature = "decoder")]
+const MATRIX: yuv::YuvStandardMatrix = yuv::YuvStandardMatrix::Bt601;
+
+#[cfg(feature = "decoder")]
+fn planar(frame: &RetainedFrame) -> yuv::YuvPlanarImage<'_, u8> {
+    yuv::YuvPlanarImage {
         y_plane: frame.plane(0),
         y_stride: frame.stride(0) as u32,
         u_plane: frame.plane(1),
         u_stride: frame.stride(1) as u32,
         v_plane: frame.plane(2),
         v_stride: frame.stride(2) as u32,
-        width: width as u32,
-        height: height as u32,
-    };
-    yuv::yuv444_to_bgra(
-        &planar,
-        &mut bgra,
-        width as u32 * 4,
-        yuv::YuvRange::Full,
-        yuv::YuvStandardMatrix::Bt601,
-    )?;
-    Ok(Image {
-        width,
-        height,
-        bgra,
-    })
+        width: frame.width() as u32,
+        height: frame.height() as u32,
+    }
 }
 
 #[cfg(all(test, feature = "encoder", feature = "decoder"))]
@@ -407,6 +421,28 @@ mod tests {
             for (got, want) in image.bgra.iter().zip(&pixels) {
                 assert!((*got as i16 - *want as i16).abs() <= 18, "{got} != {want}");
             }
+        }
+        Ok(())
+    }
+    /// RGBA is BGRA with red and blue swapped, opaque: a red frame comes
+    /// back red, not blue.
+    #[test]
+    fn rgba_export_keeps_red_red() -> Result<()> {
+        let (w, h) = (33, 17);
+        // BGRA in: red is [blue 30, green 40, red 220].
+        let pixels: Vec<u8> = [30, 40, 220, 255].repeat(w * h);
+        let mut encoder = Encoder::new(w, h, 8_000_000)?;
+        let mut decoder = Decoder::new()?;
+        let packet = encoder.encode(&pixels, FrameKind::Key)?.remove(0);
+        let frame = decoder.decode_planes(&packet.data)?.unwrap();
+        let rgba = export_rgba(&frame)?;
+        let bgra = export_bgra(&frame)?.bgra;
+        assert_eq!(rgba.len(), w * h * 4);
+        for (rgba, bgra) in rgba.chunks(4).zip(bgra.chunks(4)) {
+            assert_eq!([rgba[0], rgba[1], rgba[2]], [bgra[2], bgra[1], bgra[0]]);
+            assert_eq!(rgba[3], 255);
+            assert!((rgba[0] as i16 - 220).abs() <= 18, "{rgba:?}");
+            assert!((rgba[2] as i16 - 30).abs() <= 18, "{rgba:?}");
         }
         Ok(())
     }

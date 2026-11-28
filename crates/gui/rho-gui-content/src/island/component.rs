@@ -1,0 +1,199 @@
+//! The island in the page: a Blitz custom widget in an `<object>` element
+//! that draws the worker's last frame and passes its input events on.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyrender::{RenderContext, Scene};
+use blitz_dom::Widget;
+use blitz_dom::node::ComputedStyles;
+use blitz_traits::events::UiEvent;
+use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
+use dioxus_native::CustomWidgetAttr;
+use dioxus_native::prelude::*;
+use futures::StreamExt as _;
+
+use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
+use super::{HtmlBlock, IslandLook, IslandTarget, TargetAction};
+
+/// The width an island is laid out at before its element is first
+/// painted, and the height `vh` units refer to: the user's screen, in
+/// logical px.
+const FIRST_WIDTH: u32 = 640;
+const WINDOW_HEIGHT: u32 = 832;
+
+/// What the widget and the handle share on the window's thread.
+struct Shared {
+    control: IslandControl,
+    frame: Option<IslandFrame>,
+    /// The element's width in device px and scale, as last sent.
+    size: (u32, f32),
+}
+
+/// One island, as the screen that shows it holds it. Cheap to copy.
+#[derive(Clone, Copy, PartialEq)]
+pub struct IslandHandle {
+    shared: CopyValue<Rc<RefCell<Shared>>>,
+    /// The island's content height in CSS px; 0 until its first frame.
+    height: Signal<f32>,
+    /// Bumped on every frame, so a hint mode re-reads the targets.
+    generation: Signal<u64>,
+    stopped: Signal<Option<String>>,
+    mounted: Signal<Option<Rc<MountedData>>>,
+}
+
+/// Starts an island, once, for the component calling it, in the
+/// [`IslandLook`] the app provides as a context.
+pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
+    use_hook(|| {
+        let shell = try_consume_context::<Arc<dyn ShellProvider>>();
+        let look = consume_context::<IslandLook>();
+        let viewport = Viewport::new(FIRST_WIDTH, WINDOW_HEIGHT, 1.0, ColorScheme::Dark);
+        let (control, mut updates) = spawn_island(block(), viewport, look);
+        let shared = Rc::new(RefCell::new(Shared {
+            control,
+            frame: None,
+            size: (FIRST_WIDTH, 1.0),
+        }));
+        let mut height = Signal::new(0.0f32);
+        let mut generation = Signal::new(0u64);
+        let mut stopped = Signal::new(None);
+        let from_worker = shared.clone();
+        spawn(async move {
+            while let Some(update) = updates.next().await {
+                match update {
+                    IslandUpdate::Frame(frame) => {
+                        if *height.peek() != frame.height {
+                            height.set(frame.height);
+                        }
+                        generation.set(frame.generation);
+                        from_worker.borrow_mut().frame = Some(frame);
+                        if let Some(shell) = &shell {
+                            shell.request_redraw();
+                        }
+                    }
+                    IslandUpdate::Stopped(reason) => {
+                        from_worker.borrow_mut().frame = None;
+                        stopped.set(Some(reason));
+                    }
+                }
+            }
+        });
+        IslandHandle {
+            shared: CopyValue::new(shared),
+            height,
+            generation,
+            stopped,
+            mounted: Signal::new(None),
+        }
+    })
+}
+
+impl IslandHandle {
+    /// What a reader can act on in the island, with rects relative to its
+    /// element in CSS px. Reading it follows the island's frames.
+    pub fn targets(&self) -> Vec<IslandTarget> {
+        let _ = (self.generation)();
+        let shared = self.shared.read().clone();
+        let shared = shared.borrow();
+        shared
+            .frame
+            .as_ref()
+            .map(|frame| frame.targets.clone())
+            .unwrap_or_default()
+    }
+
+    /// Activates target `index` of [`IslandHandle::targets`]. A field
+    /// also takes the keyboard: the island's element gets the DOM focus,
+    /// so the next keys reach it until the frame takes the focus back.
+    pub fn activate(&self, index: usize) {
+        let shared = self.shared.read().clone();
+        let shared = shared.borrow();
+        let Some(frame) = &shared.frame else {
+            return;
+        };
+        let Some(target) = frame.targets.get(index) else {
+            return;
+        };
+        shared.control.activate(frame.generation, index);
+        if target.action == TargetAction::Focus
+            && let Some(element) = self.mounted.peek().clone()
+        {
+            spawn(async move {
+                let _ = element.set_focus(true).await;
+            });
+        }
+    }
+
+    /// Why the island was dropped, once it was.
+    pub fn stopped(&self) -> Option<String> {
+        (self.stopped)()
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct IslandProps {
+    pub island: IslandHandle,
+}
+
+/// The island in the page; once dropped, the reason as text in its place
+/// (class `rho-island-stopped`).
+#[component]
+pub fn Island(props: IslandProps) -> Element {
+    let island = props.island;
+    let mut mounted = island.mounted;
+    // Blitz takes the widget out of the attribute once, as the element
+    // mounts.
+    let widget = use_hook(|| {
+        CustomWidgetAttr::new(IslandWidget {
+            shared: island.shared.read().clone(),
+        })
+    });
+    if let Some(reason) = (island.stopped)() {
+        return rsx! {
+            div { class: "rho-island-stopped", "{reason}" }
+        };
+    }
+    let height = (island.height)();
+    rsx! {
+        object {
+            class: "rho-island",
+            style: "display: block; width: 100%; height: {height}px;",
+            tabindex: "0",
+            "data": widget,
+            onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
+        }
+    }
+}
+
+struct IslandWidget {
+    shared: Rc<RefCell<Shared>>,
+}
+
+impl Widget for IslandWidget {
+    fn handle_event(&mut self, event: &UiEvent) {
+        self.shared.borrow().control.event(event.clone());
+    }
+
+    fn paint(
+        &mut self,
+        _render_ctx: &mut dyn RenderContext,
+        _styles: &ComputedStyles,
+        width: u32,
+        _height: u32,
+        scale: f64,
+    ) -> Scene {
+        let mut shared = self.shared.borrow_mut();
+        let size = (width, scale as f32);
+        if shared.size != size {
+            shared.size = size;
+            shared.control.resize(width, scale as f32);
+        }
+        shared
+            .frame
+            .as_ref()
+            .map(|frame| frame.scene.clone())
+            .unwrap_or_default()
+    }
+}

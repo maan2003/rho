@@ -6,7 +6,7 @@
 //! ([`UsageChart::request`]), keeps each host's answer apart in [`Usage`],
 //! and merges them on the way out; [`summarize`] reduces the merge to the
 //! picture's width through [`crate::usage`], or says in words why there is
-//! no picture. Nothing here draws: rho-gui's usage surface and rho-gui2's
+//! no picture. Nothing here draws: rho-gui's usage surface and rho-gui's
 //! chart both paint a [`Summary`].
 
 use std::collections::{BTreeMap, HashMap};

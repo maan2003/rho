@@ -9,7 +9,6 @@ use gpui::{App, Context, Entity, Window};
 use rho_agent_types::{Address as Party, AgentId, Message};
 use rho_chat::ui::Event as MailEvent;
 use rho_frame::{Addressed as _, Candidate, Command, Frame, Point, Spelling, Subject};
-use rho_terminal::protocol::TerminalInfo;
 use rho_window::style::StyleClass;
 
 use super::{AgentAddress, AgentsSystem, Scope, ScopeAddress as _, steer};
@@ -124,7 +123,7 @@ impl AgentsSystem {
     pub(super) fn here(&self, point: &Point, cx: &App) -> Here {
         let known = |agent: &AgentId| self.registry.mirrored(*agent).is_some();
         let scope = Scope::from_address(&point.surface)
-            .and_then(|scope| Some((scope, self.scope_agents(scope)?.1)));
+            .and_then(|scope| Some((scope, self.registry.scope_agents(scope)?.1)));
         let tool_owner = AgentAddress::from_address(&point.surface)
             .map(|at| at.agent)
             .filter(known);
@@ -153,7 +152,7 @@ impl AgentsSystem {
             &subject,
             self.written_at(point, cx),
             members,
-            |agent| self.lead_of(agent).unwrap_or(agent),
+            |agent| self.registry.workset_lead(agent).unwrap_or(agent),
         )
     }
 
@@ -198,7 +197,7 @@ impl AgentsSystem {
     fn every_workset(&self) -> Vec<AgentId> {
         let mut leads = Vec::new();
         for agent in self.every_agent() {
-            if let Some(lead) = self.lead_of(agent)
+            if let Some(lead) = self.registry.workset_lead(agent)
                 && !leads.contains(&lead)
             {
                 leads.push(lead);
@@ -241,7 +240,7 @@ impl AgentsSystem {
         let agents = self
             .registry
             .agent_workset(lead)
-            .map_or(1, |workset| self.workset_agents(workset).len());
+            .map_or(1, |workset| self.registry.workset_agents(workset).len());
         if agents > 1 {
             description.push(format!("{agents} agents"));
         }
@@ -687,7 +686,7 @@ impl AgentsSystem {
             working(
                 &OPEN_THREAD,
                 Rc::new(|system, agent, frame, window, cx| {
-                    let lead = system.read(cx).lead_of(agent).unwrap_or(agent);
+                    let lead = system.read(cx).registry.workset_lead(agent).unwrap_or(agent);
                     match system.read(cx).agent_thread(lead, cx) {
                         Some(thread) => frame.open(thread.address(), window, cx),
                         None => frame.echo("the work has no thread", StyleClass::SystemInfo, cx),
@@ -768,7 +767,7 @@ fn filter(
             Scope::Workset(workset),
             Candidate {
                 value: WHOLE.to_owned(),
-                description: match system.workset_agents(workset).len() {
+                description: match system.registry.workset_agents(workset).len() {
                     1 => "1 agent".to_owned(),
                     agents => format!("{agents} agents"),
                 },
@@ -776,12 +775,12 @@ fn filter(
         )];
         choices.extend(
             system
-                .workset_agents(workset)
+                .registry.workset_agents(workset)
                 .into_iter()
                 .map(|agent| (Scope::Agent(agent), system.agent_candidate(agent, cx))),
         );
         let current = Scope::from_address(frame.current_address())
-            .filter(|scope| system.scope_workset(*scope) == Some(workset));
+            .filter(|scope| system.registry.scope_workset(*scope) == Some(workset));
         (Rc::new(choices), current)
     };
     let offered = choices.clone();
@@ -833,42 +832,6 @@ fn filter(
     );
 }
 
-/// Which terminal `open terminal` opens in a workset.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TerminalPick {
-    /// Start the owner's terminal with this number, or attach to it.
-    Start(u64),
-    /// The one that runs.
-    Open(AgentId, u64),
-    /// Several run: the user says which.
-    Ask(Vec<(AgentId, TerminalInfo)>),
-}
-
-/// What `open terminal` (or `new terminal`, with `new`) opens for `owner`,
-/// given the terminals that run in its workset and whose each is.
-pub(super) fn pick_terminal(
-    owner: AgentId,
-    running: Vec<(AgentId, TerminalInfo)>,
-    new: bool,
-) -> TerminalPick {
-    let next = || {
-        let owned: Vec<TerminalInfo> = running
-            .iter()
-            .filter(|(agent, _)| *agent == owner)
-            .map(|(_, info)| info.clone())
-            .collect();
-        rho_terminal::channel::next_terminal_id(&owned)
-    };
-    if new {
-        return TerminalPick::Start(next());
-    }
-    match running.as_slice() {
-        [] => TerminalPick::Start(0),
-        [(agent, info)] => TerminalPick::Open(*agent, info.terminal_id),
-        _ => TerminalPick::Ask(running),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rho_agent_types::{AgentIdDomain, ChatSeq, Message, MessageId, Revision, UnixMs};
@@ -877,20 +840,6 @@ mod tests {
 
     fn agent(n: u64) -> AgentId {
         AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
-    }
-
-    fn running(agent: AgentId, terminal_id: u64) -> (AgentId, TerminalInfo) {
-        (
-            agent,
-            TerminalInfo {
-                agent: agent.encoded(),
-                terminal_id,
-                title: String::new(),
-                cols: 80,
-                rows: 24,
-                clients: 0,
-            },
-        )
     }
 
     fn written(agent: AgentId, under_point: bool) -> Written {
@@ -909,32 +858,6 @@ mod tests {
             },
             under_point,
         }
-    }
-
-    /// Every terminal that runs stays reachable: a second running one is
-    /// never hidden behind the first.
-    #[test]
-    fn terminal_asks_when_more_than_one_runs() {
-        let (lead, helper) = (agent(1), agent(2));
-        assert_eq!(pick_terminal(lead, vec![], false), TerminalPick::Start(0));
-        assert_eq!(
-            pick_terminal(lead, vec![running(lead, 1)], false),
-            TerminalPick::Open(lead, 1),
-            "the one that runs, whatever its number"
-        );
-        let two = vec![running(lead, 0), running(helper, 0)];
-        assert_eq!(
-            pick_terminal(lead, two.clone(), false),
-            TerminalPick::Ask(two),
-            "a helper's terminal in the workset is as reachable as the lead's"
-        );
-        // A new one is numbered after the owner's own, not the helper's.
-        let three = vec![running(lead, 0), running(lead, 4), running(helper, 9)];
-        assert_eq!(pick_terminal(lead, three, true), TerminalPick::Start(5));
-        assert_eq!(
-            pick_terminal(helper, vec![running(lead, 3)], true),
-            TerminalPick::Start(0)
-        );
     }
 
     /// A transcript of a whole workset steers one of its agents only when

@@ -1,0 +1,49 @@
+/* Notes and Note (product/notes.md), laid out as rho-gui's sheet
+   (rho-notes' sheet.rs): the heading on the top line from where the
+   sheet's words start, the sheet 129 columns and a 12 px gutter wide,
+   centred with 24 px of air at the window's edges, 14 px below the top
+   line. */
+.notes { position: absolute; top: 0; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; padding: 0 24px; }
+.notes-sheet {
+  flex: 1; max-width: calc(129ch + 12px);
+  display: flex; flex-direction: column;
+}
+/* The title row beside the notch: from the words' left edge, cut a band
+   gap before the notch mask. */
+.notes-sheet .heading {
+  flex: none; display: flex; gap: 12px;
+  height: var(--top-row); line-height: var(--top-row);
+  padding-left: 12px; max-width: calc(50% - 129px);
+  overflow: hidden; white-space: pre;
+}
+.notes-sheet .heading .title { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.notes-sheet .heading .marker { flex: none; }
+.notes-sheet .title { color: var(--title); }
+.notes-sheet .quiet { color: var(--quiet); }
+.notes-sheet .marker { color: var(--quiet); }
+.note-text {
+  position: relative; flex: 1; min-height: 0; margin-top: 14px;
+  padding-left: 12px; max-width: calc(81ch + 12px);
+}
+.note-editor { height: 100%; caret-color: var(--title); }
+.note-text .placeholder { position: absolute; top: 0; left: 12px; color: var(--quiet); }
+/* The find line, over a soft seam, then the rows straight under it. */
+.find {
+  flex: none; display: flex; margin-top: 14px; padding-left: 12px;
+  border-bottom: 1px solid var(--soft-divider);
+}
+.find .question { flex: none; color: var(--quiet); white-space: pre; }
+.find .query { position: relative; flex: 1; min-width: 0; }
+.find-line { color: var(--reading-text); caret-color: var(--keys-in-motion); }
+.find .placeholder { position: absolute; top: 0; left: 0; color: var(--quiet); }
+.rows { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.row {
+  display: flex; height: var(--row); line-height: var(--row); white-space: pre;
+  padding: 0 1.5ch 0 12px; color: var(--quiet);
+}
+/* The row the cursor is on, as an editor's active line. */
+.row.picked { background: oklch(24.5% 0.018 150); }
+.row .cursor { background: var(--reading-text); color: var(--reading-surface); }
+.row .left { flex: 1; min-width: 0; overflow: hidden; }
+.row .title { color: var(--reading-text); }
+.row .right { flex: none; padding-left: 2ch; }

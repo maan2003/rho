@@ -584,8 +584,8 @@
           pkgs.pkg-config
           pkgs.protobuf
         ];
-        # A package set's libraries the GUI side links: here, and for
-        # `rho-bin`'s other architecture.
+        # A package set's libraries the workspace links, the gpui crates
+        # among them, for the dev shell and the workspace build.
         guiLibraries = p: [
           p.alsa-lib
           p.fontconfig
@@ -603,6 +603,28 @@
         ];
         guiBuildInputs = guiLibraries pkgs;
         guiLibraryPath = pkgs.lib.makeLibraryPath guiBuildInputs;
+        # What the `rho` package's binaries link: rho-gui's fontconfig
+        # (with the freetype its .pc requires) and the agent host's VP8.
+        # Here, and for `rho-bin`'s other architecture.
+        packageLibraries = p: [
+          p.fontconfig
+          p.freetype
+          p.libvpx
+        ];
+        # What rho-gui opens at run time rather than links, so its runpath
+        # names them: winit's and softbuffer's Wayland or X11, and wgpu's
+        # Vulkan loader for the GPU renderer. The loader finds the machine's
+        # own driver (Mesa on the laptop) under /run/opengl-driver or
+        # /usr/share; without one, rho-gui draws on the CPU.
+        guiRuntimeLibraries = p: [
+          p.vulkan-loader
+          p.libx11
+          p.libxcb
+          p.libxfixes
+          p.libxi
+          p.libxkbcommon
+          p.wayland
+        ];
         # The skills the `rho` package ships at share/rho/skills.
         bundledSkills = [
           "github-workflow"
@@ -621,7 +643,8 @@
             agentNix = pkgs.nix;
           };
           inherit pythonSitePackages findutils cargoSharedCache;
-          libraries = guiLibraries pkgs;
+          libraries = packageLibraries pkgs;
+          runtimeLibraries = guiRuntimeLibraries pkgs;
         };
         rhoBinBuild =
           target:
@@ -629,7 +652,7 @@
             inherit pkgs webrtcPrebuilts;
             system = target;
             fenix = flakebox.inputs.fenix.packages.${system};
-            libraries = guiLibraries;
+            libraries = packageLibraries;
             skills = bundledSkills;
             nix = nixForkFor target;
           };
@@ -718,8 +741,8 @@
             };
 
             # `rho` ships only these binaries. Keeping this cache separate
-            # avoids building the GUI/Zed and other workspace-only dependency
-            # graphs when users run `nix build .#rho`.
+            # avoids building the workspace-only dependency graphs (the gpui
+            # crates rho-gui does not reach) when users run `nix build .#rho`.
             packageDeps = craneLib.buildDepsOnly {
               inherit extraDummyScript;
               cargoExtraArgs = packageCargoExtraArgs;
@@ -750,6 +773,9 @@
               ''
               + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
                 ln -s ${rhoAgentDesktop}/bin/rho-agent-desktop $out/bin/rho-agent-desktop
+              '';
+              postFixup = ''
+                patchelf --add-rpath ${pkgs.lib.makeLibraryPath (guiRuntimeLibraries pkgs)} $out/bin/rho-gui
               '';
             };
 

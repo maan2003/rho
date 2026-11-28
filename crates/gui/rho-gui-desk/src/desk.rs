@@ -1,0 +1,151 @@
+//! The desk (`desk.Desk`): what waits in the dealer's hand, as a
+//! read-only sheet of one-line rows, card 1 on row 1, under its own name
+//! and count in the top-left corner. It is a glance: no cursor and no
+//! selected row. The deal walks the cards, and a click opens a row.
+
+use dioxus_native::prelude::*;
+use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
+use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, NEW_THREAD, ScreenProps, Via, use_screen};
+
+use crate::system::Desk;
+
+#[component]
+pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
+    let _ = props;
+    let desk = use_context::<Desk>();
+    use_screen(move || {
+        Behaviour::new()
+            .keys(move |key, mode| keys(desk, key, mode))
+            .card(|| CardHere::None)
+    });
+    let hand = desk.hand.read();
+    let rows = desk_rows(
+        &hand,
+        |card| desk.project_of(card),
+        |_| None,
+        |address| desk.away(address),
+    );
+    drop(hand);
+    let DeskRows {
+        wait_count,
+        waiting,
+        overflow,
+    } = rows;
+    let frame = desk.frame;
+    rsx! {
+        style { {CSS} }
+        div { class: "desk",
+            div { class: "heading",
+                span { class: "title", "desk" }
+                span { class: "count", "{wait_count} wait" }
+            }
+            div { class: "sheet",
+                div { class: "table",
+                    for row in waiting {
+                        Row { key: "{row.card}", row }
+                    }
+                }
+                if let Some(overflow) = overflow {
+                    div {
+                        class: "more",
+                        onclick: move |_| frame.open(overflow.first.clone()),
+                        "{overflow.words}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One waiting row: its subject and exception tag, its project and its
+/// age, each a cell of the table's own column. A click on any of them
+/// opens the row's card.
+#[component]
+fn Row(row: DeskRow) -> Element {
+    let desk = use_context::<Desk>();
+    let card = row.card.clone();
+    let open = move |_| desk.frame.open(card.clone());
+    let tag = row.tag.map(|tag| {
+        let tone = match tag.tone {
+            Tone::Approve => "approve",
+            Tone::Stop => "stop",
+            Tone::Away => "away",
+        };
+        (tag.words, tone)
+    });
+    rsx! {
+        div { class: "subject", onclick: open.clone(),
+            span { class: "words", "{first_line(&row.subject)}" }
+            if let Some((words, tone)) = tag {
+                span { class: "tag {tone}", "{words}" }
+            }
+        }
+        div { class: "project", onclick: open.clone(), "{first_line(&row.project)}" }
+        div { class: "age", onclick: open, "{first_line(&row.age)}" }
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// `i` starts a thread, as everywhere else a new idea is written.
+fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
+    if mode != Mode::Normal {
+        return Keyed::Passed;
+    }
+    let modifiers = key.modifiers();
+    if modifiers.ctrl() || modifiers.alt() || modifiers.meta() {
+        return Keyed::Passed;
+    }
+    match key.key() {
+        Key::Character(c) if c == "i" => {
+            let frame = desk.frame;
+            match frame
+                .commands()
+                .into_iter()
+                .find(|command| command.spelling.name == NEW_THREAD.name)
+            {
+                Some(command) => (command.run)(frame, Via::Keys, None),
+                None => frame.echo("no system here starts a thread"),
+            }
+        }
+        _ => return Keyed::Passed,
+    }
+    Keyed::Handled
+}
+
+/// The sheet is at most `92ch` wide and centred, with the reading inset
+/// on either side when the window is narrower; the heading stands on its
+/// left edge, left of the notch. The subjects take what the project
+/// column (at most a quarter of the sheet) and the ages leave; both are
+/// right-aligned, `24px` apart, and a tag stands `12px` after its subject.
+const CSS: &str = r#"
+.desk { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface); }
+.desk .heading {
+  position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
+  left: max(24px, calc(50% - 46ch)); right: calc(50% + 117px);
+  display: flex; gap: 12px; white-space: nowrap; overflow: hidden;
+}
+.desk .title { color: var(--title); }
+.desk .count { color: var(--quiet); }
+.desk .sheet {
+  position: absolute; top: calc(var(--top-row) + 14px); bottom: 0;
+  left: 0; right: 0; margin: 0 auto; width: min(calc(100% - 48px), 92ch);
+  overflow-y: auto;
+}
+.desk .table {
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(25%) auto; column-gap: 24px;
+}
+.desk .subject, .desk .project, .desk .age, .desk .more {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.desk .subject { display: flex; color: var(--reading-text); }
+.desk .subject .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desk .subject .tag { flex-shrink: 0; margin-left: 12px; }
+.desk .tag.approve { color: var(--attention); }
+.desk .tag.stop { color: var(--failed); }
+.desk .tag.away { color: var(--quiet); }
+.desk .project, .desk .age { text-align: right; color: var(--quiet); }
+.desk .more { color: var(--quiet); }
+"#;

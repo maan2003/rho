@@ -85,6 +85,15 @@ impl<Rend: WindowRenderer> BlitzApplication<Rend> {
                     tracing::error!("Failed to set clipboard: {_error}");
                 }
             }
+            BlitzShellEvent::SetClipboardData { hint, bytes } => {
+                let data = DataTransferSendBuilder::new(bytes)
+                    .with_type(hint, |bytes, _| Some(bytes.clone()))
+                    .build();
+                if let Err(_error) = event_loop.set_clipboard(data) {
+                    #[cfg(feature = "tracing")]
+                    tracing::error!("Failed to set clipboard: {_error}");
+                }
+            }
             BlitzShellEvent::RequestClipboardText { window_id } => {
                 if let Ok(Some(id)) = event_loop.clipboard()
                     && let Ok(serial) = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext)

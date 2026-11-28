@@ -1,0 +1,152 @@
+//! What a screen is to the frame.
+
+use std::rc::Rc;
+
+use dioxus_native::prelude::*;
+
+use crate::{Address, Command, Keyed, Mode};
+
+/// What every screen component takes: the place it shows. The frame
+/// mounts one component per open place and keeps it mounted while the
+/// place is among the recent ones, hidden when another is in view.
+#[derive(Props, Clone, PartialEq)]
+pub struct ScreenProps {
+    pub address: Address,
+}
+
+/// The card a verdict pressed over a screen is about (`window.Screen`:
+/// only a screen that stands for a waiting item takes verdict chords).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardHere {
+    /// The screen is a card: a thread.
+    Itself,
+    /// The screen looks into the work of the card the user stepped down
+    /// from, while that card still waits: a transcript.
+    Inspected,
+    /// A note, which deals when its reminder comes due.
+    Reminder,
+    /// No card: the desk, a page, a chart, a terminal.
+    #[default]
+    None,
+}
+
+/// A screen's keys: what it did with a key, given its mode.
+pub type Keys = Rc<dyn Fn(&KeyboardData, Mode) -> Keyed>;
+
+/// How a screen behaves, as the frame asks it. Each part is asked when
+/// the frame needs it, so a closure reads the screen's signals as they
+/// are then.
+#[derive(Clone, Default)]
+pub struct Behaviour {
+    pub(crate) keys: Option<Keys>,
+    pub(crate) commands: Option<Rc<dyn Fn() -> Vec<Command>>>,
+    pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
+    pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
+    pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
+}
+
+impl Behaviour {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The keys the frame passes on (see [`crate::keys`]), with the mode
+    /// the screen is in. In `INS`, a key the screen passes is typed by the
+    /// focused element.
+    pub fn keys(mut self, keys: impl Fn(&KeyboardData, Mode) -> Keyed + 'static) -> Self {
+        self.keys = Some(Rc::new(keys));
+        self
+    }
+
+    /// The screen's own commands for `Commands`, for what is in view.
+    pub fn commands(mut self, commands: impl Fn() -> Vec<Command> + 'static) -> Self {
+        self.commands = Some(Rc::new(commands));
+        self
+    }
+
+    pub fn card(mut self, card: impl Fn() -> CardHere + 'static) -> Self {
+        self.card = Some(Rc::new(card));
+        self
+    }
+
+    /// What the point is on, such as the message under the cursor, which
+    /// another system's command acts on (`open transcript` at the step
+    /// that wrote it).
+    pub fn point(mut self, point: impl Fn() -> Option<Address> + 'static) -> Self {
+        self.point = Some(Rc::new(point));
+        self
+    }
+
+    /// The words of the screen's draft, which `deny push` carries.
+    pub fn draft(mut self, draft: impl Fn() -> Option<String> + 'static) -> Self {
+        self.draft = Some(Rc::new(draft));
+        self
+    }
+}
+
+/// One open screen, as its component and the frame both hold it. The
+/// frame makes it when the place is opened, so what reads the screen in
+/// view (the mode word) follows it from the start.
+#[derive(Clone, Copy)]
+pub struct Here {
+    pub(crate) address: CopyValue<Address>,
+    /// The mode the keys are in on this screen. The screen sets `Insert`
+    /// when it starts typing (and focuses what types); the frame sets
+    /// `Normal` on an `escape` the screen's keys pass, and puts the focus
+    /// back on its root.
+    pub mode: Signal<Mode>,
+    pub(crate) behaviour: CopyValue<Behaviour>,
+    pub(crate) recent: Signal<Vec<Address>>,
+    /// The line to land on, which the frame sets when it opens the screen
+    /// for a place it shows (`System::shown_in`), open already or not.
+    /// The screen takes it: `here.at.take()`.
+    pub at: Signal<Option<Address>>,
+}
+
+impl Here {
+    pub(crate) fn new(address: Address, recent: Signal<Vec<Address>>) -> Self {
+        // Owned by the window, not by whatever handler opened the place.
+        Self {
+            address: CopyValue::new_in_scope(address, ScopeId::ROOT),
+            mode: Signal::new_in_scope(Mode::Normal, ScopeId::ROOT),
+            behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
+            recent,
+            at: Signal::new_in_scope(None, ScopeId::ROOT),
+        }
+    }
+
+    pub fn address(&self) -> Address {
+        self.address.read().clone()
+    }
+
+    /// Whether the screen is the one in view; reading it in a component
+    /// or effect follows it.
+    pub fn shown(&self) -> bool {
+        self.recent.read().first() == Some(&*self.address.read())
+    }
+
+    /// Gives back what the window held for the screen.
+    pub(crate) fn drop_all(self) {
+        self.address.manually_drop();
+        self.mode.manually_drop();
+        self.behaviour.manually_drop();
+        self.at.manually_drop();
+    }
+}
+
+/// The screen's hold on the frame, from inside a screen component (or any
+/// component under it).
+pub fn use_here() -> Here {
+    use_hook(consume_context::<Here>)
+}
+
+/// Says once how the screen behaves; call it at the top of the screen
+/// component.
+pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {
+    let here = use_here();
+    use_hook(move || {
+        let mut slot = here.behaviour;
+        *slot.write() = behaviour();
+    });
+    here
+}

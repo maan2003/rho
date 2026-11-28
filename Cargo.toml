@@ -38,8 +38,14 @@ members = [
   "agent-host/rho-watch",
   "agent-host/rho-web-search",
   "agent-host/slack-server",
-  "crates/gui2/rho-gui2",
-  "crates/gui2/rho-gui2-frame",
+  "crates/gui/rho-gui",
+  "crates/gui/rho-gui-chat",
+  "crates/gui/rho-gui-content",
+  "crates/gui/rho-gui-editor",
+  "crates/gui/rho-gui-desk",
+  "crates/gui/rho-gui-frame",
+  "crates/gui/rho-gui-notes",
+  "crates/gui/rho-gui-raw",
   "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",
@@ -56,7 +62,6 @@ members = [
   "crates/rho-desktop-media",
   "crates/rho-desktop-proto",
   "crates/rho-frame",
-  "crates/rho-gui",
   "crates/rho-iroh-auth",
   "crates/rho-journal",
   "crates/rho-ledger",
@@ -158,6 +163,13 @@ rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
+rho-gui-chat = { path = "crates/gui/rho-gui-chat" }
+rho-gui-content = { path = "crates/gui/rho-gui-content" }
+rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
+rho-gui-editor = { path = "crates/gui/rho-gui-editor" }
+rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
+rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
+rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }
@@ -258,6 +270,35 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ste_checker]
+opt-level = 3
+
+# rho-gui paints on the CPU; unoptimized, one frame takes most of a
+# second and every key waits on it.
+[profile.dev.package.vello_cpu]
+opt-level = 3
+
+[profile.dev.package.vello_common]
+opt-level = 3
+
+[profile.dev.package.fearless_simd]
+opt-level = 3
+
+[profile.dev.package.kurbo]
+opt-level = 3
+
+[profile.dev.package.peniko]
+opt-level = 3
+
+[profile.dev.package.skrifa]
+opt-level = 3
+
+[profile.dev.package.read-fonts]
+opt-level = 3
+
+[profile.dev.package.anyrender_vello_cpu]
+opt-level = 3
+
+[profile.dev.package.softbuffer_window_renderer]
 opt-level = 3
 
 [profile.release]
