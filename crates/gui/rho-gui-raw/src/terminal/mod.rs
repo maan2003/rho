@@ -284,7 +284,7 @@ pub fn TerminalPlace(
     }
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", "{heading}" }
+            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
             div { class: "raw-surface", {body} }
         }
     }
