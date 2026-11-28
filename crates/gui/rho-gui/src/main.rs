@@ -24,6 +24,9 @@ use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
 
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser)]
 #[command(name = "rho-gui", about = "The rho window, drawn by Blitz")]
 struct Args {
