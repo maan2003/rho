@@ -29,8 +29,17 @@ pub type Make = fn(Frame) -> Rc<dyn System>;
 /// A system owns a few kinds of address and everything about them. It
 /// keeps its state in signals of its own, so every method takes `&self`.
 pub trait System: 'static {
-    /// The address kinds it opens.
+    /// The address kinds it opens, a fast filter before [`Self::owns`].
     fn kinds(&self) -> &'static [&'static str];
+
+    /// Whether `address`, of one of its kinds, is its own. Exactly one
+    /// system owns each address; where two systems share a kind (the
+    /// `agent:` terminal and desktop parts belong to raw places, the rest
+    /// to agents) each answers for its own parts. The owner of a place
+    /// owns its commands too.
+    fn owns(&self, _address: &Address) -> bool {
+        true
+    }
 
     /// The component that shows `address`; `None` when no such place is
     /// (any more). A place whose host has not said yet still opens, and
