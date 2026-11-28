@@ -70,28 +70,6 @@ pub struct HostChat {
     /// The threads each agent joined, the latest join last: a standing
     /// agent joins each idea's thread as it takes it up.
     joins: BTreeMap<AgentId, Vec<MessageId>>,
-    /// What [`HostChat::thread_mail`] worked out, until the next record.
-    thread_mail: Derived<BTreeMap<MessageId, crate::cards::ThreadMail>>,
-}
-
-/// A value worked out from the rest of a [`HostChat`], kept until a record
-/// changes it. It is not part of what the chat is: two chats that hold the
-/// same records are equal whether or not either has worked it out.
-#[derive(Clone, Default)]
-struct Derived<T>(std::cell::OnceCell<T>);
-
-impl<T> PartialEq for Derived<T> {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl<T> Eq for Derived<T> {}
-
-impl<T> std::fmt::Debug for Derived<T> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Derived")
-    }
 }
 
 impl HostChat {
@@ -100,7 +78,6 @@ impl HostChat {
             return Told::Nothing;
         }
         self.head = record.seq;
-        self.thread_mail = Derived::default();
         match &record.event {
             ChatEvent::Posted { parent, .. } => {
                 let Some(message) = Message::from_record(record) else {
@@ -359,14 +336,6 @@ impl HostChat {
 
     pub fn message(&self, id: MessageId) -> Option<&Message> {
         self.messages.get(&id)
-    }
-
-    /// Each thread's mail that bears on its card (`cards::thread_mail`),
-    /// worked out once after each record.
-    pub(crate) fn thread_mail(&self) -> &BTreeMap<MessageId, crate::cards::ThreadMail> {
-        self.thread_mail
-            .0
-            .get_or_init(|| crate::cards::thread_mail(self))
     }
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
