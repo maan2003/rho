@@ -713,13 +713,17 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
             css_cursor(browsing.browser.borrow().cursor(page))
         }
     });
-    let heading = use_memo(move || {
+    // As rho-gui's top row named it: the title, then the place, quiet.
+    let name = use_memo(move || {
         tabs();
-        heading(page)
+        title(page)
     });
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", "{heading}" }
+            div { class: "raw-title",
+                span { class: "raw-name", "{name}" }
+                "  {PLACE}"
+            }
             div { class: "raw-surface",
                 object {
                     class: "raw-guest",
