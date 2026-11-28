@@ -132,6 +132,54 @@ impl HostsAway {
     }
 }
 
+/// One part of the status line's host notice, and whether it is an alarm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub words: String,
+    pub alarm: bool,
+}
+
+/// The status line's notice of the hosts that do not answer
+/// (`window.Status line`): hosts that need the user, as an alarm; an away
+/// host the screen in view lives on (`needed`), as an alarm; the rest away
+/// or connecting, calmly. Nothing while every host answers.
+pub fn notice<'a>(
+    hosts: impl IntoIterator<Item = (&'a str, Reach)>,
+    needed: Option<&str>,
+) -> Vec<Notice> {
+    let mut needs_you = Vec::new();
+    let mut away = Vec::new();
+    let mut connecting = Vec::new();
+    let mut alarm = None;
+    for (name, reach) in hosts {
+        match reach {
+            Reach::Online => {}
+            Reach::NeedsYou => needs_you.push(name),
+            Reach::Away if needed == Some(name) => alarm = Some(name),
+            Reach::Away => away.push(name),
+            Reach::Connecting => connecting.push(name),
+        }
+    }
+    let group = |names: &[&str], one: &str, many: &str| match names {
+        [] => None,
+        [name] => Some(format!("{name} {one}")),
+        names => Some(format!("{} hosts {many}", names.len())),
+    };
+    let calm: Vec<String> = group(&away, "away", "away")
+        .into_iter()
+        .chain(group(&connecting, "connecting", "connecting"))
+        .collect();
+    group(&needs_you, "needs you", "need you")
+        .into_iter()
+        .chain(alarm.map(|name| format!("{name} away")))
+        .map(|words| Notice { words, alarm: true })
+        .chain((!calm.is_empty()).then(|| Notice {
+            words: calm.join(" · "),
+            alarm: false,
+        }))
+        .collect()
+}
+
 pub struct Host {
     pub id: HostId,
     /// The short user-facing name: what the config called it, and what
@@ -435,6 +483,66 @@ mod reach_tests {
         assert_eq!(
             away(&[]).nothing_waits(Some("tide")),
             "nothing waits in tide"
+        );
+    }
+
+    fn notice_of(hosts: &[(&str, Reach)], needed: Option<&str>) -> Vec<(String, bool)> {
+        notice(hosts.iter().copied(), needed)
+            .into_iter()
+            .map(|notice| (notice.words, notice.alarm))
+            .collect()
+    }
+
+    fn calm(words: &str) -> (String, bool) {
+        (words.to_owned(), false)
+    }
+
+    fn alarm(words: &str) -> (String, bool) {
+        (words.to_owned(), true)
+    }
+
+    /// An away host is everyday: a calm note on every screen, never red.
+    #[test]
+    fn an_away_host_is_a_calm_note() {
+        assert!(notice_of(&[("lab", Reach::Online)], None).is_empty());
+        assert_eq!(
+            notice_of(&[("lab", Reach::Away), ("reef", Reach::Online)], None),
+            [calm("lab away")]
+        );
+        assert_eq!(
+            notice_of(
+                &[
+                    ("lab", Reach::Away),
+                    ("reef", Reach::Away),
+                    ("sea", Reach::Connecting)
+                ],
+                Some("kelp")
+            ),
+            [calm("2 hosts away · sea connecting")],
+            "a screen on another host needs none of them"
+        );
+    }
+
+    /// Red only for a host the screen in view needs, and for one that
+    /// needs the user's hand, wherever they are.
+    #[test]
+    fn red_is_for_the_host_in_view_and_for_one_that_needs_you() {
+        assert_eq!(
+            notice_of(&[("lab", Reach::Away), ("reef", Reach::Away)], Some("lab")),
+            [alarm("lab away"), calm("reef away")]
+        );
+        assert_eq!(
+            notice_of(&[("lab", Reach::Connecting)], Some("lab")),
+            [calm("lab connecting")],
+            "dialling is not away"
+        );
+        assert_eq!(
+            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::Away)], None),
+            [alarm("lab needs you"), calm("reef away")]
+        );
+        assert_eq!(
+            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::NeedsYou)], None),
+            [alarm("2 hosts need you")]
         );
     }
 }

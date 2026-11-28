@@ -101,6 +101,9 @@ pub struct Here {
     /// for a place it shows (`System::shown_in`), open already or not.
     /// The screen takes it: `here.at.take()`.
     pub at: Signal<Option<Address>>,
+    /// Keys that came after the place opened and before its screen said
+    /// how it takes them; [`use_screen`] hands them over, in order.
+    pub(crate) early: CopyValue<Vec<Rc<KeyboardData>>>,
 }
 
 impl Here {
@@ -112,6 +115,7 @@ impl Here {
             behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
             recent,
             at: Signal::new_in_scope(None, ScopeId::ROOT),
+            early: CopyValue::new_in_scope(Vec::new(), ScopeId::ROOT),
         }
     }
 
@@ -131,6 +135,17 @@ impl Here {
         self.mode.manually_drop();
         self.behaviour.manually_drop();
         self.at.manually_drop();
+        self.early.manually_drop();
+    }
+
+    /// Holds a key for the screen until it says how it takes keys; a
+    /// screen that never does gets no more than a few.
+    pub(crate) fn hold(&self, key: Rc<KeyboardData>) {
+        let mut early = self.early;
+        let mut early = early.write();
+        if early.len() < HELD {
+            early.push(key);
+        }
     }
 }
 
@@ -148,5 +163,18 @@ pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {
         let mut slot = here.behaviour;
         *slot.write() = behaviour();
     });
+    // The keys typed while it was coming, once it is in the document.
+    use_effect(move || {
+        let early = std::mem::take(&mut *here.early.write_unchecked());
+        let keys = here.behaviour.peek().keys.clone();
+        if let Some(keys) = keys {
+            for key in early {
+                keys(&key, *here.mode.peek());
+            }
+        }
+    });
     here
 }
+
+/// How many keys a screen that is still coming holds.
+const HELD: usize = 32;

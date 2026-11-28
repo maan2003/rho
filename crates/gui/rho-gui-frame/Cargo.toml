@@ -10,6 +10,8 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+# The window's shell: the clipboard.
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
