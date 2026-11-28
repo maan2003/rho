@@ -356,39 +356,10 @@ impl ChatSystem {
         endpoint: EndpointId,
         writes: &HashSet<(MessageId, Option<ChatSeq>)>,
     ) -> HashMap<(MessageId, Option<ChatSeq>), WrittenMail> {
-        use rho_agent_types::Revision;
         let Some(log) = self.host_chat(endpoint) else {
             return HashMap::new();
         };
-        let mut result = HashMap::new();
-        let mut historical = HashSet::new();
-        for &(id, version) in writes {
-            let Some(mail) = log.message(id) else {
-                continue;
-            };
-            let current = match mail.revision {
-                Revision::Original => version.unwrap_or(id.0) == id.0,
-                Revision::Edited { seq, .. } | Revision::Recovered { seq, .. } => {
-                    version == Some(seq)
-                }
-                Revision::TakenBack { .. } | Revision::Deleted => false,
-            };
-            if current {
-                result.insert(
-                    (id, version),
-                    WrittenMail::from_content(mail.from, mail.voice, &mail.content),
-                );
-            } else if let Some(version) = version {
-                historical.insert((id, version));
-            }
-        }
-        result.extend(
-            self.cache
-                .written_mail(endpoint, &historical)
-                .into_iter()
-                .map(|((id, version), written)| ((id, Some(version)), written)),
-        );
-        result
+        crate::cache::written_mail(log, &self.cache, endpoint, writes)
     }
 
     /// The hosts whose logs are held, with their names: those attached

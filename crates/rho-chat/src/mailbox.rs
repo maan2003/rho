@@ -192,6 +192,19 @@ impl Mailbox {
         self.logs.get(&endpoint)
     }
 
+    /// What each write an agent's transcript names said, and to whom
+    /// ([`crate::cache::written_mail`]).
+    pub fn written_mail(
+        &self,
+        endpoint: EndpointId,
+        writes: &std::collections::HashSet<(MessageId, Option<rho_agent_types::ChatSeq>)>,
+    ) -> HashMap<(MessageId, Option<rho_agent_types::ChatSeq>), crate::cache::WrittenMail> {
+        let Some(log) = self.chat(endpoint) else {
+            return HashMap::new();
+        };
+        crate::cache::written_mail(log, &self.cache, endpoint, writes)
+    }
+
     pub fn draft(&self, thread: ThreadId) -> &str {
         self.drafts
             .get(&(thread.host, Some(thread.message)))
