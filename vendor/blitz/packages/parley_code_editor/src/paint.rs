@@ -5,7 +5,7 @@ use parley::PositionedLayoutItem;
 use peniko::{Color, Fill};
 
 use crate::layout::{TextLayout, caret_point, line_range, range_rects};
-use crate::{CodeEditor, TextContext};
+use crate::{CaretShape, CodeEditor, TextContext};
 
 const CARET_WIDTH: f64 = 2.0;
 
@@ -66,8 +66,9 @@ impl CodeEditor {
                 .regions()
                 .iter()
                 .filter(|r| r.min() <= range.end && r.max() >= range.start);
-            // The caret positions on this line (in layout coordinates)
-            let carets: Vec<Point> = regions_on_line
+            // The carets on this line (in layout coordinates): where each starts and, for a block,
+            // how wide it is
+            let carets: Vec<(Point, f64)> = regions_on_line
                 .clone()
                 .filter(|r| r.end >= range.start && r.end <= range.end)
                 .map(|region| {
@@ -77,7 +78,16 @@ impl CodeEditor {
                     {
                         col = preedit_col + p.cursor.map_or(p.text.len(), |c| c.1);
                     }
-                    caret_point(layout, col)
+                    let origin = caret_point(layout, col);
+                    let width = match self.caret_shape {
+                        CaretShape::Bar => CARET_WIDTH,
+                        CaretShape::Block => {
+                            let next = self.buffer.next_grapheme_offset(region.end, 1, range.end);
+                            block_width(layout, origin, col, next - range.start)
+                                .unwrap_or(self.metrics.char_width)
+                        }
+                    };
+                    (origin, width)
                 })
                 .collect();
 
@@ -145,8 +155,8 @@ impl CodeEditor {
             }
 
             if self.focused && self.caret_visible {
-                for origin in carets {
-                    let rect = Rect::from_origin_size(origin, Size::new(CARET_WIDTH, lh));
+                for (origin, width) in carets {
+                    let rect = Rect::from_origin_size(origin, Size::new(width, lh));
                     scene.fill(
                         Fill::NonZero,
                         line_transform,
@@ -155,6 +165,12 @@ impl CodeEditor {
                         &rect,
                         AntiAliasing::Enabled,
                     );
+                    if self.caret_shape == CaretShape::Block {
+                        // The letter shows through the block
+                        scene.push_clip_layer(Fill::NonZero, line_transform, &rect);
+                        draw_layout(scene, layout, line_transform, Some(theme.caret_text));
+                        scene.pop_layer();
+                    }
                 }
             }
             visible.push((line, y, has_caret));
@@ -196,6 +212,16 @@ impl CodeEditor {
         self.cache
             .evict_outside(first_visible.saturating_sub(margin)..last_visible + margin + 1);
     }
+}
+
+/// How wide a block caret over bytes `col..next` of a line layout, starting at `origin`, is: as
+/// wide as the letter it covers, or `None` at a line end or where the next letter wraps
+fn block_width(layout: &TextLayout, origin: Point, col: usize, next: usize) -> Option<f64> {
+    if next <= col {
+        return None;
+    }
+    let end = caret_point(layout, next);
+    (end.y == origin.y && end.x > origin.x).then(|| end.x - origin.x)
 }
 
 fn draw_layout(
