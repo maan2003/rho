@@ -6,6 +6,7 @@ mod application;
 #[cfg(test)]
 mod command_ranking;
 mod fonts;
+mod idle;
 mod renderer;
 
 use std::cell::RefCell;
@@ -152,6 +153,7 @@ fn run() -> Result<()> {
     if let Err(error) = rho_journal::init(db.clone()) {
         tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
     }
+    idle::watch();
     rho_agent_hosts::fido::init(db.clone());
     if let Err(error) = rho_agents_client::cache::init(db.clone()) {
         tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");

@@ -57,6 +57,9 @@ tikv-jemallocator = { version = "0.7", features = [
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# The compositor's word on whether the user is at the device (`idle.rs`).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus.workspace = true
 
 [features]
