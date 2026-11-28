@@ -43,8 +43,35 @@ pub struct Mailbox {
     logs: HashMap<EndpointId, HostChat>,
     hosts: HashMap<HostId, Slot>,
     outbox: Outbox,
+    /// The replies the outbox kept on disk, until the logs they answer
+    /// are read in.
+    unsent: Option<Vec<(EndpointId, u64, Outgoing)>>,
     drafts: HashMap<(EndpointId, Option<MessageId>), String>,
     events: UnboundedSender<MailEvent>,
+}
+
+/// The logs on disk, not yet folded.
+pub struct Unread {
+    db: rho_db::RhoDb,
+    hosts: Vec<EndpointId>,
+}
+
+/// Every host's log, folded.
+pub struct Logs(HashMap<EndpointId, HostChat>);
+
+impl Unread {
+    /// Folds every host's log: the slow part of opening, for any thread.
+    pub fn read(self) -> Logs {
+        let mut logs = HashMap::new();
+        for endpoint in self.hosts {
+            let mut chat = HostChat::default();
+            for record in crate::cache::read_log(&self.db, endpoint) {
+                chat.tell(&record);
+            }
+            logs.insert(endpoint, chat);
+        }
+        Logs(logs)
+    }
 }
 
 /// A post on its way to `endpoint`. Await `answer` and hand it to
@@ -59,19 +86,61 @@ impl Mailbox {
     /// host's session reports to: each of its events goes to
     /// [`Self::heard`].
     pub fn open(db: rho_db::RhoDb) -> std::io::Result<(Self, UnboundedReceiver<MailEvent>)> {
-        let cache = Cache::open_on(db)?;
+        let (mut mailbox, unread, incoming) = Self::start(db)?;
+        mailbox.read_in(unread.read());
+        Ok((mailbox, incoming))
+    }
+
+    /// [`Self::open`] in two steps, for a window that must draw before
+    /// the logs are folded, which takes seconds on a long history. The
+    /// mailbox starts with the cursors, drafts and outbox, so hosts can
+    /// attach with their streams at once; [`Unread::read`] folds the logs
+    /// on any thread, and [`Self::read_in`] hands them in. Until then it
+    /// holds no thread, and the caller keeps the session's events (they
+    /// wait in the receiver) for after.
+    pub fn start(
+        db: rho_db::RhoDb,
+    ) -> std::io::Result<(Self, Unread, UnboundedReceiver<MailEvent>)> {
+        let cache = Cache::open_on(db.clone())?;
         let loaded = cache.load();
-        let mut logs = HashMap::new();
-        for (endpoint, _) in &loaded.cursors {
-            let mut chat = HostChat::default();
-            for record in cache.read_log(*endpoint) {
-                chat.tell(&record);
-            }
-            logs.insert(*endpoint, chat);
-        }
-        let outbox = Outbox::load(
-            loaded
-                .outbox
+        let unread = Unread {
+            db,
+            hosts: loaded
+                .cursors
+                .iter()
+                .map(|(endpoint, _)| *endpoint)
+                .collect(),
+        };
+        let drafts = loaded
+            .drafts
+            .into_iter()
+            .map(|(endpoint, parent, text)| ((endpoint, parent), text))
+            .collect();
+        let (events, incoming) = unbounded();
+        let mailbox = Self {
+            cache,
+            cursors: Cursors::new(loaded.cursors),
+            logs: HashMap::new(),
+            hosts: HashMap::new(),
+            outbox: Outbox::load(Vec::new()),
+            unsent: Some(loaded.outbox),
+            drafts,
+            events,
+        };
+        Ok((mailbox, unread, incoming))
+    }
+
+    /// Takes the logs [`Unread::read`] folded, and the replies the outbox
+    /// kept, which name the messages they answer as those logs do.
+    pub fn read_in(&mut self, Logs(logs): Logs) {
+        let Some(unsent) = self.unsent.take() else {
+            debug_assert!(false, "the logs were read in twice");
+            return;
+        };
+        self.logs = logs;
+        let logs = &self.logs;
+        self.outbox = Outbox::load(
+            unsent
                 .into_iter()
                 .map(|(host, client_id, mut outgoing)| {
                     outgoing.import_addressed(|message| {
@@ -83,22 +152,11 @@ impl Mailbox {
                 })
                 .collect(),
         );
-        let drafts = loaded
-            .drafts
-            .into_iter()
-            .map(|(endpoint, parent, text)| ((endpoint, parent), text))
-            .collect();
-        let (events, incoming) = unbounded();
-        let mailbox = Self {
-            cache,
-            cursors: Cursors::new(loaded.cursors),
-            logs,
-            hosts: HashMap::new(),
-            outbox,
-            drafts,
-            events,
-        };
-        Ok((mailbox, incoming))
+    }
+
+    /// Whether the logs are in ([`Self::read_in`]).
+    pub fn is_read(&self) -> bool {
+        self.unsent.is_none()
     }
 
     /// The streams a newly attached host carries: its mail session.
@@ -566,6 +624,39 @@ mod tests {
             runtimes: RuntimeCatalogue::host(),
         });
         assert!(sent.is_some());
+    }
+
+    /// A window draws before the logs are folded: the drafts are there
+    /// at once, and the logs and the kept replies once they are read in,
+    /// on another thread.
+    #[test]
+    fn the_logs_are_folded_off_the_window_and_read_in_after() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut mailbox = attached(dir.path());
+            mailbox.reply(THREAD, "kept".into(), None);
+            mailbox.set_draft(THREAD, "half written".into());
+            mailbox.cache.flush();
+        }
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, unread, _events) = Mailbox::start(db).unwrap();
+        assert!(!mailbox.is_read());
+        assert_eq!(mailbox.draft(THREAD), "half written");
+        assert!(mailbox.chat(ENDPOINT).is_none(), "no log before it is read");
+        assert!(local(&mailbox).is_empty());
+        let logs = std::thread::spawn(move || unread.read()).join().unwrap();
+        mailbox.read_in(logs);
+        assert!(mailbox.is_read());
+        assert_eq!(
+            mailbox
+                .chat(ENDPOINT)
+                .and_then(|chat| chat.name(THREAD.message)),
+            Some("a thread".to_owned())
+        );
+        assert_eq!(
+            local(&mailbox),
+            [("kept".to_owned(), OutgoingState::Queued)]
+        );
     }
 
     /// An agent's ask in the thread is a claim; the user's reply, still
