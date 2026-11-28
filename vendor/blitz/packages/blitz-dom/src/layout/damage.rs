@@ -378,6 +378,12 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             return true;
         }
 
+        // A multicol container never is an inline root (see
+        // `layout::multicol`).
+        if old.get_column().is_multicol() != new.get_column().is_multicol() {
+            return true;
+        }
+
         if new_box.display.outside() == DisplayOutside::Block
             && new_box.display.inside() == DisplayInside::Flow
         {
@@ -388,7 +394,6 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             let old_column = old.get_column();
             let new_column = new.get_column();
             if old_box.overflow_x.is_scrollable() != new_box.overflow_x.is_scrollable()
-                || old_column.is_multicol() != new_column.is_multicol()
                 || old_column.column_span != new_column.column_span
                 || alignment_establishes_new_block_formatting_context(old)
                     != alignment_establishes_new_block_formatting_context(new)

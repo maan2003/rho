@@ -1,5 +1,8 @@
 //! `threads:`: every thread, newest first, one row each.
 //!
+//! The cursor is on a thread, not a row: when a reply moves a thread to
+//! the top, the cursor goes with it.
+//!
 //! Only the rows in the window are in the document. The list keeps the
 //! first row shown and the cursor, and draws the rows from one to the
 //! other, so `j` and `k` change two rows and moving past the edge swaps
@@ -8,6 +11,7 @@
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
+use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Behaviour, Keyed, Mode, ScreenProps, use_frame, use_screen};
 
@@ -26,13 +30,22 @@ pub fn Threads(_: ScreenProps) -> Element {
         let mailbox = mailbox.read();
         mailbox.is_read().then(|| view::threads(&mailbox))
     });
-    let cursor = use_signal(|| 0usize);
+    // The thread the cursor is on; the first one until a key moves it.
+    let selected = use_signal(|| None::<ThreadId>);
+    // Its row now, or the first row when it has none.
+    let cursor = move || {
+        let selected = selected();
+        rows.read()
+            .as_ref()
+            .and_then(|rows| rows.iter().position(|row| Some(row.id) == selected))
+            .unwrap_or(0)
+    };
     let mut top = use_signal(|| 0usize);
     let mut height = use_signal(|| 0.0f64);
     let shown = move || ((height() / ROW).floor() as usize).max(1);
     use_screen(move || {
         Behaviour::new().keys(move |key, mode| {
-            let (mut cursor, mut top) = (cursor, top);
+            let (mut selected, mut top) = (selected, top);
             if mode == Mode::Insert {
                 return Keyed::Passed;
             }
@@ -63,7 +76,7 @@ pub fn Threads(_: ScreenProps) -> Element {
                 _ => return Keyed::Passed,
             };
             if let Some(at) = step.apply(cursor(), count) {
-                cursor.set(at);
+                selected.set(rows.peek().as_ref().map(|rows| rows[at].id));
                 top.set(in_view(top(), at, shown()));
             }
             Keyed::Handled
@@ -77,8 +90,9 @@ pub fn Threads(_: ScreenProps) -> Element {
             rsx! { div { class: "quiet waiting", "no threads yet" } }
         }
         Some(rows) => {
-            let at = cursor().min(rows.len() - 1);
-            let first = top().min(at);
+            let at = cursor();
+            // The selected thread may have moved since the view last did.
+            let first = in_view(top(), at, shown());
             let last = (first + shown()).min(rows.len());
             rsx! {
                 for (index, row) in rows[first..last].iter().enumerate() {
@@ -93,7 +107,7 @@ pub fn Threads(_: ScreenProps) -> Element {
             div { class: "top-left",
                 span { class: "heading", "threads" }
                 if count > 0 {
-                    span { class: "quiet", "  {cursor().min(count - 1) + 1}/{count}" }
+                    span { class: "quiet", "  {cursor() + 1}/{count}" }
                 }
             }
             div {

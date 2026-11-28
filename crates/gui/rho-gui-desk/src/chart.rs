@@ -9,6 +9,8 @@
 
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
+use peniko::Color;
+use peniko::color::{Oklch, OpaqueColor};
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::HostStatus;
 use rho_agents_client::charts::{self, Request, Summary, Usage, UsageChart};
@@ -26,7 +28,8 @@ use crate::system::Desk;
 /// How many points a series is reduced to: about one per pixel across the
 /// picture.
 const COLUMNS: usize = 960;
-/// The picture's width in pixels, for placing the day names under it.
+/// About how wide the picture is on a laptop, in pixels, for keeping the
+/// day names under it apart.
 const WIDTH: f32 = 960.0;
 
 /// What the hosts answered for the charts, kept per host.
@@ -233,8 +236,11 @@ fn picture(summary: &Summary) -> Element {
             div { class: "plot",
                 object { class: "drawing", "data": widget }
                 div { class: "days",
-                    for (left, day) in days {
-                        span { style: "left: {left}px", "{day}" }
+                    for day in days {
+                        span {
+                            style: "left: min(calc(100% - {day.width}px), max(0px, calc({day.x * 100.0}% - {day.width / 2.0}px)))",
+                            "{day.words}"
+                        }
                     }
                 }
             }
@@ -356,9 +362,19 @@ fn bands<const N: usize>(columns: &[(f32, [f32; N])]) -> Vec<Mark> {
         .collect()
 }
 
+/// A day named under the picture: its midnight across the picture, and
+/// about how wide its name is in pixels.
+#[derive(Debug, PartialEq)]
+struct Day {
+    x: f32,
+    width: f32,
+    words: String,
+}
+
 /// Where the day names go: under each midnight over a week, every fifth
-/// over a month, each centred on its line and none past the ends.
-fn day_labels(midnights: &[DayMark]) -> Vec<(f32, String)> {
+/// over a month, each centred on its line, and none that would sit on the
+/// one before it in a picture [`WIDTH`] wide.
+fn day_labels(midnights: &[DayMark]) -> Vec<Day> {
     let month = midnights.len() > 7;
     let stride = if month { 5 } else { 1 };
     let mut after_previous = 0.0;
@@ -374,15 +390,20 @@ fn day_labels(midnights: &[DayMark]) -> Vec<(f32, String)> {
             let left = (WIDTH * mark.x - width / 2.0).clamp(0.0, WIDTH - width);
             (left >= after_previous).then(|| {
                 after_previous = left + width + 4.0;
-                (left, words)
+                Day {
+                    x: mark.x,
+                    width,
+                    words,
+                }
             })
         })
         .collect()
 }
 
-/// Each series in the colour it is drawn in. The models have the
-/// terminal palette's colours, and Claude's own orange.
-fn rgb(color: SeriesColor) -> [u8; 3] {
+/// Each series in the colour rho-gui drew it in: the models in the theme's
+/// terminal colours, Claude in its own orange, and the accounts in a
+/// palette of their own.
+fn paint(color: SeriesColor) -> Color {
     const AUTH: [[u8; 3]; 6] = [
         [0x22, 0xd3, 0xee],
         [0x60, 0xa5, 0xfa],
@@ -391,25 +412,29 @@ fn rgb(color: SeriesColor) -> [u8; 3] {
         [0xfb, 0xbf, 0x24],
         [0xfb, 0x71, 0x85],
     ];
+    // Rho OKSolar P3's `terminal.ansi.*`.
+    let oklch = |l: f32, c: f32, h: f32| -> Color {
+        OpaqueColor::<Oklch>::new([l, c, h])
+            .convert()
+            .with_alpha(1.0)
+    };
     match color {
-        SeriesColor::Fable => [0xd9, 0x77, 0x57],
-        SeriesColor::Gpt | SeriesColor::P50 => [0x2a, 0xa1, 0x98],
-        SeriesColor::Astra => [0x85, 0x99, 0x00],
-        SeriesColor::Opus => [0xd3, 0x36, 0x82],
-        SeriesColor::Terra | SeriesColor::P90 => [0xb5, 0x89, 0x00],
-        SeriesColor::Luna => [0x26, 0x8b, 0xd2],
-        SeriesColor::P99 => [0xdc, 0x32, 0x2f],
-        SeriesColor::Auth(index) => AUTH[index % AUTH.len()],
+        SeriesColor::Fable => Color::from_rgb8(0xd9, 0x77, 0x57),
+        SeriesColor::Gpt | SeriesColor::P50 => oklch(0.67, 0.100, 185.0),
+        SeriesColor::Astra => oklch(0.66, 0.120, 135.0),
+        SeriesColor::Opus => oklch(0.66, 0.100, 305.0),
+        SeriesColor::Terra | SeriesColor::P90 => oklch(0.70, 0.120, 95.0),
+        SeriesColor::Luna => oklch(0.65, 0.120, 245.0),
+        SeriesColor::P99 => oklch(0.64, 0.135, 25.0),
+        SeriesColor::Auth(index) => {
+            let [r, g, b] = AUTH[index % AUTH.len()];
+            Color::from_rgb8(r, g, b)
+        }
     }
 }
 
-fn paint(color: SeriesColor) -> peniko::Color {
-    let [r, g, b] = rgb(color);
-    peniko::Color::from_rgb8(r, g, b)
-}
-
 fn css(color: SeriesColor) -> String {
-    let [r, g, b] = rgb(color);
+    let [r, g, b, _] = paint(color).to_rgba8().to_u8_array();
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
@@ -417,24 +442,28 @@ const CSS: &str = r#"
 .chart { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface); overflow: hidden; }
 .chart .heading {
   position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
-  left: max(26px, calc(50% - 64ch)); right: calc(50% + 117px);
+  left: max(24px, calc(50% - 64ch)); right: calc(50% + 117px);
   white-space: nowrap; overflow: hidden;
 }
 .chart .title { color: var(--title); }
 .chart .context { color: var(--quiet); white-space: pre; }
 .chart .sheet {
   position: absolute; top: calc(var(--top-row) + 14px); bottom: 0;
-  left: max(26px, calc(50% - 64ch)); right: max(26px, calc(50% - 64ch));
+  left: max(24px, calc(50% - 64ch)); right: max(24px, calc(50% - 64ch));
+  display: flex; flex-direction: column;
 }
-.chart .line { white-space: pre; }
-.chart .picture { display: flex; margin-top: var(--row); font-size: 11px; line-height: 14px; color: var(--quiet); }
+.chart .line { flex: none; white-space: pre; }
+.chart .picture {
+  flex: 1 1 0; min-height: 242px; display: flex; padding: 0 8px 4px;
+  font-size: 11px; line-height: 14px; color: var(--quiet);
+}
 .chart .values {
-  height: 300px; padding-right: 8px; flex: none;
+  flex: none; padding-right: 8px; margin-bottom: 18px;
   display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;
 }
-.chart .plot { flex: none; width: 960px; }
-.chart .drawing { display: block; width: 960px; height: 300px; }
-.chart .days { position: relative; height: 18px; margin-top: 4px; }
+.chart .plot { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.chart .drawing { display: block; flex: 1 1 0; width: 100%; min-height: 0; }
+.chart .days { flex: none; position: relative; height: 14px; margin-top: 4px; }
 .chart .days span { position: absolute; top: 0; white-space: nowrap; }
 "#;
 
@@ -449,20 +478,19 @@ mod tests {
         }
     }
 
-    /// A week names every day under its midnight; nothing runs off either
-    /// end, and a name that would sit on the one before is left out.
+    /// A week names every day under its midnight, and a name that would
+    /// sit on the one before is left out.
     #[test]
-    fn a_week_names_its_days_and_none_run_off_the_ends() {
+    fn a_week_names_its_days_and_none_sits_on_another() {
         let days = day_labels(&[
             midnight(0.0, "2026-11-23T00:00:00Z"),
             midnight(0.5, "2026-11-24T00:00:00Z"),
             midnight(0.505, "2026-11-25T00:00:00Z"),
             midnight(1.0, "2026-11-26T00:00:00Z"),
         ]);
-        let words: Vec<&str> = days.iter().map(|(_, day)| day.as_str()).collect();
+        let words: Vec<&str> = days.iter().map(|day| day.words.as_str()).collect();
         assert_eq!(words, ["Mon", "Tue", "Thu"]);
-        assert_eq!(days[0].0, 0.0, "the first starts at the left edge");
-        assert_eq!(days[2].0, WIDTH - 21.0, "the last ends at the right edge");
+        assert_eq!(days[2].x, 1.0, "the last is under its own midnight");
     }
 
     /// Over a month every fifth midnight is named, by date.
@@ -476,7 +504,7 @@ mod tests {
             .collect();
         let days = day_labels(&marks);
         assert_eq!(days.len(), 6);
-        assert!(days.iter().all(|(_, day)| day.contains(' ')), "{days:?}");
+        assert!(days.iter().all(|day| day.words.contains(' ')), "{days:?}");
     }
 
     /// The first band is filled down to the foot of the picture; each

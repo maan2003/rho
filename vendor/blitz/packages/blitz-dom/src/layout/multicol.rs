@@ -1,50 +1,81 @@
-//! A subset of CSS multi-column layout (css-multicol-1, with level 2 overflow behaviour).
+//! A subset of CSS multi-column layout (css-multicol-1, with level 2 overflow
+//! behaviour).
 //!
-//! The content of a multicol container is laid out once, as a single column of the used
-//! column width. Column boxes are then windows onto that single tall flow: each column box
-//! shows one or more flow ranges ("segments"), translated into place. Breaks are chosen only
-//! between block boxes and between line boxes (honouring `orphans: 2` and `widows: 2`), so no
-//! box or line is cut in two unless a single unbreakable box is taller than a column.
+//! The content of a multicol container is laid out once, as a single column of
+//! the used column width. Column boxes are then windows onto that single tall
+//! flow: each column box shows one or more flow ranges ("segments"), translated
+//! into place. Breaks are chosen only between block boxes and between line
+//! boxes (honouring `orphans: 2` and `widows: 2`), so no box or line is cut in
+//! two unless a single unbreakable box is taller than a column.
 //!
-//! Supported: `column-width`, `column-count`, `column-gap`, a definite block size (columns
-//! then overflow in the inline direction, as in continuous media) and balancing when the block
-//! size is `auto`.
+//! Supported: `column-width`, `column-count`, `column-gap`, a definite block
+//! size (columns then overflow in the inline direction, as in continuous media)
+//! and balancing when the block size is `auto`.
 //!
-//! `column-span: all` on a child of a multicol container with a definite block size is laid
-//! out like a top float in a paginated layout: the columns that fit in the container's width
-//! form a "page", and the spanning child is placed at the top of the page in which it occurs,
-//! across all of that page's columns. The columns of that page start below it. (In continuous
-//! media with inline overflow, css-multicol-2 does not define spanners well; this follows
+//! `column-span: all` on a child of a multicol container with a definite block
+//! size is laid out like a top float in a paginated layout: the columns that
+//! fit in the container's width form a "page", and the spanning child is placed
+//! at the top of the page in which it occurs, across all of that page's
+//! columns. The columns of that page start below it. (In continuous media with
+//! inline overflow, css-multicol-2 does not define spanners well; this follows
 //! what a reader of a horizontal strip expects.)
 //!
-//! Not supported yet: `column-rule`, `break-*` properties, margin truncation at breaks, and
-//! hit testing inside columns after the first.
+//! Everything that maps a box to the screen goes through [`MulticolLayout`]:
+//! paint, hit testing, `absolute_position` and client rects, and so focus and
+//! scroll-into-view, see a box in a later column where its column box shows it.
+//!
+//! Text directly inside a multicol container goes into an anonymous block (the
+//! container is never an inline root), so its lines break between columns too.
+//! A nested multicol container, like any scroll container, table or replaced
+//! element, is monolithic: it moves to the next column whole.
+//!
+//! Relayout after a change inside the container lays out the single flow again
+//! (Taffy's caches keep unchanged children) and walks its boxes and line boxes
+//! once to find the breaks; spanners are laid out once, across a page.
+//!
+//! Not supported: `column-rule`; `break-before/after/inside`, `orphans`,
+//! `widows` and `column-fill` from style (Stylo only has them for Gecko; the
+//! orphans and widows of 2 are fixed); margins at a break other than between
+//! siblings (a parent's or child's margin is not truncated); vertical writing
+//! modes.
 
-use crate::layout::LayoutPassState;
-use crate::node::NodeData;
-use crate::{NodeId as DomNodeId, dom_node_id, taffy_node_id};
 use style::values::computed::CSSPixelLength;
 use style::values::generics::column::ColumnCount;
 use style::values::generics::length::{LengthPercentageOrAuto, LengthPercentageOrNormal};
 use style::values::specified::column::ColumnSpan;
 use taffy::{
-    AvailableSpace, CoreStyle as _, LayoutPartialTree as _, MaybeResolve as _, NodeId,
-    ResolveOrZero as _, RunMode, compute_block_layout,
+    AvailableSpace, CoreStyle as _, LayoutBlockContainer as _, LayoutPartialTree as _,
+    MaybeResolve as _, NodeId, ResolveOrZero as _, RunMode, compute_block_layout,
 };
+
+use crate::layout::LayoutPassState;
+use crate::node::NodeData;
+use crate::{NodeId as DomNodeId, dom_node_id, taffy_node_id};
 
 /// One flow range shown in a column box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Segment {
-    /// Start of the range, in CSS px from the top of the container's content box in the
-    /// single laid-out flow.
+    /// The column box that shows the range.
+    pub column: usize,
+    /// Start of the range in the single laid-out flow, in CSS px from the top
+    /// of the container's border box (the coordinates of its children's
+    /// layout locations).
     pub start: f32,
     /// End of the range (exclusive).
     pub end: f32,
-    /// Where the range starts inside the column box, from the top of the content box.
+    /// Where the range starts inside the column box, from the top of the
+    /// content box.
     pub top: f32,
 }
 
-/// The used column geometry, what each column box shows, and where spanners went.
+/// The used column geometry, what each column box shows, and where spanners
+/// went.
+///
+/// Positions in the single flow are relative to the container's border box,
+/// like the layout locations of its children.
+/// [`MulticolLayout::translation_at`] maps them to where a column
+/// box shows them; everything that turns a flow position into a position on
+/// screen (paint, hit testing, geometry and scrolling) goes through it.
 #[derive(Debug, Clone, Default)]
 pub struct MulticolLayout {
     /// Used column width (CSS px).
@@ -53,17 +84,138 @@ pub struct MulticolLayout {
     pub column_gap: f32,
     /// Height of each column box (CSS px).
     pub column_height: f32,
-    /// For each column box, the flow ranges that it shows.
-    pub columns: Vec<Vec<Segment>>,
-    /// Children with `column-span: all`, painted once at their own (page) position instead of
-    /// through the column boxes.
+    /// Number of column boxes.
+    pub column_count: usize,
+    /// Offset of the content box from the border box.
+    pub content_origin: taffy::Point<f32>,
+    /// The flow ranges shown by the column boxes, in flow order (and so in
+    /// column order).
+    pub segments: Vec<Segment>,
+    /// Children with `column-span: all`, painted once at their own (page)
+    /// position instead of through the column boxes.
     pub spanners: Vec<DomNodeId>,
 }
 
+/// Rounding of layout positions moves a box's edge by up to half a pixel
+/// against the unrounded flow ranges: a box that starts this close above a
+/// range's start is in that range.
+const EDGE_SLOP: f32 = 0.5;
+
 impl MulticolLayout {
-    /// Inline offset of column `index` from the content box's left edge, in CSS px.
+    /// Inline offset of column `index` from the content box's left edge, in CSS
+    /// px.
     pub fn column_x(&self, index: usize) -> f32 {
         index as f32 * (self.column_width + self.column_gap)
+    }
+
+    /// How far a column box moves the part of the flow that `segment` shows.
+    pub fn segment_translation(&self, segment: &Segment) -> taffy::Point<f32> {
+        taffy::Point {
+            x: self.column_x(segment.column),
+            y: self.content_origin.y + segment.top - segment.start,
+        }
+    }
+
+    /// The area of the border box that shows `segment`, extended by half the
+    /// gap on either side so that content overflowing a column's inline
+    /// edges stays visible up to the middle of the gap.
+    pub fn segment_rect(&self, segment: &Segment) -> taffy::Rect<f32> {
+        let left = self.content_origin.x + self.column_x(segment.column) - self.column_gap / 2.0;
+        let top = self.content_origin.y + segment.top;
+        taffy::Rect {
+            left,
+            right: left + self.column_width + self.column_gap,
+            top,
+            bottom: top + (segment.end - segment.start),
+        }
+    }
+
+    /// The translation that moves flow content at `y` (border-box coordinates
+    /// of the container) into the column box that shows it. Content in the
+    /// space skipped at a break (truncated margins) goes with the next
+    /// range.
+    pub fn translation_at(&self, y: f32) -> taffy::Point<f32> {
+        let index = self
+            .segments
+            .partition_point(|s| s.start <= y + EDGE_SLOP)
+            .saturating_sub(1);
+        let index = match self.segments.get(index) {
+            Some(s) if y >= s.end && index + 1 < self.segments.len() => index + 1,
+            _ => index,
+        };
+        self.segments
+            .get(index)
+            .map_or(taffy::Point::ZERO, |s| self.segment_translation(s))
+    }
+
+    /// Where the column boxes show `rect` (border-box coordinates of the
+    /// container, in the single flow): the bounding box of its parts in
+    /// each column box that shows some of it. An empty rect is moved like a
+    /// point at its top.
+    pub fn map_rect(&self, rect: taffy::Rect<f32>) -> taffy::Rect<f32> {
+        let translate = |rect: taffy::Rect<f32>, t: taffy::Point<f32>| taffy::Rect {
+            left: rect.left + t.x,
+            right: rect.right + t.x,
+            top: rect.top + t.y,
+            bottom: rect.bottom + t.y,
+        };
+        let mut parts = self
+            .segments
+            .iter()
+            .filter(|s| s.start < rect.bottom - EDGE_SLOP && s.end > rect.top + EDGE_SLOP)
+            .map(|s| {
+                let part = taffy::Rect {
+                    top: rect.top.max(s.start),
+                    bottom: rect.bottom.min(s.end),
+                    ..rect
+                };
+                translate(part, self.segment_translation(s))
+            });
+        match parts.next() {
+            Some(first) => parts.fold(first, |a, b| taffy::Rect {
+                left: a.left.min(b.left),
+                right: a.right.max(b.right),
+                top: a.top.min(b.top),
+                bottom: a.bottom.max(b.bottom),
+            }),
+            None => translate(rect, self.translation_at(rect.top)),
+        }
+    }
+
+    /// The translation of the flow content shown at `point` (border-box
+    /// coordinates of the container), or `None` if no column box shows flow
+    /// content there.
+    pub fn translation_at_point(&self, point: taffy::Point<f32>) -> Option<taffy::Point<f32>> {
+        if self.column_count == 0 {
+            return None;
+        }
+        let x = point.x - self.content_origin.x + self.column_gap / 2.0;
+        let pitch = self.column_width + self.column_gap;
+        let column = if pitch > 0.0 {
+            ((x / pitch).floor().max(0.0) as usize).min(self.column_count - 1)
+        } else {
+            0
+        };
+        let y = point.y - self.content_origin.y;
+        self.segments
+            .iter()
+            .find(|s| s.column == column && y >= s.top && y < s.top + (s.end - s.start))
+            .map(|s| self.segment_translation(s))
+    }
+
+    /// Whether the paint child `child` of the container `container` is painted
+    /// (and hit) through the column boxes: a box in the flow, or a
+    /// positioned descendant of one lifted into the container's paint list.
+    pub fn shows_in_columns(&self, container: DomNodeId, child: &crate::node::Node) -> bool {
+        child.containing_block() != Some(container) || self.fragments(child)
+    }
+
+    /// Whether `child`, whose containing block is the container, is laid out in
+    /// the container's flow and so shown through its column boxes.
+    /// Out-of-flow boxes positioned against the container, and spanners,
+    /// are not.
+    pub fn fragments(&self, child: &crate::node::Node) -> bool {
+        !child.taffy_position().is_out_of_flow() && !self.spanners.contains(&child.id)
     }
 }
 
@@ -85,13 +237,11 @@ struct Break {
 #[derive(Debug, Clone, Copy)]
 struct SpannerInFlow {
     node: DomNodeId,
-    /// Flow range that the child occupies when laid out as one column; columns skip it.
+    /// Flow range that the child occupies in the single flow; columns skip it.
     flow_start: f32,
     flow_end: f32,
-    /// Margin-box height when laid out across a page.
+    /// Margin-box height (laid out across a page).
     height: f32,
-    /// Border-box size when laid out across a page.
-    size: taffy::Size<f32>,
     margin_top: f32,
 }
 
@@ -103,7 +253,7 @@ impl LayoutPassState<'_> {
         let NodeData::Element(_) = &node.data else {
             return None;
         };
-        if node.flags.is_inline_root() || node.flags.is_table_root() {
+        if node.flags.is_table_root() {
             return None;
         }
         if !matches!(
@@ -113,6 +263,11 @@ impl LayoutPassState<'_> {
             return None;
         }
         let styles = node.primary_styles()?;
+        // Columns are laid out in physical coordinates: vertical writing modes
+        // are not supported.
+        if styles.writing_mode.is_vertical() {
+            return None;
+        }
         let column = styles.get_column();
         let count = match column.column_count {
             ColumnCount::Integer(n) => Some(n.0.max(1) as u32),
@@ -165,14 +320,12 @@ impl LayoutPassState<'_> {
         let pb_h = pb.top + pb.bottom;
 
         // The container's inner inline size.
-        let outer_width = inputs
-            .known_dimensions
-            .width
-            .or(style_size.width)
-            .or(match inputs.available_space.width {
+        let outer_width = inputs.known_dimensions.width.or(style_size.width).or(
+            match inputs.available_space.width {
                 AvailableSpace::Definite(w) => Some(w),
                 _ => None,
-            });
+            },
+        );
         let inner_width = outer_width.map(|w| (w - pb_w).max(0.0));
 
         // css-multicol-1 §3.4 pseudo-algorithm.
@@ -194,7 +347,33 @@ impl LayoutPassState<'_> {
         let page_columns = count as usize;
         let page_width = page_columns as f32 * column_width + (page_columns as f32 - 1.0) * gap;
 
+        let definite_height = inputs
+            .known_dimensions
+            .height
+            .or(style_size.height)
+            .map(|h| (h - pb_h).max(0.0));
+
+        // With a definite size, the size does not depend on the content.
+        if inputs.run_mode == RunMode::ComputeSize
+            && let (Some(width), Some(height)) = (outer_width, definite_height)
+        {
+            return taffy::LayoutOutput::from_outer_size(taffy::Size {
+                width,
+                height: height + pb_h,
+            });
+        }
+
+        // Spanners only take part when the columns have a definite height (see
+        // module docs).
+        let spanner_ids = if definite_height.is_some() {
+            self.spanning_children(dom_id)
+        } else {
+            Vec::new()
+        };
+
         // Lay the content out once, as one column of the used column width.
+        // Spanners are laid out across a page right away (see
+        // `spanner_inputs`), so that they are laid out once.
         let mut flow_inputs = inputs;
         flow_inputs.run_mode = RunMode::PerformLayout;
         flow_inputs.known_dimensions = taffy::Size {
@@ -205,88 +384,72 @@ impl LayoutPassState<'_> {
             width: AvailableSpace::Definite(column_width + pb_w),
             height: AvailableSpace::MaxContent,
         };
+        let outer_spanners = std::mem::replace(
+            &mut self.multicol_spanners,
+            (!spanner_ids.is_empty()).then_some((dom_id, page_width)),
+        );
         let flow_output = compute_block_layout(self, node_id, flow_inputs, None);
-
-        let definite_height = inputs
-            .known_dimensions
-            .height
-            .or(style_size.height)
-            .map(|h| (h - pb_h).max(0.0));
-
-        // Spanners only take part when the columns have a definite height (see module docs).
-        let spanner_ids = if definite_height.is_some() {
-            self.spanning_children(dom_id)
-        } else {
-            Vec::new()
-        };
+        self.multicol_spanners = outer_spanners;
 
         let mut breaks = Vec::new();
-        let flow_height =
-            self.collect_breaks(dom_id, pb.top, 0.0, &spanner_ids, &mut breaks);
+        let flow_end = self
+            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks)
+            .max(pb.top);
         breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
+        let flow = Flow {
+            breaks: &breaks,
+            start: pb.top,
+            end: flow_end,
+        };
 
-        // Lay each spanner out across a page.
-        let mut spanners = Vec::new();
-        for &child in &spanner_ids {
-            let layout = *self.nodes[child].unrounded_layout();
-            let flow_start = layout.location.y - pb.top - layout.margin.top;
-            let flow_end = layout.location.y - pb.top + layout.size.height + layout.margin.bottom;
-            let out = self.compute_child_layout(
-                taffy_node_id(child),
-                taffy::LayoutInput {
-                    run_mode: inputs.run_mode,
-                    sizing_mode: taffy::SizingMode::InherentSize,
-                    axis: taffy::RequestedAxis::Both,
-                    known_dimensions: taffy::Size {
-                        width: Some(page_width - layout.margin.left - layout.margin.right),
-                        height: None,
-                    },
-                    known_dimensions_are_definite: taffy::Size {
-                        width: true,
-                        height: true,
-                    },
-                    parent_size: taffy::Size {
-                        width: Some(page_width),
-                        height: None,
-                    },
-                    available_space: taffy::Size {
-                        width: AvailableSpace::Definite(page_width),
-                        height: AvailableSpace::MaxContent,
-                    },
-                    vertical_margins_are_collapsible: taffy::Line::FALSE,
-                },
-            );
-            spanners.push(SpannerInFlow {
-                node: child,
-                flow_start,
-                flow_end,
-                height: out.size.height + layout.margin.top + layout.margin.bottom,
-                size: out.size,
-                margin_top: layout.margin.top,
-            });
-        }
+        let spanners: Vec<SpannerInFlow> = spanner_ids
+            .iter()
+            .map(|&child| {
+                let layout = self.nodes[child].unrounded_layout();
+                SpannerInFlow {
+                    node: child,
+                    flow_start: layout.location.y - layout.margin.top,
+                    flow_end: layout.location.y + layout.size.height + layout.margin.bottom,
+                    height: layout.size.height + layout.margin.top + layout.margin.bottom,
+                    margin_top: layout.margin.top,
+                }
+            })
+            .collect();
 
-        let (column_height, columns, placements) = match definite_height {
+        let (column_height, segments, placements) = match definite_height {
             Some(h) => {
-                let (columns, placements) =
-                    fragment_pages(&breaks, flow_height, h, page_columns, &spanners, gap);
-                (h, columns, placements)
+                let (segments, placements) = fragment_pages(&flow, h, page_columns, &spanners, gap);
+                (h, segments, placements)
             }
             None => {
-                let h = balance(&breaks, flow_height, page_columns);
-                let columns = fragment(&breaks, flow_height, h)
+                let h = balance(&flow, page_columns);
+                let segments = fragment(&flow, h)
                     .into_iter()
-                    .map(|(start, end)| vec![Segment { start, end, top: 0.0 }])
+                    .enumerate()
+                    .map(|(column, (start, end))| Segment {
+                        column,
+                        start,
+                        end,
+                        top: 0.0,
+                    })
                     .collect();
-                (h, columns, Vec::new())
+                (h, segments, Vec::new())
             }
         };
+        // A page that holds a spanner is as wide as the page, whatever its
+        // columns show.
+        let column_count = segments.last().map_or(1, |s: &Segment| s.column + 1).max(
+            placements
+                .iter()
+                .map(|&(_, page, _)| (page + 1) * page_columns)
+                .max()
+                .unwrap_or(0),
+        );
 
         if inputs.run_mode == RunMode::PerformLayout {
             for &(index, page, y) in &placements {
                 let spanner = spanners[index];
                 let mut layout = *self.nodes[spanner.node].unrounded_layout();
-                layout.size = spanner.size;
                 layout.location = taffy::Point {
                     x: pb.left + page as f32 * (page_width + gap) + layout.margin.left,
                     y: pb.top + y + spanner.margin_top,
@@ -295,7 +458,7 @@ impl LayoutPassState<'_> {
             }
         }
 
-        let used = columns.len().max(1) as f32;
+        let used = column_count as f32;
         let content_width = used * column_width + (used - 1.0) * gap;
         let outer_width = outer_width.unwrap_or(page_width + pb_w);
         let size = taffy::Size {
@@ -307,20 +470,26 @@ impl LayoutPassState<'_> {
             && inputs.run_mode == RunMode::PerformLayout
         {
             eprintln!(
-                "multicol {node_id:?}: width {column_width} height {column_height} flow {flow_height} columns {columns:?} spanners {placements:?}"
+                "multicol {node_id:?}: width {column_width} height {column_height} flow {}..{flow_end} segments {segments:?} spanners {placements:?}",
+                pb.top
             );
         }
 
-        if inputs.run_mode == RunMode::PerformLayout {
-            if let Some(el) = self.nodes[dom_id].element_data_mut() {
-                el.multicol = Some(Box::new(MulticolLayout {
-                    column_width,
-                    column_gap: gap,
-                    column_height,
-                    columns,
-                    spanners: spanner_ids,
-                }));
-            }
+        if inputs.run_mode == RunMode::PerformLayout
+            && let Some(el) = self.nodes[dom_id].element_data_mut()
+        {
+            el.multicol = Some(Box::new(MulticolLayout {
+                column_width,
+                column_gap: gap,
+                column_height,
+                column_count,
+                content_origin: taffy::Point {
+                    x: pb.left,
+                    y: pb.top,
+                },
+                segments,
+                spanners: spanner_ids,
+            }));
         }
 
         let mut output = flow_output;
@@ -340,6 +509,36 @@ impl LayoutPassState<'_> {
         output
     }
 
+    /// The inputs with which a block container lays out `node_id`: a spanner of
+    /// the multicol container whose flow is being laid out is sized against
+    /// a page of columns, not against the column (see
+    /// [`LayoutPassState::multicol_spanners`]).
+    pub(crate) fn spanner_inputs(
+        &self,
+        node_id: NodeId,
+        mut inputs: taffy::LayoutInput,
+    ) -> taffy::LayoutInput {
+        let Some((container, page_width)) = self.multicol_spanners else {
+            return inputs;
+        };
+        let node = &self.nodes[dom_node_id(node_id)];
+        if node.layout_parent.get() != Some(container) || !is_spanner(node) {
+            return inputs;
+        }
+        let style = self.get_block_child_style(node_id);
+        let parent = Some(page_width);
+        let margin = style
+            .margin()
+            .map(|m| m.resolve_or_zero(parent, crate::layout::resolve_calc_value));
+        let width_is_auto = style.size().width.is_auto();
+        drop(style);
+        inputs.parent_size.width = parent;
+        inputs.available_space.width = AvailableSpace::Definite(page_width);
+        inputs.known_dimensions.width =
+            width_is_auto.then(|| (page_width - margin.left - margin.right).max(0.0));
+        inputs
+    }
+
     /// In-flow children of `dom_id` with `column-span: all`.
     fn spanning_children(&self, dom_id: DomNodeId) -> Vec<DomNodeId> {
         let children = self.nodes[dom_id].layout_children.borrow();
@@ -349,27 +548,16 @@ impl LayoutPassState<'_> {
         children
             .iter()
             .copied()
-            .filter(|&id| {
-                let child = &self.nodes[id];
-                child.primary_styles().is_some_and(|s| {
-                    s.get_column().column_span == ColumnSpan::All
-                        && !matches!(child.taffy_display(), taffy::Display::None)
-                        && !matches!(
-                            child.taffy_position(),
-                            taffy::Position::Absolute | taffy::Position::Fixed
-                        )
-                })
-            })
+            .filter(|&id| is_spanner(&self.nodes[id]))
             .collect()
     }
 
-    /// Collects the places where a column may break inside `dom_id`, whose content box starts
-    /// at `content_top` within its own border box, which itself is at `y` in flow coordinates
-    /// (relative to the multicol container's content box). Returns the bottom of the content.
+    /// Collects the places where a column may break inside `dom_id`, whose
+    /// border box is at `y` in flow coordinates (the multicol container's
+    /// border box). Returns the bottom of the content.
     fn collect_breaks(
         &self,
         dom_id: DomNodeId,
-        content_top: f32,
         y: f32,
         skip: &[DomNodeId],
         breaks: &mut Vec<Break>,
@@ -383,10 +571,12 @@ impl LayoutPassState<'_> {
         {
             // Parley lays text out in device pixels.
             let scale = self.viewport.scale();
-            let top = y + content_top + text.block_offset;
+            let layout = node.unrounded_layout();
+            let top = y + layout.padding.top + layout.border.top + text.block_offset;
             let lines: Vec<_> = text.layout.lines().map(|l| *l.metrics()).collect();
-            // CSS `orphans` and `widows` default to 2: never leave a single line of a
-            // paragraph alone at the bottom or the top of a column.
+            // CSS `orphans` and `widows` default to 2 (Stylo only has them for
+            // Gecko): never leave a single line of a paragraph
+            // alone at the bottom or the top of a column.
             const ORPHANS: usize = 2;
             const WIDOWS: usize = 2;
             let count = lines.len();
@@ -412,19 +602,17 @@ impl LayoutPassState<'_> {
         let mut prev_bottom: Option<f32> = None;
         for &child_id in children.iter() {
             let child = &self.nodes[child_id];
-            if matches!(child.taffy_display(), taffy::Display::None) {
-                continue;
-            }
-            if matches!(
-                child.taffy_position(),
-                taffy::Position::Absolute | taffy::Position::Fixed
-            ) {
+            if matches!(child.taffy_display(), taffy::Display::None)
+                || child.taffy_position().is_out_of_flow()
+            {
                 continue;
             }
             let layout = child.unrounded_layout();
-            let child_top = y + layout.location.y - content_top;
-            let child_top = child_top + content_top;
+            let child_top = y + layout.location.y;
             let child_bottom = child_top + layout.size.height;
+            // Margins between siblings are truncated at a break: the column
+            // ends at the bottom of one border box and the next one
+            // starts at the top of the other.
             if let Some(prev) = prev_bottom {
                 breaks.push(Break {
                     end: prev,
@@ -434,8 +622,7 @@ impl LayoutPassState<'_> {
             let inner_bottom = if skip.contains(&child_id) || is_monolithic(child) {
                 child_bottom
             } else {
-                let child_content_top = layout.padding.top + layout.border.top;
-                self.collect_breaks(child_id, child_content_top, child_top, &[], breaks)
+                self.collect_breaks(child_id, child_top, &[], breaks)
                     .max(child_bottom)
             };
             bottom = bottom.max(inner_bottom);
@@ -445,21 +632,28 @@ impl LayoutPassState<'_> {
     }
 }
 
+/// Whether `node` is an in-flow `column-span: all` box (when its parent is a
+/// multicol container, it spans the columns).
+fn is_spanner(node: &crate::node::Node) -> bool {
+    node.primary_styles().is_some_and(|s| {
+        s.get_column().column_span == ColumnSpan::All
+            && !matches!(node.taffy_display(), taffy::Display::None)
+            && !node.taffy_position().is_out_of_flow()
+    })
+}
+
 /// Boxes that are never split between columns.
 fn is_monolithic(node: &crate::node::Node) -> bool {
     let Some(el) = node.element_data() else {
         return true;
     };
-    if el.multicol.is_some() || node.flags.is_table_root() {
-        return true;
-    }
-    if !matches!(
-        node.taffy_display(),
-        taffy::Display::Block | taffy::Display::FlowRoot
-    ) {
-        return true;
-    }
-    if crate::layout::replaced::is_replaced_element(&el.name.local) {
+    if node.flags.is_table_root()
+        || crate::layout::replaced::is_replaced_element(&el.name.local)
+        || !matches!(
+            node.taffy_display(),
+            taffy::Display::Block | taffy::Display::FlowRoot
+        )
+    {
         return true;
     }
     let Some(styles) = node.primary_styles() else {
@@ -467,18 +661,52 @@ fn is_monolithic(node: &crate::node::Node) -> bool {
     };
     let b = styles.get_box();
     use style::values::computed::Overflow;
-    b.overflow_x != Overflow::Visible || b.overflow_y != Overflow::Visible
+    // A nested multicol container is not fragmented (yet): it moves to the next
+    // column whole.
+    styles.get_column().is_multicol()
+        || b.overflow_x != Overflow::Visible
+        || b.overflow_y != Overflow::Visible
 }
 
-/// Splits the flow `[0, flow_height)` into columns of `column_height`, ending each column at
-/// the last break that fits.
-fn fragment(breaks: &[Break], flow_height: f32, column_height: f32) -> Vec<(f32, f32)> {
+/// The single laid-out flow of a multicol container, in flow coordinates.
+struct Flow<'a> {
+    /// Where a column may end and the next begin, sorted by `end`.
+    breaks: &'a [Break],
+    /// Top of the content box.
+    start: f32,
+    /// Bottom of the content.
+    end: f32,
+}
+
+impl Flow<'_> {
+    /// Fills from `start` up to `limit`: returns where the shown range ends and
+    /// where the flow continues. With `force`, an unbreakable box that does
+    /// not fit is cut at `limit`; otherwise nothing is taken and `(start,
+    /// start)` comes back.
+    fn fill(&self, start: f32, limit: f32, force: bool) -> (f32, f32) {
+        if self.end <= limit + EPS {
+            return (self.end, self.end);
+        }
+        // The last break that fits.
+        let fits = self.breaks.partition_point(|b| b.end <= limit + EPS);
+        let best = self.breaks[..fits].last().filter(|b| b.end > start + EPS);
+        match best {
+            Some(b) => (b.end, b.next.max(b.end)),
+            None if force => (limit, limit),
+            None => (start, start),
+        }
+    }
+}
+
+/// Splits the flow into columns of `column_height`, ending each column at the
+/// last break that fits.
+fn fragment(flow: &Flow, column_height: f32) -> Vec<(f32, f32)> {
     let mut columns = Vec::new();
-    let mut start = 0.0_f32;
+    let mut start = flow.start;
     // Guard against a zero column height looping forever.
     let column_height = column_height.max(1.0);
-    while start < flow_height - EPS {
-        let (end, next) = fill(breaks, start, start + column_height, flow_height, true);
+    while start < flow.end - EPS {
+        let (end, next) = flow.fill(start, start + column_height, true);
         columns.push((start, end));
         start = next;
         if columns.len() > 10_000 {
@@ -486,41 +714,28 @@ fn fragment(breaks: &[Break], flow_height: f32, column_height: f32) -> Vec<(f32,
         }
     }
     if columns.is_empty() {
-        columns.push((0.0, 0.0));
+        columns.push((flow.start, flow.start));
     }
     columns
 }
 
-/// Fills from `start` up to `limit`: returns where the shown range ends and where the flow
-/// continues. With `force`, an unbreakable box that does not fit is cut at `limit`;
-/// otherwise nothing is taken and `(start, start)` comes back.
-fn fill(breaks: &[Break], start: f32, limit: f32, flow_end: f32, force: bool) -> (f32, f32) {
-    if flow_end <= limit + EPS {
-        return (flow_end, flow_end);
-    }
-    let best = breaks
-        .iter()
-        .filter(|b| b.end > start + EPS && b.end <= limit + EPS)
-        .last();
-    match best {
-        Some(b) => (b.end, b.next.max(b.end)),
-        None if force => (limit, limit),
-        None => (start, start),
-    }
-}
-
 /// The smallest column height that fits the flow into `count` columns.
-fn balance(breaks: &[Break], flow_height: f32, count: usize) -> f32 {
-    if count <= 1 || flow_height <= 0.0 {
-        return flow_height.max(0.0);
+fn balance(flow: &Flow, count: usize) -> f32 {
+    let height = (flow.end - flow.start).max(0.0);
+    if count <= 1 || height <= 0.0 {
+        return height;
     }
-    let (mut lo, mut hi) = (flow_height / count as f32, flow_height);
-    if fragment(breaks, flow_height, lo).len() <= count {
+    let (mut lo, mut hi) = (height / count as f32, height);
+    if fragment(flow, lo).len() <= count {
         return lo;
     }
-    while hi - lo > 0.5 {
+    // Bisect down to half a pixel, or as far as f32 can tell heights apart.
+    for _ in 0..64 {
         let mid = (lo + hi) / 2.0;
-        if fragment(breaks, flow_height, mid).len() <= count {
+        if hi - lo <= 0.5 || mid <= lo || mid >= hi {
+            break;
+        }
+        if fragment(flow, mid).len() <= count {
             hi = mid;
         } else {
             lo = mid;
@@ -529,35 +744,43 @@ fn balance(breaks: &[Break], flow_height: f32, count: usize) -> f32 {
     hi.ceil()
 }
 
-/// Fills columns of `height`, grouped in pages of `per_page` columns, skipping the flow
-/// ranges of spanners and placing each spanner at the top of the page in which it occurs.
-/// Returns the columns and, for each placed spanner, `(spanner index, page, y in page)`.
+/// Fills columns of `height`, grouped in pages of `per_page` columns, skipping
+/// the flow ranges of spanners and placing each spanner at the top of the page
+/// in which it occurs. Returns the segments and, for each placed spanner,
+/// `(spanner index, page, y in page)`.
 fn fragment_pages(
-    breaks: &[Break],
-    flow_height: f32,
+    flow: &Flow,
     height: f32,
     per_page: usize,
     spanners: &[SpannerInFlow],
     gap: f32,
-) -> (Vec<Vec<Segment>>, Vec<(usize, usize, f32)>) {
+) -> (Vec<Segment>, Vec<(usize, usize, f32)>) {
     let height = height.max(1.0);
     let per_page = per_page.max(1);
-    let mut columns: Vec<Vec<Segment>> = Vec::new();
+    let mut segments = Vec::new();
     let mut placements = Vec::new();
     let mut placed = vec![false; spanners.len()];
-    let mut pos = 0.0_f32;
+    let mut pos = flow.start;
     let mut page = 0;
 
-    while (pos < flow_height - EPS || placed.iter().any(|p| !p)) && page < 10_000 {
-        // Place the spanners that occur before the end of this page's content, then fill the
-        // page again with the space that is left, until nothing more moves in.
+    while (pos < flow.end - EPS || placed.iter().any(|p| !p)) && page < 10_000 {
+        // Place the spanners that occur before the end of this page's content,
+        // then fill the page again with the space that is left, until
+        // nothing more moves in.
         let mut reserve = 0.0_f32;
         let mut on_page = Vec::new();
-        let mut page_columns;
+        let mut page_segments;
         let mut end_pos;
         loop {
-            (page_columns, end_pos) =
-                fill_page(breaks, flow_height, pos, height, reserve, per_page, spanners);
+            (page_segments, end_pos) = fill_page(
+                flow,
+                pos,
+                page * per_page,
+                height,
+                reserve,
+                per_page,
+                spanners,
+            );
             let mut added = false;
             for (index, spanner) in spanners.iter().enumerate() {
                 if placed[index] || spanner.flow_start >= end_pos.max(pos + EPS) {
@@ -578,39 +801,34 @@ fn fragment_pages(
         for (index, y) in on_page {
             placements.push((index, page, y));
         }
-        columns.extend(page_columns);
-        if end_pos <= pos + EPS && pos < flow_height - EPS && reserve <= 0.0 {
+        segments.extend(page_segments);
+        if end_pos <= pos + EPS && pos < flow.end - EPS && reserve <= 0.0 {
             // No progress: should not happen, as `fill_page` forces progress.
             break;
         }
         pos = end_pos;
         page += 1;
     }
-    // Trim empty trailing columns.
-    while columns.len() > 1 && columns.last().is_some_and(|c| c.is_empty()) {
-        columns.pop();
-    }
-    if columns.is_empty() {
-        columns.push(Vec::new());
-    }
-    (columns, placements)
+    (segments, placements)
 }
 
-/// Fills one page of `per_page` columns starting at flow position `pos`, with `reserve` px at
-/// the top of each column taken by spanners. Returns the columns and where the flow continues.
+/// Fills one page of `per_page` columns, the first of which is column
+/// `first_column`, starting at flow position `pos`, with `reserve` px at the
+/// top of each column taken by spanners. Returns the segments and where the
+/// flow continues.
 fn fill_page(
-    breaks: &[Break],
-    flow_height: f32,
+    flow: &Flow,
     mut pos: f32,
+    first_column: usize,
     height: f32,
     reserve: f32,
     per_page: usize,
     spanners: &[SpannerInFlow],
-) -> (Vec<Vec<Segment>>, f32) {
-    let mut columns = Vec::new();
-    for _ in 0..per_page {
-        let mut segments = Vec::new();
+) -> (Vec<Segment>, f32) {
+    let mut segments = Vec::new();
+    for column in first_column..first_column + per_page {
         let mut used = reserve;
+        let mut column_empty = true;
         loop {
             // Step over spanner ranges.
             while let Some(s) = spanners
@@ -619,7 +837,7 @@ fn fill_page(
             {
                 pos = s.flow_end;
             }
-            if pos >= flow_height - EPS || used >= height - EPS {
+            if pos >= flow.end - EPS || used >= height - EPS {
                 break;
             }
             let room = height - used;
@@ -628,22 +846,32 @@ fn fill_page(
                 .map(|s| s.flow_start)
                 .filter(|&s| s > pos + EPS)
                 .fold(f32::INFINITY, f32::min);
-            if next_skip <= pos + room + EPS && next_skip < flow_height {
+            if next_skip <= pos + room + EPS && next_skip < flow.end {
                 // The flow up to the next spanner fits whole.
-                segments.push(Segment { start: pos, end: next_skip, top: used });
+                segments.push(Segment {
+                    column,
+                    start: pos,
+                    end: next_skip,
+                    top: used,
+                });
+                column_empty = false;
                 used += next_skip - pos;
                 pos = next_skip;
                 continue;
             }
-            let force = segments.is_empty() && used <= reserve + EPS;
-            let (end, next) = fill(breaks, pos, pos + room, flow_height, force);
+            let force = column_empty && used <= reserve + EPS;
+            let (end, next) = flow.fill(pos, pos + room, force);
             if end > pos + EPS {
-                segments.push(Segment { start: pos, end, top: used });
+                segments.push(Segment {
+                    column,
+                    start: pos,
+                    end,
+                    top: used,
+                });
             }
             pos = next;
             break;
         }
-        columns.push(segments);
     }
-    (columns, pos)
+    (segments, pos)
 }

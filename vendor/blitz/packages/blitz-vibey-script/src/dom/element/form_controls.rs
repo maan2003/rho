@@ -4,7 +4,7 @@ use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, write_a
 use crate::dom::js_str;
 use crate::dom::{dom_ctx, this_node_id};
 use blitz_dom::NodeId;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsResult, JsValue, js_string};
 
 pub(super) fn get_placeholder(
     this: &JsValue,
@@ -283,10 +283,21 @@ pub(super) fn set_selection_range(
 
 // === Focus ===
 
-pub(super) fn focus(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+pub(super) fn focus(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    ctx.doc.borrow_mut().set_focus_to(node_id);
+    // `FocusOptions.preventScroll`
+    let prevent_scroll = match args.first().and_then(|arg| arg.as_object()) {
+        Some(options) => options
+            .get(js_string!("preventScroll"), context)?
+            .to_boolean(),
+        None => false,
+    };
+    let mut doc = ctx.doc.borrow_mut();
+    if doc.set_focus_to(node_id) && !prevent_scroll {
+        doc.resolve(0.0);
+        doc.scroll_focus_into_view(node_id);
+    }
     Ok(JsValue::undefined())
 }
 

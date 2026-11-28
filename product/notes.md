@@ -13,6 +13,7 @@ done when: the user acted on the reminder and no host or agent ever saw its text
 day: Keep their own memory.
 
 ## concept Note
+status: clarification needed · `unsnooze note` exists only in code (the old gpui frame had it, and the Blitz window keeps it): keep it as a command beside `space d`, or drop it? The Blitz window also refuses `space s` on a note with no text yet (`the note is empty`), where the gpui window set a reminder no card could carry; is that right?
 purpose: keep something the user wants to remember, in their own words, where no agent can read it.
 principle: the user thinks of something to check tomorrow; they run `new note` from `window.Commands`, type it, and optionally press `space` then `s` for tomorrow morning; the next morning it deals once on their devices, and is always findable in `window.Places` or `Notes`.
 sees: its first line, which is its title, or `untitled note`; open, its whole text, to edit like any text (with its scheduled reminder time in `design.quiet` in the note's top-left title row if snoozed).
@@ -20,6 +21,7 @@ does:
 - new note, from `window.Commands`: open a new, empty note ready to type in Insert; it reads `a note · its first line is its title` until the user types
 - edit: type in it; what is typed is kept in under a second after the user stops, and on quit
 - remind `space` then `s` (prefilling `:snooze note ` in `window.Commands`): schedule a device-only reminder using the same live-preview snooze durations as `deal.Verdict.snooze`; when due, the note deals once on the user's paired devices (`space d` done clears the reminder, `space s` reschedules it; never seen by any host or agent)
+- unsnooze note, from `window.Commands` (or `snooze note clear`): take the reminder back, as `done` does; with none it says `unsnooze note: nothing snoozed here`
 - list notes, from `window.Commands` (or `notes` in `window.Places`): open `Notes`, which lists every note
 - open `enter` on a note in `Notes` (or from `window.Places`, jumping to the matched line on full-text search): open the note
 
@@ -40,7 +42,7 @@ Writing a private reply never settles or alters the thread's `deal.Card`. Openin
 ## concept Find or start
 purpose: find a `Note` by words the user remembers, or start one with those words.
 principle: the user types `signed copy` and sees the note whose second line says to bring it; the words only become a new note if nothing matches and the user presses Enter.
-sees: `find or start:`, the words typed, and only the `Note` rows containing every word, in any order, anywhere in their text.
+sees: `find or start:`, the words typed (`words from a note`, quiet, until there are some), and only the `Note` rows containing every word, in any order, anywhere in their text.
 does:
 - search `/` or tap: put the cursor in the line and type to narrow the list, using standard `window.Prompt` editing keys (`ctrl-w`, `ctrl-u`, `ctrl-a`, `ctrl-n`, `ctrl-p`)
 - open `enter`: open the selected row; with no match, start a note with the typed text as its first line, in Insert
