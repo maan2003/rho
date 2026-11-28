@@ -89,10 +89,10 @@ pub(crate) struct Browsing {
     tabs: Signal<u64>,
 }
 
-/// Where the browser keeps its extension, lock and socket: rho-gui's
-/// state directory, so the two windows share the lock on the one browser
-/// profile they both drive, and the second says so instead of fighting
-/// over it.
+/// Where the browser keeps its extension, lock and socket: where the gpui
+/// rho-gui kept them, so a window of that build still running and this
+/// one share the lock on the one browser profile both drive, and the
+/// second says so instead of fighting over it.
 fn state_dir() -> Option<PathBuf> {
     Some(dirs::state_dir()?.join("rho"))
 }
@@ -110,8 +110,8 @@ impl Browsing {
             heard: Signal::new(0),
             tabs: Signal::new(rho_browser::native_host::page_metadata_revision()),
         };
-        spawn(browsing.clone().run(work));
-        spawn(browsing.clone().read_tabs());
+        dioxus_vdom::spawn_forever(browsing.clone().run(work));
+        dioxus_vdom::spawn_forever(browsing.clone().read_tabs());
         browsing.retire_local_bookmarks();
         browsing
     }
@@ -125,7 +125,7 @@ impl Browsing {
             return;
         };
         self.frame.say(writes);
-        spawn(async move { bookmarks::local::retire(&db).await });
+        dioxus_vdom::spawn_forever(async move { bookmarks::local::retire(&db).await });
     }
 
     fn sleep(&self, duration: std::time::Duration) -> impl Future<Output = ()> + use<> {
@@ -242,7 +242,7 @@ impl Browsing {
     fn start_grace(&self, page: PageId) {
         tracing::info!(page_id = %page, after = ?GRACE, "closing a page nothing shows");
         let this = self.clone();
-        let timer = spawn(async move {
+        let timer = dioxus_vdom::spawn_forever(async move {
             this.sleep(GRACE).await;
             if !this.pages.borrow_mut().fired(page) {
                 return;
@@ -259,7 +259,7 @@ impl Browsing {
         };
         let close: Blocking<()> = close;
         let job = self.block(move || futures::executor::block_on(close));
-        spawn(async move {
+        dioxus_vdom::spawn_forever(async move {
             if let Err(error) = job.await {
                 tracing::warn!(page_id = %page, error = format!("{error:#}"), "a tab did not close");
             }
@@ -295,7 +295,7 @@ impl Browsing {
         };
         let this = self.clone();
         let job = self.block(create);
-        spawn(async move {
+        dioxus_vdom::spawn_forever(async move {
             match job.await {
                 Ok(record) => this.frame.open(record.id.address()),
                 Err(error) => this.cannot_open(error),

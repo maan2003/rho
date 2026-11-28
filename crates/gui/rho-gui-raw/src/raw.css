@@ -25,4 +25,10 @@
   display: flex; gap: 18px; padding: 0 26px;
   background: var(--command-strip); color: var(--quiet);
 }
+/* What the browser is doing while a page is not drawn yet, along the
+   bottom. */
+.raw-page-status {
+  position: absolute; left: 0; right: 0; bottom: 0; min-height: var(--row);
+  padding: 0 26px; background: var(--command-strip); color: var(--quiet);
+}
 .raw-drawing-mode { color: var(--keys-in-motion); }

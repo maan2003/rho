@@ -226,7 +226,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     let mut mode = use_here().mode;
     let heading = title.unwrap_or_else(|| format!("{agent} · desktop {name}"));
     // The clipboard, for a drawing's picture.
-    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
+    let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
     let here = use_screen({
         let heading = heading.clone();
