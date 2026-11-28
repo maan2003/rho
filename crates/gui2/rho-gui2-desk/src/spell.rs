@@ -1,0 +1,78 @@
+//! What the desk's commands are called (`window.Commands`), in the words
+//! rho-gui spells them.
+
+use rho_gui2_frame::Spelling;
+
+pub(crate) static DONE: Spelling = Spelling {
+    name: "done",
+    aliases: &[
+        ("dismiss", 7),
+        ("archive", 6),
+        ("read", 5),
+        ("clear card", 5),
+    ],
+    argument: None,
+};
+
+pub(crate) static MUTE: Spelling = Spelling {
+    name: "mute",
+    aliases: &[("silence", 8), ("ignore", 6), ("hush", 5)],
+    argument: None,
+};
+
+pub(crate) static UNMUTE: Spelling = Spelling {
+    name: "unmute",
+    aliases: &[("unsilence", 7), ("hear again", 5), ("listen", 4)],
+    argument: None,
+};
+
+const HOW_LONG: &str = "how long: 45m, 3h, evening, tomorrow, next week or mon 9am";
+
+pub(crate) static SNOOZE_THREAD: Spelling = Spelling {
+    name: "snooze thread",
+    aliases: &[
+        ("snooze", 9),
+        ("later", 7),
+        ("defer", 7),
+        ("postpone", 7),
+        ("remind me", 6),
+        ("sleep", 5),
+    ],
+    argument: Some(HOW_LONG),
+};
+
+pub(crate) static UNSNOOZE_THREAD: Spelling = Spelling {
+    name: "unsnooze thread",
+    aliases: &[
+        ("unsnooze", 9),
+        ("wake", 8),
+        ("wake up", 6),
+        ("back now", 5),
+    ],
+    argument: None,
+};
+
+pub(crate) static UNDO: Spelling = Spelling {
+    name: "undo",
+    aliases: &[
+        ("undo verdict", 9),
+        ("take back", 7),
+        ("undone", 5),
+        ("oops", 4),
+    ],
+    argument: None,
+};
+
+pub(crate) static OPEN_USAGE: Spelling = Spelling {
+    name: "open usage",
+    aliases: &[
+        ("usage", 9),
+        ("rate limit", 8),
+        ("quota", 8),
+        ("allowance", 7),
+        ("spend", 6),
+        ("cost", 6),
+        ("chart", 5),
+    ],
+    argument: None,
+};

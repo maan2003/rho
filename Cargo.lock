@@ -16299,6 +16299,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-gui2-desk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "blitz-dom",
+ "clap",
+ "dioxus-native",
+ "futures",
+ "jiff",
+ "kurbo",
+ "peniko",
+ "rho-agent-hosts",
+ "rho-agents-client",
+ "rho-chat",
+ "rho-db",
+ "rho-dealer",
+ "rho-gui2-frame",
+ "rho-ledger",
+ "rustls",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rho-gui2-editor"
 version = "0.1.0"
 dependencies = [

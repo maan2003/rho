@@ -81,6 +81,10 @@ system: orders cards from messages that ping, stops, staged privileged actions i
 user: the reply or verdict, and the time for a snooze.
 cases: a result from days ago that has not been read; a stop reported as message; a staged push to `main` inside its thread; a snoozed card or note reminder returns; a host is away (cached cards stay answerable).
 
+## rule undo brings the card back in view
+status: clarification needed · should `undo` open the card it brings back, or leave the user where they are?
+when the user takes back a verdict or a skip with `space u`, then the echo names what was taken back, such as `undid done: Flaky clock test`, and the card's thread or note opens, so the user sees what came back. One `undo` takes back the last verdict or skip, whichever screen said it.
+
 ## rule a reply settles the card
 when the user replies to a `chat.Thread` that waits (without an unresolved staged push/fetch), then the thread is settled through the latest message visible when they replied, and its `Card` goes away. The reply is a message in the thread, read by every agent in it; only a newer message or edit after that deals the thread again.
 
