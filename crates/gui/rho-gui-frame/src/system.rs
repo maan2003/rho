@@ -84,9 +84,9 @@ pub trait System: 'static {
         Vec::new()
     }
 
-    /// What it shows inside another system's screen at the top, such as a
-    /// push waiting for approval at the top of a thread. The screen that
-    /// hosts insets renders [`Frame::insets`] for its address.
+    /// What it shows inside another system's screen, such as a push
+    /// waiting for approval below a thread's draft. The screen that hosts
+    /// insets renders [`Frame::insets`] for its address.
     fn inset(&self, _address: &Address) -> Option<Component<ScreenProps>> {
         None
     }

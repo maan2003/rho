@@ -488,9 +488,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     move |event: MountedEvent| handles.keep(SCROLLER.to_owned(), event.data())
                 },
                 div { class: "sheet",
-                    Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
-                    // reads a thread.
+                    // reads a thread; what other systems show in the
+                    // thread, such as a push to approve, right below it.
                     div {
                         onmounted: {
                             let handles = handles.clone();
@@ -503,6 +503,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             class: if typing || cursor().is_none() { "draft here" } else { "draft" },
                         }
                     }
+                    Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
                             MessageView {

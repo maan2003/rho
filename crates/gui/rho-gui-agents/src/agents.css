@@ -40,8 +40,8 @@
 .agents-row .label { color: var(--reading-text); }
 .agents-row .label.failed { color: var(--failed); }
 .agents-row .about { color: var(--quiet); }
-.agents-ask { padding: 0 0 var(--row) 12px; border-left: 2px solid var(--attention, oklch(79.5% 0.145 78)); }
-.agents-ask .line { white-space: pre-wrap; }
+.agents-ask { padding: 0 0 var(--row) 12px; border-left: 2px solid transparent; }
+.agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
 .agents-ask .hint { color: var(--quiet); }
 .agents-shell .out { white-space: pre-wrap; max-width: 80ch; }
 .agents-shell .ran { color: var(--marked); }
