@@ -68,25 +68,22 @@ pub fn claims(
     local_answers: impl IntoIterator<Item = MessageVersion>,
 ) -> Vec<Claim> {
     let chat = host.chat;
-    // One walk over the chat, not one per thread: every thread's mentions
-    // of the user in log order, and the newest message the user wrote in
-    // it. Ranking happens on every change, and a host's chat is long.
-    let mut threads: BTreeMap<MessageId, ThreadMessages<'_>> = BTreeMap::new();
-    for message in chat.messages() {
-        let mentioned = message.pings_user();
-        let from_user = message.from == Party::User;
-        if !mentioned && !from_user {
-            continue;
-        }
-        let thread = threads.entry(chat.subthread_of(message.id)).or_default();
-        if mentioned {
-            thread.mentions.push(message);
-        }
-        if from_user {
-            thread.user_wrote = Some(message);
-            thread.replied = thread.replied.max(replied_through(message));
-        }
-    }
+    let mut threads: BTreeMap<MessageId, ThreadMessages<'_>> = chat
+        .thread_mail()
+        .iter()
+        .map(|(thread, mail)| {
+            let messages = ThreadMessages {
+                mentions: mail
+                    .mentions
+                    .iter()
+                    .filter_map(|id| chat.message(*id))
+                    .collect(),
+                user_wrote: mail.user_wrote.and_then(|id| chat.message(id)),
+                replied: mail.replied,
+            };
+            (*thread, messages)
+        })
+        .collect();
     for answer in local_answers {
         if let Some(thread) = threads.get_mut(&chat.subthread_of(answer.message)) {
             thread.replied = thread.replied.max(Some(answer.version));
@@ -260,7 +257,41 @@ impl SeenMail {
     }
 }
 
-#[derive(Default)]
+/// The mail in one thread that bears on its card: the user's mentions in
+/// log order, the newest message the user wrote, and how far the user's
+/// replies read the thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ThreadMail {
+    mentions: Vec<MessageId>,
+    user_wrote: Option<MessageId>,
+    replied: Option<ChatSeq>,
+}
+
+/// Every thread's [`ThreadMail`], in one walk over the chat rather than one
+/// per thread. A host's chat is long; [`HostChat::thread_mail`] keeps this
+/// until the chat is told another record.
+pub(crate) fn thread_mail(chat: &HostChat) -> BTreeMap<MessageId, ThreadMail> {
+    let mut threads: BTreeMap<MessageId, ThreadMail> = BTreeMap::new();
+    for message in chat.messages() {
+        let mentioned = message.pings_user();
+        let from_user = message.from == Party::User;
+        if !mentioned && !from_user {
+            continue;
+        }
+        let thread = threads.entry(chat.subthread_of(message.id)).or_default();
+        if mentioned {
+            thread.mentions.push(message.id);
+        }
+        if from_user {
+            thread.user_wrote = Some(message.id);
+            thread.replied = thread.replied.max(replied_through(message));
+        }
+    }
+    threads
+}
+
+/// The mail in one thread that bears on its card, as [`ThreadMail`] names
+/// it, looked up.
 struct ThreadMessages<'a> {
     mentions: Vec<&'a Message>,
     user_wrote: Option<&'a Message>,
@@ -1292,5 +1323,60 @@ mod tests {
             lead_days: 1,
         });
         assert_eq!(w.hand(), "");
+    }
+
+    /// What a chat keeps of its walk is never older than the chat: after
+    /// every kind of record (a post, a ping, the user's reply, an edit, a
+    /// message moved to another thread) it is what a fresh walk finds, and
+    /// the hand dealt from it changes with the record.
+    #[test]
+    fn the_kept_walk_moves_with_every_record() {
+        let mut w = world();
+        let fresh = |w: &World| assert_eq!(w.chat.thread_mail(), &thread_mail(&w.chat));
+        let a = w.agent("a");
+        let b = w.agent("b");
+        fresh(&w);
+        assert_eq!(w.hand(), "", "nothing pings yet");
+        let ask = w.asks(a);
+        fresh(&w);
+        assert_eq!(w.hand(), "rho › a · waits · now", "a ping after a deal");
+        w.answers(a, ask);
+        fresh(&w);
+        assert_eq!(w.hand(), "", "the reply after a deal settles it");
+        w.pass(mins(1));
+        w.record(ChatEvent::Revised {
+            message: ask,
+            author: w.agents[&a],
+            content: vec![ContentPart::Text {
+                text: "and the clock?".into(),
+            }],
+        });
+        fresh(&w);
+        assert_eq!(w.hand(), "rho › a · waits · now", "an edit after a deal");
+        w.record(ChatEvent::Reparented {
+            message: ask,
+            parent: Some(b),
+        });
+        fresh(&w);
+        // b never answered it, so it waits from when it was asked.
+        assert_eq!(
+            w.hand(),
+            "rho › b · waits · 1m",
+            "the ping moved to b after a deal"
+        );
+    }
+
+    /// The user's marks are read afresh on every deal, the kept walk or
+    /// not: a verdict or its retract with no new record moves the hand.
+    #[test]
+    fn a_verdict_moves_the_hand_with_the_walk_kept() {
+        let mut w = world();
+        let a = w.agent("a");
+        w.asks(a);
+        assert_eq!(w.hand(), "rho › a · waits · now");
+        let done = w.done(a);
+        assert_eq!(w.hand(), "", "done with no new record");
+        w.tell(Fact::Retract { of: done });
+        assert_eq!(w.hand(), "rho › a · waits · now", "done taken back");
     }
 }
