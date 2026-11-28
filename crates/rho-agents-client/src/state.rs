@@ -184,3 +184,25 @@ impl From<ToolOutputStatus> for UiToolStatus {
         }
     }
 }
+
+/// Whether a block renders to anything at all, answered without rendering
+/// it. History is composed only when a reader asks for it, so the shape of
+/// the transcript — which blocks a reader could see, which turn an elision
+/// plan covers — has to be answerable for blocks whose spans do not exist.
+/// A screen's projection of the block, asked whether it drew anything,
+/// must answer the same.
+pub fn block_visible(block: &UiBlock) -> bool {
+    match block {
+        UiBlock::Reasoning { .. } | UiBlock::Responded => false,
+        UiBlock::Tool(_)
+        | UiBlock::MailWritten { .. }
+        | UiBlock::Failure { .. }
+        | UiBlock::AgentHeading { .. } => true,
+        UiBlock::UserMessage { text }
+        | UiBlock::AssistantMessage { text, .. }
+        | UiBlock::MessageDraft { text, .. }
+        | UiBlock::Notice { text, .. }
+        | UiBlock::Status { text }
+        | UiBlock::Delivered { text, .. } => !text.is_empty(),
+    }
+}
