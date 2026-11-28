@@ -35,6 +35,7 @@ rho-agents-client = { workspace = true, features = ["client"] }
 # Chrome starts the binary as the browser extension's native host.
 rho-browser.workspace = true
 rho-db.workspace = true
+rho-gui-agents.workspace = true
 rho-gui-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui-content.workspace = true

@@ -195,6 +195,7 @@ fn run() -> Result<()> {
                 rho_gui_chat::make,
                 rho_gui_desk::make,
                 rho_gui_raw::make,
+                rho_gui_agents::make,
                 rho_gui_notes::make,
             ],
             hosts,
