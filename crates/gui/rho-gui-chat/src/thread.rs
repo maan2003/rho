@@ -403,6 +403,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
     };
     rsx! {
+        style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
             div { class: "top-left sheet-aligned",
                 span { class: if open.is_some() { "heading slanted" } else { "heading" }, "{name}" }
@@ -550,7 +551,7 @@ fn Words(text: String) -> Element {
     rsx! {
         for part in parts {
             match part {
-                Part::Html(html) => rsx! { div { class: "part", dangerous_inner_html: html } },
+                Part::Html(html) => rsx! { div { class: "part rho-message", dangerous_inner_html: html } },
                 Part::Island(block) => rsx! { Mock { block } },
             }
         }

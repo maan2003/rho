@@ -18,6 +18,10 @@ use comrak::{Arena, Options, create_formatter, parse_document};
 pub mod hints;
 pub mod island;
 
+/// How a message's words read: the rules for [`render_message`]'s HTML,
+/// inside an element of class `rho-message`, in the frame's tokens.
+pub const CSS: &str = include_str!("message.css");
+
 pub use island::{
     HtmlBlock, Island, IslandHandle, IslandLook, IslandTarget, TargetAction, use_island,
 };
@@ -46,6 +50,15 @@ pub fn render_message(source: &str) -> Rendered {
     let arena = Arena::new();
     let options = markdown_options();
     let root = parse_document(&arena, source, &options);
+    // An image would load its URL from the network when the thread draws
+    // it, at the request of whoever wrote the message. It shows as a link
+    // to that URL instead, its alt text as the link's words.
+    for node in root.descendants() {
+        let mut data = node.data_mut();
+        if let NodeValue::Image(link) = &data.value {
+            data.value = NodeValue::Link(link.clone());
+        }
+    }
     let mut html = String::new();
     let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
         .expect("formatting into a String cannot fail");
@@ -68,14 +81,16 @@ pub fn render_message(source: &str) -> Rendered {
 }
 
 /// CommonMark with the GitHub extensions agents write: tables,
-/// strikethrough, task lists, footnotes and bare-URL autolinks.
+/// strikethrough, footnotes and bare-URL autolinks. A task list item
+/// keeps its `[x]` as text, and every line of the source stays a line, as
+/// the thread has always shown a message's Markdown.
 fn markdown_options() -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = true;
     options.extension.strikethrough = true;
-    options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.autolink = true;
+    options.render.hardbreaks = true;
     // Raw HTML in the source is shown as text, never parsed as markup.
     options.render.escape = true;
     // Keep comrak's default of dropping `javascript:`, `vbscript:`,

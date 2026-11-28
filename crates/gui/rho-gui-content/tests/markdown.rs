@@ -58,7 +58,30 @@ fn gfm_that_agents_write_renders() {
         html.contains("<a href=\"https://rho.example/run\">https://rho.example/run</a>"),
         "{html}"
     );
-    assert!(html.contains("type=\"checkbox\""), "{html}");
+    // A task item keeps its box as text, as the thread always showed it:
+    // no form control in a message.
+    assert!(html.contains("<li>[x] done</li>"), "{html}");
+    assert!(!html.contains("<input"), "{html}");
+}
+
+#[test]
+fn every_source_line_stays_a_line() {
+    let (html, _) = render("one\ntwo\n\n> asked\n> again\n");
+    assert!(html.contains("<p>one<br />\ntwo</p>"), "{html}");
+    assert!(html.contains("asked<br />\nagain"), "{html}");
+}
+
+#[test]
+fn an_image_is_a_link_to_its_url_and_loads_nothing() {
+    let (html, _) = render(
+        "See ![the *chart*](https://rho.example/c.png \"t\") and ![x](javascript:alert(1)).\n",
+    );
+    assert!(!html.contains("<img"), "{html}");
+    assert!(
+        html.contains("<a href=\"https://rho.example/c.png\" title=\"t\">the <em>chart</em></a>"),
+        "{html}"
+    );
+    assert!(html.contains("<a href=\"\">x</a>"), "{html}");
 }
 
 #[test]
