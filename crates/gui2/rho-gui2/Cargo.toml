@@ -27,6 +27,7 @@ dirs.workspace = true
 parley = { version = "0.13", default-features = false, features = ["std"] }
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-db.workspace = true
+rho-gui2-agents.workspace = true
 rho-gui2-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui2-content.workspace = true

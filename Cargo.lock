@@ -16258,6 +16258,7 @@ dependencies = [
  "parley",
  "rho-agent-hosts",
  "rho-db",
+ "rho-gui2-agents",
  "rho-gui2-chat",
  "rho-gui2-content",
  "rho-gui2-desk",
@@ -16274,7 +16275,6 @@ name = "rho-gui2-agents"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "dioxus-native",
  "futures",
  "jiff",
@@ -16282,19 +16282,14 @@ dependencies = [
  "rho-agent-types",
  "rho-agents-client",
  "rho-chat",
- "rho-db",
  "rho-dealer",
  "rho-desktop-client",
- "rho-gui2-chat",
  "rho-gui2-editor",
  "rho-gui2-frame",
  "rho-shell-view",
  "rho-terminal",
- "rustls",
- "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

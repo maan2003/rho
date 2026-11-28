@@ -258,7 +258,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             loop {
                 let _ = frame
                     .runtime()
-                    .spawn(tokio::time::sleep(Duration::from_secs(1)))
+                    .spawn(async { tokio::time::sleep(Duration::from_secs(1)).await })
                     .await;
                 if here.shown() && shown.peek().running {
                     tick += 1;

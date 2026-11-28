@@ -247,7 +247,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
             loop {
                 let _ = frame
                     .runtime()
-                    .spawn(tokio::time::sleep(Duration::from_secs(1)))
+                    .spawn(async { tokio::time::sleep(Duration::from_secs(1)).await })
                     .await;
                 if here.shown() && session.peek().running_since().is_some() {
                     tick += 1;

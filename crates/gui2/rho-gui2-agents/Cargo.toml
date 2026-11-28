@@ -28,21 +28,3 @@ rho-shell-view = { workspace = true, features = ["client"] }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
-
-[dev-dependencies]
-# The preview: the frame with chat (whose threads hold the approvals) and
-# this system, on real hosts.
-anyhow.workspace = true
-clap.workspace = true
-dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
-  "html",
-  "prelude",
-  "system-fonts",
-  "vello-cpu-softbuffer",
-] }
-rho-db.workspace = true
-rho-gui2-chat.workspace = true
-rustls.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

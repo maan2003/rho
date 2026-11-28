@@ -164,6 +164,7 @@ rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
+rho-gui2-agents = { path = "crates/gui2/rho-gui2-agents" }
 rho-gui2-chat = { path = "crates/gui2/rho-gui2-chat" }
 rho-gui2-content = { path = "crates/gui2/rho-gui2-content" }
 rho-gui2-desk = { path = "crates/gui2/rho-gui2-desk" }
