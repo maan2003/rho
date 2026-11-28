@@ -56,7 +56,7 @@ pub use find::AgentHit;
 #[cfg(feature = "client")]
 pub use fold::{AgentIdentity, MirroredAgent, TranscriptFold, transcript};
 #[cfg(feature = "client")]
-pub use map::{AgentFacts, AgentFiling, AgentLife, AgentMap, Heard};
+pub use map::{AgentFacts, AgentFiling, AgentLife, AgentMap, Heard, Participant};
 #[cfg(feature = "client")]
 pub use rho_agent_hosts::HostId;
 

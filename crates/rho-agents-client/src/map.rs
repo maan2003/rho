@@ -78,6 +78,26 @@ pub struct AgentFiling {
     pub name: Option<String>,
 }
 
+/// An agent as a thread names it: what mail knows of it, which the
+/// agents' directory answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Participant {
+    /// `name (eng-q9tz)`, or the bare id.
+    pub label: String,
+    /// Its short code, `eng-q9tz`: what tells two of a thread's agents
+    /// apart.
+    pub code: String,
+    pub runtime: Option<String>,
+    pub created_at: Option<rho_agent_types::UnixMs>,
+    /// `None` while its host has said nothing of it.
+    pub doing: Option<rho_agent_types::Doing>,
+    /// Why it stopped, in its host's words, while a failure stopped it.
+    pub stopped_because: Option<String>,
+    /// The agent that made it, for one another agent made: the user meets
+    /// its work in the thread of the work it helps.
+    pub parent: Option<AgentId>,
+}
+
 /// Uninterpreted chronology a view may read without folding the story
 /// itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -636,6 +656,42 @@ impl AgentMap {
     pub fn agent_last_active(&self, agent_id: AgentId) -> Option<rho_agent_types::UnixMs> {
         self.last_active.get(&agent_id).copied()
     }
+    /// What a thread of the host with this identity calls `agent` and
+    /// what it is doing, and `None` once the agent is gone. A host not
+    /// attached keeps every agent of its threads, by id, saying nothing
+    /// of what they do.
+    pub fn participant(&self, endpoint: EndpointId, agent: AgentId) -> Option<Participant> {
+        let attached = self
+            .hosts()
+            .map(|(host, _)| host)
+            .find(|host| self.host_endpoint(*host) == Some(endpoint));
+        let Some(host) = attached else {
+            return Some(Participant {
+                label: agent.encoded(),
+                code: agent.encoded(),
+                runtime: None,
+                created_at: None,
+                doing: None,
+                stopped_because: None,
+                parent: None,
+            });
+        };
+        let entry = self.mirrored(agent).filter(|entry| entry.host == host)?;
+        let heard = self.agent_facts(agent).runtime;
+        Some(Participant {
+            label: self.agent_display_label(agent),
+            code: self.agent_code(agent),
+            runtime: Some(entry.identity.entry.spec.runtime_label()),
+            created_at: Some(entry.identity.entry.created_at),
+            doing: heard.as_ref().map(Heard::doing),
+            stopped_because: heard
+                .as_ref()
+                .and_then(Heard::stopped_because)
+                .map(str::to_owned),
+            parent: entry.identity.parent(),
+        })
+    }
+
     /// What the host last said of the agent; nothing for an agent the
     /// directory has not named.
     pub fn agent_facts(&self, agent_id: AgentId) -> AgentFacts {

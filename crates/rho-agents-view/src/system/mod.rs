@@ -230,39 +230,16 @@ impl AgentsSystem {
     /// attached keeps every agent of its threads, by id, saying nothing
     /// of what they do.
     pub fn participant(&self, endpoint: EndpointId, agent: AgentId) -> Option<Participant> {
-        match self.host_of(endpoint) {
-            Some(host) => self
-                .registry
-                .mirrored(agent)
-                .filter(|entry| entry.host == host)
-                .map(|entry| {
-                    let heard = self.registry.agent_facts(agent).runtime;
-                    Participant {
-                        label: self.registry.agent_display_label(agent),
-                        code: self.registry.agent_code(agent),
-                        runtime: Some(format!(
-                            "{}-{}",
-                            entry.identity.entry.spec.model, entry.identity.entry.spec.effort
-                        )),
-                        created_at: Some(entry.identity.entry.created_at),
-                        doing: heard.as_ref().map(|heard| heard.doing()),
-                        stopped_because: heard
-                            .as_ref()
-                            .and_then(|heard| heard.stopped_because())
-                            .map(str::to_owned),
-                        parent: entry.identity.parent(),
-                    }
-                }),
-            None => Some(Participant {
-                label: agent.encoded(),
-                code: agent.encoded(),
-                runtime: None,
-                created_at: None,
-                doing: None,
-                stopped_because: None,
-                parent: None,
-            }),
-        }
+        let known = self.registry.participant(endpoint, agent)?;
+        Some(Participant {
+            label: known.label,
+            code: known.code,
+            runtime: known.runtime,
+            created_at: known.created_at,
+            doing: known.doing,
+            stopped_because: known.stopped_because,
+            parent: known.parent,
+        })
     }
 
     /// The attached host with this identity.
