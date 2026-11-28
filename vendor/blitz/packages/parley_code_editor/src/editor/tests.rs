@@ -671,3 +671,116 @@ fn resizing_rewraps() {
     editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
     assert_eq!(editor.cache.rows().of(0), 2);
 }
+
+use floem_editor_core::buffer::rope_text::RopeText as _;
+
+/// The x of the first offset of `line` on its second visual row
+fn second_row_x(editor: &mut CodeEditor, cx: &mut TextContext, line: usize) -> f64 {
+    let lh = editor.metrics.line_height;
+    let start = editor.buffer.offset_of_line(line);
+    let top = editor.offset_point(cx, start).y;
+    let end = editor.buffer.line_end_offset(line, true);
+    (start..=end)
+        .map(|offset| editor.offset_point(cx, offset))
+        .find(|point| point.y >= top + lh)
+        .expect("the line wraps")
+        .x
+}
+
+fn hanging_editor(text: &str, hanging_indent: bool) -> (CodeEditor, TextContext) {
+    let (mut editor, mut cx) = editor(text);
+    editor.set_style(crate::EditorStyle {
+        soft_wrap: true,
+        show_gutter: false,
+        hanging_indent,
+        ..Default::default()
+    });
+    editor.prepare(&mut cx);
+    let cw = editor.metrics.char_width;
+    editor.set_size(Size::new(editor.text_x() + 21.5 * cw, 600.0));
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    (editor, cx)
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn wrapped_list_items_hang_under_their_words() {
+    let words = "word ".repeat(12);
+    let text = format!("1.  {words}\n{words}\n  > {words}");
+    let (mut editor, mut cx) = hanging_editor(&text, true);
+    let item_start = editor.offset_point(&mut cx, 4).x;
+    assert!(item_start > 0.0);
+    assert_eq!(second_row_x(&mut editor, &mut cx, 0), item_start);
+    // A line that is no list item does not hang
+    assert_eq!(second_row_x(&mut editor, &mut cx, 1), 0.0);
+    // An indented quote hangs under the words after `> `
+    let quote_line = editor.buffer.offset_of_line(2);
+    let quote_start = editor.offset_point(&mut cx, quote_line + 4).x;
+    assert_eq!(second_row_x(&mut editor, &mut cx, 2), quote_start);
+
+    let (mut flat, mut cx) = hanging_editor(&text, false);
+    assert_eq!(second_row_x(&mut flat, &mut cx, 0), 0.0);
+}
+
+#[test]
+fn list_markers() {
+    use crate::layout::list_marker_len;
+    assert_eq!(list_marker_len("- a"), Some(2));
+    assert_eq!(list_marker_len("  * a"), Some(4));
+    assert_eq!(list_marker_len("+   a"), Some(4));
+    assert_eq!(list_marker_len("> a"), Some(2));
+    assert_eq!(list_marker_len("12. a"), Some(4));
+    assert_eq!(list_marker_len("1) a"), Some(3));
+    assert_eq!(list_marker_len("- "), Some(2));
+    assert_eq!(list_marker_len("-a"), None);
+    assert_eq!(list_marker_len("1.a"), None);
+    assert_eq!(list_marker_len(". a"), None);
+    assert_eq!(list_marker_len("1234567890. a"), None);
+    assert_eq!(list_marker_len("word - a"), None);
+    assert_eq!(list_marker_len(""), None);
+}
+
+#[test]
+fn text_margin_can_be_left_out() {
+    let (mut editor, mut cx) = editor("abc");
+    editor.set_style(crate::EditorStyle {
+        show_gutter: false,
+        text_margin: false,
+        ..Default::default()
+    });
+    editor.prepare(&mut cx);
+    assert_eq!(editor.text_x(), 0.0);
+    editor.set_style(crate::EditorStyle {
+        show_gutter: false,
+        ..Default::default()
+    });
+    editor.prepare(&mut cx);
+    assert_eq!(editor.text_x(), editor.metrics.char_width);
+}
+
+#[test]
+fn commands_run_without_keys() {
+    use crate::{Command, EditCommand, Movement};
+    let (mut editor, mut cx) = editor("one two three");
+    editor.run(&mut cx, Command::Move(Movement::WordRight));
+    assert_eq!(editor.caret(), 3);
+    editor.run(&mut cx, Command::Extend(Movement::LineEnd));
+    assert_eq!(editor.selections(), vec![(3, 13)]);
+    editor.run(&mut cx, Command::Edit(EditCommand::DeleteBackward));
+    assert_eq!(editor.text(), "one");
+    editor.run(&mut cx, Command::Edit(EditCommand::Undo));
+    assert_eq!(editor.text(), "one two three");
+    editor.select(&mut cx, 8, 100);
+    assert_eq!(editor.selections(), vec![(8, 13)]);
+    let resp = editor.run(&mut cx, Command::Paste);
+    assert!(resp.request_clipboard);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn rows_count_wrapped_rows() {
+    let words = "word ".repeat(12);
+    let (mut editor, mut cx) = wrapping_editor(&format!("{words}\nshort\n"), 20.0);
+    assert_eq!(editor.rows(&mut cx), 3 + 1 + 1);
+}
