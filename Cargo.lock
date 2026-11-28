@@ -15501,6 +15501,7 @@ dependencies = [
  "rho-desktop-client",
  "rho-desktop-media",
  "rho-desktop-proto",
+ "rho-gui-editor",
  "rho-gui-frame",
  "rho-rpc",
  "rho-terminal",
