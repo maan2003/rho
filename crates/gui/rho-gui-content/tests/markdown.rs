@@ -66,9 +66,9 @@ fn gfm_that_agents_write_renders() {
 
 #[test]
 fn every_source_line_stays_a_line() {
-    let (html, _) = render("one\ntwo\n\n> asked\n> again\n");
+    let (html, _) = render("one\ntwo\n\n- asked\n  again\n");
     assert!(html.contains("<p>one<br />\ntwo</p>"), "{html}");
-    assert!(html.contains("asked<br />\nagain"), "{html}");
+    assert!(html.contains("<li>asked<br />\nagain</li>"), "{html}");
 }
 
 #[test]
@@ -137,4 +137,25 @@ fn other_fences_stay_escaped_code() {
     );
     assert!(html.contains("&lt;b&gt;no&lt;/b&gt;"), "{html}");
     assert!(html.contains("&lt;i&gt;indented&lt;/i&gt;"), "{html}");
+}
+
+#[test]
+fn a_quote_folds_to_its_first_line() {
+    let (html, _) = render("> one *two*\n> three\n>\n> four\n\nafter\n\n> alone\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<p>one <em>two</em> …</p>\n</blockquote>\n<p>after</p>\n\
+         <blockquote>\n<p>alone</p>\n</blockquote>\n"
+    );
+    // A quote that opens with a list or a quote folds to that first line.
+    let (html, _) = render("> - a\n> - b\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<ul>\n<li>a …</li>\n</ul>\n</blockquote>\n"
+    );
+    let (html, _) = render("> > a\n> > b\n> c\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<blockquote>\n<p>a …</p>\n</blockquote>\n</blockquote>\n"
+    );
 }
