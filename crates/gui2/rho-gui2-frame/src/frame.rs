@@ -407,8 +407,12 @@ impl Frame {
         self.shared.read().borrow_mut().screens.remove(address);
     }
 
+    /// The window's root is in the document: it takes the keys, as it
+    /// does whenever nothing that types holds them. Until it is focused
+    /// they go to the document element, past the frame.
     pub(crate) fn rooted(&self, root: Rc<MountedData>) {
         self.shared.read().borrow_mut().root = Some(root);
+        self.refocus();
     }
 
     pub(crate) fn asking(&self) -> Option<Asking> {
