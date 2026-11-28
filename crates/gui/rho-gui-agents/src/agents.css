@@ -56,9 +56,9 @@
 .agents-ask { padding: 0 0 var(--row) 12px; border-left: 2px solid var(--attention, oklch(79.5% 0.145 78)); }
 .agents-ask .line { white-space: pre-wrap; }
 .agents-ask .hint { color: var(--quiet); }
-.agents-shell .out { white-space: pre-wrap; max-width: 80ch; }
+.agents-shell .out { white-space: pre-wrap; }
 .agents-shell .ran { color: var(--marked); }
 .agents-shell .note { color: var(--quiet); }
 .agents-shell .input { display: flex; }
-.agents-shell .prompt-words { color: var(--quiet); white-space: pre; }
+.agents-shell .shell-prompt { color: oklch(74.0% 0.130 145); white-space: pre; }
 .agents-shell .line-editor { flex: 1; color: var(--marked); }
