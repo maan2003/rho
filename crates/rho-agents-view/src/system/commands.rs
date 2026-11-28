@@ -12,7 +12,7 @@ use rho_frame::{Addressed as _, Candidate, Command, Frame, Point, Spelling, Subj
 use rho_terminal::protocol::TerminalInfo;
 use rho_window::style::StyleClass;
 
-use super::{AgentAddress, AgentsSystem, Scope, steer};
+use super::{AgentAddress, AgentsSystem, Scope, ScopeAddress as _, steer};
 
 /// What a command may mean, as the screen in view says.
 #[derive(Clone, Debug, PartialEq, Eq)]

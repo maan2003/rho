@@ -27,7 +27,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use address::{AgentAddress, Part, Scope, WorksetAddress};
+pub use address::{AgentAddress, Part, Scope, ScopeAddress, WorksetAddress};
 pub use commands::SPELLINGS;
 use futures::StreamExt as _;
 use gpui::{

@@ -4,28 +4,26 @@
 use std::fmt;
 
 use rho_agent_types::{AgentId, WorksetId};
+pub use rho_agents_client::transcripts::Scope;
 use rho_chat::AgentRef;
 use rho_frame::{Address, Addressed};
 
-/// What a transcript screen shows: a workset's work, every agent of it
-/// merged, or the same work narrowed to one agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Scope {
-    /// `workset:<id>`.
-    Workset(WorksetId),
-    /// `agent:<id>`: the agent's workset, narrowed to it.
-    Agent(AgentId),
+/// A transcript's scope as the frame addresses it: `workset:<id>` for a
+/// workset's work, `agent:<id>` narrowed to one agent.
+pub trait ScopeAddress: Sized {
+    fn address(self) -> Address;
+    fn from_address(address: &Address) -> Option<Self>;
 }
 
-impl Scope {
-    pub fn address(self) -> Address {
+impl ScopeAddress for Scope {
+    fn address(self) -> Address {
         match self {
             Self::Workset(workset) => WorksetAddress(workset).address(),
             Self::Agent(agent) => AgentAddress::transcript(agent).address(),
         }
     }
 
-    pub fn from_address(address: &Address) -> Option<Self> {
+    fn from_address(address: &Address) -> Option<Self> {
         if let Some(WorksetAddress(workset)) = WorksetAddress::from_address(address) {
             return Some(Self::Workset(workset));
         }

@@ -39,6 +39,8 @@ pub mod store;
 #[cfg(feature = "client")]
 pub mod stream;
 #[cfg(feature = "client")]
+pub mod transcripts;
+#[cfg(feature = "client")]
 pub mod usage;
 
 #[cfg(feature = "client")]
