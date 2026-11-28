@@ -10,4 +10,4 @@
 mod terminal;
 mod theme;
 
-pub use terminal::{TerminalPlace, TerminalScreen};
+pub use terminal::{LinkHandle, TerminalPlace, TerminalScreen};

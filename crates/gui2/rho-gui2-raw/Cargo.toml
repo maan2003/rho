@@ -17,6 +17,11 @@ anyrender = "0.15.1"
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
   "custom-widget",
 ] }
+# The window paints custom widgets only with this feature, which
+# dioxus-native turns on only through its default `svg`.
+blitz-paint = { path = "../../../vendor/blitz/packages/blitz-paint", default-features = false, features = [
+  "custom-widget",
+] }
 color = "0.3.3"
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
@@ -34,6 +39,7 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 clap.workspace = true
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
@@ -41,6 +47,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "vello-cpu-softbuffer",
 ] }
 rho-db.workspace = true
+rho-rpc.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
