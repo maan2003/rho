@@ -31,9 +31,8 @@ use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
 use rho_terminal::viewport::Viewport;
 
-use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
-
 use self::keys::Reading;
+use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
 
 /// Client-side scrollback retention; the host replays up to its own cap.
 const SCROLLBACK_LIMIT: usize = 8192;
@@ -159,9 +158,9 @@ pub fn TerminalPlace(
     let here = use_screen({
         let shell = shell.clone();
         move || {
-        // The first `g` of `gg`, waiting for the second.
-        let after_g = std::cell::Cell::new(false);
-        Behaviour::new()
+            // The first `g` of `gg`, waiting for the second.
+            let after_g = std::cell::Cell::new(false);
+            Behaviour::new()
                 .card(|| CardHere::Inspected)
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {
@@ -188,7 +187,8 @@ pub fn TerminalPlace(
                             Keyed::Handled
                         }
                         Mode::Normal => {
-                            let Some(reading) = keys::reading(&key, modifiers, after_g.get()) else {
+                            let Some(reading) = keys::reading(&key, modifiers, after_g.get())
+                            else {
                                 after_g.set(false);
                                 return Keyed::Passed;
                             };
@@ -232,7 +232,8 @@ pub fn TerminalPlace(
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
     use_effect(move || {
-        if here.shown() && mode() == Mode::Insert
+        if here.shown()
+            && mode() == Mode::Insert
             && let Some(guest) = guest()
         {
             spawn(async move {

@@ -49,7 +49,10 @@ pub enum Work {
     },
     /// Ask the extension to bring a tab to the window, then answer
     /// [`Browser::focused`] with `done`.
-    Focus { request: Blocking<()>, done: Focused },
+    Focus {
+        request: Blocking<()>,
+        done: Focused,
+    },
     /// A handoff started: every [`HANDOFF_PATIENCE`], up to
     /// [`HANDOFF_ATTEMPTS`] times, ask [`Browser::stalled`] until it says
     /// the handoff is over.
@@ -267,7 +270,12 @@ impl Browser {
     /// Chrome's surfaces bottom to top, none unless it holds the window.
     /// The screen that holds the window also sizes it, and Chrome hears
     /// that the newest scene was shown.
-    pub fn paint(&mut self, page: PageId, size: (u32, u32), scale: f32) -> Vec<(SceneNode, Pixels)> {
+    pub fn paint(
+        &mut self,
+        page: PageId,
+        size: (u32, u32),
+        scale: f32,
+    ) -> Vec<(SceneNode, Pixels)> {
         let Some(running) = &mut self.running else {
             return Vec::new();
         };
@@ -295,7 +303,9 @@ impl Browser {
     }
 
     pub fn pointer_leave(&self, page: PageId) {
-        if let Some(session) = self.presenting(page).and_then(|running| running.session.as_ref())
+        if let Some(session) = self
+            .presenting(page)
+            .and_then(|running| running.session.as_ref())
         {
             session.pointer_leave();
         }
@@ -503,8 +513,16 @@ impl Running {
         self.start_focus(work);
     }
 
-    fn stalled(&mut self, generation: u64, attempt: u32, work: &async_channel::Sender<Work>) -> bool {
-        let Some(handoff) = self.handoff.filter(|handoff| handoff.generation == generation) else {
+    fn stalled(
+        &mut self,
+        generation: u64,
+        attempt: u32,
+        work: &async_channel::Sender<Work>,
+    ) -> bool {
+        let Some(handoff) = self
+            .handoff
+            .filter(|handoff| handoff.generation == generation)
+        else {
             return true;
         };
         if matches!(handoff.phase, HandoffPhase::Ready | HandoffPhase::Failed) || !self.live() {
@@ -524,7 +542,12 @@ impl Running {
         false
     }
 
-    fn input_barrier(&mut self) -> Result<(u64, impl Future<Output = Result<()>> + Send + 'static + use<>)> {
+    fn input_barrier(
+        &mut self,
+    ) -> Result<(
+        u64,
+        impl Future<Output = Result<()>> + Send + 'static + use<>,
+    )> {
         let generation = self.next_input_freeze;
         self.next_input_freeze = self.next_input_freeze.wrapping_add(1).max(1);
         let barrier = self
@@ -548,7 +571,10 @@ impl Running {
 
     /// Chrome's window, about to close `page`'s tab: input freezes while
     /// the tab shown changes under it.
-    fn prepare_close(&mut self, page: PageId) -> Result<Option<impl Future<Output = Result<()>> + Send + 'static + use<>>> {
+    fn prepare_close(
+        &mut self,
+        page: PageId,
+    ) -> Result<Option<impl Future<Output = Result<()>> + Send + 'static + use<>>> {
         match close_transition(self.handoff, page) {
             CloseTransition::Inactive => return Ok(None),
             CloseTransition::CancelRequested => {
@@ -570,7 +596,11 @@ impl Running {
         let barrier = self.next_frame_barrier;
         self.next_frame_barrier = self.next_frame_barrier.wrapping_add(1).max(1);
         let (width, height, scale) = self.sent_size;
-        let probe_width = if width == u32::MAX { width - 1 } else { width + 1 };
+        let probe_width = if width == u32::MAX {
+            width - 1
+        } else {
+            width + 1
+        };
         self.sent_size = (probe_width, height, scale);
         let Some(session) = &self.session else {
             return;
@@ -683,11 +713,13 @@ impl Running {
             }
             let mut retained: HashSet<u64> = scene.attached.iter().copied().collect();
             retained.extend(self.scene.iter().map(|node| node.buffer_id));
-            self.buffers.retain(|buffer_id, _| retained.contains(buffer_id));
+            self.buffers
+                .retain(|buffer_id, _| retained.contains(buffer_id));
             return;
         }
         let referenced: HashSet<u64> = scene.attached.iter().copied().collect();
-        self.buffers.retain(|buffer_id, _| referenced.contains(buffer_id));
+        self.buffers
+            .retain(|buffer_id, _| referenced.contains(buffer_id));
         if frame_is_eligible(self.handoff, scene.barrier) {
             let input_generation = self.handoff.and_then(|handoff| handoff.input_generation);
             complete_frame_handoff(&mut self.handoff, scene.barrier);

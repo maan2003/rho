@@ -22,7 +22,9 @@ mod view;
 #[cfg(feature = "ui")]
 pub mod ui;
 
-pub use handoff::{HandoffEvent, InputReplayState, QueuedInput, QueuedInputEvent, snapshot_handoff_events};
+pub use handoff::{
+    HandoffEvent, InputReplayState, QueuedInput, QueuedInputEvent, snapshot_handoff_events,
+};
 pub use native_host::{
     ExtensionCommandStats, PageMetadata, TabStateEvent, snapshot_extension_command_stats,
     snapshot_tab_state_events,
@@ -33,9 +35,9 @@ pub use rho_browser_wayland::{
 };
 pub use runtime::{CannotDraw, NoBrowser};
 pub use store::{PageId, PageRecord};
+use url::Url;
 #[cfg(feature = "ui")]
 pub use view::{BrowserModel as PageModel, BrowserView as PageView, PageMetadataChanged};
-use url::Url;
 
 /// What a page is called while the browser has it open: its title, or the
 /// host it is on.

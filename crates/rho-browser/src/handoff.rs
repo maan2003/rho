@@ -219,7 +219,10 @@ pub(crate) fn input_replay_state<O: PartialEq>(
     }
 }
 
-pub(crate) fn matching_handoff(handoff: Option<PageHandoff>, generation: u64) -> Option<PageHandoff> {
+pub(crate) fn matching_handoff(
+    handoff: Option<PageHandoff>,
+    generation: u64,
+) -> Option<PageHandoff> {
     handoff.filter(|handoff| handoff.generation == generation)
 }
 

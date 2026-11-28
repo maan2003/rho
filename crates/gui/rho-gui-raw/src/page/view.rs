@@ -19,9 +19,7 @@ use kurbo::{Affine, Rect};
 use peniko::{Fill, ImageBrush, ImageQuality};
 use rho_browser::browser::{Browser, Pixels};
 use rho_browser::{InputReplayState, PageId, QueuedInput, QueuedInputEvent};
-use rho_browser_wayland::{
-    PointerAxisDirection, PointerAxisFrame, PointerAxisSource, SceneNode,
-};
+use rho_browser_wayland::{PointerAxisDirection, PointerAxisFrame, PointerAxisSource, SceneNode};
 use rho_gui_frame::Mode;
 
 use super::Browsing;
@@ -78,7 +76,11 @@ impl Guest {
                 events: Vec::new(),
             });
         }
-        if self.queued.as_mut().is_some_and(|queued| queued.push(event).is_err()) {
+        if self
+            .queued
+            .as_mut()
+            .is_some_and(|queued| queued.push(event).is_err())
+        {
             self.queued = None;
         }
     }
@@ -273,7 +275,10 @@ fn axis_frame(delta: BlitzWheelDelta, time: u32) -> PointerAxisFrame {
         value,
         v120,
         stop: (false, false),
-        relative_direction: (PointerAxisDirection::Identical, PointerAxisDirection::Identical),
+        relative_direction: (
+            PointerAxisDirection::Identical,
+            PointerAxisDirection::Identical,
+        ),
     }
 }
 
@@ -408,7 +413,10 @@ impl Widget for View {
                 }
             }
             UiEvent::PointerMove(pointer) => {
-                let position = (pointer.coords.client_x as f64, pointer.coords.client_y as f64);
+                let position = (
+                    pointer.coords.client_x as f64,
+                    pointer.coords.client_y as f64,
+                );
                 guest.motion(&browser, position);
             }
             // A click on the page gives it the keyboard again.
@@ -419,13 +427,18 @@ impl Widget for View {
                 if !self.live() {
                     self.mode.set(Mode::Insert);
                 }
-                let position = (pointer.coords.client_x as f64, pointer.coords.client_y as f64);
+                let position = (
+                    pointer.coords.client_x as f64,
+                    pointer.coords.client_y as f64,
+                );
                 guest.button_down(&mut browser, button, position);
             }
             UiEvent::PointerUp(pointer) => {
                 if let Some(button) = button_code(pointer.button) {
-                    let position =
-                        (pointer.coords.client_x as f64, pointer.coords.client_y as f64);
+                    let position = (
+                        pointer.coords.client_x as f64,
+                        pointer.coords.client_y as f64,
+                    );
                     guest.button_up(&browser, button, position);
                 }
             }
@@ -468,9 +481,18 @@ mod tests {
             source: ((40.0, 30.0), (200.0, 100.0)),
         };
         let (place, transform) = placement(&node, 2.0);
-        assert_eq!((place.x0, place.y0, place.x1, place.y1), (20.0, 40.0, 220.0, 140.0));
-        assert_eq!(transform * kurbo::Point::new(40.0, 30.0), kurbo::Point::new(20.0, 40.0));
-        assert_eq!(transform * kurbo::Point::new(240.0, 130.0), kurbo::Point::new(220.0, 140.0));
+        assert_eq!(
+            (place.x0, place.y0, place.x1, place.y1),
+            (20.0, 40.0, 220.0, 140.0)
+        );
+        assert_eq!(
+            transform * kurbo::Point::new(40.0, 30.0),
+            kurbo::Point::new(20.0, 40.0)
+        );
+        assert_eq!(
+            transform * kurbo::Point::new(240.0, 130.0),
+            kurbo::Point::new(220.0, 140.0)
+        );
     }
 
     /// A wheel turned towards the user scrolls down: Blitz counts it
@@ -482,6 +504,9 @@ mod tests {
         assert_eq!(frame.value, (-0.0, 15.0));
         assert_eq!(frame.v120, (Some(0), Some(120)));
         let pad = axis_frame(BlitzWheelDelta::Pixels(3.0, 0.0), 7);
-        assert_eq!((pad.source, pad.value, pad.v120), (PointerAxisSource::Continuous, (-3.0, -0.0), (None, None)));
+        assert_eq!(
+            (pad.source, pad.value, pad.v120),
+            (PointerAxisSource::Continuous, (-3.0, -0.0), (None, None))
+        );
     }
 }

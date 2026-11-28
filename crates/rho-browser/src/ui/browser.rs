@@ -106,4 +106,3 @@ fn render_config() -> BrowserRenderConfig {
         }
     }
 }
-

@@ -44,7 +44,6 @@ impl Addressed for PageId {
     }
 }
 
-
 /// Browser-owned metadata returned when the extension creates or lists a page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageRecord {

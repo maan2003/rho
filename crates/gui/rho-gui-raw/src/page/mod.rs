@@ -152,9 +152,8 @@ impl Browsing {
     /// The browser's work: its events, the extension's focus requests, and
     /// the watches on handoffs, each answering back into the browser.
     async fn run(self, work: async_channel::Receiver<Work>) {
-        let mut running = futures::stream::FuturesUnordered::<
-            std::pin::Pin<Box<dyn Future<Output = ()>>>,
-        >::new();
+        let mut running =
+            futures::stream::FuturesUnordered::<std::pin::Pin<Box<dyn Future<Output = ()>>>>::new();
         loop {
             let next = {
                 let recv = std::pin::pin!(work.recv());
@@ -191,7 +190,9 @@ impl Browsing {
                 Work::Focus { request, done } => {
                     let this = self.clone();
                     Box::pin(async move {
-                        let result = this.block(move || futures::executor::block_on(request)).await;
+                        let result = this
+                            .block(move || futures::executor::block_on(request))
+                            .await;
                         this.browser.borrow_mut().focused(done, result);
                         let mut heard = this.heard;
                         heard += 1;
@@ -351,11 +352,9 @@ impl Browsing {
                     })
                     .collect()
             },
-            move |frame, line, answer| {
-                match answer.and_then(|answer| Address::parse(&answer.key)) {
-                    Some(page) => frame.open(page),
-                    None => this.open_typed(&line),
-                }
+            move |frame, line, answer| match answer.and_then(|answer| Address::parse(&answer.key)) {
+                Some(page) => frame.open(page),
+                None => this.open_typed(&line),
             },
         ));
     }
@@ -428,10 +427,7 @@ impl Browsing {
             .chain(named.into_iter().map(|bookmark| Found {
                 address: bookmark.id.address(),
                 title: bookmark.title,
-                description: format!(
-                    "bookmark · {}",
-                    bookmark.url.host_str().unwrap_or_default()
-                ),
+                description: format!("bookmark · {}", bookmark.url.host_str().unwrap_or_default()),
                 recency: 0,
                 also: Vec::new(),
             }))
@@ -590,7 +586,9 @@ pub fn PageScreen(props: ScreenProps) -> Element {
     let page = PageId::from_address(&props.address);
     let browsing = frame.published::<Browsing>();
     match (page, browsing) {
-        (Some(page), Some(browsing)) => rsx! { PagePlace { page: PageKey(page), browsing: BrowsingKey(browsing) } },
+        (Some(page), Some(browsing)) => {
+            rsx! { PagePlace { page: PageKey(page), browsing: BrowsingKey(browsing) } }
+        }
         _ => rsx! { div { class: "raw-note", "{props.address} is not a page" } },
     }
 }
@@ -683,7 +681,9 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
         let browsing = browsing.clone();
         move || {
             if mode() == Mode::Normal {
-                guest_input.borrow_mut().release_keys(&browsing.browser.borrow());
+                guest_input
+                    .borrow_mut()
+                    .release_keys(&browsing.browser.borrow());
             }
         }
     });

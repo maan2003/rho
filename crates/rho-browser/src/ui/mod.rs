@@ -2,8 +2,8 @@
 //!
 //! [`PageSystem`] is the one entity behind every page surface: it owns the
 //! [`Browser`] (and so Chrome), the timers that close tabs no screen ever
-//! showed ([`crate::pages`]), and the `page` address kind. A page surface is the
-//! page view itself; the system hears when one goes, which is the user
+//! showed ([`crate::pages`]), and the `page` address kind. A page surface is
+//! the page view itself; the system hears when one goes, which is the user
 //! closing it, and closes its tab. The browser stays in this process: no
 //! host knows a page.
 //!
