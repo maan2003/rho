@@ -247,12 +247,21 @@ impl Frame {
     fn bring(&self, address: Address) {
         let from = match self.card_here() {
             CardHere::Itself | CardHere::Reminder => self.here(),
-            CardHere::Inspected | CardHere::None => None,
+            // A screen opened from one that looks into a card looks into
+            // the same card.
+            CardHere::Inspected => self.inspected(),
+            CardHere::None => None,
         };
         let mut recent = self.recent;
         recent.with_mut(|recent| {
+            // Brought back from somewhere that names no card, a place keeps
+            // the card it was opened from.
+            let kept = recent
+                .iter()
+                .find(|held| held.address == address)
+                .and_then(|held| held.from.clone());
             recent.retain(|held| held.address != address);
-            recent.insert(0, Place { address, from });
+            recent.insert(0, Place { address, from: from.or(kept) });
         });
         self.keep_heres();
         self.keep_place();
