@@ -18,25 +18,25 @@ blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-feature
   "custom-widget",
 ] }
 blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
-# The window paints custom widgets only with this feature, which
-# dioxus-native turns on only through its default `svg`.
-blitz-paint = { path = "../../../vendor/blitz/packages/blitz-paint", default-features = false, features = [
-  "custom-widget",
-] }
 color = "0.3.3"
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
 futures.workspace = true
+keyboard-types = "0.8.3"
 kurbo = "0.13.1"
 parley = { version = "0.13", default-features = false, features = ["system"] }
 peniko = "0.6.1"
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
+rho-desktop-client = { workspace = true, features = ["client"] }
+rho-desktop-media = { workspace = true, features = ["decoder"] }
+rho-desktop-proto.workspace = true
 rho-gui2-frame = { path = "../rho-gui2-frame" }
 rho-terminal = { workspace = true, features = ["client"] }
 serde_json.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
