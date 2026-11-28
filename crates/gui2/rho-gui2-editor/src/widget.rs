@@ -1,0 +1,424 @@
+//! The editor as Blitz sees it: a custom widget that takes the events of
+//! its `<object>` element and paints the text.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyrender::{RenderContext, Scene};
+use blitz_dom::Widget;
+use blitz_dom::node::ComputedStyles;
+use blitz_traits::events::{BlitzImeEvent, KeyState, MouseEventButton, UiEvent};
+use blitz_traits::shell::ShellProvider;
+use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
+    Key as DomKey, Modifiers as DomModifiers, NamedKey,
+};
+use futures::channel::mpsc::UnboundedSender;
+use kurbo::{Affine, Point, Size, Vec2};
+use parley_code_editor::{
+    CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key, KeyInput,
+    Modifiers, PointerButton, TextContext,
+};
+
+use crate::look::{Italic, Look};
+use crate::{Height, Options};
+
+/// What the widget tells the component after an event.
+pub(crate) struct Change {
+    pub text: bool,
+    /// The height the text takes, when the editor is as tall as it.
+    pub height: Option<f64>,
+}
+
+/// The editor's state, shared by the widget (events, paint) and the
+/// component's handle (API calls).
+pub(crate) struct Core {
+    pub editor: CodeEditor,
+    pub cx: TextContext,
+    pub height: Height,
+    hanging_indent: bool,
+    shell: Option<Arc<dyn ShellProvider>>,
+    changes: UnboundedSender<Change>,
+    /// The page's look the editor was last painted with.
+    look: Option<Look>,
+    /// The element's size in logical pixels, as last painted.
+    size: Size,
+    /// The element has the DOM focus: the keys and the IME reach it.
+    dom_focused: bool,
+    /// The screen wants the caret shown even without the focus (`NOR`).
+    caret_shown: bool,
+    /// `g` was pressed in `NOR`: a second `g` goes to the top.
+    pub pending_g: bool,
+}
+
+impl Core {
+    pub fn new(
+        options: &Options,
+        shell: Option<Arc<dyn ShellProvider>>,
+        changes: UnboundedSender<Change>,
+    ) -> Self {
+        let mut editor = CodeEditor::new(&options.text);
+        editor.set_caret_blink(None);
+        let mut core = Self {
+            editor,
+            cx: TextContext::new(),
+            height: options.height,
+            hanging_indent: options.hanging_indent,
+            shell,
+            changes,
+            look: None,
+            size: Size::ZERO,
+            dom_focused: false,
+            caret_shown: false,
+            pending_g: false,
+        };
+        core.apply_look(Look::default());
+        core
+    }
+
+    fn apply_look(&mut self, look: Look) {
+        if self.look.as_ref() == Some(&look) {
+            return;
+        }
+        self.editor.set_style(EditorStyle {
+            font_family: look.font_family.clone(),
+            font_size: look.font_size,
+            font_weight: look.font_weight,
+            line_height: look.line_height / look.font_size,
+            tab_size: 4,
+            show_gutter: false,
+            soft_wrap: self.height != Height::Line,
+            text_margin: false,
+            hanging_indent: self.hanging_indent,
+        });
+        self.editor.set_theme(look.theme());
+        if self.look.as_ref().map(|look| look.italic) != Some(look.italic) {
+            if look.italic {
+                self.editor.set_highlighter(Italic);
+            } else {
+                self.editor.clear_highlighter();
+            }
+        }
+        self.look = Some(look);
+    }
+
+    pub fn run(&mut self, command: Command) -> bool {
+        let response = self.editor.run(&mut self.cx, command);
+        self.respond(&response);
+        response.text_changed
+    }
+
+    /// Shows or hides the caret as the screen says. Returns whether that
+    /// changed anything.
+    pub fn set_caret_shown(&mut self, shown: bool) -> bool {
+        if self.caret_shown == shown {
+            return false;
+        }
+        self.caret_shown = shown;
+        self.sync_focus();
+        true
+    }
+
+    fn sync_focus(&mut self) {
+        let focused = self.caret_shown || self.dom_focused;
+        if self.editor.is_focused() != focused {
+            // The IME follows the DOM focus (Widget::focus_changed), not this.
+            let _ = self
+                .editor
+                .handle_input(&mut self.cx, EditorInput::Focus(focused));
+        }
+    }
+
+    /// Sizes the editor to its text when it is as tall as it, and returns
+    /// that height.
+    pub fn settle(&mut self) -> Option<f64> {
+        let line_height = self.editor.line_height(&mut self.cx);
+        let height = match self.height {
+            Height::Fill => return None,
+            Height::Line => line_height,
+            Height::Content => self.editor.rows(&mut self.cx).max(1) as f64 * line_height,
+        };
+        self.editor.set_size(Size::new(self.size.width, height));
+        if self.height == Height::Content {
+            // All of it shows: nothing to scroll.
+            self.editor.set_scroll_offset(Vec2::ZERO);
+        }
+        Some(height)
+    }
+
+    pub fn redraw(&self) {
+        if let Some(shell) = &self.shell {
+            shell.request_redraw();
+        }
+    }
+
+    /// Does what the editor asks of the shell: the clipboard.
+    fn respond(&self, response: &EditorResponse) {
+        let Some(shell) = &self.shell else {
+            return;
+        };
+        if let Some(text) = response.set_clipboard.clone() {
+            let _ = shell.set_clipboard_text(text);
+        }
+        if response.request_clipboard {
+            // Comes back as UiEvent::Paste.
+            let _ = shell.request_clipboard_text();
+        }
+    }
+
+    fn input(&mut self, input: EditorInput) {
+        let response = self.editor.handle_input(&mut self.cx, input);
+        self.respond(&response);
+        let height = self.settle();
+        let _ = self.changes.unbounded_send(Change {
+            text: response.text_changed,
+            height,
+        });
+        if response.redraw {
+            self.redraw();
+        }
+    }
+}
+
+/// The widget in the `<object>` element. The component that makes it
+/// keeps the same [`Core`].
+pub(crate) struct EditorWidget {
+    core: Rc<RefCell<Core>>,
+}
+
+impl EditorWidget {
+    pub fn new(core: Rc<RefCell<Core>>) -> Self {
+        Self { core }
+    }
+}
+
+impl Widget for EditorWidget {
+    fn handle_event(&mut self, event: &UiEvent) {
+        let Some(input) = editor_input(event) else {
+            return;
+        };
+        self.core.borrow_mut().input(input);
+    }
+
+    fn focus_changed(&mut self, focused: bool) -> bool {
+        let mut core = self.core.borrow_mut();
+        core.dom_focused = focused;
+        core.sync_focus();
+        core.redraw();
+        // The IME follows the focus.
+        true
+    }
+
+    fn paint(
+        &mut self,
+        _render_ctx: &mut dyn RenderContext,
+        styles: &ComputedStyles,
+        width: u32,
+        height: u32,
+        scale: f64,
+    ) -> Scene {
+        let mut core = self.core.borrow_mut();
+        core.apply_look(Look::of(styles));
+        let size = Size::new(width as f64 / scale, height as f64 / scale);
+        if core.size != size {
+            core.size = size;
+            core.editor.set_size(size);
+            // The text wraps at the new width: it may take more or fewer
+            // rows.
+            if let Some(height) = core.settle() {
+                let _ = core.changes.unbounded_send(Change {
+                    text: false,
+                    height: Some(height),
+                });
+            }
+            // Paint the element's whole box, whatever the text needs.
+            core.editor.set_size(size);
+            if core.height == Height::Content {
+                core.editor.set_scroll_offset(Vec2::ZERO);
+            }
+        }
+        let mut scene = Scene::new();
+        let Core { editor, cx, .. } = &mut *core;
+        editor.paint(cx, &mut scene, Affine::scale(scale));
+        scene
+    }
+}
+
+/// The editor's input for a Blitz event, if it takes it.
+fn editor_input(event: &UiEvent) -> Option<EditorInput> {
+    Some(match event {
+        UiEvent::KeyDown(key) if key.state == KeyState::Pressed => {
+            EditorInput::Key(key_input(&key.key, key.modifiers, key.text.as_deref())?)
+        }
+        UiEvent::Ime(ime) => EditorInput::Ime(match ime {
+            BlitzImeEvent::Enabled => ImeInput::Enabled,
+            BlitzImeEvent::Preedit(text, cursor) => ImeInput::Preedit {
+                text: text.clone(),
+                cursor: *cursor,
+            },
+            BlitzImeEvent::Commit(text) => ImeInput::Commit(text.clone()),
+            BlitzImeEvent::DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+            } => ImeInput::DeleteSurrounding {
+                before_bytes: *before_bytes,
+                after_bytes: *after_bytes,
+            },
+            BlitzImeEvent::Disabled => ImeInput::Disabled,
+        }),
+        UiEvent::Paste(text) => EditorInput::Paste(text.clone()),
+        // The coordinates are the element's own (Blitz moves them there).
+        UiEvent::PointerDown(pointer) if pointer.button == MouseEventButton::Main => {
+            EditorInput::PointerDown {
+                pos: Point::new(
+                    pointer.coords.client_x as f64,
+                    pointer.coords.client_y as f64,
+                ),
+                button: PointerButton::Primary,
+                mods: modifiers(pointer.mods),
+                click_count: 1,
+            }
+        }
+        UiEvent::PointerMove(pointer) => EditorInput::PointerMove {
+            pos: Point::new(
+                pointer.coords.client_x as f64,
+                pointer.coords.client_y as f64,
+            ),
+        },
+        UiEvent::PointerUp(pointer) => EditorInput::PointerUp {
+            pos: Point::new(
+                pointer.coords.client_x as f64,
+                pointer.coords.client_y as f64,
+            ),
+            button: PointerButton::Primary,
+        },
+        _ => return None,
+    })
+}
+
+pub(crate) fn modifiers(mods: DomModifiers) -> Modifiers {
+    Modifiers {
+        shift: mods.contains(DomModifiers::SHIFT),
+        ctrl: mods.contains(DomModifiers::CONTROL),
+        alt: mods.contains(DomModifiers::ALT),
+        meta: mods.contains(DomModifiers::META),
+    }
+}
+
+/// A key press as the editor takes it. `text` is what the key types.
+pub(crate) fn key_input(key: &DomKey, mods: DomModifiers, text: Option<&str>) -> Option<KeyInput> {
+    let key = match key {
+        DomKey::Character(c) => Key::Character(c.to_string()),
+        DomKey::Named(named) => match named {
+            NamedKey::ArrowLeft => Key::ArrowLeft,
+            NamedKey::ArrowRight => Key::ArrowRight,
+            NamedKey::ArrowUp => Key::ArrowUp,
+            NamedKey::ArrowDown => Key::ArrowDown,
+            NamedKey::Home => Key::Home,
+            NamedKey::End => Key::End,
+            NamedKey::PageUp => Key::PageUp,
+            NamedKey::PageDown => Key::PageDown,
+            NamedKey::Backspace => Key::Backspace,
+            NamedKey::Delete => Key::Delete,
+            NamedKey::Enter => Key::Enter,
+            NamedKey::Tab => Key::Tab,
+            NamedKey::Escape => Key::Escape,
+            _ => return None,
+        },
+    };
+    let text = match (&key, text) {
+        (_, Some(text)) => Some(text.to_owned()),
+        // A character key types itself when the shell says nothing.
+        (Key::Character(c), None) => Some(c.clone()),
+        _ => None,
+    };
+    Some(KeyInput {
+        key,
+        mods: modifiers(mods),
+        text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core(text: &str, height: Height) -> Core {
+        let (changes, _) = futures::channel::mpsc::unbounded();
+        Core::new(&Options::new(text, height), None, changes)
+    }
+
+    #[test]
+    fn a_content_editor_is_as_tall_as_its_wrapped_rows() {
+        let mut core = core(&"word ".repeat(40), Height::Content);
+        let line = core.editor.line_height(&mut core.cx);
+        // Before it has a width it does not wrap: one row.
+        assert_eq!(core.settle(), Some(line));
+        core.size = Size::new(400.0, line);
+        core.editor.set_size(core.size);
+        let narrow = core.settle().expect("content height");
+        assert!(narrow >= 3.0 * line, "{narrow} for 200 letters in 400 px");
+        core.size = Size::new(800.0, line);
+        core.editor.set_size(core.size);
+        let wide = core.settle().expect("content height");
+        assert!(wide < narrow && wide >= line);
+        assert_eq!(wide % line, 0.0, "whole rows");
+    }
+
+    #[test]
+    fn a_line_editor_is_one_row_and_a_note_its_box() {
+        let mut line = core("a\nb\nc", Height::Line);
+        let row = line.editor.line_height(&mut line.cx);
+        assert_eq!(line.settle(), Some(row));
+        let mut note = core("a\nb\nc", Height::Fill);
+        assert_eq!(note.settle(), None);
+    }
+
+    #[test]
+    fn keys_type_what_they_say() {
+        let typed = key_input(&DomKey::Character("é".into()), DomModifiers::empty(), None)
+            .expect("a character");
+        assert_eq!(typed.text.as_deref(), Some("é"));
+        let undo = key_input(
+            &DomKey::Character("z".into()),
+            DomModifiers::CONTROL,
+            Some("z"),
+        )
+        .expect("ctrl-z");
+        assert!(undo.mods.ctrl && !undo.mods.shift);
+        assert_eq!(
+            key_input(&DomKey::Named(NamedKey::Enter), DomModifiers::empty(), None)
+                .map(|key| key.key),
+            Some(Key::Enter)
+        );
+        assert_eq!(
+            key_input(&DomKey::Named(NamedKey::F20), DomModifiers::empty(), None),
+            None,
+            "the deal gesture is not the editor's"
+        );
+    }
+
+    #[test]
+    fn normal_a_writes_after_the_caret_and_o_on_a_new_line() {
+        let mut core = core("ab", Height::Content);
+        let data = |key: &str| DomKey::Character(key.to_owned());
+        assert_eq!(
+            core.normal_key(&data("a"), DomModifiers::empty()).0,
+            crate::NormalKey::Insert
+        );
+        assert_eq!(core.editor.caret(), 1);
+        let (answer, changed) = core.normal_key(&data("o"), DomModifiers::empty());
+        assert_eq!(answer, crate::NormalKey::Insert);
+        assert!(changed);
+        assert_eq!(core.editor.text(), "ab\n");
+        assert_eq!(
+            core.normal_key(&data("u"), DomModifiers::empty()),
+            (crate::NormalKey::Handled, true)
+        );
+        assert_eq!(core.editor.text(), "ab");
+        assert_eq!(
+            core.normal_key(&data(" "), DomModifiers::empty()).0,
+            crate::NormalKey::Passed
+        );
+    }
+}

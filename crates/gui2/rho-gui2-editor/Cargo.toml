@@ -1,0 +1,38 @@
+# rho-gui2-editor: the text editor every rho-gui2 screen types in: a
+# note, the thread draft, the prompt line. parley_code_editor (rope,
+# selections, undo, IME, soft wrap) inside a Blitz custom widget, styled
+# by the CSS of the element it sits in, with rho's NOR keys.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui2-editor"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyrender = "0.15"
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "custom-widget",
+] }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
+kurbo = "0.13.1"
+parley_code_editor = { path = "../../../vendor/blitz/packages/parley_code_editor", default-features = false, features = [
+  "system-fonts",
+] }
+peniko = "0.6"
+# The computed style of the editor's element: its font, colour and line
+# height are the page's CSS, read as Blitz reads them.
+style = { version = "0.24.0", package = "stylo" }
+style_traits = { version = "0.24.0", package = "stylo_traits" }
+
+[dev-dependencies]
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+  "system-fonts",
+  "vello-cpu-softbuffer",
+] }

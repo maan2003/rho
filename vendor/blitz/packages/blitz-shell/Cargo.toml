@@ -28,7 +28,7 @@ devtools = ["dep:blitz-vibey-cdp-server", "dep:webbrowser"]
 # where Chrome can be launched directly (e.g. macOS), and otherwise prints a
 # `devtools://` URL to paste into Chrome.
 embedded-devtools-frontend = ["devtools", "blitz-vibey-cdp-server/embedded-frontend"]
-custom-widget = ["blitz-dom/custom-widget"]
+custom-widget = ["blitz-dom/custom-widget", "blitz-paint/custom-widget"]
 
 [dependencies]
 # Blitz dependencies
