@@ -193,6 +193,10 @@ fn main() -> anyhow::Result<()> {
         systems: vec![rho_gui2_desk::make, mail],
         hosts,
         first: Address::new(DESK, ""),
+        font: rho_gui2_frame::Font {
+            family: "Rho Font".into(),
+            weight: 400,
+        },
     };
     START.with(|slot| *slot.borrow_mut() = Some((start, mailbox, events)));
     let window = WindowAttributes::default()
