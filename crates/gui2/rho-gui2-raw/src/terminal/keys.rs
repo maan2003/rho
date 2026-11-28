@@ -81,6 +81,14 @@ fn named_key(named: NamedKey) -> Option<&'static str> {
     })
 }
 
+/// `ctrl-shift-v`: the one chord of the terminal's own while typing,
+/// which no program in it sees.
+pub fn is_paste(key: &Key, modifiers: Modifiers) -> bool {
+    matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+        && modifiers.contains(Modifiers::CONTROL | Modifiers::SHIFT)
+        && !modifiers.contains(Modifiers::ALT)
+}
+
 /// What a key does to a terminal in `NOR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
@@ -190,6 +198,15 @@ mod tests {
     fn modifiers_alone_and_super_chords_send_nothing() {
         assert_eq!(keystroke(&Key::Named(NamedKey::Shift), Modifiers::SHIFT), None);
         assert_eq!(keystroke(&ch("c"), Modifiers::META), None);
+    }
+
+    #[test]
+    fn ctrl_shift_v_pastes_and_ctrl_v_is_the_programs() {
+        let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert!(is_paste(&ch("V"), ctrl_shift));
+        assert!(!is_paste(&ch("v"), Modifiers::CONTROL));
+        assert!(!is_paste(&ch("V"), Modifiers::SHIFT));
+        assert!(!is_paste(&ch("V"), ctrl_shift | Modifiers::ALT));
     }
 
     #[test]

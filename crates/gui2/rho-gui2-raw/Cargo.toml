@@ -17,6 +17,7 @@ anyrender = "0.15.1"
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
   "custom-widget",
 ] }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 # The window paints custom widgets only with this feature, which
 # dioxus-native turns on only through its default `svg`.
 blitz-paint = { path = "../../../vendor/blitz/packages/blitz-paint", default-features = false, features = [

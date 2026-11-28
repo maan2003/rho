@@ -17,8 +17,10 @@ pub mod keys;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
@@ -73,7 +75,7 @@ impl Live {
         self.viewport.follow(&self.screen);
     }
 
-    fn send(&mut self, frame: TermClientFrame) {
+    pub(crate) fn send(&mut self, frame: TermClientFrame) {
         let _ = self.input.try_send(frame);
     }
 
@@ -208,8 +210,13 @@ pub fn TerminalPlace(
     // Bumped whenever the screen changes: the grid paints again.
     let generation = use_signal(|| 0u64);
     let mut mode = use_here().mode;
+    // The clipboard: `ctrl-shift-v` asks for it, and it comes back to the
+    // focused grid as a paste.
+    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
 
-    let here = use_screen(move || {
+    let here = use_screen({
+        let shell = shell.clone();
+        move || {
         // The first `g` of `gg`, waiting for the second.
         let after_g = std::cell::Cell::new(false);
         Behaviour::new()
@@ -223,6 +230,12 @@ pub fn TerminalPlace(
                     let modifiers = event.modifiers();
                     match keys_mode {
                         Mode::Insert => {
+                            if keys::is_paste(&key, modifiers) {
+                                if let Some(shell) = &shell {
+                                    let _ = shell.request_clipboard_text();
+                                }
+                                return Keyed::Handled;
+                            }
                             let Some(keystroke) = keys::keystroke(&key, modifiers) else {
                                 return Keyed::Passed;
                             };
@@ -248,6 +261,7 @@ pub fn TerminalPlace(
                         }
                     }
                 })
+        }
     });
     // Dial once, when the host is known; unmounting cancels the dial and
     // the attachment both.
@@ -273,6 +287,18 @@ pub fn TerminalPlace(
             mode.set(Mode::Insert);
         }
     });
+    // Typing, the keys come from the grid: the frame's root hears them as
+    // they bubble, and a paste lands on it.
+    let mut guest = use_signal(|| None::<Rc<MountedData>>);
+    use_effect(move || {
+        if shown() && mode() == Mode::Insert
+            && let Some(guest) = guest()
+        {
+            spawn(async move {
+                let _ = guest.set_focus(true).await;
+            });
+        }
+    });
     let typing = mode() == Mode::Insert;
     if let State::Open { live, .. } = &*state.read() {
         live.borrow_mut().typing = typing;
@@ -294,6 +320,8 @@ pub fn TerminalPlace(
             rsx! {
                 object {
                     class: "raw-guest",
+                    tabindex: 0,
+                    onmounted: move |event: MountedEvent| guest.set(Some(event.data())),
                     "data": grid.clone(),
                     "data-generation": "{generation}",
                     "data-typing": "{typing}",
@@ -322,7 +350,7 @@ pub fn TerminalPlace(
 }
 
 /// Asks the grid to paint again.
-fn repaint(mut generation: Signal<u64>) {
+pub(crate) fn repaint(mut generation: Signal<u64>) {
     generation += 1;
 }
 
@@ -356,7 +384,7 @@ async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation
     } = channel;
     let _transport = transport;
     let live = Rc::new(RefCell::new(Live::new(input)));
-    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone()));
+    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), generation));
     state.set(State::Open {
         live: live.clone(),
         grid,

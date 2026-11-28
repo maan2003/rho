@@ -15370,6 +15370,7 @@ dependencies = [
  "anyrender",
  "blitz-dom",
  "blitz-paint",
+ "blitz-traits",
  "clap",
  "color",
  "dioxus-native",

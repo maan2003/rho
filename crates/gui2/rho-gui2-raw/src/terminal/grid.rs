@@ -12,11 +12,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene as _, Scene};
+use blitz_traits::events::UiEvent;
 use dioxus_native::Widget;
+use dioxus_native::prelude::Signal;
 use kurbo::{Affine, Rect, Stroke, Vec2};
 use parley::{FontContext, FontData, FontFamily, FontStyle, FontWeight, LayoutContext, StyleProperty};
 use peniko::{Color, Fill};
-use rho_terminal::protocol::{TermCell, TermCellFlags, TermCursorShape, TermRow};
+use rho_terminal::protocol::{TermCell, TermCellFlags, TermClientFrame, TermCursorShape, TermRow};
 use rho_terminal::viewport::VisibleLine;
 
 use super::Live;
@@ -39,15 +41,27 @@ pub const ROW: f32 = 24.0;
 /// The widget the terminal screen puts in its `<object>`.
 pub struct Grid {
     live: Rc<RefCell<Live>>,
+    /// The screen's: bumped, it paints again.
+    generation: Signal<u64>,
 }
 
 impl Grid {
-    pub fn new(live: Rc<RefCell<Live>>) -> Self {
-        Self { live }
+    pub fn new(live: Rc<RefCell<Live>>, generation: Signal<u64>) -> Self {
+        Self { live, generation }
     }
 }
 
 impl Widget for Grid {
+    /// Clipboard text `ctrl-shift-v` asked for; the host brackets it.
+    fn handle_event(&mut self, event: &UiEvent) {
+        if let UiEvent::Paste(text) = event {
+            let mut live = self.live.borrow_mut();
+            live.viewport.show_live();
+            live.send(TermClientFrame::Paste(text.clone()));
+            super::repaint(self.generation);
+        }
+    }
+
     fn paint(
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,
