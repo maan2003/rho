@@ -48,7 +48,8 @@ language = { path = "../../vendor/zed/crates/language", optional = true }
 multi_buffer = { path = "../../vendor/zed/crates/multi_buffer", optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
 rho-frame = { workspace = true, optional = true }
-rho-terminal = { workspace = true, features = ["client"], optional = true }
+# Its colours are the terminal surface's.
+rho-terminal = { workspace = true, features = ["ui"], optional = true }
 rho-window = { workspace = true, optional = true }
 text = { path = "../../vendor/zed/crates/text", optional = true }
 theme = { path = "../../vendor/zed/crates/theme", optional = true }

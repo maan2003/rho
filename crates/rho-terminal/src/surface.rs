@@ -16,10 +16,12 @@ use theme::ActiveTheme as _;
 use theme_settings::ThemeSettings;
 
 use crate::channel::TerminalChannel;
+use crate::palette;
 use crate::protocol::{
-    FrameApplied, ScrollbackItem, TermCell, TermCellFlags, TermClientFrame, TermColor,
-    TermKeystroke, TermRow, TermServerFrame, WireScreen,
+    ScrollbackItem, TermCell, TermCellFlags, TermClientFrame, TermColor, TermKeystroke, TermRow,
+    TermServerFrame, WireScreen,
 };
+use crate::viewport::{Viewport, VisibleLine};
 
 gpui::actions!(rho_terminal, [TerminalPaste]);
 
@@ -31,9 +33,6 @@ const SCROLLBACK_LIMIT: usize = 8192;
 pub struct TerminalModel {
     screen: WireScreen,
     input: futures_mpsc::Sender<TermClientFrame>,
-    /// Monotonic count of lines appended to scrollback, so views can keep
-    /// their place while history arrives (the ring length saturates).
-    history_appended: u64,
     /// (cols, rows) last sent to the agent host; shared with the focused
     /// view's paint-time measurement so resizes go straight to the stream.
     sent_size: Rc<Cell<(u16, u16)>>,
@@ -70,7 +69,6 @@ impl TerminalModel {
         Self {
             screen: WireScreen::new(SCROLLBACK_LIMIT),
             input,
-            history_appended: 0,
             sent_size: Rc::new(Cell::new((0, 0))),
             disconnected: false,
             _read_task: read_task,
@@ -79,11 +77,7 @@ impl TerminalModel {
     }
 
     fn apply(&mut self, frame: TermServerFrame, cx: &mut Context<Self>) {
-        let before = self.screen.scrollback.len();
-        let applied = self.screen.apply(frame);
-        if matches!(applied, FrameApplied::History) {
-            self.history_appended += (self.screen.scrollback.len() - before) as u64;
-        }
+        self.screen.apply(frame);
         cx.notify();
     }
 
@@ -102,10 +96,7 @@ impl TerminalModel {
 pub struct TerminalView {
     model: Entity<TerminalModel>,
     focus_handle: FocusHandle,
-    /// Whole lines scrolled up into history; 0 pins to the live screen.
-    scroll_offset: usize,
-    /// `history_appended` as of the last observe, for offset preservation.
-    seen_history: u64,
+    viewport: Viewport,
     phone_ctrl: Rc<Cell<bool>>,
     /// One terminal line in pixels, for wheel-delta conversion.
     line_height_px: Rc<Cell<f32>>,
@@ -121,25 +112,15 @@ impl TerminalView {
         phone_ctrl: Rc<Cell<bool>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let seen_history = model.read(cx).history_appended;
+        let viewport = Viewport::new(&model.read(cx).screen);
         let model_changed = cx.observe(&model, |view, model, cx| {
-            let (appended, limit) = {
-                let model = model.read(cx);
-                (model.history_appended, model.screen.scrollback.len())
-            };
-            let delta = (appended - view.seen_history) as usize;
-            view.seen_history = appended;
-            if view.scroll_offset > 0 {
-                // Keep the viewed lines fixed while new history arrives below.
-                view.scroll_offset = (view.scroll_offset + delta).min(limit);
-            }
+            view.viewport.follow(&model.read(cx).screen);
             cx.notify();
         });
         Self {
             model,
             focus_handle: cx.focus_handle(),
-            scroll_offset: 0,
-            seen_history,
+            viewport,
             phone_ctrl,
             line_height_px: Rc::new(Cell::new(16.0)),
             cell_width_px: Rc::new(Cell::new(8.0)),
@@ -161,9 +142,7 @@ impl TerminalView {
             key_char: ks.key_char.clone(),
         };
         let handled = probably_produces_bytes(&keystroke);
-        if self.scroll_offset != 0 {
-            self.scroll_offset = 0;
-        }
+        self.viewport.show_live();
         self.model
             .read(cx)
             .send(TermClientFrame::Keystroke(keystroke));
@@ -175,22 +154,18 @@ impl TerminalView {
 
     fn paste(&mut self, _: &crate::TerminalPaste, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.scroll_offset = 0;
+            self.viewport.show_live();
             self.model.read(cx).send(TermClientFrame::Paste(text));
             cx.notify();
         }
     }
 
     fn scroll_lines(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let limit = self.model.read(cx).screen.scrollback.len() as isize;
-        let offset = (self.scroll_offset as isize + delta).clamp(0, limit) as usize;
-        if offset != self.scroll_offset {
-            self.scroll_offset = offset;
+        if self.viewport.scroll_by(delta, &self.model.read(cx).screen) {
             cx.notify();
         }
     }
 
-    #[cfg(feature = "ui")]
     pub(crate) fn reading_text(&self, cx: &gpui::App) -> TerminalReading {
         let screen = &self.model.read(cx).screen;
         let physical = screen
@@ -204,7 +179,7 @@ impl TerminalView {
             })
             .chain(screen.rows.iter().map(reading_row))
             .collect::<Vec<_>>();
-        let (text, row, runs) = join_reading_rows(physical, self.scroll_offset);
+        let (text, row, runs) = join_reading_rows(physical, self.viewport.offset());
         let palette = Palette::new(cx.theme().colors());
         TerminalReading {
             text,
@@ -216,9 +191,8 @@ impl TerminalView {
         }
     }
 
-    #[cfg(feature = "ui")]
     pub(crate) fn show_live(&mut self, cx: &mut Context<Self>) {
-        self.scroll_offset = 0;
+        self.viewport.show_live();
         cx.notify();
     }
 
@@ -226,9 +200,8 @@ impl TerminalView {
         &self.model
     }
 
-    #[cfg(feature = "ui")]
     pub(crate) fn phone_key(&mut self, key: &str, ctrl: bool, cx: &mut Context<Self>) {
-        self.scroll_offset = 0;
+        self.viewport.show_live();
         self.model
             .read(cx)
             .send(TermClientFrame::Keystroke(TermKeystroke {
@@ -264,7 +237,7 @@ impl TerminalView {
                 / self.line_height_px.get().max(1.0))
             .floor()
             .clamp(0.0, rows.saturating_sub(1) as f32) as u16;
-            self.scroll_offset = 0;
+            self.viewport.show_live();
             self.model.read(cx).send(TermClientFrame::Scroll {
                 lines: lines.clamp(i16::MIN as isize, i16::MAX as isize) as i16,
                 col,
@@ -278,45 +251,6 @@ impl TerminalView {
             self.scroll_lines(lines, cx);
         }
     }
-
-    /// The window of lines the viewport shows: the live screen, shifted up
-    /// into scrollback by `scroll_offset`.
-    fn visible_lines<'a>(&self, screen: &'a WireScreen) -> Vec<VisibleLine<'a>> {
-        let height = screen.rows.len().max(1);
-        let scrollback = &screen.scrollback;
-        let total = scrollback.len() + screen.rows.len();
-        let offset = self.scroll_offset.min(scrollback.len());
-        let end = total - offset;
-        let start = end.saturating_sub(height);
-        let cursor = &screen.cursor;
-        (start..end)
-            .map(|index| {
-                if index < scrollback.len() {
-                    match &scrollback[index] {
-                        ScrollbackItem::Line(row) => VisibleLine::Row { row, cursor: None },
-                        ScrollbackItem::Gap(lost) => VisibleLine::Gap(*lost),
-                    }
-                } else {
-                    let row_index = index - scrollback.len();
-                    let at_cursor =
-                        offset == 0 && cursor.visible && usize::from(cursor.row) == row_index;
-                    VisibleLine::Row {
-                        row: &screen.rows[row_index],
-                        cursor: at_cursor.then_some(cursor.col),
-                    }
-                }
-            })
-            .collect()
-    }
-}
-
-enum VisibleLine<'a> {
-    Row {
-        row: &'a TermRow,
-        /// Draw the cursor over this column.
-        cursor: Option<u16>,
-    },
-    Gap(u64),
 }
 
 impl Focusable for TerminalView {
@@ -388,7 +322,7 @@ impl Render for TerminalView {
         .size_full();
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        for line in self.visible_lines(&model.screen) {
+        for line in self.viewport.lines(&model.screen) {
             rows.push(match line {
                 VisibleLine::Row { row, cursor } => {
                     let cursor = if focused { cursor } else { None };
@@ -487,99 +421,41 @@ impl<'a> Palette<'a> {
 }
 
 pub fn terminal_indexed_color(index: u8, colors: &theme::ThemeColors) -> Hsla {
-    let named: gpui::Color = match index {
-        0 => colors.terminal_ansi_black,
-        1 => colors.terminal_ansi_red,
-        2 => colors.terminal_ansi_green,
-        3 => colors.terminal_ansi_yellow,
-        4 => colors.terminal_ansi_blue,
-        5 => colors.terminal_ansi_magenta,
-        6 => colors.terminal_ansi_cyan,
-        7 => colors.terminal_ansi_white,
-        8 => colors.terminal_ansi_bright_black,
-        9 => colors.terminal_ansi_bright_red,
-        10 => colors.terminal_ansi_bright_green,
-        11 => colors.terminal_ansi_bright_yellow,
-        12 => colors.terminal_ansi_bright_blue,
-        13 => colors.terminal_ansi_bright_magenta,
-        14 => colors.terminal_ansi_bright_cyan,
-        15 => colors.terminal_ansi_bright_white,
-        // Preserve xterm's 6×6×6 coordinates, but derive the cube from the
-        // theme's bright ANSI corners instead of bypassing the theme with
-        // fixed sRGB values.
-        16..=231 => {
-            let index = index - 16;
-            let corners = [
-                colors.terminal_ansi_black,
-                colors.terminal_ansi_bright_red,
-                colors.terminal_ansi_bright_green,
-                colors.terminal_ansi_bright_yellow,
-                colors.terminal_ansi_bright_blue,
-                colors.terminal_ansi_bright_magenta,
-                colors.terminal_ansi_bright_cyan,
-                colors.terminal_ansi_bright_white,
-            ]
-            .map(color_to_rgba);
-            return cube_color(corners, index / 36, index / 6 % 6, index % 6).into();
+    let ansi = [
+        colors.terminal_ansi_black,
+        colors.terminal_ansi_red,
+        colors.terminal_ansi_green,
+        colors.terminal_ansi_yellow,
+        colors.terminal_ansi_blue,
+        colors.terminal_ansi_magenta,
+        colors.terminal_ansi_cyan,
+        colors.terminal_ansi_white,
+        colors.terminal_ansi_bright_black,
+        colors.terminal_ansi_bright_red,
+        colors.terminal_ansi_bright_green,
+        colors.terminal_ansi_bright_yellow,
+        colors.terminal_ansi_bright_blue,
+        colors.terminal_ansi_bright_magenta,
+        colors.terminal_ansi_bright_cyan,
+        colors.terminal_ansi_bright_white,
+    ]
+    .map(|color| {
+        let color: gpui::Rgba = Hsla::from(color).into();
+        palette::Rgba {
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            a: color.a,
         }
-        // Keep grayscale theme-relative too, with bright black as its middle
-        // anchor rather than a fixed xterm gray.
-        232..=255 => {
-            let t = f32::from(index - 232) / 23.0;
-            let black = color_to_rgba(colors.terminal_ansi_black);
-            let gray = color_to_rgba(colors.terminal_ansi_bright_black);
-            let white = color_to_rgba(colors.terminal_ansi_bright_white);
-            return grayscale_color(black, gray, white, t).into();
-        }
-    };
-    named.into()
-}
-
-fn color_to_rgba(color: gpui::Color) -> gpui::Rgba {
-    let color: Hsla = color.into();
-    color.into()
-}
-
-fn cube_color(corners: [gpui::Rgba; 8], red: u8, green: u8, blue: u8) -> gpui::Rgba {
-    let component = |value: u8| {
-        if value == 0 {
-            0.0
-        } else {
-            f32::from(value * 40 + 55) / 255.0
-        }
-    };
-    let red = component(red);
-    let green = component(green);
-    let blue = component(blue);
-    let black_red = mix_rgba(corners[0], corners[1], red);
-    let green_yellow = mix_rgba(corners[2], corners[3], red);
-    let blue_magenta = mix_rgba(corners[4], corners[5], red);
-    let cyan_white = mix_rgba(corners[6], corners[7], red);
-    let dark = mix_rgba(black_red, green_yellow, green);
-    let light = mix_rgba(blue_magenta, cyan_white, green);
-    mix_rgba(dark, light, blue)
-}
-
-fn mix_rgba(from: gpui::Rgba, to: gpui::Rgba, amount: f32) -> gpui::Rgba {
+    });
+    let color = palette::indexed(index, &ansi);
     gpui::Rgba {
-        r: from.r + (to.r - from.r) * amount,
-        g: from.g + (to.g - from.g) * amount,
-        b: from.b + (to.b - from.b) * amount,
-        a: from.a + (to.a - from.a) * amount,
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a,
     }
-}
-
-fn grayscale_color(
-    black: gpui::Rgba,
-    gray: gpui::Rgba,
-    white: gpui::Rgba,
-    amount: f32,
-) -> gpui::Rgba {
-    if amount <= 0.5 {
-        mix_rgba(black, gray, amount * 2.0)
-    } else {
-        mix_rgba(gray, white, (amount - 0.5) * 2.0)
-    }
+    .into()
 }
 
 pub fn terminal_rgb_color(r: u8, g: u8, b: u8) -> Hsla {
@@ -658,21 +534,18 @@ impl CellPaint {
     }
 }
 
-#[cfg(feature = "ui")]
 pub(crate) struct TerminalReading {
     pub(crate) text: String,
     pub(crate) row: usize,
     pub(crate) painted: Vec<(HighlightStyle, Vec<Range<usize>>)>,
 }
 
-#[cfg(feature = "ui")]
 struct ReadingRow {
     text: String,
     wrapped: bool,
     painted: Vec<(Range<usize>, CellPaint)>,
 }
 
-#[cfg(feature = "ui")]
 impl ReadingRow {
     fn plain(text: String) -> Self {
         Self {
@@ -683,7 +556,6 @@ impl ReadingRow {
     }
 }
 
-#[cfg(feature = "ui")]
 fn reading_row(row: &TermRow) -> ReadingRow {
     let mut reading = ReadingRow::plain(String::new());
     reading.wrapped = row
@@ -733,10 +605,8 @@ fn reading_row(row: &TermRow) -> ReadingRow {
     reading
 }
 
-#[cfg(feature = "ui")]
 type PaintRuns = std::collections::HashMap<CellPaint, Vec<Range<usize>>>;
 
-#[cfg(feature = "ui")]
 fn join_reading_rows(
     physical: Vec<ReadingRow>,
     scroll_offset: usize,
@@ -861,7 +731,6 @@ fn probably_produces_bytes(ks: &TermKeystroke) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "ui")]
     #[test]
     fn terminal_reading_preserves_characters_and_joins_soft_wraps() {
         let cell = |c, extra: Option<&str>, flags| TermCell {
@@ -895,7 +764,6 @@ mod tests {
         assert_eq!((text, row), ("older\n猫\u{20dd} a b".into(), 1));
     }
 
-    #[cfg(feature = "ui")]
     #[test]
     fn read_mode_keeps_paint_for_a_wide_cell_and_trailing_background() {
         let red = TermColor::Indexed(1);
@@ -932,52 +800,5 @@ mod tests {
         assert_eq!((text.as_str(), point), ("old\n猫 ", 1));
         assert_eq!(runs[&CellPaint::from_cell(&first.cells[0])], vec![4..7]);
         assert_eq!(runs[&CellPaint::from_cell(&second.cells[0])], vec![7..8]);
-    }
-
-    fn rgba(red: f32, green: f32, blue: f32) -> gpui::Rgba {
-        gpui::Rgba {
-            r: red,
-            g: green,
-            b: blue,
-            a: 1.0,
-        }
-    }
-
-    fn assert_rgba_eq(actual: gpui::Rgba, expected: gpui::Rgba) {
-        assert!((actual.r - expected.r).abs() < f32::EPSILON);
-        assert!((actual.g - expected.g).abs() < f32::EPSILON);
-        assert!((actual.b - expected.b).abs() < f32::EPSILON);
-        assert!((actual.a - expected.a).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn extended_cube_uses_themed_color_corners() {
-        let corners = [
-            rgba(0.0, 0.0, 0.0),
-            rgba(1.0, 0.0, 0.0),
-            rgba(0.0, 1.0, 0.0),
-            rgba(1.0, 1.0, 0.0),
-            rgba(0.0, 0.0, 1.0),
-            rgba(1.0, 0.0, 1.0),
-            rgba(0.0, 1.0, 1.0),
-            rgba(1.0, 1.0, 1.0),
-        ];
-        assert_rgba_eq(cube_color(corners, 0, 0, 0), corners[0]);
-        assert_rgba_eq(cube_color(corners, 5, 0, 0), corners[1]);
-        assert_rgba_eq(cube_color(corners, 0, 5, 0), corners[2]);
-        assert_rgba_eq(cube_color(corners, 5, 5, 5), corners[7]);
-
-        let level = 95.0 / 255.0;
-        assert_rgba_eq(cube_color(corners, 1, 0, 0), rgba(level, 0.0, 0.0));
-    }
-
-    #[test]
-    fn extended_grayscale_passes_through_theme_anchors() {
-        let black = rgba(0.1, 0.2, 0.3);
-        let gray = rgba(0.4, 0.5, 0.6);
-        let white = rgba(0.7, 0.8, 0.9);
-        assert_rgba_eq(grayscale_color(black, gray, white, 0.0), black);
-        assert_rgba_eq(grayscale_color(black, gray, white, 0.5), gray);
-        assert_rgba_eq(grayscale_color(black, gray, white, 1.0), white);
     }
 }
