@@ -57,8 +57,8 @@ fn main() {
     }
 }
 
-/// rho-gui keeps a database of its own; the one rho-gui kept stays
-/// where it was, untouched.
+/// The window's own database. The one the gpui rho-gui kept, under the
+/// state directory's `rho`, stays where it was, untouched.
 fn state_dir() -> Result<PathBuf> {
     let base = dirs::state_dir().context("state directory not available")?;
     Ok(base.join("rho-gui"))
