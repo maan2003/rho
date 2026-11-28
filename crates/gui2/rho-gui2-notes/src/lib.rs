@@ -7,10 +7,11 @@
 //!
 //! A note's text is its newest revision in the user's ledger
 //! ([`rho_notes::note`]), which the frame holds and syncs sealed between
-//! the user's devices. What the user types is the [`Notes`] model's until
-//! it is written, under a second after they stop and at once when they
-//! leave the note, so a revision from another device never replaces text
-//! being typed.
+//! the user's devices. What the user types is the window's one
+//! [`Typing`], published at the root as a `Signal<Typing>` for every
+//! screen that edits a note, until it is written, under a second after they
+//! stop and at once when they leave the note, so a revision from another device
+//! never replaces text being typed.
 
 mod list;
 mod model;
@@ -18,13 +19,13 @@ mod note;
 
 use std::rc::Rc;
 
-use dioxus_native::prelude::{Component, ReadableExt as _};
+use dioxus_native::prelude::{Component, ReadableExt as _, Signal};
 pub use list::NotesScreen;
 pub use model::Notes;
 pub use note::NoteScreen;
 use rho_dealer::{Address, Addressed as _, Claim, Marks};
 use rho_gui2_frame::{Command, Found, Frame, ScreenProps, Spelling, System};
-use rho_notes::note::{NOTES, NoteId, notes_address, reminder_claims};
+use rho_notes::note::{NOTES, NoteId, Typing, notes_address, placed, reminder_claims};
 
 pub static NEW_NOTE: Spelling = Spelling {
     name: "new note",
@@ -46,7 +47,11 @@ pub static LIST_NOTES: Spelling = Spelling {
 
 /// Makes the notes system, for [`rho_gui2_frame::Start::systems`].
 pub fn make(frame: Frame) -> Rc<dyn System> {
-    let notes = Notes::new(frame);
+    // Every screen that edits a note, a private reply in its thread too,
+    // types through the one `Typing`.
+    let typing = Signal::new(Typing::default());
+    frame.publish(typing);
+    let notes = Notes::new(frame, typing);
     // The screens of this system read it from the root.
     frame.publish(notes);
     Rc::new(NotesSystem { frame, notes })
@@ -101,18 +106,15 @@ impl System for NotesSystem {
             recency: 0,
             also: vec![LIST_NOTES.name.to_owned()],
         };
-        let notes = marks.notes().filter_map(|(address, held)| {
-            Some(Found {
-                address: address.clone(),
-                title: self.notes.title(marks, NoteId::from_address(address)?),
-                description: match held.about {
-                    Some(_) => "private reply".to_owned(),
-                    None => "note".to_owned(),
-                },
-                recency: held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64,
+        let notes = placed(marks, |note| self.notes.title(marks, note))
+            .into_iter()
+            .map(|placed| Found {
+                address: placed.note.address(),
+                title: placed.title,
+                description: placed.description.to_owned(),
+                recency: placed.recency,
                 also: Vec::new(),
-            })
-        });
+            });
         std::iter::once(list).chain(notes).collect()
     }
 

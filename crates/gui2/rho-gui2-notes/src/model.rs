@@ -6,7 +6,7 @@ use std::time::Duration;
 use dioxus_native::prelude::*;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui2_frame::Frame;
-use rho_notes::note::{NoteId, text_of, title_of, write_for};
+use rho_notes::note::{NoteId, Typing};
 
 /// How long after the last keystroke a note's text is written.
 const SAVE_AFTER: Duration = Duration::from_millis(700);
@@ -16,10 +16,9 @@ const SAVE_AFTER: Duration = Duration::from_millis(700);
 #[derive(Clone, Copy)]
 pub struct Notes {
     frame: Frame,
-    /// What was typed into a note and is not written yet, with how many
-    /// times it was typed into: the newest text of that note, whatever
-    /// arrives from another device meanwhile.
-    typing: Signal<HashMap<NoteId, (String, u64)>>,
+    /// What was typed into notes and is not written yet, shared with
+    /// every screen that edits a note (a private reply in its thread).
+    typing: Signal<Typing>,
     /// The text a note just started with, for its screen to take into
     /// `INS` as it mounts.
     started: CopyValue<HashMap<NoteId, String>>,
@@ -28,10 +27,11 @@ pub struct Notes {
 }
 
 impl Notes {
-    pub(crate) fn new(frame: Frame) -> Self {
+    /// The notes, with `typing` as the window's one [`Typing`].
+    pub(crate) fn new(frame: Frame, typing: Signal<Typing>) -> Self {
         Self {
             frame,
-            typing: Signal::new(HashMap::new()),
+            typing,
             started: CopyValue::new(HashMap::new()),
             left: Signal::new(None),
         }
@@ -39,36 +39,35 @@ impl Notes {
 
     /// The text of `note`: as the user is typing it, else as written.
     pub fn text(&self, marks: &Marks, note: NoteId) -> String {
-        match self.typing.peek().get(&note) {
-            Some((text, _)) => text.clone(),
-            None => text_of(marks, note),
-        }
+        self.typing.peek().text(marks, note)
     }
 
     /// What `note` is called: its first line as the user is typing it,
     /// else as written.
     pub fn title(&self, marks: &Marks, note: NoteId) -> String {
-        title_of(&self.text(marks, note))
+        self.typing.peek().title(marks, note)
     }
 
     /// Whether the user typed into `note` and it is not written yet.
     pub fn typing(&self, note: NoteId) -> bool {
-        self.typing.peek().contains_key(&note)
+        self.typing.peek().typing(note)
     }
 
     /// The user typed: `text` is written once they stop.
     pub(crate) fn edited(&self, note: NoteId, text: String) {
         let mut typing = self.typing;
-        let edits = typing.peek().get(&note).map_or(0, |(_, edits)| *edits) + 1;
-        typing.write().insert(note, (text, edits));
-        let notes = *self;
-        let sleep = self.frame.runtime().spawn(tokio::time::sleep(SAVE_AFTER));
+        let edit = typing.write().typed(note, text);
+        let frame = self.frame;
+        let sleep = frame.runtime().spawn(tokio::time::sleep(SAVE_AFTER));
         // At the root, so it is written even if the screen is gone by then.
         dioxus_vdom::spawn_forever(async move {
             let _ = sleep.await;
-            let still = notes.typing.peek().get(&note).map(|(_, at)| *at) == Some(edits);
-            if still {
-                notes.save(note);
+            let attention = frame.attention();
+            let write = typing
+                .write()
+                .write_after(&attention.peek().marks, note, edit);
+            if let Some(write) = write {
+                frame.say(vec![write]);
             }
         });
     }
@@ -78,13 +77,11 @@ impl Notes {
     /// device's text over it in between.
     pub(crate) fn save(&self, note: NoteId) {
         let mut typing = self.typing;
-        if !typing.peek().contains_key(&note) {
+        if !typing.peek().typing(note) {
             return;
         }
-        let Some((text, _)) = typing.write().remove(&note) else {
-            return;
-        };
-        let write = write_for(&self.frame.attention().peek().marks, note, text);
+        let attention = self.frame.attention();
+        let write = typing.write().write(&attention.peek().marks, note);
         if let Some(write) = write {
             self.frame.say(vec![write]);
         }

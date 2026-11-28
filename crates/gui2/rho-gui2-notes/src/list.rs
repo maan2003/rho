@@ -9,7 +9,7 @@ use rho_dealer::curve::age;
 use rho_dealer::when::reminder_said;
 use rho_gui2_editor::{Command, EditCommand, Editor, Height, Movement, Options, use_editor};
 use rho_gui2_frame::{Behaviour, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen};
-use rho_notes::note::{Listed, NoteId, ReplyContext, excerpt, listed};
+use rho_notes::note::{Listed, NoteId, ReplyContext, listed};
 
 use crate::Notes;
 
@@ -164,7 +164,7 @@ fn listed_none(frame: &rho_gui2_frame::Frame) -> bool {
 /// and how long ago it was written.
 #[component]
 fn Row(row: Listed, picked: bool, now: Zoned) -> Element {
-    let reply = row.reply.as_ref().map(said_about);
+    let reply = row.reply.as_ref().map(ReplyContext::said);
     let reminder = row
         .reminder
         .map(|until| reminder_said(&until.to_zoned(now.time_zone().clone()), &now));
@@ -187,19 +187,5 @@ fn Row(row: Listed, picked: bool, now: Zoned) -> Element {
                 "{written}"
             }
         }
-    }
-}
-
-/// What a private reply is about: the message's first words, and the
-/// thread's subject when it is another.
-fn said_about(reply: &ReplyContext) -> String {
-    match (&reply.mail, &reply.thread) {
-        (Some(mail), Some(thread)) if mail != thread => format!(
-            "{} · {}",
-            excerpt(mail.split_whitespace()),
-            excerpt(thread.split_whitespace())
-        ),
-        (Some(name), _) | (_, Some(name)) => excerpt(name.split_whitespace()),
-        (None, None) => "private reply".to_owned(),
     }
 }
