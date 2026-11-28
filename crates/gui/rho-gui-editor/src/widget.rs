@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyrender::{RenderContext, Scene};
 use blitz_dom::Widget;
 use blitz_dom::node::ComputedStyles;
-use blitz_traits::events::{BlitzImeEvent, KeyState, MouseEventButton, UiEvent};
+use blitz_traits::events::{BlitzImeEvent, BlitzWheelDelta, KeyState, MouseEventButton, UiEvent};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
     Key as DomKey, Modifiers as DomModifiers, NamedKey,
@@ -17,7 +17,7 @@ use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
 use parley_code_editor::{
     CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key, KeyInput,
-    Modifiers, PointerButton, TextContext,
+    Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -49,6 +49,11 @@ pub(crate) struct Core {
     caret_shown: bool,
     /// `g` was pressed in `NOR`: a second `g` goes to the top.
     pub pending_g: bool,
+    /// Nothing writes into the text (`Options::read_only`).
+    pub read_only: bool,
+    /// The screen colours the text itself (`TextEditor::set_highlighter`):
+    /// the look's slant leaves the highlighter alone.
+    own_highlighter: bool,
 }
 
 impl Core {
@@ -76,6 +81,8 @@ impl Core {
             dom_focused: false,
             caret_shown: false,
             pending_g: false,
+            read_only: options.read_only,
+            own_highlighter: false,
         };
         core.apply_look(Look::default());
         core
@@ -97,7 +104,8 @@ impl Core {
             hanging_indent: self.hanging_indent,
         });
         self.editor.set_theme(look.theme());
-        if self.look.as_ref().map(|look| look.italic) != Some(look.italic) {
+        if !self.own_highlighter && self.look.as_ref().map(|look| look.italic) != Some(look.italic)
+        {
             if look.italic {
                 self.editor.set_highlighter(Italic);
             } else {
@@ -105,6 +113,11 @@ impl Core {
             }
         }
         self.look = Some(look);
+    }
+
+    pub(crate) fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+        self.own_highlighter = true;
+        self.editor.set_highlighter(highlighter);
     }
 
     /// Whether the element holds the DOM focus.
@@ -216,7 +229,11 @@ impl Widget for EditorWidget {
         let Some(input) = editor_input(event) else {
             return;
         };
-        self.core.borrow_mut().input(input);
+        let mut core = self.core.borrow_mut();
+        if core.read_only && writes(&input) {
+            return;
+        }
+        core.input(input);
     }
 
     fn focus_changed(&mut self, focused: bool) -> bool {
@@ -286,6 +303,13 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
             BlitzImeEvent::Disabled => ImeInput::Disabled,
         }),
         UiEvent::Paste(text) => EditorInput::Paste(text.clone()),
+        // Both say a positive `y` scrolls up.
+        UiEvent::Wheel(wheel) => EditorInput::Wheel {
+            delta: match wheel.delta {
+                BlitzWheelDelta::Lines(x, y) => ScrollDelta::Lines(x, y),
+                BlitzWheelDelta::Pixels(x, y) => ScrollDelta::Pixels(x, y),
+            },
+        },
         // The coordinates are the element's own (Blitz moves them there).
         UiEvent::PointerDown(pointer) if pointer.button == MouseEventButton::Main => {
             EditorInput::PointerDown {
@@ -313,6 +337,34 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
         },
         _ => return None,
     })
+}
+
+/// Whether `input` would write into the text: typing, a paste, what the
+/// IME commits, or a key that edits (`ctrl-x`, `ctrl-z`, `backspace`).
+/// Moving, selecting and `ctrl-c` do not.
+fn writes(input: &EditorInput) -> bool {
+    match input {
+        EditorInput::Paste(_) => true,
+        EditorInput::Ime(ime) => matches!(ime, ImeInput::Preedit { .. } | ImeInput::Commit(_)),
+        EditorInput::Key(key) => {
+            let moves = matches!(
+                key.key,
+                Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::Home
+                    | Key::End
+                    | Key::PageUp
+                    | Key::PageDown
+                    | Key::Escape
+            );
+            let copies = key.mods.ctrl
+                && matches!(&key.key, Key::Character(c) if c.eq_ignore_ascii_case("c") || c.eq_ignore_ascii_case("a"));
+            !(moves || copies)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn modifiers(mods: DomModifiers) -> Modifiers {
@@ -439,5 +491,26 @@ mod tests {
             core.normal_key(&data(" "), DomModifiers::empty()).0,
             crate::NormalKey::Passed
         );
+    }
+
+    #[test]
+    fn read_only_text_takes_moves_and_copy_but_not_typing() {
+        let key = |key: DomKey, mods| EditorInput::Key(key_input(&key, mods, None).expect("a key"));
+        let letter = |c: &str| DomKey::Character(c.into());
+        assert!(writes(&key(letter("x"), DomModifiers::empty())));
+        assert!(writes(&key(letter("z"), DomModifiers::CONTROL)));
+        assert!(writes(&key(
+            DomKey::Named(NamedKey::Backspace),
+            DomModifiers::empty()
+        )));
+        assert!(writes(&EditorInput::Paste("x".into())));
+        assert!(!writes(&key(letter("c"), DomModifiers::CONTROL)));
+        assert!(!writes(&key(
+            DomKey::Named(NamedKey::ArrowDown),
+            DomModifiers::SHIFT
+        )));
+        assert!(!writes(&EditorInput::Wheel {
+            delta: ScrollDelta::Lines(0.0, 1.0)
+        }));
     }
 }
