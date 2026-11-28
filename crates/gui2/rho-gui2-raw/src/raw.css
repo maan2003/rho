@@ -14,3 +14,8 @@
   position: absolute; left: 0; right: 0; bottom: 0; height: var(--row);
   padding: 0 26px; background: var(--command-strip); color: var(--reading-text);
 }
+/* What went wrong with a live view, over its picture. */
+.raw-error {
+  position: absolute; left: 0; right: 0; top: 0; min-height: var(--row);
+  padding: 0 26px; background: var(--command-strip); color: var(--failed);
+}

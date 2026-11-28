@@ -9,7 +9,6 @@ use gpui::{App, Context, Entity, Window};
 use rho_agent_types::{Address as Party, AgentId, Message};
 use rho_chat::ui::Event as MailEvent;
 use rho_frame::{Addressed as _, Candidate, Command, Frame, Point, Spelling, Subject};
-use rho_terminal::protocol::TerminalInfo;
 use rho_window::style::StyleClass;
 
 use rho_chat::work::{Draft, Here, Target, Written, read_here};
@@ -690,92 +689,4 @@ fn filter(
         window,
         cx,
     );
-}
-
-/// Which terminal `open terminal` opens in a workset.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TerminalPick {
-    /// Start the owner's terminal with this number, or attach to it.
-    Start(u64),
-    /// The one that runs.
-    Open(AgentId, u64),
-    /// Several run: the user says which.
-    Ask(Vec<(AgentId, TerminalInfo)>),
-}
-
-/// What `open terminal` (or `new terminal`, with `new`) opens for `owner`,
-/// given the terminals that run in its workset and whose each is.
-pub(super) fn pick_terminal(
-    owner: AgentId,
-    running: Vec<(AgentId, TerminalInfo)>,
-    new: bool,
-) -> TerminalPick {
-    let next = || {
-        let owned: Vec<TerminalInfo> = running
-            .iter()
-            .filter(|(agent, _)| *agent == owner)
-            .map(|(_, info)| info.clone())
-            .collect();
-        rho_terminal::channel::next_terminal_id(&owned)
-    };
-    if new {
-        return TerminalPick::Start(next());
-    }
-    match running.as_slice() {
-        [] => TerminalPick::Start(0),
-        [(agent, info)] => TerminalPick::Open(*agent, info.terminal_id),
-        _ => TerminalPick::Ask(running),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use rho_agent_types::AgentIdDomain;
-
-    use super::*;
-
-    fn agent(n: u64) -> AgentId {
-        AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
-    }
-
-    fn running(agent: AgentId, terminal_id: u64) -> (AgentId, TerminalInfo) {
-        (
-            agent,
-            TerminalInfo {
-                agent: agent.encoded(),
-                terminal_id,
-                title: String::new(),
-                cols: 80,
-                rows: 24,
-                clients: 0,
-            },
-        )
-    }
-
-    /// Every terminal that runs stays reachable: a second running one is
-    /// never hidden behind the first.
-    #[test]
-    fn terminal_asks_when_more_than_one_runs() {
-        let (lead, helper) = (agent(1), agent(2));
-        assert_eq!(pick_terminal(lead, vec![], false), TerminalPick::Start(0));
-        assert_eq!(
-            pick_terminal(lead, vec![running(lead, 1)], false),
-            TerminalPick::Open(lead, 1),
-            "the one that runs, whatever its number"
-        );
-        let two = vec![running(lead, 0), running(helper, 0)];
-        assert_eq!(
-            pick_terminal(lead, two.clone(), false),
-            TerminalPick::Ask(two),
-            "a helper's terminal in the workset is as reachable as the lead's"
-        );
-        // A new one is numbered after the owner's own, not the helper's.
-        let three = vec![running(lead, 0), running(lead, 4), running(helper, 9)];
-        assert_eq!(pick_terminal(lead, three, true), TerminalPick::Start(5));
-        assert_eq!(
-            pick_terminal(helper, vec![running(lead, 3)], true),
-            TerminalPick::Start(0)
-        );
-    }
-
 }

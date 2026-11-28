@@ -75,7 +75,7 @@ fn run() -> Result<()> {
         *start.borrow_mut() = Some(Start {
             db,
             runtime: runtime.handle().clone(),
-            systems: vec![rho_gui2_chat::make],
+            systems: vec![rho_gui2_chat::make, rho_gui2_raw::make],
             hosts,
             first: rho_gui2_chat::threads(),
             font,
