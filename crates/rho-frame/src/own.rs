@@ -274,7 +274,7 @@ pub(crate) fn prefix(frame: &Frame, cx: &mut gpui::App) -> Prefix {
     } else {
         prefix.refuse("s", "nothing to snooze here");
     }
-    match frame.attention.can_undo() {
+    match !frame.undo.is_empty() {
         true => prefix.push(Row::run("u", "undo", |frame, window, cx| {
             frame.undo_verdict(window, cx)
         })),
