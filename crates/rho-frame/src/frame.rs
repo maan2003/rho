@@ -2647,7 +2647,7 @@ mod tests {
                     cards: vec![card],
                     next_change: None,
                 };
-                let rows = desk_rows(&hand, |_| Some(project.clone()), |_| None, |_| false);
+                let rows = desk_rows(&hand, |_| Some(project.name.clone()), |_| None, |_| false);
                 frame
                     .desk
                     .update(cx, |desk, cx| desk.set_rows(rows, false, cx));

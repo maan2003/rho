@@ -10,14 +10,20 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+# The derives senax-encoder makes name it.
+bytes.workspace = true
+# The window's shell: the clipboard.
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
 futures.workspace = true
 jiff.workspace = true
+redb.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-db.workspace = true
 rho-dealer.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
+senax-encoder.workspace = true
 tokio.workspace = true
 tracing.workspace = true

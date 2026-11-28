@@ -3,13 +3,12 @@
 //! and count in the top-left corner. It is a glance: no cursor and no
 //! selected row. The deal walks the cards, and a click opens a row.
 
-use std::collections::{HashMap, HashSet};
-
 use gpui::prelude::*;
 use gpui::{App, Context, FocusHandle, Focusable, SharedString, WeakEntity, Window, div, px};
 pub(crate) use rho_agent_hosts::hosts::HostsAway;
 use rho_dealer::Address;
-use rho_dealer::rank::{Card, CardKind, Hand};
+pub(crate) use rho_dealer::desk::desk_rows;
+use rho_dealer::desk::{DeskRow, DeskRows, Tone};
 use rho_window::layout::{
     BAND_GAP_PX, DESK_MAX_CH, Notch, READING_INSET_PX, TOP_GAP_PX, TOP_ROW_PX, heading_room,
     sheet_left,
@@ -19,202 +18,12 @@ use theme::ActiveTheme as _;
 use crate::frame::Frame;
 use crate::phone::Layout;
 use crate::surface::{CardHere, Subject, Surface};
-use crate::system::Project;
 
-const WAITING_LIMIT: usize = 7;
 /// The share of the sheet the project column may take at most.
 const PROJECT_SHARE: f32 = 0.25;
 /// The space between a subject and its tag; columns stand twice as far
 /// apart.
 const CELL_GAP_PX: f32 = 12.;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum DeskKey {
-    Waiting(Address),
-    Stops(Address),
-}
-
-/// One waiting row: what it is about, why it is an exception when it is
-/// one, where it is, and how long it has waited.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DeskRow {
-    key: DeskKey,
-    subject: String,
-    /// `approve push`, `3 stopped`, `away`.
-    tag: Option<Tag>,
-    project: String,
-    /// `3.0h`, as the card's words say it.
-    age: String,
-    flash: Option<String>,
-    card: Address,
-}
-
-/// A row's exception, in the colour of what it asks: a push to approve
-/// asks for the user, a stop did not finish, and an away host is calm.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Tag {
-    words: String,
-    tone: Tone,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    /// `attention`.
-    Approve,
-    /// `failed`.
-    Stop,
-    /// `quiet`.
-    Away,
-}
-
-impl Tone {
-    fn color(self, cx: &App) -> gpui::Hsla {
-        match self {
-            Self::Approve => rho_window::style::attention_color(cx),
-            Self::Stop => rho_window::style::failed_color(cx),
-            Self::Away => cx.theme().colors().text_muted.into(),
-        }
-    }
-}
-
-impl DeskRow {
-    #[cfg(test)]
-    fn tag_words(&self) -> Option<&str> {
-        self.tag.as_ref().map(|tag| tag.words.as_str())
-    }
-}
-
-#[derive(Default, PartialEq, Eq)]
-pub(crate) struct DeskRows {
-    wait_count: usize,
-    waiting: Vec<DeskRow>,
-    overflow: Option<WaitingOverflow>,
-}
-
-#[derive(PartialEq, Eq)]
-struct WaitingOverflow {
-    first: Address,
-    words: String,
-}
-
-impl DeskRows {
-    fn keep_order(rows: &mut [DeskRow], previous: &[DeskRow]) {
-        rows.sort_by_key(|row| {
-            previous
-                .iter()
-                .position(|old| old.key == row.key)
-                .unwrap_or(usize::MAX)
-        });
-    }
-}
-
-/// How long `card` has waited, as its words end: `3.0h` of `waits · 3.0h`.
-fn age_of(card: &Card) -> String {
-    match card.kind {
-        CardKind::Other => String::new(),
-        _ => card
-            .label
-            .rsplit_once(" · ")
-            .map_or_else(String::new, |(_, age)| age.to_owned()),
-    }
-}
-
-/// Why a card is an exception rather than a plain wait: a push to approve
-/// or a stop. A card cached from a host that is away says `away`.
-fn tag_of(card: &Card, away: bool) -> Option<Tag> {
-    let (words, tone) = match card.kind {
-        CardKind::Approve(what) => (format!("approve {what}"), Tone::Approve),
-        CardKind::Stop(word) => (word.to_owned(), Tone::Stop),
-        CardKind::Waits | CardKind::Due | CardKind::Other if away => {
-            ("away".to_owned(), Tone::Away)
-        }
-        CardKind::Waits | CardKind::Due | CardKind::Other => return None,
-    };
-    Some(Tag { words, tone })
-}
-
-pub(crate) fn desk_rows(
-    hand: &Hand,
-    project_of: impl Fn(&Address) -> Option<Project>,
-    flash_at: impl Fn(&Address) -> Option<String>,
-    away: impl Fn(&Address) -> bool,
-) -> DeskRows {
-    // A project's stops occupy its first stop's place. Every pinging mail
-    // remains a row, even when another came from the same project.
-    let mut waiting: Vec<(DeskRow, CardKind, usize, bool)> = Vec::new();
-    let mut stops = HashMap::new();
-    for card in &hand.cards {
-        let project = project_of(&card.address);
-        let key = match (card.kind, &project) {
-            (CardKind::Stop(word), Some(project)) => {
-                if let Some(&index) = stops.get(&project.address) {
-                    let (_, kind, count, mixed): &mut (DeskRow, CardKind, usize, bool) =
-                        &mut waiting[index];
-                    *count += 1;
-                    *mixed |= *kind != CardKind::Stop(word);
-                    continue;
-                }
-                stops.insert(project.address.clone(), waiting.len());
-                DeskKey::Stops(project.address.clone())
-            }
-            _ => DeskKey::Waiting(card.address.clone()),
-        };
-        waiting.push((
-            DeskRow {
-                key,
-                subject: card.title.clone(),
-                tag: tag_of(card, away(&card.address)),
-                project: project.map_or_else(|| card.context.clone(), |project| project.name),
-                age: age_of(card),
-                flash: flash_at(&card.address),
-                card: card.address.clone(),
-            },
-            card.kind,
-            1,
-            false,
-        ));
-    }
-    let overflow = waiting.get(WAITING_LIMIT..).and_then(|hidden| {
-        let (first, ..) = hidden.first()?;
-        let total: usize = hidden.iter().map(|(_, _, count, _)| count).sum();
-        let mut words = format!("and {total} more");
-        let mut projects = HashSet::new();
-        for (row, ..) in hidden {
-            if !row.project.is_empty() && projects.insert(row.project.as_str()) {
-                words.push_str(" · ");
-                words.push_str(&row.project);
-            }
-        }
-        Some(WaitingOverflow {
-            first: first.card.clone(),
-            words,
-        })
-    });
-    let waiting = waiting
-        .into_iter()
-        .take(WAITING_LIMIT)
-        .map(|(mut row, kind, count, mixed)| {
-            // A project's repeated stops are one row about the project.
-            if let CardKind::Stop(reason) = kind
-                && count > 1
-            {
-                row.subject = std::mem::take(&mut row.project);
-                let reason = if mixed { "stops" } else { reason };
-                row.tag = Some(Tag {
-                    words: format!("{count} {reason}"),
-                    tone: Tone::Stop,
-                });
-                row.flash = None;
-            }
-            row
-        })
-        .collect();
-    DeskRows {
-        wait_count: hand.cards.len(),
-        waiting,
-        overflow,
-    }
-}
 
 /// The Desk's view: the rows of the hand, drawn as they are. Nothing on it
 /// takes a cursor; its keys are the window's.
@@ -226,6 +35,14 @@ pub(crate) struct DeskView {
     /// Whether the rows were last drawn for a phone, where a row keeps its
     /// place under the thumb.
     phone: bool,
+}
+
+fn tone_color(tone: Tone, cx: &App) -> gpui::Hsla {
+    match tone {
+        Tone::Approve => rho_window::style::attention_color(cx),
+        Tone::Stop => rho_window::style::failed_color(cx),
+        Tone::Away => cx.theme().colors().text_muted.into(),
+    }
 }
 
 impl DeskView {
@@ -284,7 +101,7 @@ impl DeskView {
                     .children(row.tag.as_ref().map(|tag| {
                         div()
                             .flex_none()
-                            .text_color(tag.tone.color(cx))
+                            .text_color(tone_color(tag.tone, cx))
                             .child(tag.words.clone())
                     }))
             })
@@ -347,7 +164,7 @@ impl DeskView {
         let colors = cx.theme().colors();
         let card = row.card.clone();
         let extra = match &row.tag {
-            Some(tag) => Some((tag.words.clone(), tag.tone.color(cx))),
+            Some(tag) => Some((tag.words.clone(), tone_color(tag.tone, cx))),
             None => row
                 .flash
                 .clone()
@@ -518,270 +335,5 @@ impl Render for DeskView {
                 .child(rows)
                 .children(overflow),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use rho_dealer::Card;
-
-    use super::*;
-
-    fn address(n: u32) -> Address {
-        Address::new("thread", format!("t{n}"))
-    }
-
-    fn card(n: u32) -> Card {
-        Card {
-            address: address(n),
-            title: format!("idea {n}"),
-            context: "unformatted channel".into(),
-            label: format!("waits · {n}m"),
-            kind: CardKind::Waits,
-            priority: f64::from(n),
-            cursor: format!("{n}/100"),
-            seen: Default::default(),
-            skipped: false,
-        }
-    }
-
-    fn hand(cards: impl Into<Vec<Card>>) -> Hand {
-        Hand {
-            cards: cards.into(),
-            next_change: None,
-        }
-    }
-
-    fn nowhere(_: &Address) -> bool {
-        false
-    }
-
-    /// A row is the card's subject, its exception, its project and how
-    /// long it waited, each cell from its own part of the card: the age is
-    /// the end of the card's words, never the words before it.
-    #[test]
-    fn a_row_takes_each_cell_from_its_own_part_of_the_card() {
-        let mut push = card(4);
-        push.kind = CardKind::Approve("push");
-        push.label = "approve push · 3.0h".into();
-        let mut stop = card(5);
-        stop.kind = CardKind::Stop("failed");
-        stop.label = "failed · 12m".into();
-        let mut other = card(6);
-        other.kind = CardKind::Other;
-        other.label = "something · 9m".into();
-        let rows = desk_rows(
-            &hand([card(7), push, stop, other]),
-            |_| None,
-            |_| None,
-            |at| *at == address(7),
-        );
-        let cells = rows
-            .waiting
-            .iter()
-            .map(|row| {
-                (
-                    row.subject.as_str(),
-                    row.tag_words(),
-                    row.project.as_str(),
-                    row.age.as_str(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            cells,
-            [
-                // Cached from a host that is away.
-                ("idea 7", Some("away"), "unformatted channel", "7m"),
-                (
-                    "idea 4",
-                    Some("approve push"),
-                    "unformatted channel",
-                    "3.0h"
-                ),
-                ("idea 5", Some("failed"), "unformatted channel", "12m"),
-                // A card that is no wait says no age.
-                ("idea 6", None, "unformatted channel", ""),
-            ]
-        );
-        // Each exception is in the colour of what it asks.
-        let tones = rows
-            .waiting
-            .iter()
-            .map(|row| row.tag.as_ref().map(|tag| tag.tone))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            tones,
-            [
-                Some(Tone::Away),
-                Some(Tone::Approve),
-                Some(Tone::Stop),
-                None
-            ]
-        );
-    }
-
-    #[test]
-    fn current_words_are_kept_for_the_phone_on_the_existing_card_only() {
-        let hand = hand([7, 2].map(card));
-        let with_flash = desk_rows(
-            &hand,
-            |_| None,
-            |id| (*id == address(7)).then(|| "Running clock checks".into()),
-            nowhere,
-        );
-        let without_flash = desk_rows(&hand, |_| None, |_| None, nowhere);
-        assert_eq!(with_flash.wait_count, without_flash.wait_count);
-        assert_eq!(with_flash.waiting[1], without_flash.waiting[1]);
-        let row = &with_flash.waiting[0];
-        assert_eq!(row.subject, without_flash.waiting[0].subject);
-        assert_eq!(row.flash.as_deref(), Some("Running clock checks"));
-        assert_eq!(row.tag, None, "current words are no exception");
-    }
-
-    #[test]
-    fn waiting_comes_straight_from_the_hand_with_the_full_count() {
-        // Ranking a second time by priority, subject, or project yields
-        // different orders. Counting the displayed rows would say seven.
-        let hand = hand([7, 94, 2, 71, 28, 16, 48, 44, 12].map(card));
-        let rows = desk_rows(
-            &hand,
-            |address| {
-                Some(Project {
-                    address: address.clone(),
-                    name: "shoal@lab".into(),
-                })
-            },
-            |_| None,
-            nowhere,
-        );
-        assert_eq!(rows.wait_count, 9);
-        assert_eq!(
-            rows.waiting
-                .iter()
-                .map(|row| row.subject.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "idea 7", "idea 94", "idea 2", "idea 71", "idea 28", "idea 16", "idea 48"
-            ]
-        );
-        assert_eq!(rows.waiting[1].project, "shoal@lab");
-        assert_eq!(rows.waiting[1].card, address(94));
-    }
-
-    #[test]
-    fn folding_preserves_the_first_card_and_reports_hidden_cards_not_groups() {
-        let mut cards = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16, 9, 1, 3, 11].map(card);
-        for index in [0, 2, 7, 9, 10, 12, 13] {
-            cards[index].label = format!("failed · {index}m");
-            cards[index].kind = CardKind::Stop("failed");
-        }
-        cards[10].label = "stuck · 1m".into();
-        cards[10].kind = CardKind::Stop("stuck");
-        cards[8].label = "waits · 6m".into();
-        cards[8].kind = CardKind::Waits;
-        let hand = hand(cards);
-        let project = |address: &Address| {
-            let id = match address.rest() {
-                "t7" | "t2" | "t85" => 1,
-                "t44" | "t16" | "t9" => 2,
-                "t3" | "t11" => 3,
-                _ => return None,
-            };
-            Some(Project {
-                address: Address::new("project", id),
-                name: if id == 3 { "clock@lab" } else { "reef@lab" }.into(),
-            })
-        };
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
-        assert_eq!(rows.wait_count, 14);
-        assert_eq!(rows.waiting[0].subject, "reef@lab");
-        assert_eq!(rows.waiting[0].tag_words(), Some("2 failed"));
-        assert_eq!(rows.waiting[0].card, address(7));
-        assert_eq!(rows.waiting[1].card, address(85));
-        assert_eq!(rows.waiting[1].project, "reef@lab");
-        assert_eq!(rows.waiting[6].card, address(44));
-        assert_eq!(rows.waiting[6].tag_words(), Some("3 stops"));
-        let overflow = rows.overflow.unwrap();
-        assert_eq!(overflow.first, address(12));
-        assert_eq!(
-            overflow.words,
-            "and 4 more · unformatted channel · clock@lab"
-        );
-        let afterwards = Hand {
-            cards: hand
-                .cards
-                .into_iter()
-                .filter(|card| card.address != address(7))
-                .collect(),
-            next_change: None,
-        };
-        let rows = desk_rows(&afterwards, project, |_| None, nowhere);
-        assert_eq!(rows.waiting[1].card, address(2));
-        assert_eq!(rows.waiting[1].subject, "idea 2");
-    }
-
-    #[test]
-    fn two_results_from_one_project_keep_their_subjects_and_name_hidden_cards() {
-        let mut cards = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16].map(card);
-        for card in &mut cards[8..] {
-            card.kind = CardKind::Waits;
-            card.label = "waits · now".into();
-        }
-        let hand = hand(cards);
-        let project = |_: &Address| {
-            Some(Project {
-                address: Address::new("project", 1),
-                name: "clock@lab".into(),
-            })
-        };
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
-        assert_eq!(rows.waiting[0].subject, "idea 7");
-        assert_eq!(rows.waiting[1].subject, "idea 85");
-        let overflow = rows.overflow.unwrap();
-        assert_eq!(overflow.first, address(44));
-        assert_eq!(overflow.words, "and 3 more · clock@lab");
-
-        let hand = Hand {
-            cards: hand.cards[8..].into(),
-            next_change: None,
-        };
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
-        assert_eq!(
-            rows.waiting
-                .iter()
-                .map(|row| row.subject.as_str())
-                .collect::<Vec<_>>(),
-            ["idea 12", "idea 16"]
-        );
-        assert!(rows.overflow.is_none());
-    }
-
-    fn row(n: u32, project: &str, age: &str) -> DeskRow {
-        DeskRow {
-            key: DeskKey::Waiting(address(n)),
-            subject: format!("row {n}"),
-            tag: None,
-            project: project.into(),
-            age: age.into(),
-            flash: None,
-            card: address(n),
-        }
-    }
-
-    #[test]
-    fn an_arrival_does_not_reorder_visible_rows() {
-        let before = [row(5, "lab", ""), row(9, "lab", "")];
-        let mut fresh = [
-            row(3, "lab", ""),
-            row(9, "lab", ""),
-            row(5, "lab", ""),
-            row(2, "lab", ""),
-        ];
-        DeskRows::keep_order(&mut fresh, &before);
-        assert_eq!(
-            fresh.map(|row| row.subject),
-            ["row 5", "row 9", "row 3", "row 2"]
-        );
     }
 }

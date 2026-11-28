@@ -14,6 +14,12 @@ pub struct Config {
     pub(crate) base_color: Option<Color>,
     #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     pub(crate) devtools_shortcuts: Vec<KeyboardShortcut>,
+    #[cfg(all(
+        feature = "vello-gpu",
+        feature = "vello-cpu-base",
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) renderer: Option<crate::Renderer>,
 }
 
 impl LaunchConfig for Config {}
@@ -47,6 +53,12 @@ impl Default for Config {
             } else {
                 Vec::new()
             },
+            #[cfg(all(
+                feature = "vello-gpu",
+                feature = "vello-cpu-base",
+                not(target_arch = "wasm32")
+            ))]
+            renderer: None,
         }
     }
 }
@@ -85,6 +97,17 @@ impl Config {
     /// Set the base (background) color used to clear each frame.
     pub fn with_base_color(mut self, base_color: Color) -> Self {
         self.base_color = Some(base_color);
+        self
+    }
+
+    /// Draw with `renderer` rather than the one the build's features pick.
+    #[cfg(all(
+        feature = "vello-gpu",
+        feature = "vello-cpu-base",
+        not(target_arch = "wasm32")
+    ))]
+    pub fn with_renderer(mut self, renderer: crate::Renderer) -> Self {
+        self.renderer = Some(renderer);
         self
     }
 

@@ -13,7 +13,7 @@ use gpui::{
 pub(super) use rho_agents_client::charts::Summary;
 use rho_agents_client::usage::{
     AgentCostSummary, ChartPoint, CostSummary, DayMark, MODEL_BANDS, QuotaSummary, SeriesColor,
-    ShareSummary, dollars,
+    ShareSummary, dollars, pchip_slopes,
 };
 use theme::ActiveTheme as _;
 
@@ -518,83 +518,5 @@ fn paint_curve(points: &[ChartPoint], bounds: Bounds<Pixels>, color: Hsla, windo
     }
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
-    }
-}
-
-fn pchip_slopes(xs: &[f64], ys: &[f64]) -> Vec<f64> {
-    debug_assert_eq!(xs.len(), ys.len());
-    debug_assert!(xs.len() >= 3);
-    let widths = xs
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .collect::<Vec<_>>();
-    let secants = ys
-        .windows(2)
-        .zip(&widths)
-        .map(|(pair, width)| (pair[1] - pair[0]) / width)
-        .collect::<Vec<_>>();
-    let mut slopes = vec![0.0; xs.len()];
-    slopes[0] = pchip_endpoint(widths[0], widths[1], secants[0], secants[1]);
-    for index in 1..xs.len() - 1 {
-        let before = secants[index - 1];
-        let after = secants[index];
-        if before == 0.0 || after == 0.0 || before.signum() != after.signum() {
-            slopes[index] = 0.0;
-        } else {
-            let before_weight = 2.0 * widths[index] + widths[index - 1];
-            let after_weight = widths[index] + 2.0 * widths[index - 1];
-            slopes[index] =
-                (before_weight + after_weight) / (before_weight / before + after_weight / after);
-        }
-    }
-    let last = widths.len() - 1;
-    slopes[xs.len() - 1] = pchip_endpoint(
-        widths[last],
-        widths[last - 1],
-        secants[last],
-        secants[last - 1],
-    );
-    slopes
-}
-
-fn pchip_endpoint(width: f64, adjacent_width: f64, secant: f64, adjacent: f64) -> f64 {
-    let mut slope =
-        ((2.0 * width + adjacent_width) * secant - width * adjacent) / (width + adjacent_width);
-    if slope.signum() != secant.signum() {
-        slope = 0.0;
-    } else if secant.signum() != adjacent.signum() && slope.abs() > 3.0 * secant.abs() {
-        slope = 3.0 * secant;
-    }
-    slope
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pchip_preserves_linear_slope() {
-        assert_eq!(
-            pchip_slopes(&[0.0, 2.0, 5.0], &[1.0, 3.0, 6.0]),
-            vec![1.0, 1.0, 1.0]
-        );
-    }
-
-    #[test]
-    fn pchip_monotone_samples_do_not_overshoot() {
-        let xs = [0.0, 1.0, 4.0, 10.0];
-        let ys = [0.0, 2.0, 3.0, 8.0];
-        let slopes = pchip_slopes(&xs, &ys);
-        for index in 0..xs.len() - 1 {
-            let width = xs[index + 1] - xs[index];
-            for step in 0..=100 {
-                let t = f64::from(step) / 100.0;
-                let value = (2.0 * t.powi(3) - 3.0 * t.powi(2) + 1.0) * ys[index]
-                    + (t.powi(3) - 2.0 * t.powi(2) + t) * width * slopes[index]
-                    + (-2.0 * t.powi(3) + 3.0 * t.powi(2)) * ys[index + 1]
-                    + (t.powi(3) - t.powi(2)) * width * slopes[index + 1];
-                assert!(value >= ys[index] && value <= ys[index + 1]);
-            }
-        }
     }
 }

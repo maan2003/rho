@@ -348,6 +348,7 @@ impl Browsing {
                     .map(|(page, metadata)| Answer {
                         text: title(page),
                         word: metadata.url,
+                        keys: String::new(),
                         key: page.address().key().to_owned(),
                     })
                     .collect()
@@ -445,6 +446,7 @@ fn ask_bookmark_name(frame: Frame, url: Url, title: String) {
                 .then(|| Answer {
                     text: title.clone(),
                     word: String::new(),
+                    keys: String::new(),
                     key: title.clone(),
                 })
                 .into_iter()
@@ -492,6 +494,7 @@ fn remove_bookmark(frame: Frame, current: Option<Url>, named: Option<String>) {
                 .map(|kept| Answer {
                     text: kept.title.clone(),
                     word: kept.url.to_string(),
+                    keys: String::new(),
                     key: kept.title.clone(),
                 })
                 .collect()
