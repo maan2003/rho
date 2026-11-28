@@ -330,7 +330,7 @@ pub fn app() -> Element {
                                     if text.is_empty() {
                                         return;
                                     }
-                                    let delivery = shell.write().mailbox.reply(id, text);
+                                    let delivery = shell.write().mailbox.reply(id, text, None);
                                     if let Some(delivery) = delivery {
                                         deliver(shell, delivery);
                                     }
