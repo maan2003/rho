@@ -17,6 +17,7 @@ client = [
   "dep:redb",
   "dep:rho-agent-hosts",
   "dep:rho-db",
+  "dep:rho-dealer",
   "dep:tokio",
   "dep:tracing",
 ]
@@ -36,6 +37,7 @@ prefix-id = { workspace = true, default-features = false, features = [
 redb = { workspace = true, optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
 rho-db = { workspace = true, optional = true }
+rho-dealer = { workspace = true, optional = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",

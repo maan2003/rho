@@ -1,0 +1,76 @@
+//! What plugs into the frame.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use dioxus_native::prelude::Component;
+use rho_agent_hosts::{HostId, HostStream, Link};
+
+use crate::{Address, Command, Frame, ScreenProps};
+
+/// A place `Places` lists by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub address: Address,
+    pub title: String,
+    /// The card words when it waits, the latest words otherwise.
+    pub description: String,
+    /// When it last moved, for ordering unvisited places; zero when
+    /// nothing says.
+    pub recency: u64,
+    /// Words that find it and are not shown, such as `tide@lab`.
+    pub also: Vec<String>,
+}
+
+/// Makes a system, once, at the window's root, where its signals live as
+/// long as the window and it may `spawn` the pumps for its own streams.
+pub type Make = fn(Frame) -> Rc<dyn System>;
+
+/// A system owns a few kinds of address and everything about them. It
+/// keeps its state in signals of its own, so every method takes `&self`.
+pub trait System: 'static {
+    /// The address kinds it opens.
+    fn kinds(&self) -> &'static [&'static str];
+
+    /// The component that shows `address`; `None` when no such place is
+    /// (any more). A place whose host has not said yet still opens, and
+    /// the screen shows what it has cached or that it waits.
+    fn screen(&self, address: &Address) -> Option<Component<ScreenProps>>;
+
+    /// What `address` is called, for `Places` and the echo line.
+    fn title(&self, _address: &Address) -> Option<String> {
+        None
+    }
+
+    /// The streams it keeps to a host, opened on every connect. `name` is
+    /// what the user calls the host.
+    fn streams(&self, _host: HostId, _name: &str, _link: &Link) -> Vec<Arc<dyn HostStream>> {
+        Vec::new()
+    }
+
+    fn detached(&self, _host: HostId) {}
+
+    /// Its commands, given the screen in view (`frame.here()`), which
+    /// list whether or not the screen is its own (`window.commands are
+    /// global`).
+    fn commands(&self, _frame: Frame) -> Vec<Command> {
+        Vec::new()
+    }
+
+    /// Its places for `Places`.
+    fn find(&self) -> Vec<Found> {
+        Vec::new()
+    }
+
+    /// What it shows inside another system's screen at the top, such as a
+    /// push waiting for approval at the top of a thread. The screen that
+    /// hosts insets renders [`Frame::insets`] for its address.
+    fn inset(&self, _address: &Address) -> Option<Component<ScreenProps>> {
+        None
+    }
+
+    /// The host `address` lives on, when it lives on one.
+    fn host(&self, _address: &Address) -> Option<HostId> {
+        None
+    }
+}
