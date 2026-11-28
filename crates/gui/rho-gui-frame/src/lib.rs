@@ -43,6 +43,7 @@ mod hosts;
 pub mod keys;
 mod place;
 mod prompt;
+mod ranking;
 mod screen;
 mod system;
 mod view;
@@ -53,6 +54,7 @@ pub use frame::{
 };
 pub use keys::{Keyed, Mode};
 pub use prompt::{Answer, Prompt};
+pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};

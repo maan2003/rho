@@ -22,6 +22,11 @@ use crate::DESK;
 
 const RECENT: TableDefinition<(), Sen<Saved>> = TableDefinition::new("gui_frame_recent_v1");
 const LAST_INPUT: TableDefinition<(), i64> = TableDefinition::new("gui_frame_last_input_v1");
+const RAN: TableDefinition<(), Sen<SavedCommands>> =
+    TableDefinition::new("gui_frame_recent_commands_v1");
+
+/// How many commands run last `:` keeps.
+pub(crate) const RAN_KEPT: usize = 20;
 
 /// `desk.a cold return opens the desk`: exactly ten minutes is still warm.
 const COLD_RETURN: SignedDuration = SignedDuration::from_mins(10);
@@ -55,6 +60,25 @@ fn last_input(db: &RhoDb) -> Option<Timestamp> {
         return None;
     }
     Timestamp::from_millisecond(read.open_table(LAST_INPUT).get(())?.value()).ok()
+}
+
+/// The commands run last, most recent first, by name; known on disk by
+/// this type name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+struct SavedCommands {
+    names: Vec<String>,
+}
+
+/// The commands the user ran last on this device, most recent first.
+pub(crate) fn ran(db: &RhoDb) -> Vec<String> {
+    let read = db.read();
+    if !read.has_table(RAN.name()) {
+        return Vec::new();
+    }
+    read.open_table(RAN)
+        .get(())
+        .map(|saved| saved.value().into_owned().names)
+        .unwrap_or_default()
 }
 
 fn desk() -> Address {
@@ -101,6 +125,7 @@ pub(crate) fn load(
 pub(crate) enum Write {
     Places(Vec<Address>),
     Input(Timestamp),
+    Commands(Vec<String>),
 }
 
 /// Saves the latest of each kind without a key handler waiting for disk.
@@ -126,10 +151,12 @@ impl Writer {
                 while let Ok(first) = receiver.recv() {
                     let mut places = None;
                     let mut input = None;
+                    let mut ran = None;
                     for write in std::iter::once(first).chain(receiver.try_iter()) {
                         match write {
                             Write::Places(value) => places = Some(value),
                             Write::Input(value) => input = Some(value),
+                            Write::Commands(names) => ran = Some(SavedCommands { names }),
                         }
                     }
                     let saved = places.map(|places| {
@@ -162,6 +189,9 @@ impl Writer {
                             write
                                 .open_table(LAST_INPUT)
                                 .insert((), input.as_millisecond());
+                        }
+                        if let Some(ran) = &ran {
+                            write.open_table(RAN).insert((), SenValue::borrowed(ran));
                         }
                         write.commit();
                     });
@@ -267,6 +297,10 @@ mod tests {
             address("thread:a/1"),
             desk(),
         ]));
+        writer.write(Write::Commands(vec![
+            "quit".to_owned(),
+            "open desk".to_owned(),
+        ]));
         writer.write(Write::Input(now));
         drop(writer);
         // The thread finishes the queue once the sender is gone.
@@ -288,5 +322,6 @@ mod tests {
         assert_eq!(saved.places[1].visited_ms, Some(7));
         assert!(saved.places[0].visited_ms.is_some_and(|ms| ms > 7));
         assert_eq!(load(&db, desk(), now, |_| true)[0], address("thread:a/2"));
+        assert_eq!(ran(&db), ["quit", "open desk"]);
     }
 }
