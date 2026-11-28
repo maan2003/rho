@@ -47,6 +47,7 @@ members = [
   "crates/gui/rho-gui-frame",
   "crates/gui/rho-gui-notes",
   "crates/gui/rho-gui-raw",
+  "crates/gui/rho-gui-reading",
   "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",
@@ -172,6 +173,7 @@ rho-gui-editor = { path = "crates/gui/rho-gui-editor" }
 rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
 rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
 rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
+rho-gui-reading = { path = "crates/gui/rho-gui-reading" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }

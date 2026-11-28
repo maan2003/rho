@@ -386,12 +386,7 @@ pub(crate) fn draw_text_selection(
     selection_start: usize,
     selection_end: usize,
 ) {
-    let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
-    let selection = Selection::new(anchor, focus);
-
-    selection.geometry_with(layout, |rect, _line_idx| {
-        let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+    for rect in text_range_rects(layout, selection_start, selection_end) {
         scene.fill(
             Fill::NonZero,
             transform,
@@ -400,7 +395,18 @@ pub(crate) fn draw_text_selection(
             &rect,
             AntiAliasing::Enabled,
         );
+    }
+}
+
+/// The boxes that cover the text from byte `start` to byte `end` of `layout`, a box per line.
+pub(crate) fn text_range_rects(layout: &Layout<TextBrush>, start: usize, end: usize) -> Vec<Rect> {
+    let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
+    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
+    let mut rects = Vec::new();
+    Selection::new(anchor, focus).geometry_with(layout, |rect, _line_idx| {
+        rects.push(Rect::new(rect.x0, rect.y0, rect.x1, rect.y1));
     });
+    rects
 }
 
 /// Approximates macOS font smoothing (stem dilation). CoreGraphics dilates each side by an amount

@@ -5,6 +5,8 @@
   padding-left: 26px; white-space: nowrap; overflow: hidden;
 }
 .top-left .heading { color: var(--title); }
+/* Writing a private reply, the thread's name slants as the reply does. */
+.top-left .heading.slanted { font-style: italic; }
 .quiet { color: var(--quiet); }
 .failed { color: var(--failed); }
 .waiting { padding: 0 26px; }
@@ -52,5 +54,5 @@
 }
 .draft.here { caret-color: var(--keys-in-motion); }
 /* A private reply: the user's own, under its message, seen by no agent. */
-.private { max-width: 80ch; padding-left: 12px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
+.private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
