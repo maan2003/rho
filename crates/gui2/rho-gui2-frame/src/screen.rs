@@ -84,22 +84,46 @@ impl Behaviour {
     }
 }
 
-/// One open screen, as its component and the frame both hold it.
+/// One open screen, as its component and the frame both hold it. The
+/// frame makes it when the place is opened, so what reads the screen in
+/// view (the mode word) follows it from the start.
 #[derive(Clone, Copy)]
 pub struct Here {
     pub(crate) address: CopyValue<Address>,
     /// The mode the keys are in on this screen. The screen sets `Insert`
     /// when it starts typing (and focuses what types); the frame sets
-    /// `Normal` on `escape` and puts the focus back on the screen.
+    /// `Normal` on `escape` and puts the focus back on its root.
     pub mode: Signal<Mode>,
     pub(crate) behaviour: CopyValue<Behaviour>,
-    /// Whether the screen is the one in view.
-    pub shown: ReadSignal<bool>,
+    pub(crate) recent: Signal<Vec<Address>>,
 }
 
 impl Here {
+    pub(crate) fn new(address: Address, recent: Signal<Vec<Address>>) -> Self {
+        // Owned by the window, not by whatever handler opened the place.
+        Self {
+            address: CopyValue::new_in_scope(address, ScopeId::ROOT),
+            mode: Signal::new_in_scope(Mode::Normal, ScopeId::ROOT),
+            behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
+            recent,
+        }
+    }
+
     pub fn address(&self) -> Address {
         self.address.read().clone()
+    }
+
+    /// Whether the screen is the one in view; reading it in a component
+    /// or effect follows it.
+    pub fn shown(&self) -> bool {
+        self.recent.read().first() == Some(&*self.address.read())
+    }
+
+    /// Gives back what the window held for the screen.
+    pub(crate) fn drop_all(self) {
+        self.address.manually_drop();
+        self.mode.manually_drop();
+        self.behaviour.manually_drop();
     }
 }
 
