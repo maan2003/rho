@@ -36,3 +36,6 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "system-fonts",
   "vello-cpu-softbuffer",
 ] }
+# The look test and the example build a window's fonts the way rho-gui2
+# does.
+parley = { version = "0.13", default-features = false, features = ["std"] }
