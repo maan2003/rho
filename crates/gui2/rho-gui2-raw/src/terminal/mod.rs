@@ -18,21 +18,20 @@ pub mod keys;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use rho_agent_hosts::Link;
-use rho_agent_hosts::hosts::HostStatus;
 use rho_gui2_frame::{
     Behaviour, CardHere, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
 use rho_terminal::viewport::Viewport;
+
+use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
 
 use self::keys::Reading;
 
@@ -66,7 +65,7 @@ impl Live {
             input,
             sent: DIAL_SIZE,
             typing: false,
-            paint_times: PaintTimes::default(),
+            paint_times: PaintTimes::new("terminal grid scene"),
         }
     }
 
@@ -95,34 +94,6 @@ impl Live {
             Some(None) => Some("terminal exited".to_owned()),
             None if disconnected => Some("terminal disconnected".to_owned()),
             None => None,
-        }
-    }
-}
-
-/// How long the grid takes to record its scene, logged at `debug` every
-/// [`PaintTimes::EVERY`] paints.
-#[derive(Default)]
-pub(crate) struct PaintTimes {
-    count: u32,
-    total: Duration,
-    worst: Duration,
-}
-
-impl PaintTimes {
-    const EVERY: u32 = 120;
-
-    pub(crate) fn record(&mut self, took: Duration, rows: usize) {
-        self.count += 1;
-        self.total += took;
-        self.worst = self.worst.max(took);
-        if self.count == Self::EVERY {
-            tracing::debug!(
-                rows,
-                mean_us = (self.total / self.count).as_micros() as u64,
-                worst_us = self.worst.as_micros() as u64,
-                "terminal grid scene"
-            );
-            *self = Self::default();
         }
     }
 }
@@ -162,37 +133,10 @@ pub fn TerminalScreen(props: ScreenProps) -> Element {
     let Some((agent, terminal)) = place else {
         return rsx! { div { class: "raw-note", "{address} is not a terminal" } };
     };
-    // The host is known once the system that owns the place says so.
-    let link = use_memo({
-        let address = address.clone();
-        move || {
-            let host = frame
-                .systems()
-                .iter()
-                .find_map(|system| system.host(&address))?;
-            // A link dials only once its host is online.
-            frame
-                .hosts()
-                .iter()
-                .any(|view| view.id == host && view.status == HostStatus::Online)
-                .then_some(())?;
-            frame.link(host).map(LinkHandle)
-        }
-    });
+    let link = use_link(frame, address.clone());
     let title = frame.title(&address);
     rsx! {
         TerminalPlace { link: link(), agent, terminal, title }
-    }
-}
-
-/// A host's link, compared by nothing: a new one is never a reason to
-/// render again, and the dial takes the first.
-#[derive(Clone)]
-pub struct LinkHandle(pub Link);
-
-impl PartialEq for LinkHandle {
-    fn eq(&self, _: &Self) -> bool {
-        true
     }
 }
 
@@ -280,10 +224,9 @@ pub fn TerminalPlace(
 
     // An explicit open is to type: the place opens, or comes back into
     // view, in `INS` once the terminal is attached.
-    let shown = here.shown;
     let open = use_memo(move || matches!(*state.read(), State::Open { .. }));
     use_effect(move || {
-        if shown() && open() {
+        if here.shown() && open() {
             mode.set(Mode::Insert);
         }
     });
@@ -291,7 +234,7 @@ pub fn TerminalPlace(
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
     use_effect(move || {
-        if shown() && mode() == Mode::Insert
+        if here.shown() && mode() == Mode::Insert
             && let Some(guest) = guest()
         {
             spawn(async move {
@@ -347,11 +290,6 @@ pub fn TerminalPlace(
             div { class: "raw-surface", {body} }
         }
     }
-}
-
-/// Asks the grid to paint again.
-pub(crate) fn repaint(mut generation: Signal<u64>) {
-    generation += 1;
 }
 
 /// Moves through the scrollback, or back to typing.

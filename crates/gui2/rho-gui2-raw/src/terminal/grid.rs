@@ -58,7 +58,7 @@ impl Widget for Grid {
             let mut live = self.live.borrow_mut();
             live.viewport.show_live();
             live.send(TermClientFrame::Paste(text.clone()));
-            super::repaint(self.generation);
+            crate::place::repaint(self.generation);
         }
     }
 
@@ -74,7 +74,7 @@ impl Widget for Grid {
         let mut scene = Scene::new();
         let mut live = self.live.borrow_mut();
         let colors = TerminalColors::bundled();
-        let painted = SHAPER.with(|shaper| {
+        SHAPER.with(|shaper| {
             let mut shaper = shaper.borrow_mut();
             let metrics = shaper.metrics(scale as f32);
             // The pty takes the size of the terminal in view: only a
@@ -101,9 +101,8 @@ impl Widget for Grid {
                     VisibleLine::Gap(lost) => painter.gap(lost, top),
                 }
             }
-            lines.len()
         });
-        live.paint_times.record(started.elapsed(), painted);
+        live.paint_times.record(started.elapsed());
         scene
     }
 }
