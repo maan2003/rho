@@ -1,4 +1,4 @@
-//! The user's font, read the way rho-gui reads it: `RHO_GUI_FONT_FAMILY`
+//! The user's font: `RHO_GUI_FONT_FAMILY`
 //! and `RHO_GUI_FONT_WEIGHT` choose it, `RHO_GUI_FONTS` names a directory
 //! of `.ttf` and `.otf` files licensed to the user, and rho's own Rho Font
 //! (and Noto Color Emoji) are bundled so a window reads the same on a
@@ -15,9 +15,9 @@ use rho_gui2_frame::Font;
 const RHO_FONT: &str = "Rho Font";
 
 const BUNDLED: [&[u8]; 3] = [
-    include_bytes!("../../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf"),
-    include_bytes!("../../../rho-gui/assets/fonts/rho-font/RhoFont-Italic.ttf"),
-    include_bytes!("../../../rho-gui/assets/fonts/noto-color-emoji/NotoColorEmoji.ttf"),
+    include_bytes!("../assets/fonts/rho-font/RhoFont-Regular.ttf"),
+    include_bytes!("../assets/fonts/rho-font/RhoFont-Italic.ttf"),
+    include_bytes!("../assets/fonts/noto-color-emoji/NotoColorEmoji.ttf"),
 ];
 
 /// The fonts the document can use, and the one it is set in.
@@ -81,7 +81,7 @@ mod tests {
                 weight: 300
             }
         );
-        // rho-gui reads the weight as a number with a fraction.
+        // A weight may be written with a fraction.
         assert_eq!(chosen(None, Some("350.0".into())).weight, 350);
         assert_eq!(
             chosen(Some(" ".into()), Some("heavy".into())),

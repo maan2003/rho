@@ -4,7 +4,7 @@ set -euo pipefail
 out=$(realpath -m "${1:?usage: capture.sh OUTPUT_DIRECTORY [BIN_DIRECTORY]}")
 root=$(git rev-parse --show-toplevel)
 bins=$(realpath "${2:-$root/target/debug}")
-for name in rho-gui rho-agent-host rho-agent-worker rho-fake-model; do
+for name in rho-gui2 rho-agent-host rho-agent-worker rho-fake-model; do
     test -x "$bins/$name" || { printf 'missing binary: %s/%s\n' "$bins" "$name" >&2; exit 1; }
 done
 rig=$(mktemp -d)
@@ -47,7 +47,7 @@ form_gui() {
         -u RHO_GUI_FONT_WEIGHT -u RHO_GUI_FONT_BOLD_WEIGHT \
         XDG_STATE_HOME="$rig/$client/state" XDG_CONFIG_HOME="$rig/$client/config" \
         XDG_CACHE_HOME="$rig/$client/cache" XDG_DATA_HOME="$rig/$client/data" \
-        "$bins/rho-gui" --attach "lab=local:$rig/runtime"
+        "$bins/rho-gui2" --attach "lab=local:$rig/runtime"
 }
 form_shot() {
     form_way "$1" screenshot --output "$out/$1-$2.png"

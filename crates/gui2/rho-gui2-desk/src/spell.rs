@@ -1,5 +1,5 @@
 //! What the desk's commands are called (`window.Commands`), in the words
-//! rho-gui spells them.
+//! rho-gui spelled them.
 
 use rho_gui2_frame::Spelling;
 

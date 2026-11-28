@@ -1,5 +1,5 @@
-//! The terminal's colours, read from the theme rho-gui ships
-//! (`Rho OKSolar P3`), so both windows paint a terminal alike.
+//! The terminal's colours, read from rho's theme (`Rho OKSolar P3`, in
+//! the format rho-gui read it in).
 
 use std::sync::OnceLock;
 
@@ -7,8 +7,8 @@ use peniko::Color;
 use rho_terminal::palette::{self, Ansi, Rgba};
 use rho_terminal::protocol::TermColor;
 
-/// The theme rho-gui reads its terminal colours from.
-const THEME: &str = include_str!("../../../rho-gui/assets/themes/rho-oksolar-p3/rho-oksolar-p3.json");
+/// The theme the terminal colours are read from.
+const THEME: &str = include_str!("../assets/themes/rho-oksolar-p3/rho-oksolar-p3.json");
 
 /// What a terminal is painted with.
 #[derive(Clone, Debug)]
