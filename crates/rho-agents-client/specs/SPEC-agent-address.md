@@ -4,7 +4,7 @@
 
 The plain agent form is written by `rho_chat::AgentRef` for a thread's
 participants and an agent's posts, the parts under it and the workset form
-by `rho_agents_view::system::{AgentAddress, WorksetAddress}`, and every
+by `rho_agents_client::address::{AgentAddress, WorksetAddress, ChangeAddress}`, and every
 form is kept in the user's ledger and history and read back by every GUI
 device and build that shares them, so no one artifact owns it.
 
@@ -15,6 +15,9 @@ twelve lowercase hex digits. It shows the work of every agent in the
 workset, merged in the order the workset's rows told it. Workset ids are
 random, so the address carries no host; the agents system finds the host
 from the workset's agents.
+
+A workset's live diff (`Change`) is `workset:<id>/diff`. It is no
+transcript, and a transcript's address is no diff.
 
 An agent is `agent:<id>`, where `<id>` is the agent's encoded id
 (`eng-ht08`). The id is the host's and unique across hosts, so the address

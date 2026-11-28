@@ -15,6 +15,8 @@
 pub mod protocol;
 
 #[cfg(feature = "client")]
+pub mod address;
+#[cfg(feature = "client")]
 pub mod cache;
 #[cfg(feature = "client")]
 pub mod charts;
@@ -40,6 +42,8 @@ pub mod state;
 pub mod store;
 #[cfg(feature = "client")]
 pub mod stream;
+#[cfg(feature = "client")]
+pub mod transcripts;
 #[cfg(feature = "client")]
 pub mod usage;
 

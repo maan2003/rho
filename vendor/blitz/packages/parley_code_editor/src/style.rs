@@ -7,6 +7,8 @@ pub struct EditorStyle {
     pub font_family: String,
     /// Font size in logical pixels
     pub font_size: f32,
+    /// Font weight, as in CSS `font-weight` (400 is normal)
+    pub font_weight: f32,
     /// Line height as a multiple of the font size
     pub line_height: f32,
     /// Number of columns between tab stops
@@ -15,6 +17,11 @@ pub struct EditorStyle {
     pub show_gutter: bool,
     /// Whether to wrap long lines at the edge of the editor instead of scrolling horizontally
     pub soft_wrap: bool,
+    /// Whether to leave a column of space before the text (after the gutter, if shown)
+    pub text_margin: bool,
+    /// Whether the wrapped rows of a list item or quote (a line starting with `- `, `* `, `+ `,
+    /// `> `, `1. ` or `1) `, after any indentation) hang under the words after its marker
+    pub hanging_indent: bool,
 }
 
 impl Default for EditorStyle {
@@ -22,10 +29,13 @@ impl Default for EditorStyle {
         Self {
             font_family: "ui-monospace, Menlo, Consolas, \"DejaVu Sans Mono\", monospace".into(),
             font_size: 14.0,
+            font_weight: 400.0,
             line_height: 1.5,
             tab_size: 4,
             show_gutter: true,
             soft_wrap: false,
+            text_margin: true,
+            hanging_indent: false,
         }
     }
 }

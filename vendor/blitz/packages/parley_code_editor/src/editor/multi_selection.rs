@@ -16,7 +16,7 @@ use crate::TextContext;
 const SELECTION_HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum MultiSelectCommand {
+pub enum MultiSelectCommand {
     /// Add a caret on the line above the topmost region
     CursorAbove,
     /// Add a caret on the line below the bottommost region

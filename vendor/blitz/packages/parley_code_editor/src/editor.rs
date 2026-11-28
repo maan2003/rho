@@ -19,7 +19,7 @@ use crate::{
     EditorInput, EditorStyle, ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta,
     TextContext, Theme,
 };
-use multi_selection::MultiSelectCommand;
+pub use multi_selection::MultiSelectCommand;
 
 mod multi_selection;
 
@@ -54,8 +54,9 @@ pub struct EditorResponse {
     pub timer: Option<Duration>,
 }
 
+/// Where a [`Command::Move`] takes each caret
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Movement {
+pub enum Movement {
     Left,
     Right,
     WordLeft,
@@ -70,12 +71,20 @@ enum Movement {
     DocEnd,
 }
 
-enum KeyAction {
+/// Something the editor does, which a key binding or a host's own keys ask for with
+/// [`CodeEditor::run`]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Move each caret, collapsing its selection
     Move(Movement),
+    /// Move each caret, keeping the other end of its selection
+    Extend(Movement),
     Edit(EditCommand),
     MultiSelect(MultiSelectCommand),
     SelectAll,
+    /// Ask the host for the clipboard ([`EditorResponse::request_clipboard`])
     Paste,
+    /// Collapse the selection to its primary caret
     Collapse,
 }
 
@@ -246,6 +255,39 @@ impl CodeEditor {
         self.selection().get_cursor_offset()
     }
 
+    /// Selects from byte offset `anchor` to `caret` (a caret alone when they are equal),
+    /// replacing every selection. Offsets past the end are clamped to it.
+    pub fn select(&mut self, cx: &mut TextContext, anchor: usize, caret: usize) {
+        self.prepare(cx);
+        let len = self.buffer.len();
+        let (anchor, caret) = (anchor.min(len), caret.min(len));
+        self.buffer.reset_edit_type();
+        self.set_selection(Selection::region(anchor, caret, CursorAffinity::Backward));
+        self.scroll_to_caret(cx);
+    }
+
+    /// The height of one row of text, in logical pixels
+    pub fn line_height(&mut self, cx: &mut TextContext) -> f64 {
+        self.prepare(cx);
+        self.metrics.line_height
+    }
+
+    /// How many rows the whole text takes at the current size, counting each soft-wrapped
+    /// row: the height that shows all of it is `rows * line_height`
+    pub fn rows(&mut self, cx: &mut TextContext) -> usize {
+        self.prepare(cx);
+        for line in 0..self.buffer.num_lines() {
+            self.cache.line(cx, &self.buffer, line);
+        }
+        self.cache.rows().total()
+    }
+
+    /// Scrolls to `offset` (clamped to the text)
+    pub fn set_scroll_offset(&mut self, offset: Vec2) {
+        self.scroll = offset;
+        self.clamp_scroll();
+    }
+
     pub fn handle_input(&mut self, cx: &mut TextContext, input: EditorInput) -> EditorResponse {
         self.prepare(cx);
         let mut resp = EditorResponse::default();
@@ -363,7 +405,12 @@ impl CodeEditor {
 
     /// The x position of column 0 of the text, before scrolling
     pub(crate) fn text_x(&self) -> f64 {
-        self.gutter_width() + self.metrics.char_width
+        let margin = if self.style.text_margin {
+            self.metrics.char_width
+        } else {
+            0.0
+        };
+        self.gutter_width() + margin
     }
 
     fn text_area_width(&self) -> f64 {
@@ -567,8 +614,8 @@ impl CodeEditor {
 
     // --- Keyboard
 
-    fn key_action(&self, key: &Key, mods: Modifiers) -> Option<KeyAction> {
-        use KeyAction::{Edit, Move, MultiSelect};
+    fn key_action(&self, key: &Key, mods: Modifiers) -> Option<Command> {
+        use Command::{Edit, Move, MultiSelect};
         use Movement::*;
         let mac = cfg!(target_os = "macos");
         let primary = if mac { mods.meta } else { mods.ctrl };
@@ -603,15 +650,15 @@ impl CodeEditor {
             Key::Tab if mods.shift => Edit(EditCommand::OutdentLine),
             Key::Tab if self.selection_spans_lines() => Edit(EditCommand::IndentLine),
             Key::Tab => Edit(EditCommand::InsertTab),
-            Key::Escape => KeyAction::Collapse,
+            Key::Escape => Command::Collapse,
             Key::Character(c) if primary => match c.to_lowercase().as_str() {
                 "z" if mods.shift => Edit(EditCommand::Redo),
                 "z" => Edit(EditCommand::Undo),
                 "y" if !mac => Edit(EditCommand::Redo),
-                "a" => KeyAction::SelectAll,
+                "a" => Command::SelectAll,
                 "c" => Edit(EditCommand::ClipboardCopy),
                 "x" => Edit(EditCommand::ClipboardCut),
-                "v" => KeyAction::Paste,
+                "v" => Command::Paste,
                 "d" => MultiSelect(MultiSelectCommand::SelectNextOccurrence),
                 "l" if mods.shift => MultiSelect(MultiSelectCommand::SelectAllOccurrences),
                 "l" => MultiSelect(MultiSelectCommand::SelectLine),
@@ -631,25 +678,10 @@ impl CodeEditor {
     fn handle_key(&mut self, cx: &mut TextContext, input: KeyInput, resp: &mut EditorResponse) {
         let KeyInput { key, mods, text } = input;
         match self.key_action(&key, mods) {
-            Some(KeyAction::Move(movement)) => self.move_selection(cx, movement, mods.shift),
-            Some(KeyAction::Edit(cmd)) => self.run_command(cmd, resp),
-            Some(KeyAction::MultiSelect(cmd)) => self.multi_select(cx, cmd),
-            Some(KeyAction::SelectAll) => {
-                self.set_selection(Selection::region(
-                    0,
-                    self.buffer.len(),
-                    CursorAffinity::Backward,
-                ));
+            Some(Command::Move(movement)) if mods.shift => {
+                self.apply_command(cx, Command::Extend(movement), resp)
             }
-            Some(KeyAction::Paste) => resp.request_clipboard = true,
-            Some(KeyAction::Collapse) => {
-                let selection = self.selection();
-                if selection.len() <= 1 && selection.is_caret() {
-                    return;
-                }
-                let caret = selection.get_cursor_offset();
-                self.set_selection(Selection::caret(caret, selection.get_cursor_affinity()));
-            }
+            Some(command) => self.apply_command(cx, command, resp),
             None => {
                 // Ctrl+Alt is AltGr on Windows, which produces text
                 let is_shortcut = mods.meta || (mods.ctrl && !mods.alt);
@@ -669,6 +701,47 @@ impl CodeEditor {
         resp.handled = true;
         resp.redraw = true;
         self.scroll_to_caret(cx);
+    }
+
+    /// Runs `command` as its key binding would, without a key
+    pub fn run(&mut self, cx: &mut TextContext, command: Command) -> EditorResponse {
+        self.prepare(cx);
+        let mut resp = EditorResponse::default();
+        self.apply_command(cx, command, &mut resp);
+        resp.handled = true;
+        resp.redraw = true;
+        self.scroll_to_caret(cx);
+        if self.focused {
+            resp.ime_cursor_area = Some(self.caret_rect(cx));
+            self.caret_visible = true;
+            resp.timer = self.caret_blink;
+        }
+        resp
+    }
+
+    fn apply_command(&mut self, cx: &mut TextContext, command: Command, resp: &mut EditorResponse) {
+        match command {
+            Command::Move(movement) => self.move_selection(cx, movement, false),
+            Command::Extend(movement) => self.move_selection(cx, movement, true),
+            Command::Edit(cmd) => self.run_command(cmd, resp),
+            Command::MultiSelect(cmd) => self.multi_select(cx, cmd),
+            Command::SelectAll => {
+                self.set_selection(Selection::region(
+                    0,
+                    self.buffer.len(),
+                    CursorAffinity::Backward,
+                ));
+            }
+            Command::Paste => resp.request_clipboard = true,
+            Command::Collapse => {
+                let selection = self.selection();
+                if selection.len() <= 1 && selection.is_caret() {
+                    return;
+                }
+                let caret = selection.get_cursor_offset();
+                self.set_selection(Selection::caret(caret, selection.get_cursor_affinity()));
+            }
+        }
     }
 
     fn move_selection(&mut self, cx: &mut TextContext, movement: Movement, extend: bool) {
