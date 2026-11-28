@@ -15295,6 +15295,7 @@ dependencies = [
  "parley",
  "rho-agent-hosts",
  "rho-agents-client",
+ "rho-browser",
  "rho-db",
  "rho-gui-chat",
  "rho-gui-content",
