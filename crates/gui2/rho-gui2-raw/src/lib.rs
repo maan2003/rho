@@ -13,7 +13,7 @@ mod system;
 mod terminal;
 mod theme;
 
-pub use desktop::{DesktopPlace, DesktopScreen};
+pub use desktop::{DesktopPlace, DesktopScreen, Feed};
 pub use place::LinkHandle;
 pub use system::make;
 

@@ -4,7 +4,7 @@ The thread and idea captures show the leading draft and newest-first message; th
 
 ## The heavy workday: capture matrix and QA sessions
 
-`capture-matrix.sh` and `qa-session.sh` put the real `rho-gui` in the middle of a
+`capture-matrix.sh` and `qa-session.sh` put the real `rho-gui2` in the middle of a
 messy eight-hour day. The `heavy_workday` example
 (`agent-host/rho-agent-host/examples/heavy_workday.rs`) writes every store in
 about half a second. Then real hosts and the window start on that state:
@@ -22,7 +22,7 @@ To build by hand:
 
 ```sh
 cargo build -p rho-agent-host --example heavy_workday \
-    -p rho-gui -p rho-inference -p rho-fake-model -p rho-cli --bins
+    -p rho-gui2 -p rho-inference -p rho-fake-model -p rho-cli --bins
 ```
 
 The scripts need `rho-agent-desktop` on `PATH`, `jq`, `git`, and `unshare` with
@@ -61,7 +61,7 @@ It writes these files:
 
 The script stops with an error, and shows the end of the window log, when one of these occurs:
 
-- `rho-gui` exits, panics or loses its window. The script examines this before each capture.
+- `rho-gui2` exits, panics or loses its window. The script examines this before each capture.
 - A capture is blank: fewer than 16 colors, or less than 0.2% of it differs from the background.
 - A capture is the same frame as the capture before it. Each step changes the screen, so the window has stopped drawing.
 - A recording has no VP8/VP9 video track, no keyframe, or fewer than 10 frames.
@@ -93,7 +93,7 @@ Ages, clock times, ids and the `reconnecting` timer change from run to run. The 
 In the repo's dev shell, build the GUI, host, worker, and fake model. Use `/src/cargo-one` in the shared workspace; elsewhere the same arguments work with `cargo`. Pass the directory with the four binaries to the fixture.
 
 ```sh
-/src/cargo-one build --locked --offline -p rho-gui -p rho-agent-host -p rho-inference -p rho-fake-model --bins
+/src/cargo-one build --locked --offline -p rho-gui2 -p rho-agent-host -p rho-inference -p rho-fake-model --bins
 FAKE_ARGS='--seed 51' bash product/design/capture.sh /tmp/rho-form-captures target/debug
 ```
 
@@ -107,7 +107,7 @@ to see spend without an allowance. Before any work, the spending charts are empt
 
 ### Put a clock idea to work
 
-Run these steps in the fixture shell, on either scenario. After `form_gui`, use `form_way laptop tree` and wait for the focused `rho-gui` window. Dismiss the synthetic device phrase with Enter; do not capture the phrase.
+Run these steps in the fixture shell, on either scenario. After `form_gui`, use `form_way laptop tree` and wait for the focused `rho-gui2` window. Dismiss the synthetic device phrase with Enter; do not capture the phrase.
 
 ```sh
 form_gui laptop

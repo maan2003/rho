@@ -12,15 +12,18 @@
 //! reached over the network shows one. The screen dials when it mounts
 //! and drops the view when the frame lets the place go.
 
-pub mod keys;
-pub mod view;
+mod draw;
+mod keys;
+mod view;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
+use keyboard_types::NamedKey;
 use futures::channel::oneshot;
 use rho_desktop_client::viewer::{self, Viewer};
 use rho_desktop_media::codec::RetainedFrame;
@@ -33,9 +36,15 @@ use rho_gui2_frame::{
 
 use crate::place::{LinkHandle, repaint, use_link};
 
+pub static DRAW_ON_DESKTOP: Spelling = Spelling {
+    name: "draw on desktop",
+    aliases: &[("annotate", 9), ("draw", 8), ("sketch", 6), ("mark up", 6)],
+    argument: None,
+};
+
 pub static BACK_TO_LIVE: Spelling = Spelling {
     name: "back to live",
-    aliases: &[("live", 8), ("resume desktop", 6)],
+    aliases: &[("live", 8), ("stop drawing", 8), ("resume desktop", 6)],
     argument: None,
 };
 
@@ -79,7 +88,7 @@ impl Picture {
 
 /// A desktop being viewed: what it shows and the way back to the app.
 /// The screen component and its view widget share it.
-pub struct Live {
+pub(crate) struct Live {
     input: mpsc::Sender<Input>,
     motion: watch::Sender<Option<(u32, u32)>>,
     /// Ends the view, when the app can no longer be reached.
@@ -89,12 +98,14 @@ pub struct Live {
     pub(crate) error: Option<String>,
     /// The keys the app holds from this view.
     pub(crate) held: keys::Held,
+    /// A picture held still to draw on, instead of the live one.
+    pub(crate) drawing: Option<draw::Drawing>,
 }
 
 impl Live {
     /// A view whose input goes to `input`, and the pointer to `motion`;
     /// the receiver hears when the view should end.
-    pub fn new(
+    pub(crate) fn new(
         input: mpsc::Sender<Input>,
         motion: watch::Sender<Option<(u32, u32)>>,
     ) -> (Self, oneshot::Receiver<()>) {
@@ -106,11 +117,12 @@ impl Live {
             picture: None,
             error: None,
             held: keys::Held::default(),
+            drawing: None,
         };
         (live, ended)
     }
 
-    pub fn show(&mut self, picture: Picture) {
+    pub(crate) fn show(&mut self, picture: Picture) {
         self.picture = Some(picture);
     }
 
@@ -126,6 +138,20 @@ impl Live {
     /// The pointer is at `position` on the app, in its pixels.
     pub(crate) fn hover(&self, position: Option<(u32, u32)>) {
         self.motion.send_replace(position);
+    }
+
+    /// Holds the picture in view still to draw on; false when there is
+    /// none yet.
+    pub(crate) fn draw(&mut self) -> bool {
+        let Some(picture) = &self.picture else {
+            return false;
+        };
+        if self.drawing.is_none() {
+            let frozen = picture.pixels.clone();
+            self.release_all();
+            self.drawing = Some(draw::Drawing::new(frozen));
+        }
+        true
     }
 
     /// Lets go of every key and button the app holds from this view.
@@ -170,28 +196,41 @@ pub fn DesktopScreen(props: ScreenProps) -> Element {
     let link = use_link(frame, address.clone());
     let title = frame.title(&address);
     rsx! {
-        DesktopPlace { link: link(), agent, name, title }
+        DesktopPlace { feed: Feed::Host(link()), agent, name, title }
     }
 }
 
-/// Desktop `name` of `agent` (its encoded id), dialed over `link` once
-/// there is one. `title` is what the agents system calls the place.
+/// Where a desktop's pictures come from: its host, once the host is
+/// known, or (to time the view) pictures made in this process.
+#[derive(Clone)]
+pub enum Feed {
+    Host(Option<LinkHandle>),
+    Made(Rc<RefCell<Option<futures::channel::mpsc::Receiver<Picture>>>>),
+}
+
+/// Compared by nothing, as [`LinkHandle`]: the feed is taken once.
+impl PartialEq for Feed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Desktop `name` of `agent` (its encoded id), from `feed`. `title` is
+/// what the agents system calls the place.
 #[component]
-pub fn DesktopPlace(
-    link: Option<LinkHandle>,
-    agent: String,
-    name: String,
-    title: Option<String>,
-) -> Element {
+pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<String>) -> Element {
     let frame = use_frame();
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the picture changes: the view paints again.
     let generation = use_signal(|| 0u64);
     let mut mode = use_here().mode;
     let heading = title.unwrap_or_else(|| format!("{agent} · desktop {name}"));
+    // The clipboard, for a drawing's picture.
+    let shell = use_hook(|| try_consume_context::<Arc<dyn ShellProvider>>());
 
     let here = use_screen({
         let heading = heading.clone();
+        let shell = shell.clone();
         move || {
             Behaviour::new()
                 .card(|| CardHere::Inspected)
@@ -219,25 +258,66 @@ pub fn DesktopPlace(
                         }
                         Mode::Normal => {
                             let plain = !event.modifiers().ctrl() && !event.modifiers().alt();
-                            if plain && key == Key::Character("i".into()) {
+                            let ctrl = event.modifiers().ctrl() && !event.modifiers().alt();
+                            let character = |c: &str| key == Key::Character(c.into());
+                            let drawing = live.borrow().drawing.is_some();
+                            let escape = key == Key::Named(NamedKey::Escape);
+                            if (plain && character("i"))
+                                || (drawing && ((ctrl && character("g")) || escape))
+                            {
                                 let mut mode = mode;
                                 mode.set(Mode::Insert);
                                 return Keyed::Handled;
                             }
-                            Keyed::Passed
+                            if !drawing || !plain {
+                                return Keyed::Passed;
+                            }
+                            let live_rc = live.clone();
+                            let mut live = live.borrow_mut();
+                            let Some(drawing) = live.drawing.as_mut() else {
+                                return Keyed::Passed;
+                            };
+                            if character("u") {
+                                drawing.undo();
+                            } else if character("y") {
+                                drop(live);
+                                copy(frame, live_rc.clone(), shell.clone(), generation);
+                                return Keyed::Handled;
+                            } else {
+                                return Keyed::Passed;
+                            }
+                            repaint(generation);
+                            Keyed::Handled
                         }
                     }
                 })
                 .commands(move || {
-                    if !matches!(*state.peek(), State::Open { .. }) {
+                    let State::Open { live, .. } = &*state.peek() else {
                         return Vec::new();
-                    }
+                    };
+                    let drawing = live.borrow().drawing.is_some();
+                    let draw = live.clone();
                     vec![
+                        // Already drawing, it stays drawing.
+                        Command::new(&DRAW_ON_DESKTOP, move |frame, _, _| {
+                            if draw.borrow_mut().draw() {
+                                let mut mode = mode;
+                                mode.set(Mode::Normal);
+                                repaint(generation);
+                            } else {
+                                frame.echo("nothing on the desktop to draw on yet");
+                            }
+                        })
+                        .target(Target::Here(heading.clone()))
+                        .here(),
                         Command::new(&BACK_TO_LIVE, move |_, _, _| {
                             let mut mode = mode;
                             mode.set(Mode::Insert);
                         })
-                        .target(Target::Here(heading.clone()))
+                        .target(Target::Here(match drawing {
+                            true => format!("{heading} · drawing"),
+                            false => heading.clone(),
+                        }))
                         .here(),
                     ]
                 })
@@ -246,17 +326,22 @@ pub fn DesktopPlace(
 
     // Dial once, when the host is known; unmounting drops the view.
     let dialed = use_hook(|| Rc::new(std::cell::Cell::new(false)));
-    if let Some(LinkHandle(link)) = &link
-        && !dialed.replace(true)
-    {
-        let dial = viewer::open(link, agent.clone(), name.clone());
-        let runtime = frame.runtime();
-        spawn(async move {
-            match dial.await {
-                Ok(viewer) => attached(viewer, state, generation, mode, runtime).await,
-                Err(error) => state.set(State::Failed(format!("{error:#}"))),
-            }
-        });
+    match &feed {
+        Feed::Host(Some(LinkHandle(link))) if !dialed.replace(true) => {
+            let dial = viewer::open(link, agent.clone(), name.clone());
+            let runtime = frame.runtime();
+            spawn(async move {
+                match dial.await {
+                    Ok(viewer) => attached(viewer, state, generation, mode, runtime).await,
+                    Err(error) => state.set(State::Failed(format!("{error:#}"))),
+                }
+            });
+        }
+        Feed::Made(pictures) if !dialed.replace(true) => {
+            let pictures = pictures.borrow_mut().take().expect("a feed is taken once");
+            spawn(made(pictures, state, generation, mode));
+        }
+        Feed::Host(_) | Feed::Made(_) => {}
     }
 
     // An explicit open is to use the app: live once the view is open.
@@ -264,6 +349,15 @@ pub fn DesktopPlace(
     use_effect(move || {
         if here.shown() && open() {
             mode.set(Mode::Insert);
+        }
+    });
+    // Live again, a drawing is dropped.
+    use_effect(move || {
+        if mode() == Mode::Insert
+            && let State::Open { live, .. } = &*state.peek()
+            && live.borrow_mut().drawing.take().is_some()
+        {
+            repaint(generation);
         }
     });
     // Escaped, the app holds no key of the user's: everything held is let
@@ -298,6 +392,7 @@ pub fn DesktopPlace(
         },
         State::Open { live, view } => {
             let error = live.borrow().error.clone();
+            let drawing = live.borrow().drawing.as_ref().map(|drawing| drawing.copied);
             rsx! {
                 object {
                     class: "raw-guest",
@@ -308,6 +403,17 @@ pub fn DesktopPlace(
                 }
                 if let Some(error) = error {
                     div { class: "raw-error", "{error}" }
+                }
+                if let Some(copied) = drawing {
+                    div { class: "raw-drawing",
+                        span { class: "raw-drawing-mode", "DRAW" }
+                        span { "u undo" }
+                        span { "y copy" }
+                        span { "esc live" }
+                        if copied {
+                            span { "Annotation copied" }
+                        }
+                    }
                 }
             }
         }
@@ -379,4 +485,73 @@ async fn attached(
     }
     drop(viewer);
     repaint(generation);
+}
+
+/// Puts the picture with its lines on the clipboard, as a PNG; the
+/// bottom line then says so.
+fn copy(
+    frame: rho_gui2_frame::Frame,
+    live: Rc<RefCell<Live>>,
+    shell: Option<Arc<dyn ShellProvider>>,
+    generation: Signal<u64>,
+) {
+    let Some((pixels, size)) = live
+        .borrow()
+        .drawing
+        .as_ref()
+        .map(|drawing| (drawing.burnt(), (drawing.frozen.width, drawing.frozen.height)))
+    else {
+        return;
+    };
+    let runtime = frame.runtime();
+    spawn(async move {
+        let png = runtime.spawn_blocking(move || draw::png(&pixels, size)).await;
+        let copied = match png {
+            Ok(Ok(png)) => shell
+                .as_ref()
+                .is_some_and(|shell| shell.set_clipboard_data("image/png", png).is_ok()),
+            Ok(Err(error)) => {
+                frame.echo(format!("copy: {error:#}"));
+                return;
+            }
+            Err(_) => return,
+        };
+        if !copied {
+            frame.echo("this window cannot copy a picture");
+            return;
+        }
+        if let Some(drawing) = &mut live.borrow_mut().drawing {
+            drawing.copied = true;
+        }
+        repaint(generation);
+    });
+}
+
+/// Shows pictures made in this process; what the app would hear goes
+/// nowhere.
+async fn made(
+    mut pictures: futures::channel::mpsc::Receiver<Picture>,
+    mut state: Signal<State>,
+    generation: Signal<u64>,
+    mode: Signal<Mode>,
+) {
+    let (input, mut heard) = mpsc::channel(256);
+    let (motion, _) = watch::channel(None);
+    let (live, _ended) = Live::new(input, motion);
+    let live = Rc::new(RefCell::new(live));
+    let view = CustomWidgetAttr::new(view::View::new(live.clone(), generation, mode));
+    state.set(State::Open {
+        live: live.clone(),
+        view,
+    });
+    loop {
+        tokio::select! {
+            picture = futures::StreamExt::next(&mut pictures) => match picture {
+                Some(picture) => live.borrow_mut().show(picture),
+                None => return,
+            },
+            _ = heard.recv() => continue,
+        }
+        repaint(generation);
+    }
 }

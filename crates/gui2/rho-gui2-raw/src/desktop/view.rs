@@ -15,6 +15,7 @@ use rho_desktop_proto::{FrameId, Input};
 use rho_gui2_frame::Mode;
 
 use super::Live;
+use super::draw::RED;
 use crate::place::{PaintTimes, repaint};
 
 /// What shows around a picture that does not fill the place.
@@ -75,6 +76,31 @@ fn button_code(button: MouseEventButton) -> Option<u32> {
     }
 }
 
+/// The lines drawn on a held picture, in its pixels: four wide, a dot
+/// where the pen only touched.
+fn paint_strokes(scene: &mut Scene, transform: Affine, strokes: &[Vec<(u32, u32)>]) {
+    let red = Color::from_rgba8(RED[0], RED[1], RED[2], RED[3]);
+    for stroke in strokes {
+        let Some(&(x, y)) = stroke.first() else {
+            continue;
+        };
+        if stroke.len() == 1 {
+            let dot = kurbo::Circle::new((x as f64, y as f64), 2.0);
+            scene.fill(Fill::NonZero, transform, red, None, &dot, AntiAliasing::Enabled);
+            continue;
+        }
+        let mut path = kurbo::BezPath::new();
+        path.move_to((x as f64, y as f64));
+        for &(x, y) in &stroke[1..] {
+            path.line_to((x as f64, y as f64));
+        }
+        let line = kurbo::Stroke::new(4.0)
+            .with_caps(kurbo::Cap::Round)
+            .with_join(kurbo::Join::Round);
+        scene.stroke(&line, transform, red, None, &path, AntiAliasing::Enabled);
+    }
+}
+
 /// The largest rect of `picture`'s shape that fits `place`, centred.
 pub(crate) fn fit(place: (f64, f64), picture: (u32, u32)) -> Rect {
     let (width, height) = (picture.0 as f64, picture.1 as f64);
@@ -98,19 +124,18 @@ impl Widget for View {
         let place = Rect::new(0.0, 0.0, width as f64, height as f64);
         scene.fill(Fill::NonZero, Affine::IDENTITY, MAT, None, &place, AntiAliasing::Disabled);
         let live = self.live.borrow();
-        let Some(picture) = &live.picture else {
-            return scene;
+        // Drawing, the picture held still and its lines; live, the newest.
+        let (pixels, strokes) = match (&live.drawing, &live.picture) {
+            (Some(drawing), _) => (&drawing.frozen, drawing.strokes.as_slice()),
+            (None, Some(picture)) => (&picture.pixels, &[][..]),
+            (None, None) => return scene,
         };
-        let size = (picture.pixels.width, picture.pixels.height);
+        let size = (pixels.width, pixels.height);
         let rect = fit((width as f64, height as f64), size);
         self.fitted = Some((rect.scale_from_origin(1.0 / scale), size));
-        let transform = Affine::translate((rect.x0, rect.y0))
-            * Affine::scale_non_uniform(
-                rect.width() / size.0 as f64,
-                rect.height() / size.1 as f64,
-            );
-        let brush = ImageBrush::new(picture.pixels.clone())
-            .with_quality(ImageQuality::Medium);
+        let ratio = rect.width() / size.0 as f64;
+        let transform = Affine::translate((rect.x0, rect.y0)) * Affine::scale(ratio);
+        let brush = ImageBrush::new(pixels.clone()).with_quality(ImageQuality::Medium);
         scene.fill(
             Fill::NonZero,
             transform,
@@ -119,9 +144,13 @@ impl Widget for View {
             &Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64),
             AntiAliasing::Disabled,
         );
-        // A picture painted again (the place repainted for another
-        // reason) is no news to the host.
-        if self.painted.is_none_or(|painted| picture.id > painted) {
+        paint_strokes(&mut scene, transform, strokes);
+        if live.drawing.is_none()
+            && let Some(picture) = &live.picture
+            && self.painted.is_none_or(|painted| picture.id > painted)
+        {
+            // A picture painted again (the place repainted for another
+            // reason) is no news to the host.
             self.painted = Some(picture.id);
             picture.presented();
         }
@@ -165,8 +194,19 @@ impl View {
             }
             UiEvent::PointerMove(pointer) => {
                 let at = self.position(pointer.coords.client_x as f64, pointer.coords.client_y as f64);
-                if at.is_some() {
-                    self.live.borrow().hover(at);
+                let mut live = self.live.borrow_mut();
+                match (&mut live.drawing, at) {
+                    (Some(drawing), Some(at)) => {
+                        if drawing.pen_to(at) {
+                            repaint(self.generation);
+                        }
+                    }
+                    (Some(_), None) => {}
+                    (None, at) => {
+                        if at.is_some() {
+                            live.hover(at);
+                        }
+                    }
                 }
             }
             // A click on the app is live input again.
@@ -177,16 +217,28 @@ impl View {
                 ) else {
                     return;
                 };
+                let mut live = self.live.borrow_mut();
+                if let Some(drawing) = &mut live.drawing {
+                    if button == 0x110 {
+                        drawing.pen_down((x, y));
+                        repaint(self.generation);
+                    }
+                    return;
+                }
                 if !self.live() {
                     self.mode.set(Mode::Insert);
                 }
-                let mut live = self.live.borrow_mut();
                 live.hover(None);
                 live.send(Input::Move { x, y });
                 live.send(Input::Button {
                     button,
                     pressed: true,
                 });
+            }
+            UiEvent::PointerUp(_) if self.live.borrow().drawing.is_some() => {
+                if let Some(drawing) = &mut self.live.borrow_mut().drawing {
+                    drawing.pen_down = false;
+                }
             }
             UiEvent::PointerUp(pointer) if self.live() => {
                 if let Some(button) = button_code(pointer.button) {
@@ -198,7 +250,7 @@ impl View {
             }
             // The wheel works on a live app in `NOR` too, as the pointer
             // does.
-            UiEvent::Wheel(wheel) => {
+            UiEvent::Wheel(wheel) if self.live.borrow().drawing.is_none() => {
                 let (horizontal, vertical) = match wheel.delta {
                     BlitzWheelDelta::Pixels(x, y) => (-x, -y),
                     BlitzWheelDelta::Lines(x, y) => (-x * LINE, -y * LINE),

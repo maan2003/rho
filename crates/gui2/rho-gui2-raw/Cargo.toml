@@ -27,6 +27,7 @@ keyboard-types = "0.8.3"
 kurbo = "0.13.1"
 parley = { version = "0.13", default-features = false, features = ["system"] }
 peniko = "0.6.1"
+png = "0.18.1"
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }

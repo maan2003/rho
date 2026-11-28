@@ -36,7 +36,7 @@ workday_build() {
     (
         cd "$root" || exit
         cargo build --quiet -p rho-agent-host --example heavy_workday \
-            -p rho-gui -p rho-inference -p rho-fake-model -p rho-cli --bins
+            -p rho-gui2 -p rho-inference -p rho-fake-model -p rho-cli --bins
     )
 }
 
@@ -45,7 +45,7 @@ workday_init() {
     local name
     workday_root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
     bins=$(realpath "${1:-$workday_root/target/debug}")
-    for name in rho-gui rho-agent-host rho-agent-worker rho-fake-model rho examples/heavy_workday; do
+    for name in rho-gui2 rho-agent-host rho-agent-worker rho-fake-model rho examples/heavy_workday; do
         test -x "$bins/$name" || {
             printf 'missing binary: %s/%s\nBuild it as product/design/README.md says.\n' "$bins" "$name" >&2
             return 1
@@ -194,7 +194,7 @@ workday_gui() {
         XDG_STATE_HOME="$rig/device/state" XDG_CONFIG_HOME="$rig/device/config" \
         XDG_CACHE_HOME="$rig/device/cache" XDG_DATA_HOME="$rig/device/data" \
         sh -c 'exec "$@" >>"$0" 2>&1' "$rig/device/gui.log" \
-        "$bins/rho-gui" --attach "lab=local:$rig/lab/runtime" \
+        "$bins/rho-gui2" --attach "lab=local:$rig/lab/runtime" \
         --attach "ci=local:$rig/ci/runtime" \
         --attach "gpu-box=local:$rig/gpu-box/runtime" >/dev/null
     for _ in {1..100}; do
@@ -206,7 +206,7 @@ workday_gui() {
         fi
         sleep .1
     done
-    printf 'rho-gui did not open a focused window\n' >&2
+    printf 'rho-gui2 did not open a focused window\n' >&2
     workday_way "$name" status >&2 || true
     return 1
 }
