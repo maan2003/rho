@@ -13,6 +13,7 @@ use futures::StreamExt as _;
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
+use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Via};
 use crate::keys::{self, Route};
@@ -79,6 +80,8 @@ pub struct Frame {
     asking: Signal<Option<Asking>>,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
+    /// The user's own facts and marks, synced sealed between devices.
+    attention: Signal<Attention>,
     shared: CopyValue<RefCell<Shared>>,
 }
 
@@ -88,6 +91,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
     use_hook(move || {
         let start = start();
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
+        let (attention, mut ledger_events) = Attention::open(start.db.clone());
         let frame = Frame {
             recent: Signal::new(vec![start.first]),
             echo: Signal::new(None),
@@ -95,6 +99,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             asking: Signal::new(None),
             hosts: Signal::new(Vec::new()),
             armed: Signal::new(false),
+            attention: Signal::new(attention),
             shared: CopyValue::new(RefCell::new(Shared {
                 systems: Vec::new(),
                 hosts: Hosts::new(Arc::new(sink)),
@@ -114,6 +119,15 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         spawn(async move {
             while let Some(event) = events.next().await {
                 frame.host_event(event);
+            }
+        });
+        spawn(async move {
+            let mut attention = frame.attention;
+            while let Some(event) = ledger_events.next().await {
+                let (_, lines) = attention.write().ledger_event(event);
+                for line in lines {
+                    frame.echo(line);
+                }
             }
         });
         frame
@@ -187,6 +201,18 @@ impl Frame {
         }));
     }
 
+    /// The user's ledger: read `attention().read().marks` in a component
+    /// or memo to follow every change, from this device or another.
+    pub fn attention(&self) -> Signal<Attention> {
+        self.attention
+    }
+
+    /// Says `writes` in the ledger; returns what takes each back.
+    pub fn say(&self, writes: Vec<Write>) -> Vec<Takeback> {
+        let mut attention = self.attention;
+        attention.write().say(writes).0
+    }
+
     /// The hosts and how each is, as the frame last heard.
     pub fn hosts(&self) -> Vec<HostView> {
         self.hosts.read().clone()
@@ -256,14 +282,18 @@ impl Frame {
         let systems = shared.systems.clone();
         let runtime = shared.runtime.clone();
         let mut link_of = None;
+        let ledger = self.attention.peek().stream();
         let host = shared.hosts.attach(
             spec.name,
             spec.target,
             |host, link| {
                 link_of = Some(link.clone());
-                systems
-                    .iter()
-                    .flat_map(|system| system.streams(host, &name, &link))
+                std::iter::once(ledger)
+                    .chain(
+                        systems
+                            .iter()
+                            .flat_map(|system| system.streams(host, &name, &link)),
+                    )
                     .collect()
             },
             &runtime,
