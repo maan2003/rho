@@ -162,7 +162,7 @@ fn watch(busy: Weak<Busy>, updates: UnboundedSender<IslandUpdate>) {
         if busy.overdue() {
             busy.stopped.store(true, Ordering::SeqCst);
             let _ = updates.unbounded_send(IslandUpdate::Stopped(format!(
-                "island stopped: busy for more than {} s",
+                "mock stopped: busy for more than {} s",
                 ISLAND_TIME_LIMIT.as_secs()
             )));
             updates.close_channel();
