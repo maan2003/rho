@@ -603,7 +603,7 @@
         ];
         guiBuildInputs = guiLibraries pkgs;
         guiLibraryPath = pkgs.lib.makeLibraryPath guiBuildInputs;
-        # What the `rho` package's binaries link: rho-gui2's fontconfig
+        # What the `rho` package's binaries link: rho-gui's fontconfig
         # (with the freetype its .pc requires) and the agent host's VP8.
         # Here, and for `rho-bin`'s other architecture.
         packageLibraries = p: [
@@ -611,7 +611,7 @@
           p.freetype
           p.libvpx
         ];
-        # What rho-gui2 opens at run time rather than links, so its runpath
+        # What rho-gui opens at run time rather than links, so its runpath
         # names them: winit's and softbuffer's Wayland or X11. It draws on
         # the CPU, so no GPU stack.
         guiRuntimeLibraries = p: [
@@ -706,7 +706,7 @@
               CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
             };
-            packageCargoExtraArgs = "-p rho-cli -p rho-gui2 -p rho-agent-host -p rho-inference -p rho-shell -p rho-devshell-builder -p rho-devshell-daemon -p git-remote-octo";
+            packageCargoExtraArgs = "-p rho-cli -p rho-gui -p rho-agent-host -p rho-inference -p rho-shell -p rho-devshell-builder -p rho-devshell-daemon -p git-remote-octo";
             # Each copied tree is its own store path: `${buildSrc}/vendor/…`
             # would make the dependency cache depend on every source file,
             # rebuilding all dependencies on any commit.
@@ -739,7 +739,7 @@
 
             # `rho` ships only these binaries. Keeping this cache separate
             # avoids building the workspace-only dependency graphs (the gpui
-            # crates rho-gui2 does not reach) when users run `nix build .#rho`.
+            # crates rho-gui does not reach) when users run `nix build .#rho`.
             packageDeps = craneLib.buildDepsOnly {
               inherit extraDummyScript;
               cargoExtraArgs = packageCargoExtraArgs;
@@ -772,7 +772,7 @@
                 ln -s ${rhoAgentDesktop}/bin/rho-agent-desktop $out/bin/rho-agent-desktop
               '';
               postFixup = ''
-                patchelf --add-rpath ${pkgs.lib.makeLibraryPath (guiRuntimeLibraries pkgs)} $out/bin/rho-gui2
+                patchelf --add-rpath ${pkgs.lib.makeLibraryPath (guiRuntimeLibraries pkgs)} $out/bin/rho-gui
               '';
             };
 

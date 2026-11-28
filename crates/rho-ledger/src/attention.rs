@@ -5,7 +5,7 @@
 //! among them. [`Attention`] holds this device's ledger and the marks the
 //! facts fold into; a window reads the marks and says new facts through
 //! [`Attention::say`]. A verdict is a fact the user said, and a retract
-//! takes it back. Nothing here draws; rho-gui's frame and rho-gui2 both
+//! takes it back. Nothing here draws; rho-gui's frame and rho-gui both
 //! hold one.
 
 use std::collections::BTreeSet;

@@ -38,15 +38,15 @@ members = [
   "agent-host/rho-watch",
   "agent-host/rho-web-search",
   "agent-host/slack-server",
-  "crates/gui2/rho-gui2",
-  "crates/gui2/rho-gui2-agents",
-  "crates/gui2/rho-gui2-chat",
-  "crates/gui2/rho-gui2-content",
-  "crates/gui2/rho-gui2-editor",
-  "crates/gui2/rho-gui2-desk",
-  "crates/gui2/rho-gui2-frame",
-  "crates/gui2/rho-gui2-notes",
-  "crates/gui2/rho-gui2-raw",
+  "crates/gui/rho-gui",
+  "crates/gui/rho-gui-agents",
+  "crates/gui/rho-gui-chat",
+  "crates/gui/rho-gui-content",
+  "crates/gui/rho-gui-editor",
+  "crates/gui/rho-gui-desk",
+  "crates/gui/rho-gui-frame",
+  "crates/gui/rho-gui-notes",
+  "crates/gui/rho-gui-raw",
   "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",
@@ -164,13 +164,13 @@ rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
-rho-gui2-agents = { path = "crates/gui2/rho-gui2-agents" }
-rho-gui2-chat = { path = "crates/gui2/rho-gui2-chat" }
-rho-gui2-content = { path = "crates/gui2/rho-gui2-content" }
-rho-gui2-desk = { path = "crates/gui2/rho-gui2-desk" }
-rho-gui2-frame = { path = "crates/gui2/rho-gui2-frame" }
-rho-gui2-notes = { path = "crates/gui2/rho-gui2-notes" }
-rho-gui2-raw = { path = "crates/gui2/rho-gui2-raw" }
+rho-gui-agents = { path = "crates/gui/rho-gui-agents" }
+rho-gui-chat = { path = "crates/gui/rho-gui-chat" }
+rho-gui-content = { path = "crates/gui/rho-gui-content" }
+rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
+rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
+rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
+rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }
@@ -273,7 +273,7 @@ opt-level = 3
 [profile.dev.package.ste_checker]
 opt-level = 3
 
-# rho-gui2 paints on the CPU; unoptimized, one frame takes most of a
+# rho-gui paints on the CPU; unoptimized, one frame takes most of a
 # second and every key waits on it.
 [profile.dev.package.vello_cpu]
 opt-level = 3
