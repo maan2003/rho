@@ -23,7 +23,7 @@ use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
-use rho_gui2_content::render_message;
+use rho_gui2_content::{Part, render_message};
 use rho_gui2_frame::{
     Behaviour, CardHere, Insets, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
 };
@@ -306,7 +306,7 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
                         strip.set(true);
                     }
                 },
-                dangerous_inner_html: render_message(&shown.text).html,
+                dangerous_inner_html: words_html(&shown.text),
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -388,4 +388,24 @@ impl Step {
             Self::Last => last,
         })
     }
+}
+
+/// A message's words as one HTML fragment. Its `html` blocks show as
+/// their code until the Thread mounts them as islands.
+fn words_html(text: &str) -> String {
+    render_message(text)
+        .parts
+        .into_iter()
+        .map(|part| match part {
+            Part::Html(html) => html,
+            Part::Island(block) => format!(
+                "<pre><code>{}</code></pre>",
+                block
+                    .source
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            ),
+        })
+        .collect()
 }
