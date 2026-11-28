@@ -16,7 +16,7 @@ use rho_dealer::rank::{CardKind, Hand, Sources, Trace};
 use rho_dealer::{Address, Card, Claim};
 use rho_window::style::StyleClass;
 
-use crate::attention::{Takeback, Undo, Verdict, Write};
+use crate::attention::{Attention, Takeback, Undo, Verdict, Write, journal_verdict};
 use crate::awake::Awake;
 use crate::desk::{HostsAway, desk_rows};
 use crate::focus::DealerFocus;
@@ -278,10 +278,10 @@ impl Frame {
         let waited = self.waits(address);
         let called = self.called(address, cx);
         let seen = self.seen(address, cx);
-        let fact = crate::attention::Attention::fact(address, &verdict, seen);
+        let fact = Attention::fact(address, &verdict, seen);
         let takeback = self.write_marks(vec![Write::Fact(fact)], cx);
-        let journal = verdict.journal();
-        self.attention.push_undo(Undo {
+        let journal = journal_verdict(&verdict);
+        self.undo.push(Undo {
             verb: verb.clone(),
             takeback,
             address: address.clone(),
@@ -355,7 +355,7 @@ impl Frame {
 
     /// `space u`: the last verdict, taken back.
     pub fn undo_verdict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(undo) = self.attention.pop_undo() else {
+        let Some(undo) = self.undo.pop() else {
             self.echo("nothing to undo", StyleClass::SystemInfo, cx);
             return;
         };

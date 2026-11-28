@@ -17,9 +17,13 @@ client = [
   "dep:blake3",
   "dep:chacha20poly1305",
   "dep:futures",
+  "dep:jiff",
   "dep:rand",
   "dep:rho-agent-hosts",
+  "dep:rho-db",
+  "dep:rho-dealer",
   "dep:tokio",
+  "dep:uuid",
   "store",
 ]
 store = ["dep:redb", "dep:rho-db"]
@@ -34,16 +38,19 @@ bip39 = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
 rho-db = { workspace = true, optional = true }
+rho-dealer = { workspace = true, optional = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
   "rt",
   "sync",
 ], optional = true }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 rho-ledger = { path = ".", features = ["client"] }

@@ -115,6 +115,9 @@ pub struct Frame {
     pub(crate) hosts: Hosts,
     pub(crate) systems: Vec<AnySystem>,
     pub(crate) attention: Attention,
+    /// The verdicts said on this device since the window opened, newest
+    /// last, for `space u`.
+    pub(crate) undo: Vec<crate::attention::Undo>,
     /// The places the reader has been, most recently visited first; the
     /// first is in view. Desk is always among them and never closes.
     recent: Recent<Address, ScreenEntry>,
@@ -217,6 +220,7 @@ impl Frame {
             hosts: Hosts::new(Arc::new(host_sink)),
             systems,
             attention,
+            undo: Vec::new(),
             recent: Recent::new(desk_address, ScreenEntry::Opened),
             recent_commands: place::recent_commands(&db),
             surfaces,
@@ -3210,7 +3214,7 @@ mod tests {
                 frame.systems_changed(cx);
                 frame.verdict(&thread, Verdict::Done, "done".to_owned(), window, cx);
                 assert!(frame.desk_in_view(), "nothing else waits");
-                assert!(frame.attention.can_undo());
+                assert!(!frame.undo.is_empty());
                 assert_eq!(
                     space(frame, window, cx),
                     ["places", "undo"],
@@ -3471,9 +3475,9 @@ mod tests {
                 assert_eq!(prompt.input(cx), "snooze thread 3x");
                 frame.minibuffer_cancel(window, cx);
                 assert_eq!(frame.current_address(), &thread, "nothing changed");
-                assert!(!frame.attention.can_undo());
+                assert!(!!frame.undo.is_empty());
                 run_line(frame, "later 3h", window, cx);
-                assert!(frame.attention.can_undo(), "the snooze is a verdict");
+                assert!(!frame.undo.is_empty(), "the snooze is a verdict");
                 assert!(frame.desk_in_view(), "the card is put away");
                 assert!(
                     echo_of(frame).is_some_and(|echo| echo.starts_with("snooze until")),
@@ -3933,7 +3937,7 @@ mod tests {
                 let card = cx.new(|cx| OpenCard(cx.focus_handle()));
                 frame.surfaces.insert(thread.clone(), AnySurface::new(card));
                 frame.recent.show(thread.clone(), ScreenEntry::Opened);
-                assert!(!frame.attention.can_undo(), "the window just restarted");
+                assert!(!!frame.undo.is_empty(), "the window just restarted");
                 assert!(frame.marks().get(&thread).facts().muted());
                 let unmute = frame
                     .commands(window, cx)

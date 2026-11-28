@@ -1,0 +1,222 @@
+//! What the user said, and how it is kept.
+//!
+//! What the user says lives in the ledger, which syncs it sealed between
+//! their devices through the hosts: facts, every one kept, a note's text
+//! among them. [`Attention`] holds this device's ledger and the marks the
+//! facts fold into; a window reads the marks and says new facts through
+//! [`Attention::say`]. A verdict is a fact the user said, and a retract
+//! takes it back. Nothing here draws; rho-gui's frame and rho-gui2 both
+//! hold one.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use futures::channel::mpsc::UnboundedReceiver;
+use rho_dealer::facts::{Device, Entry, EntryId, Fact, Seen};
+use rho_dealer::{Address, Marks, Skips, Until};
+
+use crate::stream::{LedgerEvent, LedgerStreams};
+use crate::{Channel, Item, Ledger, Pairing, Secret};
+
+/// Something the user says: a fact, or a note's new text or state.
+#[derive(Clone, Debug)]
+pub enum Write {
+    Fact(Fact),
+    Note {
+        note: uuid::Uuid,
+        body: Option<String>,
+        deleted: Option<bool>,
+    },
+}
+
+impl From<Fact> for Write {
+    fn from(fact: Fact) -> Self {
+        Self::Fact(fact)
+    }
+}
+
+/// What takes one write back: a retract of its entry. For a note's
+/// revision, the revision before it shows again.
+#[derive(Clone, Debug)]
+pub struct Takeback(pub EntryId);
+
+impl Takeback {
+    pub fn write(self) -> Write {
+        Write::Fact(Fact::Retract { of: self.0 })
+    }
+}
+
+/// The verdicts a card can take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Dealt with: what the user has seen of the card is handled.
+    Done,
+    /// Nothing from this address reaches the user again.
+    Mute,
+    /// Let this address ask again.
+    Unmute,
+    /// Out of the way until then.
+    Snooze(Until),
+}
+
+/// What a window says once the ledger opens what the other devices wrote.
+pub const PAIRED: &str = "paired: this device holds what your other devices said and wrote";
+
+pub struct Attention {
+    streams: Arc<LedgerStreams>,
+    /// This device, as its entries name it.
+    device: Device,
+    pub marks: Marks,
+    pub skips: Skips,
+}
+
+impl Attention {
+    /// The ledger in `db`, read out.
+    pub fn open(db: rho_db::RhoDb) -> (Self, UnboundedReceiver<LedgerEvent>) {
+        let ledger = futures::executor::block_on(Ledger::open(db));
+        let device = Device(ledger.device().0);
+        let mut marks = Marks::default();
+        marks.apply(read_entries(&ledger.items(Channel::Facts)));
+        let (streams, events) = LedgerStreams::new(ledger);
+        let attention = Self {
+            streams,
+            device,
+            marks,
+            skips: Skips::default(),
+        };
+        (attention, events)
+    }
+
+    /// The ledger's stream, for a host to carry.
+    pub fn stream(&self) -> Arc<dyn rho_agent_hosts::HostStream> {
+        self.streams.stream()
+    }
+
+    pub fn streams(&self) -> &Arc<LedgerStreams> {
+        &self.streams
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        self.streams.ledger().pairing()
+    }
+
+    pub fn secret(&self) -> Option<Secret> {
+        self.streams.ledger().secret()
+    }
+
+    /// Takes the phrase the user typed, and everything the other devices
+    /// wrote that it opens. Before any host answers it is held unverified.
+    pub fn pair(&self, secret: Secret) -> anyhow::Result<Pairing> {
+        futures::executor::block_on(self.streams.set_secret(secret))
+    }
+
+    /// A phrase for a user who has none yet.
+    pub fn make_secret(&self) -> anyhow::Result<Secret> {
+        futures::executor::block_on(self.streams.make_secret())
+    }
+
+    /// The user keeps this device to itself, and is not asked again.
+    pub fn decline(&self) {
+        futures::executor::block_on(self.streams.ledger().decline());
+    }
+
+    /// Says `writes` on this device, and returns what takes each back and
+    /// which addresses moved.
+    pub fn say(&mut self, writes: Vec<Write>) -> (Vec<Takeback>, BTreeSet<Address>) {
+        let now = jiff::Zoned::now();
+        let mut takeback = Vec::new();
+        let mut touched = BTreeSet::new();
+        let mut entries = Vec::new();
+        for write in writes {
+            let facts = match write {
+                Write::Fact(fact) => vec![fact],
+                Write::Note {
+                    note,
+                    body,
+                    deleted,
+                } => {
+                    let held = self.marks.get(&Address::note(note));
+                    let created = held.created_ms.map_or(now.timestamp(), |ms| {
+                        jiff::Timestamp::from_millisecond(ms).expect("a created instant read back")
+                    });
+                    // A note brought back is its text said again.
+                    let restored = deleted == Some(false) && held.deleted && body.is_none();
+                    let text =
+                        body.or_else(|| restored.then(|| held.body.clone().unwrap_or_default()));
+                    let mut facts = Vec::new();
+                    if let Some(text) = text {
+                        facts.push(Fact::Wrote {
+                            note,
+                            text,
+                            created,
+                        });
+                    }
+                    if deleted == Some(true) {
+                        facts.push(Fact::Deleted { note });
+                    }
+                    facts
+                }
+            };
+            for fact in facts {
+                let entry = Entry {
+                    device: self.device,
+                    at: self.marks.next_at(&now),
+                    fact,
+                };
+                takeback.push(Takeback(entry.id()));
+                touched.extend(self.marks.apply([entry.clone()]));
+                entries.push(entry.encode());
+            }
+        }
+        futures::executor::block_on(async {
+            if !entries.is_empty() {
+                self.streams.append(Channel::Facts, entries).await;
+            }
+        });
+        takeback.reverse();
+        (takeback, touched)
+    }
+
+    /// What a ledger event changes in the marks, and what it says.
+    pub fn ledger_event(&mut self, event: LedgerEvent) -> (BTreeSet<Address>, Vec<String>) {
+        match event {
+            LedgerEvent::Appended(mut items) => {
+                items.retain(|item| matches!(item.channel, Channel::Facts));
+                (self.marks.apply(read_entries(&items)), Vec::new())
+            }
+            LedgerEvent::Unreadable { device } => (
+                BTreeSet::new(),
+                vec![format!(
+                    "ledger: device {} writes with another key; what it says is not read",
+                    device.map_or_else(
+                        || "unknown".to_owned(),
+                        |device| device.0.iter().map(|byte| format!("{byte:02x}")).collect()
+                    )
+                )],
+            ),
+            // The status line says it for as long as it lasts.
+            LedgerEvent::NeedsKey => (BTreeSet::new(), Vec::new()),
+            LedgerEvent::Paired => (BTreeSet::new(), vec![PAIRED.to_owned()]),
+            // The window asks for the phrase again.
+            LedgerEvent::PhraseRefused(_) => (BTreeSet::new(), Vec::new()),
+        }
+    }
+
+    /// The fact a verdict is, given how far the user has seen.
+    pub fn fact(address: &Address, verdict: &Verdict, seen: Seen) -> Fact {
+        let node = address.clone();
+        match verdict.clone() {
+            Verdict::Done => Fact::Settled { node, seen },
+            Verdict::Mute => Fact::Mute { node },
+            Verdict::Unmute => Fact::Unmute { node },
+            Verdict::Snooze(until) => Fact::Snooze { node, until },
+        }
+    }
+}
+
+fn read_entries(items: &[Item]) -> Vec<Entry> {
+    items
+        .iter()
+        .filter_map(|item| Entry::decode(&item.bytes))
+        .collect()
+}
