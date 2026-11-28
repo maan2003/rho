@@ -261,7 +261,13 @@ impl Frame {
                 .find(|held| held.address == address)
                 .and_then(|held| held.from.clone());
             recent.retain(|held| held.address != address);
-            recent.insert(0, Place { address, from: from.or(kept) });
+            recent.insert(
+                0,
+                Place {
+                    address,
+                    from: from.or(kept),
+                },
+            );
         });
         self.keep_heres();
         self.keep_place();

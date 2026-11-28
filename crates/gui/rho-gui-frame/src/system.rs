@@ -22,6 +22,16 @@ pub struct Found {
     pub also: Vec<String>,
 }
 
+/// A project as the window calls it, which the places in it belong to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    /// The project's own address.
+    pub address: Address,
+    /// What the user calls it, such as `tide`, or `tide@lab` when two
+    /// hosts have a `tide`.
+    pub name: String,
+}
+
 /// Makes a system, once, at the window's root, where its signals live as
 /// long as the window and it may `spawn` the pumps for its own streams.
 pub type Make = fn(Frame) -> Rc<dyn System>;
@@ -101,6 +111,12 @@ pub trait System: 'static {
     /// one: a message, the thread it is read in. A place about such a line
     /// (a private reply) opens there.
     fn shown_in(&self, _address: &Address) -> Option<Address> {
+        None
+    }
+
+    /// The project `address` is in, when it is in one; a project is in
+    /// itself.
+    fn project(&self, _address: &Address) -> Option<Project> {
         None
     }
 

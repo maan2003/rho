@@ -7,7 +7,7 @@ use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, DESK, Lamp, Mode};
+use crate::{Address, DESK, FocusNote, Lamp, Mode};
 
 /// The design tokens (`product/design.md`) as CSS custom properties. A
 /// screen styles itself with `var(--quiet)` and the rest, and an island
@@ -48,7 +48,11 @@ pub fn FrameView() -> Element {
             .into_iter()
             .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
             let unpaired = frame.attention().read().pairing() != Pairing::Paired;
+            let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
             rsx! {
+                if let Some(focus) = focus {
+                    span { class: "quiet", "{focus}" }
+                }
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
