@@ -10,6 +10,7 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
+use jiff::Timestamp;
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
@@ -20,7 +21,7 @@ use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Found, Make, System};
-use crate::{Address, Mode};
+use crate::{Address, Mode, place};
 
 /// The address kind of the desk, which `tab` goes to.
 pub const DESK: &str = "desk";
@@ -39,7 +40,7 @@ pub struct Start {
     /// Every system, in the order the frame asks them.
     pub systems: Vec<Make>,
     pub hosts: Vec<HostSpec>,
-    /// The place in view at first.
+    /// The place in view when this device kept none to return to.
     pub first: Address,
     /// The user's font.
     pub font: Font,
@@ -71,6 +72,8 @@ struct Shared {
     font: Font,
     /// The window's shell, for the clipboard; none in a test.
     shell: Option<crate::hosts::Shell>,
+    /// Writes down where the user is, for the next start.
+    place: place::Writer,
 }
 
 /// The prompt while it is open.
@@ -106,8 +109,9 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let start = start();
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
         let (attention, mut ledger_events) = Attention::open(start.db.clone());
+        let place = place::Writer::spawn(start.db.clone());
         let frame = Frame {
-            recent: Signal::new(vec![start.first]),
+            recent: Signal::new(Vec::new()),
             echo: Signal::new(None),
             echoes: Signal::new(0),
             asking: Signal::new(None),
@@ -124,12 +128,18 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 root: None,
                 font: start.font,
                 shell: try_consume_context::<crate::hosts::Shell>(),
+                place,
             })),
         };
         provide_context(frame);
-        frame.keep_heres();
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
         frame.shared.read().borrow_mut().systems = systems;
+        let places = place::load(&frame.db(), start.first, Timestamp::now(), |address| {
+            frame.system_of(address).is_some()
+        });
+        let mut recent = frame.recent;
+        recent.set(places);
+        frame.keep_heres();
         for spec in start.hosts {
             frame.attach(spec);
         }
@@ -172,6 +182,12 @@ impl Frame {
     /// a private reply about a message, is read there: that screen opens
     /// with [`Here::at`] on the line.
     pub fn open(&self, address: Address) {
+        if self
+            .system_of(&address)
+            .is_some_and(|system| system.visit(&address))
+        {
+            return;
+        }
         let about = self.attention.peek().marks.get(&address).about.clone();
         if let Some(about) = about
             && let Some(screen) = self
@@ -190,18 +206,13 @@ impl Frame {
     }
 
     fn bring(&self, address: Address) {
-        if self
-            .system_of(&address)
-            .is_some_and(|system| system.visit(&address))
-        {
-            return;
-        }
         let mut recent = self.recent;
         recent.with_mut(|recent| {
             recent.retain(|held| *held != address);
             recent.insert(0, address);
         });
         self.keep_heres();
+        self.keep_place();
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
@@ -216,6 +227,7 @@ impl Frame {
             }
         });
         self.keep_heres();
+        self.keep_place();
     }
 
     /// Closes `address` wherever it is among the places, in view or not
@@ -229,6 +241,17 @@ impl Frame {
             }
         });
         self.keep_heres();
+        self.keep_place();
+    }
+
+    /// Writes the places down, for the next start.
+    fn keep_place(&self) {
+        let places = self.recent.peek().clone();
+        self.shared
+            .read()
+            .borrow()
+            .place
+            .write(place::Write::Places(places));
     }
 
     /// Makes the screen of every kept place that has none, and gives back
@@ -622,6 +645,11 @@ impl Frame {
         // What a slow key is measured from
         // (`RUST_LOG=rho_gui_frame::keys=trace`).
         tracing::trace!(target: "rho_gui_frame::keys", key = ?event.key(), "key");
+        self.shared
+            .read()
+            .borrow()
+            .place
+            .write(place::Write::Input(Timestamp::now()));
         if self.asking.peek().is_some() {
             self.prompt_key(event);
             event.prevent_default();

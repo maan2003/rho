@@ -623,8 +623,18 @@ fn collect_layout_children_with_wrap(
                 return push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
             }
 
+            // A multicol container lays its content out in columns of block
+            // boxes (see `layout::multicol`): inline content
+            // directly inside it goes into an anonymous
+            // block rather than making the container an inline root.
+            let is_multicol = doc.nodes[container_node_id]
+                .primary_styles()
+                .is_some_and(|style| {
+                    style.get_column().is_multicol() && !style.get_box().display.is_inline_flow()
+                });
+
             // TODO: fix display:contents
-            if classification.all_inline {
+            if classification.all_inline && !is_multicol {
                 let existing_layout = doc.nodes[container_node_id]
                     .element_data_mut()
                     .and_then(|el| el.inline_layout_data.take());
@@ -651,7 +661,7 @@ fn collect_layout_children_with_wrap(
                     &mut out.children,
                     &doc.nodes[container_node_id],
                 );
-            } else if classification.all_inline & !classification.has_contents {
+            } else if classification.all_inline & !classification.has_contents & !is_multicol {
                 return push_children_and_pseudos(&mut out.children, &doc.nodes[container_node_id]);
             }
 
@@ -915,10 +925,14 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
-    let initial_text = if is_multiline {
-        node.text_content()
-    } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+    // Blitz takes a `value` attribute as the value of a textarea too (setting it on an existing
+    // textarea replaces the text, see `DocumentMutator::set_attribute`), so a textarea created
+    // with one starts with it; otherwise with its text content.
+    let value = node.attr(local_name!("value"));
+    let initial_text = match value {
+        Some(value) => value.to_string(),
+        None if is_multiline => node.text_content(),
+        None => String::new(),
     };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();

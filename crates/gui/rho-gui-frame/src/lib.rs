@@ -41,6 +41,7 @@ mod command;
 mod frame;
 mod hosts;
 pub mod keys;
+mod place;
 mod prompt;
 mod screen;
 mod system;

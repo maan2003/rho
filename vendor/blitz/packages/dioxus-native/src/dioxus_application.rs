@@ -1,3 +1,4 @@
+use anyrender::WindowRenderer;
 use blitz_shell::{BlitzApplication, BlitzShellProxy, View};
 use dioxus_history::{History, MemoryHistory};
 use dioxus_vdom::{ScopeId, provide_context};
@@ -36,9 +37,9 @@ pub enum DioxusNativeEvent {
     },
 }
 
-pub struct DioxusNativeApplication {
-    pending_window: Option<WindowConfig<DioxusNativeWindowRenderer>>,
-    inner: BlitzApplication<DioxusNativeWindowRenderer>,
+pub struct DioxusNativeApplication<Rend: WindowRenderer = DioxusNativeWindowRenderer> {
+    pending_window: Option<WindowConfig<Rend>>,
+    inner: BlitzApplication<Rend>,
     event_handlers: Rc<WindowEventHandlers>,
     #[cfg(feature = "devtools")]
     devtools_shortcuts: DevtoolsShortcuts,
@@ -54,11 +55,11 @@ struct DevtoolsShortcuts {
     pressed: Option<PhysicalKey>,
 }
 
-impl DioxusNativeApplication {
+impl<Rend: WindowRenderer + Clone + 'static> DioxusNativeApplication<Rend> {
     pub fn new(
         proxy: BlitzShellProxy,
         event_queue: std::sync::mpsc::Receiver<BlitzShellEvent>,
-        config: WindowConfig<DioxusNativeWindowRenderer>,
+        config: WindowConfig<Rend>,
     ) -> Self {
         Self {
             pending_window: Some(config),
@@ -109,7 +110,7 @@ impl DioxusNativeApplication {
         false
     }
 
-    pub fn add_window(&mut self, window_config: WindowConfig<DioxusNativeWindowRenderer>) {
+    pub fn add_window(&mut self, window_config: WindowConfig<Rend>) {
         self.inner.add_window(window_config);
     }
 
@@ -169,7 +170,7 @@ impl DioxusNativeApplication {
     }
 }
 
-impl ApplicationHandler for DioxusNativeApplication {
+impl<Rend: WindowRenderer + Clone + 'static> ApplicationHandler for DioxusNativeApplication<Rend> {
     #[cfg(target_os = "macos")]
     fn macos_handler(&mut self) -> Option<&mut dyn ApplicationHandlerExtMacOS> {
         self.inner.macos_handler()

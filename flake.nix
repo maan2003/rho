@@ -612,9 +612,12 @@
           p.libvpx
         ];
         # What rho-gui opens at run time rather than links, so its runpath
-        # names them: winit's and softbuffer's Wayland or X11. It draws on
-        # the CPU, so no GPU stack.
+        # names them: winit's and softbuffer's Wayland or X11, and wgpu's
+        # Vulkan loader for the GPU renderer. The loader finds the machine's
+        # own driver (Mesa on the laptop) under /run/opengl-driver or
+        # /usr/share; without one, rho-gui draws on the CPU.
         guiRuntimeLibraries = p: [
+          p.vulkan-loader
           p.libx11
           p.libxcb
           p.libxfixes

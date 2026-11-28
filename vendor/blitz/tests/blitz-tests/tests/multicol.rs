@@ -1,0 +1,247 @@
+//! Multi-column layout: boxes in columns after the first are hit, measured,
+//! focused and scrolled to where their column box shows them, and a container
+//! that becomes multicol (or whose content changes) is laid out again.
+
+use std::sync::Arc;
+
+use blitz_dom::{DocumentConfig, ScrollBehavior, ScrollLogicalPosition};
+use blitz_html::{HtmlDocument, HtmlProvider};
+use blitz_traits::node_id::NodeId;
+use blitz_traits::shell::{ColorScheme, Viewport};
+use markup5ever::{LocalName, QualName, ns};
+
+// Columns of 200px with a 20px gap and 100px high: two 40px blocks fit in a
+// column, so block `k` is in column `k / 2`, `(k % 2) * 40` px down.
+const STYLE: &str = r#"
+    body { margin: 0; }
+    #outer { height: 300px; overflow-y: auto; }
+    #strip { width: 420px; overflow-x: auto; overflow-y: hidden; margin-top: 10px; }
+    .mc { height: 100px; column-width: 200px; column-gap: 20px; }
+    .b { height: 40px; }
+    .s { column-span: all; height: 30px; }
+"#;
+
+fn doc_with(class: &str, body: &str, incremental: bool) -> HtmlDocument {
+    let html = format!(
+        "<!DOCTYPE html><html><head><style>{STYLE}</style></head><body>\
+         <div id=outer><div id=strip class='{class}'>{body}</div>\
+         <div style='height: 1000px'></div></div></body></html>"
+    );
+    let mut doc = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(600, 400, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            ..Default::default()
+        },
+    );
+    doc.set_incremental_layout(incremental);
+    doc.resolve(0.0);
+    doc
+}
+
+fn blocks(count: usize) -> String {
+    (0..count)
+        .map(|k| format!("<div class=b id=b{k} tabindex=0>{k}</div>"))
+        .collect()
+}
+
+fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
+    doc.query_selector(selector).unwrap().expect(selector)
+}
+
+fn rect(doc: &HtmlDocument, selector: &str) -> (f64, f64, f64, f64) {
+    let r = doc.get_client_bounding_rect(id(doc, selector)).unwrap();
+    (r.x, r.y, r.width, r.height)
+}
+
+/// Where block `k` shows with the strip scrolled by `scroll_x`: (x, y).
+fn expected(k: usize, scroll_x: f64) -> (f64, f64) {
+    (
+        (k / 2) as f64 * 220.0 - scroll_x,
+        10.0 + (k % 2) as f64 * 40.0,
+    )
+}
+
+#[test]
+fn boxes_in_later_columns_report_their_column_position() {
+    for incremental in [false, true] {
+        let doc = doc_with("mc", &blocks(10), incremental);
+        for k in [0, 1, 2, 5, 9] {
+            let (x, y, w, h) = rect(&doc, &format!("#b{k}"));
+            assert_eq!((x, y), expected(k, 0.0), "b{k} incremental={incremental}");
+            assert_eq!((w, h), (200.0, 40.0));
+        }
+        let node = doc.get_node(id(&doc, "#b5")).unwrap();
+        let pos = node.absolute_position(0.0, 0.0);
+        assert_eq!((pos.x as f64, pos.y as f64), expected(5, 0.0));
+    }
+}
+
+#[test]
+fn points_in_later_columns_hit_the_box_shown_there() {
+    let mut doc = doc_with("mc", &blocks(10), true);
+    let hit = |doc: &HtmlDocument, k: usize, scroll_x: f64| {
+        let (x, y) = expected(k, scroll_x);
+        doc.element_from_point(x as f32 + 100.0, y as f32 + 20.0)
+    };
+    for k in [0, 1, 2, 3] {
+        assert_eq!(hit(&doc, k, 0.0), Some(id(&doc, &format!("#b{k}"))), "b{k}");
+    }
+    // The gap between columns shows no block.
+    assert_eq!(
+        doc.element_from_point(210.0, 30.0),
+        Some(id(&doc, "#strip"))
+    );
+    let strip = id(&doc, "#strip");
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_to(strip, 440.0, 0.0, ScrollBehavior::Instant);
+    for k in [4, 5, 6, 7] {
+        assert_eq!(
+            hit(&doc, k, 440.0),
+            Some(id(&doc, &format!("#b{k}"))),
+            "b{k}"
+        );
+    }
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_to(strip, 660.0, 0.0, ScrollBehavior::Instant);
+    assert_eq!(hit(&doc, 9, 660.0), Some(id(&doc, "#b9")));
+    let (x, y) = expected(9, 660.0);
+    // Below the last block of the last column is no block either.
+    assert_eq!(
+        doc.element_from_point(x as f32 + 100.0, y as f32 + 45.0),
+        Some(strip)
+    );
+}
+
+#[test]
+fn scrolling_into_view_scrolls_the_strip_to_the_column() {
+    let mut doc = doc_with("mc", &blocks(10), true);
+    let strip = id(&doc, "#strip");
+    let b7 = id(&doc, "#b7");
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_into_view(
+        b7,
+        ScrollBehavior::Instant,
+        ScrollLogicalPosition::Nearest,
+        ScrollLogicalPosition::Nearest,
+    );
+    // Column 3 is at 660..860; the strip's 420px scrollport ends it at its
+    // right edge.
+    let scroll = *doc.get_node(strip).unwrap().scroll_offset();
+    assert_eq!((scroll.x, scroll.y), (440.0, 0.0));
+    let (x, y, _, _) = rect(&doc, "#b7");
+    assert_eq!((x, y), expected(7, 440.0));
+    // The outer scroller and the viewport needed no move.
+    assert_eq!(
+        doc.get_node(id(&doc, "#outer")).unwrap().scroll_offset().y,
+        0.0
+    );
+    assert_eq!(doc.viewport_scroll().x, 0.0);
+}
+
+#[test]
+fn moving_the_focus_scrolls_every_scroller_on_the_way() {
+    let mut doc = doc_with("mc", &blocks(10), true);
+    let outer = id(&doc, "#outer");
+    // Scroll the outer box past the strip, so the strip itself is out of view.
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_to(outer, 0.0, 500.0, ScrollBehavior::Instant);
+    let b8 = id(&doc, "#b8");
+    assert!(doc.set_focus_to(b8));
+    doc.focus_prev_node();
+    assert_eq!(doc.get_focussed_node_id(), Some(id(&doc, "#b7")));
+    let strip_scroll = doc.get_node(id(&doc, "#strip")).unwrap().scroll_offset().x;
+    assert_eq!(strip_scroll, 440.0);
+    let outer_scroll = doc.get_node(outer).unwrap().scroll_offset().y;
+    // b7 is 50..90 below the outer box's top: nearest brings its top into view.
+    assert_eq!(outer_scroll, 50.0);
+    let (x, y, _, _) = rect(&doc, "#b7");
+    assert_eq!((x, y), (220.0, 0.0));
+}
+
+#[test]
+fn a_box_that_becomes_multicol_is_laid_out_in_columns() {
+    for incremental in [false, true] {
+        let mut doc = doc_with("", &blocks(6), incremental);
+        assert_eq!(rect(&doc, "#b5").1, 10.0 + 5.0 * 40.0);
+        let strip = id(&doc, "#strip");
+        doc.mutate().set_attribute(
+            strip,
+            QualName::new(None, ns!(), LocalName::from("class")),
+            "mc",
+        );
+        doc.resolve(0.0);
+        let (x, y, _, _) = rect(&doc, "#b5");
+        assert_eq!((x, y), expected(5, 0.0), "incremental={incremental}");
+        // And back
+        doc.mutate().set_attribute(
+            strip,
+            QualName::new(None, ns!(), LocalName::from("class")),
+            "",
+        );
+        doc.resolve(0.0);
+        assert_eq!(
+            rect(&doc, "#b5").1,
+            10.0 + 5.0 * 40.0,
+            "incremental={incremental}"
+        );
+    }
+}
+
+#[test]
+fn content_added_to_a_multicol_flows_into_new_columns() {
+    let mut doc = doc_with("mc", &blocks(3), true);
+    let strip = id(&doc, "#strip");
+    let b2 = id(&doc, "#b2");
+    // A taller last block, as when text streams into it
+    doc.mutate().set_attribute(
+        b2,
+        QualName::new(None, ns!(), LocalName::from("style")),
+        "height: 80px",
+    );
+    doc.resolve(0.0);
+    let node = doc.get_node(strip).unwrap();
+    let columns = node.element_data().unwrap().multicol.as_deref().unwrap();
+    assert_eq!(columns.column_count, 2);
+    let (x, y, _, h) = rect(&doc, "#b2");
+    assert_eq!((x, y, h), (220.0, 10.0, 80.0));
+    // Seven more blocks: five columns
+    doc.mutate().set_inner_html(
+        strip,
+        &blocks(10).replacen("class=b id=b2", "class=b id=b2 style='height: 80px'", 1),
+    );
+    doc.resolve(0.0);
+    let node = doc.get_node(strip).unwrap();
+    let columns = node.element_data().unwrap().multicol.as_deref().unwrap();
+    // b0 b1 | b2 (80) | b3 b4 | b5 b6 | b7 b8 | b9
+    assert_eq!(columns.column_count, 6);
+    let (x, y, _, _) = rect(&doc, "#b9");
+    assert_eq!((x, y), (5.0 * 220.0, 10.0));
+}
+
+#[test]
+fn text_directly_in_a_multicol_is_laid_out_in_columns() {
+    // Five 20px lines in columns 50px high. A column fits two lines, and
+    // orphans and widows of 2 allow breaks only after lines 2 and 3: lines
+    // 1-2 | 3 | 4-5.
+    let line = "<span style='display: inline-block; vertical-align: top; width: 190px; height: 20px'></span>";
+    let html = format!(
+        "<!DOCTYPE html><html><head><style>body {{ margin: 0 }}</style></head><body>\
+         <div id=mc style='width: 420px; height: 50px; column-width: 200px; column-gap: 20px; \
+         line-height: 20px; font-size: 10px'>{}<span id=last style='display: inline-block; \
+         vertical-align: top; width: 20px; height: 20px'></span></div></body></html>",
+        line.repeat(4)
+    );
+    let mut doc = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(600, 400, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    let mc = doc.get_node(id(&doc, "#mc")).unwrap();
+    assert!(!mc.flags.is_inline_root());
+    let columns = mc.element_data().unwrap().multicol.as_deref().unwrap();
+    assert_eq!(columns.column_count, 3);
+    let (x, y, _, _) = rect(&doc, "#last");
+    assert_eq!((x, y), (440.0, 20.0));
+}

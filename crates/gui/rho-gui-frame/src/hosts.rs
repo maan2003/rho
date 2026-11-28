@@ -106,6 +106,19 @@ pub(crate) fn commands(frame: Frame) -> Vec<Command> {
     ]
 }
 
+impl Frame {
+    /// A pairing link from outside the window (a second rho-gui, the
+    /// desktop): asks the user what to call its host, and attaches it under
+    /// that name. Nothing attaches unless they answer.
+    pub fn ask_host_name(self, link: String) {
+        self.ask(Prompt::new(
+            "name this host:",
+            |_| Vec::new(),
+            move |frame, name, _| attach(frame, &format!("{}={link}", name.trim())),
+        ));
+    }
+}
+
 /// `lab=local` and the like: attaches it, or says why the line is not a
 /// host.
 fn attach(frame: Frame, spec: &str) {
