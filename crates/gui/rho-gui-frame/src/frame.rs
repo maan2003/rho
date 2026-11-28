@@ -10,7 +10,7 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
@@ -275,6 +275,16 @@ impl Frame {
         });
         self.keep_heres();
         self.keep_place();
+    }
+
+    /// The user is back after `away` without input anywhere on the device:
+    /// after a cold return the desk is on screen (`desk.a cold return
+    /// opens the desk`), as after a cold start.
+    pub fn returned(&self, away: std::time::Duration) {
+        let away = SignedDuration::try_from(away).unwrap_or(SignedDuration::MAX);
+        if place::is_cold(away) && self.here().is_none_or(|here| here.kind() != DESK) {
+            self.open(Address::new(DESK, ""));
+        }
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
