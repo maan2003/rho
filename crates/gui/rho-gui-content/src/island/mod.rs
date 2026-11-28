@@ -88,7 +88,7 @@ pub struct IslandLook {
 impl IslandLook {
     /// `fonts` and the user's `family` and `weight` are the window's;
     /// `tokens` are rho's design tokens as CSS custom properties on
-    /// `:root` (`rho_gui_frame::TOKENS`), the colours, text size and row
+    /// `:root` (`rho_gui_frame::Theme::tokens`), the colours, text size and row
     /// the look is built from.
     pub fn new(fonts: FontContext, family: &str, weight: u16, tokens: &str) -> Self {
         let family = family.replace(['"', '\\'], "");

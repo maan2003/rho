@@ -5,6 +5,7 @@
 mod application;
 mod fonts;
 mod renderer;
+mod settings;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -19,7 +20,7 @@ use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use futures::channel::oneshot;
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
-use rho_gui_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
+use rho_gui_frame::{Address, DESK, FrameView, Start, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
@@ -171,8 +172,14 @@ fn run() -> Result<()> {
     });
     QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
     let renderer = renderer::choose()?;
-    let (font_ctx, font) = fonts::load()?;
-    let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
+    let settings = settings::load()?;
+    let (font_ctx, font) = fonts::load(&settings)?;
+    let look = IslandLook::new(
+        font_ctx.clone(),
+        &font.family,
+        font.weight,
+        settings.theme.tokens(),
+    );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
     START.with(|start| {
@@ -188,6 +195,7 @@ fn run() -> Result<()> {
             hosts,
             first: Address::new(DESK, ""),
             font,
+            theme: settings.theme,
         })
     });
     // Wayland compositors find the launcher icon by matching the app_id

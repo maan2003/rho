@@ -1,4 +1,4 @@
-/* The frame's rules, in the tokens of tokens.css. */
+/* The frame's rules, in the theme's tokens (theme.rs). */
 html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surface); }
 .frame {
   position: relative;

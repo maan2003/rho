@@ -45,6 +45,9 @@ rho-gui-raw.workspace = true
 rho-iroh-auth.workspace = true
 rho-journal.workspace = true
 rustls.workspace = true
+serde.workspace = true
+# The settings file is JSON with comments, as gui1 wrote it.
+serde_json_lenient.workspace = true
 # unprefixed_malloc routes C-library allocations (freetype, fontconfig,
 # drivers) through jemalloc too; profiling stays inert until MALLOC_CONF
 # turns it on.
@@ -56,6 +59,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [features]
 # Blitz prints how long each style, layout and paint pass took, to

@@ -182,6 +182,7 @@ fn main() -> anyhow::Result<()> {
                 family: "Rho Font".into(),
                 weight: 400,
             },
+            theme: rho_gui_frame::Theme::OkSolarP3,
         })
     });
     let window = WindowAttributes::default()
