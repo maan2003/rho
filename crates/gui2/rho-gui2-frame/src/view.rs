@@ -45,8 +45,10 @@ pub fn FrameView() -> Element {
             }
         }
     };
+    let css = use_hook(|| frame.css());
     rsx! {
         style { {CSS} }
+        style { {css} }
         div {
             class,
             tabindex: 0,
@@ -92,9 +94,19 @@ fn ScreenSlot(address: Address) -> Element {
         behaviour: CopyValue::new(Behaviour::default()),
         shown: shown.into(),
     });
-    use_hook(move || frame.mounted(here));
+    // After the first render, so the frame's view that reads the screen
+    // in view is not written to while it draws.
+    use_effect(move || frame.mounted(here));
     let gone = address.clone();
     use_drop(move || frame.unmounted(&gone));
+    // In `NOR` the keys are the window's: whenever the screen in view
+    // leaves `INS` (`escape`, or the screen itself after a send), the
+    // focus goes back from what typed to the frame.
+    use_effect(move || {
+        if shown() && (here.mode)() == Mode::Normal {
+            frame.refocus();
+        }
+    });
     let screen = frame.screen_of(&address);
     rsx! {
         div { class: if shown() { "screen" } else { "screen hidden" },

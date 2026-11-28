@@ -41,6 +41,16 @@ pub struct Start {
     pub hosts: Vec<HostSpec>,
     /// The place in view at first.
     pub first: Address,
+    /// The user's font.
+    pub font: Font,
+}
+
+/// The font everything is set in: the family the user chose, at the
+/// weight they read it at. The binary loads the faces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Font {
+    pub family: String,
+    pub weight: u16,
 }
 
 /// A host as the frame shows it.
@@ -59,6 +69,7 @@ struct Shared {
     db: rho_db::RhoDb,
     runtime: tokio::runtime::Handle,
     root: Option<Rc<MountedData>>,
+    font: Font,
 }
 
 /// The prompt while it is open.
@@ -80,6 +91,9 @@ pub struct Frame {
     asking: Signal<Option<Asking>>,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
+    /// Bumped when a screen mounts or unmounts, so what reads the screen
+    /// in view (the mode word) follows.
+    screens: Signal<u64>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     shared: CopyValue<RefCell<Shared>>,
@@ -99,6 +113,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             asking: Signal::new(None),
             hosts: Signal::new(Vec::new()),
             armed: Signal::new(false),
+            screens: Signal::new(0),
             attention: Signal::new(attention),
             shared: CopyValue::new(RefCell::new(Shared {
                 systems: Vec::new(),
@@ -108,6 +123,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 db: start.db,
                 runtime: start.runtime,
                 root: None,
+                font: start.font,
             })),
         };
         provide_context(frame);
@@ -380,6 +396,7 @@ impl Frame {
     }
 
     fn current(&self) -> Option<Here> {
+        let _ = (self.screens)();
         let here = self.here()?;
         self.shared.read().borrow().screens.get(&here).copied()
     }
@@ -407,8 +424,30 @@ impl Frame {
         self.shared.read().borrow_mut().screens.remove(address);
     }
 
+    /// The window's root is in the document: it takes the keys, as it
+    /// does whenever nothing that types holds them. Until it is focused
+    /// they go to the document element, past the frame.
     pub(crate) fn rooted(&self, root: Rc<MountedData>) {
         self.shared.read().borrow_mut().root = Some(root);
+        self.refocus();
+    }
+
+    /// The rules the document is drawn with: the font, then every
+    /// system's.
+    pub(crate) fn css(&self) -> String {
+        let shared = self.shared.read();
+        let shared = shared.borrow();
+        let font = &shared.font;
+        let mut css = format!(
+            ".frame {{ font-family: \"{}\", \"Rho Font\", sans-serif; font-weight: {}; }}\n",
+            font.family.replace('"', ""),
+            font.weight
+        );
+        for system in &shared.systems {
+            css.push_str(system.css());
+            css.push('\n');
+        }
+        css
     }
 
     pub(crate) fn asking(&self) -> Option<Asking> {
@@ -420,7 +459,7 @@ impl Frame {
     }
 
     /// Puts the keys back on the window, off any element that types.
-    fn refocus(&self) {
+    pub(crate) fn refocus(&self) {
         let root = self.shared.read().borrow().root.clone();
         if let Some(root) = root {
             spawn(async move {
@@ -454,6 +493,9 @@ impl Frame {
 
     /// A key reached the window's root.
     pub(crate) fn keydown(&self, event: &Event<KeyboardData>) {
+        // What a slow key is measured from
+        // (`RUST_LOG=rho_gui2_frame::keys=trace`).
+        tracing::trace!(target: "rho_gui2_frame::keys", key = ?event.key(), "key");
         if self.asking.peek().is_some() {
             self.prompt_key(event);
             event.prevent_default();
@@ -513,7 +555,6 @@ impl Frame {
                     let mut mode = here.mode;
                     mode.set(Mode::Normal);
                 }
-                self.refocus();
             }
         }
         event.prevent_default();
