@@ -1,0 +1,673 @@
+//! Where a slow frame goes.
+//!
+//! Always on and bounded: what Blitz's shell measures of each frame
+//! (resolving the document, then painting it, and how long since the
+//! event or poll that asked for it) and of the work between frames (each
+//! window event, each poll of the Dioxus document), and a rolling CPU
+//! profile of the last seconds. They cost little and are what a report
+//! from the user's own device is made of. The command `upload performance
+//! report` sends a snapshot of them to an attached host, which stores it
+//! in its state directory. `--cpu-profile FILE` writes one whole run to a
+//! file instead, for a rig.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use base64::Engine as _;
+use blitz_shell::timing::{FrameTiming, WorkKind, WorkTiming};
+use dioxus_native::prelude::spawn;
+use rho_gui_frame::{Command, Frame, ScreenProps, Spelling, System};
+
+/// Seconds a rolling segment covers before the next starts.
+const ROLLING_PERIOD: Duration = Duration::from_secs(2);
+/// Disk the rolling profile may hold, and so the most a report carries.
+const ROLLING_BUDGET: u64 = 8 * 1024 * 1024;
+/// Segments a report takes: the newest, about half a minute.
+const SNAPSHOT_SEGMENTS: usize = 16;
+/// Samples a second while always on. A frame is milliseconds, so fewer
+/// would see one in ten; more costs the slow device the report is about.
+const PASSIVE_HZ: u64 = 250;
+/// Samples a second under `--cpu-profile`, on a rig.
+const RIG_HZ: u64 = 1000;
+/// The newest frames and pieces of work a report carries.
+const KEPT_FRAMES: usize = 8192;
+const KEPT_WORK: usize = 8192;
+
+static STARTED: OnceLock<Instant> = OnceLock::new();
+static RECORD: Mutex<Record> = Mutex::new(Record {
+    frames: VecDeque::new(),
+    frames_pushed: 0,
+    work: VecDeque::new(),
+    work_pushed: 0,
+    keep_all: false,
+    tid: None,
+});
+/// The rolling CPU profile, which a report takes the newest of.
+static ROLLING: Mutex<Option<Rolling>> = Mutex::new(None);
+
+/// What the shell said, newest last.
+struct Record {
+    frames: VecDeque<FrameTiming>,
+    /// How many frames were ever recorded, against those kept: a total
+    /// over an unknown window misleads.
+    frames_pushed: u64,
+    work: VecDeque<WorkTiming>,
+    work_pushed: u64,
+    /// A rig keeps the whole run.
+    keep_all: bool,
+    /// The thread the shell measures on, so its spans land on its CPU
+    /// samples.
+    tid: Option<u64>,
+}
+
+impl Record {
+    fn push_frame(&mut self, frame: FrameTiming) {
+        self.tid.get_or_insert_with(rho_profiling::current_tid);
+        if !self.keep_all && self.frames.len() == KEPT_FRAMES {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+        self.frames_pushed += 1;
+    }
+
+    fn push_work(&mut self, work: WorkTiming) {
+        if !self.keep_all && self.work.len() == KEPT_WORK {
+            self.work.pop_front();
+        }
+        self.work.push_back(work);
+        self.work_pushed += 1;
+    }
+}
+
+struct Observer;
+
+impl blitz_shell::timing::Observer for Observer {
+    fn frame(&self, frame: &FrameTiming) {
+        RECORD.lock().unwrap().push_frame(*frame);
+    }
+
+    fn work(&self, work: &WorkTiming) {
+        RECORD.lock().unwrap().push_work(*work);
+    }
+}
+
+struct Rolling {
+    profiler: rho_profiling::CpuProfiler,
+    _directory: tempfile::TempDir,
+}
+
+/// The measuring, from [`start`] until the window is gone.
+pub struct Running {
+    /// `--cpu-profile`'s, which holds the one Dial9 recorder a process
+    /// has; the rolling profile runs only without it.
+    rig: Option<rho_profiling::CpuProfiler>,
+}
+
+/// Starts measuring, before the window opens.
+pub fn start(cpu_profile: Option<PathBuf>) -> Result<Running> {
+    STARTED.get_or_init(Instant::now);
+    let rig = match cpu_profile {
+        Some(path) => {
+            RECORD.lock().unwrap().keep_all = true;
+            Some(rho_profiling::CpuProfiler::start_at(path, RIG_HZ)?)
+        }
+        None => {
+            match start_rolling() {
+                Ok(rolling) => *ROLLING.lock().unwrap() = Some(rolling),
+                Err(error) => tracing::warn!(%error, "the rolling GUI CPU profile is unavailable"),
+            }
+            None
+        }
+    };
+    blitz_shell::timing::observe(Observer);
+    Ok(Running { rig })
+}
+
+fn start_rolling() -> Result<Rolling> {
+    let directory = tempfile::Builder::new().prefix("rho-gui-cpu-").tempdir()?;
+    let profiler = rho_profiling::CpuProfiler::start_rolling(
+        directory.path(),
+        ROLLING_PERIOD,
+        ROLLING_BUDGET,
+        PASSIVE_HZ,
+    )?;
+    Ok(Rolling {
+        profiler,
+        _directory: directory,
+    })
+}
+
+impl Running {
+    /// Stops the profile, once the window is gone: a rig's is written,
+    /// with the frames on its timeline and as JSON beside it.
+    pub fn finish(self) -> Result<()> {
+        if let Some(rolling) = ROLLING.lock().unwrap().take() {
+            rolling
+                .profiler
+                .shutdown()
+                .context("stop the rolling GUI CPU profile")?;
+        }
+        let Some(cpu) = self.rig else {
+            return Ok(());
+        };
+        let started = *STARTED.get_or_init(Instant::now);
+        let (frames, work, tid) = {
+            let record = RECORD.lock().unwrap();
+            (
+                Vec::from(record.frames.clone()),
+                Vec::from(record.work.clone()),
+                record.tid.unwrap_or_else(rho_profiling::current_tid),
+            )
+        };
+        let frames_path = rho_profiling::sidecar_path(cpu.path(), ".frames.json");
+        write_json(&frames_path, &frame_profile(&frames, started))?;
+        let cpu_path = cpu.finish_with_gui_spans(spans(&frames, &work, tid))?;
+        eprintln!(
+            "rho-gui: wrote CPU profile to {}, frames to {}",
+            cpu_path.display(),
+            frames_path.display()
+        );
+        Ok(())
+    }
+}
+
+/// The report: what the record and the rolling profile hold now, as JSON.
+fn snapshot() -> Result<Vec<u8>> {
+    let started = *STARTED.get_or_init(Instant::now);
+    let cpu_profile = ROLLING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|rolling| rolling.profiler.snapshot_segments(SNAPSHOT_SEGMENTS))
+        .transpose()?
+        .map(|segments| CpuProfileSnapshot {
+            sampling_hz: PASSIVE_HZ,
+            tail_unsealed: segments.tail_unsealed,
+            format: "dial9-trace",
+            encoding: "base64; a segment starting with 1f8b is gzip",
+            segments: segments
+                .segments
+                .iter()
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                .collect(),
+        });
+    let (frames, frames_pushed, work, work_pushed) = {
+        let record = RECORD.lock().unwrap();
+        (
+            record
+                .frames
+                .iter()
+                .map(|frame| frame_record(frame, started))
+                .collect(),
+            record.frames_pushed,
+            record
+                .work
+                .iter()
+                .map(|work| work_record(work, started))
+                .collect(),
+            record.work_pushed,
+        )
+    };
+    let snapshot = Snapshot {
+        schema: "rho-gui-telemetry",
+        version: 4,
+        captured_unix_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+        build: BuildInfo {
+            version: env!("CARGO_PKG_VERSION"),
+            debug_assertions: cfg!(debug_assertions),
+            arch: std::env::consts::ARCH,
+            os: std::env::consts::OS,
+        },
+        uptime_ms: ms(started.elapsed()),
+        executable: std::env::current_exe()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        maps: std::fs::read_to_string("/proc/self/maps").unwrap_or_default(),
+        cpu_profile,
+        frames,
+        frames_pushed,
+        work,
+        work_pushed,
+    };
+    serde_json::to_vec(&snapshot).context("encode the performance snapshot")
+}
+
+#[derive(serde::Serialize)]
+struct Snapshot {
+    schema: &'static str,
+    /// 4: Blitz's frames and work; 3 and before were GPUI's rings.
+    version: u32,
+    captured_unix_ms: u64,
+    build: BuildInfo,
+    uptime_ms: f64,
+    executable: String,
+    /// `/proc/self/maps`: what symbolizes the profile's addresses against
+    /// the build's debug info when the device could not.
+    maps: String,
+    cpu_profile: Option<CpuProfileSnapshot>,
+    frames: Vec<FrameRecord>,
+    frames_pushed: u64,
+    work: Vec<WorkRecord>,
+    work_pushed: u64,
+}
+
+#[derive(serde::Serialize)]
+struct BuildInfo {
+    version: &'static str,
+    debug_assertions: bool,
+    arch: &'static str,
+    os: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct CpuProfileSnapshot {
+    sampling_hz: u64,
+    tail_unsealed: bool,
+    format: &'static str,
+    encoding: &'static str,
+    segments: Vec<String>,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct FrameRecord {
+    /// Since rho-gui started.
+    at_ms: f64,
+    /// From the event or poll that asked for the frame to its end; none
+    /// for a frame the windowing system asked for alone.
+    latency_ms: Option<f64>,
+    /// Styles and layout.
+    resolve_ms: f64,
+    paint_ms: f64,
+    /// A hidden window, or a document waiting on a resource, only resolves.
+    painted: bool,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct WorkRecord {
+    at_ms: f64,
+    ms: f64,
+    /// `event` or `poll`.
+    kind: &'static str,
+}
+
+fn frame_record(frame: &FrameTiming, started: Instant) -> FrameRecord {
+    FrameRecord {
+        at_ms: ms(frame.start.saturating_duration_since(started)),
+        latency_ms: frame
+            .requested
+            .map(|requested| ms(frame.end.saturating_duration_since(requested))),
+        resolve_ms: ms(frame.resolved.saturating_duration_since(frame.start)),
+        paint_ms: ms(frame.end.saturating_duration_since(frame.resolved)),
+        painted: frame.painted,
+    }
+}
+
+fn work_record(work: &WorkTiming, started: Instant) -> WorkRecord {
+    WorkRecord {
+        at_ms: ms(work.start.saturating_duration_since(started)),
+        ms: ms(work.end.saturating_duration_since(work.start)),
+        kind: match work.kind {
+            WorkKind::Event => "event",
+            WorkKind::Poll => "poll",
+        },
+    }
+}
+
+/// A rig's frames, as JSON beside its CPU profile.
+#[derive(serde::Serialize)]
+struct FrameProfile {
+    frame_count: usize,
+    /// Frames whose resolve and paint took longer than a 60 Hz frame.
+    over_16ms: usize,
+    latency_ms: Distribution,
+    resolve_ms: Distribution,
+    paint_ms: Distribution,
+    frames: Vec<FrameRecord>,
+}
+
+#[derive(serde::Serialize, Default, Debug, PartialEq)]
+struct Distribution {
+    p50: f64,
+    p90: f64,
+    p99: f64,
+    max: f64,
+}
+
+fn frame_profile(frames: &[FrameTiming], started: Instant) -> FrameProfile {
+    let records: Vec<FrameRecord> = frames
+        .iter()
+        .map(|frame| frame_record(frame, started))
+        .collect();
+    FrameProfile {
+        frame_count: records.len(),
+        over_16ms: records
+            .iter()
+            .filter(|frame| frame.resolve_ms + frame.paint_ms > 16.0)
+            .count(),
+        latency_ms: distribution(records.iter().filter_map(|frame| frame.latency_ms)),
+        resolve_ms: distribution(records.iter().map(|frame| frame.resolve_ms)),
+        paint_ms: distribution(records.iter().map(|frame| frame.paint_ms)),
+        frames: records,
+    }
+}
+
+fn distribution(values: impl Iterator<Item = f64>) -> Distribution {
+    let mut values: Vec<f64> = values.collect();
+    if values.is_empty() {
+        return Distribution::default();
+    }
+    values.sort_by(f64::total_cmp);
+    let at = |fraction: f64| values[((values.len() - 1) as f64 * fraction).round() as usize];
+    Distribution {
+        p50: at(0.5),
+        p90: at(0.9),
+        p99: at(0.99),
+        max: values[values.len() - 1],
+    }
+}
+
+/// The frames and the work between them on the CPU timeline. Work
+/// carries the number of the frame it came before.
+fn spans(frames: &[FrameTiming], work: &[WorkTiming], tid: u64) -> Vec<rho_profiling::GuiSpan> {
+    use rho_profiling::{GuiSpan, GuiSpanKind};
+    let mut spans = Vec::with_capacity(frames.len() * 3 + work.len());
+    for (number, frame) in frames.iter().enumerate() {
+        let span = |kind, start, end| GuiSpan {
+            kind,
+            start,
+            end,
+            tid,
+            frame: number as u64,
+        };
+        if let Some(requested) = frame.requested {
+            spans.push(span(GuiSpanKind::Latency, requested, frame.end));
+        }
+        spans.push(span(GuiSpanKind::Resolve, frame.start, frame.resolved));
+        if frame.painted {
+            spans.push(span(GuiSpanKind::Paint, frame.resolved, frame.end));
+        }
+    }
+    for work in work {
+        let next_frame = frames.partition_point(|frame| frame.start < work.start);
+        spans.push(GuiSpan {
+            kind: match work.kind {
+                WorkKind::Event => GuiSpanKind::Event,
+                WorkKind::Poll => GuiSpanKind::Poll,
+            },
+            start: work.start,
+            end: work.end,
+            tid,
+            frame: next_frame as u64,
+        });
+    }
+    spans
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let file = std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
+    serde_json::to_writer_pretty(std::io::BufWriter::new(file), value)
+        .with_context(|| format!("write {}", path.display()))
+}
+
+pub static UPLOAD_PERFORMANCE_REPORT: Spelling = Spelling {
+    name: "upload performance report",
+    aliases: &[
+        ("slow", 7),
+        ("lag", 7),
+        ("report performance", 9),
+        ("profile", 6),
+        ("bug report", 4),
+    ],
+    argument: None,
+};
+
+/// The command that sends a report; it owns no places.
+struct Telemetry;
+
+pub fn make(_frame: Frame) -> Rc<dyn System> {
+    Rc::new(Telemetry)
+}
+
+impl System for Telemetry {
+    fn kinds(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn screen(
+        &self,
+        _address: &rho_gui_frame::Address,
+    ) -> Option<dioxus_native::prelude::Component<ScreenProps>> {
+        None
+    }
+
+    fn commands(&self, _frame: Frame) -> Vec<Command> {
+        vec![Command::new(&UPLOAD_PERFORMANCE_REPORT, |frame, _, _| {
+            upload(frame)
+        })]
+    }
+}
+
+/// Sends a report to the first attached host. The report is taken and
+/// sent off the window's thread: it is the window being slow that it is
+/// about.
+fn upload(frame: Frame) {
+    let Some((name, link)) = frame
+        .hosts()
+        .into_iter()
+        .find_map(|host| Some((host.name, frame.link(host.id)?)))
+    else {
+        return frame.echo("performance report: no host is attached");
+    };
+    frame.echo(format!("uploading a performance report to {name}…"));
+    let sent = frame.runtime().spawn(async move {
+        let snapshot = snapshot()?;
+        let kib = snapshot.len() / 1024;
+        let path = link.upload_gui_telemetry(snapshot).await?;
+        anyhow::Ok((kib, path))
+    });
+    spawn(async move {
+        match sent.await {
+            Ok(Ok((kib, path))) => frame.echo(format!(
+                "performance report ({kib} KiB) stored on {name} at {path}"
+            )),
+            Ok(Err(error)) => frame.echo(format!("performance report to {name} failed: {error:#}")),
+            Err(_) => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_frame_reads_as_its_stages_and_the_wait_since_it_was_asked_for() {
+        let t = Instant::now();
+        let frame = FrameTiming {
+            requested: Some(at(t, 100)),
+            start: at(t, 104),
+            resolved: at(t, 110),
+            end: at(t, 113),
+            painted: true,
+        };
+        assert_eq!(
+            frame_record(&frame, t),
+            FrameRecord {
+                at_ms: 104.0,
+                latency_ms: Some(13.0),
+                resolve_ms: 6.0,
+                paint_ms: 3.0,
+                painted: true,
+            }
+        );
+    }
+
+    #[test]
+    fn work_lands_on_the_frame_it_came_before_and_an_unpainted_frame_has_no_paint() {
+        let t = Instant::now();
+        let frames = [
+            FrameTiming {
+                requested: None,
+                start: at(t, 10),
+                resolved: at(t, 12),
+                end: at(t, 15),
+                painted: true,
+            },
+            FrameTiming {
+                requested: Some(at(t, 20)),
+                start: at(t, 30),
+                resolved: at(t, 31),
+                end: at(t, 31),
+                painted: false,
+            },
+        ];
+        let work = [
+            WorkTiming {
+                kind: WorkKind::Event,
+                start: at(t, 20),
+                end: at(t, 22),
+            },
+            WorkTiming {
+                kind: WorkKind::Poll,
+                start: at(t, 40),
+                end: at(t, 41),
+            },
+        ];
+        let spans: Vec<_> = spans(&frames, &work, 9)
+            .into_iter()
+            .map(|span| (span.kind, span.frame, ms(span.end - span.start), span.tid))
+            .collect();
+        use rho_profiling::GuiSpanKind::*;
+        assert_eq!(
+            spans,
+            [
+                (Resolve, 0, 2.0, 9),
+                (Paint, 0, 3.0, 9),
+                (Latency, 1, 11.0, 9),
+                (Resolve, 1, 1.0, 9),
+                (Event, 1, 2.0, 9),
+                (Poll, 2, 1.0, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_report_keeps_the_newest_and_counts_them_all() {
+        let t = Instant::now();
+        let mut record = Record {
+            frames: VecDeque::new(),
+            frames_pushed: 0,
+            work: VecDeque::new(),
+            work_pushed: 0,
+            keep_all: false,
+            tid: None,
+        };
+        for n in 0..KEPT_FRAMES as u64 + 2 {
+            record.push_frame(FrameTiming {
+                requested: None,
+                start: at(t, n),
+                resolved: at(t, n),
+                end: at(t, n),
+                painted: true,
+            });
+        }
+        assert_eq!(record.frames.len(), KEPT_FRAMES);
+        assert_eq!(record.frames_pushed, KEPT_FRAMES as u64 + 2);
+        assert_eq!(record.frames.front().unwrap().start, at(t, 2));
+        record.keep_all = true;
+        record.push_frame(*record.frames.back().unwrap());
+        assert_eq!(record.frames.len(), KEPT_FRAMES + 1);
+    }
+
+    #[test]
+    fn a_distribution_reads_its_percentiles_from_the_sorted_values() {
+        let values = (1..=100).rev().map(f64::from);
+        assert_eq!(
+            distribution(values),
+            Distribution {
+                p50: 51.0,
+                p90: 90.0,
+                p99: 99.0,
+                max: 100.0,
+            }
+        );
+    }
+
+    /// The report as a host stores it: the frames the shell reported and
+    /// the rolling profile's newest segments, which decode as Dial9.
+    #[test]
+    fn a_report_carries_the_frames_and_the_rolling_profile() {
+        use blitz_shell::timing::Observer as _;
+        let running = start(None).unwrap();
+        let t = Instant::now();
+        Observer.frame(&FrameTiming {
+            requested: Some(t),
+            start: at(t, 1),
+            resolved: at(t, 3),
+            end: at(t, 7),
+            painted: true,
+        });
+        Observer.work(&WorkTiming {
+            kind: WorkKind::Poll,
+            start: t,
+            end: at(t, 1),
+        });
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline {
+            std::hint::black_box((1..1000).sum::<u64>());
+        }
+        let report: serde_json::Value = serde_json::from_slice(&snapshot().unwrap()).unwrap();
+        running.finish().unwrap();
+        assert_eq!(report["schema"], "rho-gui-telemetry");
+        assert_eq!(report["version"], 4);
+        let frames = report["frames"].as_array().unwrap();
+        let frame = frames.last().unwrap();
+        assert_eq!(
+            (
+                &frame["latency_ms"],
+                &frame["resolve_ms"],
+                &frame["paint_ms"]
+            ),
+            (
+                &serde_json::json!(7.0),
+                &serde_json::json!(2.0),
+                &serde_json::json!(4.0)
+            )
+        );
+        assert_eq!(
+            report["work"].as_array().unwrap().last().unwrap()["kind"],
+            "poll"
+        );
+        let segments = report["cpu_profile"]["segments"].as_array().unwrap();
+        assert!(!segments.is_empty(), "no CPU profile in the report");
+        for segment in segments {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(segment.as_str().unwrap())
+                .unwrap();
+            let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+                let mut raw = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut raw)
+                    .unwrap();
+                raw
+            } else {
+                bytes
+            };
+            assert!(dial9_trace_format::decoder::Decoder::new(&bytes).is_some());
+        }
+    }
+}

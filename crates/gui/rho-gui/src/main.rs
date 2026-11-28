@@ -6,6 +6,7 @@ mod application;
 mod fonts;
 mod renderer;
 mod settings;
+mod telemetry;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -47,6 +48,12 @@ struct Args {
     /// one.
     #[arg(value_name = "LINK")]
     link: Option<String>,
+
+    /// Write a Dial9 CPU profile of the whole run on exit, with each frame's
+    /// resolve and paint and the events and polls between frames on its
+    /// timeline, and the frames as JSON beside it.
+    #[arg(long, value_name = "FILE")]
+    cpu_profile: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -171,6 +178,7 @@ fn run() -> Result<()> {
         let _ = quit.send(signal);
     });
     QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
+    let telemetry = telemetry::start(args.cpu_profile.clone())?;
     let renderer = renderer::choose()?;
     let settings = settings::load()?;
     let (font_ctx, font) = fonts::load(&settings)?;
@@ -191,6 +199,7 @@ fn run() -> Result<()> {
                 rho_gui_desk::make,
                 rho_gui_raw::make,
                 rho_gui_notes::make,
+                telemetry::make,
             ],
             hosts,
             first: Address::new(DESK, ""),
@@ -222,6 +231,9 @@ fn run() -> Result<()> {
     rho_agent_hosts::connection::close();
     rho_journal::flush();
     rho_agents_client::cache::close();
+    if let Err(error) = telemetry.finish() {
+        eprintln!("rho-gui: {error:#}");
+    }
     // The window is gone and everything it ran has written what it keeps.
     // Settled, the file opens at once on the next start instead of being
     // repaired as after a crash. Its write lock is never let go, so
