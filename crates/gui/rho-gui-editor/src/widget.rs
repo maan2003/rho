@@ -112,6 +112,14 @@ impl Core {
         self.dom_focused
     }
 
+    /// The element left the page, which tells its widget nothing: it no
+    /// longer holds the focus, so a later [`crate::TextEditor::type_ahead`]
+    /// types again.
+    pub(crate) fn unmounted(&mut self) {
+        self.dom_focused = false;
+        self.sync_focus();
+    }
+
     /// Types `text` in at the carets, as a paste would.
     pub(crate) fn type_in(&mut self, text: String) -> bool {
         let response = self

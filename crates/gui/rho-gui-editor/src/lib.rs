@@ -283,6 +283,19 @@ pub fn Editor(props: EditorProps) -> Element {
         Height::Fill => None,
     };
     let style = format!("display: block; {}", height.unwrap_or_default());
+    // An editor may outlive its element, shown again later (a private
+    // reply under a message): the next element takes the focus anew.
+    {
+        let core = editor.core;
+        use_drop(move || {
+            if let Ok(mut mounted) = mounted.try_write() {
+                *mounted = None;
+            }
+            if let Ok(core) = core.try_read() {
+                core.borrow_mut().unmounted();
+            }
+        });
+    }
     // Blitz takes the widget out of the attribute once, as the element
     // mounts.
     let widget = use_hook(|| CustomWidgetAttr::new(EditorWidget::new(editor.core.read().clone())));
