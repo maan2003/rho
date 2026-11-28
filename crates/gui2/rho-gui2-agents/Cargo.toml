@@ -21,9 +21,11 @@ rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
+rho-desktop-client = { workspace = true, features = ["client"] }
 rho-gui2-editor = { path = "../rho-gui2-editor" }
 rho-gui2-frame.workspace = true
 rho-shell-view = { workspace = true, features = ["client"] }
+rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 

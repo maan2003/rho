@@ -17,6 +17,7 @@ mod naming;
 mod screen;
 mod shell;
 mod steer;
+mod tools;
 mod transcript;
 mod worksets;
 
@@ -140,6 +141,7 @@ impl System for Agents {
     fn commands(&self, frame: Frame) -> Vec<Command> {
         let mut commands = worksets::commands();
         commands.extend(shell::commands(frame, self.model));
+        commands.extend(tools::commands(frame, self.model));
         commands.extend(steer::commands(frame, self.model));
         commands.extend(asks::commands(frame, self.model));
         commands

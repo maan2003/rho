@@ -1,0 +1,180 @@
+//! A workset's terminals and desktops, opened from wherever the workset
+//! is in view (`agents.Agent`, `flow Open a tool`). The screens are
+//! gui2-raw's, at `agent:<id>/term/<n>` and `agent:<id>/desktop/<name>`;
+//! this only says which one. A tool is the workset's, whichever of its
+//! agents started it.
+
+use std::rc::Rc;
+
+use dioxus_native::prelude::*;
+use rho_agent_types::AgentId;
+use rho_agents_client::address::AgentAddress;
+use rho_agents_client::map::AgentMap;
+use rho_agents_client::steering::NOT_ATTACHED;
+use rho_agents_client::work_name::tool_title;
+use rho_dealer::Addressed as _;
+use rho_desktop_client::stream::Desktops;
+use rho_gui2_frame::{Answer, Command, Frame, Prompt, Spelling, Target};
+use rho_terminal::channel::TerminalPick;
+
+use crate::model::Model;
+use crate::steer::{self, Ask, Then, answered};
+
+pub static OPEN_TERMINAL: Spelling = Spelling {
+    name: "open terminal",
+    aliases: &[("terminal", 9), ("term", 8), ("console", 5)],
+    argument: Some("workset"),
+};
+
+pub static NEW_TERMINAL: Spelling = Spelling {
+    name: "new terminal",
+    aliases: &[("another terminal", 8), ("start terminal", 7)],
+    argument: Some("workset"),
+};
+
+pub static OPEN_DESKTOP: Spelling = Spelling {
+    name: "open desktop",
+    aliases: &[("desktop", 9), ("screen", 6), ("browser window", 4)],
+    argument: Some("workset"),
+};
+
+/// `open terminal`, `new terminal` and `open desktop`, on the workset in
+/// context.
+pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
+    let here = Rc::new(steer::here(frame, model));
+    let row = steer::with_names(frame, model, |names| match &here.work {
+        rho_chat::work::Target::One(lead) => Target::Here(names.work_name(*lead).work()),
+        _ => Target::Pick("workset"),
+    });
+    let command = |spelling: &'static Spelling, then: Then| {
+        let here = here.clone();
+        Command::new(spelling, move |frame, _, named| {
+            steer::choose(frame, model, &here.work, Ask::Workset, named, then.clone())
+        })
+        .target(row.clone())
+    };
+    vec![
+        command(
+            &OPEN_TERMINAL,
+            steer::reached(model, Rc::new(move |frame, agent| terminal(frame, model, agent, false))),
+        ),
+        command(
+            &NEW_TERMINAL,
+            steer::reached(model, Rc::new(move |frame, agent| terminal(frame, model, agent, true))),
+        ),
+        command(&OPEN_DESKTOP, Rc::new(move |frame, agent| desktop(frame, model, agent))),
+    ]
+}
+
+/// The agent the host says runs a tool, when it is of `agent`'s workset.
+fn workset_owner(map: &AgentMap, agent: AgentId, encoded: &str) -> Option<AgentId> {
+    let owner = AgentId::from_encoded(encoded).ok()?;
+    let same = map.host_of_agent(owner)? == map.host_of_agent(agent)?
+        && map.agent_workset(owner)? == map.agent_workset(agent)?;
+    same.then_some(owner)
+}
+
+/// Opens a terminal of the agent's workset: with `new` a fresh one under
+/// the agent; else the one that runs, asking which when several do, and
+/// starting one when none does.
+fn terminal(frame: Frame, model: Model, agent: AgentId, new: bool) {
+    let Some(link) = model.host_link(agent) else {
+        frame.echo(NOT_ATTACHED);
+        return;
+    };
+    answered(frame, rho_terminal::channel::list(&link, None), move |running| {
+        let running = match running {
+            Ok(running) => running,
+            Err(error) => return frame.echo(format!("terminal: {error:#}")),
+        };
+        let in_workset = {
+            let map = model.map.peek();
+            running
+                .into_iter()
+                .filter_map(|info| Some((workset_owner(&map, agent, &info.agent)?, info)))
+                .collect()
+        };
+        match rho_terminal::channel::pick_terminal(agent, in_workset, new) {
+            TerminalPick::Start(terminal) => {
+                frame.open(AgentAddress::terminal(agent, terminal).address())
+            }
+            TerminalPick::Open(owner, terminal) => {
+                frame.open(AgentAddress::terminal(owner, terminal).address())
+            }
+            TerminalPick::Ask(running) => {
+                let tools = running
+                    .into_iter()
+                    .map(|(owner, info)| (AgentAddress::terminal(owner, info.terminal_id), info.title))
+                    .collect();
+                ask(frame, model, "terminal:", tools);
+            }
+        }
+    });
+}
+
+/// Opens the workset's one desktop, or asks which of its desktops.
+fn desktop(frame: Frame, model: Model, agent: AgentId) {
+    let desktops: Vec<(AgentAddress, String)> = {
+        let map = model.map.peek();
+        let published = frame.published::<Signal<Desktops>>();
+        let desktops = published.as_ref().map(|desktops| desktops.peek());
+        match (map.host_of_agent(agent), desktops.as_deref()) {
+            (Some(host), Some(desktops)) => desktops
+                .of_host(host)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|session| {
+                    let owner = workset_owner(&map, agent, &session.agent)?;
+                    AgentAddress::desktop(owner, session.name.clone())
+                })
+                .map(|at| (at, "desktop".to_owned()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    match desktops.as_slice() {
+        [] => frame.echo("the workset runs no desktop"),
+        [(desktop, _)] => frame.open(desktop.address()),
+        _ => ask(frame, model, "desktop:", desktops),
+    }
+}
+
+/// Asks which of several running tools to open: each by its title, with
+/// a word on what it shows.
+fn ask(frame: Frame, model: Model, question: &'static str, tools: Vec<(AgentAddress, String)>) {
+    let answers: Rc<Vec<Answer>> = Rc::new(steer::with_names(frame, model, |names| {
+        tools
+            .iter()
+            .enumerate()
+            .map(|(index, (at, word))| Answer {
+                text: tool_title(&names.work_name(at.agent).work(), &at.part),
+                word: word.clone(),
+                key: index.to_string(),
+            })
+            .collect()
+    }));
+    let offered = answers.clone();
+    frame.ask(Prompt::new(
+        question,
+        move |line| {
+            let needle = line.trim().to_lowercase();
+            offered
+                .iter()
+                .filter(|answer| {
+                    answer.text.to_lowercase().contains(&needle)
+                        || answer.word.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect()
+        },
+        move |frame, line, answer| {
+            let chosen = answer
+                .and_then(|answer| answer.key.parse::<usize>().ok())
+                .and_then(|index| tools.get(index));
+            match chosen {
+                Some((at, _)) => frame.open(at.address()),
+                None => frame.echo(format!("{question} none called {:?}", line.trim())),
+            }
+        },
+    ));
+}
