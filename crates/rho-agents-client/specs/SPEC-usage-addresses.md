@@ -3,7 +3,7 @@
 ## Record justification
 
 The address is spelled by `rho_agents_client::charts`, opened by each
-window's chart screen (rho-gui's agents system, rho-gui2's chart), and
+window's chart screen (rho-gui's agents system, rho-gui's chart), and
 kept as text by the frame in history, in ledger keys and in what the desk
 syncs to the user's other devices, so no one of them can own the format
 alone.

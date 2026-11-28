@@ -179,7 +179,7 @@ hold are Linked Specs beside the code (`agent-host/specs`,
   (`kinds`, `open`, `streams`, `rows`, `claims`, `name`, `seen`, `rooms`,
   `find`, `said`, `marks_moved`, `mutes_itself`) and builds `Surface`s
   (`title`, `editor`, `subject`, `rows`); `rho-gui` listed the systems
-  until it went on 2026-11-28 (`rho-gui2` lists its own). A system
+  until it went on 2026-11-28 (`rho-gui` lists its own). A system
   reaches the frame only through `FrameLink`.
 - Home is the list of rooms, since 2026-11-16: roots across hosts and
   notes about nothing, one row each with where it is and
