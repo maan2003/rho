@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let _entered = runtime.enter();
+    // Not entered, as rho-gui2 does not: the window's thread has no reactor.
     let db = rho_db::client::open_shared(&state)?;
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
