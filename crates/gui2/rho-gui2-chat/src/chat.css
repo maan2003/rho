@@ -16,10 +16,10 @@
   height: var(--row); line-height: var(--row);
   padding-left: 24px; border-left: 2px solid transparent;
   white-space: nowrap; overflow: hidden;
+  display: flex; gap: 2ch;
 }
 .chat-list .row.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .chat-list .row .name { color: var(--reading-text); }
-.chat-list .row .quiet { margin-left: 2ch; }
 
 /* thread: */
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
