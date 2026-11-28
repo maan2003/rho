@@ -17,7 +17,6 @@
 //! hosts it reaches and keeps their answers, and a chart observes it.
 
 mod accounts;
-mod address;
 mod commands;
 mod steer;
 mod surface;
@@ -27,7 +26,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use address::{AgentAddress, Part, Scope, ScopeAddress, WorksetAddress};
 pub use commands::SPELLINGS;
 use futures::StreamExt as _;
 use gpui::{
@@ -35,6 +33,7 @@ use gpui::{
 };
 use rho_agent_hosts::{HostId, HostStream, Hosts, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId, WorksetId};
+pub use rho_agents_client::address::{AgentAddress, Part, Scope, ScopeAddress, WorksetAddress};
 use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
 use rho_agents_client::protocol::worksets::Eval;
 use rho_agents_client::protocol::{AgentCostDistribution, GlobalUsage, QuotaHistory, QuotaSeries};
@@ -1535,4 +1534,24 @@ impl System for AgentsSystem {
 pub(super) struct ScopeName {
     pub workset: AgentId,
     pub shown: AgentId,
+}
+
+#[cfg(test)]
+mod address_tests {
+    use rho_chat::AgentRef;
+    use rho_dealer::Addressed as _;
+
+    use super::AgentAddress;
+
+    /// An agent's plain address is the one a thread names its
+    /// participants by.
+    #[test]
+    fn the_plain_form_is_the_participants_one() {
+        let agent =
+            rho_agent_types::AgentId::from_counter(7, &rho_agent_types::AgentIdDomain(7)).unwrap();
+        assert_eq!(
+            AgentAddress::transcript(agent).address(),
+            AgentRef(agent).address()
+        );
+    }
 }
