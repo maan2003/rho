@@ -41,8 +41,6 @@ const SCROLLBACK_LIMIT: usize = 8192;
 /// The size a terminal is dialed at; the first paint sends the real one.
 const DIAL_SIZE: (u16, u16) = (80, 24);
 
-const CSS: &str = include_str!("../raw.css");
-
 /// A terminal the host has attached: what it shows and the way to it.
 /// The screen component and its grid widget share it.
 pub struct Live {
@@ -284,7 +282,6 @@ pub fn TerminalPlace(
         heading = format!("{heading} · {osc}");
     }
     rsx! {
-        style { {CSS} }
         div { class: "raw",
             div { class: "raw-title", "{heading}" }
             div { class: "raw-surface", {body} }
