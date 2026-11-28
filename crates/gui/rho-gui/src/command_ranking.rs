@@ -12,6 +12,7 @@ fn every_spelling() -> Vec<&'static Spelling> {
         rho_gui_desk::SPELLINGS,
         rho_gui_notes::SPELLINGS,
         rho_gui_raw::SPELLINGS,
+        crate::telemetry::SPELLINGS,
     ]
     .concat()
 }

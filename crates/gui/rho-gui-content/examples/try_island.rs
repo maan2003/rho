@@ -19,7 +19,10 @@ use rho_gui_content::hints::hint_labels;
 use rho_gui_content::{Island, IslandHandle, IslandLook, Part, render_message, use_island};
 
 /// rho-gui-frame's design tokens, read from their one home.
-const TOKENS: &str = include_str!("../../rho-gui-frame/src/tokens.css");
+const TOKENS: &str = concat!(
+    include_str!("../../rho-gui-frame/src/tokens.css"),
+    include_str!("../../rho-gui-frame/src/themes/rho-oksolar-p3.css")
+);
 
 thread_local! {
     static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };

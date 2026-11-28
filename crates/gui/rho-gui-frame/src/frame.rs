@@ -21,7 +21,7 @@ use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Found, Make, System};
-use crate::{Address, Mode, place, ranking};
+use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
 pub const DESK: &str = "desk";
@@ -44,6 +44,8 @@ pub struct Start {
     pub first: Address,
     /// The user's font.
     pub font: Font,
+    /// The user's theme.
+    pub theme: Theme,
 }
 
 /// The font everything is set in: the family the user chose, at the
@@ -70,6 +72,7 @@ struct Shared {
     runtime: tokio::runtime::Handle,
     root: Option<Rc<MountedData>>,
     font: Font,
+    theme: Theme,
     /// The window's shell, for the clipboard; none in a test.
     shell: Option<crate::hosts::Shell>,
     /// Writes down where the user is, for the next start.
@@ -130,6 +133,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 runtime: start.runtime,
                 root: None,
                 font: start.font,
+                theme: start.theme,
                 shell: try_consume_context::<crate::hosts::Shell>(),
                 ran,
                 place,
@@ -588,6 +592,11 @@ impl Frame {
     pub(crate) fn rooted(&self, root: Rc<MountedData>) {
         self.shared.read().borrow_mut().root = Some(root);
         self.refocus();
+    }
+
+    /// The theme the window is drawn in.
+    pub fn theme(&self) -> Theme {
+        self.shared.read().borrow().theme
     }
 
     /// The rules the document is drawn with: the font, then every

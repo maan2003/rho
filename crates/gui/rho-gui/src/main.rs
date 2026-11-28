@@ -8,6 +8,8 @@ mod command_ranking;
 mod fonts;
 mod idle;
 mod renderer;
+mod settings;
+mod telemetry;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,7 +24,7 @@ use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use futures::channel::oneshot;
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
-use rho_gui_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
+use rho_gui_frame::{Address, DESK, FrameView, Start, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
@@ -49,6 +51,12 @@ struct Args {
     /// one.
     #[arg(value_name = "LINK")]
     link: Option<String>,
+
+    /// Write a Dial9 CPU profile of the whole run on exit, with each frame's
+    /// resolve and paint and the events and polls between frames on its
+    /// timeline, and the frames as JSON beside it.
+    #[arg(long, value_name = "FILE")]
+    cpu_profile: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -182,9 +190,16 @@ fn run() -> Result<()> {
         let _ = quit.send(signal);
     });
     QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
+    let telemetry = telemetry::start(args.cpu_profile.clone())?;
     let renderer = renderer::choose()?;
-    let (font_ctx, font) = fonts::load()?;
-    let look = IslandLook::new(font_ctx.clone(), &font.family, font.weight, TOKENS);
+    let settings = settings::load()?;
+    let (font_ctx, font) = fonts::load(&settings)?;
+    let look = IslandLook::new(
+        font_ctx.clone(),
+        &font.family,
+        font.weight,
+        settings.theme.tokens(),
+    );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
     START.with(|start| {
@@ -197,10 +212,12 @@ fn run() -> Result<()> {
                 rho_gui_raw::make,
                 rho_gui_agents::make,
                 rho_gui_notes::make,
+                telemetry::make,
             ],
             hosts,
             first: Address::new(DESK, ""),
             font,
+            theme: settings.theme,
         })
     });
     // Wayland compositors find the launcher icon by matching the app_id
@@ -227,6 +244,9 @@ fn run() -> Result<()> {
     rho_agent_hosts::connection::close();
     rho_journal::flush();
     rho_agents_client::cache::close();
+    if let Err(error) = telemetry.finish() {
+        eprintln!("rho-gui: {error:#}");
+    }
     // The window is gone and everything it ran has written what it keeps.
     // Settled, the file opens at once on the next start instead of being
     // repaired as after a crash. Its write lock is never let go, so

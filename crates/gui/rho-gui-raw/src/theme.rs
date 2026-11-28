@@ -1,14 +1,12 @@
-//! The terminal's colours, read from rho's theme (`Rho OKSolar P3`, in
-//! the format rho-gui read it in).
+//! The terminal's colours, read from the theme's tokens
+//! (`--terminal-red` and the rest; [`rho_gui_frame::Theme`]).
 
 use std::sync::OnceLock;
 
 use peniko::Color;
+use rho_gui_frame::Theme;
 use rho_terminal::palette::{self, Ansi, Rgba};
 use rho_terminal::protocol::TermColor;
-
-/// The theme the terminal colours are read from.
-const THEME: &str = include_str!("../assets/themes/rho-oksolar-p3/rho-oksolar-p3.json");
 
 /// What a terminal is painted with.
 #[derive(Clone, Debug)]
@@ -18,7 +16,7 @@ pub struct TerminalColors {
     ansi: Ansi,
 }
 
-const ANSI_KEYS: [&str; 16] = [
+const ANSI_NAMES: [&str; 16] = [
     "black",
     "red",
     "green",
@@ -27,44 +25,47 @@ const ANSI_KEYS: [&str; 16] = [
     "magenta",
     "cyan",
     "white",
-    "bright_black",
-    "bright_red",
-    "bright_green",
-    "bright_yellow",
-    "bright_blue",
-    "bright_magenta",
-    "bright_cyan",
-    "bright_white",
+    "bright-black",
+    "bright-red",
+    "bright-green",
+    "bright-yellow",
+    "bright-blue",
+    "bright-magenta",
+    "bright-cyan",
+    "bright-white",
 ];
 
 impl TerminalColors {
-    /// The bundled theme's. It is rho's own file, so a colour missing from
-    /// it or one that does not parse is a bug in the build.
-    pub fn bundled() -> &'static Self {
-        static COLORS: OnceLock<TerminalColors> = OnceLock::new();
-        COLORS.get_or_init(|| {
-            Self::from_theme(THEME).expect("the bundled theme names its terminal colours")
+    /// `theme`'s. The themes are rho's own, so a colour missing from one
+    /// or one that does not parse is a bug in the build.
+    pub fn of(theme: Theme) -> &'static Self {
+        static OK_SOLAR_P3: OnceLock<TerminalColors> = OnceLock::new();
+        static OLED: OnceLock<TerminalColors> = OnceLock::new();
+        let colors = match theme {
+            Theme::OkSolarP3 => &OK_SOLAR_P3,
+            Theme::Oled => &OLED,
+        };
+        colors.get_or_init(|| {
+            Self::from_theme(theme).expect("every theme names its terminal colours")
         })
     }
 
-    fn from_theme(json: &str) -> anyhow::Result<Self> {
-        let theme: serde_json::Value = serde_json::from_str(json)?;
-        let style = &theme["themes"][0]["style"];
-        let color = |key: &str| -> anyhow::Result<Color> {
-            let text = style[key]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("the theme has no {key}"))?;
+    fn from_theme(theme: Theme) -> anyhow::Result<Self> {
+        let color = |name: &str| -> anyhow::Result<Color> {
+            let text = theme
+                .token(&format!("terminal-{name}"))
+                .ok_or_else(|| anyhow::anyhow!("{theme:?} has no --terminal-{name}"))?;
             let parsed = color::parse_color(text)
-                .map_err(|error| anyhow::anyhow!("{key} {text:?}: {error}"))?;
+                .map_err(|error| anyhow::anyhow!("--terminal-{name} {text:?}: {error}"))?;
             Ok(parsed.to_alpha_color::<color::Srgb>())
         };
         let mut ansi = [Rgba::rgb(0, 0, 0); 16];
-        for (slot, name) in ansi.iter_mut().zip(ANSI_KEYS) {
-            *slot = to_rgba(color(&format!("terminal.ansi.{name}"))?);
+        for (slot, name) in ansi.iter_mut().zip(ANSI_NAMES) {
+            *slot = to_rgba(color(name)?);
         }
         Ok(Self {
-            foreground: color("terminal.foreground")?,
-            background: color("terminal.background")?,
+            foreground: color("foreground")?,
+            background: color("background")?,
             ansi,
         })
     }
@@ -110,7 +111,7 @@ mod tests {
 
     #[test]
     fn the_bundled_theme_names_every_terminal_colour() {
-        let colors = TerminalColors::bundled();
+        let colors = TerminalColors::of(Theme::OkSolarP3);
         // oklch(23.0% 0.018 150), the reading surface: a dark green-gray.
         let [r, g, b, _] = colors.background.components;
         assert!(
@@ -127,6 +128,26 @@ mod tests {
         assert_eq!(
             colors.bg(TermColor::Rgb(255, 0, 0)),
             Some(Color::from_rgb8(255, 0, 0))
+        );
+    }
+
+    #[test]
+    fn each_theme_paints_the_terminal_in_its_own_colours() {
+        for theme in Theme::ALL {
+            TerminalColors::of(theme);
+        }
+        let oled = TerminalColors::of(Theme::Oled);
+        assert_eq!(oled.background, Color::from_rgb8(0, 0, 0));
+        // #c0847c, OLED's bright red, not OKSolar's.
+        assert_eq!(
+            oled.fg(TermColor::Indexed(9)).to_rgba8().to_u8_array(),
+            [0xc0, 0x84, 0x7c, 0xff]
+        );
+        assert_ne!(
+            TerminalColors::of(Theme::OkSolarP3)
+                .fg(TermColor::Indexed(9))
+                .to_rgba8(),
+            oled.fg(TermColor::Indexed(9)).to_rgba8()
         );
     }
 }
