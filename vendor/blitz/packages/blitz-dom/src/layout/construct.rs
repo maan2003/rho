@@ -925,10 +925,14 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
-    let initial_text = if is_multiline {
-        node.text_content()
-    } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+    // Blitz takes a `value` attribute as the value of a textarea too (setting it on an existing
+    // textarea replaces the text, see `DocumentMutator::set_attribute`), so a textarea created
+    // with one starts with it; otherwise with its text content.
+    let value = node.attr(local_name!("value"));
+    let initial_text = match value {
+        Some(value) => value.to_string(),
+        None if is_multiline => node.text_content(),
+        None => String::new(),
     };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
