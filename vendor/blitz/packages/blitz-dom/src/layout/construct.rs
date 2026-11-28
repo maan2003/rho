@@ -623,8 +623,18 @@ fn collect_layout_children_with_wrap(
                 return push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
             }
 
+            // A multicol container lays its content out in columns of block
+            // boxes (see `layout::multicol`): inline content
+            // directly inside it goes into an anonymous
+            // block rather than making the container an inline root.
+            let is_multicol = doc.nodes[container_node_id]
+                .primary_styles()
+                .is_some_and(|style| {
+                    style.get_column().is_multicol() && !style.get_box().display.is_inline_flow()
+                });
+
             // TODO: fix display:contents
-            if classification.all_inline {
+            if classification.all_inline && !is_multicol {
                 let existing_layout = doc.nodes[container_node_id]
                     .element_data_mut()
                     .and_then(|el| el.inline_layout_data.take());
@@ -651,7 +661,7 @@ fn collect_layout_children_with_wrap(
                     &mut out.children,
                     &doc.nodes[container_node_id],
                 );
-            } else if classification.all_inline & !classification.has_contents {
+            } else if classification.all_inline & !classification.has_contents & !is_multicol {
                 return push_children_and_pseudos(&mut out.children, &doc.nodes[container_node_id]);
             }
 
