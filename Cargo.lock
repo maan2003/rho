@@ -15967,6 +15967,7 @@ dependencies = [
  "rho-dealer",
  "rho-frame",
  "rho-ledger",
+ "rho-notes",
  "rho-transcript",
  "rho-window",
  "semver",

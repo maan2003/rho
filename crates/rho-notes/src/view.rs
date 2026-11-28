@@ -18,8 +18,8 @@ use rho_frame::{CardHere, FrameLink, Surface, phone_editor_tap};
 use rho_window::draft::focus_writing_at;
 use theme::ActiveTheme as _;
 
+use super::{NoteId, NoteSystem, reminder, title_of};
 use crate::sheet::{self, Heading, token};
-use crate::{NoteId, NoteSystem, reminder, title_of};
 
 /// Sets a buffer's whole text, when it differs.
 fn set_text(buffer: &Entity<Buffer>, text: &str, cx: &mut App) {
