@@ -9,7 +9,7 @@ use crate::net::{
 };
 use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
-use crate::selection::TextSelection;
+use crate::selection::{TextHighlight, TextSelection};
 use crate::stylo::{BlitzNode, UserAgentStylesheet, init_stylo_prefs};
 use crate::stylo::{DeviceChanges, make_device, make_media_data};
 use crate::stylo_to_cursor_icon::stylo_to_cursor_icon;
@@ -357,6 +357,8 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// Named sets of text highlights, painted in the order each name was first set
+    pub(crate) text_highlights: Vec<(String, Vec<TextHighlight>)>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -599,6 +601,7 @@ impl BaseDocument {
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
+            text_highlights: Vec::new(),
             scratch: DocumentScratch::default(),
         };
 
@@ -3189,6 +3192,26 @@ impl BaseDocument {
         } else {
             Some(result)
         }
+    }
+
+    /// Paints `highlights` as the set `name`, in place of what that set held: a set
+    /// keeps its place among the others, and an empty one is dropped.
+    pub fn set_text_highlights(&mut self, name: &str, highlights: Vec<TextHighlight>) {
+        let at = self.text_highlights.iter().position(|(set, _)| set == name);
+        match (at, highlights.is_empty()) {
+            (Some(at), true) => {
+                self.text_highlights.remove(at);
+            }
+            (Some(at), false) => self.text_highlights[at].1 = highlights,
+            (None, true) => return,
+            (None, false) => self.text_highlights.push((name.to_owned(), highlights)),
+        }
+        self.shell_provider.request_redraw();
+    }
+
+    /// Every text highlight, in paint order.
+    pub fn text_highlights(&self) -> impl Iterator<Item = &TextHighlight> {
+        self.text_highlights.iter().flat_map(|(_, set)| set)
     }
 
     /// Get all selection ranges as Vec<(node_id, start_offset, end_offset)>.

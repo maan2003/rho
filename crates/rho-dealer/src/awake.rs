@@ -17,7 +17,7 @@ const KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// The sleeps the window has seen, as wall-clock spans.
 #[derive(Default)]
-pub(crate) struct Awake {
+pub struct Awake {
     /// Both clocks as last read.
     last: Option<(Timestamp, Duration)>,
     /// When each sleep fell and woke, oldest first.
@@ -26,14 +26,14 @@ pub(crate) struct Awake {
 
 impl Awake {
     /// Reads both clocks now.
-    pub(crate) fn observe_now(&mut self) {
+    pub fn observe_now(&mut self) {
         self.observe(Timestamp::now(), awake_clock());
     }
 
     /// Both clocks as they read now: `wall`, and `awake`, which stops while
     /// the device sleeps. Wall time that passed beyond awake time since the
     /// last reading was a sleep, ending now.
-    pub(crate) fn observe(&mut self, wall: Timestamp, awake: Duration) {
+    pub fn observe(&mut self, wall: Timestamp, awake: Duration) {
         if let Some((last_wall, last_awake)) = self.last {
             let awake_passed =
                 SignedDuration::try_from(awake.saturating_sub(last_awake)).unwrap_or_default();
@@ -48,12 +48,12 @@ impl Awake {
     }
 
     /// Whether the window has slept at all lately.
-    pub(crate) fn has_slept(&self) -> bool {
+    pub fn has_slept(&self) -> bool {
         !self.sleeps.is_empty()
     }
 
     /// How much of the time from `since` on the window slept through.
-    pub(crate) fn slept_since(&self, since: Timestamp) -> SignedDuration {
+    pub fn slept_since(&self, since: Timestamp) -> SignedDuration {
         self.sleeps
             .iter()
             .filter(|(_, woke)| *woke > since)
@@ -65,7 +65,7 @@ impl Awake {
 /// A clock that stops while the device sleeps: `Instant` is the
 /// monotonic clock on Linux and the uptime clock on macOS, neither of
 /// which counts a suspend.
-pub(crate) fn awake_clock() -> Duration {
+pub fn awake_clock() -> Duration {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
 }

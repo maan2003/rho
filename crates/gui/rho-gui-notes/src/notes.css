@@ -39,7 +39,7 @@
 .rows { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
 .row {
   display: flex; height: var(--row); line-height: var(--row); white-space: pre;
-  padding: 0 1.5ch 0 12px; color: var(--quiet);
+  padding: 0 0.5ch 0 12px; color: var(--quiet);
 }
 /* The row the cursor is on, as an editor's active line. */
 .row.picked { background: oklch(24.5% 0.018 150); }

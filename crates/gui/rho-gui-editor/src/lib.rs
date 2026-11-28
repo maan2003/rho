@@ -171,6 +171,19 @@ impl TextEditor {
         self.after_change(&core, false);
     }
 
+    /// Types `text` in at byte `at` (held to the text), as one edit the
+    /// user can undo, with the caret after it.
+    pub fn insert(&mut self, at: usize, text: &str) {
+        let core = self.core.read().clone();
+        let changed = {
+            let mut core = core.borrow_mut();
+            let Core { editor, cx, .. } = &mut *core;
+            editor.select(cx, at, at);
+            core.type_in(text.to_owned())
+        };
+        self.after_change(&core, changed);
+    }
+
     /// Runs `command` as a key binding of the editor would.
     pub fn run(&mut self, command: Command) {
         let core = self.core.read().clone();

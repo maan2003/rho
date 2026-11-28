@@ -150,8 +150,8 @@ const COUNTER: &str = r#"
 
 #[test]
 fn every_actionable_element_is_a_target_in_document_order() {
-    let document = run(COUNTER);
-    let targets = island_targets(&document);
+    let mut document = run(COUNTER);
+    let targets = island_targets(&mut document);
     let doc = document.inner();
     let described: Vec<(String, TargetAction)> = targets
         .iter()
@@ -184,9 +184,37 @@ fn every_actionable_element_is_a_target_in_document_order() {
 }
 
 #[test]
+fn what_a_script_listens_on_is_a_target_but_the_page_is_not() {
+    let mut document = run(r#"
+        <div id="prop">by property</div>
+        <span id="added">by listener</span>
+        <p id="keys">keys only</p>
+        <button id="off" disabled>off</button>
+        <script>
+          document.body.addEventListener("click", () => {});
+          document.documentElement.addEventListener("pointerdown", () => {});
+          document.getElementById("prop").onclick = () => {};
+          document.getElementById("added").addEventListener("mouseup", () => {});
+          document.getElementById("keys").addEventListener("keydown", () => {});
+          document.getElementById("off").addEventListener("click", () => {});
+        </script>
+    "#);
+    let targets = island_targets(&mut document);
+    let doc = document.inner();
+    let ids: Vec<&str> = targets
+        .iter()
+        .map(|target| {
+            let element = doc.get_node(target.node).unwrap().element_data().unwrap();
+            element.attr(blitz_dom::local_name!("id")).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(ids, vec!["prop", "added"]);
+}
+
+#[test]
 fn activating_targets_clicks_listeners_and_focuses_fields() {
     let mut document = run(COUNTER);
-    let pick = |document: &ScriptDocument, selector: &str| {
+    let pick = |document: &mut ScriptDocument, selector: &str| {
         let id = document.inner().query_selector(selector).unwrap().unwrap();
         island_targets(document)
             .into_iter()
@@ -194,22 +222,22 @@ fn activating_targets_clicks_listeners_and_focuses_fields() {
             .expect(selector)
     };
 
-    let card = pick(&document, "#card");
+    let card = pick(&mut document, "#card");
     activate_target(&mut document, &card);
     assert_eq!(text_of(&document, "#card"), "card 1");
 
-    let plus = pick(&document, "#plus");
+    let plus = pick(&mut document, "#plus");
     activate_target(&mut document, &plus);
     assert_eq!(text_of(&document, "#card"), "card 11");
     assert_eq!(document.inner().get_focussed_node_id(), Some(plus.node));
 
     document.inner_mut().resolve(0.0);
-    let check = pick(&document, "#check");
+    let check = pick(&mut document, "#check");
     activate_target(&mut document, &check);
     document.eval("__blitz_send_message(String(document.getElementById('check').checked))");
     assert_eq!(document.take_messages(), vec!["true"]);
 
-    let name = pick(&document, "#name");
+    let name = pick(&mut document, "#name");
     activate_target(&mut document, &name);
     assert_eq!(document.inner().get_focussed_node_id(), Some(name.node));
     assert_eq!(text_of(&document, "#card"), "card 11");
@@ -262,14 +290,14 @@ fn an_island_reaches_no_shell_even_when_the_app_passes_one() {
     document.inner_mut().resolve(0.0);
     // The reader picking the file input by its hint opens nothing either.
     let file = document.inner().query_selector("#file").unwrap().unwrap();
-    let target = island_targets(&document)
+    let target = island_targets(&mut document)
         .into_iter()
         .find(|t| t.node == file)
         .unwrap();
     activate_target(&mut document, &target);
     // Nor does a paste into the text area.
     let text = document.inner().query_selector("#text").unwrap().unwrap();
-    let target = island_targets(&document)
+    let target = island_targets(&mut document)
         .into_iter()
         .find(|t| t.node == text)
         .unwrap();

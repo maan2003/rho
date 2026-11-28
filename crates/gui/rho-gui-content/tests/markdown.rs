@@ -58,7 +58,30 @@ fn gfm_that_agents_write_renders() {
         html.contains("<a href=\"https://rho.example/run\">https://rho.example/run</a>"),
         "{html}"
     );
-    assert!(html.contains("type=\"checkbox\""), "{html}");
+    // A task item keeps its box as text, as the thread always showed it:
+    // no form control in a message.
+    assert!(html.contains("<li>[x] done</li>"), "{html}");
+    assert!(!html.contains("<input"), "{html}");
+}
+
+#[test]
+fn every_source_line_stays_a_line() {
+    let (html, _) = render("one\ntwo\n\n- asked\n  again\n");
+    assert!(html.contains("<p>one<br />\ntwo</p>"), "{html}");
+    assert!(html.contains("<li>asked<br />\nagain</li>"), "{html}");
+}
+
+#[test]
+fn an_image_is_a_link_to_its_url_and_loads_nothing() {
+    let (html, _) = render(
+        "See ![the *chart*](https://rho.example/c.png \"t\") and ![x](javascript:alert(1)).\n",
+    );
+    assert!(!html.contains("<img"), "{html}");
+    assert!(
+        html.contains("<a href=\"https://rho.example/c.png\" title=\"t\">the <em>chart</em></a>"),
+        "{html}"
+    );
+    assert!(html.contains("<a href=\"\">x</a>"), "{html}");
 }
 
 #[test]
@@ -114,4 +137,25 @@ fn other_fences_stay_escaped_code() {
     );
     assert!(html.contains("&lt;b&gt;no&lt;/b&gt;"), "{html}");
     assert!(html.contains("&lt;i&gt;indented&lt;/i&gt;"), "{html}");
+}
+
+#[test]
+fn a_quote_folds_to_its_first_line() {
+    let (html, _) = render("> one *two*\n> three\n>\n> four\n\nafter\n\n> alone\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<p>one <em>two</em> …</p>\n</blockquote>\n<p>after</p>\n\
+         <blockquote>\n<p>alone</p>\n</blockquote>\n"
+    );
+    // A quote that opens with a list or a quote folds to that first line.
+    let (html, _) = render("> - a\n> - b\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<ul>\n<li>a …</li>\n</ul>\n</blockquote>\n"
+    );
+    let (html, _) = render("> > a\n> > b\n> c\n");
+    assert_eq!(
+        html,
+        "<blockquote>\n<blockquote>\n<p>a …</p>\n</blockquote>\n</blockquote>\n"
+    );
 }
