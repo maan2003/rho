@@ -18,5 +18,6 @@ jiff.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-db.workspace = true
 rho-dealer.workspace = true
+rho-ledger = { workspace = true, features = ["client"] }
 tokio.workspace = true
 tracing.workspace = true

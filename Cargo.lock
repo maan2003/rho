@@ -15357,6 +15357,7 @@ dependencies = [
  "rho-agent-hosts",
  "rho-db",
  "rho-dealer",
+ "rho-ledger",
  "tokio",
  "tracing",
 ]
