@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::*;
 use gpui::{App, Context, FocusHandle, Focusable, SharedString, WeakEntity, Window, div, px};
+pub(crate) use rho_agent_hosts::hosts::HostsAway;
 use rho_dealer::Address;
 use rho_dealer::rank::{Card, CardKind, Hand};
 use rho_window::layout::{
@@ -16,7 +17,6 @@ use rho_window::layout::{
 use theme::ActiveTheme as _;
 
 use crate::frame::Frame;
-use crate::hosts::Reach;
 use crate::phone::Layout;
 use crate::surface::{CardHere, Subject, Surface};
 use crate::system::Project;
@@ -105,65 +105,6 @@ impl DeskRows {
                 .position(|old| old.key == row.key)
                 .unwrap_or(usize::MAX)
         });
-    }
-}
-
-/// The attached hosts the deal cannot count on now. Some hosts away is an
-/// everyday state: an empty deal says so after `nothing waits`, and the
-/// global status bar names them, never the Desk's own rows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HostsAway {
-    away: Vec<String>,
-    connecting: Vec<String>,
-}
-
-impl HostsAway {
-    pub(crate) fn of(hosts: &rho_agent_hosts::hosts::Hosts) -> Self {
-        Self::from_statuses(hosts.iter().map(|host| (host.name.as_str(), &host.status)))
-    }
-
-    /// A host that dropped, has gone quiet, or needs the user's hand is
-    /// away; one dialling for the first time is connecting.
-    fn from_statuses<'a>(
-        hosts: impl IntoIterator<Item = (&'a str, &'a rho_agent_hosts::hosts::HostStatus)>,
-    ) -> Self {
-        let mut away = Self::default();
-        for (name, status) in hosts {
-            match Reach::of(status) {
-                Reach::Online => {}
-                Reach::Connecting => away.connecting.push(name.to_owned()),
-                Reach::Away | Reach::NeedsYou => away.away.push(name.to_owned()),
-            }
-        }
-        away
-    }
-
-    /// `lab away`, `2 hosts away · lab connecting`; nothing while every
-    /// host answers.
-    pub(crate) fn note(&self) -> Option<String> {
-        let group = |names: &[String], state: &str| match names {
-            [] => None,
-            [name] => Some(format!("{name} {state}")),
-            many => Some(format!("{} hosts {state}", many.len())),
-        };
-        let parts: Vec<String> = group(&self.away, "away")
-            .into_iter()
-            .chain(group(&self.connecting, "connecting"))
-            .collect();
-        (!parts.is_empty()).then(|| parts.join(" · "))
-    }
-
-    /// What the echo line says when a deal finds nothing: in the project
-    /// the deal is focused on, when it is.
-    pub(crate) fn nothing_waits(&self, in_project: Option<&str>) -> String {
-        let nothing = match in_project {
-            Some(project) => format!("nothing waits in {project}"),
-            None => "nothing waits".to_owned(),
-        };
-        match self.note() {
-            Some(note) => format!("{nothing} · {note}"),
-            None => nothing,
-        }
     }
 }
 
@@ -582,88 +523,9 @@ impl Render for DeskView {
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_hosts::hosts::HostStatus;
     use rho_dealer::Card;
 
     use super::*;
-
-    fn away(hosts: &[(&str, HostStatus)]) -> HostsAway {
-        HostsAway::from_statuses(hosts.iter().map(|(name, status)| (*name, status)))
-    }
-
-    #[test]
-    fn hosts_that_answer_leave_nothing_to_note() {
-        for hosts in [
-            vec![],
-            vec![("lab", HostStatus::Online), ("reef", HostStatus::Online)],
-        ] {
-            let away = away(&hosts);
-            assert_eq!(away.note(), None);
-            assert_eq!(away.nothing_waits(None), "nothing waits");
-        }
-    }
-
-    #[test]
-    fn a_host_still_connecting_is_noted() {
-        let one = away(&[("lab", HostStatus::Connecting)]);
-        assert_eq!(one.note().as_deref(), Some("lab connecting"));
-        assert_eq!(one.nothing_waits(None), "nothing waits · lab connecting");
-        let both = away(&[
-            ("lab", HostStatus::Connecting),
-            ("reef", HostStatus::Connecting),
-        ]);
-        assert_eq!(
-            both.nothing_waits(None),
-            "nothing waits · 2 hosts connecting"
-        );
-    }
-
-    /// An away host is an everyday state, whatever kept it away: a drop, a
-    /// connection gone quiet, or a host that needs the user's hand. It is
-    /// named calmly and never with how long.
-    #[test]
-    fn hosts_away_are_noted_calmly() {
-        let lab_away = away(&[
-            ("lab", HostStatus::Disconnected("refused".into())),
-            ("reef", HostStatus::Online),
-        ]);
-        assert_eq!(lab_away.nothing_waits(None), "nothing waits · lab away");
-        let all_away = away(&[
-            (
-                "lab",
-                HostStatus::Recovering(std::time::Duration::from_secs(12)),
-            ),
-            ("reef", HostStatus::Unenrolled("rho enroll".into())),
-        ]);
-        assert_eq!(all_away.note().as_deref(), Some("2 hosts away"));
-        let mixed = away(&[
-            ("lab", HostStatus::Disconnected("refused".into())),
-            ("reef", HostStatus::Connecting),
-            ("sea", HostStatus::Online),
-        ]);
-        assert_eq!(
-            mixed.nothing_waits(None),
-            "nothing waits · lab away · reef connecting"
-        );
-        assert!(
-            !all_away.note().unwrap().contains("12s"),
-            "no ticking counter"
-        );
-    }
-
-    /// An empty focused deal names the project it looked in.
-    #[test]
-    fn an_empty_focused_deal_names_its_project() {
-        let lab_away = away(&[("lab", HostStatus::Disconnected("refused".into()))]);
-        assert_eq!(
-            lab_away.nothing_waits(Some("tide")),
-            "nothing waits in tide · lab away"
-        );
-        assert_eq!(
-            away(&[]).nothing_waits(Some("tide")),
-            "nothing waits in tide"
-        );
-    }
 
     fn address(n: u32) -> Address {
         Address::new("thread", format!("t{n}"))
