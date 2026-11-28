@@ -6,6 +6,7 @@ use crate::convert_events::{
 };
 use crate::dnd::IncomingDrag;
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};
+use crate::timing::{self, FrameTiming, WorkKind, WorkTiming};
 use crate::{ScenePaint, ShellRenderer};
 use blitz_dom::{BaseDocument, Document};
 use blitz_paint::paint_scene;
@@ -133,6 +134,10 @@ pub struct View<Rend: ShellRenderer> {
     // See https://github.com/rust-windowing/winit/issues/3406
     #[cfg(target_os = "ios")]
     pub ios_request_redraw: std::cell::Cell<bool>,
+
+    /// When what asked for the next frame began, while a [`timing`]
+    /// observer measures.
+    frame_requested: std::cell::Cell<Option<Instant>>,
 }
 
 /// A frame of `doc`, as [`paint_scene`] paints it.
@@ -268,6 +273,8 @@ impl<Rend: ShellRenderer> View<Rend> {
 
             #[cfg(target_os = "ios")]
             ios_request_redraw: std::cell::Cell::new(false),
+
+            frame_requested: std::cell::Cell::new(None),
         }
     }
 
@@ -413,6 +420,23 @@ impl<Rend: ShellRenderer> View<Rend> {
     }
 
     pub fn poll(&mut self) -> bool {
+        let Some(observer) = timing::observer() else {
+            return self.poll_doc();
+        };
+        let start = Instant::now();
+        let asked_before = self.frame_requested.get().is_some();
+        let polled = self.poll_doc();
+        let end = Instant::now();
+        self.asked_since(asked_before, start);
+        observer.work(&WorkTiming {
+            kind: WorkKind::Poll,
+            start,
+            end,
+        });
+        polled
+    }
+
+    fn poll_doc(&mut self) -> bool {
         if let Some(waker) = &self.waker {
             let cx = std::task::Context::from_waker(waker);
             if self.doc.poll(Some(cx)) {
@@ -424,8 +448,19 @@ impl<Rend: ShellRenderer> View<Rend> {
         false
     }
 
+    /// A frame asked for by work that began at `start` is asked for from
+    /// then, not from when the work got to asking.
+    fn asked_since(&self, asked_before: bool, start: Instant) {
+        if !asked_before && self.frame_requested.get().is_some() {
+            self.frame_requested.set(Some(start));
+        }
+    }
+
     pub fn request_redraw(&self) {
         if self.renderer.is_active() {
+            if timing::observer().is_some() && self.frame_requested.get().is_none() {
+                self.frame_requested.set(Some(Instant::now()));
+            }
             self.window.request_redraw();
             #[cfg(target_os = "ios")]
             self.ios_request_redraw.set(true);
@@ -446,11 +481,14 @@ impl<Rend: ShellRenderer> View<Rend> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.refresh_safe_area();
 
+        let observer = timing::observer();
+        let start = observer.map(|_| Instant::now());
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
 
         self.doc
             .resolve_and_settle(animation_time, self.waker.as_ref());
+        let resolved = observer.map(|_| Instant::now());
 
         let mut inner = self.doc.inner_mut();
 
@@ -487,8 +525,20 @@ impl<Rend: ShellRenderer> View<Rend> {
 
         drop(inner);
 
+        if let (Some(observer), Some(start), Some(resolved)) = (observer, start, resolved) {
+            observer.frame(&FrameTiming {
+                requested: self.frame_requested.take(),
+                start,
+                resolved,
+                end: Instant::now(),
+                painted: !is_blocked && is_visible,
+            });
+        }
+
         if !is_blocked && is_visible && is_animating {
             self.request_redraw();
+            // The animation asks for its next frame itself; nothing waits on it.
+            self.frame_requested.set(None);
         }
     }
 
@@ -659,6 +709,25 @@ impl<Rend: ShellRenderer> View<Rend> {
     }
 
     pub fn handle_winit_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {
+        let Some(observer) = timing::observer() else {
+            return self.handle_window_event(event_loop, event);
+        };
+        if matches!(event, WindowEvent::RedrawRequested) {
+            return self.handle_window_event(event_loop, event);
+        }
+        let start = Instant::now();
+        let asked_before = self.frame_requested.get().is_some();
+        self.handle_window_event(event_loop, event);
+        let end = Instant::now();
+        self.asked_since(asked_before, start);
+        observer.work(&WorkTiming {
+            kind: WorkKind::Event,
+            start,
+            end,
+        });
+    }
+
+    fn handle_window_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {
         // Update accessibility focus and window size state in response to a Winit WindowEvent
         #[cfg(feature = "accessibility")]
         self.accessibility

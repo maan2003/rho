@@ -21,7 +21,7 @@ use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Found, Make, System};
-use crate::{Address, Mode, place, ranking};
+use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
 pub const DESK: &str = "desk";
@@ -44,6 +44,8 @@ pub struct Start {
     pub first: Address,
     /// The user's font.
     pub font: Font,
+    /// The user's theme.
+    pub theme: Theme,
 }
 
 /// The font everything is set in: the family the user chose, at the
@@ -70,6 +72,7 @@ struct Shared {
     runtime: tokio::runtime::Handle,
     root: Option<Rc<MountedData>>,
     font: Font,
+    theme: Theme,
     /// The window's shell, for the clipboard; none in a test.
     shell: Option<crate::hosts::Shell>,
     /// Writes down where the user is, for the next start.
@@ -139,6 +142,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 runtime: start.runtime,
                 root: None,
                 font: start.font,
+                theme: start.theme,
                 shell: try_consume_context::<crate::hosts::Shell>(),
                 ran,
                 place,
@@ -522,6 +526,11 @@ impl Frame {
         }
     }
 
+    /// Whether a prompt has the keys.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking.peek().is_some()
+    }
+
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
         self.shared.read().borrow().shell.clone()
     }
@@ -654,6 +663,11 @@ impl Frame {
         self.refocus();
     }
 
+    /// The theme the window is drawn in.
+    pub fn theme(&self) -> Theme {
+        self.shared.read().borrow().theme
+    }
+
     /// The rules the document is drawn with: the font, then every
     /// system's.
     pub(crate) fn css(&self) -> String {
@@ -694,6 +708,7 @@ impl Frame {
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
+        commands.extend(crate::devices::commands());
         commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
@@ -793,11 +808,15 @@ impl Frame {
             Route::Normal => {
                 // A screen may give `escape` a meaning of its own in `NOR`
                 // (a desktop's drawing goes back to live); only when it
-                // passes does the frame go to `NOR`.
-                let keyed = self
-                    .behaviour()
-                    .keys
-                    .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode));
+                // passes does the frame go to `NOR`. In `INS` escape is the
+                // frame's alone: a terminal would hand it to its shell.
+                let keyed = match mode {
+                    Mode::Normal => self
+                        .behaviour()
+                        .keys
+                        .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode)),
+                    Mode::Insert => crate::Keyed::Passed,
+                };
                 if keyed == crate::Keyed::Handled {
                     event.prevent_default();
                     event.stop_propagation();
@@ -1111,6 +1130,8 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::hosts::ATTACH_HOST,
     &crate::hosts::DETACH_HOST,
     &crate::hosts::LIST_HOSTS,
+    &crate::devices::LIST_DEVICES,
+    &crate::devices::REVOKE_DEVICE,
     &crate::pairing::PAIR_DEVICE,
     &crate::pairing::SHOW_SECRET_PHRASE,
 ];

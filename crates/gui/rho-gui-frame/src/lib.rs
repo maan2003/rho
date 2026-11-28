@@ -38,6 +38,7 @@
 //! `Normal`.
 
 mod command;
+mod devices;
 mod frame;
 mod hosts;
 pub mod keys;
@@ -47,6 +48,7 @@ mod prompt;
 mod ranking;
 mod screen;
 mod system;
+mod theme;
 mod view;
 
 pub use command::{Command, Spelling, Target, Via};
@@ -60,7 +62,8 @@ pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
 pub use system::{Found, Make, Project, System};
-pub use view::{CSS, FrameView, Insets, TOKENS};
+pub use theme::Theme;
+pub use view::{CSS, FrameView, Insets};
 
 /// Whether the lamp is lit: a card waits elsewhere, past the lamp's line.
 /// The system that deals publishes it ([`Frame::publish`]); the status

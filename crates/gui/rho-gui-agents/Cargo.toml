@@ -1,0 +1,30 @@
+# rho-gui-agents: the agents' work in rho-gui. The workset transcript,
+# the workset's shell, the list of worksets, and the pushes and fetches
+# that wait for the user at the top of a thread. One System of the frame.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui-agents"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
+jiff.workspace = true
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-agent-types.workspace = true
+rho-agents-client = { workspace = true, features = ["client"] }
+rho-chat = { workspace = true, features = ["client"] }
+rho-dealer.workspace = true
+rho-desktop-client = { workspace = true, features = ["client"] }
+rho-gui-editor = { path = "../rho-gui-editor" }
+rho-gui-frame.workspace = true
+rho-shell-view = { workspace = true, features = ["client"] }
+rho-terminal = { workspace = true, features = ["client"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true

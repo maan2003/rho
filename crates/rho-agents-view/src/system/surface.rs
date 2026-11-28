@@ -9,6 +9,8 @@ use rho_chat::ui::sheet::{self, Heading, token};
 use rho_frame::{CardHere, Subject, Surface};
 use rho_window::style::StyleClass;
 
+use rho_agents_client::steering::pressing;
+
 use super::{AgentsSystem, Scope};
 use crate::agent_view::{AgentModel, AgentModelEvent};
 
@@ -350,19 +352,6 @@ impl Surface for TranscriptSurface {
             })
             .target(label),
         ]
-    }
-}
-
-/// How much an agent doing this wants looking at: lower is more. Work in
-/// motion outweighs waiting: an agent between turns waits too, and an ask
-/// reaches the user as a card anyway.
-fn pressing(activity: Activity) -> u8 {
-    match activity {
-        Activity::Failed | Activity::Lost => 0,
-        Activity::Retrying => 1,
-        Activity::Working => 2,
-        Activity::Waiting => 3,
-        Activity::Archived => 4,
     }
 }
 

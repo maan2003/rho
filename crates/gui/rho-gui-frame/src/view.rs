@@ -9,12 +9,7 @@ use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
 use crate::{Address, DESK, FocusNote, Lamp, Mode};
 
-/// The design tokens (`product/design.md`) as CSS custom properties. A
-/// screen styles itself with `var(--quiet)` and the rest, and an island
-/// (rho-gui-content) starts from them too, so the tokens have one home.
-pub const TOKENS: &str = include_str!("tokens.css");
-
-/// The frame's own rules, in the [`TOKENS`].
+/// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
 
 /// The whole window; the binary's root component renders it once, under
@@ -29,7 +24,13 @@ pub fn FrameView() -> Element {
     } else {
         "frame"
     };
-    let mode = frame.mode();
+    // A prompt types what it is given, so the mode says INS while one is
+    // open, as rho-gui's did.
+    let mode = if asking.is_some() {
+        Mode::Insert
+    } else {
+        frame.mode()
+    };
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "echo", "{echo}" } },
         None => {
@@ -68,7 +69,7 @@ pub fn FrameView() -> Element {
         && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
     rsx! {
-        style { {TOKENS} }
+        style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
         div {
@@ -101,7 +102,11 @@ pub fn FrameView() -> Element {
                                 span { class: "question", "{open.prompt.question}" }
                                 span { "{open.line}" }
                                 span { class: "caret" }
-                                span { class: "count", "{at}/{count}" }
+                                // Only a choice among rows is counted, as in
+                                // rho-gui: not a line typed whole.
+                                if count > 0 && !open.prompt.completes_last_word {
+                                    span { class: "count", "{at}/{count}" }
+                                }
                             }
                             for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
                                 div { class: if index == open.chosen { "answer chosen" } else { "answer" },

@@ -33,6 +33,7 @@ use rho_terminal::viewport::Viewport;
 
 use self::keys::Reading;
 use crate::place::{LinkHandle, PaintTimes, repaint, use_link};
+use crate::theme::TerminalColors;
 
 /// Client-side scrollback retention; the host replays up to its own cap.
 const SCROLLBACK_LIMIT: usize = 8192;
@@ -147,6 +148,7 @@ pub fn TerminalPlace(
     terminal: u64,
     title: Option<String>,
 ) -> Element {
+    let frame = use_frame();
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the screen changes: the grid paints again.
     let generation = use_signal(|| 0u64);
@@ -212,9 +214,10 @@ pub fn TerminalPlace(
         && !dialed.replace(true)
     {
         let dial = channel::open(link, agent.clone(), terminal, DIAL_SIZE.0, DIAL_SIZE.1);
+        let colors = TerminalColors::of(frame.theme());
         spawn(async move {
             match dial.await {
-                Ok(channel) => attached(channel, state, generation).await,
+                Ok(channel) => attached(channel, colors, state, generation).await,
                 Err(error) => state.set(State::Failed(format!("{error:#}"))),
             }
         });
@@ -311,7 +314,12 @@ fn read(live: &mut Live, reading: Reading) {
 
 /// Shows an attached terminal and folds in what its host says, until the
 /// terminal exits or the stream ends.
-async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation: Signal<u64>) {
+async fn attached(
+    channel: TerminalChannel,
+    colors: &'static TerminalColors,
+    mut state: Signal<State>,
+    generation: Signal<u64>,
+) {
     let TerminalChannel {
         mut frames,
         input,
@@ -320,7 +328,7 @@ async fn attached(channel: TerminalChannel, mut state: Signal<State>, generation
     } = channel;
     let _transport = transport;
     let live = Rc::new(RefCell::new(Live::new(input)));
-    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), generation));
+    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), colors, generation));
     state.set(State::Open {
         live: live.clone(),
         grid,
