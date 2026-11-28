@@ -91,7 +91,7 @@ pub(crate) struct Asking {
 #[derive(Clone, Copy)]
 pub struct Frame {
     /// Most recent first; the first is in view.
-    recent: Signal<Vec<Address>>,
+    recent: Signal<Vec<Place>>,
     echo: Signal<Option<String>>,
     echoes: Signal<u64>,
     asking: Signal<Option<Asking>>,
@@ -102,6 +102,15 @@ pub struct Frame {
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     shared: CopyValue<RefCell<Shared>>,
+}
+
+/// A recent place, and the card in view when it was opened, if one was:
+/// a screen that looks into a card's work, such as its transcript, is
+/// about that card (`CardHere::Inspected`) while it stays open.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) address: Address,
+    from: Option<Address>,
 }
 
 /// Makes the frame at the window's root component, from what `start`
@@ -142,7 +151,15 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             frame.system_of(address).is_some()
         });
         let mut recent = frame.recent;
-        recent.set(places);
+        recent.set(
+            places
+                .into_iter()
+                .map(|address| Place {
+                    address,
+                    from: None,
+                })
+                .collect(),
+        );
         frame.keep_heres();
         crate::pairing::ask_first(frame);
         for spec in start.hosts {
@@ -174,12 +191,29 @@ pub fn use_frame() -> Frame {
 impl Frame {
     /// The place in view.
     pub fn here(&self) -> Option<Address> {
-        self.recent.read().first().cloned()
+        self.recent
+            .read()
+            .first()
+            .map(|place| place.address.clone())
     }
 
     /// The places most recent first, the one in view first.
     pub fn recent(&self) -> Vec<Address> {
-        self.recent.read().clone()
+        self.recent
+            .read()
+            .iter()
+            .map(|place| place.address.clone())
+            .collect()
+    }
+
+    /// The card the screen in view looks into: the card that was in view
+    /// when it opened, while the screen says it looks into one
+    /// ([`CardHere::Inspected`]).
+    pub fn inspected(&self) -> Option<Address> {
+        if self.card_here() != CardHere::Inspected {
+            return None;
+        }
+        self.recent.read().first()?.from.clone()
     }
 
     /// Brings `address` into view: the screen kept for it as it was left,
@@ -211,10 +245,14 @@ impl Frame {
     }
 
     fn bring(&self, address: Address) {
+        let from = match self.card_here() {
+            CardHere::Itself | CardHere::Reminder => self.here(),
+            CardHere::Inspected | CardHere::None => None,
+        };
         let mut recent = self.recent;
         recent.with_mut(|recent| {
-            recent.retain(|held| *held != address);
-            recent.insert(0, address);
+            recent.retain(|held| held.address != address);
+            recent.insert(0, Place { address, from });
         });
         self.keep_heres();
         self.keep_place();
@@ -228,7 +266,10 @@ impl Frame {
                 recent.remove(0);
             }
             if recent.is_empty() {
-                recent.push(Address::new(DESK, ""));
+                recent.push(Place {
+                    address: Address::new(DESK, ""),
+                    from: None,
+                });
             }
         });
         self.keep_heres();
@@ -240,9 +281,12 @@ impl Frame {
     pub fn close_place(&self, address: &Address) {
         let mut recent = self.recent;
         recent.with_mut(|recent| {
-            recent.retain(|held| held != address);
+            recent.retain(|held| held.address != *address);
             if recent.is_empty() {
-                recent.push(Address::new(DESK, ""));
+                recent.push(Place {
+                    address: Address::new(DESK, ""),
+                    from: None,
+                });
             }
         });
         self.keep_heres();
@@ -251,7 +295,12 @@ impl Frame {
 
     /// Writes the places down, for the next start.
     fn keep_place(&self) {
-        let places = self.recent.peek().clone();
+        let places = self
+            .recent
+            .peek()
+            .iter()
+            .map(|place| place.address.clone())
+            .collect();
         self.shared
             .read()
             .borrow()
@@ -574,7 +623,12 @@ impl Frame {
     }
 
     pub(crate) fn kept(&self) -> Vec<Address> {
-        self.recent.read().iter().take(KEPT).cloned().collect()
+        self.recent
+            .read()
+            .iter()
+            .take(KEPT)
+            .map(|place| place.address.clone())
+            .collect()
     }
 
     /// The window's root is in the document: it takes the keys, as it
@@ -714,7 +768,7 @@ impl Frame {
             }
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);
-                let before = self.recent.read().get(1).cloned();
+                let before = self.recent.read().get(1).map(|place| place.address.clone());
                 match (on_desk, before) {
                     (true, Some(before)) => self.open(before),
                     (true, None) => {}

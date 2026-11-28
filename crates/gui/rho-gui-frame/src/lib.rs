@@ -61,3 +61,9 @@ pub use rho_dealer::Address;
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
 pub use system::{Found, Make, System};
 pub use view::{CSS, FrameView, Insets, TOKENS};
+
+/// Whether the lamp is lit: a card waits elsewhere, past the lamp's line.
+/// The system that deals publishes it ([`Frame::publish`]); the status
+/// bar shows it as `●`.
+#[derive(Clone, Copy)]
+pub struct Lamp(pub dioxus_native::prelude::Signal<bool>);

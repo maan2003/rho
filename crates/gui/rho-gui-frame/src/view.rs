@@ -7,7 +7,7 @@ use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, Mode};
+use crate::{Address, Lamp, Mode};
 
 /// The design tokens (`product/design.md`) as CSS custom properties. A
 /// screen styles itself with `var(--quiet)` and the rest, and an island
@@ -58,6 +58,8 @@ pub fn FrameView() -> Element {
             }
         }
     };
+    // The desk lights the lamp while a card waits elsewhere.
+    let lit = frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
     rsx! {
         style { {TOKENS} }
@@ -74,6 +76,9 @@ pub fn FrameView() -> Element {
             div { class: "notch" }
             div { class: "status",
                 {status}
+                if lit {
+                    span { class: "lamp", "●" }
+                }
                 span { class: if mode == Mode::Insert { "mode ins" } else { "mode" }, "{mode.word()}" }
             }
             if let Some(open) = asking {

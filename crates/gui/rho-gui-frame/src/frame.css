@@ -22,6 +22,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   font-size: 14.5px; color: var(--quiet);
 }
 .status .lost { color: var(--lost); }
+.status .lamp { color: var(--attention); }
 .status .echo { color: var(--answer); margin-right: auto; padding-left: 12px; }
 .status .mode.ins { color: var(--keys-in-motion); font-weight: 700; }
 .dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
