@@ -15,6 +15,7 @@ use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::state::UiAgentState;
 use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
 use rho_agents_client::model::AgentsClient;
+use rho_agents_client::quota::Quotas;
 use rho_agents_client::{AgentMap, Heard};
 use rho_chat::git::GitAsks;
 
@@ -49,6 +50,9 @@ pub struct Model {
     pub agents: Signal<Agents>,
     pub map: Signal<AgentMap>,
     pub asks: Signal<GitAsks>,
+    /// Each host's account and quota, as its session last said; the
+    /// desk's usage chart reads it.
+    pub quotas: Signal<Quotas>,
 }
 
 impl Model {
@@ -67,6 +71,7 @@ impl Model {
             }),
             map: Signal::new(AgentMap::default()),
             asks: Signal::new(GitAsks::new(streams)),
+            quotas: Signal::new(Quotas::default()),
         };
         spawn(async move {
             while let Some(ModelEvent { host, msg }) = events.next().await {
@@ -110,6 +115,8 @@ impl Model {
         agents.client.detach_host(host);
         agents.links.remove(&host);
         asks.write().forget_host(host);
+        let mut quotas = self.quotas;
+        quotas.write().forget(host);
         let departed = map.write().detach_host(host);
         for agent in departed {
             agents.transcripts.forget(agent);
@@ -203,8 +210,14 @@ impl Model {
             } => map
                 .write()
                 .set_host_data(host, machine_seed, endpoint, agent_counter),
-            // The account and quota are the usage charts'.
-            ModelMsg::Auth { .. } | ModelMsg::QuotaUsage { .. } => {}
+            ModelMsg::Auth { auth } => {
+                let mut quotas = self.quotas;
+                quotas.write().set_auth(host, auth);
+            }
+            ModelMsg::QuotaUsage { summaries } => {
+                let mut quotas = self.quotas;
+                quotas.write().set_summaries(host, summaries);
+            }
         }
     }
 

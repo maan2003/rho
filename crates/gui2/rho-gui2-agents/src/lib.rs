@@ -6,7 +6,9 @@
 //! The model is [`rho_agents_client`]'s, fed by every host's agents
 //! session ([`model`]). The directory is published at the root as
 //! `Signal<AgentMap>`, and what waits for the user as
-//! `Signal<rho_chat::git::GitAsks>`, for the systems that read them. The
+//! `Signal<rho_chat::git::GitAsks>`, and each host's account and quota
+//! as `Signal<rho_agents_client::quota::Quotas>`, for the systems that
+//! read them. The
 //! mail is the chat system's: this one reads the `Signal<Mailbox>` it
 //! publishes, for what the work is called and what its mail said.
 
@@ -53,6 +55,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
     frame.publish(model);
     frame.publish(model.map);
     frame.publish(model.asks);
+    frame.publish(model.quotas);
     Rc::new(Agents { frame, model })
 }
 
