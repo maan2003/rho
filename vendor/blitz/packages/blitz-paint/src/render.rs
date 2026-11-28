@@ -1062,9 +1062,13 @@ impl ElementCx<'_, '_> {
                 self.node.id,
             );
 
-            // Render the text highlights behind the text, and behind the selection
+            // Render the text highlights behind the text, and behind the selection. A highlight
+            // with a colour of its own fills its background when it recolours the text below.
             let highlights = self.context.text_highlights.get(&self.node.id);
             for highlight in highlights.into_iter().flatten() {
+                if highlight.color.is_some() {
+                    continue;
+                }
                 let (start, end) = (highlight.range.start, highlight.range.end);
                 for rect in crate::text::text_range_rects(&text_layout.layout, start, end) {
                     scene.fill(
@@ -1104,8 +1108,8 @@ impl ElementCx<'_, '_> {
                 &mut draw_text_context,
             );
 
-            // A highlight with a colour of its own covers the text in its boxes and draws it
-            // again in that colour
+            // A highlight with a colour of its own covers the text in its boxes, and the selection
+            // with it, and draws that text again in its colour, like a block cursor
             let recoloured = highlights
                 .into_iter()
                 .flatten()
@@ -1122,9 +1126,15 @@ impl ElementCx<'_, '_> {
                         &rect,
                         AntiAliasing::Enabled,
                     );
+                    // Only the lines that meet the box can draw in it
+                    let lines = text_layout.layout.lines().filter(|line| {
+                        let metrics = line.metrics();
+                        (metrics.block_min_coord as f64) < rect.y1
+                            && (metrics.block_max_coord as f64) > rect.y0
+                    });
                     crate::text::stroke_text(
                         scene,
-                        text_layout.layout.lines(),
+                        lines,
                         self.context.dom,
                         transform,
                         TextPaintOptions {
