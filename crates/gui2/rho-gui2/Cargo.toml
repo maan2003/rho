@@ -30,7 +30,9 @@ rho-db.workspace = true
 rho-gui2-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
 rho-gui2-content.workspace = true
+rho-gui2-desk.workspace = true
 rho-gui2-frame.workspace = true
+rho-gui2-raw.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true

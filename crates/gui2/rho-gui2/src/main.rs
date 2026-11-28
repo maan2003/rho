@@ -13,7 +13,7 @@ use dioxus_native::prelude::*;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::HostSpec;
 use rho_gui2_content::IslandLook;
-use rho_gui2_frame::{FrameView, Start, TOKENS, use_frame_root};
+use rho_gui2_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -81,9 +81,9 @@ fn run() -> Result<()> {
         *start.borrow_mut() = Some(Start {
             db,
             runtime: runtime.handle().clone(),
-            systems: vec![rho_gui2_chat::make],
+            systems: vec![rho_gui2_chat::make, rho_gui2_desk::make, rho_gui2_raw::make],
             hosts,
-            first: rho_gui2_chat::threads(),
+            first: Address::new(DESK, ""),
             font,
         })
     });
