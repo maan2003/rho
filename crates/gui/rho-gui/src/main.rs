@@ -2,6 +2,7 @@
 //! it opens the database, loads the fonts, lists the systems, and hands
 //! them to the frame (`rho-gui-frame`), which attaches the hosts.
 
+mod chime;
 mod fonts;
 
 use std::cell::RefCell;
@@ -14,7 +15,7 @@ use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
-use rho_gui_frame::{Address, DESK, FrameView, Start, TOKENS, use_frame_root};
+use rho_gui_frame::{Address, DESK, Frame, FrameView, Start, System, TOKENS, use_frame_root};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -42,6 +43,11 @@ thread_local! {
     /// The window's fonts and tokens, for the islands in messages; set and
     /// taken as [`START`] is.
     static LOOK: RefCell<Option<IslandLook>> = const { RefCell::new(None) };
+}
+
+/// The desk, with the chime this device sounds.
+fn desk(frame: Frame) -> std::rc::Rc<dyn System> {
+    rho_gui_desk::make(frame, chime::play)
 }
 
 fn main() {
@@ -87,7 +93,7 @@ fn run() -> Result<()> {
             runtime: runtime.handle().clone(),
             systems: vec![
                 rho_gui_chat::make,
-                rho_gui_desk::make,
+                desk,
                 rho_gui_raw::make,
                 rho_gui_notes::make,
             ],

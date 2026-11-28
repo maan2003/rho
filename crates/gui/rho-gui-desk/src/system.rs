@@ -19,8 +19,10 @@ use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agents_client::charts::UsageChart;
+use rho_dealer::awake::Awake;
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::{CardKind, Hand};
+use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Until};
 use rho_gui_frame::{
@@ -53,45 +55,54 @@ pub(crate) struct Desk {
     pub(crate) hand: Signal<Hand>,
     /// What the hosts answered for the charts.
     pub(crate) answers: Signal<Answers>,
+    /// Whether the lamp is lit: a card waits elsewhere, past the lamp's
+    /// line ([`Desk::hear`]).
+    pub(crate) lamp: Signal<bool>,
+    /// Sounds the chime, once for each card that crosses its line.
+    chime: fn(),
 }
 
-/// Makes the desk system at the window's root.
-pub fn make(frame: Frame) -> Rc<dyn System> {
+/// Makes the desk system at the window's root; `chime` is what sounds
+/// when a card crosses the chime's line, which the binary picks for the
+/// device.
+pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
     let desk = Desk {
         frame,
         hand: Signal::new(Hand::default()),
         answers: Signal::new(Answers::default()),
+        lamp: Signal::new(false),
+        chime,
     };
     provide_context(desk);
     spawn(desk.rank());
     Rc::new(DeskSystem { desk })
 }
 
-/// [`rank_now`], with `watch` told when anything it read moves.
-fn rank_now_watched(watch: &ReactiveContext, frame: Frame) -> Hand {
-    watch.reset_and_run_in(|| rank_now(frame))
-}
-
 /// Every system's claims, ranked against what the user said, now.
 fn rank_now(frame: Frame) -> Hand {
+    let now = Zoned::now();
+    rank_claims(frame, &claims_now(frame, &now), &now)
+}
+
+/// What every system claims at `now`.
+fn claims_now(frame: Frame, now: &Zoned) -> Vec<Claim> {
     let attention = frame.attention();
     let attention = attention.read();
-    let now = Zoned::now();
     let started = std::time::Instant::now();
     let claims: Vec<Claim> = frame
         .systems()
         .iter()
         .flat_map(|system| system.claims(&attention.marks, now.timestamp()))
         .collect();
-    let claimed = started.elapsed();
-    let hand = deal::rank(&claims, &attention.marks, &attention.skips, &now);
-    tracing::debug!(
-        claims = claims.len(),
-        ?claimed,
-        took = ?started.elapsed(),
-        "ranked the hand"
-    );
-    hand
+    tracing::debug!(claims = claims.len(), took = ?started.elapsed(), "claimed");
+    claims
+}
+
+/// `claims` ranked against what the user said.
+fn rank_claims(frame: Frame, claims: &[Claim], now: &Zoned) -> Hand {
+    let attention = frame.attention();
+    let attention = attention.read();
+    deal::rank(claims, &attention.marks, &attention.skips, now)
 }
 
 impl Desk {
@@ -100,8 +111,19 @@ impl Desk {
     async fn rank(self) {
         let (watch, mut moved) = ReactiveContext::new();
         let mut hand = self.hand;
+        let mut signals = Signals::default();
+        let mut awake = Awake::default();
         loop {
-            let ranked = rank_now_watched(&watch, self.frame);
+            let (ranked, rings) = watch.reset_and_run_in(|| {
+                let now = Zoned::now();
+                let claims = claims_now(self.frame, &now);
+                let ranked = rank_claims(self.frame, &claims, &now);
+                let rings = self.hear(&mut signals, &mut awake, &ranked, &claims, &now);
+                (ranked, rings)
+            });
+            if rings {
+                (self.chime)();
+            }
             let ranked_at = std::time::Instant::now();
             let next_change = ranked.next_change;
             if *hand.peek() != ranked {
@@ -121,6 +143,44 @@ impl Desk {
             // What moved while it rested is in this rank.
             while moved.try_recv().is_ok() {}
         }
+    }
+
+    /// Hears `hand` for the lamp and the chime, and says whether the chime
+    /// rings. A card signals only where it cannot already be read: never
+    /// on the desk, which shows the whole hand, nor the card in view, nor
+    /// one an away host's cache holds, which is only what the host last
+    /// said. The chime hears the hand as if the window had not slept, so a
+    /// night asleep does not ring the moment the window wakes.
+    fn hear(
+        self,
+        signals: &mut Signals,
+        awake: &mut Awake,
+        hand: &Hand,
+        claims: &[Claim],
+        now: &Zoned,
+    ) -> bool {
+        awake.observe_now();
+        let awake_hand = awake.has_slept().then(|| {
+            let claims: Vec<Claim> = claims
+                .iter()
+                .cloned()
+                .map(|mut claim| {
+                    claim.curve = claim.curve.awake(|since| awake.slept_since(since));
+                    claim
+                })
+                .collect();
+            rank_claims(self.frame, &claims, now)
+        });
+        let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
+        let in_view = self.in_view();
+        let heard = signals.hear(hand, awake_hand.as_ref().unwrap_or(hand), |card| {
+            !on_desk && Some(&card.address) != in_view.as_ref() && !self.away(&card.address)
+        });
+        let mut lamp = self.lamp;
+        if *lamp.peek() != heard.lamp() {
+            lamp.set(heard.lamp());
+        }
+        heard.crossed.is_some()
     }
 
     /// Waits `wait` on the runtime's clock: the window's thread is outside
