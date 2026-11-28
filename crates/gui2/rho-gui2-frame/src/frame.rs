@@ -348,10 +348,31 @@ impl Frame {
         hosts.set(views);
     }
 
+    /// The one system that owns `address`. Two owners is a bug in one of
+    /// them, said in debug builds.
     fn system_of(&self, address: &Address) -> Option<Rc<dyn System>> {
-        self.systems()
+        let mut owners = self
+            .systems()
             .into_iter()
-            .find(|system| system.kinds().contains(&address.kind()))
+            .filter(|system| system.kinds().contains(&address.kind()) && system.owns(address));
+        let owner = owners.next();
+        debug_assert!(owners.next().is_none(), "two systems own {address}");
+        owner
+    }
+
+    /// Publishes a model the system owns at the window's root, for other
+    /// systems to read with [`Self::published`]: one instance, made by its
+    /// owner. Publish from [`Make`]; read it lazily (in a component, memo
+    /// or command), never in `Make`, so the order of systems in the
+    /// binary does not matter. Publish a `Copy` handle such as a
+    /// `Signal`, so readers follow its changes.
+    pub fn publish<T: Clone + 'static>(&self, model: T) {
+        dioxus_vdom::provide_root_context(model);
+    }
+
+    /// The model of type `T` a system published, if one did.
+    pub fn published<T: Clone + 'static>(&self) -> Option<T> {
+        dioxus_vdom::consume_context_from_scope(ScopeId::ROOT)
     }
 
     pub(crate) fn screen_of(&self, address: &Address) -> Option<Component<crate::ScreenProps>> {
