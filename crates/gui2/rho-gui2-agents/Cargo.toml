@@ -1,0 +1,46 @@
+# rho-gui2-agents: the agents' work in rho-gui2. The workset transcript,
+# the workset's shell, the list of worksets, and the pushes and fetches
+# that wait for the user at the top of a thread. One System of the frame.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui2-agents"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "prelude",
+] }
+futures.workspace = true
+jiff.workspace = true
+rho-agent-hosts = { workspace = true, features = ["client"] }
+rho-agent-types.workspace = true
+rho-agents-client = { workspace = true, features = ["client"] }
+rho-chat = { workspace = true, features = ["client"] }
+rho-dealer.workspace = true
+rho-gui2-editor = { path = "../rho-gui2-editor" }
+rho-gui2-frame.workspace = true
+rho-shell-view = { workspace = true, features = ["client"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# The preview: the frame with chat (whose threads hold the approvals) and
+# this system, on real hosts.
+anyhow.workspace = true
+clap.workspace = true
+dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  "html",
+  "prelude",
+  "system-fonts",
+  "vello-cpu-softbuffer",
+] }
+rho-db.workspace = true
+rho-gui2-chat.workspace = true
+rustls.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

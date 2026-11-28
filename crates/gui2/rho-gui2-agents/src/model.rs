@@ -1,0 +1,328 @@
+//! The agents as this window holds them: the directory, the open
+//! transcripts and what waits for the user's word, fed by every host's
+//! agents session and git stream. Nothing here draws.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dioxus_native::prelude::*;
+use futures::StreamExt as _;
+use rho_agent_hosts::git::GitStreams;
+use rho_agent_hosts::{HostId, HostStream, Link};
+use rho_agent_types::{AgentId, EndpointId, MessageId};
+use rho_agents_client::model::{ModelEvent, ModelMsg};
+use rho_agents_client::remote::AgentsLink;
+use rho_agents_client::state::UiAgentState;
+use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
+use rho_agents_client::model::AgentsClient;
+use rho_agents_client::{AgentMap, Heard};
+use rho_chat::git::GitAsks;
+
+/// What the agents system keeps beside the directory.
+pub struct Agents {
+    client: AgentsClient,
+    pub transcripts: Transcripts,
+    links: HashMap<HostId, Link>,
+    /// How many screens show each scope: a scope shown nowhere is not
+    /// followed.
+    shown: HashMap<Scope, usize>,
+    /// Where a transcript opened at a message lands, until it has.
+    landing: HashMap<Scope, Landing>,
+}
+
+/// A message a transcript is to open at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Landing {
+    pub endpoint: EndpointId,
+    pub mail: MessageId,
+    /// The host has read the writer's log again for it: if the step is
+    /// not there now, the transcript does not record it.
+    pub read: bool,
+}
+
+/// The agents, as every part of this crate holds them. The directory is
+/// a signal of its own, which other systems read
+/// (`frame.published::<Signal<AgentMap>>()`); so are the requests that
+/// wait for the user.
+#[derive(Clone, Copy)]
+pub struct Model {
+    pub agents: Signal<Agents>,
+    pub map: Signal<AgentMap>,
+    pub asks: Signal<GitAsks>,
+}
+
+impl Model {
+    /// The model, and the pumps that feed it, in the scope that calls
+    /// this (the window's root).
+    pub fn start(frame: rho_gui2_frame::Frame) -> Self {
+        let (client, mut events) = AgentsClient::spawn();
+        let (streams, mut git_events) = GitStreams::new();
+        let model = Self {
+            agents: Signal::new(Agents {
+                client,
+                transcripts: Transcripts::default(),
+                links: HashMap::new(),
+                shown: HashMap::new(),
+                landing: HashMap::new(),
+            }),
+            map: Signal::new(AgentMap::default()),
+            asks: Signal::new(GitAsks::new(streams)),
+        };
+        spawn(async move {
+            while let Some(ModelEvent { host, msg }) = events.next().await {
+                model.heard(host, msg);
+            }
+        });
+        spawn(async move {
+            while let Some(event) = git_events.next().await {
+                let name = frame
+                    .hosts()
+                    .into_iter()
+                    .find(|view| view.id == event.host)
+                    .map_or_else(|| event.host.to_string(), |view| view.name);
+                let mut asks = model.asks;
+                let heard = asks.write().heard(event, &name);
+                if let rho_chat::git::Heard::Echo(words, _) = heard {
+                    frame.echo(words);
+                }
+            }
+        });
+        model
+    }
+
+    /// The streams a host carries for the agents: its agents session and
+    /// its git provider.
+    pub fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
+        let (mut agents, mut map) = (self.agents, self.map);
+        let mut agents = agents.write();
+        agents.links.insert(host, link.clone());
+        map.write().attach_host(host, name.to_owned());
+        agents.client.attach_host(host, name.to_owned());
+        vec![
+            agents.client.stream(host),
+            self.asks.peek().streams.stream(host),
+        ]
+    }
+
+    pub fn detached(&self, host: HostId) {
+        let (mut agents, mut map, mut asks) = (self.agents, self.map, self.asks);
+        let mut agents = agents.write();
+        agents.client.detach_host(host);
+        agents.links.remove(&host);
+        asks.write().forget_host(host);
+        let departed = map.write().detach_host(host);
+        for agent in departed {
+            agents.transcripts.forget(agent);
+        }
+    }
+
+    /// One thing the model thread heard from a host.
+    fn heard(&self, host: HostId, msg: ModelMsg) {
+        let (mut agents, mut map) = (self.agents, self.map);
+        match msg {
+            ModelMsg::Loaded { agents: loaded, .. } => {
+                let mut agents = agents.write();
+                let mut map = map.write();
+                for agent in map.host_agents(host) {
+                    agents.transcripts.forget(agent);
+                }
+                map.reset_host(host);
+                map.restore(loaded);
+                agents.refresh(&map);
+            }
+            ModelMsg::Changed { agents: changed } => {
+                if map.write().told(changed).is_empty() {
+                    return;
+                }
+                agents.write().refresh(&map.peek());
+            }
+            ModelMsg::Deleted { agents: gone } => {
+                let mut agents = agents.write();
+                for agent in &gone {
+                    agents.transcripts.forget(*agent);
+                }
+                map.write().forget_agents(&gone);
+                agents.refresh(&map.peek());
+            }
+            ModelMsg::Listed => map.write().set_listed(host),
+            ModelMsg::Rows { agent_id, rows } => {
+                let mut agents = agents.write();
+                if let Some(delta) = agents.transcripts.refold(agent_id, &rows) {
+                    agents
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Folded(delta));
+                }
+            }
+            ModelMsg::Read {
+                agent_id,
+                inspection,
+            } => {
+                let mut agents = agents.write();
+                if let Some(mail) = inspection {
+                    for landing in agents.landing.values_mut() {
+                        if landing.mail == mail {
+                            landing.read = true;
+                        }
+                    }
+                }
+                if !agents.transcripts.is_open(&agent_id) {
+                    return;
+                }
+                let rows = agents.client.read_transcript(agent_id);
+                if let Some(state) = agents.transcripts.reread(agent_id, &rows) {
+                    agents
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Fold(state));
+                }
+            }
+            ModelMsg::Runtime {
+                agent_id,
+                state,
+                since,
+            } => {
+                {
+                    let mut agents = agents.write();
+                    if agents.transcripts.state(&agent_id).is_some() {
+                        agents
+                            .transcripts
+                            .apply(agent_id, TranscriptFrame::Runtime(state.clone()));
+                    }
+                }
+                map.write().set_runtime(agent_id, Heard { state, since });
+            }
+            ModelMsg::Live { agent_id, live } => {
+                agents
+                    .write()
+                    .transcripts
+                    .apply(agent_id, TranscriptFrame::Live(live));
+            }
+            ModelMsg::Host {
+                machine_seed,
+                endpoint,
+                agent_counter,
+            } => map
+                .write()
+                .set_host_data(host, machine_seed, endpoint, agent_counter),
+            // The account and quota are the usage charts'.
+            ModelMsg::Auth { .. } | ModelMsg::QuotaUsage { .. } => {}
+        }
+    }
+
+    /// A screen shows `scope`: its agents' transcripts are read from the
+    /// copy and followed, live, until no screen shows it.
+    pub fn show(&self, scope: Scope) {
+        let mut agents = self.agents;
+        let mut agents = agents.write();
+        *agents.shown.entry(scope).or_default() += 1;
+        agents.refresh(&self.map.peek());
+    }
+
+    pub fn hide(&self, scope: Scope) {
+        let mut agents = self.agents;
+        let mut agents = agents.write();
+        if let Some(count) = agents.shown.get_mut(&scope) {
+            *count -= 1;
+            if *count == 0 {
+                agents.shown.remove(&scope);
+                agents.transcripts.hide(&scope);
+            }
+        }
+        agents.refresh(&self.map.peek());
+    }
+
+    /// Lands the transcript of `scope`, once it is read, on the step that
+    /// wrote `mail`: the log is read again from the host, so a message the
+    /// mail stream brought first is found.
+    pub fn land(&self, scope: Scope, endpoint: EndpointId, mail: MessageId) {
+        let map = self.map.peek();
+        let mut agents = self.agents;
+        let mut agents = agents.write();
+        agents.landing.insert(
+            scope,
+            Landing {
+                endpoint,
+                mail,
+                read: false,
+            },
+        );
+        for agent in map.scope_agents(scope).map(|(_, agents)| agents).unwrap_or_default() {
+            if let Some(host) = map.host_of_agent(agent) {
+                agents.client.inspect_mail(host, agent, mail);
+            }
+        }
+    }
+
+    /// Where the transcript of `scope` is to land; reading it follows it.
+    pub fn landing(&self, scope: Scope) -> Option<Landing> {
+        self.agents.read().landing.get(&scope).copied()
+    }
+
+    /// The transcript of `scope` landed, or cannot.
+    pub fn landed(&self, scope: Scope) {
+        let mut agents = self.agents;
+        agents.write().landing.remove(&scope);
+    }
+
+    /// The agent's host's link, while it is attached.
+    pub fn host_link(&self, agent: AgentId) -> Option<Link> {
+        let host = self.map.peek().host_of_agent(agent)?;
+        self.agents.peek().links.get(&host).cloned()
+    }
+
+    /// The way to call the agent's host, while it is attached.
+    pub fn link_of(&self, agent: AgentId) -> Option<AgentsLink> {
+        self.host_link(agent).map(AgentsLink::new)
+    }
+}
+
+impl Agents {
+    /// Opens, merges and follows what the shown scopes need now: an agent
+    /// that joined a shown workset is read in, and the hosts stream the
+    /// live tails of exactly the agents on screen.
+    fn refresh(&mut self, map: &AgentMap) {
+        let scopes: Vec<Scope> = self.shown.keys().copied().collect();
+        let mut open = BTreeSet::new();
+        for scope in scopes {
+            let Some((lead, agents)) = map.scope_agents(scope) else {
+                continue;
+            };
+            for agent in &agents {
+                self.seed(*agent, map);
+                open.insert(*agent);
+            }
+            self.transcripts.show(scope, lead, agents);
+        }
+        self.client.follow(open.clone());
+        for (host, _) in map.hosts() {
+            let focused = open
+                .iter()
+                .copied()
+                .filter(|agent| map.host_of_agent(*agent) == Some(host))
+                .collect();
+            self.client.focus(host, focused);
+        }
+        self.transcripts
+            .forget_live_except(|agent| open.contains(&agent));
+    }
+
+    /// An agent's transcript from the copy, with what its runtime was
+    /// last heard doing. One already open is left as it is.
+    fn seed(&mut self, agent: AgentId, map: &AgentMap) {
+        if self.transcripts.is_open(&agent) || map.agent_workset(agent).is_none() {
+            return;
+        }
+        let rows = self.client.read_transcript(agent);
+        if self.transcripts.seed(agent, &rows).is_none() {
+            return;
+        }
+        if let Some(heard) = map.agent_facts(agent).runtime {
+            self.transcripts
+                .apply(agent, TranscriptFrame::Runtime(heard.state));
+        }
+    }
+
+    /// What the screen of `scope` draws, once a screen shows it.
+    pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
+        self.transcripts.view(scope)
+    }
+}
