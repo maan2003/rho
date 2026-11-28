@@ -16,7 +16,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
-use rho_agent_types::{ContentPart, EndpointId, MessageId, UnixMs};
+use rho_agent_types::{ContentPart, EndpointId, MessageId, RuntimeCatalogue, UnixMs};
 use rho_dealer::facts::Seen;
 use rho_dealer::{Claim, Marks};
 use rho_rpc::protocol::Answer;
@@ -35,6 +35,8 @@ struct Slot {
     name: String,
     link: Link,
     endpoint: Option<EndpointId>,
+    /// The runtimes the host offers, once its session said hello.
+    runtimes: Option<RuntimeCatalogue>,
 }
 
 pub struct Mailbox {
@@ -167,6 +169,7 @@ impl Mailbox {
                 name: name.to_owned(),
                 link: link.clone(),
                 endpoint: None,
+                runtimes: None,
             },
         );
         vec![Arc::new(MailStream::new(
@@ -184,10 +187,12 @@ impl Mailbox {
                 host,
                 endpoint,
                 fresh,
+                runtimes,
                 ..
             } => {
                 if let Some(slot) = self.hosts.get_mut(&host) {
                     slot.endpoint = Some(endpoint);
+                    slot.runtimes = Some(runtimes);
                 }
                 if fresh {
                     self.cache.reset(endpoint);
@@ -244,6 +249,16 @@ impl Mailbox {
             .values()
             .find(|slot| slot.endpoint == Some(endpoint))
             .map_or_else(|| endpoint.to_string(), |slot| slot.name.clone())
+    }
+
+    /// The runtimes the host with that identity offers, while it is
+    /// attached and its session has said hello.
+    pub fn runtime_catalogue(&self, endpoint: EndpointId) -> Option<&RuntimeCatalogue> {
+        self.hosts
+            .values()
+            .find(|slot| slot.endpoint == Some(endpoint))?
+            .runtimes
+            .as_ref()
     }
 
     pub fn chat(&self, endpoint: EndpointId) -> Option<&HostChat> {
@@ -473,6 +488,28 @@ mod tests {
                 content: vec![ContentPart::Text { text: text.into() }],
             },
         )
+    }
+
+    /// What runtimes an agent may switch to is the host's word, from its
+    /// hello; a host that has not said hello offers none.
+    #[test]
+    fn the_runtimes_are_what_the_host_said_in_its_hello() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HOST, "lab", &Link::detached());
+        assert!(mailbox.runtime_catalogue(ENDPOINT).is_none());
+        mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert_eq!(
+            mailbox.runtime_catalogue(ENDPOINT),
+            Some(&RuntimeCatalogue::host())
+        );
     }
 
     /// A mailbox attached to one host whose session has said hello, with
