@@ -234,6 +234,10 @@ system: starts a shell or terminal when none runs, keeps it running after the us
 user: what to type.
 cases: more than one running terminal; the host is on this machine, where desktop does not open; the host drops while typing in the shell.
 
+## rule a terminal or desktop opened from a waiting card takes its verdicts
+status: clarification needed · `window.md` lists `agents.Terminal` and `agents.Desktop` among the non-card screens, but rho-gui lets them take the verdicts of the card the user stepped down from, as a `Transcript` does; which holds?
+when the user steps from a waiting card into its workset's `Terminal` or `Desktop` and that card still waits, then `space d` and `space s` there settle that card, as they do on its `Transcript`.
+
 ## rule a new thread starts the work automatically
 when the user sends an opening `chat.Message` via `chat.Start a thread`, then if any standing actor `chat.Token` (`:roboman`, …) is named those actors join and subscribe to the thread; if no standing actor is named, rho starts a fresh isolated agent in its own workset (cloning any `:repo` or repo-bound `:label`, using any `:dir`, or starting in a scratch directory, on any `:model` override or the host default).
 
