@@ -10,9 +10,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use rho_agent_types::{AgentId, ChatSeq, MessageId};
-use rho_agents_client::protocol::transcript::ArgumentsFormat;
 pub use rho_agents_client::state::block_visible;
-use rho_agents_client::state::{FailureKind, UiBlock, UiMessagePhase, UiTool, UiToolStatus};
+use rho_agents_client::state::{UiBlock, UiMessagePhase, UiTool, UiToolStatus};
 use rho_agents_client::steps::ToolVerb;
 pub use rho_agents_client::steps::{
     delivered_mail, failure_summary, format_running_duration, format_tool_duration, preview,
@@ -654,6 +653,8 @@ fn tool_status_class(status: UiToolStatus) -> StyleClass {
 #[cfg(test)]
 mod tests {
     use rho_agent_types::UnixMs;
+    use rho_agents_client::protocol::transcript::ArgumentsFormat;
+    use rho_agents_client::state::FailureKind;
     use rho_agents_client::steps::python_shell_command;
 
     use super::*;
