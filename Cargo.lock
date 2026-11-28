@@ -15287,11 +15287,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blitz-dom",
+ "blitz-traits",
  "clap",
  "dioxus-native",
  "dirs 7.0.0",
+ "futures",
  "parley",
  "rho-agent-hosts",
+ "rho-agents-client",
  "rho-db",
  "rho-gui-chat",
  "rho-gui-content",
@@ -15299,10 +15302,13 @@ dependencies = [
  "rho-gui-frame",
  "rho-gui-notes",
  "rho-gui-raw",
+ "rho-iroh-auth",
+ "rho-journal",
  "rustls",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -15383,13 +15389,16 @@ name = "rho-gui-frame"
 version = "0.1.0"
 dependencies = [
  "blitz-traits",
+ "bytes",
  "dioxus-native",
  "futures",
  "jiff",
+ "redb",
  "rho-agent-hosts",
  "rho-db",
  "rho-dealer",
  "rho-ledger",
+ "senax-encoder",
  "tokio",
  "tracing",
 ]
