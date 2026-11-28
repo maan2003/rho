@@ -15363,6 +15363,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-gui2-raw"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "blitz-dom",
+ "clap",
+ "color",
+ "dioxus-native",
+ "futures",
+ "kurbo",
+ "parley",
+ "peniko",
+ "rho-agent-hosts",
+ "rho-agents-client",
+ "rho-db",
+ "rho-dealer",
+ "rho-gui2-frame",
+ "rho-terminal",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rho-image"
 version = "0.1.0"
 dependencies = [

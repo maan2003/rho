@@ -40,6 +40,7 @@ members = [
   "agent-host/slack-server",
   "crates/gui2/rho-gui2",
   "crates/gui2/rho-gui2-frame",
+  "crates/gui2/rho-gui2-raw",
   "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",
