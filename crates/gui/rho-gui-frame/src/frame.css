@@ -18,11 +18,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .status {
   position: absolute; top: 0; right: 0; left: calc(50% + 105px);
   height: var(--top-row); line-height: var(--top-row);
-  display: flex; justify-content: flex-end; gap: 2ch; padding-right: 24px;
+  display: flex; justify-content: flex-end; gap: 12px; padding: 0 12px;
   font-size: 14.5px; color: var(--quiet);
 }
 .status .lost { color: var(--lost); }
-.status .echo { color: var(--answer); margin-right: auto; padding-left: 12px; }
+.status .echo { color: var(--answer); margin-right: auto; }
 .status .mode.ins { color: var(--keys-in-motion); font-weight: 700; }
 .dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
 /* The prompt as rho-gui draws it: a strip near the top, the line with
@@ -33,7 +33,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   background: var(--command-strip); border: 1px solid var(--seam);
 }
 .prompt .line { display: flex; height: 36px; line-height: 36px; padding: 0 8px; color: var(--title); }
-.prompt .question { color: var(--quiet); margin-right: 0.5ch; }
+.prompt .question { color: var(--reading-text); margin-right: 0.5ch; }
 .prompt .caret { display: inline-block; width: 2px; height: 18px; margin-top: 9px; background: var(--keys-in-motion); }
 .prompt .count { margin-left: auto; color: var(--quiet); }
 .prompt .answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
