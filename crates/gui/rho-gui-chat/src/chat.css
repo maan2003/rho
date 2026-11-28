@@ -39,15 +39,6 @@
   overflow-x: auto; overflow-y: hidden; max-width: none;
 }
 .message.has-strip { max-width: none; }
-.rho-message p { margin: 0 0 var(--row) 0; }
-.rho-message p:last-child, .rho-message ul:last-child, .rho-message ol:last-child, .rho-message pre:last-child { margin-bottom: 0; }
-.rho-message h1, .rho-message h2, .rho-message h3, .rho-message h4 { font-size: inherit; font-weight: 400; color: var(--title); margin: 0 0 var(--row) 0; }
-.rho-message strong, .rho-message b { font-weight: 700; }
-.rho-message ul, .rho-message ol { margin: 0 0 var(--row) 0; padding-left: 3ch; }
-.rho-message pre { margin: 0 0 var(--row) 0; white-space: pre-wrap; }
-.rho-message code { font-family: inherit; }
-.rho-message a { color: var(--answer); text-decoration: none; }
-.rho-message blockquote { margin: 0 0 var(--row) 0; padding-left: 10px; border-left: 2px solid var(--seam); color: var(--quiet); }
 .draft {
   display: block; width: 80ch; max-width: 100%; min-height: calc(3 * var(--row));
   background: transparent; color: var(--marked);
@@ -55,4 +46,3 @@
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.writing { color: var(--keys-in-motion); caret-color: var(--keys-in-motion); }
-.rho-island-stopped { color: var(--quiet); }
