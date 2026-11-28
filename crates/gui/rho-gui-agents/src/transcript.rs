@@ -364,7 +364,7 @@ fn StepView(
         Kind::Notice => "notice",
         Kind::Failure => "failure",
         Kind::Wrote => "wrote",
-        Kind::Status => "status",
+        Kind::Status => "doing",
     };
     let mut class = format!("agents-step {kind}");
     // A new turn, or another agent's work, starts after a blank line.
@@ -410,11 +410,11 @@ fn StepView(
         }
         Kind::Call { status, took, .. } => {
             let status_class = match status {
-                UiToolStatus::Running => "status running",
-                UiToolStatus::Success => "status ok",
-                UiToolStatus::Error => "status error",
-                UiToolStatus::Cancelled => "status cancelled",
-                UiToolStatus::Reported | UiToolStatus::Ended => "status quiet",
+                UiToolStatus::Running => "state running",
+                UiToolStatus::Success => "state ok",
+                UiToolStatus::Error => "state error",
+                UiToolStatus::Cancelled => "state cancelled",
+                UiToolStatus::Reported | UiToolStatus::Ended => "state quiet",
             };
             let label = rho_agents_client::steps::tool_status_label(*status);
             rsx! {
