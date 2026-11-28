@@ -63,6 +63,8 @@ pub(crate) fn render_debug_overlay(
     // with it (nor with the viewport).
     let mut fixed_to_viewport = false;
     while let Some(parent_id) = node.containing_block() {
+        let shown = node.point_in_columns(blitz_dom::util::Point { x: abs_x, y: abs_y });
+        (abs_x, abs_y) = (shown.x, shown.y);
         let child_is_fixed = node.taffy_position() == taffy::Position::Fixed;
         node = &dom.as_ref().tree()[parent_id];
         fixed_to_viewport = child_is_fixed && node.containing_block().is_none();

@@ -26,22 +26,38 @@ use taffy::{Point, Rect};
 /// Offset of the hoisted child `child_id` from the border box of its
 /// stacking-context root `sc_root_id`, excluding the child's own
 /// `final_layout().location`: the sum of `location - scroll_offset` of every
-/// box strictly between the two on the child's positioning chain.
+/// box strictly between the two on the child's positioning chain, plus the
+/// moves of multicol containers on the chain into their column boxes (see
+/// `layout::multicol`).
 ///
 /// Walks `Node::containing_block` (the out-of-flow containing block for boxes
 /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
 /// child by `resolve_layout_children`, anonymous blocks included).
 pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
+    child_position_in(tree, sc_root_id, child_id, true)
+}
+
+/// [`hoisted_child_position`], where with `through_root_columns` false a
+/// multicol `sc_root_id` itself does not move the child: its painter paints the
+/// child through its column boxes.
+fn child_position_in(
+    tree: &NodeTree,
+    sc_root_id: NodeId,
+    child_id: NodeId,
+    through_root_columns: bool,
+) -> Point<f32> {
     let child = &tree[child_id];
-    let mut position = Point::ZERO;
-    let mut current = child.containing_block();
+    // Column boxes move positions in their flow, so walk with the child's own
+    // location included, and take it out at the end.
+    let own = child.final_layout().location;
+    let mut position = own;
 
     // A fixed-position box whose containing block is the root element is
     // positioned against the viewport and does not scroll with it: cancel the
     // scroll the walk below (or the stacking-context root itself) applies.
     // A fixed box contained by a transformed ancestor scrolls with it.
     if child.taffy_position() == taffy::Position::Fixed
-        && let Some(cb) = current.and_then(|id| tree.get(id))
+        && let Some(cb) = child.containing_block().and_then(|id| tree.get(id))
         && cb.containing_block().is_none()
     {
         let scroll_offset = *cb.scroll_offset();
@@ -50,20 +66,35 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
         position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
     }
 
-    while let Some(id) = current {
-        if id == sc_root_id {
-            break;
+    let mut node = child;
+    loop {
+        let containing_block = node.containing_block();
+        if through_root_columns || containing_block != Some(sc_root_id) {
+            let shown = node.point_in_columns(crate::util::Point {
+                x: position.x,
+                y: position.y,
+            });
+            position = Point {
+                x: shown.x,
+                y: shown.y,
+            };
         }
-        let Some(node) = tree.get(id) else {
+        let Some(id) = containing_block.filter(|&id| id != sc_root_id) else {
             break;
         };
-        let location = node.final_layout().location;
-        let scroll_offset = *node.scroll_offset();
+        let Some(next) = tree.get(id) else {
+            break;
+        };
+        let location = next.final_layout().location;
+        let scroll_offset = *next.scroll_offset();
         position.x += location.x - scroll_offset.x as f32;
         position.y += location.y - scroll_offset.y as f32;
-        current = node.containing_block();
+        node = next;
     }
-    position
+    Point {
+        x: position.x - own.x,
+        y: position.y - own.y,
+    }
 }
 
 /// A child with a z_index that is hoisted up to it's containing Stacking Context for paint purposes
@@ -463,6 +494,8 @@ impl Node {
         };
         let box_style = style.get_box();
         style.clone_position() != Position::Static
+            // Its column boxes paint the positioned boxes in its flow (see `layout::multicol`)
+            || style.get_column().is_multicol()
             || !matches!(box_style.overflow_x, Overflow::Visible)
             || !matches!(box_style.overflow_y, Overflow::Visible)
             || box_style.slow_clone_contain().contains(Contain::PAINT)
@@ -491,7 +524,7 @@ impl Node {
         match self.containing_block() {
             Some(id) if id == painter_id => None,
             None => None,
-            Some(_) => Some(hoisted_child_position(self.tree(), painter_id, self.id)),
+            Some(_) => Some(child_position_in(self.tree(), painter_id, self.id, false)),
         }
     }
 }
