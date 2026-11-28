@@ -59,4 +59,7 @@
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.here { caret-color: var(--keys-in-motion); }
+/* A private reply: the user's own, under its message, seen by no agent. */
+.private { max-width: 80ch; padding-left: 12px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
+.private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
 .rho-island-stopped { color: var(--quiet); }

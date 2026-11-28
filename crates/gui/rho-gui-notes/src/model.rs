@@ -1,15 +1,11 @@
 //! What the user typed into each note and has not been written yet.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use dioxus_native::prelude::*;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_frame::Frame;
-use rho_notes::note::{NoteId, Typing};
-
-/// How long after the last keystroke a note's text is written.
-const SAVE_AFTER: Duration = Duration::from_millis(700);
+use rho_notes::note::{NoteId, Typing, WRITE_AFTER};
 
 /// The notes as the user is writing them, at the window's root. Cheap to
 /// copy.
@@ -61,7 +57,7 @@ impl Notes {
         // The timer is made on the runtime: the window's thread has no reactor.
         let sleep = frame
             .runtime()
-            .spawn(async { tokio::time::sleep(SAVE_AFTER).await });
+            .spawn(async { tokio::time::sleep(WRITE_AFTER).await });
         // At the root, so it is written even if the screen is gone by then.
         dioxus_vdom::spawn_forever(async move {
             let _ = sleep.await;

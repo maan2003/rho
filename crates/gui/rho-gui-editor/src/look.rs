@@ -23,6 +23,9 @@ pub(crate) struct Look {
     pub line_height: f32,
     pub color: Color,
     pub caret: Color,
+    /// The element's own background, which the letter under a block caret
+    /// shows in.
+    pub background: Color,
 }
 
 impl Default for Look {
@@ -36,6 +39,7 @@ impl Default for Look {
             line_height: 24.0,
             color: Color::WHITE,
             caret: Color::WHITE,
+            background: Color::TRANSPARENT,
         }
     }
 }
@@ -62,6 +66,12 @@ impl Look {
             line_height,
             color: srgb(&color),
             caret: srgb(&caret),
+            background: srgb(
+                &styles
+                    .get_background()
+                    .background_color
+                    .resolve_to_absolute(&color),
+            ),
         }
     }
 
@@ -76,6 +86,7 @@ impl Look {
             current_line: clear,
             selection: oklch(SELECTION),
             caret: self.caret,
+            caret_text: self.background,
         }
     }
 }

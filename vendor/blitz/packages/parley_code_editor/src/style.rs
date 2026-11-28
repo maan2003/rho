@@ -51,6 +51,19 @@ pub struct Theme {
     pub current_line: Color,
     pub selection: Color,
     pub caret: Color,
+    /// The letter under a [`CaretShape::Block`] caret
+    pub caret_text: Color,
+}
+
+/// How a collapsed caret shows
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretShape {
+    /// A thin bar before the letter, for writing
+    #[default]
+    Bar,
+    /// A block over the letter (or a space-wide block at a line end), for a modal editor's
+    /// normal mode; the letter shows through in [`Theme::caret_text`]
+    Block,
 }
 
 impl Default for Theme {
@@ -64,6 +77,7 @@ impl Default for Theme {
             current_line: Color::from_rgba8(0xff, 0xff, 0xff, 0x0a),
             selection: Color::from_rgba8(0x3e, 0x44, 0x51, 0xff),
             caret: Color::from_rgb8(0x52, 0x8b, 0xff),
+            caret_text: Color::from_rgb8(0x28, 0x2c, 0x34),
         }
     }
 }

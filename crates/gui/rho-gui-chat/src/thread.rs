@@ -7,6 +7,13 @@
 //! `escape` gives the keys back. On a message with a web link, `enter`
 //! opens the link as a page instead, asking which when there are several.
 //!
+//! The user's private replies hang under the message they are about,
+//! quiet and slanted: notes only their devices hold. `alt-r` (`reply
+//! privately`) writes the one under the message at the cursor, the
+//! newest it has or a new one, in `INS`; `escape` keeps it. What is typed
+//! goes through the notes' one `Typing`, so the note reads the same from
+//! `Notes`, and opening the note from there lands here, on its message.
+//!
 //! A long message can be laid out as a strip of columns read sideways
 //! ([`STRIP`]); that is a later change to rho's look, so it is off.
 //!
@@ -21,18 +28,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
-use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
+use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
-use rho_gui_editor::{Editor, Height, Options, use_editor};
+use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Answer, Behaviour, CardHere, Frame, Insets, Keyed, Mode, Prompt, ScreenProps, use_frame,
-    use_here, use_screen,
+    Answer, Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, Prompt, ScreenProps,
+    Spelling, Target, use_frame, use_here, use_screen,
 };
+use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
@@ -62,6 +70,53 @@ impl Handles {
     fn get(&self, name: &str) -> Option<Rc<MountedData>> {
         self.0.borrow().get(name).cloned()
     }
+}
+
+pub static REPLY_PRIVATELY: Spelling = Spelling {
+    name: "reply privately",
+    aliases: &[
+        ("private reply", 9),
+        ("note on message", 7),
+        ("annotate message", 5),
+    ],
+    argument: None,
+};
+
+/// What a private reply being written reads above its words.
+const PRIVATE_SEPARATOR: &str = "── private · only you see this · escape keeps it";
+
+/// The private reply being written: the note, and the message it is
+/// under.
+#[derive(Clone, Copy, PartialEq)]
+struct Private {
+    note: NoteId,
+    under: ThreadId,
+}
+
+/// A private reply as it hangs under its message.
+#[derive(Clone, PartialEq)]
+struct Reply {
+    note: NoteId,
+    /// When it was written, as a thread says a time.
+    when: String,
+    body: String,
+}
+
+/// Where the thread writes a private reply: which one is open, the
+/// editor, and the text the two last agreed on. Cheap to copy.
+#[derive(Clone, Copy)]
+struct Tail {
+    open: Signal<Option<Private>>,
+    editor: TextEditor,
+    synced: Signal<String>,
+}
+
+/// The reply being written under a message, and the editor it is
+/// written in.
+#[derive(Clone, Copy, PartialEq)]
+struct Writing {
+    note: NoteId,
+    editor: TextEditor,
 }
 
 const SCROLLER: &str = "scroller";
@@ -116,6 +171,52 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let handles = use_context_provider(Handles::default);
     let here = use_here();
     let mode = here.mode;
+    // The notes' one `Typing`; a window without notes writes no private
+    // replies.
+    let typed_notes = use_hook(move || frame.published::<Signal<Typing>>());
+    let private = use_signal(|| None::<Private>);
+    let private_editor = use_editor(|| Options::new("", Height::Content));
+    // The text the editor and the model last agreed on.
+    let mut private_synced = use_signal(String::new);
+    let tail = Tail {
+        open: private,
+        editor: private_editor,
+        synced: private_synced,
+    };
+    // The user typed: the model holds it until it is written.
+    use_effect(move || {
+        let text = private_editor.text();
+        let Some(open) = *private.peek() else {
+            return;
+        };
+        if *private_synced.peek() == text {
+            return;
+        }
+        private_synced.set(text.clone());
+        if let Some(typing) = typed_notes {
+            typed(frame, typing, open.note, text);
+        }
+    });
+    // `escape`, or another screen: the reply is kept, written at once.
+    use_effect(move || {
+        let writing = mode() == Mode::Insert && here.shown();
+        let Some(open) = *private.peek() else {
+            return;
+        };
+        if writing {
+            return;
+        }
+        let mut private = private;
+        private.set(None);
+        if let Some(typing) = typed_notes {
+            save(frame, typing, open.note);
+        }
+    });
+    use_drop(move || {
+        if let (Some(open), Some(typing)) = (*private.peek(), typed_notes) {
+            save(frame, typing, open.note);
+        }
+    });
 
     // The message under the cursor, as an index into reading order.
     let selected = move || {
@@ -127,11 +228,68 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .filter(|_| count > 0)
             .map(|at| count - 1 - at.min(count - 1))
     };
+    // The message under the cursor.
+    let under = move || -> Option<(ThreadId, String)> {
+        let at = selected()?;
+        let opened = opened.peek();
+        let shown = opened.as_ref()?.1.get(at)?;
+        Some((shown.id?, excerpt(shown.text.split_whitespace())))
+    };
+    let reply_privately = move || match (under(), typed_notes) {
+        (Some((message, _)), Some(typing)) => {
+            tail.open(frame, typing, mode, message, None);
+            true
+        }
+        _ => false,
+    };
+    // Opened for a private reply under one of its messages (from
+    // `Notes`): the cursor lands on that message.
+    {
+        let handles = handles.clone();
+        use_effect(move || {
+            let mut at = here.at;
+            let Some(address) = at() else {
+                return;
+            };
+            let opened = opened.read();
+            // The mail is still being read: once it is in.
+            let Some((_, shown, _)) = opened.as_ref() else {
+                return;
+            };
+            at.set(None);
+            let Some(index) = shown
+                .iter()
+                .position(|shown| shown.id.is_some_and(|id| id.address() == address))
+            else {
+                return;
+            };
+            let mut cursor = cursor;
+            cursor.set(Some(shown.len() - 1 - index));
+            if let (Some(scroller), Some(item)) =
+                (handles.get(SCROLLER), handles.get(&shown[index].key))
+            {
+                spawn(reveal(scroller, item));
+            }
+        });
+    }
     let keys = {
         let handles = handles.clone();
         move |key: &KeyboardData, now: Mode| -> Keyed {
             let (mut mailbox, mut cursor, mut editor, mut mode) = (mailbox, cursor, editor, mode);
             let ctrl = key.modifiers().contains(Modifiers::CONTROL);
+            let alt = key.modifiers().contains(Modifiers::ALT);
+            // Writing a private reply: what is typed before its editor
+            // has the keys goes in all the same, and nothing is sent.
+            if now == Mode::Insert && private.peek().is_some() {
+                if key.key() == Key::Named(NamedKey::Enter) && ctrl {
+                    return Keyed::Handled;
+                }
+                let mut editor = private_editor;
+                return match editor.type_ahead(key) {
+                    true => Keyed::Handled,
+                    false => Keyed::Passed,
+                };
+            }
             if now == Mode::Insert {
                 if key.key() == Key::Named(NamedKey::Enter) && ctrl {
                     let text = mailbox.peek().draft(id).trim().to_owned();
@@ -189,6 +347,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 }
                 return Keyed::Handled;
             }
+            if alt && !ctrl && key.code() == Code::KeyR {
+                return match reply_privately() {
+                    true => Keyed::Handled,
+                    false => Keyed::Passed,
+                };
+            }
             match key.key() {
                 Key::Character(c) if !ctrl && (c == "i" || c == "r" || c == "a") => {}
                 Key::Named(NamedKey::Enter) => {
@@ -232,6 +396,22 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         Behaviour::new()
             .keys(keys)
             .card(|| CardHere::Itself)
+            .commands(move || {
+                let target = match under() {
+                    Some((_, words)) => words,
+                    None => "no message here".to_owned(),
+                };
+                vec![
+                    Command::new(&REPLY_PRIVATELY, move |frame, _, _| {
+                        if !reply_privately() {
+                            frame.echo(format!("{}: no message here", REPLY_PRIVATELY.name));
+                        }
+                    })
+                    .keys("alt-r")
+                    .target(Target::Shown(target))
+                    .here(),
+                ]
+            })
             .point(move || {
                 let at = selected()?;
                 opened
@@ -261,6 +441,38 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let at = selected();
     let typing = (here.mode)() == Mode::Insert;
     let project = project.read().clone();
+    let open = *private.read();
+    let attention = frame.attention();
+    let attention = attention.read();
+    let replies = |message: &Shown| -> Vec<Reply> {
+        let Some(id) = message.id else {
+            return Vec::new();
+        };
+        attention
+            .marks
+            .replies_to(&id.address())
+            .into_iter()
+            .filter_map(|(address, held)| {
+                Some(Reply {
+                    note: NoteId::from_address(address)?,
+                    when: held.written_ms.map_or_else(|| "now".to_owned(), when),
+                    body: held
+                        .body
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim_end()
+                        .to_owned(),
+                })
+            })
+            .collect()
+    };
+    let writing = |message: &Shown| {
+        open.filter(|open| message.id == Some(open.under))
+            .map(|open| Writing {
+                note: open.note,
+                editor: private_editor,
+            })
+    };
     rsx! {
         div { class: "chat-thread",
             div { class: "top-left sheet-aligned",
@@ -286,7 +498,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         },
                         Editor {
                             editor,
-                            caret: typing,
+                            // Writing a private reply, the caret is there.
+                            caret: typing && open.is_none(),
                             class: if typing || cursor().is_none() { "draft here" } else { "draft" },
                         }
                     }
@@ -296,6 +509,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 key: "{message.key}",
                                 shown: message.clone(),
                                 selected: Some(index) == at && !typing,
+                                replies: replies(message),
+                                writing: writing(message),
+                                // A tap on a reply writes in it.
+                                edit: move |(message, note)| {
+                                    if let Some(typing) = typed_notes {
+                                        tail.open(frame, typing, mode, message, Some(note));
+                                    }
+                                },
                             }
                         }
                     }
@@ -306,7 +527,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
 }
 
 #[component]
-fn MessageView(shown: Shown, selected: bool) -> Element {
+fn MessageView(
+    shown: Shown,
+    selected: bool,
+    replies: Vec<Reply>,
+    writing: Option<Writing>,
+    edit: EventHandler<(ThreadId, NoteId)>,
+) -> Element {
     let handles = use_context::<Handles>();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
@@ -376,6 +603,29 @@ fn MessageView(shown: Shown, selected: bool) -> Element {
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }
         }
+        for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
+            div {
+                key: "{reply.note.0}",
+                class: "private",
+                onclick: {
+                    let note = reply.note;
+                    move |_| {
+                        if let Some(message) = shown.id {
+                            edit.call((message, note));
+                        }
+                    }
+                },
+                div { "🔒 you · {reply.when}" }
+                div { class: "private-words", "{reply.body}" }
+            }
+        }
+        if let Some(Writing { note, editor }) = writing {
+            div { key: "{note.0}", class: "private",
+                div { "🔒 you · now" }
+                div { "{PRIVATE_SEPARATOR}" }
+                Editor { editor, caret: true, class: "private-editor" }
+            }
+        }
     }
 }
 
@@ -400,6 +650,99 @@ fn Words(text: String) -> Element {
 fn Mock(block: HtmlBlock) -> Element {
     let island = use_island(move || block.clone());
     rsx! { Island { island } }
+}
+
+impl Tail {
+    /// Opens a private reply under `message` to write in: `note`, or the
+    /// newest the message has, or a new note about it.
+    fn open(
+        self,
+        frame: Frame,
+        typing: Signal<Typing>,
+        mut mode: Signal<Mode>,
+        message: ThreadId,
+        note: Option<NoteId>,
+    ) {
+        let Self {
+            mut open,
+            mut editor,
+            mut synced,
+        } = self;
+        if open.peek().is_some() {
+            return;
+        }
+        let about = message.address();
+        let held = note.or_else(|| {
+            let attention = frame.attention();
+            let attention = attention.peek();
+            private_reply(&attention.marks, &about)
+        });
+        let note = held.unwrap_or_else(|| {
+            let note = NoteId(uuid::Uuid::new_v4());
+            frame.say(new_note_marks(note, Some(&about)));
+            note
+        });
+        let text = {
+            let attention = frame.attention();
+            let attention = attention.peek();
+            typing.peek().text(&attention.marks, note)
+        };
+        synced.set(text.clone());
+        editor.set_text(&text);
+        editor.select(text.len(), text.len());
+        open.set(Some(Private {
+            note,
+            under: message,
+        }));
+        mode.set(Mode::Insert);
+        editor.focus();
+    }
+}
+
+/// The user typed `text` into `note`: written once they stop.
+fn typed(frame: Frame, mut typing: Signal<Typing>, note: NoteId, text: String) {
+    let edit = typing.write().typed(note, text);
+    // The timer is made on the runtime: the window's thread has no reactor.
+    let sleep = frame
+        .runtime()
+        .spawn(async { tokio::time::sleep(WRITE_AFTER).await });
+    // At the root, so it is written even if the thread is gone by then.
+    dioxus_vdom::spawn_forever(async move {
+        let _ = sleep.await;
+        let attention = frame.attention();
+        let write = typing
+            .write()
+            .write_after(&attention.peek().marks, note, edit);
+        if let Some(write) = write {
+            frame.say(vec![write]);
+        }
+    });
+}
+
+/// Writes what was typed into `note`, if anything.
+fn save(frame: Frame, mut typing: Signal<Typing>, note: NoteId) {
+    if !typing.peek().typing(note) {
+        return;
+    }
+    let attention = frame.attention();
+    let write = typing.write().write(&attention.peek().marks, note);
+    if let Some(write) = write {
+        frame.say(vec![write]);
+    }
+}
+
+/// A time on the user's clock as a thread says it: the hour today, the
+/// day in front of it otherwise.
+fn when(at_ms: i64) -> String {
+    let Ok(at) = jiff::Timestamp::from_millisecond(at_ms) else {
+        return String::new();
+    };
+    let now = jiff::Zoned::now();
+    let at = at.to_zoned(now.time_zone().clone());
+    match at.date() == now.date() {
+        true => at.strftime("%H:%M").to_string(),
+        false => at.strftime("%a %-d %b %H:%M").to_string(),
+    }
 }
 
 /// Scrolls `scroller` the least that shows all of `item`, as

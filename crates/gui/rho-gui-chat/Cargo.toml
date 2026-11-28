@@ -23,10 +23,13 @@ rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
 rho-gui-content = { path = "../rho-gui-content" }
-rho-gui-editor = { path = "../rho-gui-editor" }
+rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
+# A private reply is a note: its model, and the typing shared with Notes.
+rho-notes.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 rho-db.workspace = true
