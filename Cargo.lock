@@ -16257,6 +16257,7 @@ dependencies = [
  "dirs 7.0.0",
  "parley",
  "rho-agent-hosts",
+ "rho-browser",
  "rho-db",
  "rho-gui2-chat",
  "rho-gui2-content",
@@ -16381,11 +16382,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "anyrender",
+ "async-channel 2.5.0",
  "blitz-dom",
  "blitz-traits",
  "clap",
  "color",
  "dioxus-native",
+ "dirs 7.0.0",
  "futures",
  "keyboard-types",
  "kurbo",
@@ -16395,6 +16398,8 @@ dependencies = [
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
+ "rho-browser",
+ "rho-browser-wayland",
  "rho-chat",
  "rho-db",
  "rho-dealer",
@@ -16409,6 +16414,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

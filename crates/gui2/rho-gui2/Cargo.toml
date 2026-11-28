@@ -26,6 +26,8 @@ dirs.workspace = true
 # The font collection the document is set from; Blitz's own version.
 parley = { version = "0.13", default-features = false, features = ["std"] }
 rho-agent-hosts = { workspace = true, features = ["client"] }
+# Chrome starts the binary as the browser extension's native host.
+rho-browser.workspace = true
 rho-db.workspace = true
 rho-gui2-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.

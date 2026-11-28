@@ -13,7 +13,6 @@
 //! and drops the view when the frame lets the place go.
 
 mod draw;
-mod keys;
 mod view;
 
 use std::cell::RefCell;
@@ -34,6 +33,7 @@ use rho_gui2_frame::{
     use_screen,
 };
 
+use crate::keys;
 use crate::place::{LinkHandle, repaint, use_link};
 
 pub static DRAW_ON_DESKTOP: Spelling = Spelling {
