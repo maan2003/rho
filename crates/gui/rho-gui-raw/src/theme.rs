@@ -42,7 +42,9 @@ impl TerminalColors {
     /// it or one that does not parse is a bug in the build.
     pub fn bundled() -> &'static Self {
         static COLORS: OnceLock<TerminalColors> = OnceLock::new();
-        COLORS.get_or_init(|| Self::from_theme(THEME).expect("the bundled theme names its terminal colours"))
+        COLORS.get_or_init(|| {
+            Self::from_theme(THEME).expect("the bundled theme names its terminal colours")
+        })
     }
 
     fn from_theme(json: &str) -> anyhow::Result<Self> {
@@ -111,7 +113,11 @@ mod tests {
         let colors = TerminalColors::bundled();
         // oklch(23.0% 0.018 150), the reading surface: a dark green-gray.
         let [r, g, b, _] = colors.background.components;
-        assert!(r < 0.15 && g < 0.2 && b < 0.15 && g > r, "{:?}", colors.background);
+        assert!(
+            r < 0.15 && g < 0.2 && b < 0.15 && g > r,
+            "{:?}",
+            colors.background
+        );
         // Red is red, not another of the sixteen.
         let [r, g, b, _] = colors.fg(TermColor::Indexed(1)).components;
         assert!(r > g && r > b, "red {r} {g} {b}");

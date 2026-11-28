@@ -92,6 +92,14 @@ thread_local! {
 }
 
 fn main() {
+    // The browser starts this binary as its extension's native host.
+    if rho_browser::native_host::is_invocation(&std::env::args().collect::<Vec<_>>()) {
+        if let Err(error) = rho_browser::native_host::run() {
+            eprintln!("rho browser native host: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)

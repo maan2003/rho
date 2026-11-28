@@ -32,6 +32,8 @@ futures.workspace = true
 parley = { version = "0.13", default-features = false, features = ["std"] }
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agents-client = { workspace = true, features = ["client"] }
+# Chrome starts the binary as the browser extension's native host.
+rho-browser.workspace = true
 rho-db.workspace = true
 rho-gui-chat.workspace = true
 # The look islands in messages start from: the window's fonts and tokens.
