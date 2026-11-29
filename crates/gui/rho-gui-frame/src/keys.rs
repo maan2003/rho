@@ -54,6 +54,9 @@ pub enum Next {
     /// `ctrl-v` while writing: the editor types it as itself, even
     /// `escape` or `ctrl-j`, as rho-gui's `vim::PushLiteral` took it.
     Literal,
+    /// `ctrl-r` while writing: the editor types the register it names;
+    /// `escape` only stops it, as rho-gui's `vim::PushRegister` took it.
+    Register,
     /// A key in `NOR` that waits for another (`f`, `g`, `mi`): the
     /// editor's, even `space`, `:`, `q` or `tab`, as rho-gui's pending vim
     /// operator took it.

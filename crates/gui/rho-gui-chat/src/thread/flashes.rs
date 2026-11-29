@@ -6,6 +6,7 @@
 //! The point steps over the line as over any other, a line of its own.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
@@ -18,7 +19,7 @@ const EARLIER_REGION: &str = "earlier-";
 
 /// What a shown flash is: whose now it says, and on that agent's newest
 /// flash, the earlier ones folded under it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flash {
     pub agent: AgentId,
     pub earlier: Option<Earlier>,
@@ -38,7 +39,7 @@ pub(crate) fn earlier_region(agent: AgentId) -> String {
 }
 
 /// The agent whose fold line the region `key` is, of those in `shown`.
-pub(crate) fn earlier_at(shown: &[Shown], key: &str) -> Option<AgentId> {
+pub(crate) fn earlier_at(shown: &[Rc<Shown>], key: &str) -> Option<AgentId> {
     key.strip_prefix(EARLIER_REGION)?;
     shown
         .iter()
@@ -51,7 +52,7 @@ pub(crate) fn earlier_at(shown: &[Shown], key: &str) -> Option<AgentId> {
 /// that is not a flash; each agent's newest flash, which carries the
 /// fold of that agent's earlier ones; and those earlier flashes only
 /// while their agent is `open`.
-pub fn fold(shown: Vec<Shown>, open: &HashSet<AgentId>) -> Vec<Shown> {
+pub fn fold(shown: Vec<Rc<Shown>>, open: &HashSet<AgentId>) -> Vec<Rc<Shown>> {
     // In reading order, an agent's last flash is its newest.
     let mut flashes = HashMap::<AgentId, (usize, usize)>::new();
     for (at, flash) in shown
@@ -67,16 +68,20 @@ pub fn fold(shown: Vec<Shown>, open: &HashSet<AgentId>) -> Vec<Shown> {
         .into_iter()
         .enumerate()
         .filter_map(|(at, mut shown)| {
-            let Some(flash) = &mut shown.flash else {
+            let Some(flash) = shown.flash else {
                 return Some(shown);
             };
             let (newest, count) = flashes[&flash.agent];
             let opened = open.contains(&flash.agent);
             if at == newest {
-                flash.earlier = (count > 1).then_some(Earlier {
+                let earlier = (count > 1).then_some(Earlier {
                     count: count - 1,
                     open: opened,
                 });
+                if flash.earlier != earlier {
+                    let flash = Rc::make_mut(&mut shown).flash.as_mut().expect("a flash");
+                    flash.earlier = earlier;
+                }
                 Some(shown)
             } else {
                 opened.then_some(shown)
@@ -88,13 +93,13 @@ pub fn fold(shown: Vec<Shown>, open: &HashSet<AgentId>) -> Vec<Shown> {
 /// The quiet line under an agent's newest flash: how many earlier ones
 /// fold under it, `+` while folded and `−` while open.
 #[component]
-pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier, selected: bool) -> Element {
+pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier) -> Element {
     let reader = use_context::<Reader>();
     let region = earlier_region(agent);
     let line = super::listing::earlier_line(earlier);
     rsx! {
         div {
-            class: if selected { "earlier selected" } else { "earlier" },
+            class: "earlier",
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
             "{line}"
         }
@@ -112,8 +117,8 @@ mod tests {
         AgentId::from_counter(counter, &AgentIdDomain(0)).unwrap()
     }
 
-    fn message(key: &str, flash: Option<AgentId>) -> Shown {
-        Shown {
+    fn message(key: &str, flash: Option<AgentId>) -> Rc<Shown> {
+        Rc::new(Shown {
             key: key.to_owned(),
             id: None,
             voice: None,
@@ -123,6 +128,8 @@ mod tests {
             },
             at: UnixMs(0),
             text: key.to_owned(),
+            version: 0,
+            rows: 1,
             images: Vec::new(),
             standing: Standing::Logged,
             flash: flash.map(|agent| Flash {
@@ -130,10 +137,10 @@ mod tests {
                 earlier: None,
             }),
             tangent: None,
-        }
+        })
     }
 
-    fn keys(shown: &[Shown]) -> Vec<(&str, Option<Earlier>)> {
+    fn keys(shown: &[Rc<Shown>]) -> Vec<(&str, Option<Earlier>)> {
         shown
             .iter()
             .map(|shown| {

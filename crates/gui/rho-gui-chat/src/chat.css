@@ -58,27 +58,31 @@
    columns`, `--rho-column-strip` in Blitz's multicol.rs): Blitz lays out
    words that fit its max height as one column, those that fit two columns
    as two balanced ones, and the rest as columns that tall or a little less
-   going on past the box, scrolled sideways. The box goes from the words'
-   edge to 24 px in from the window's right: the sheet's half, 64ch or less
-   in a narrow window, and the window's half. The max height is the
-   thread's visible height, below the heading and a one-row draft, less a
-   row above and below. */
+   going on past the box, scrolled sideways. Two columns fill the box,
+   which goes from the words' edge to 24 px in from the window's right: the
+   sheet's half, 64ch or less in a narrow window, and the window's half.
+   The max height is the thread's visible height, below the heading and a
+   one-row draft, less a row above and below. While columns go on past an
+   edge, a quiet mark sits in the margin beside it (`--rho-scroll-marks`
+   in Blitz's render.rs). */
 .message .words {
   overflow-wrap: break-word;
   width: min(calc(64ch + 50vw - 24px), calc(100vw - 48px));
   max-height: calc(100vh - var(--top-row) - 14px - 4 * var(--row));
   overflow-x: auto; overflow-y: hidden;
-  column-width: 520px; column-gap: 32px;
+  column-width: 520px; column-count: 2; column-gap: 32px;
   --rho-column-strip: 0.75;
+  scrollbar-color: var(--quiet) transparent;
+  --rho-scroll-marks: 14px;
 }
 /* A part's blocks are the words' own, so columns break between them. */
 .message .words .part { display: contents; }
 /* In one column, the words keep the sheet's measure; in columns, each is
    a column's width. */
-.message .words .part > *, .message .words > .rho-island, .message .words > .rho-island-stopped { max-width: 80ch; }
+.message .words .part > *, .message .words > .rho-island { max-width: 80ch; }
 /* A mock is drawn for a window's width: in columns, it goes across its
    page of them, which go on under it. */
-.message .words .rho-island, .message .words .rho-island-stopped { column-span: all; }
+.message .words .rho-island { column-span: all; }
 .draft {
   display: block; width: 80ch; max-width: 100%; min-height: var(--row); margin: 0 0 var(--row) -12px;
   background: transparent; color: var(--marked);

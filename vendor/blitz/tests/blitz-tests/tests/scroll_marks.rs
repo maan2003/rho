@@ -1,0 +1,79 @@
+//! rho's scroll marks (`--rho-scroll-marks`): a chevron outside a scroll
+//! container's edge while its content goes on past that edge.
+
+use std::sync::Arc;
+
+use anyrender::Scene;
+use anyrender::recording::RenderCommand;
+use anyrender::types::Paint;
+use blitz_dom::{DocumentConfig, ScrollBehavior};
+use blitz_html::{HtmlDocument, HtmlProvider};
+use blitz_paint::paint_scene;
+use blitz_traits::shell::{ColorScheme, Viewport};
+use kurbo::Shape as _;
+use peniko::Color;
+
+const MARK: Color = Color::from_rgb8(1, 2, 3);
+
+/// A box from x = 100 to 300, 50px high, scrolling sideways over 600px of
+/// content, with marks 12px outside its edges.
+fn doc(marks: &str) -> HtmlDocument {
+    let html = format!(
+        "<!DOCTYPE html><html><body style='margin: 0'>\
+         <div id=s style='margin-left: 100px; width: 200px; height: 50px; overflow-x: auto; \
+         overflow-y: hidden; scrollbar-color: rgb(1, 2, 3) transparent; {marks}'>\
+         <div style='width: 600px; height: 50px'></div></div></body></html>"
+    );
+    let mut doc = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(600, 400, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    doc
+}
+
+/// The left and right edges of each mark drawn, left to right.
+fn marks(doc: &mut HtmlDocument, scroll_x: f64) -> Vec<(f64, f64)> {
+    let s = doc.query_selector("#s").unwrap().unwrap();
+    std::ops::DerefMut::deref_mut(doc).scroll_to(s, scroll_x, 0.0, ScrollBehavior::Instant);
+    doc.resolve(0.0);
+    let mut scene = Scene::default();
+    paint_scene(&mut scene, doc, 1.0, 600, 400, 0, 0);
+    let mut marks: Vec<(f64, f64)> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::Stroke(stroke)
+                if matches!(stroke.brush, Paint::Solid(color) if color.to_rgba8() == MARK.to_rgba8()) =>
+            {
+                let bounds = (stroke.transform * stroke.shape.clone()).bounding_box();
+                Some((bounds.x0, bounds.x1))
+            }
+            _ => None,
+        })
+        .collect();
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    marks
+}
+
+#[test]
+fn a_mark_shows_on_each_side_that_the_content_goes_on_past() {
+    let mut doc = doc("--rho-scroll-marks: 12px");
+    // At the start: content goes on past the right edge only. The chevron
+    // starts 12px out from x = 300 and is 4px deep.
+    assert_eq!(marks(&mut doc, 0.0), [(312.0, 316.0)]);
+    // In the middle: both.
+    assert_eq!(marks(&mut doc, 200.0), [(84.0, 88.0), (312.0, 316.0)]);
+    // At the end (600 - 200): the left only.
+    assert_eq!(marks(&mut doc, 400.0), [(84.0, 88.0)]);
+}
+
+#[test]
+fn without_the_property_no_mark_shows() {
+    let mut doc = doc("");
+    assert_eq!(marks(&mut doc, 200.0), []);
+}

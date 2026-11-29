@@ -1,9 +1,12 @@
 //! What the window shows of the mail, read from the [`Mailbox`]: the
 //! threads to pick from, and one thread's messages top to bottom.
 
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use rho_agent_types::{
-    Address, AgentId, ContentPart, EndpointId, Message, Revision, ThreadWork, UnixMs, Voice,
-    content_text,
+    Address, AgentId, ChatSeq, ContentPart, EndpointId, Message, MessageId, Revision, ThreadWork,
+    UnixMs, Voice, content_text,
 };
 use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
@@ -91,7 +94,6 @@ pub fn project(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     Logged,
-    Edited,
     TakenBack,
     /// The user's, not yet in the host's log.
     Sending,
@@ -100,7 +102,7 @@ pub enum Standing {
 }
 
 /// One message as the thread shows it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     /// Stable across refreshes: the message id, or the local copy's time.
     pub key: String,
@@ -118,6 +120,12 @@ pub struct Shown {
     pub at: UnixMs,
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
+    /// Which version of the message it is: an edit moves it on, and the
+    /// words are the same while it is.
+    pub version: u64,
+    /// About how many rows the words wrap to at a message's measure: how
+    /// tall it is thought to be until it is drawn.
+    pub rows: usize,
     /// The images its words show ([`attached`]).
     pub images: Vec<Attached>,
     pub standing: Standing,
@@ -130,7 +138,7 @@ pub struct Shown {
 
 /// A tangent under a message, as the line under it says it:
 /// `↳ 1 tangent · name · 3 messages · 14:02`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tangent {
     pub name: String,
     /// How many messages were written right under the message.
@@ -144,68 +152,146 @@ pub struct Tangent {
 /// does not know the agent.
 pub type Participants<'a> = &'a dyn Fn(EndpointId, AgentId) -> Option<(String, String)>;
 
-/// A thread's head and its messages in reading order, the user's unsent
-/// replies last, with how far the thread reads: the newest version of a
-/// message, which a reply settles through. Deleted messages are not
-/// shown; flashes are, every one ([`fold`](crate::thread::flashes::fold)
-/// folds them), but a flash is the now, not news, so it moves neither how
-/// far the thread reads nor whose voice a message is in.
-pub fn thread(
-    mailbox: &Mailbox,
-    id: ThreadId,
-    participants: Participants,
-) -> Option<(String, Vec<Shown>, u64)> {
-    let chat = mailbox.chat(id.host)?;
-    let name = chat.name(id.message)?;
-    let kept: Vec<&Message> = chat
-        .reading_order(id.message)
-        .filter(|mail| mail.revision != Revision::Deleted)
-        .collect();
-    let order: Vec<&Message> = kept
-        .iter()
-        .copied()
-        .filter(|mail| mail.voice != Voice::Flash)
-        .collect();
-    let tag = |agent: AgentId| {
-        let code = agent.encoded();
-        participants(id.host, agent)
-            .map(|(tag, _)| tag)
-            .filter(|tag| *tag != code)
-            .unwrap_or_else(|| short_tag(&code))
-    };
-    let named = |agent: AgentId| {
-        let code = agent.encoded();
-        participants(id.host, agent)
-            .map(|(_, label)| label)
-            .filter(|label| *label != code && !label.trim().is_empty())
-            .unwrap_or_else(|| tag(agent))
-    };
-    let mut voices = voices(&order, tag, named);
-    let through = order
-        .iter()
-        .map(|mail| mail.version().0.0)
-        .max()
-        .unwrap_or_default();
-    let mut shown: Vec<Shown> = kept
-        .iter()
-        .map(|mail| logged(chat, id, mail, voices.remove(&mail.id)))
-        .collect();
-    shown.extend(mailbox.local_in(id).into_iter().map(|outgoing| Shown {
-        key: format!("local-{}", outgoing.at.0),
-        id: None,
-        voice: None,
-        from: Address::User,
-        at: outgoing.at,
-        text: content_text(&outgoing.content),
-        images: Vec::new(),
-        standing: match &outgoing.state {
-            OutgoingState::Queued => Standing::Sending,
-            OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
-        },
-        flash: None,
-        tangent: None,
-    }));
-    Some((name, shown, through))
+/// A thread's name, its messages in reading order with the user's unsent
+/// replies last, and how far it reads: the newest version of a message,
+/// which a reply settles through.
+pub type Opened = (String, Vec<Rc<Shown>>, u64);
+
+/// One thread as the window shows it, kept as its host's log grows: a
+/// message is made again only when a record touched it
+/// ([`HostChat::touched_since`]) or its voice changed, so mail coming
+/// into a long thread reads the messages it touched, not every one, and
+/// every other message stays the same `Rc`.
+///
+/// Deleted messages are not shown; flashes are, every one
+/// ([`fold`](crate::thread::flashes::fold) folds them), but a flash is
+/// the now, not news, so it moves neither how far the thread reads nor
+/// whose voice a message is in.
+#[derive(Default)]
+pub struct ThreadView {
+    /// The host's log as last read.
+    read: Option<ChatSeq>,
+    /// Each message as made then.
+    made: HashMap<MessageId, Rc<Shown>>,
+}
+
+impl ThreadView {
+    /// The thread `id` as `mailbox` holds it now. `made` is told of each
+    /// message made again, as one whose images are to be served.
+    pub fn read(
+        &mut self,
+        mailbox: &Mailbox,
+        id: ThreadId,
+        participants: Participants,
+        mut made: impl FnMut(&Message),
+    ) -> Option<Opened> {
+        let chat = mailbox.chat(id.host)?;
+        let name = chat.name(id.message)?;
+        match self.read {
+            Some(read) if read <= chat.head => {
+                for touched in chat.touched_since(read) {
+                    self.made.remove(&touched);
+                }
+            }
+            // A log read from its start again keeps nothing made of the
+            // one before.
+            _ => self.made.clear(),
+        }
+        self.read = Some(chat.head);
+        let kept: Vec<&Message> = chat
+            .reading_order(id.message)
+            .filter(|mail| mail.revision != Revision::Deleted)
+            .collect();
+        let order: Vec<&Message> = kept
+            .iter()
+            .copied()
+            .filter(|mail| mail.voice != Voice::Flash)
+            .collect();
+        let tag = |agent: AgentId| {
+            let code = agent.encoded();
+            participants(id.host, agent)
+                .map(|(tag, _)| tag)
+                .filter(|tag| *tag != code)
+                .unwrap_or_else(|| short_tag(&code))
+        };
+        let named = |agent: AgentId| {
+            let code = agent.encoded();
+            participants(id.host, agent)
+                .map(|(_, label)| label)
+                .filter(|label| *label != code && !label.trim().is_empty())
+                .unwrap_or_else(|| tag(agent))
+        };
+        let mut voices = voices(&order, tag, named);
+        let through = order
+            .iter()
+            .map(|mail| mail.version().0.0)
+            .max()
+            .unwrap_or_default();
+        let mut shown: Vec<Rc<Shown>> = Vec::with_capacity(kept.len());
+        for mail in &kept {
+            let voice = match mail.from {
+                Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
+                Address::StartFailed => Some("rho · start failed".to_owned()),
+                Address::User | Address::Agent(_) => voices.remove(&mail.id),
+            };
+            let message = match self.made.get(&mail.id) {
+                Some(was) if was.voice == voice => was.clone(),
+                was => {
+                    let message = Rc::new(match was {
+                        Some(was) => Shown {
+                            voice,
+                            ..(**was).clone()
+                        },
+                        None => {
+                            made(mail);
+                            logged(chat, id, mail, voice)
+                        }
+                    });
+                    self.made.insert(mail.id, message.clone());
+                    message
+                }
+            };
+            shown.push(message);
+        }
+        // What left the thread, moved or deleted.
+        if self.made.len() > kept.len() {
+            let here: HashSet<MessageId> = kept.iter().map(|mail| mail.id).collect();
+            self.made.retain(|message, _| here.contains(message));
+        }
+        shown.extend(mailbox.local_in(id).into_iter().map(|outgoing| {
+            let text = content_text(&outgoing.content);
+            Rc::new(Shown {
+                key: format!("local-{}", outgoing.at.0),
+                id: None,
+                voice: None,
+                from: Address::User,
+                at: outgoing.at,
+                rows: text_rows(&text),
+                text,
+                // A message on its way keeps its words.
+                version: 0,
+                images: Vec::new(),
+                standing: match &outgoing.state {
+                    OutgoingState::Queued => Standing::Sending,
+                    OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
+                },
+                flash: None,
+                tangent: None,
+            })
+        }));
+        Some((name, shown, through))
+    }
+}
+
+/// About how many letters a row of a message holds: its measure is 80ch.
+const ROW_LETTERS: usize = 80;
+
+/// How many rows `text` wraps to at a message's measure.
+pub fn text_rows(text: &str) -> usize {
+    text.lines()
+        .map(|line| line.chars().count().div_ceil(ROW_LETTERS).max(1))
+        .sum::<usize>()
+        .max(1)
 }
 
 /// The images `mail`, from `host`, attached for its words to show, each
@@ -233,11 +319,7 @@ pub fn attached(host: EndpointId, mail: &Message) -> impl Iterator<Item = (Attac
 }
 
 fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
-    let voice = match mail.from {
-        Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
-        Address::StartFailed => Some("rho · start failed".to_owned()),
-        Address::User | Address::Agent(_) => voice,
-    };
+    let text = content_text(&mail.content);
     Shown {
         key: format!("m{}", mail.id.0.0),
         id: Some(ThreadId {
@@ -247,13 +329,17 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         voice,
         from: mail.from,
         at: mail.at,
-        text: content_text(&mail.content),
+        rows: text_rows(&text),
+        text,
+        version: mail.version().0.0,
         images: attached(thread.host, mail)
             .map(|(image, _)| image)
             .collect(),
         standing: match mail.revision {
-            Revision::Original => Standing::Logged,
-            Revision::Edited { .. } | Revision::Recovered { .. } => Standing::Edited,
+            // An edit shows no mark: the words are what the message says now.
+            Revision::Original | Revision::Edited { .. } | Revision::Recovered { .. } => {
+                Standing::Logged
+            }
             Revision::TakenBack { .. } => Standing::TakenBack,
             Revision::Deleted => unreachable!("deleted messages are filtered out"),
         },
@@ -376,7 +462,9 @@ mod tests {
             host: ENDPOINT,
             message: MessageId(ChatSeq(3)),
         };
-        let (_, shown, through) = thread(&mailbox, id, &|_, _| None).unwrap();
+        let (_, shown, through) = ThreadView::default()
+            .read(&mailbox, id, &|_, _| None, |_| {})
+            .unwrap();
         let texts: Vec<_> = shown
             .iter()
             .map(|shown| (shown.text.as_str(), shown.flash.map(|flash| flash.agent)))
@@ -428,7 +516,9 @@ mod tests {
             host: ENDPOINT,
             message: MessageId(ChatSeq(3)),
         };
-        let (_, shown, _) = thread(&mailbox, id, &|_, _| None).unwrap();
+        let (_, shown, _) = ThreadView::default()
+            .read(&mailbox, id, &|_, _| None, |_| {})
+            .unwrap();
         let tangents: Vec<_> = shown
             .iter()
             .map(|shown| (shown.text.as_str(), shown.tangent.clone()))
@@ -448,6 +538,151 @@ mod tests {
                 ("another reply", None),
             ]
         );
+    }
+
+    /// A thread view kept as the log grows shows what a fresh one shows
+    /// after every record, and a message no record touched since is the
+    /// same `Rc` as before.
+    #[test]
+    fn a_kept_thread_view_is_a_fresh_one_after_each_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        let other =
+            rho_agent_types::AgentId::from_counter(2, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        let from = |seq: u64, parent: u64, agent, voice, text: &str| ChatRecord {
+            event: ChatEvent::Posted {
+                parent: Some(MessageId(ChatSeq(parent))),
+                retry_of: None,
+                thread_reply: None,
+                from: Address::Agent(agent),
+                voice,
+                content: vec![ContentPart::Text { text: text.into() }],
+            },
+            ..posted(seq, None, Voice::Message, "")
+        };
+        let at = |seq: u64, event| ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(seq * 1000),
+            event,
+        };
+        let message = |seq: u64| MessageId(ChatSeq(seq));
+        let records = vec![
+            posted(1, None, Voice::Message, "reef"),
+            project(2, 1),
+            posted(3, Some(1), Voice::Message, "the thread"),
+            posted(4, Some(3), Voice::Message, "a reply"),
+            from(5, 3, agent, Voice::Message, "an agent's words"),
+            // The second agent in the thread: the first one's voice
+            // changes with nothing it wrote touched.
+            from(6, 3, other, Voice::Message, "another agent"),
+            posted(7, Some(4), Voice::Message, "an aside"),
+            from(8, 3, agent, Voice::Flash, "Rerunning."),
+            at(
+                9,
+                ChatEvent::Edited {
+                    message: message(4),
+                    content: vec![ContentPart::Text {
+                        text: "a reply, edited".into(),
+                    }],
+                },
+            ),
+            at(
+                10,
+                ChatEvent::Named {
+                    thread: message(4),
+                    name: "the aside".into(),
+                },
+            ),
+            posted(11, Some(7), Voice::Message, "deeper"),
+            posted(12, Some(1), Voice::Message, "elsewhere"),
+            posted(13, Some(12), Voice::Message, "comes in"),
+            // In from elsewhere, with what hangs under it.
+            at(
+                14,
+                ChatEvent::Reparented {
+                    message: message(12),
+                    parent: Some(message(5)),
+                },
+            ),
+            // Out to elsewhere: its aside goes with it.
+            at(
+                15,
+                ChatEvent::Reparented {
+                    message: message(4),
+                    parent: Some(message(1)),
+                },
+            ),
+            at(
+                16,
+                ChatEvent::Deleted {
+                    message: message(6),
+                },
+            ),
+            at(
+                17,
+                ChatEvent::Deleted {
+                    message: message(8),
+                },
+            ),
+            posted(18, Some(3), Voice::Message, "the newest"),
+        ];
+        let id = ThreadId {
+            host: ENDPOINT,
+            message: message(3),
+        };
+        let mut kept = ThreadView::default();
+        let mut was: Vec<Rc<Shown>> = Vec::new();
+        let mut same = 0;
+        for record in records {
+            let seq = record.seq;
+            mailbox.heard(MailEvent::Records {
+                host: HostId(0),
+                records: vec![record],
+            });
+            let Some(fresh) = ThreadView::default().read(&mailbox, id, &|_, _| None, |_| {}) else {
+                continue;
+            };
+            let mut made = Vec::new();
+            let opened = kept
+                .read(&mailbox, id, &|_, _| None, |mail| made.push(mail.id))
+                .unwrap();
+            assert_eq!(opened, fresh, "after {seq:?}");
+            let touched: HashSet<MessageId> = mailbox
+                .chat(ENDPOINT)
+                .unwrap()
+                .touched_since(ChatSeq(seq.0 - 1))
+                .collect();
+            for shown in &opened.1 {
+                let message = shown.id.unwrap().message;
+                // Made again only when touched or new.
+                if made.contains(&message) {
+                    assert!(
+                        touched.contains(&message) || !was.iter().any(|was| was.id == shown.id),
+                        "{message:?} made again after {seq:?}"
+                    );
+                }
+                let before = was.iter().find(|was| was.id == shown.id);
+                if let Some(before) = before.filter(|_| !touched.contains(&message)) {
+                    if before == shown {
+                        assert!(Rc::ptr_eq(before, shown), "{message:?} after {seq:?}");
+                        same += 1;
+                    }
+                }
+            }
+            was = opened.1;
+        }
+        assert!(same > 20, "kept {same}");
     }
 
     /// Threads are listed by their newest words, not by when they began;
@@ -513,7 +748,9 @@ mod tests {
         for seq in [5, 6, 99] {
             assert_eq!(super::project(&mailbox, &at(seq)), None, "{seq}");
         }
-        let (name, shown, _) = thread(&mailbox, rows[0].id, &|_, _| None).unwrap();
+        let (name, shown, _) = ThreadView::default()
+            .read(&mailbox, rows[0].id, &|_, _| None, |_| {})
+            .unwrap();
         assert_eq!(name, "older thread");
         let texts: Vec<_> = shown.iter().map(|shown| shown.text.as_str()).collect();
         assert_eq!(
