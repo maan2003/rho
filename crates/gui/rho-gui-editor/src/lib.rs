@@ -336,7 +336,8 @@ impl TextEditor {
 
     /// `/` and `?` ask what to find, selecting the match as it is typed;
     /// `n` and `N` find it again, a count of times; `*` searches for what
-    /// the selection takes (`window.Screen`). `None` for any
+    /// the selection takes, and `#` back for the word the point is in, as
+    /// rho-gui's vim `#` went (`window.Screen`). `None` for any
     /// other key, and for `n` and `N` before a search, which a screen may
     /// take for a search of its own.
     fn search_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
@@ -355,9 +356,19 @@ impl TextEditor {
                 self.core.read().borrow_mut().keys.take_count();
                 self.ask_search(frame, c == "?");
             }
-            "n" | "N" => {
-                let searched = self.searched.peek().clone()?;
+            "n" | "N" | "#" => {
                 let count = self.core.read().borrow_mut().keys.take_count();
+                if c == "#" {
+                    let word = self.core.read().borrow().word_at_head();
+                    if word.trim().is_empty() {
+                        return Some(NormalKey::Handled);
+                    }
+                    self.searched.set(Some(Searched {
+                        query: word,
+                        backwards: true,
+                    }));
+                }
+                let searched = self.searched.peek().clone()?;
                 let backwards = searched.backwards != (c == "N");
                 let mut found = None;
                 for _ in 0..count.unwrap_or(1) {

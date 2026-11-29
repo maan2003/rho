@@ -284,6 +284,52 @@ pub fn first_letter<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     first
 }
 
+/// `}`: the start of the first blank line after a line that is not
+/// blank, below the line of `at`, as vim's paragraph moves go; or the
+/// last letter, with none.
+pub fn next_paragraph(text: &str, at: usize) -> usize {
+    let lines = lines(text);
+    let here = line_index(&lines, at);
+    let blank = |i: usize| text[lines[i].clone()].trim().is_empty();
+    (here + 1..lines.len())
+        .find(|&i| blank(i) && !blank(i - 1))
+        .map_or_else(
+            || text.previous(text.len()).unwrap_or(0),
+            |i| lines[i].start,
+        )
+}
+
+/// `{`: the start of the last blank line before a line that is not
+/// blank, above the line of `at`; or the text's start, with none.
+pub fn previous_paragraph(text: &str, at: usize) -> usize {
+    let lines = lines(text);
+    let here = line_index(&lines, at);
+    let blank = |i: usize| text[lines[i].clone()].trim().is_empty();
+    (0..here)
+        .rev()
+        .find(|&i| blank(i) && !blank(i + 1))
+        .map_or(0, |i| lines[i].start)
+}
+
+/// The byte ranges of `text`'s lines, each with its break.
+fn lines(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push(start..start + line.len());
+        start += line.len();
+    }
+    lines
+}
+
+/// Which of `lines` byte `at` is in; the last past the end.
+fn line_index(lines: &[std::ops::Range<usize>], at: usize) -> usize {
+    lines
+        .iter()
+        .position(|line| line.contains(&at))
+        .unwrap_or(lines.len().saturating_sub(1))
+}
+
 /// `gl`: the last letter of the line of text before its break.
 pub fn line_end<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     let (first, last) = text_line(text, at);
