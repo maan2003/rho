@@ -476,10 +476,12 @@ impl BaseDocument {
             }
         };
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        // Non-incremental mode rounds every box, as it lays out every box.
+        let round_all = !state.incremental_layout;
         #[cfg(feature = "writing-mode")]
-        state.physicalise_and_round_layout(root_element_id);
+        state.physicalise_and_round_layout(root_element_id, round_all);
         #[cfg(not(feature = "writing-mode"))]
-        taffy::round_layout(&mut state, root_element_id);
+        state.round_layout(root_element_id, round_all);
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)

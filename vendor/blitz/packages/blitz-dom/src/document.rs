@@ -2475,8 +2475,9 @@ impl BaseDocument {
     /// Both modes run the same style → damage → box construction → layout
     /// pipeline. In incremental mode only nodes carrying `RestyleDamage` (from
     /// mutations or restyles) are reconstructed and have their layout caches
-    /// cleared; in non-incremental mode every node is marked damaged at the
-    /// start of each `resolve`, so everything is rebuilt each frame.
+    /// cleared, and only the boxes whose layout was written or moved are rounded;
+    /// in non-incremental mode every node is marked damaged at the start of each
+    /// `resolve`, so everything is rebuilt and rounded each frame.
     pub fn incremental_layout(&self) -> bool {
         self.incremental_layout
     }

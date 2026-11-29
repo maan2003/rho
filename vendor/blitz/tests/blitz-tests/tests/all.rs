@@ -47,6 +47,7 @@ mod hoisted_child_removal;
 mod hover_dom_ancestors;
 mod ime_preedit_underline;
 mod incremental_oracle;
+mod incremental_rounding;
 mod inline_bfc_padding;
 mod inline_box_baseline;
 mod inline_box_scrollable_overflow;
