@@ -60,6 +60,20 @@ pub fn render_message(source: &str) -> Rendered {
             data.value = NodeValue::Link(link.clone());
         }
     }
+    // Blocks written on consecutive lines read together, with no blank
+    // row between them, as the thread has always shown a message.
+    let containers: Vec<_> = root
+        .descendants()
+        .filter(|node| {
+            matches!(
+                node.data().value,
+                NodeValue::Document | NodeValue::BlockQuote
+            )
+        })
+        .collect();
+    for container in containers {
+        join_runs(&arena, container);
+    }
     // A quote mostly repeats lines the reader has already read: one of
     // more than a line shows folded to its first line and an ellipsis,
     // with the whole quote beside it for the thread to open.
@@ -97,6 +111,45 @@ pub fn render_message(source: &str) -> Rendered {
         }
     }
     Rendered { parts }
+}
+
+/// Wraps each run of `container`'s blocks that follow one another on
+/// consecutive source lines in `div.rho-run`. An island is never in a run:
+/// the HTML splits around it.
+fn join_runs<'a>(arena: &'a Arena<'a>, container: &'a AstNode<'a>) {
+    let raw = |html: &str| arena.alloc(NodeValue::Raw(html.to_owned()).into());
+    let blocks: Vec<_> = container.children().collect();
+    let joined = |above: &AstNode<'_>, below: &AstNode<'_>| {
+        below.data().sourcepos.start.line == above.data().sourcepos.end.line + 1
+            && !is_island(above)
+            && !is_island(below)
+    };
+    let mut first = 0;
+    while first < blocks.len() {
+        let mut last = first;
+        while last + 1 < blocks.len() && joined(blocks[last], blocks[last + 1]) {
+            last += 1;
+        }
+        if last > first {
+            blocks[first].insert_before(raw(r#"<div class="rho-run">"#));
+            blocks[last].insert_after(raw("</div>\n"));
+        }
+        first = last + 1;
+    }
+}
+
+/// Whether `node` is an `html` fence the message runs as an island: one
+/// at the top level of the message.
+fn is_island(node: &AstNode<'_>) -> bool {
+    let top_level = node
+        .parent()
+        .is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
+    match &node.data().value {
+        NodeValue::CodeBlock(block) => {
+            top_level && block.fenced && block_language(&block.info) == "html"
+        }
+        _ => false,
+    }
 }
 
 /// Puts a quote in both forms its thread shows: folded, then whole.
@@ -183,10 +236,7 @@ fn block_language(info: &str) -> &str {
 
 create_formatter!(MessageFormatter<Vec<HtmlBlock>>, {
     NodeValue::CodeBlock(ref block) => |context, node, entering| {
-        let top_level = node
-            .parent()
-            .is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
-        if entering && top_level && block.fenced && block_language(&block.info) == "html" {
+        if entering && is_island(node) {
             context.user.push(HtmlBlock { source: block.literal.clone() });
             context.write_str(SPLIT)?;
             return Ok(ChildRendering::Skip);
