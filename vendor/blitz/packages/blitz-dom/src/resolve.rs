@@ -36,9 +36,15 @@ use crate::{
 };
 
 /// The fewest inline contexts built in one resolve that are built on all cores; fewer are built
-/// on the resolving thread.
+/// on the resolving thread, unless they hold [`PARALLEL_CONSTRUCTION_MIN_TEXT`].
 #[cfg(feature = "parallel-construct")]
 const PARALLEL_CONSTRUCTION_MIN_TASKS: usize = 64;
+
+/// The least text, in bytes, whose inline contexts are built on all cores however few they are:
+/// a few long paragraphs, such as a long message's, take milliseconds each to shape, much more
+/// than waking the workers.
+#[cfg(feature = "parallel-construct")]
+const PARALLEL_CONSTRUCTION_MIN_TEXT: usize = 8 * 1024;
 
 /// What resolving the document took, by stage, summed over every resolve
 /// since it was last taken: a frame that settles resolves more than once.
@@ -460,7 +466,12 @@ impl BaseDocument {
         // each would wait for a worker to wake and shape with that worker's colder caches, which
         // costs more than building them all.
         #[cfg(feature = "parallel-construct")]
-        let results = if deferred_construction_nodes.len() >= PARALLEL_CONSTRUCTION_MIN_TASKS {
+        let results = if deferred_construction_nodes.len() >= PARALLEL_CONSTRUCTION_MIN_TASKS
+            || text_at_least(
+                &self.nodes,
+                deferred_construction_nodes.iter().map(|task| task.node_id),
+                PARALLEL_CONSTRUCTION_MIN_TEXT,
+            ) {
             deferred_construction_nodes
                 .into_par_iter()
                 .zip(marker_owners)
@@ -552,4 +563,27 @@ fn in_columns(columns: &MulticolLayout, rect: Rect, scale: f64) -> Rect {
         f64::from(shown.right) * scale,
         f64::from(shown.bottom) * scale,
     )
+}
+
+/// Whether the text under `roots` is at least `least` bytes: about what building their inline
+/// layouts shapes. Counts only until it is.
+#[cfg(feature = "parallel-construct")]
+fn text_at_least(
+    nodes: &crate::NodeTree,
+    roots: impl Iterator<Item = NodeId>,
+    least: usize,
+) -> bool {
+    let mut stack: Vec<NodeId> = roots.collect();
+    let mut text = 0;
+    while let Some(node_id) = stack.pop() {
+        let node = &nodes[node_id];
+        if let Some(data) = node.text_data() {
+            text += data.content.len();
+            if text >= least {
+                return true;
+            }
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    false
 }
