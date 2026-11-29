@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene as _, Scene};
-use blitz_traits::events::UiEvent;
+use blitz_traits::events::{BlitzWheelDelta, BlitzWheelEvent, UiEvent};
 use dioxus_native::Widget;
 use dioxus_native::prelude::Signal;
 use kurbo::{Affine, Rect, Stroke, Vec2};
@@ -28,7 +28,9 @@ use crate::theme::TerminalColors;
 
 /// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
 const FAMILY: &str = "Lilex, monospace";
-const FONTS: [&[u8]; 4] = [
+/// Lilex, for the grid and for the window's fonts, which set a terminal's
+/// copy in `NOR`.
+pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/lilex/Lilex-Regular.ttf"),
     include_bytes!("../../assets/fonts/lilex/Lilex-Bold.ttf"),
     include_bytes!("../../assets/fonts/lilex/Lilex-Italic.ttf"),
@@ -46,6 +48,9 @@ pub struct Grid {
     colors: &'static TerminalColors,
     /// The screen's: bumped, it paints again.
     generation: Signal<u64>,
+    /// A cell's width in logical pixels, once the grid has painted: where
+    /// the wheel turns is told to the program in cells.
+    cell_width: Option<f32>,
 }
 
 impl Grid {
@@ -58,18 +63,79 @@ impl Grid {
             live,
             colors,
             generation,
+            cell_width: None,
         }
     }
+
+    /// The wheel moves through the scrollback, or, when the program asks
+    /// for it (mouse reporting, or the alternate screen's scrolling), goes
+    /// to the program at the cell under the pointer, back on the live
+    /// screen.
+    fn wheel(&mut self, wheel: &BlitzWheelEvent) {
+        let lines = wheel_lines(&wheel.delta);
+        let Some(cell_width) = self.cell_width else {
+            return;
+        };
+        if lines == 0 {
+            return;
+        }
+        let mut live = self.live.borrow_mut();
+        let live = &mut *live;
+        if live.screen.application_scroll {
+            let (col, row) = cell_at(
+                // Blitz gives the wheel's point from the target's corner.
+                (wheel.element.x, wheel.element.y),
+                cell_width,
+                (live.screen.cols, live.screen.rows.len()),
+            );
+            live.viewport.show_live();
+            live.send(TermClientFrame::Scroll {
+                lines: lines.clamp(i16::MIN.into(), i16::MAX.into()) as i16,
+                col,
+                row,
+                ctrl: wheel.mods.ctrl(),
+                alt: wheel.mods.alt(),
+                shift: wheel.mods.shift(),
+            });
+        } else if !live.viewport.scroll_by(lines, &live.screen) {
+            return;
+        }
+        crate::place::repaint(self.generation);
+    }
+}
+
+/// The lines a wheel turn scrolls, positive towards the older lines: three
+/// a notch, as rho-gui's terminal had it.
+fn wheel_lines(delta: &BlitzWheelDelta) -> isize {
+    let lines = match *delta {
+        BlitzWheelDelta::Lines(_, y) => y,
+        BlitzWheelDelta::Pixels(_, y) => y / f64::from(ROW),
+    };
+    (lines * 3.0).round() as isize
+}
+
+/// The cell at a point in the grid, in logical pixels from its corner,
+/// kept inside a grid of `cols` by `rows`.
+fn cell_at((x, y): (f32, f32), cell_width: f32, (cols, rows): (u16, usize)) -> (u16, u16) {
+    let col = (x / cell_width)
+        .floor()
+        .clamp(0.0, f32::from(cols.saturating_sub(1)));
+    let row = (y / ROW).floor().clamp(0.0, rows.saturating_sub(1) as f32);
+    (col as u16, row as u16)
 }
 
 impl Widget for Grid {
     /// Clipboard text `ctrl-shift-v` asked for; the host brackets it.
     fn handle_event(&mut self, event: &UiEvent) {
-        if let UiEvent::Paste(text) = event {
-            let mut live = self.live.borrow_mut();
-            live.viewport.show_live();
-            live.send(TermClientFrame::Paste(text.clone()));
-            crate::place::repaint(self.generation);
+        match event {
+            UiEvent::Paste(text) => {
+                let mut live = self.live.borrow_mut();
+                live.viewport.show_live();
+                live.send(TermClientFrame::Paste(text.clone()));
+                crate::place::repaint(self.generation);
+            }
+            UiEvent::Wheel(wheel) => self.wheel(wheel),
+            _ => {}
         }
     }
 
@@ -88,6 +154,7 @@ impl Widget for Grid {
         SHAPER.with(|shaper| {
             let mut shaper = shaper.borrow_mut();
             let metrics = shaper.metrics(scale as f32);
+            self.cell_width = Some(metrics.cell_width / scale as f32);
             // The pty takes the size of the terminal in view: only a
             // painted grid has one.
             let cols = (width as f32 / metrics.cell_width).floor().max(2.0) as u16;
@@ -600,5 +667,29 @@ impl Painter<'_> {
             batch.glyphs.into_iter(),
             AntiAliasing::Enabled,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notch_scrolls_three_lines_and_up_is_older() {
+        assert_eq!(wheel_lines(&BlitzWheelDelta::Lines(0.0, 1.0)), 3);
+        assert_eq!(wheel_lines(&BlitzWheelDelta::Lines(0.0, -2.0)), -6);
+        // Pixels count by the row: two rows down is six lines.
+        assert_eq!(wheel_lines(&BlitzWheelDelta::Pixels(0.0, -48.0)), -6);
+        // A sideways turn scrolls nothing.
+        assert_eq!(wheel_lines(&BlitzWheelDelta::Lines(4.0, 0.0)), 0);
+    }
+
+    #[test]
+    fn the_wheel_is_told_at_the_cell_under_it_inside_the_grid() {
+        // 10 px cells on 24 px rows: (35, 50) is column 3, row 2.
+        assert_eq!(cell_at((35.0, 50.0), 10.0, (80, 24)), (3, 2));
+        // Past the edges, the last cell; above and left, the first.
+        assert_eq!(cell_at((5000.0, 5000.0), 10.0, (80, 24)), (79, 23));
+        assert_eq!(cell_at((-3.0, -1.0), 10.0, (80, 24)), (0, 0));
     }
 }

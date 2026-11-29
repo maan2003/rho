@@ -24,6 +24,7 @@
 
 mod keys;
 mod look;
+mod search;
 mod widget;
 
 use std::cell::RefCell;
@@ -36,7 +37,9 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
-pub use parley_code_editor::{Command, EditCommand, Movement};
+pub use parley_code_editor::{
+    Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
+};
 use widget::{Core, EditorWidget};
 
 /// How tall the editor is.
@@ -60,6 +63,10 @@ pub struct Options {
     /// Whether the wrapped rows of a list item or quote hang under the
     /// words after its marker (`design.Message`).
     pub hanging_indent: bool,
+    /// The text is to read, not to write: a terminal's scrollback. Nothing
+    /// types into it, and in `NOR` the keys that write start nothing but
+    /// [`NormalKey::Insert`] for `i`, `a`, `I` and `A`.
+    pub read_only: bool,
 }
 
 impl Options {
@@ -68,8 +75,25 @@ impl Options {
             text: text.into(),
             height,
             hanging_indent: height != Height::Line,
+            read_only: false,
         }
     }
+
+    /// The same, to read only.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+}
+
+/// Where a search found its match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Which match it is, from the start, and how many there are.
+    pub at: usize,
+    pub of: usize,
+    /// It went round the end (or the start, searching back) to find it.
+    pub wrapped: bool,
 }
 
 /// One editor, as the screen that shows it holds it. Cheap to copy.
@@ -226,6 +250,38 @@ impl TextEditor {
         let changed = core.borrow_mut().type_in(text);
         self.after_change(&core, changed);
         true
+    }
+
+    /// Colours the text, line by line, in place of the look's own: a
+    /// terminal's colours over its scrollback.
+    pub fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+        let core = self.core.read().clone();
+        core.borrow_mut().set_highlighter(highlighter);
+        self.after_change(&core, false);
+    }
+
+    /// Selects the match of `query` after the selection, or before it
+    /// when `backwards`, going round the end if it must. A query with no
+    /// capital matches either case. `None` when the text has no match.
+    pub fn search(&mut self, query: &str, backwards: bool) -> Option<Found> {
+        let core = self.core.read().clone();
+        let found = {
+            let Core { editor, cx, .. } = &mut *core.borrow_mut();
+            let point = editor
+                .selections()
+                .first()
+                .map_or(editor.caret(), |&(a, b)| a.min(b));
+            let matches = search::matches(&editor.text(), query);
+            let (at, wrapped) = search::next(&matches, point, backwards)?;
+            editor.select(cx, matches[at].start, matches[at].end);
+            Found {
+                at,
+                of: matches.len(),
+                wrapped,
+            }
+        };
+        self.after_change(&core, false);
+        Some(found)
     }
 
     /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen

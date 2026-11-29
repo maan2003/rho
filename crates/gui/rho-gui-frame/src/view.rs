@@ -155,8 +155,8 @@ fn ScreenSlot(address: Address) -> Element {
     }
 }
 
-/// Renders the other systems' insets for `address`, at the top of a
-/// screen that hosts them.
+/// Renders the other systems' insets for `address`, where a screen that
+/// hosts them puts them.
 #[component]
 pub fn Insets(address: Address) -> Element {
     let frame = use_frame();

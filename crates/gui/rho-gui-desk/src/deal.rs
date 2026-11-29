@@ -3,19 +3,51 @@
 //! holds the state and says what comes of it.
 
 use jiff::Zoned;
-use rho_dealer::rank::{Hand, Sources};
+use rho_dealer::rank::{CardKind, Hand, Sources};
 use rho_dealer::{Address, Card, Claim, Marks, Skips};
 
 /// The hand right now, from every system's claims and what the user said.
 pub(crate) fn rank(claims: &[Claim], marks: &Marks, skips: &Skips, now: &Zoned) -> Hand {
+    let claims = approvals_laid_over(claims);
     rho_dealer::rank::rank(
         &Sources {
-            claims,
+            claims: &claims,
             marks,
             skips,
         },
         now,
     )
+}
+
+/// A push that waits is its thread's card whatever the thread's mail says
+/// (`agents.flow Approve a push or a fetch`): its curve and kind lie over
+/// every other claim on the address, which keep their names, what they
+/// have seen and what the user's own words add. The cursor says both, so
+/// a skip ends when either moves on. Without another claim, the approval
+/// is the card on its own.
+fn approvals_laid_over(claims: &[Claim]) -> Vec<Claim> {
+    let approves = |claim: &&Claim| matches!(claim.kind, CardKind::Approve(_));
+    let approvals: Vec<&Claim> = claims.iter().filter(approves).collect();
+    let mut laid: Vec<Claim> = claims
+        .iter()
+        .filter(|claim| !approves(claim))
+        .cloned()
+        .collect();
+    for approval in approvals {
+        if !laid.iter().any(|claim| claim.address == approval.address) {
+            laid.push(approval.clone());
+            continue;
+        }
+        for claim in laid
+            .iter_mut()
+            .filter(|claim| claim.address == approval.address)
+        {
+            claim.curve = approval.curve;
+            claim.kind = approval.kind;
+            claim.cursor = format!("{}+{}", claim.cursor, approval.cursor);
+        }
+    }
+    laid
 }
 
 /// What one pull (`space-j`) comes to, given the hand and the card in view.
@@ -137,6 +169,87 @@ mod tests {
                 next: None,
                 skip: None,
             }
+        );
+    }
+
+    /// A push lies over its thread's own claim even where the mail has
+    /// waited longer and would outrank it: the card is the approval, from
+    /// when the push was asked, under the thread's own name and with what
+    /// its mail has seen; another thread's card is left as it was.
+    #[test]
+    fn a_waiting_push_is_its_threads_card_whatever_the_mail_says() {
+        use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
+
+        let now: Zoned = "2026-11-28T12:00:00Z[UTC]".parse().unwrap();
+        let ago = |minutes: i64| now.timestamp() - jiff::SignedDuration::from_mins(minutes);
+        let waiting = |since| Curve::Waiting {
+            head_start: AGENT_BLOCKED_HEAD_START,
+            since,
+        };
+        let mail = |key: &str| {
+            let mut claim = Claim::new(at(key), waiting(ago(3 * 24 * 60)), CardKind::Waits, "m7");
+            claim.title = format!("{key} thread");
+            claim.seen = Seen::Topic(7);
+            claim
+        };
+        let push = |key: &str| {
+            Claim::new(
+                at(key),
+                waiting(ago(5)),
+                CardKind::Approve("push"),
+                "git/a1",
+            )
+        };
+        let hand = rank(
+            &[mail("flaky"), push("flaky"), mail("other"), push("alone")],
+            &Marks::default(),
+            &Skips::default(),
+            &now,
+        );
+        let card = |key: &str| {
+            let card = hand
+                .cards
+                .iter()
+                .find(|card| card.address == at(key))
+                .unwrap_or_else(|| panic!("no card for {key}"));
+            (
+                card.title.as_str(),
+                card.kind,
+                card.label.as_str(),
+                card.cursor.as_str(),
+                card.seen,
+            )
+        };
+        assert_eq!(hand.cards.len(), 3, "one card per thread");
+        assert_eq!(
+            card("flaky"),
+            (
+                "flaky thread",
+                CardKind::Approve("push"),
+                "approve push · 5m",
+                "m7+git/a1",
+                Seen::Topic(7),
+            )
+        );
+        assert_eq!(
+            card("other"),
+            (
+                "other thread",
+                CardKind::Waits,
+                "waits · 3.0d",
+                "m7",
+                Seen::Topic(7)
+            )
+        );
+        assert_eq!(
+            card("alone"),
+            (
+                "",
+                CardKind::Approve("push"),
+                "approve push · 5m",
+                "git/a1",
+                Seen::Whole
+            )
         );
     }
 }

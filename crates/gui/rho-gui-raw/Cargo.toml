@@ -40,6 +40,7 @@ rho-dealer.workspace = true
 rho-desktop-client = { workspace = true, features = ["client"] }
 rho-desktop-media = { workspace = true, features = ["decoder"] }
 rho-desktop-proto.workspace = true
+rho-gui-editor = { path = "../rho-gui-editor" }
 rho-gui-frame = { path = "../rho-gui-frame" }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio.workspace = true
