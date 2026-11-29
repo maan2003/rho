@@ -396,6 +396,35 @@ mod tests {
         });
     }
 
+    /// A place restored at start has not been opened; opening it, or
+    /// opening it again from behind another, is; showing it because the
+    /// place in front closed is not.
+    #[test]
+    fn only_the_users_open_counts_as_opening_a_place() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let first = Address::new("blank", "a");
+        let term = Address::new("blank", "term");
+        let opened = |address: &Address| {
+            let here = frame.here_of(address).expect("the place is kept");
+            *here.opened.peek()
+        };
+        dom.in_runtime(|| assert_eq!(opened(&first), 0));
+        dom.in_runtime(|| frame.open(term.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(opened(&term), 1);
+            frame.open(first.clone());
+            assert_eq!(opened(&first), 1);
+            frame.open(term.clone());
+            assert_eq!(opened(&term), 2);
+            frame.close();
+            assert_eq!(frame.here(), Some(first.clone()));
+            assert_eq!(opened(&first), 1);
+        });
+    }
+
     /// An idea sent from its screen is remembered right behind the place
     /// the user is back on, and turns into its thread where it stands, in
     /// view or not, the thread's older place going.
