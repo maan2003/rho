@@ -120,6 +120,12 @@ enum Motion {
         object: Object,
         around: bool,
     },
+    /// `}` (`forward`) and `{`: the next paragraph's start, or this one's.
+    Paragraph {
+        forward: bool,
+    },
+    /// `mm`: the bracket that pairs with the one at or after the point.
+    Bracket,
 }
 
 /// A key that waits for the key after it.
@@ -286,6 +292,8 @@ struct State {
     count: Option<usize>,
     /// The register `"` named for the next `y`; any other act drops it.
     register: Option<Register>,
+    /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
+    last_find: Option<Motion>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
@@ -354,6 +362,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 pending: None,
                 count: None,
                 register: None,
+                last_find: None,
                 search: None,
                 before_search: None,
                 link: None,
@@ -657,15 +666,20 @@ impl Reader {
                 (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
                 (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
                 (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
+                // The point goes by drawn line already.
+                (Pending::Goto, Some("j")) => Act::Move(Motion::Down, count),
+                (Pending::Goto, Some("k")) => Act::Move(Motion::Up, count),
                 // `gf` is the screen's, after [`Reader::goto_pending`].
                 (Pending::Goto, Some("f")) => return Keyed::Passed,
-                (Pending::Find(find), Some(_)) => Act::Move(
-                    Motion::Find {
+                (Pending::Find(find), Some(_)) => {
+                    let motion = Motion::Find {
                         find,
                         target: letter.expect("a character has a letter"),
-                    },
-                    count,
-                ),
+                    };
+                    state.last_find = Some(motion);
+                    Act::Move(motion, count)
+                }
+                (Pending::Match, Some("m")) => Act::Move(Motion::Bracket, 1),
                 (Pending::Match, Some("i")) => {
                     state.pending = Some(Pending::Object { around: false });
                     return Keyed::Handled;
@@ -723,6 +737,11 @@ impl Reader {
                 Act::Scroll { by, down }
             }
             (Key::Character(c), false, true) if c == ";" => Act::Flip,
+            // `alt-.`: the last `f`, `t`, `F` or `T` again.
+            (Key::Character(c), false, true) if c == "." && inside => match state.last_find {
+                Some(motion) => Act::Move(motion, count),
+                None => return Keyed::Handled,
+            },
             (Key::Character(c), false, false) => match c.as_str() {
                 "h" => Act::Move(Motion::Left, count),
                 "l" => Act::Move(Motion::Right, count),
@@ -735,10 +754,15 @@ impl Reader {
                 "E" => Act::Move(Motion::WordEnd { big: true }, count),
                 "B" => Act::Move(Motion::WordBack { big: true }, count),
                 "x" => Act::Move(Motion::Line, count),
+                "^" => Act::Move(Motion::FirstLetter, 1),
+                "}" => Act::Move(Motion::Paragraph { forward: true }, count),
+                "{" => Act::Move(Motion::Paragraph { forward: false }, count),
                 "%" => Act::Move(Motion::All, 1),
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
                     state.pending = Some(Pending::Goto);
+                    // For the key that ends it, as `3gj`.
+                    state.count = pending;
                     return Keyed::Handled;
                 }
                 "z" if inside => {
@@ -1298,6 +1322,12 @@ impl Reader {
             let head = selection.head;
             page.line_box((head.root, page.place(head).0))
         });
+        let head_across = next.map(|selection| {
+            let head = selection.head;
+            let root = page.root(head);
+            let line = &root.lines()[page.place(head).0];
+            (root.node, (line.left, line.left + root.width()))
+        });
         // The page is borrowed from the document until here.
         paint(&mut doc, &sets, lights);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
@@ -1306,6 +1336,9 @@ impl Reader {
         if let Some(scroller) = scroller
             && reveal
         {
+            if let Some((node, across)) = head_across {
+                reveal_across(&mut doc, node, scroller, across);
+            }
             match head_line {
                 Some(line) => reveal_line(&mut doc, scroller, line),
                 // Left above the regions: to the top, where they start.
@@ -1391,6 +1424,13 @@ impl Reader {
             Motion::LastLine => (point(last_line()), None),
             Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
             Motion::Object { object, around } => (motion::object(page, head, object, around), None),
+            Motion::Paragraph { forward: true } => {
+                (point(Some(motion::next_paragraph(page, head))), None)
+            }
+            Motion::Paragraph { forward: false } => {
+                (point(Some(motion::previous_paragraph(page, head))), None)
+            }
+            Motion::Bracket => (point(motion::matching_bracket(page, head)), None),
         }
     }
 
@@ -1672,6 +1712,43 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
     doc.scroll_to(scroller, 0.0, to, ScrollBehavior::Instant);
 }
 
+/// Scrolls each scroller between `node` and the regions' `scroller`
+/// sideways to show `(left, right)`, in viewport pixels, at its left edge
+/// when any of it is out of view: a strip of columns follows the point a
+/// column at a time and always rests on a column's edge, never on part of
+/// one.
+fn reveal_across(
+    doc: &mut BaseDocument,
+    node: NodeId,
+    scroller: NodeId,
+    (left, right): (f32, f32),
+) {
+    let (mut left, mut right) = (f64::from(left), f64::from(right));
+    let mut current = doc.get_node(node).and_then(|node| node.parent);
+    while let Some(id) = current.filter(|&id| id != scroller) {
+        let Some(node) = doc.get_node(id) else {
+            return;
+        };
+        current = node.parent;
+        if !node.is_scroll_container() || node.scroll_width() <= node.client_width() {
+            continue;
+        }
+        let (offset, down) = (node.scroll_offset().x, node.scroll_offset().y);
+        let Some(view) = doc.get_client_bounding_rect(id) else {
+            continue;
+        };
+        if left >= view.x && right <= view.x + view.width {
+            continue;
+        }
+        let to = offset + left - view.x;
+        doc.scroll_to(id, to, down, ScrollBehavior::Instant);
+        // What it showed moved by as much as it scrolled.
+        let moved = doc.get_node(id).map_or(0.0, |node| node.scroll_offset().x) - offset;
+        left -= moved;
+        right -= moved;
+    }
+}
+
 /// The `href` of the `a` the letter `at` is in.
 fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
     let root = page.root(at);
@@ -1753,7 +1830,7 @@ mod tests {
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
 
-    use super::{At, Selection, hold, letter_colour, search_said, top_region};
+    use super::{At, Selection, hold, letter_colour, reveal_across, search_said, top_region};
 
     /// Mail newest first in a window 100 px tall, each message 30 px;
     /// the context's count of messages more lands above.
@@ -1881,5 +1958,57 @@ mod tests {
         assert_eq!(colour(2), Some(green.to_rgba8()));
         assert_eq!(colour(3), Some(green.to_rgba8()));
         assert_eq!(colour(4), Some(red.to_rgba8()));
+    }
+
+    /// A strip 250 px wide of columns 100 px wide, 20 px apart, two
+    /// 20 px lines high: the third column peeks 10 px in from the right.
+    fn strip() -> Element {
+        rsx! {
+            div { id: "window", style: "height: 100px; overflow-y: auto",
+                div {
+                    id: "strip",
+                    style: "width: 170px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
+                    div { style: "height: 100%; width: 220px; column-width: 100px; column-gap: 20px",
+                        p { id: "p", style: "margin: 0",
+                            "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_scrolls_sideways_to_the_column_of_the_line() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(strip),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut doc = doc.inner_mut();
+        doc.resolve(0.0);
+        let window = doc.query_selector("#window").unwrap().unwrap();
+        let strip = doc.query_selector("#strip").unwrap().unwrap();
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let left = doc.get_client_bounding_rect(strip).unwrap().x as f32;
+        let scrolled =
+            |doc: &blitz_dom::BaseDocument| doc.get_node(strip).unwrap().scroll_offset().x;
+        // A line in the first column shows whole: nothing moves.
+        reveal_across(&mut doc, p, window, (left, left + 100.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // In the second, 120 to 220, partly out: its left edge to the
+        // strip's, not as little as shows it (50), which would leave part
+        // of the first.
+        reveal_across(&mut doc, p, window, (left + 120.0, left + 220.0));
+        assert_eq!(scrolled(&doc), 120.0);
+        // Back in the first, now 120 px left of where it was.
+        reveal_across(&mut doc, p, window, (left - 120.0, left - 20.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // The last, 360 to 460, rests where the strip ends (290).
+        reveal_across(&mut doc, p, window, (left + 360.0, left + 460.0));
+        assert_eq!(scrolled(&doc), 290.0);
     }
 }
