@@ -238,12 +238,7 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
         assert_eq!(remainder.len(), 0);
 
         for (&src, dest) in chunks.iter().zip(out.iter_mut()) {
-            let [r, g, b, _a] = src;
-            let r = r as u32;
-            let g = g as u32;
-            let b = b as u32;
-
-            *dest = (r << 16) | (g << 8) | b;
+            *dest = rgba_to_xrgb(src);
         }
         timer.record_time("swizel");
 
@@ -253,5 +248,26 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
 
         // Reset the renderer ready for the next render
         self.renderer.reset();
+    }
+}
+
+/// One pixel of Vello's RGBA8 as softbuffer's `0RGB` word. Done as one
+/// little-endian word rather than four bytes, which compilers vectorize: a
+/// frame is millions of pixels, and the byte form took several ms of each.
+#[inline]
+fn rgba_to_xrgb(rgba: [u8; 4]) -> u32 {
+    let word = u32::from_le_bytes(rgba);
+    ((word & 0xff) << 16) | (word & 0xff00) | ((word >> 16) & 0xff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rgba_to_xrgb;
+
+    #[test]
+    fn a_pixel_keeps_its_channels_and_drops_alpha() {
+        assert_eq!(rgba_to_xrgb([0x12, 0x34, 0x56, 0x78]), 0x0012_3456);
+        assert_eq!(rgba_to_xrgb([0xff, 0, 0, 0xff]), 0x00ff_0000);
+        assert_eq!(rgba_to_xrgb([0, 0, 0xff, 0]), 0x0000_00ff);
     }
 }
