@@ -30,7 +30,6 @@ rho-gui-reading.workspace = true
 rho-notes.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
-url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

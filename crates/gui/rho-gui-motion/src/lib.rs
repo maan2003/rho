@@ -486,6 +486,131 @@ pub fn object<L: Letters + ?Sized>(
     }
 }
 
+/// `]` and `[` with an object: the next object after `from` (`forward`)
+/// or the one before it, around, as Helix and rho-gui went; `None` for
+/// the objects that have no next.
+pub fn next_object(
+    text: &str,
+    from: Selection<usize>,
+    object: Object,
+    forward: bool,
+) -> Option<Selection<usize>> {
+    let (start, end) = (from.start(), letter_end(text, from.end()));
+    let found = match object {
+        Object::Pair { open, close } => next_pair(text, start, end, open, close, forward),
+        Object::AnyPair => {
+            let pairs = SURROUNDS
+                .iter()
+                .filter_map(|&(open, close)| next_pair(text, start, end, open, close, forward));
+            match forward {
+                true => pairs.min_by_key(|&(open, _)| open),
+                false => pairs.max_by_key(|&(_, close)| close),
+            }
+        }
+        Object::Word { big } => {
+            let word_at = |at: usize| {
+                (!matches!(class(text, at, big), Class::Space | Class::Break)).then_some(at)
+            };
+            let at = match forward {
+                // The first letter after `end` that starts a word.
+                true => {
+                    let mut at = end;
+                    loop {
+                        if at >= text.len() {
+                            break None;
+                        }
+                        let starts = text
+                            .previous(at)
+                            .is_none_or(|before| class(text, before, big) != class(text, at, big));
+                        if starts && word_at(at).is_some() {
+                            break Some(at);
+                        }
+                        at = text.next(at)?;
+                    }
+                }
+                false => {
+                    let mut at = text.previous(start)?;
+                    loop {
+                        if word_at(at).is_some() {
+                            break Some(at);
+                        }
+                        at = text.previous(at)?;
+                    }
+                }
+            }?;
+            let word = word(text, at, big, true);
+            Some((word.start(), word.end()))
+        }
+        Object::Paragraph | Object::Sentence => {
+            // Through the last byte, as the other objects end.
+            let around = |at: usize| {
+                let (start, end) = match object {
+                    Object::Paragraph => paragraph(text, at, true),
+                    _ => sentence(text, at, true),
+                };
+                (start, end.saturating_sub(1).max(start))
+            };
+            match forward {
+                true => {
+                    let (_, here_last) = around(text.letter(0, end.saturating_sub(1)));
+                    let here_end = letter_end(text, here_last);
+                    let next = text[here_end..]
+                        .find(|c: char| !c.is_whitespace())
+                        .map(|word| here_end + word)?;
+                    Some(around(next))
+                }
+                false => {
+                    let (here_start, _) = around(start);
+                    let last = text[..here_start].trim_end().len().checked_sub(1)?;
+                    Some(around(text.letter(0, last)))
+                }
+            }
+        }
+        Object::Quote | Object::Indent { .. } | Object::Entire | Object::Argument => return None,
+    };
+    let (first, last) = found?;
+    let last = text.letter(0, last);
+    Some(match forward {
+        true => Selection {
+            anchor: first,
+            head: last,
+        },
+        false => Selection {
+            anchor: last,
+            head: first,
+        },
+    })
+}
+
+/// The bytes of the opening and the closing letter of the first pair of
+/// `open` and `close` after `end` (`forward`), or the last before
+/// `start`.
+fn next_pair(
+    text: &str,
+    start: usize,
+    end: usize,
+    open: char,
+    close: char,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    if open == close {
+        let quotes: Vec<usize> = text.match_indices(open).map(|(i, _)| i).collect();
+        let mut pairs = quotes.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b));
+        return match forward {
+            true => pairs.find(|&(a, _)| a >= end),
+            false => pairs.filter(|&(_, b)| b < start).last(),
+        };
+    }
+    match forward {
+        true => text[end..]
+            .match_indices(open)
+            .find_map(|(i, _)| pair(text, end + i, open, close)),
+        false => text[..start]
+            .rmatch_indices(close)
+            .find_map(|(i, _)| pair(text, i, open, close)),
+    }
+}
+
 /// The letters of the bytes from `start` up to `end` of `at`'s block;
 /// none when there are none.
 fn bytes<L: Letters + ?Sized>(

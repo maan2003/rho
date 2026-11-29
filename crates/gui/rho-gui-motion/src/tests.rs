@@ -289,3 +289,47 @@ fn a_is_the_argument_between_commas_and_around_takes_one_comma() {
     assert_eq!(took("f()", 1, "a", false), None, "no argument");
     assert_eq!(took("a, b", 0, "a", false), None, "no brackets");
 }
+
+#[test]
+fn brackets_go_to_the_next_object_or_the_one_before_around() {
+    let next = |text: &str, from: (usize, usize), key: &str, forward: bool| {
+        let from = sel(from.0, from.1);
+        next_object(text, from, Object::of(key).expect("an object"), forward)
+            .map(|s| (s.anchor, s.head))
+    };
+    let text = "a (b) c [d] (e)";
+    assert_eq!(next(text, (0, 0), "(", true), Some((2, 4)));
+    assert_eq!(
+        next(text, (3, 3), "(", true),
+        Some((12, 14)),
+        "not the one it is in"
+    );
+    assert_eq!(
+        next(text, (6, 6), "(", false),
+        Some((4, 2)),
+        "backward, head first"
+    );
+    assert_eq!(
+        next(text, (6, 6), "m", true),
+        Some((8, 10)),
+        "the nearest of any kind"
+    );
+    assert_eq!(next(text, (13, 13), "m", false), Some((10, 8)));
+    assert_eq!(next(text, (13, 13), "(", true), None);
+    assert_eq!(next("x \"a\" \"b\"", (3, 3), "\"", true), Some((6, 8)));
+    let text = "foo bar  baz";
+    assert_eq!(
+        next(text, (0, 2), "w", true),
+        Some((4, 8)),
+        "with its spaces"
+    );
+    assert_eq!(next(text, (9, 11), "w", false), Some((8, 4)));
+    let text = "a\nb\n\nc\n\nd";
+    assert_eq!(next(text, (0, 0), "p", true), Some((5, 7)));
+    assert_eq!(next(text, (8, 8), "p", false), Some((7, 5)));
+    assert_eq!(next(text, (8, 8), "p", true), None);
+    let text = "One. Two. Three.";
+    assert_eq!(next(text, (0, 0), "s", true), Some((5, 9)));
+    assert_eq!(next(text, (10, 10), "s", false), Some((9, 5)));
+    assert_eq!(next(text, (0, 0), "q", true), None, "no next for q");
+}
