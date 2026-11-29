@@ -4,6 +4,7 @@
 //! key.
 
 use dioxus_native::prelude::*;
+use rho_agent_types::AgentId;
 use rho_chat::ThreadId;
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
@@ -58,6 +59,9 @@ pub(super) enum Opens {
     /// The quote the point is in, folded or unfolded: the message's key
     /// and which of its quotes.
     Quote(String, usize),
+    /// An agent's earlier flashes, folded or shown: the fold line the
+    /// point is on.
+    Flashes(AgentId),
     /// The transcript at the step that wrote the agent's message.
     Transcript,
 }

@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
-use rho_agent_types::Address;
+use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
@@ -57,6 +57,7 @@ use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
+pub(crate) mod flashes;
 
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
@@ -189,9 +190,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // system names them by their codes, as for a host not attached.
     let frame = use_frame();
     let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
+    // The agents whose earlier flashes are shown in their places.
+    let open_flashes = use_signal(HashSet::<AgentId>::new);
     let opened = use_memo(move || {
         let mailbox = mailbox.read();
-        match agents {
+        let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
                 view::thread(&mailbox, id, &|host, agent| {
@@ -201,7 +204,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 })
             }
             None => view::thread(&mailbox, id, &|_, _| None),
-        }
+        };
+        let open = open_flashes.read();
+        opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
     });
     // The project it is in, beside its name.
     let project = use_memo(move || {
@@ -216,6 +221,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
+    // Since the mail was scrolled from its top, sticking the draft there,
+    // an agent wrote, which the user has not seen yet.
+    let mut news = use_signal(|| false);
+    // A thread opens with the point after the draft's last letter.
+    use_hook(move || {
+        let (mut editor, end) = (editor, mailbox.peek().draft(id).len());
+        editor.select(end, end);
+    });
     use_effect(move || {
         let text = editor.text();
         if mailbox.peek().draft(id) != text {
@@ -328,6 +341,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 Some((at, note))
             })
     };
+    // The agent whose fold line of earlier flashes the point is on.
+    let on_earlier = move || -> Option<AgentId> {
+        let key = reader.point()?;
+        flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
+    };
     // The message under the cursor, its words, and the private reply
     // under it the point is on.
     let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
@@ -386,11 +404,37 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             reader.to(shown.key.clone());
         }
     });
+    // An agent's message lands below the draft while the draft is stuck:
+    // it shows `↑ new` until the mail is scrolled back to the top
+    // (`chat.new messages land below the draft`).
+    let mut newest = use_signal(|| None::<String>);
+    use_effect(move || {
+        let opened = opened.read();
+        let Some(last) = opened.as_ref().and_then(|(_, shown, _)| shown.last()) else {
+            return;
+        };
+        let before = newest.peek().clone();
+        if before.as_ref() == Some(&last.key) {
+            return;
+        }
+        newest.set(Some(last.key.clone()));
+        if before.is_some() && !reader.at_top() && last.from != Address::User {
+            news.set(true);
+        }
+    });
+    use_effect(move || {
+        if reader.at_top() && *news.peek() {
+            news.set(false);
+        }
+    });
     // `chat.Thread.open`: brought back into view after news, the thread
     // opens at the draft; otherwise as the reader left it, even when its
     // screen went in between.
     let lefts = use_hook(move || frame.published::<Lefts>());
     let mut viewed = use_signal(|| None::<Viewed>);
+    // Hidden, the page is not laid out and loses its scroll: where the
+    // reader was as it hid, to be back there.
+    let mut hid = use_hook(|| CopyValue::new(None::<Left>));
     use_effect(move || {
         let shown = here.shown();
         let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
@@ -399,6 +443,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let before = *viewed.peek();
         if !shown {
             if let Some(before) = before.filter(|before| before.shown) {
+                hid.set(Some(reader.left()));
                 viewed.set(Some(Viewed {
                     shown: false,
                     ..before
@@ -423,7 +468,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.back(left);
                 }
             }
-            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(before) if !before.shown && before.through != through => {
+                hid.set(None);
+                reader.leave();
+            }
+            Some(before) if !before.shown => {
+                if let Some(left) = hid.write().take() {
+                    reader.back(left);
+                }
+            }
             Some(_) => {}
         }
     });
@@ -439,6 +492,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let what_opens = move || -> Option<Opens> {
         if on_reply().is_some() {
             return Some(Opens::Reply);
+        }
+        if let Some(agent) = on_earlier() {
+            return Some(Opens::Flashes(agent));
         }
         let key = reader.point()?;
         if let Some(link) = reader.link() {
@@ -462,6 +518,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     open.insert(quote);
                 }
                 reader.to_enclosed(key, QUOTE, index);
+            }
+            Some(Opens::Flashes(agent)) => {
+                let mut open_flashes = open_flashes;
+                let mut open = open_flashes.write();
+                if !open.remove(&agent) {
+                    open.insert(agent);
+                }
+                reader.to(flashes::earlier_region(agent));
             }
             Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
             None => return false,
@@ -657,6 +721,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    let stuck = !reader.at_top();
+    let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -695,6 +762,27 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
+            // The draft stays at the top while the mail scrolls below it;
+            // scrolled, it is stuck there under one canopy with the
+            // heading (`design.Draft`, stuck).
+            div { class: if stuck { "canopy stuck" } else { "canopy" },
+                div { class: "sheet",
+                    Editor {
+                        editor,
+                        // Writing a private reply, the caret is there; in
+                        // `NOR` it shows where the point is on the draft.
+                        caret: open.is_none() && (typing || on_draft),
+                        class: match (typing, on_draft) {
+                            (true, _) => "draft here",
+                            (false, true) => "draft here reading",
+                            (false, false) => "draft",
+                        },
+                    }
+                    if stuck && news() {
+                        div { class: "news", "↑ new" }
+                    }
+                }
+            }
             Heading { title: name.clone(), class: if open.is_some() { "slanted" } else { "" },
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
@@ -711,15 +799,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 },
                 onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
-                    // The draft above the mail, newest first, as rho-gui
+                    // Below the draft, the mail newest first, as rho-gui
                     // reads a thread; what other systems show in the
-                    // thread, such as a push to approve, right below it.
-                    Editor {
-                        editor,
-                        // Writing a private reply, the caret is there.
-                        caret: typing && open.is_none(),
-                        class: if typing || at.is_none() { "draft here" } else { "draft" },
-                    }
+                    // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
@@ -729,6 +811,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
                                 reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
+                                earlier_at: !typing
+                                    && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
                                 // A tap on a reply writes in it.
                                 edit: move |(message, note)| {
@@ -838,6 +922,8 @@ fn MessageView(
     replies: Vec<Reply>,
     /// The reply the point is on.
     reply_at: Option<NoteId>,
+    /// The point is on the fold line of earlier flashes under it.
+    earlier_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -872,6 +958,11 @@ fn MessageView(
         ),
         (selected, " selected"),
         (sending && slow(), " slow"),
+        (shown.flash.is_some(), " flash"),
+        (
+            shown.flash.is_some_and(|flash| flash.earlier.is_some()),
+            " folds",
+        ),
         (strip(), " has-strip"),
     ] {
         if on {
@@ -908,6 +999,9 @@ fn MessageView(
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }
+        }
+        if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
+            flashes::EarlierLine { agent, earlier, selected: earlier_at }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
