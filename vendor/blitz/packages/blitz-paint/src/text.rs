@@ -514,8 +514,10 @@ pub(crate) fn overflow_cuts(
             }
             first = false;
         }
-        // Content that only reaches the cut fits, and the marker isn't needed
-        let Some(x) = hidden_from.filter(|_| content_end > end) else {
+        // Content that only reaches the cut fits, and the marker isn't needed. Neither is it for
+        // content that passes the edge by rounding error only, as in a box as wide as its text.
+        const SLACK: f32 = 1.0 / 64.0;
+        let Some(x) = hidden_from.filter(|_| content_end > end + SLACK) else {
             continue;
         };
         let metrics = line.metrics();

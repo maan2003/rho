@@ -81,6 +81,40 @@ fn a_line_that_fits_is_not_cut() {
 }
 
 #[test]
+fn text_as_wide_as_its_box_is_not_cut() {
+    // An `auto` grid column is as wide as its widest text, which right alignment places at the
+    // column's edge give or take float error, as in the desk's age column
+    let html = |text_overflow: &str| {
+        let cell = format!(
+            "white-space:nowrap; overflow:hidden; text-overflow:{text_overflow}; color:#f00"
+        );
+        format!(
+            r#"<html><body style="margin:0; background:#fff">
+            <div style="display:grid; grid-template-columns:minmax(0, 1fr) fit-content(25%) auto;
+                column-gap:24px; width:600px; font-size:16px">
+            <div style="{cell}">Notes</div>
+            <div style="{cell}; text-align:right">tide@gpu-box</div>
+            <div style="{cell}; text-align:right">1.1h</div>
+            <div style="{cell}">x</div>
+            <div style="{cell}; text-align:right">rho</div>
+            <div style="{cell}; text-align:right">2.3h</div>
+            </div></body></html>"#
+        )
+    };
+    let paint = |html: String| {
+        let mut harness = Harness::from_html(&html);
+        harness.pump();
+        let mut doc = harness.base_mut();
+        render_to_buffer::<VelloCpuImageRenderer, _>(
+            |scene| paint_scene(scene, &mut doc, 1.0, 800, HEIGHT, 0, 0),
+            800,
+            HEIGHT,
+        )
+    };
+    assert!(paint(html("ellipsis")) == paint(html("clip")));
+}
+
+#[test]
 fn a_block_that_lets_its_overflow_show_is_not_cut() {
     let visible = "overflow:visible; text-overflow:ellipsis";
     assert!(render(visible, LONG) == render("overflow:visible", LONG));
