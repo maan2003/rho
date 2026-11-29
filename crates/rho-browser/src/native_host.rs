@@ -352,6 +352,10 @@ pub struct PageMetadata {
 static PAGE_METADATA: LazyLock<Mutex<HashMap<PageId, PageMetadata>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static PAGE_METADATA_REVISION: AtomicU64 = AtomicU64::new(0);
+/// Holds a token once the metadata changed since [`page_metadata_changed`]
+/// last returned: changes that come together wake its one reader once.
+static PAGE_METADATA_CHANGED: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+    LazyLock::new(|| async_channel::bounded(1));
 
 pub fn page_metadata(page: PageId) -> Option<PageMetadata> {
     PAGE_METADATA.lock().unwrap().get(&page).cloned()
@@ -373,6 +377,18 @@ pub fn page_metadata_revision() -> u64 {
     PAGE_METADATA_REVISION.load(Ordering::Acquire)
 }
 
+/// Waits until the metadata changes after the last time this returned
+/// (or, the first time, after the process started).
+pub async fn page_metadata_changed() {
+    let _ = PAGE_METADATA_CHANGED.1.recv().await;
+}
+
+fn page_metadata_moved() {
+    PAGE_METADATA_REVISION.fetch_add(1, Ordering::Release);
+    // Full means a change is already waiting to be heard.
+    let _ = PAGE_METADATA_CHANGED.0.try_send(());
+}
+
 /// Takes one message from the extension. Public because it is the seam
 /// the browser talks through: a test drives the browser side by sending
 /// the events the extension really sends, rather than reaching past it.
@@ -388,7 +404,7 @@ pub fn record_page_metadata(message: &Value) -> bool {
     if message.get("event").and_then(Value::as_str) == Some("page-metadata-removed") {
         if let Some(page_id) = page("page_id") {
             PAGE_METADATA.lock().unwrap().remove(&page_id);
-            PAGE_METADATA_REVISION.fetch_add(1, Ordering::Release);
+            page_metadata_moved();
         }
         return true;
     }
@@ -418,7 +434,7 @@ pub fn record_page_metadata(message: &Value) -> bool {
                 .unwrap_or(0),
         },
     );
-    PAGE_METADATA_REVISION.fetch_add(1, Ordering::Release);
+    page_metadata_moved();
     true
 }
 
@@ -586,6 +602,31 @@ mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
     use super::*;
+
+    /// Whether a change is waiting to be heard, taking it if so.
+    fn heard_a_change() -> bool {
+        futures_lite::future::block_on(futures_lite::future::poll_once(page_metadata_changed()))
+            .is_some()
+    }
+
+    #[test]
+    fn a_page_said_or_gone_wakes_the_reader_of_the_tabs() {
+        // Other tests say pages too; their changes are drained first.
+        while heard_a_change() {}
+        assert!(record_page_metadata(&json!({
+            "event": "page-metadata",
+            "page_id": "00000000-0000-4000-8000-0000000000d1",
+            "title": "Woken",
+            "url": "https://example.com/woken",
+        })));
+        assert!(heard_a_change());
+        while heard_a_change() {}
+        assert!(record_page_metadata(&json!({
+            "event": "page-metadata-removed",
+            "page_id": "00000000-0000-4000-8000-0000000000d1",
+        })));
+        assert!(heard_a_change());
+    }
 
     #[test]
     fn native_frames_are_bounded_and_round_trip() {

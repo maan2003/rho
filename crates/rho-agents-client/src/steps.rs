@@ -245,14 +245,21 @@ pub fn tool_detail(tool: &UiTool, source: &str) -> Option<String> {
     } else if tool.status == UiToolStatus::Error {
         detail.push("the host recorded no output".into());
     }
-    (!detail.is_empty()).then(|| {
-        detail
-            .join("\n")
-            .lines()
-            .map(|line| format!("  {line}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
+    (!detail.is_empty()).then(|| indented(&detail.join("\n")))
+}
+
+/// Each line of `text` two spaces in.
+fn indented(text: &str) -> String {
+    let mut out =
+        String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count() + 2);
+    for (at, line) in text.lines().enumerate() {
+        if at != 0 {
+            out.push('\n');
+        }
+        out.push_str("  ");
+        out.push_str(line);
+    }
+    out
 }
 
 fn number(text: &str) -> bool {

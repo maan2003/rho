@@ -12,7 +12,7 @@ use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
     Behaviour, Command, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling, Target, use_frame,
-    use_screen,
+    use_screen, use_shown_memo,
 };
 
 use crate::idea::{self, Wanted};
@@ -71,7 +71,7 @@ pub fn Pending(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
     let mailbox = use_mailbox();
     let wanted: Wanted = use_hook(|| frame.published().expect("the chat system publishes it"));
-    let shown = use_memo(move || {
+    let shown = use_shown_memo(move || {
         let mailbox = mailbox.read();
         let (_, outgoing) = mailbox.pending_idea(id)?;
         Some(Shown {

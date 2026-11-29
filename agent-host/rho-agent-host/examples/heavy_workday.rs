@@ -14,6 +14,14 @@
 //! - the device: a paired ledger with fifteen notes, a private reply, the mute,
 //!   the snooze and the done verdicts, plus the long thread's draft.
 //!
+//! `scale RIG THREADS MESSAGES NOTES OPEN`, after `seed` and before the hosts
+//! start, grows the rig to the user's real scale: `lab` gets THREADS more
+//! ideas over twelve more projects, MESSAGES messages in all with a long
+//! tail (a few threads of thousands), each its own agent; the device gets
+//! NOTES more notes, a done verdict on every thread but OPEN of them, and
+//! `lab`'s whole log in its copy, as a device that has followed the host
+//! for months holds it.
+//!
 //! `ci-day RIG MODEL_PID` runs on the live `ci` host: an idea runs real
 //! commands, its model then goes away (MODEL_PID is killed) and a reply
 //! leaves it retrying, which is `working` until it is `stuck`; a second
@@ -80,9 +88,18 @@ fn main() -> anyhow::Result<()> {
             _ => anyhow::bail!("check-png takes a file and an optional previous file"),
         },
         ["check-webm", file] => check_webm(Path::new(file)),
+        ["scale", rig, threads, messages, notes, open] => scale(
+            Path::new(rig),
+            Scale {
+                threads: threads.parse()?,
+                messages: messages.parse()?,
+                notes: notes.parse()?,
+                open: open.parse()?,
+            },
+        ),
         ["py", rig, host, code] => runtime()?.block_on(py(Path::new(rig), host, code)),
         _ => anyhow::bail!(
-            "heavy_workday seed RIG | ci-day RIG MODEL_PID | say RIG HOST THREAD TEXT [flash] | edit RIG HOST WORKSET AGENT MESSAGE TEXT | py RIG HOST CODE | check-png FILE [PREVIOUS] | check-webm FILE"
+            "heavy_workday seed RIG | scale RIG THREADS MESSAGES NOTES OPEN | ci-day RIG MODEL_PID | say RIG HOST THREAD TEXT [flash] | edit RIG HOST WORKSET AGENT MESSAGE TEXT | py RIG HOST CODE | check-png FILE [PREVIOUS] | check-webm FILE"
         ),
     }
 }
@@ -1294,6 +1311,271 @@ fn seed_device(rig: &Path, now: UnixMs, ids: &Ids, gpu_log: Vec<ChatRecord>) -> 
     eprintln!(
         "heavy_workday: the device holds {facts} facts and {} notes",
         NOTES.len() + 1
+    );
+    Ok(())
+}
+
+/// How big `scale` makes the rig.
+struct Scale {
+    threads: usize,
+    messages: usize,
+    notes: usize,
+    /// Threads left waiting on the user: no done verdict.
+    open: usize,
+}
+
+/// A small deterministic generator, so a scaled rig is the same each time.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+
+    /// Uniform in [0, 1).
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// A standard normal draw (Box-Muller).
+    fn normal(&mut self) -> f64 {
+        let u = self.unit().max(1e-12);
+        let v = self.unit();
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    }
+}
+
+const WORDS: &str = "the clock test drifts when the scheduler parks the thread and the watermark moves past the deadline so we retry with a fresh epoch and record what the soak saw before the runner restarts the shard on another node while the cache warms";
+
+/// Prose of about `chars` characters, in sentences.
+fn prose(rng: &mut Rng, chars: usize) -> String {
+    let words: Vec<&str> = WORDS.split(' ').collect();
+    let mut out = String::new();
+    while out.len() < chars {
+        let n = 6 + rng.below(12);
+        let sentence: Vec<&str> = (0..n).map(|_| words[rng.below(words.len())]).collect();
+        let mut sentence = sentence.join(" ");
+        sentence[..1].make_ascii_uppercase();
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&sentence);
+        out.push('.');
+    }
+    out
+}
+
+/// A message's words: mostly prose, at times with code, a list or a quote,
+/// at the lengths the real host's messages have (most a few hundred
+/// characters, some a few thousand).
+fn message_words(rng: &mut Rng, index: usize) -> String {
+    let long = (rng.normal() * 0.9 + 6.2).exp().clamp(40.0, 12_000.0) as usize;
+    let mut parts = vec![prose(rng, long)];
+    match index % 9 {
+        2 => {
+            let mut code = String::from("```rust\nfn tick(clock: &ManualClock) -> Duration {\n");
+            for line in 0..(4 + rng.below(20)) {
+                code.push_str(&format!(
+                    "    let step_{line} = clock.advance(Duration::from_millis({}));\n",
+                    rng.below(500)
+                ));
+            }
+            code.push_str("    clock.elapsed()\n}\n```");
+            parts.push(code);
+        }
+        4 => parts.push(
+            (0..(2 + rng.below(6)))
+                .map(|_| {
+                    let chars = 60 + rng.below(120);
+                    format!("- {}", prose(rng, chars))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        6 => parts.push(format!("> {}", prose(rng, 120))),
+        _ => {}
+    }
+    parts.join("\n\n")
+}
+
+/// How many messages each of `threads` threads holds, `messages` in all:
+/// log-normal sizes, most a handful, and three of thousands, as the real
+/// host's longest threads are.
+fn thread_sizes(rng: &mut Rng, threads: usize, messages: usize) -> Vec<usize> {
+    let huge = [4300, 2100, 900];
+    let huge = &huge[..huge.len().min(threads)];
+    let rest = messages.saturating_sub(huge.iter().sum());
+    let weights: Vec<f64> = (huge.len()..threads)
+        .map(|_| (rng.normal() * 1.3).exp())
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let mut sizes: Vec<usize> = huge.to_vec();
+    sizes.extend(
+        weights
+            .iter()
+            .map(|w| ((w / total) * rest as f64).round().max(1.0) as usize),
+    );
+    // Spread the long threads through time.
+    for index in 0..huge.len() {
+        let to = (index + 1) * threads / (huge.len() + 1);
+        sizes.swap(index, to.min(threads - 1));
+    }
+    sizes
+}
+
+fn scale(rig: &Path, scale: Scale) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let rig = rig.canonicalize()?;
+    let fixture = fixture(&rig)?;
+    let lab: EndpointId = fixture["endpoints"]["lab"]
+        .as_str()
+        .context("fixture.json names lab's endpoint")?
+        .parse()
+        .map_err(anyhow::Error::msg)?;
+    let now = UnixMs::now();
+    let mut rng = Rng(0x5ca1_ab1e);
+    let sizes = thread_sizes(&mut rng, scale.threads, scale.messages);
+    let runtime = runtime()?;
+    let (threads, records) = runtime.block_on(async {
+        let path = rig.join("lab/state/rho/rho.redb");
+        let db = rho_db::RhoDb::open(path);
+        rho_agent::db::prepare(&db).await;
+        let span = 120 * DAY;
+        let mut projects = Vec::new();
+        {
+            let mut tx = db.write().await;
+            let mut chat = Chat { tx: &mut tx };
+            for index in 0..12 {
+                let name = format!("project-{index:02}");
+                let place = repo(&rig, ["tide", "rho", "infra", "nightly"][index % 4]);
+                projects.push(chat.project(
+                    ago(now, span + DAY),
+                    &name,
+                    &place,
+                    ProjectMode::One,
+                )?);
+            }
+            tx.commit();
+        }
+        // Each thread and its last message.
+        let mut threads: Vec<(MessageId, MessageId)> = Vec::new();
+        let mut posted = 0usize;
+        for batch in sizes.chunks(400).enumerate() {
+            let (batch, sizes) = batch;
+            let mut tx = db.write().await;
+            let mut chat = Chat { tx: &mut tx };
+            for (offset, &size) in sizes.iter().enumerate() {
+                let index = batch * 400 + offset;
+                let worker = agent(10_000 + index as u64);
+                let opened = ago(
+                    now,
+                    span - span * index as u64 / scale.threads as u64 + 2 * HOUR,
+                );
+                let project = projects[rng.below(projects.len())];
+                let ask = message_words(&mut rng, 0);
+                let chars = 20 + rng.below(30);
+                // The longest threads are named, so a run can open them.
+                let subject = match size {
+                    900.. => format!("Soak log of {size} runs"),
+                    _ => prose(&mut rng, chars),
+                };
+                let thread = chat.idea(opened, project, &subject, &ask, worker)?;
+                let mut last = thread;
+                for turn in 1..size {
+                    let at = UnixMs(opened.0 + turn as u64 * 20_000);
+                    // The agent says most; the user answers every third or so.
+                    let from = if turn % 3 == 0 {
+                        Address::User
+                    } else {
+                        Address::Agent(worker)
+                    };
+                    let words = message_words(&mut rng, turn);
+                    last = chat.post(at, thread, from, &words)?;
+                }
+                posted += size;
+                threads.push((thread, last));
+            }
+            tx.commit();
+        }
+        let records = db.read().mail_since(ChatSeq::ZERO, usize::MAX);
+        close(db).await?;
+        eprintln!(
+            "heavy_workday: lab grew by {} threads, {posted} messages",
+            threads.len()
+        );
+        anyhow::Ok((threads, records))
+    })?;
+    drop(runtime);
+
+    let state = rig.join("device/state/rho");
+    let db = rho_db::client::open(&state)?;
+    let cache = rho_chat::cache::Cache::open_on(db.clone())?;
+    let copied = records.len();
+    cache.write_records(lab, records);
+    cache.flush();
+    drop(cache);
+    let ledger = futures::executor::block_on(rho_ledger::Ledger::open(db.clone()));
+    let device = Device(ledger.device().0);
+    let zone = jiff::tz::TimeZone::system();
+    let mut entries = Vec::new();
+    let mut at = now.0 - 120 * DAY;
+    let mut say = |fact: Fact, at: u64| {
+        entries.push(
+            Entry {
+                device,
+                at: jiff::Timestamp::from_millisecond(at as i64)
+                    .expect("a fixture instant")
+                    .to_zoned(zone.clone()),
+                fact,
+            }
+            .encode(),
+        );
+    };
+    let settled = threads.len().saturating_sub(scale.open);
+    for &(thread, last) in &threads[..settled] {
+        at += 1;
+        say(
+            Fact::Settled {
+                node: rho_chat::ThreadId {
+                    host: lab,
+                    message: thread,
+                }
+                .address(),
+                seen: Seen::Topic(last.0.0),
+            },
+            at,
+        );
+    }
+    for index in 0..scale.notes {
+        let note = uuid::Uuid::from_u128(0x5ca1_0000_0000_0000_0000_0000_0000_0000 | index as u128);
+        let written = now.0 - 120 * DAY + index as u64 * (120 * DAY / scale.notes.max(1) as u64);
+        let title = prose(&mut rng, 20);
+        let chars = 80 + rng.below(1500);
+        let body = prose(&mut rng, chars);
+        say(
+            Fact::Wrote {
+                note,
+                text: format!("{title}\n\n{body}"),
+                created: jiff::Timestamp::from_millisecond(written as i64)?,
+            },
+            written,
+        );
+    }
+    let facts = entries.len();
+    futures::executor::block_on(ledger.append(rho_ledger::Channel::Facts, entries));
+    drop(ledger);
+    futures::executor::block_on(close(db))?;
+    eprintln!(
+        "heavy_workday: the device copied {copied} records of lab and holds {facts} more facts; scaled in {} ms",
+        started.elapsed().as_millis()
     );
     Ok(())
 }
