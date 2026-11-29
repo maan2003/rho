@@ -16,9 +16,9 @@ sees: the screen's own content filling 100% of the window from `y = 0` (reservin
 does:
 - places `space` then `f`: open `Places` (most recently visited places first; `enter` with nothing typed flips to the previous place)
 - commands `:` (or `ctrl-shift-;` from a raw place or while typing): open `Commands`
-- deal `space-j` (or `ctrl-j` in `NOR`): deal the next waiting card, as `deal.Card.deal`
+- deal `space-j` (or `ctrl-j` in `NOR` or while typing): deal the next waiting card, as `deal.Card.deal`
 - close `q`, or `ctrl-shift-backspace` while typing: close this screen and return to the previous recent place (or `desk.Desk`)
-- close and deal `space-shift-j` (or `ctrl-shift-j` in `NOR`): close this screen and deal the next card
+- close and deal `space-shift-j` (or `ctrl-shift-j` in `NOR` or while typing): close this screen and deal the next card. A prompt takes these chords as keys of its own line, and a raw place's live input gives them to its guest (`raw places share one dual-escape model`).
 - desk `tab`: go to `desk.Desk`; on the desk, return to the previous place
 - prefix `space` in `NOR`: silent Helix prefix key with no popup menu or delayed hint (`space f` opens `Places`, `space u` undoes the last sealed verdict, plus card verdicts `space d` done / `space m` mute / `space s` → `:snooze thread ` / `space a` approve push / `space x` deny push on waiting cards, and `space s` → `:snooze note ` on a `notes.Note`). Every action (and its key) is discoverable in `Commands` (`:`).
 
@@ -35,7 +35,7 @@ rejected:
 - a separate pre-deal return point or excluding dealt cards from `Places` MRU · 2026-11-26 · pure MRU is simpler and predictable; after clearing a batch of cards, the user jumps back to their place by name in `Places`
 
 ## rule raw places share one dual-escape model
-when the user is in a raw-input place (`browser.Page`, `agents.Terminal`, `agents.Desktop`, or typing in `agents.Shell`), then live input (`INS`) sends ordinary keys (including `space`) straight to the guest without leaking reserved window chords; pressing `escape` always drops the screen into rho `NOR`, where `space` (`f` places, `u` undo), `tab`, `q`, `:`, and `ctrl-j` work identically across every place (`i` or clicking the guest returns to `INS`); pressing `physical-escape` forwards a literal `escape` to the guest; `ctrl-shift-;` opens `Commands`, `ctrl-alt-m` opens a blank new-thread draft, and `space-j` / `space-shift-j` deal directly in one step.
+when the user is in a raw-input place (`browser.Page`, `agents.Terminal`, `agents.Desktop`, or typing in `agents.Shell`), then live input (`INS`) sends ordinary keys (including `space`, and in `browser.Page`, `agents.Terminal` and `agents.Desktop` also `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace`) straight to the guest without leaking reserved window chords; pressing `escape` always drops the screen into rho `NOR`, where `space` (`f` places, `u` undo), `tab`, `q`, `:`, and `ctrl-j` work identically across every place (`i` or clicking the guest returns to `INS`); pressing `physical-escape` forwards a literal `escape` to the guest; `ctrl-shift-;` opens `Commands`, `ctrl-alt-m` opens a blank new-thread draft, and `space-j` / `space-shift-j` deal directly in one step.
 rejected:
 - separate per-place exit chords (`ctrl-shift-f9/f10/f11` in Browser, `ctrl-shift-n` in Terminal, `space` hijack in Desktop) · 2026-11-26 · broke muscle memory and typing spaces into remote apps
 

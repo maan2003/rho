@@ -111,7 +111,7 @@ fn app() -> Element {
                 .expect("main sets the fonts"),
         )
     });
-    use_frame_root(|| {
+    use_frame_root(rho_gui_editor::use_prompt_line(), || {
         START
             .with(|start| start.borrow_mut().take())
             .expect("main sets it")
