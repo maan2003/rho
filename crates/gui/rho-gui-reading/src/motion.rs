@@ -140,6 +140,11 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     found
 }
 
+/// Whether `query` is in `text`, as [`find`] looks for it.
+pub(crate) fn contains(text: &str, query: &str, exact: bool) -> bool {
+    !query.is_empty() && starts(text, query, exact).next().is_some()
+}
+
 /// Where `query` starts in `text`, and its length there in bytes, at
 /// every letter, so matches may overlap. A query that starts with an
 /// ASCII letter is looked for only where that byte is, which a long page

@@ -65,6 +65,17 @@ impl Places {
     }
 }
 
+/// The regions still in the document.
+fn in_document<'r>(doc: &BaseDocument, regions: &'r [(String, NodeId)]) -> Vec<&'r (String, NodeId)> {
+    regions
+        .iter()
+        .filter(|(_, node)| {
+            doc.get_node(*node)
+                .is_some_and(|node| node.flags.is_in_document())
+        })
+        .collect()
+}
+
 /// Every region's text as laid out now, borrowed from the document.
 #[derive(Default)]
 pub(crate) struct Page<'a> {
@@ -132,15 +143,29 @@ impl<'a> Page<'a> {
     /// document order; a region no longer in the document, or with no
     /// text, has no roots.
     pub fn read(doc: &'a BaseDocument, regions: &[(String, NodeId)]) -> Self {
-        let mut regions: Vec<&(String, NodeId)> = regions
-            .iter()
-            .filter(|(_, node)| {
-                doc.get_node(*node)
-                    .is_some_and(|node| node.flags.is_in_document())
-            })
-            .collect();
+        let mut regions = in_document(doc, regions);
         let mut places = Places::default();
         regions.sort_by_cached_key(|(_, node)| places.of(doc, *node));
+        Self::read_sorted(doc, regions)
+    }
+
+    /// Reads `regions` in the order `index` gives their keys, as a screen
+    /// that mounts only some of its regions lists them all; a region it
+    /// does not list is not read.
+    pub fn read_in(
+        doc: &'a BaseDocument,
+        regions: &[(String, NodeId)],
+        index: impl Fn(&str) -> Option<usize>,
+    ) -> Self {
+        let mut regions: Vec<(usize, &(String, NodeId))> = in_document(doc, regions)
+            .into_iter()
+            .filter_map(|region| Some((index(&region.0)?, region)))
+            .collect();
+        regions.sort_unstable_by_key(|(index, _)| *index);
+        Self::read_sorted(doc, regions.into_iter().map(|(_, region)| region).collect())
+    }
+
+    fn read_sorted(doc: &'a BaseDocument, regions: Vec<&(String, NodeId)>) -> Self {
         let mut page = Page::default();
         for (key, node) in regions {
             let start = page.roots.len();
