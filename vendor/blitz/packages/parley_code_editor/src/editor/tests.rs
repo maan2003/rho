@@ -1044,3 +1044,17 @@ fn replacing_keeps_the_primary_selection() {
     assert_eq!(editor.primary(), 0);
     assert_eq!(editor.caret(), 3);
 }
+
+#[test]
+fn undo_brings_back_the_primary_selection_it_held() {
+    let (mut editor, mut cx) = editor("a\nb\nc");
+    editor.set_selections(&mut cx, &[(0, 0), (2, 2), (4, 4)], 0);
+    type_text(&mut editor, &mut cx, "x");
+    // The same carets, with another one primary.
+    let carets = editor.selections();
+    editor.set_selections(&mut cx, &carets, 2);
+    editor.run(&mut cx, crate::Command::Edit(crate::EditCommand::Undo));
+    assert_eq!(editor.text(), "a\nb\nc");
+    assert_eq!(editor.selections(), vec![(0, 0), (2, 2), (4, 4)]);
+    assert_eq!(editor.primary(), 0);
+}
