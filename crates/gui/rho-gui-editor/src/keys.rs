@@ -105,6 +105,12 @@ impl Keys {
     pub(crate) fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+
+    /// The count typed before a key the editor's screen acts on, such as
+    /// `n`, spent on it.
+    pub(crate) fn take_count(&mut self) -> Option<usize> {
+        self.count.take()
+    }
 }
 
 /// Where a motion goes from the head.
@@ -712,6 +718,14 @@ impl Core {
             }
         }
         changed
+    }
+
+    /// The letters the primary selection takes: what `*` searches for.
+    pub(crate) fn primary_letters(&self) -> String {
+        let text = self.editor.text();
+        let Selections { all, primary } = self.selections(&text);
+        let selection = all[primary];
+        text[selection.start()..after(&text, selection.end())].to_owned()
     }
 
     /// Every selection, as Helix holds them.
