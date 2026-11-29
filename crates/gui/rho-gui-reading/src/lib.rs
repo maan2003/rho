@@ -200,6 +200,11 @@ enum Act {
         x: f32,
         y: f32,
     },
+    /// Scrolled: the region at the window's top is noted, for
+    /// [`Act::Hold`].
+    Note,
+    /// [`Reader::hold`].
+    Hold,
 }
 
 /// A letter as kept between keys: by its region's key, so it stays put
@@ -250,6 +255,9 @@ struct State {
     sets: Sets,
     /// An [`Act::Redraw`] waits in the queue.
     redraw_queued: bool,
+    /// The region at the top of the window as last scrolled, and how far
+    /// below the window's top it starts ([`Reader::hold`]).
+    held: Option<(String, f64)>,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -291,6 +299,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 enclosed: Vec::new(),
                 sets: Sets::new(),
                 redraw_queued: false,
+                held: None,
             }))),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
@@ -346,6 +355,14 @@ impl Reader {
     pub fn scrolled(&self, top: f64) {
         self.state.read().borrow_mut().scrolled = top;
         self.note_top(top);
+        self.queue(Act::Note);
+    }
+
+    /// Keeps the region at the top of the window where it is as regions
+    /// are added or grow above it, as a scrolled thread stays put when a
+    /// message lands above. Called as they change.
+    pub fn hold(&self) {
+        self.queue(Act::Hold);
     }
 
     /// Whether the regions are scrolled to their top. Reading it
@@ -718,7 +735,9 @@ impl Reader {
 
     /// Whether the regions are laid out, or there are none. A screen out
     /// of view keeps the layout it last had, so one under a `display:
-    /// none` is not.
+    /// none` is not. The newest region in the page is asked: regions
+    /// mounted after the others, such as the older messages of a long
+    /// thread, are laid out a frame later than they.
     fn laid_out(&self) -> bool {
         let Some(handle) = self.handle() else {
             return true;
@@ -726,15 +745,15 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         let doc = handle.doc();
-        state.regions.is_empty()
-            || state.regions.iter().any(|(_, element)| {
-                element
-                    .downcast::<NodeHandle>()
-                    .and_then(|node| doc.get_node(node.node_id()))
-                    .is_some_and(|node| {
-                        node.final_layout().size.height > 0.0 && displayed(&doc, node)
-                    })
+        state
+            .regions
+            .iter()
+            .rev()
+            .find_map(|(_, element)| {
+                let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
+                Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
             })
+            .unwrap_or(true)
     }
 
     /// The document, through any element the reader holds.
@@ -770,6 +789,22 @@ impl Reader {
             (regions, scroller)
         };
         let mut doc = handle.doc_mut();
+        if let Act::Note | Act::Hold = act {
+            let Some(scroller) = scroller else {
+                return;
+            };
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            if act == Act::Hold
+                && let Some((key, was)) = state.held.clone()
+            {
+                // Laid out as it is now, not as it was last drawn.
+                doc.resolve(0.0);
+                hold(&mut doc, &regions, scroller, &key, was);
+            }
+            state.held = top_region(&doc, &regions, scroller);
+            return;
+        }
         // `ctrl-d` and `ctrl-u` scroll first, so the page is read as it is
         // then.
         let half = match act {
@@ -839,7 +874,8 @@ impl Reader {
                 self.extend(selection.is_some() && !extending);
                 selection
             }
-            Act::Redraw => {
+            // Acted on before the page is read.
+            Act::Redraw | Act::Note | Act::Hold => {
                 reveal = false;
                 selection
             }
@@ -1224,6 +1260,53 @@ fn displayed(doc: &BaseDocument, node: &Node) -> bool {
     true
 }
 
+/// The region at the top of `scroller`'s window, and how far below the
+/// window's top it starts: the first that reaches into the window.
+fn top_region(
+    doc: &BaseDocument,
+    regions: &[(String, NodeId)],
+    scroller: NodeId,
+) -> Option<(String, f64)> {
+    let view = doc.get_client_bounding_rect(scroller)?;
+    regions
+        .iter()
+        .filter_map(|(key, node)| {
+            let rect = doc.get_client_bounding_rect(*node)?;
+            (rect.height > 0.0 && rect.y + rect.height > view.y).then(|| (key, rect.y - view.y))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(key, below)| (key.clone(), below))
+}
+
+/// Scrolls `scroller` so the region `key` starts `below` the window's top
+/// again.
+fn hold(
+    doc: &mut BaseDocument,
+    regions: &[(String, NodeId)],
+    scroller: NodeId,
+    key: &str,
+    below: f64,
+) {
+    let Some(node) = regions
+        .iter()
+        .find(|(kept, _)| kept == key)
+        .map(|(_, node)| *node)
+    else {
+        return;
+    };
+    let (Some(view), Some(rect), Some(at)) = (
+        doc.get_client_bounding_rect(scroller),
+        doc.get_client_bounding_rect(node),
+        doc.get_node(scroller).map(|node| node.scroll_offset().y),
+    ) else {
+        return;
+    };
+    let by = rect.y - view.y - below;
+    if by != 0.0 {
+        doc.scroll_to(scroller, 0.0, (at + by).max(0.0), ScrollBehavior::Instant);
+    }
+}
+
 fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f32)) {
     let (Some(view), Some(node)) = (
         doc.get_client_bounding_rect(scroller),
@@ -1319,4 +1402,72 @@ fn enclosing(doc: &BaseDocument, region: NodeId, root: NodeId, class: &str) -> O
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {
     peniko::color::AlphaColor::<peniko::color::Oklch>::new([l, c, h, 1.0]).convert()
+}
+
+#[cfg(test)]
+mod tests {
+    use blitz_dom::Document as _;
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use dioxus_native::prelude::*;
+    use dioxus_native::{DioxusDocument, DocumentConfig};
+
+    use super::{hold, top_region};
+
+    /// Mail newest first in a window 100 px tall, each message 30 px;
+    /// the context's count of messages more lands above.
+    fn mail() -> Element {
+        let more = use_context_provider(|| Signal::new(0usize));
+        rsx! {
+            div { id: "window", style: "height: 100px; overflow-y: auto",
+                for index in (0..10 + more()).rev() {
+                    div { key: "{index}", id: "m{index}", style: "height: 30px", "{index}" }
+                }
+            }
+        }
+    }
+
+    fn regions(doc: &blitz_dom::BaseDocument) -> Vec<(String, blitz_dom::NodeId)> {
+        (0..12)
+            .filter_map(|index| {
+                let node = doc.query_selector(&format!("#m{index}")).ok()??;
+                Some((format!("m{index}"), node))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_region_at_the_window_top_stays_there_as_mail_lands_above_it() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(mail),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let window = doc.inner().query_selector("#window").unwrap().unwrap();
+        // Scrolled 95 px: m9 to m7 fill 0 to 90, so m6 is at the top,
+        // starting 5 px above the window.
+        doc.inner_mut()
+            .scroll_to(window, 0.0, 95.0, blitz_dom::ScrollBehavior::Instant);
+        let held = top_region(&doc.inner(), &regions(&doc.inner()), window);
+        assert_eq!(held, Some(("m6".to_owned(), -5.0)));
+
+        // Two messages land above: 60 px more over m6.
+        doc.vdom
+            .in_scope(ScopeId::APP, || consume_context::<Signal<usize>>().set(2));
+        doc.poll(None);
+        let mut inner = doc.inner_mut();
+        inner.resolve(0.0);
+        let regions = regions(&inner);
+        assert_eq!(regions.len(), 12);
+        let (key, below) = held.unwrap();
+        hold(&mut inner, &regions, window, &key, below);
+        assert_eq!(inner.get_node(window).unwrap().scroll_offset().y, 155.0);
+        assert_eq!(
+            top_region(&inner, &regions, window),
+            Some(("m6".to_owned(), -5.0))
+        );
+    }
 }

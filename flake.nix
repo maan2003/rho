@@ -607,12 +607,15 @@
         guiBuildInputs = guiLibraries pkgs;
         guiLibraryPath = pkgs.lib.makeLibraryPath guiBuildInputs;
         # What the `rho` package's binaries link: rho-gui's fontconfig
-        # (with the freetype its .pc requires) and the agent host's VP8.
-        # Here, and for `rho-bin`'s other architecture.
+        # (with the freetype its .pc requires), its chime's ALSA and its
+        # browser compositor's xkbcommon, and the agent host's VP8. Here,
+        # and for `rho-bin`'s other architecture.
         packageLibraries = p: [
+          p.alsa-lib
           p.fontconfig
           p.freetype
           p.libvpx
+          p.libxkbcommon
         ];
         # What rho-gui opens at run time rather than links, so its runpath
         # names them: winit's and softbuffer's Wayland or X11, and wgpu's
