@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyrender::{RenderContext, Scene};
 use blitz_dom::Widget;
-use blitz_dom::node::ComputedStyles;
+use blitz_dom::node::{ComputedStyles, TextInk};
 use blitz_traits::events::UiEvent;
 use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
 use dioxus_native::CustomWidgetAttr;
@@ -226,6 +226,7 @@ impl Widget for IslandWidget {
         &mut self,
         _render_ctx: &mut dyn RenderContext,
         _styles: &ComputedStyles,
+        _ink: &dyn TextInk,
         width: u32,
         _height: u32,
         scale: f64,
