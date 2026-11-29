@@ -176,6 +176,9 @@ pub struct CodeEditor {
     marks: Vec<usize>,
     /// Drawn over the text until an edit ([`CodeEditor::set_labels`])
     pub(crate) labels: Vec<Label>,
+    /// Each label as painted, worked out once for every paint while it shows: at the first
+    /// paint after the labels or the layout settings change
+    pub(crate) label_paint: Vec<crate::paint::LabelPaint>,
 }
 
 impl CodeEditor {
@@ -204,6 +207,7 @@ impl CodeEditor {
             reveal_caret: false,
             marks: Vec::new(),
             labels: Vec::new(),
+            label_paint: Vec::new(),
         }
     }
 
@@ -232,13 +236,14 @@ impl CodeEditor {
         for mark in &mut self.marks {
             *mark = (*mark).min(len);
         }
-        self.labels.clear();
+        self.set_labels(Vec::new());
     }
 
     /// Draws `labels` over the text, each hiding the letters it covers, until they are set
     /// again or an edit moves the text from under them
     pub fn set_labels(&mut self, labels: Vec<Label>) {
         self.labels = labels;
+        self.label_paint.clear();
     }
 
     /// The labels [`CodeEditor::set_labels`] drew, while they last
@@ -562,6 +567,7 @@ impl CodeEditor {
             wrap_width,
         };
         if self.cache.configure(config, self.buffer.num_lines()) {
+            self.label_paint.clear();
             self.clamp_scroll();
         }
         // Last, as it needs the cache configured.
@@ -779,7 +785,7 @@ impl CodeEditor {
         if !deltas.is_empty() {
             // Earlier selections refer to offsets in the old text, and so do labels
             self.cursor.history_selections.clear();
-            self.labels.clear();
+            self.set_labels(Vec::new());
             resp.text_changed = true;
         }
     }
