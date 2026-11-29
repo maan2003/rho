@@ -23,8 +23,8 @@ mod projects;
 mod thread;
 mod view;
 
-use std::collections::hash_map::Entry;
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -689,7 +689,10 @@ mod tests {
             made
         };
         let none = HeldProjects::new();
-        assert_eq!(list(&chat, &mut rows, none.clone()), ["1 made 1", "3 made 2"]);
+        assert_eq!(
+            list(&chat, &mut rows, none.clone()),
+            ["1 made 1", "3 made 2"]
+        );
         assert_eq!(
             list(&chat, &mut rows, none.clone()),
             ["1 made 1", "3 made 2"],
@@ -697,13 +700,22 @@ mod tests {
         );
         // A message in thread 1: it alone is made again.
         chat.tell(&posted(4, Some(1), From::User, "second word"));
-        assert_eq!(list(&chat, &mut rows, none.clone()), ["1 made 3", "3 made 2"]);
+        assert_eq!(
+            list(&chat, &mut rows, none.clone()),
+            ["1 made 3", "3 made 2"]
+        );
         // Thread 3's work moves.
         chat.set_work(vec![(id(3), ThreadWork::Working)]);
-        assert_eq!(list(&chat, &mut rows, none.clone()), ["1 made 3", "3 made 4"]);
+        assert_eq!(
+            list(&chat, &mut rows, none.clone()),
+            ["1 made 3", "3 made 4"]
+        );
         // A project is renamed: every row says where it is again.
         let renamed = vec![(host, "lab".to_owned(), vec![(id(9), "tide".to_owned())])];
-        assert_eq!(list(&chat, &mut rows, renamed.clone()), ["1 made 5", "3 made 6"]);
+        assert_eq!(
+            list(&chat, &mut rows, renamed.clone()),
+            ["1 made 5", "3 made 6"]
+        );
         assert_eq!(list(&chat, &mut rows, renamed), ["1 made 5", "3 made 6"]);
     }
 }

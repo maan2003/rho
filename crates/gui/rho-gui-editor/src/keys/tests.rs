@@ -1147,7 +1147,10 @@ fn shift_y_and_d_keep_in_the_register_named() {
     nor.press("j");
     nor.press("\"bD");
     assert_eq!(nor.text(), "ab\n");
-    assert!(clipboard.0.lock().unwrap().is_empty(), "nothing on the clipboard");
+    assert!(
+        clipboard.0.lock().unwrap().is_empty(),
+        "nothing on the clipboard"
+    );
     let mut nor = nor.at(0, 0);
     nor.press("\"aP");
     assert_eq!(nor.text(), "ab\nab\n");

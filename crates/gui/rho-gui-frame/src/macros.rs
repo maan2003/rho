@@ -301,7 +301,10 @@ mod tests {
         macros.replay();
         assert_eq!(letters(macros.named(&key("b"))), "empty b");
         macros.replay();
-        assert_eq!(letters(macros.named(&Key::Named(NamedKey::Escape))), "nothing");
+        assert_eq!(
+            letters(macros.named(&Key::Named(NamedKey::Escape))),
+            "nothing"
+        );
         assert!(!macros.waiting());
     }
 
