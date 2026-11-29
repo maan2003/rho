@@ -315,6 +315,12 @@ impl TextEditor {
         answer
     }
 
+    /// Whether the next key in `NOR` ends one that waits, such as the
+    /// letter after `f`: the editor's whatever the key is.
+    pub fn waiting(&self) -> bool {
+        self.core.read().borrow().keys.waiting()
+    }
+
     /// Whether `v` is on, for the frame's `SEL`
     /// (`Behaviour::selecting`).
     pub fn extending(&self) -> bool {
