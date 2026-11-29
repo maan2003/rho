@@ -382,9 +382,9 @@ pub(crate) fn text_wrap_style(input: stylo::TextWrapStyle) -> parley::TextWrapSt
     match input {
         stylo::TextWrapStyle::Pretty => parley::TextWrapStyle::Pretty,
         // Parley breaks `stable` and `balance` lines greedily, as `auto`.
-        stylo::TextWrapStyle::Auto | stylo::TextWrapStyle::Stable | stylo::TextWrapStyle::Balance => {
-            parley::TextWrapStyle::Auto
-        }
+        stylo::TextWrapStyle::Auto
+        | stylo::TextWrapStyle::Stable
+        | stylo::TextWrapStyle::Balance => parley::TextWrapStyle::Auto,
     }
 }
 

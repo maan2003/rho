@@ -150,6 +150,9 @@ pub struct MulticolLayout {
     /// Children with `column-span: all`, painted once at their own (page)
     /// position instead of through the column boxes.
     pub spanners: Vec<DomNodeId>,
+    /// The flow rects of the images hanging into the next column (see the
+    /// module docs): the part past their column box is still theirs.
+    pub overhangs: Vec<taffy::Rect<f32>>,
 }
 
 /// Rounding of layout positions moves a box's edge by up to half a pixel
@@ -246,6 +249,19 @@ impl MulticolLayout {
     pub fn translation_at_point(&self, point: taffy::Point<f32>) -> Option<taffy::Point<f32>> {
         if self.column_count == 0 {
             return None;
+        }
+        // An image hanging out of its column box shows through that box over
+        // the gap and the next column, where the next column's content is
+        // pushed aside from it.
+        for rect in &self.overhangs {
+            let t = self.translation_at(rect.top);
+            if point.x >= rect.left + t.x
+                && point.x < rect.right + t.x
+                && point.y >= rect.top + t.y
+                && point.y < rect.bottom + t.y
+            {
+                return Some(t);
+            }
         }
         let x = point.x - self.content_origin.x + self.column_gap / 2.0;
         let pitch = self.column_width + self.column_gap;
@@ -636,7 +652,7 @@ impl LayoutPassState<'_> {
         // boxes above where the flow changed from the cache.
         let mut hung: Vec<(DomNodeId, f32)> = Vec::new();
         let mut rounds = 0;
-        let (flow_output, flow_end, spanners, columns, hanging) = loop {
+        let (flow_output, flow_end, spanners, columns, hanging, overhangs) = loop {
             rounds += 1;
             let flow = FlowInLayout {
                 container: dom_id,
@@ -693,7 +709,7 @@ impl LayoutPassState<'_> {
             );
 
             let Some(overhang) = flow.overhang else {
-                break (flow_output, flow_end, spanners, columns, None);
+                break (flow_output, flow_end, spanners, columns, None, Vec::new());
             };
             laid_out = overhang.laid_out;
             hung = overhang.hung;
@@ -748,7 +764,17 @@ impl LayoutPassState<'_> {
                     marked.extend(hung_images);
                     marked.extend(kept);
                     let hanging = Hanging { exclusions, marked };
-                    break (flow_output, flow_end, spanners, columns, Some(hanging));
+                    let overhangs = (hung.iter())
+                        .map(|&(image, _)| self.flow_rect(image, dom_id))
+                        .collect();
+                    break (
+                        flow_output,
+                        flow_end,
+                        spanners,
+                        columns,
+                        Some(hanging),
+                        overhangs,
+                    );
                 }
                 for id in stale {
                     self.clear_caches_up_to(id, dom_id);
@@ -806,6 +832,7 @@ impl LayoutPassState<'_> {
                 },
                 segments,
                 spanners: spanner_ids,
+                overhangs,
             }));
         }
 
@@ -1010,12 +1037,19 @@ impl LayoutPassState<'_> {
             return inputs;
         };
         let dom_id = dom_node_id(node_id);
-        let (Some(containing_width), taffy::Size { width: None, height: None }) =
-            (inputs.parent_size.width, inputs.known_dimensions)
+        let (
+            Some(containing_width),
+            taffy::Size {
+                width: None,
+                height: None,
+            },
+        ) = (inputs.parent_size.width, inputs.known_dimensions)
         else {
             return inputs;
         };
-        if !self.nodes[dom_id].data.is_element_with_tag_name(&local_name!("img"))
+        if !self.nodes[dom_id]
+            .data
+            .is_element_with_tag_name(&local_name!("img"))
             || overhang.kept.contains(&dom_id)
             || !self.flows_through_columns(dom_id, flow)
         {
@@ -1217,7 +1251,10 @@ impl LayoutPassState<'_> {
                     taffy::Clear::None,
                     false,
                 );
-                debug_assert!((placed.y - exclusion.top).abs() <= EPS, "{placed:?} {exclusion:?}");
+                debug_assert!(
+                    (placed.y - exclusion.top).abs() <= EPS,
+                    "{placed:?} {exclusion:?}"
+                );
             }
             let mark = ctx.float_mark();
             let output = compute_block_layout(self, node_id, inputs, Some(&mut ctx));
