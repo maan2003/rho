@@ -83,6 +83,9 @@ struct View {
     placed: HashMap<AgentId, Vec<usize>>,
     /// Where each heading stands in `state.blocks`, and whose it is.
     headings: Vec<(usize, AgentId)>,
+    /// It was drawn whole before an agent joined it: it stays drawn while
+    /// the one joining opens, rather than blanking the screen.
+    drawn: bool,
 }
 
 impl View {
@@ -99,6 +102,7 @@ impl View {
                 usage: Default::default(),
             },
             headings: Vec::new(),
+            drawn: false,
         }
     }
 
@@ -278,13 +282,18 @@ impl Transcripts {
 
     /// What the screen of `scope` draws, once [`Self::show`] made it.
     /// Nothing until each of its agents is open: it would show part of
-    /// the work as all of it.
+    /// the work as all of it. An agent joining a view drawn whole leaves
+    /// it drawn as it opens: the joiner has next to nothing yet, and
+    /// blanking would draw the whole transcript again.
     pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
         let view = self.views.get(scope)?;
+        (view.drawn || self.whole(view)).then_some(&view.state)
+    }
+
+    fn whole(&self, view: &View) -> bool {
         view.agents
             .iter()
             .all(|agent| self.open.contains_key(agent))
-            .then_some(&view.state)
     }
 
     /// Shows `scope` as the merge of `agents`, headed by `lead`, each
@@ -298,12 +307,13 @@ impl Transcripts {
         {
             return FrameSummary::nothing();
         }
-        let old = self
-            .views
-            .remove(&scope)
-            .map(|view| view.state.blocks)
-            .unwrap_or_default();
+        let old = self.views.remove(&scope);
+        let drawn = old
+            .as_ref()
+            .is_some_and(|old| old.drawn || self.whole(old));
+        let old = old.map(|view| view.state.blocks).unwrap_or_default();
         let mut view = View::new(lead, agents);
+        view.drawn = drawn;
         view.merge_from(0, &self.store, &self.open);
         let summary = summarize(&old, &view.state.blocks);
         self.views.insert(scope, view);
@@ -718,6 +728,24 @@ mod tests {
             transcripts.view(&workset()).is_none(),
             "the helper is not open"
         );
+        transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
+        assert_eq!(
+            lines(&transcripts, &workset()),
+            ["plan", "# helper", "patch", "# lead", "review"]
+        );
+    }
+
+    /// An agent joining a view drawn whole leaves it drawn as it opens,
+    /// and the joiner's steps land in it once it is open.
+    #[test]
+    fn a_view_drawn_whole_stays_drawn_while_an_agent_joins() {
+        let (lead, helper) = (agent(), other());
+        let mut transcripts = Transcripts::default();
+        transcripts.show(workset(), lead, vec![lead]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
+        transcripts.show(workset(), lead, vec![lead, helper]);
+        assert_eq!(lines(&transcripts, &workset()), ["plan", "review"]);
+        assert!(!transcripts.read_through(&workset()), "the helper is not open");
         transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
         assert_eq!(
             lines(&transcripts, &workset()),
