@@ -57,7 +57,8 @@ use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
 use rho_dealer::when::until_said;
 use rho_gui_content::{
-    Attached, HtmlBlock, Images, Island, Part, render_message, use_island, use_island_picker,
+    Attached, HtmlBlock, Images, Island, IslandHandle, IslandKey, Part, TargetAction, island_key,
+    render_message, use_island, use_island_picker,
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -331,7 +332,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let here = use_here();
     let mode = here.mode;
     // An island holds the focus: in `INS` the keys are its own.
-    let in_island = use_context_provider(|| InIsland(Signal::new(false))).0;
+    let islands = use_context_provider(|| Islands {
+        focused: Signal::new(false),
+        held: Signal::new(None),
+    });
+    let in_island = islands.focused;
     // `gf` labels the targets of the islands in view, to pick by keys.
     let picker = use_island_picker();
     let mut scroller = use_signal(|| None::<Rc<MountedData>>);
@@ -671,7 +676,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         reader.leave();
         mode.set(Mode::Normal);
     };
-    let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
+    let thread_keys = move |key: &KeyboardData, now: Mode| -> Keyed {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
@@ -824,6 +829,40 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         Keyed::Handled
     };
 
+    // In `NOR` an island takes only the keys that act on what holds its
+    // focus (`island_key`); every other key is the thread's, even while
+    // the island's element has the window's focus after a click.
+    let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
+        if now == Mode::Normal && picker.key(key) {
+            return Keyed::Handled;
+        }
+        if now == Mode::Normal && !reader.pending() {
+            let held = *islands.held.peek();
+            if let Some(island) = held
+                && let Some(action) = island_key(island.focused_now(), &key.key(), key.modifiers())
+            {
+                match action {
+                    IslandKey::Press => island.press(),
+                    IslandKey::Type => {
+                        let mut mode = mode;
+                        mode.set(Mode::Insert);
+                        island.take_keys();
+                    }
+                    IslandKey::Leave => {
+                        island.blur();
+                        let mut held = islands.held;
+                        held.set(None);
+                    }
+                }
+                return Keyed::Handled;
+            }
+        }
+        let keyed = thread_keys(key, now);
+        if now == Mode::Normal && keyed == Keyed::Passed && *in_island.peek() {
+            return Keyed::Handled;
+        }
+        keyed
+    };
     use_screen(move || {
         Behaviour::new()
             .keys(keys)
@@ -1373,25 +1412,58 @@ fn point_at(
     }
 }
 
-/// Whether an island holds the focus, as its focus and blur events say.
+/// The thread's islands, as the keys see them.
 #[derive(Clone, Copy)]
-struct InIsland(Signal<bool>);
+struct Islands {
+    /// An island's element holds the window's focus.
+    focused: Signal<bool>,
+    /// The island the reader last pressed in: `enter`, `i`, `a` and
+    /// `escape` in `NOR` act on what holds its focus (`island_key`).
+    held: Signal<Option<IslandHandle>>,
+}
 
-/// An `html` block, run sandboxed off the window's thread. Focused, by a
-/// click or a pick, it takes the keys in `INS`, until `escape` gives them
-/// back to the thread.
+/// An `html` block, run sandboxed off the window's thread. A press in it,
+/// by a click or a pick, leaves the keys with the thread in `NOR`; only a
+/// field takes them, in `INS`, until `escape`.
 #[component]
 fn Mock(block: HtmlBlock) -> Element {
     let island = use_island(move || block.clone());
-    let InIsland(mut in_island) = use_context::<InIsland>();
+    let Islands {
+        focused: mut in_island,
+        mut held,
+    } = use_context::<Islands>();
     let mut mode = use_here().mode;
+    // The island pressed in is the one the keys act on, and the only one
+    // with a focus; a press that put its focus in a field gives the field
+    // the keys.
+    use_effect(move || {
+        if island.presses() == 0 {
+            return;
+        }
+        let before = *held.peek();
+        if before != Some(island) {
+            if let Some(before) = before {
+                before.blur();
+            }
+            held.set(Some(island));
+        }
+        if island.focused_now() == Some(TargetAction::Focus) {
+            mode.set(Mode::Insert);
+            island.take_keys();
+        }
+    });
+    // Typing ends when the island's focus leaves its field, as `tab` onto
+    // a button does.
+    use_effect(move || {
+        let typing = island.focused() == Some(TargetAction::Focus);
+        if !typing && in_island() && mode() == Mode::Insert && *held.peek() == Some(island) {
+            mode.set(Mode::Normal);
+        }
+    });
     rsx! {
         Island {
             island,
-            onfocus: move |_| {
-                in_island.set(true);
-                mode.set(Mode::Insert);
-            },
+            onfocus: move |_| in_island.set(true),
             onblur: move |_| in_island.set(false),
         }
     }

@@ -69,6 +69,17 @@ pub struct Mailbox {
     /// The claims [`Self::claims`] last gave, and what they were read
     /// from: a call makes again only the threads that moved since.
     claimed: RefCell<Claimed>,
+    /// The project names two held hosts share, as [`Self::project_names`]
+    /// last read them.
+    names: RefCell<NamesRead>,
+}
+
+/// [`ProjectNames`] and the head of each log they were read from: read
+/// again only once a log moved, not for every name shown.
+#[derive(Default)]
+struct NamesRead {
+    heads: Vec<(EndpointId, ChatSeq)>,
+    names: Rc<ProjectNames>,
 }
 
 /// The claims [`Mailbox::claims`] last gave, and what they were read from.
@@ -77,7 +88,7 @@ struct Claimed {
     hosts: HashMap<EndpointId, ClaimedHost>,
     /// The project names more than one host uses, as contexts were said
     /// with them.
-    names: ProjectNames,
+    names: Rc<ProjectNames>,
     /// How far the ledger was read.
     marks: Option<MarksRevision>,
 }
@@ -221,6 +232,7 @@ impl Mailbox {
             said: Vec::new(),
             events,
             claimed: RefCell::default(),
+            names: RefCell::default(),
         };
         Ok((mailbox, unread, incoming))
     }
@@ -460,12 +472,25 @@ impl Mailbox {
     }
 
     /// Which project names two held hosts share, as their logs say now.
-    pub fn project_names(&self) -> ProjectNames {
-        ProjectNames::new(
-            self.hosts()
-                .iter()
-                .filter_map(|(endpoint, _)| self.chat(*endpoint)),
-        )
+    pub fn project_names(&self) -> Rc<ProjectNames> {
+        let mut read = self.names.borrow_mut();
+        let current = read.heads.len() == self.logs.len()
+            && read.heads.iter().all(|(endpoint, head)| {
+                self.logs
+                    .get(endpoint)
+                    .is_some_and(|chat| chat.head == *head)
+            });
+        if !current {
+            *read = NamesRead {
+                heads: self
+                    .logs
+                    .iter()
+                    .map(|(endpoint, chat)| (*endpoint, chat.head))
+                    .collect(),
+                names: Rc::new(ProjectNames::new(self.logs.values())),
+            };
+        }
+        Rc::clone(&read.names)
     }
 
     /// One call to the mail service of the host that carries
@@ -572,11 +597,7 @@ impl Mailbox {
     /// a call makes and the desk weighs only what moved.
     pub fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
         let hosts = self.hosts();
-        let names = ProjectNames::new(
-            hosts
-                .iter()
-                .filter_map(|(endpoint, _)| self.chat(*endpoint)),
-        );
+        let names = self.project_names();
         let mut claimed = self.claimed.borrow_mut();
         let claimed = &mut *claimed;
         let renamed = claimed.names != names;

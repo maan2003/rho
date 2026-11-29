@@ -641,6 +641,11 @@ impl Reader {
         self.state.read().borrow().pending == Some(Pending::Goto)
     }
 
+    /// Whether a key waits for the one after it, such as `g` or `f`.
+    pub fn pending(&self) -> bool {
+        self.state.read().borrow().pending.is_some()
+    }
+
     /// Whether motions extend the selection (`v`), as the mode word says
     /// with `SEL`. Reading it subscribes to its changes.
     pub fn extending(&self) -> bool {

@@ -4,4 +4,8 @@
   --editor-text: 15.5px;
   --row: 24px;
   --top-row: 34px;
+  /* Where a screen's sheet starts, its words and its heading above them:
+     the reading inset, then a 12px gutter that the user's bar hangs in
+     (`design.sheet edge`). */
+  --sheet-left: 36px;
 }
