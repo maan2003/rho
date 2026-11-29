@@ -93,13 +93,13 @@ pub fn fold(shown: Vec<Rc<Shown>>, open: &HashSet<AgentId>) -> Vec<Rc<Shown>> {
 /// The quiet line under an agent's newest flash: how many earlier ones
 /// fold under it, `+` while folded and `−` while open.
 #[component]
-pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier, selected: bool) -> Element {
+pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier) -> Element {
     let reader = use_context::<Reader>();
     let region = earlier_region(agent);
     let line = super::listing::earlier_line(earlier);
     rsx! {
         div {
-            class: if selected { "earlier selected" } else { "earlier" },
+            class: "earlier",
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
             "{line}"
         }

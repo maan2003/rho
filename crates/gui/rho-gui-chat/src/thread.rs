@@ -920,18 +920,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             window,
         }))
     });
-    // What the point says of the draft, the fold lines and the tangent
-    // lines: a move of the point draws the thread again only when one of
-    // these changes.
+    // Whether the point is off the mail, on the draft: a move of the
+    // point draws the thread again only when this changes.
     let off_the_mail = use_memo(move || reader.point().is_none());
-    let earlier_at = use_memo(move || {
-        opened.read();
-        on_earlier()
-    });
-    let tangent_at = use_memo(move || {
-        opened.read();
-        on_tangent()
-    });
     let thread = opened;
     let opened = opened.read();
     let Some((name, _, _)) = opened.as_ref() else {
@@ -950,8 +941,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    let earlier_at = earlier_at();
-    let tangent_at = tangent_at();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -1027,9 +1016,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                     MessageView {
                                         shown: message.clone(),
                                         replies: replies_of(&all_replies.read(), message),
-                                        earlier_at: !typing
-                                            && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
-                                        tangent_at: !typing && tangent_at == Some(index),
                                         writing: writing(message),
                                         edit,
                                     }
@@ -1211,10 +1197,6 @@ fn strip_place(columns: &NodeHandle) -> Option<StripPlace> {
 fn MessageView(
     shown: Rc<Shown>,
     replies: Vec<Reply>,
-    /// The point is on the fold line of earlier flashes under it.
-    earlier_at: bool,
-    /// The point is on the line of the tangent under it.
-    tangent_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -1323,7 +1305,7 @@ fn MessageView(
             }
         }
         if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
-            flashes::EarlierLine { agent, earlier, selected: earlier_at }
+            flashes::EarlierLine { agent, earlier }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
@@ -1354,7 +1336,7 @@ fn MessageView(
             }
         }
         if let Some(tangent) = &shown.tangent {
-            TangentLine { message: shown.key.clone(), tangent: tangent.clone(), selected: tangent_at }
+            TangentLine { message: shown.key.clone(), tangent: tangent.clone() }
         }
     }
 }
@@ -1362,13 +1344,13 @@ fn MessageView(
 /// The quiet line under a message a tangent starts at, as rho-gui drew
 /// it; `enter` on it opens the tangent.
 #[component]
-fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
+fn TangentLine(message: String, tangent: Tangent) -> Element {
     let reader = use_context::<Reader>();
     let region = tangent_region(&message);
     let line = tangent_line(&tangent);
     rsx! {
         div {
-            class: if selected { "tangent selected" } else { "tangent" },
+            class: "tangent",
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
             "{line}"
         }
