@@ -306,7 +306,9 @@ impl RowCounts {
 /// Per-line layouts, built on demand and invalidated by edits
 pub(crate) struct LineCache {
     config: Option<LayoutConfig>,
-    lines: Vec<Option<TextLayout>>,
+    /// Boxed, as a layout is large and most lines have none: replacing the text or an edit that
+    /// moves the lines after it then costs a word per line
+    lines: Vec<Option<Box<TextLayout>>>,
     /// How many entries of `lines` hold a layout
     cached: usize,
     /// Gutter line number layouts, keyed by line number. These never change with edits.
@@ -341,7 +343,7 @@ impl LineCache {
         num_lines: usize,
     ) {
         self.highlights = highlights;
-        self.reset(num_lines);
+        self.drop_layouts(num_lines);
     }
 
     /// Clears the cache if the settings changed. Returns whether they did.
@@ -350,21 +352,26 @@ impl LineCache {
             return false;
         }
         self.config = Some(config);
-        self.reset(num_lines);
+        self.drop_layouts(num_lines);
         true
     }
 
-    /// Drops every line layout (e.g. after the whole text was replaced)
+    /// Drops every line layout and its highlighting (e.g. after the whole text was replaced)
     pub(crate) fn reset(&mut self, num_lines: usize) {
+        self.drop_layouts(num_lines);
+        if let Some(highlights) = &mut self.highlights {
+            highlights.reset(num_lines);
+        }
+    }
+
+    /// Drops every line layout. Highlighting stays: it styles the text, however it is laid out.
+    fn drop_layouts(&mut self, num_lines: usize) {
         self.lines.clear();
         self.lines.resize_with(num_lines, || None);
         self.cached = 0;
         self.rows.reset(num_lines);
         self.numbers.clear();
         self.max_width = 0.0;
-        if let Some(highlights) = &mut self.highlights {
-            highlights.reset(num_lines);
-        }
     }
 
     /// Drops the layouts of lines an edit touched, and shifts the ones after them
@@ -461,9 +468,9 @@ impl LineCache {
             self.max_width = self.max_width.max(layout.full_width() as f64);
             self.rows.set(line, layout.len() as u32);
             self.cached += 1;
-            self.lines[line] = Some(layout);
+            self.lines[line] = Some(Box::new(layout));
         }
-        self.lines[line].as_ref().unwrap()
+        self.lines[line].as_deref().unwrap()
     }
 
     /// The layout of `line`, as [`Self::line`], with the highlighter's spans it was built from
@@ -474,7 +481,7 @@ impl LineCache {
         line: usize,
     ) -> (&TextLayout, &[StyledSpan]) {
         self.line(cx, buffer, line);
-        (self.lines[line].as_ref().unwrap(), self.spans(line))
+        (self.lines[line].as_deref().unwrap(), self.spans(line))
     }
 
     pub(crate) fn number(&mut self, cx: &mut TextContext, number: usize) -> &TextLayout {

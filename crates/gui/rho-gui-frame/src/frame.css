@@ -23,6 +23,13 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   display: flex; justify-content: flex-end; gap: 12px; padding: 0 12px;
   font-size: 14.5px; color: var(--quiet);
 }
+/* Every piece of the status is one line: a notice too long for the room
+   is cut short, never wrapped over the screen; the lamp and the mode
+   word keep their room. */
+.frame-status > * { white-space: nowrap; flex-shrink: 0; }
+.frame-status .frame-quiet, .frame-status .frame-lost {
+  min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis;
+}
 .frame-status .frame-lost { color: var(--lost); }
 .frame-status .frame-lamp { color: var(--attention); }
 .frame-status .frame-echo {

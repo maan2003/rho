@@ -31,6 +31,7 @@
 mod keys;
 mod line;
 mod look;
+mod registers;
 mod search;
 mod widget;
 
@@ -46,8 +47,9 @@ use futures::StreamExt as _;
 pub use keys::NormalKey;
 pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
-    Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
+    Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
+pub use registers::{Kept, Register, Registers, use_registers};
 use rho_gui_frame::{Frame, Next, Prompt};
 use widget::{Ask, Core, EditorWidget};
 
@@ -161,11 +163,13 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
         let options = options();
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let fonts = try_consume_context::<Fonts>();
+        let registers = use_registers();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
         let core = Rc::new(RefCell::new(Core::new(
             &options,
             shell,
             fonts,
+            registers,
             rho_gui_frame::NextKey::of_window(),
             changes,
         )));
@@ -232,6 +236,15 @@ impl TextEditor {
             }
             core.editor.set_text(text);
         }
+        self.after_change(&core, true);
+    }
+
+    /// Replaces the whole text with one built off the window's thread,
+    /// as [`Self::set_text`] does but without comparing: a reader's copy
+    /// of a long scrollback.
+    pub fn set_rope(&mut self, text: Rope) {
+        let core = self.core.read().clone();
+        core.borrow_mut().editor.set_rope(text);
         self.after_change(&core, true);
     }
 
@@ -309,10 +322,11 @@ impl TextEditor {
     }
 
     /// Colours the text, line by line, in place of the look's own: a
-    /// terminal's colours over its scrollback.
-    pub fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+    /// terminal's colours over its scrollback, `spans[n]` being line `n`'s.
+    /// Set it after [`Self::set_text`], which drops it.
+    pub fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
         let core = self.core.read().clone();
-        core.borrow_mut().set_highlighter(highlighter);
+        core.borrow_mut().set_line_spans(spans);
         self.after_change(&core, false);
     }
 
@@ -360,7 +374,7 @@ impl TextEditor {
         // whatever it is.
         let core = self.core.read().clone();
         let core = core.borrow();
-        core.next_key.set(match core.keys.awaits_key() {
+        core.next_key.set(match core.keys.waiting() {
             true => Next::Awaited,
             false => Next::Any,
         });
@@ -428,35 +442,40 @@ impl TextEditor {
     /// `/` and `?` ask what to find, selecting the match as it is typed;
     /// `n` and `N` find it again, a count of times; `*` searches for what
     /// the selection takes, and `#` back for the word the point is in, as
-    /// rho-gui's vim `#` went (`window.Screen`). `None` for any
+    /// rho-gui's vim `#` went (`window.Screen`), `g*` and `g#` forward and
+    /// back for it as its `g*` and `g#` did. `None` for any
     /// other key, and for `n` and `N` before a search, which a screen may
     /// take for a search of its own.
     fn search_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
         let modifiers = key.modifiers();
-        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
-            || self.waiting()
-        {
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
             return None;
         }
         let Key::Character(c) = key.key() else {
             return None;
         };
         let frame = (*self.frame.peek())?;
-        match c.as_str() {
-            "/" | "?" => {
+        // `g*` and `g#`: forward and back for the word the point is in.
+        let word =
+            matches!(c.as_str(), "*" | "#") && self.core.read().borrow_mut().keys.take_goto();
+        if self.waiting() {
+            return None;
+        }
+        match (c.as_str(), word) {
+            ("/" | "?", _) => {
                 self.core.read().borrow_mut().keys.take_count();
                 self.ask_search(frame, c == "?");
             }
-            "n" | "N" | "#" => {
+            ("n" | "N" | "#", _) | ("*", true) => {
                 let count = self.core.read().borrow_mut().keys.take_count();
-                if c == "#" {
+                if c == "#" || word {
                     let word = self.core.read().borrow().word_at_head();
                     if word.trim().is_empty() {
                         return Some(NormalKey::Handled);
                     }
                     self.searched.set(Some(Searched {
                         query: word,
-                        backwards: true,
+                        backwards: c == "#",
                     }));
                 }
                 let searched = self.searched.peek().clone()?;
@@ -467,7 +486,7 @@ impl TextEditor {
                 }
                 frame.echo(search_said(&searched.query, found));
             }
-            "*" => {
+            ("*", false) => {
                 let query = {
                     let core = self.core.read().clone();
                     let mut core = core.borrow_mut();

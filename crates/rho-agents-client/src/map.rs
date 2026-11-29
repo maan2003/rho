@@ -33,9 +33,8 @@
 //! walks every agent asking what it is called. It answers what the user
 //! typed in the minibuffer, once per completion, and it is honest to say
 //! so here rather than to index it before anything is slow.
-//! `workset_agents` (and `workset_lead`, `scope_agents`, which read it)
-//! walks the map too: a workset's agents are asked for by the screens that
-//! show that workset, once per change, and an index waits until it is slow.
+//! `workset_agents` reads only that workset, in creation order;
+//! `workset_lead` reads its first member without allocating the others.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,51 +91,9 @@ pub struct Participant {
     pub code: String,
     pub runtime: Option<String>,
     pub created_at: Option<rho_agent_types::UnixMs>,
-    /// `None` while its host has said nothing of it.
-    pub doing: Option<rho_agent_types::Doing>,
-    /// Why it stopped, in its host's words, while a failure stopped it.
-    pub stopped_because: Option<String>,
     /// The agent that made it, for one another agent made: the user meets
     /// its work in the thread of the work it helps.
     pub parent: Option<AgentId>,
-}
-
-/// Uninterpreted chronology a view may read without folding the story
-/// itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentFacts {
-    /// What its host last said it is doing, `None` while it has said
-    /// nothing.
-    pub runtime: Option<Heard>,
-}
-
-/// What an agent's host last said it is doing, and since when.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Heard {
-    pub state: crate::protocol::transcript::RuntimeState,
-    /// When it started doing it, on the host's clock.
-    pub since: rho_agent_types::UnixMs,
-}
-
-impl Heard {
-    pub fn doing(&self) -> rho_agent_types::Doing {
-        rho_agent_types::Doing {
-            activity: self.state.activity(),
-            since: self.since,
-        }
-    }
-
-    /// Why it stopped, in its host's words, while it is stopped by a
-    /// failure: what the user reads to know what to do about it.
-    pub fn stopped_because(&self) -> Option<&str> {
-        use crate::protocol::transcript::InferenceState;
-        match &self.state.inference {
-            InferenceState::Failed { error, .. } | InferenceState::Lost { error, .. } => {
-                Some(error)
-            }
-            _ => None,
-        }
-    }
 }
 
 type TagAgents = BTreeMap<HostId, BTreeMap<&'static str, Vec<(String, AgentId)>>>;
@@ -151,8 +108,6 @@ type OrderKey = i64;
 #[derive(Default)]
 pub struct AgentMap {
     agents: BTreeMap<AgentId, AgentLife>,
-    /// Ephemeral snapshots, never part of the mirror or persisted filing.
-    runtime: BTreeMap<AgentId, Heard>,
     /// The mirror: what every agent is.
     mirror: BTreeMap<AgentId, MirroredAgent>,
     /// The user's filing, from the store: muted agents, and what the user
@@ -173,6 +128,9 @@ pub struct AgentMap {
     /// than walking every agent asking where it came from.
     by_host: BTreeMap<HostId, BTreeSet<AgentId>>,
     agent_hosts: BTreeMap<AgentId, HostId>,
+    /// Workset membership in creation order, also used for every work name.
+    by_workset: BTreeMap<rho_agent_types::WorksetId, BTreeSet<(rho_agent_types::UnixMs, AgentId)>>,
+    agent_worksets: BTreeMap<AgentId, (rho_agent_types::WorksetId, rho_agent_types::UnixMs)>,
     /// Parent → children, in agent-id order. `agent_subtree` runs on every
     /// dashboard row every frame, so it must not scan the map per call.
     children: BTreeMap<AgentId, Vec<AgentId>>,
@@ -203,9 +161,6 @@ impl AgentMap {
         }
         let departed = self.by_host.get(&host).cloned().unwrap_or_default();
         self.forget_agents(&departed);
-        for agent_id in &departed {
-            self.runtime.remove(agent_id);
-        }
         departed
     }
 
@@ -285,7 +240,6 @@ impl AgentMap {
     pub fn forget_agents(&mut self, departed: &BTreeSet<AgentId>) {
         for agent_id in departed {
             self.unindex_agent(*agent_id);
-            self.runtime.remove(agent_id);
             self.agents.remove(agent_id);
             self.mirror.remove(agent_id);
             self.filing.remove(agent_id);
@@ -426,6 +380,15 @@ impl AgentMap {
         let identity = &mirrored.identity;
         let last_active = identity.entry.created_at;
         let now = (identity.parent(), identity.handle_prefix());
+        let workset = identity.entry.workset;
+        if self.agent_worksets.get(&agent_id) != Some(&(workset, last_active)) {
+            self.unindex_workset(agent_id);
+            self.by_workset
+                .entry(workset)
+                .or_default()
+                .insert((last_active, agent_id));
+            self.agent_worksets.insert(agent_id, (workset, last_active));
+        }
         self.agents.entry(agent_id).or_insert(AgentLife::Known);
         let active = self
             .last_active
@@ -489,6 +452,7 @@ impl AgentMap {
 
     /// Everything an agent is in, dropped: for one that has departed.
     fn unindex_agent(&mut self, agent_id: AgentId) {
+        self.unindex_workset(agent_id);
         if let Some(host) = self.agent_hosts.remove(&agent_id)
             && let Some(agents) = self.by_host.get_mut(&host)
         {
@@ -507,6 +471,17 @@ impl AgentMap {
         if let Some(key) = self.order_keys.remove(&agent_id) {
             self.order.remove(&key);
             self.visible.remove(&(key, agent_id));
+        }
+    }
+
+    fn unindex_workset(&mut self, agent_id: AgentId) {
+        if let Some((workset, created_at)) = self.agent_worksets.remove(&agent_id)
+            && let Some(members) = self.by_workset.get_mut(&workset)
+        {
+            members.remove(&(created_at, agent_id));
+            if members.is_empty() {
+                self.by_workset.remove(&workset);
+            }
         }
     }
 
@@ -627,22 +602,27 @@ impl AgentMap {
     }
     /// The agents of a workset, the one it started with first.
     pub fn workset_agents(&self, workset: rho_agent_types::WorksetId) -> Vec<AgentId> {
-        let mut agents: Vec<_> = self
-            .agents
-            .keys()
-            .filter_map(|agent| Some((self.mirror.get(agent)?, *agent)))
-            .filter(|(mirrored, _)| mirrored.identity.entry.workset == workset)
-            .map(|(mirrored, agent)| (mirrored.identity.entry.created_at, agent))
-            .collect();
-        agents.sort();
-        agents.into_iter().map(|(_, agent)| agent).collect()
+        self.by_workset
+            .get(&workset)
+            .into_iter()
+            .flatten()
+            .map(|(_, agent)| *agent)
+            .collect()
+    }
+
+    /// How many agents share a workset, without copying its membership.
+    pub fn workset_agent_count(&self, workset: rho_agent_types::WorksetId) -> usize {
+        self.by_workset.get(&workset).map_or(0, BTreeSet::len)
     }
 
     /// The agent the agent's workset is named after: the one it started
     /// with.
     pub fn workset_lead(&self, agent_id: AgentId) -> Option<AgentId> {
         let workset = self.agent_workset(agent_id)?;
-        self.workset_agents(workset).first().copied()
+        self.by_workset
+            .get(&workset)?
+            .first()
+            .map(|(_, agent)| *agent)
     }
 
     /// The agent a scope's transcript is headed by, and every agent it
@@ -706,10 +686,9 @@ impl AgentMap {
     pub fn agent_last_active(&self, agent_id: AgentId) -> Option<rho_agent_types::UnixMs> {
         self.last_active.get(&agent_id).copied()
     }
-    /// What a thread of the host with this identity calls `agent` and
-    /// what it is doing, and `None` once the agent is gone. A host not
-    /// attached keeps every agent of its threads, by id, saying nothing
-    /// of what they do.
+    /// What a thread of the host with this identity calls `agent`, and
+    /// `None` once the agent is gone. A host not attached keeps every
+    /// agent of its threads, by id.
     pub fn participant(&self, endpoint: EndpointId, agent: AgentId) -> Option<Participant> {
         let attached = self
             .hosts()
@@ -721,37 +700,19 @@ impl AgentMap {
                 code: agent.encoded(),
                 runtime: None,
                 created_at: None,
-                doing: None,
-                stopped_because: None,
                 parent: None,
             });
         };
         let entry = self.mirrored(agent).filter(|entry| entry.host == host)?;
-        let heard = self.agent_facts(agent).runtime;
         Some(Participant {
             label: self.agent_display_label(agent),
             code: self.agent_code(agent),
             runtime: Some(entry.identity.entry.spec.runtime_label()),
             created_at: Some(entry.identity.entry.created_at),
-            doing: heard.as_ref().map(Heard::doing),
-            stopped_because: heard
-                .as_ref()
-                .and_then(Heard::stopped_because)
-                .map(str::to_owned),
             parent: entry.identity.parent(),
         })
     }
 
-    /// What the host last said of the agent; nothing for an agent the
-    /// directory has not named.
-    pub fn agent_facts(&self, agent_id: AgentId) -> AgentFacts {
-        if !self.mirror.contains_key(&agent_id) {
-            return AgentFacts::default();
-        }
-        AgentFacts {
-            runtime: self.runtime.get(&agent_id).cloned(),
-        }
-    }
     /// What the agent is called: the name the user gave it if they gave
     /// one, else what the runtime titled it. A name is the user saying
     /// which agent this is; a title is a guess from the first thing said
@@ -795,23 +756,11 @@ impl AgentMap {
             entry.insert(AgentLife::Known);
         }
     }
-    pub fn set_runtime(&mut self, agent_id: AgentId, heard: Heard) -> bool {
-        self.runtime.insert(agent_id, heard.clone()).as_ref() != Some(&heard)
-    }
-
-    pub fn clear_host_runtime(&mut self, host: HostId) {
-        let agents = self.by_host.get(&host).cloned().unwrap_or_default();
-        for agent_id in agents {
-            self.runtime.remove(&agent_id);
-        }
-    }
-
     pub fn mark_live(&mut self, agent_id: AgentId) -> bool {
         let previous = self.agents.insert(agent_id, AgentLife::Live);
         previous != Some(AgentLife::Live)
     }
     pub fn mark_not_live(&mut self, agent_id: AgentId) {
-        self.runtime.remove(&agent_id);
         self.agents.insert(agent_id, AgentLife::Known);
     }
     /// The agent `delta` steps from the one the user is in, through the
@@ -927,37 +876,85 @@ mod tests {
         )
     }
 
-    type Props = rho_agent_types::Props;
+    #[test]
+    fn workset_members_follow_restore_changes_and_host_removal() {
+        let mut map = AgentMap::default();
+        let mut one = named(1, None, 20);
+        let mut two = named(2, None, 10);
+        let workset = one.identity.entry.workset;
+        let other = "abcdef012345".parse().unwrap();
+        two.host = HostId(1);
+        map.restore(vec![one.clone(), two.clone(), named(3, None, 10)]);
+        let mut tied = vec![agent(2), agent(3)];
+        tied.sort();
+        let mut expected = tied.clone();
+        expected.push(agent(1));
+        assert_eq!(map.workset_agents(workset), expected);
+        assert_eq!(map.workset_agent_count(workset), 3);
+        assert_eq!(map.workset_lead(agent(1)), Some(tied[0]));
+        one.identity.entry.created_at = UnixMs(5);
+        map.told(vec![one.clone()]);
+        assert_eq!(map.workset_lead(agent(2)), Some(agent(1)));
+        one.identity.entry.workset = other;
+        map.told(vec![one]);
+        assert_eq!(map.workset_agents(workset), tied);
+        assert_eq!(map.workset_agents(other), [agent(1)]);
+        map.reset_host(HostId(1));
+        assert_eq!(map.workset_lead(agent(3)), Some(agent(3)));
+        map.forget_agents(&BTreeSet::from([agent(1), agent(3)]));
+        assert!(map.workset_agents(workset).is_empty());
+        assert!(map.workset_agents(other).is_empty());
+        assert_eq!(map.workset_agent_count(workset), 0);
+        assert_eq!(map.workset_agent_count(other), 0);
+        assert_eq!(map.workset_lead(agent(1)), None);
+    }
 
     #[test]
-    fn runtime_status_is_live_and_disconnect_clears_it() {
-        use crate::protocol::transcript::RuntimeState;
-        let host = HostId::default();
+    fn workset_name_lookup_with_a_large_directory() {
         let mut map = AgentMap::default();
-        map.told(vec![named(1, None, 1)]);
-        // No host has said anything yet.
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
-        // A connected host that says nothing of an agent says nothing.
-        map.set_host_data(host, 0, EndpointId([0; 32]), 1);
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
-        map.set_runtime(
-            agent(1),
-            Heard {
-                state: RuntimeState {
-                    running_tasks: 2,
-                    ..Default::default()
-                },
-                since: rho_agent_types::UnixMs(7),
-            },
+        let mut rows = Vec::new();
+        for n in 1..=4000 {
+            let mut row = named(n, None, n);
+            row.identity.entry.workset = format!("{n:012x}").parse().unwrap();
+            rows.push(row);
+        }
+        map.restore(rows);
+        let started = std::time::Instant::now();
+        for n in 1..=4000 {
+            assert_eq!(map.workset_lead(agent(n)), Some(agent(n)));
+        }
+        eprintln!(
+            "4000 workset name lookups among 4000 agents: {:?}",
+            started.elapsed()
         );
-        assert_eq!(
-            map.agent_facts(agent(1))
-                .runtime
-                .map(|heard| (heard.state.running_tasks, heard.since)),
-            Some((2, rho_agent_types::UnixMs(7)))
-        );
-        map.clear_host_runtime(host);
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
+    }
+
+    type Props = rho_agent_types::Props;
+
+    /// A workset's agents are in the order they started, not by id; its
+    /// lead is the first; an agent forgotten or in another workset is not
+    /// among them.
+    #[test]
+    fn a_workset_lists_its_agents_in_the_order_they_started() {
+        let mut map = AgentMap::default();
+        let mut elsewhere = named(4, None, 1);
+        elsewhere.identity.entry.workset = "ba9876543210".parse().unwrap();
+        map.told(vec![
+            named(1, None, 30),
+            named(2, None, 10),
+            named(3, None, 20),
+            elsewhere,
+        ]);
+        let workset = "0123456789ab".parse().unwrap();
+        assert_eq!(map.workset_agents(workset), [agent(2), agent(3), agent(1)]);
+        assert_eq!(map.workset_lead(agent(1)), Some(agent(2)));
+        assert_eq!(map.workset_lead(agent(4)), Some(agent(4)));
+
+        // Told again as it stands, an agent is not listed twice.
+        map.told(vec![named(3, None, 20)]);
+        map.forget_agents(&BTreeSet::from([agent(2)]));
+        assert_eq!(map.workset_agents(workset), [agent(3), agent(1)]);
+        assert_eq!(map.workset_lead(agent(1)), Some(agent(3)));
     }
 
     /// An agent is the user's unless another agent made it.
