@@ -1508,3 +1508,99 @@ fn g_semicolon_and_comma_go_back_and_forth_through_where_edits_were() {
     nor.press("g;");
     assert_eq!(nor.selected(), (1, 1), "no edits: it stays");
 }
+
+/// The text of each label `gw` draws, and the word under it.
+fn labels(nor: &Nor) -> Vec<(String, String)> {
+    let text = nor.text();
+    nor.core
+        .editor
+        .labels()
+        .iter()
+        .map(|label| {
+            let word = text[label.at..].split(' ').next().unwrap_or_default();
+            (label.text.clone(), word.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn g_w_labels_the_words_in_view_nearest_first_but_the_one_under_the_head() {
+    let mut nor = nor("one a two three");
+    assert_eq!(nor.press("gw"), NormalKey::Handled);
+    let shown = labels(&nor);
+    let pairs: Vec<_> = shown
+        .iter()
+        .map(|(l, w)| (l.as_str(), w.as_str()))
+        .collect();
+    // `one` holds the head; `a` is one letter.
+    assert_eq!(pairs, [("aa", "two"), ("ab", "three")]);
+    // Back from a head past `one`'s last letter, it is labelled, and
+    // the labels alternate forward and back.
+    let mut nor = self::nor("one two three four").at(4, 4);
+    nor.press("gw");
+    let shown = labels(&nor);
+    let pairs: Vec<_> = shown
+        .iter()
+        .map(|(l, w)| (l.as_str(), w.as_str()))
+        .collect();
+    assert_eq!(pairs, [("aa", "three"), ("ab", "one"), ("ac", "four")]);
+    // The label's colour is the design's keys in motion.
+    assert_eq!(nor.core.editor.labels()[0].color, crate::look::jump_label());
+}
+
+#[test]
+fn a_label_typed_selects_its_word_and_the_labels_go() {
+    let mut nor = nor("one two three");
+    nor.press("gwab");
+    assert_eq!(nor.selected(), (8, 12));
+    assert!(nor.core.editor.labels().is_empty());
+    assert!(!nor.core.keys.waiting());
+    // Either case, as Zed's.
+    let mut nor = self::nor("one two three").at(8, 12);
+    // Past `three`'s last letter, the head leaves it a label: `aa`.
+    nor.press("gwA");
+    assert_eq!(nor.press("B"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (4, 6));
+}
+
+#[test]
+fn a_letter_no_label_goes_on_with_ends_the_labels_and_is_spent() {
+    for keys in ["gwz", "gwaz", "gw<esc>"] {
+        let mut nor = nor("one two three");
+        nor.press(keys);
+        assert_eq!(nor.selected(), (0, 0), "{keys}");
+        assert!(nor.core.editor.labels().is_empty(), "{keys}");
+        assert!(!nor.core.keys.waiting(), "{keys}");
+        // The next key is a key again.
+        nor.press("w");
+        assert_eq!(nor.selected(), (0, 3), "{keys}");
+    }
+    // Without a word to label, `gw` waits for nothing.
+    let mut nor = self::nor("a b");
+    nor.press("gw");
+    assert!(!nor.core.keys.waiting());
+}
+
+#[test]
+fn in_v_a_label_takes_the_head_to_its_word_keeping_the_selection() {
+    // Forward of the anchor: the head to the word's end.
+    let mut nor = nor("one two three four").at(4, 4);
+    nor.press("vgwaa");
+    assert_eq!(nor.selected(), (4, 12));
+    assert!(nor.extending);
+    // Back of it: the head to the word's start, the anchor at the
+    // selection's end, so what was selected stays. Past `two`'s last
+    // letter the head leaves it a label: `three`, `two`, `four`, `one`.
+    let mut nor = self::nor("one two three four").at(4, 6);
+    nor.press("vgwad");
+    assert_eq!(nor.selected(), (6, 0));
+}
+
+#[test]
+fn an_edit_ends_the_labels() {
+    let mut nor = nor("one two three");
+    nor.press("gw");
+    assert!(!nor.core.editor.labels().is_empty());
+    nor.core.editor.set_text("one two");
+    assert!(nor.core.editor.labels().is_empty());
+}
