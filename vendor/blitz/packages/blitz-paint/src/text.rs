@@ -2,7 +2,9 @@ use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect};
-use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
+use parley::{
+    Affinity, Cursor, GlyphRun, InlineBoxKind, Layout, Line, PositionedLayoutItem, Selection,
+};
 use peniko::Fill;
 use std::sync::Arc;
 
@@ -449,6 +451,83 @@ pub(crate) fn draw_text_selection(
             AntiAliasing::Enabled,
         );
     }
+}
+
+/// A line whose content reaches past the end edge of its block, cut by `text-overflow`: its
+/// content from `x` on is hidden, and the marker is drawn there. In the layout's coordinates.
+pub(crate) struct OverflowCut {
+    pub x: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub baseline: f64,
+    /// The inline boxes (atomic inlines) past the cut, which are hidden whole.
+    pub hidden_boxes: Vec<NodeId>,
+}
+
+/// The lines of `layout` whose content reaches past `end`, each cut where its content first passes
+/// `end - marker_width`, so that the marker fits. Whole glyphs (a ligature with its letters) and
+/// inline boxes are hidden, but a line's first one is kept even if it alone passes the cut, as
+/// CSS Overflow asks: it is clipped rather than replaced by the marker. Left-to-right lines only.
+pub(crate) fn overflow_cuts(
+    layout: &Layout<TextBrush>,
+    end: f32,
+    marker_width: f32,
+) -> Vec<OverflowCut> {
+    let cut = end - marker_width;
+    let mut cuts = Vec::new();
+    for line in layout.lines() {
+        let mut content_end = f32::NEG_INFINITY;
+        let mut hidden_from = None;
+        let mut hidden_boxes = Vec::new();
+        let mut first = true;
+        // Each glyph, or in-flow inline box with its node, as (start, end) in visual order
+        let pieces = line.items().flat_map(|item| {
+            let pieces: Box<dyn Iterator<Item = (f32, f32, Option<NodeId>)>> = match item {
+                PositionedLayoutItem::GlyphRun(glyph_run) => {
+                    let mut pen = glyph_run.offset();
+                    Box::new(glyph_run.glyphs().map(move |glyph| {
+                        let start = pen;
+                        pen += glyph.advance;
+                        (start, pen, None)
+                    }))
+                }
+                PositionedLayoutItem::InlineBox(inline_box)
+                    if inline_box.kind == InlineBoxKind::InFlow =>
+                {
+                    Box::new(std::iter::once((
+                        inline_box.x,
+                        inline_box.x + inline_box.width,
+                        Some(NodeId::from_u64(inline_box.id)),
+                    )))
+                }
+                PositionedLayoutItem::InlineBox(_) => Box::new(std::iter::empty()),
+            };
+            pieces
+        });
+        for (start, piece_end, inline_box) in pieces {
+            content_end = content_end.max(piece_end);
+            if hidden_from.is_none() && !first && piece_end > cut {
+                hidden_from = Some(start);
+            }
+            if hidden_from.is_some() {
+                hidden_boxes.extend(inline_box);
+            }
+            first = false;
+        }
+        // Content that only reaches the cut fits, and the marker isn't needed
+        let Some(x) = hidden_from.filter(|_| content_end > end) else {
+            continue;
+        };
+        let metrics = line.metrics();
+        cuts.push(OverflowCut {
+            x: x as f64,
+            top: metrics.block_min_coord as f64,
+            bottom: metrics.block_max_coord as f64,
+            baseline: metrics.baseline as f64,
+            hidden_boxes,
+        });
+    }
+    cuts
 }
 
 /// The boxes that cover the text from byte `start` to byte `end` of `layout`, a box per line.
