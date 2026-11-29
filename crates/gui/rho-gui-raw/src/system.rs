@@ -154,8 +154,10 @@ impl System for Raw {
         self.browsing.find()
     }
 
+    /// Read, not peeked: a place restored before its agent is known dials
+    /// once the map knows it.
     fn host(&self, address: &Address) -> Option<HostId> {
         let (agent, _) = place(address)?;
-        self.map()?.peek().host_of_agent(agent)
+        self.map()?.read().host_of_agent(agent)
     }
 }
