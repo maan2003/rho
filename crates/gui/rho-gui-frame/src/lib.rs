@@ -35,7 +35,8 @@
 //! back to live).
 //! Whenever the screen in view is in `Normal`, the frame holds the focus
 //! on its root, so a screen that ends its own typing (a send) only sets
-//! `Normal`.
+//! `Normal`. A screen shown again in `Insert` gets the focus back on the
+//! element in it that last had it.
 
 mod clock;
 mod command;
