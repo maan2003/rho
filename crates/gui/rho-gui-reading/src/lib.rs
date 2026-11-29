@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_dom::{BaseDocument, Node, NodeId, ScrollBehavior, TextHighlight, local_name};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -640,7 +640,9 @@ impl Reader {
         );
     }
 
-    /// Whether the regions are laid out, or there are none.
+    /// Whether the regions are laid out, or there are none. A screen out
+    /// of view keeps the layout it last had, so one under a `display:
+    /// none` is not.
     fn laid_out(&self) -> bool {
         let Some(handle) = self.handle() else {
             return true;
@@ -653,7 +655,9 @@ impl Reader {
                 element
                     .downcast::<NodeHandle>()
                     .and_then(|node| doc.get_node(node.node_id()))
-                    .is_some_and(|node| node.final_layout().size.height > 0.0)
+                    .is_some_and(|node| {
+                        node.final_layout().size.height > 0.0 && displayed(&doc, node)
+                    })
             })
     }
 
@@ -1092,6 +1096,21 @@ fn paint(
 
 /// Scrolls `scroller` the least that shows the line from `top` to
 /// `bottom` (viewport pixels), as `scrollIntoView({block: "nearest"})`.
+/// Whether `node` and every element it is in are displayed.
+fn displayed(doc: &BaseDocument, node: &Node) -> bool {
+    let mut at = Some(node);
+    while let Some(node) = at {
+        if node
+            .primary_styles()
+            .is_some_and(|styles| styles.get_box().display.is_none())
+        {
+            return false;
+        }
+        at = node.parent.and_then(|parent| doc.get_node(parent));
+    }
+    true
+}
+
 fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f32)) {
     let (Some(view), Some(node)) = (
         doc.get_client_bounding_rect(scroller),
