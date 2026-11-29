@@ -391,6 +391,52 @@ mod tests {
         });
     }
 
+    /// An idea sent from its screen is remembered right behind the place
+    /// the user is back on, and turns into its thread where it stands, in
+    /// view or not, the thread's older place going.
+    #[test]
+    fn a_remembered_place_is_replaced_where_it_stands() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let (a, b, idea, thread) = (
+            Address::new("blank", "a"),
+            Address::new("blank", "b"),
+            Address::new("blank", "idea"),
+            Address::new("blank", "thread"),
+        );
+        dom.in_runtime(|| {
+            for address in [&thread, &a, &b] {
+                frame.open(address.clone());
+            }
+            frame.remember(idea.clone());
+            assert_eq!(
+                frame.recent()[..4],
+                [b.clone(), idea.clone(), a.clone(), thread.clone()]
+            );
+            frame.replace(&idea, thread.clone());
+            assert_eq!(frame.recent()[..3], [b.clone(), thread.clone(), a.clone()]);
+            assert!(!frame.recent().contains(&idea));
+            assert_eq!(
+                frame
+                    .recent()
+                    .iter()
+                    .filter(|held| **held == thread)
+                    .count(),
+                1
+            );
+            // In view, the new name is what is shown.
+            frame.open(idea.clone());
+            frame.replace(&idea, a.clone());
+            assert_eq!(frame.here(), Some(a.clone()));
+            assert_eq!(frame.recent().iter().filter(|held| **held == a).count(), 1);
+            // Not among the places, nothing moves.
+            let before = frame.recent();
+            frame.replace(&idea, b.clone());
+            assert_eq!(frame.recent(), before);
+        });
+    }
+
     /// `show messages` lists what the echo line said, newest first, a line
     /// each and the first of several, and typing narrows them; it keeps the
     /// last hundred.
