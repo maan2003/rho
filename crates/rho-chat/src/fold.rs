@@ -6,6 +6,7 @@
 //! same fold whether the records come from the disk copy or the host.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound;
 
 use rho_agent_types::{
     Address, AgentId, ChatEvent, ChatRecord, ChatSeq, Message, MessageId, ProjectConfig, ProjectId,
@@ -69,9 +70,11 @@ pub struct HostChat {
     /// The threads each agent joined, the latest join last: a standing
     /// agent joins each idea's thread as it takes it up.
     joins: BTreeMap<AgentId, Vec<MessageId>>,
-    /// The newest record that changed each message or anything under it
-    /// ([`Self::touched`]).
+    /// The newest record that changed each message, anything under it,
+    /// or where it hangs ([`Self::touched`]).
     touched: HashMap<MessageId, ChatSeq>,
+    /// The same, oldest first ([`Self::touched_since`]).
+    by_touch: BTreeSet<(ChatSeq, MessageId)>,
 }
 
 impl HostChat {
@@ -113,7 +116,12 @@ impl HostChat {
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
                 self.refresh_text_tree(*message, false);
-                self.touch(*message, record.seq);
+                // Each message under it is somewhere else now too.
+                let mut moved = vec![*message];
+                while let Some(id) = moved.pop() {
+                    self.touch(id, record.seq);
+                    moved.extend_from_slice(self.children(Some(id)));
+                }
                 Told::Moved {
                     message: *message,
                     from,
@@ -222,22 +230,37 @@ impl HostChat {
         }
     }
 
-    /// Applies the current ephemeral snapshot from the host, never from disk.
-    /// The newest record that changed `id` or anything under it, as the
-    /// log stands: what a view of its thread is drawn from moves only
-    /// when this does. Zero for one nothing touched.
+    /// The newest record that changed `id`, anything under it, or where
+    /// it hangs (a move touches all it carries), as the log stands: what a view
+    /// of its thread is drawn from moves only when this does. Zero for one
+    /// nothing touched.
     pub fn touched(&self, id: MessageId) -> ChatSeq {
         self.touched.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Every message a record after `cursor` touched ([`Self::touched`]),
+    /// each once: what a reader that kept what it drew from the log
+    /// through `cursor` reads again.
+    pub fn touched_since(&self, cursor: ChatSeq) -> impl Iterator<Item = MessageId> + '_ {
+        let after = (cursor, MessageId(ChatSeq(u64::MAX)));
+        self.by_touch
+            .range((Bound::Excluded(after), Bound::Unbounded))
+            .map(|&(_, id)| id)
     }
 
     /// Notes that `seq` changed `id`, and so everything above it.
     fn touch(&mut self, id: MessageId, seq: ChatSeq) {
         let mut at = Some(id);
         while let Some(id) = at {
-            if self.touched.insert(id, seq) == Some(seq) {
+            let was = self.touched.insert(id, seq);
+            if was == Some(seq) {
                 // Above here was noted already.
                 break;
             }
+            if let Some(was) = was {
+                self.by_touch.remove(&(was, id));
+            }
+            self.by_touch.insert((seq, id));
             at = self.messages.get(&id).and_then(|message| message.parent);
         }
     }
@@ -302,6 +325,13 @@ impl HostChat {
         self.work.get(&thread).copied()
     }
 
+    /// Every thread with work, as the host last said ([`Self::set_work`]
+    /// says it whole and touches nothing): a reader keeps the last it saw
+    /// to find what moved.
+    pub fn works(&self) -> impl Iterator<Item = (MessageId, ThreadWork)> + '_ {
+        self.work.iter().map(|(&thread, &work)| (thread, work))
+    }
+
     /// A project by its anchor, with the name used in its address.
     pub fn project(&self, root: MessageId) -> Option<crate::protocol::Project> {
         if !self.is_project(root) {
@@ -361,14 +391,6 @@ impl HostChat {
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
         self.messages.values()
-    }
-
-    /// Every message with mail under it.
-    pub(crate) fn parents(&self) -> impl Iterator<Item = MessageId> + '_ {
-        self.children
-            .iter()
-            .filter(|(_, children)| !children.is_empty())
-            .filter_map(|(parent, _)| *parent)
     }
 
     /// The messages under `parent` in log order; the roots for `None`.
@@ -750,6 +772,11 @@ mod tests {
         log.tell(&posted(3, Some(2), Address::User, "three"));
         log.tell(&posted(4, None, Address::User, "four"));
         let touched = |log: &HostChat| [1, 2, 3, 4].map(|n| log.touched(id(n)).0);
+        let since = |log: &HostChat, cursor| {
+            log.touched_since(ChatSeq(cursor))
+                .map(|id| id.0.0)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(touched(&log), [3, 3, 3, 4]);
         // An edit deep down: its whole line up, not the other thread.
         log.tell(&record(
@@ -760,6 +787,7 @@ mod tests {
             },
         ));
         assert_eq!(touched(&log), [5, 5, 5, 4]);
+        assert_eq!(since(&log, 4), [1, 2, 3]);
         // A name on the middle one: it and above, not what is under it.
         log.tell(&record(
             6,
@@ -769,6 +797,9 @@ mod tests {
             },
         ));
         assert_eq!(touched(&log), [6, 6, 5, 4]);
+        // Since before the edit: 3 as the edit left it, then 1 and 2 again.
+        assert_eq!(since(&log, 4), [3, 1, 2]);
+        assert_eq!(since(&log, 6), [] as [u64; 0]);
         // 3 moves from under 2 to under 4: where it left and where it went.
         log.tell(&record(
             7,
@@ -788,6 +819,19 @@ mod tests {
         ));
         assert_eq!(touched(&log), [7, 7, 7, 7]);
         assert_eq!(log.touched(id(9)).0, 0);
+        // Each message once, at the record that touched it last.
+        assert_eq!(since(&log, 0), [1, 2, 3, 4]);
+        assert_eq!(since(&log, 7), [] as [u64; 0]);
+        // 4 moves under 1 with 3 under it: 3 is somewhere else too, though
+        // the record names only 4. 2 is not.
+        log.tell(&record(
+            9,
+            ChatEvent::Reparented {
+                message: id(4),
+                parent: Some(id(1)),
+            },
+        ));
+        assert_eq!(touched(&log), [9, 7, 9, 9]);
     }
 
     #[test]

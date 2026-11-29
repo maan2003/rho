@@ -381,12 +381,7 @@ impl System for Chat {
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
-        self.mailbox
-            .read()
-            .claims(marks)
-            .into_iter()
-            .map(Rc::new)
-            .collect()
+        self.mailbox.read().claims(marks)
     }
 }
 
