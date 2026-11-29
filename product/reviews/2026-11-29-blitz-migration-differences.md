@@ -38,6 +38,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
 - A long thread mounts its newest 24 messages first, then 48 a frame. `G`, `g`, `/`, `?`, `n`, `N`, `*` and jumps from Places or back mount the rest first. — deliberate design (open-time speed)
 - Long messages are not laid out as a strip of columns (the strip is off). — deliberate design
+- `ctrl-e`/`ctrl-y`, `ctrl-f`/`ctrl-b` and `zt`/`zz`/`zb` keep the point flush with the window's edge, as the reader's `j`/`k` already did; rho-gui kept Zed's 3-line scroll margin. — deliberate design
 
 ### Message body and links (Thread, Transcript)
 - Markdown is drawn as HTML with CSS. gpui showed the source in an editor buffer with the markup hidden. — Blitz limit
@@ -52,6 +53,9 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Transcript
 - A step's wrapped rows hang at N·ch under a line with N leading spaces. Rho Font's space is narrower than `0`, so they sit about 1px per space right of gpui's. — Blitz limit (CSS has no unit for a space's width)
+
+### Notes
+- The Notes list opens on its first row, the note last written; rho-gui's opened on its last row. — deliberate design (the user's, 2026-11-29)
 
 ### Raw places (Page, Terminal, Desktop)
 - A place restored at start opens in NOR, so keys typed after a restart reach no shell, desktop or site. Opening one by a command, a link or Places still opens INS. gpui restored them live in INS. — safety
@@ -95,7 +99,6 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - Usage: should a host's failed answer go to the echo line, or into the chart's words? (usage.md)
 - Thread, Mock: the pick key is `g f`, because `f` already finds a letter when reading, and labels go only on mock controls, not the thread's links. Keep `f` and the links in the rule, or take the built behaviour? (chat.md `concept Mock`)
 - Thread: should long messages be laid out as a strip of columns? (chat.md)
-- Notes: the Notes list opens on its last row, as rho-gui's did. Should it open on the first?
 - Notes: `unsnooze note` exists only in code. Keep it beside `space d`, or drop it? `space s` on a note with no text yet is refused (`the note is empty`), where gpui set a reminder no card could carry; is that right? (notes.md `concept Note`)
 - Agents: window.md lists Terminal and Desktop as screens that are not cards, but rho-gui let them take the verdicts of the card the user stepped down from, as a Transcript does. Which holds? (agents.md)
 - Browser: a tab the site closes also closes its page, as in rho-gui. Should the page stay instead and say its tab went? (browser.md)

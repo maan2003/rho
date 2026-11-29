@@ -16,6 +16,9 @@ The phone is the same window, smaller, used with one thumb and a bar of buttons 
 
 Both devices show the same places and the same hosts. Their verdicts, notes, and bookmarks are the same on both. Unsent drafts stay on the device where they were written.
 
+todo:
+- the phone · 2026-11-29 · future work: rho has no phone build today, so the laptop is the only device; the phone above, "either device" and "both devices" here, in `day`, and in the values below describe the phone rho will have again
+
 One place fills the window. Two places side by side is an expert flow, used rarely and on purpose.
 
 While they are in a place, they do not watch the rest. The product keeps it for them: what waits and since when, and what they said about each card. It also keeps their unsent drafts, and where they were on each device.
@@ -67,6 +70,8 @@ test: Can the user reach this place by name from anywhere, and return in one ges
 ## value The phone is a full device
 Every flow is possible on the phone. Where the thumb makes a flow longer, that is a cost chosen on purpose and written down, never a flow that the phone cannot do.
 test: Can the user finish this flow with one thumb? If not, is the cost chosen on purpose and written in the module?
+todo:
+- a phone build · 2026-11-29 · future work: there is no phone build today; this value applies again once there is one
 
 ## non-goal A feed or inbox
 A feed or inbox that the user scans from top to bottom to find what needs them. The deal hands them the next card instead.
@@ -88,3 +93,5 @@ Other people as users. rho has no accounts, no sharing, and no view for anyone b
 
 ## non-goal A second product for the phone
 A second product for the phone. The phone shows the same places and runs the same flows, with a thumb instead of keys.
+todo:
+- a phone build · 2026-11-29 · future work: there is no phone build today; when it comes, it is this same product

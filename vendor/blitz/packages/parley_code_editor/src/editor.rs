@@ -65,6 +65,10 @@ pub enum Movement {
     Down,
     PageUp,
     PageDown,
+    /// Move by this many visual rows, down when positive, keeping the column; a move past
+    /// the first or last row stops on it, where [`Movement::Up`] and [`Movement::Down`]
+    /// go on to the start or end of the text
+    Rows(isize),
     LineStart,
     LineEnd,
     DocStart,
@@ -562,8 +566,10 @@ impl CodeEditor {
         self.offset_at_text_point(cx, point)
     }
 
-    /// The primary caret's rectangle in editor coordinates
-    fn caret_rect(&mut self, cx: &mut TextContext) -> Rect {
+    /// The primary caret's rectangle in view coordinates, after scrolling: within the
+    /// editor's size when the caret is in view. Lays the text out first.
+    pub fn caret_rect(&mut self, cx: &mut TextContext) -> Rect {
+        self.prepare(cx);
         let offset = self.caret();
         let mut point = self.offset_point(cx, offset);
         if let Some(preedit) = &self.preedit {
@@ -920,7 +926,11 @@ impl CodeEditor {
             Movement::LineEnd => self.buffer.line_end_offset(line, true),
             Movement::DocStart => 0,
             Movement::DocEnd => self.buffer.len(),
-            Movement::Up | Movement::Down | Movement::PageUp | Movement::PageDown => {
+            Movement::Up
+            | Movement::Down
+            | Movement::PageUp
+            | Movement::PageDown
+            | Movement::Rows(_) => {
                 // Move by visual rows, so the caret steps through wrapped lines
                 let point = self.offset_point(cx, offset);
                 let x = match region.horiz {
@@ -932,10 +942,15 @@ impl CodeEditor {
                     Movement::Up => -1,
                     Movement::Down => 1,
                     Movement::PageUp => -(self.page_rows() as isize),
+                    Movement::Rows(rows) => rows,
                     _ => self.page_rows() as isize,
                 };
                 let lh = self.metrics.line_height;
-                let target = (point.y / lh).round() as isize + delta;
+                let mut target = (point.y / lh).round() as isize + delta;
+                if let Movement::Rows(_) = movement {
+                    let last = self.cache.rows().total().saturating_sub(1) as isize;
+                    target = target.clamp(0, last);
+                }
                 if target < 0 {
                     0
                 } else if target as usize >= self.cache.rows().total() {

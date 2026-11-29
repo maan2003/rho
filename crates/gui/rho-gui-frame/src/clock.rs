@@ -1,13 +1,14 @@
-//! The time the notes' words are said at: ages and reminders move on the
-//! minute, as the window stays open.
+//! The time a screen's words are said at: ages, reminders and snoozes
+//! move on the minute, as the window stays open.
 
 use dioxus_native::prelude::*;
 use jiff::Zoned;
-use rho_gui_frame::Frame;
+
+use crate::Frame;
 
 /// Now, as of the last whole minute: read it, and the screen is drawn
 /// again when the next minute starts.
-pub(crate) fn use_minute(frame: Frame) -> Signal<Zoned> {
+pub fn use_minute(frame: Frame) -> Signal<Zoned> {
     let now = use_signal(Zoned::now);
     use_hook(move || {
         spawn(async move {

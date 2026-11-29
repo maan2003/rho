@@ -19,8 +19,8 @@ pub struct Notes {
     /// The text a note just started with, for its screen to take into
     /// `INS` as it mounts.
     started: CopyValue<HashMap<NoteId, String>>,
-    /// The note the user last left, for `Notes` to pick on return.
-    left: Signal<Option<NoteId>>,
+    /// The note the user viewed last, for `Notes` to pick on return.
+    viewed: Signal<Option<NoteId>>,
 }
 
 impl Notes {
@@ -30,7 +30,7 @@ impl Notes {
             frame,
             typing,
             started: CopyValue::new(HashMap::new()),
-            left: Signal::new(None),
+            viewed: Signal::new(None),
         }
     }
 
@@ -120,17 +120,17 @@ impl Notes {
         started.write().remove(&note)
     }
 
-    pub(crate) fn leave(&self, note: NoteId) {
-        let mut left = self.left;
-        left.set(Some(note));
+    pub(crate) fn viewed(&self, note: NoteId) {
+        let mut viewed = self.viewed;
+        viewed.set(Some(note));
     }
 
-    /// The note the user left last, once; reading it follows the next.
-    pub(crate) fn take_left(&self) -> Option<NoteId> {
-        let mut left = self.left;
-        let note = left();
+    /// The note the user viewed last, once; reading it follows the next.
+    pub(crate) fn take_viewed(&self) -> Option<NoteId> {
+        let mut viewed = self.viewed;
+        let note = viewed();
         if note.is_some() {
-            left.set(None);
+            viewed.set(None);
         }
         note
     }

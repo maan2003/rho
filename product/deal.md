@@ -44,7 +44,7 @@ rejected:
 Until 2026-11-20 a result faded and left the deal three days after it was written, with no verdict asked. A result that had already left by then counts as read, so the rule change does not bring months of old results back as cards. Asks and stops never faded, so they stay as they were.
 
 ## concept Verdict
-status: clarification needed · after `snooze`, the built window shows no `snoozed until …` in a thread's title row; a `notes.Note` shows its reminder time there. Show the marker on threads, or say only the note shows its time? Separately, Slack in the browser has no rho verdicts.
+status: Slack in the browser has no rho verdicts.
 purpose: let the user say once what a card means to them, so rho remembers their answer.
 principle: the user replies if they have words; otherwise they say done (or approve/deny on a staged push inside its thread). If they change their mind about a sealed verdict, they can take it back.
 sees: silent `space` prefix chords on waiting cards (`space d` done, `space m` mute, `space s` → `:snooze thread ` / `:snooze note `, `space a` approve push, `space x` deny push, `space u` undo), every verdict listed with its shortcut in `window.Commands` (`:`), and an echo in the Right Ear naming the verdict and card, such as `done: Flaky clock test`.

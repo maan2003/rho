@@ -48,7 +48,6 @@ does:
 - move and search: use the same motions as one buffer; `j` from the last line of a top excerpt moves into the text below it, `G` goes to the end
 
 ## concept Status line
-status: clarification needed · the built window shows no `snoozed until …` marker on a snoozed thread's title row (see `chat.Thread`); a `notes.Note` shows its reminder time there.
 decided: 2026-11-28 · no frame-owned left ear; active screen content fills 100% from y=0 and reserves space for only two global top overlays — center square `#000` notch mask and the borderless Top-Right Global Status Bar (echo, active focus, degraded host notices, quiet NOR / font-color-only teal INS — NO `●` waiting lamp) on the screen's own surface, so the top row is one seamless band split only by the notch; a prompt dims the status with the screen; no model name or waits·age on open Thread
 purpose: keep global rho status in the free top-right space next to the laptop's physical notch without adding a full-width chrome bar; each screen owns the entire canvas (including top-left beside the notch) as its own content.
 principle: the user opens a thread that asks for them; the thread itself renders its subject and quiet tags in the top-left content zone (`Fix the flaky retry clock test  :rho`), the center frames the physical M2 notch in square `#000`, and the Top-Right Global Status Bar stays calm with `NOR` on the thread's own surface; they say done, and for a few seconds the Top-Right Global Status Bar reads `done: Fix the flaky retry clock test  NOR` without touching the screen content.

@@ -16,9 +16,9 @@
 //! action: typing, `ctrl-z`, `ctrl-shift-z`, `ctrl-c`/`x`/`v`, word moves on
 //! `ctrl-arrow`, selection on `shift`. In `NOR` the frame holds the focus,
 //! and the screen hands the editor its keys with [`TextEditor::normal_key`].
-//! The prompt line never takes the focus ([`Options::unfocused`]): the
-//! frame hands it every key with [`TextEditor::write_key`], and the focus
-//! stays on the screen under the prompt.
+//! The prompt's line ([`PromptLine`]) never takes the focus: the frame
+//! hands it every key, and the focus stays on the screen under the
+//! prompt.
 //!
 //! ```ignore
 //! let editor = use_editor(|| Options::new(text, Height::Content));
@@ -26,6 +26,7 @@
 //! ```
 
 mod keys;
+mod line;
 mod look;
 mod search;
 mod widget;
@@ -40,9 +41,11 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
+pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
     Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
+use rho_gui_frame::{Frame, Prompt};
 use widget::{Core, EditorWidget};
 
 /// How tall the editor is.
@@ -73,10 +76,9 @@ pub struct Options {
     /// The caret's row is shaded across the editor, as the reading views
     /// of rho-gui did: a terminal's copy in `NOR`.
     pub current_line: bool,
-    /// The editor never takes the focus: the frame hands it its keys
-    /// ([`TextEditor::write_key`]), so the focus stays where the screen
-    /// had it. Its caret is the bar of writing all the same: the prompt
-    /// line.
+    /// The editor never takes the focus: the frame hands it its keys, so
+    /// the focus stays where the screen had it. Its caret is the bar of
+    /// writing all the same: the prompt's line ([`PromptLine`]).
     pub unfocused: bool,
 }
 
@@ -101,12 +103,6 @@ impl Options {
     /// The same, shading the caret's row.
     pub fn current_line(mut self) -> Self {
         self.current_line = true;
-        self
-    }
-
-    /// The same, written without the focus.
-    pub fn unfocused(mut self) -> Self {
-        self.unfocused = true;
         self
     }
 }
@@ -135,6 +131,19 @@ pub struct TextEditor {
     focus_on_mount: Signal<bool>,
     /// `v` is on in `NOR`: motions move the head alone.
     extending: Signal<bool>,
+    /// The window it is in, which asks what `/` finds and says what was
+    /// found; none outside one, where `/` is not the editor's.
+    frame: CopyValue<Option<Frame>>,
+    /// What `/`, `?` or `*` last searched for, which `n` and `N` find again.
+    searched: Signal<Option<Searched>>,
+}
+
+/// A search `n` goes on with.
+#[derive(Clone, Debug, PartialEq)]
+struct Searched {
+    query: String,
+    /// `?`: `n` goes back and `N` on.
+    backwards: bool,
 }
 
 /// The fonts the document is set in, given at the root so an editor's
@@ -162,6 +171,8 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             mounted: Signal::new(None),
             focus_on_mount: Signal::new(false),
             extending: Signal::new(false),
+            frame: CopyValue::new(try_consume_context::<Frame>()),
+            searched: Signal::new(None),
         };
         // What the widget did while it had the keys or the mouse, told
         // here, where signals may be written.
@@ -297,7 +308,7 @@ impl TextEditor {
             let Core { editor, cx, .. } = &mut *core.borrow_mut();
             let point = editor
                 .selections()
-                .first()
+                .get(editor.primary())
                 .map_or(editor.caret(), |&(a, b)| a.min(b));
             let matches = search::matches(&editor.text(), query);
             let (at, wrapped) = search::next(&matches, point, backwards)?;
@@ -312,10 +323,24 @@ impl TextEditor {
         Some(found)
     }
 
+    /// `s`, once the screen has asked what (on [`NormalKey::Select`]):
+    /// selects each match of `query` within the selections, as
+    /// [`TextEditor::search`] matches. Returns how many it selected; with
+    /// none, the selections stay.
+    pub fn select_within(&mut self, query: &str) -> usize {
+        let core = self.core.read().clone();
+        let found = core.borrow_mut().select_within(query);
+        self.after_change(&core, false);
+        found
+    }
+
     /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
+        if let Some(answer) = self.search_key(key) {
+            return answer;
+        }
         let core = self.core.read().clone();
         let mut extending = *self.extending.peek();
         let (answer, changed) =
@@ -334,7 +359,7 @@ impl TextEditor {
     /// ([`Options::unfocused`]): it takes it as its element would with the
     /// focus, typing, moving, deleting, undoing or pasting. Returns whether
     /// it did; `alt` with a letter types nothing.
-    pub fn write_key(&mut self, key: &KeyboardData) -> bool {
+    fn write_key(&mut self, key: &KeyboardData) -> bool {
         let Some(input) = widget::key_input(&key.key(), key.modifiers(), None) else {
             return false;
         };
@@ -345,6 +370,125 @@ impl TextEditor {
         };
         self.after_change(&core, response.text_changed);
         response.handled
+    }
+
+    /// `/` and `?` ask what to find, selecting the match as it is typed;
+    /// `n` and `N` find it again, a count of times; `*` searches for what
+    /// the selection takes, and `#` back for the word the point is in, as
+    /// rho-gui's vim `#` went (`window.Screen`). `None` for any
+    /// other key, and for `n` and `N` before a search, which a screen may
+    /// take for a search of its own.
+    fn search_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
+        let modifiers = key.modifiers();
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+            || self.waiting()
+        {
+            return None;
+        }
+        let Key::Character(c) = key.key() else {
+            return None;
+        };
+        let frame = (*self.frame.peek())?;
+        match c.as_str() {
+            "/" | "?" => {
+                self.core.read().borrow_mut().keys.take_count();
+                self.ask_search(frame, c == "?");
+            }
+            "n" | "N" | "#" => {
+                let count = self.core.read().borrow_mut().keys.take_count();
+                if c == "#" {
+                    let word = self.core.read().borrow().word_at_head();
+                    if word.trim().is_empty() {
+                        return Some(NormalKey::Handled);
+                    }
+                    self.searched.set(Some(Searched {
+                        query: word,
+                        backwards: true,
+                    }));
+                }
+                let searched = self.searched.peek().clone()?;
+                let backwards = searched.backwards != (c == "N");
+                let mut found = None;
+                for _ in 0..count.unwrap_or(1) {
+                    found = self.search(&searched.query, backwards);
+                }
+                frame.echo(search_said(&searched.query, found));
+            }
+            "*" => {
+                let query = {
+                    let core = self.core.read().clone();
+                    let mut core = core.borrow_mut();
+                    core.keys.take_count();
+                    core.primary_letters()
+                };
+                self.searched.set(Some(Searched {
+                    query,
+                    backwards: false,
+                }));
+            }
+            _ => return None,
+        }
+        Some(NormalKey::Handled)
+    }
+
+    /// `/` (`?`, `backwards`): asks `search:` (`rsearch:`), selecting
+    /// the match as the line is typed from where the selections were,
+    /// which `escape` puts back.
+    fn ask_search(&self, frame: Frame, backwards: bool) {
+        let editor = *self;
+        let before = self.held();
+        let find = {
+            let before = before.clone();
+            move |line: &str| {
+                let mut editor = editor;
+                editor.hold(&before);
+                editor.search(line, backwards)
+            }
+        };
+        let question = if backwards { "rsearch:" } else { "search:" };
+        let typed = find.clone();
+        frame.ask(
+            Prompt::new(
+                question,
+                |_| Vec::new(),
+                move |frame, line, _| {
+                    if line.is_empty() {
+                        return;
+                    }
+                    let found = find(&line);
+                    frame.echo(search_said(&line, found));
+                    let mut searched = editor.searched;
+                    searched.set(Some(Searched {
+                        query: line,
+                        backwards,
+                    }));
+                },
+            )
+            .on_typed(move |_, line| {
+                typed(line);
+            })
+            .on_cancel(move |_| {
+                let mut editor = editor;
+                editor.hold(&before);
+            }),
+        );
+    }
+
+    /// The selections, as `(anchor, caret)`, and which is the primary.
+    fn held(&self) -> (Vec<(usize, usize)>, usize) {
+        let core = self.core.read().clone();
+        let core = core.borrow();
+        (core.editor.selections(), core.editor.primary())
+    }
+
+    /// Selects what [`TextEditor::held`] gave.
+    fn hold(&mut self, (selections, primary): &(Vec<(usize, usize)>, usize)) {
+        let core = self.core.read().clone();
+        {
+            let Core { editor, cx, .. } = &mut *core.borrow_mut();
+            editor.set_selections(cx, selections, *primary);
+        }
+        self.after_change(&core, false);
     }
 
     /// Whether the next key in `NOR` ends one that waits, such as the
@@ -370,6 +514,20 @@ impl TextEditor {
             self.height.set(height);
         }
         core.borrow().redraw();
+    }
+}
+
+/// What the echo line says of a search for `query`, as the reader says
+/// it: which match of how many, and whether it went round the end.
+fn search_said(query: &str, found: Option<Found>) -> String {
+    match found {
+        None => format!("search: no {query}"),
+        Some(found) if found.wrapped => format!(
+            "search: {} of {}, from the other end",
+            found.at + 1,
+            found.of
+        ),
+        Some(found) => format!("search: {} of {}", found.at + 1, found.of),
     }
 }
 

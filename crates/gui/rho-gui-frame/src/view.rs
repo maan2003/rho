@@ -5,7 +5,6 @@ use std::ops::Range;
 
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
-use rho_gui_editor::Editor;
 use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
@@ -122,7 +121,7 @@ pub fn FrameView() -> Element {
                         rsx! {
                             div { class: "frame-line",
                                 span { class: "frame-question", "{open.prompt.question}" }
-                                Editor { editor: frame.line_editor(), caret: true, class: "frame-typed" }
+                                div { class: "frame-typed", {frame.line_view()} }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
                                 if let Some(counted) = counted {
@@ -524,8 +523,41 @@ mod tests {
         Rc::new(KeyboardData::new(Pressed(key, modifiers)))
     }
 
+    /// A prompt line that types letters at its end and takes `backspace`
+    /// back, as a stand-in for the editor the binary gives the frame.
+    #[derive(Clone, Copy)]
+    struct TypedLine(Signal<String>);
+
+    impl crate::Line for TypedLine {
+        fn text(&self) -> String {
+            (self.0)()
+        }
+
+        fn start(&self, text: &str) {
+            let mut line = self.0;
+            line.set(text.to_owned());
+        }
+
+        fn key(&self, key: &KeyboardData) -> bool {
+            let mut line = self.0;
+            match key.key() {
+                Key::Character(c) => line.write().push_str(&c),
+                Key::Named(NamedKey::Backspace) => {
+                    line.write().pop();
+                }
+                _ => return false,
+            }
+            true
+        }
+
+        fn view(&self) -> Element {
+            rsx! { "{self.text()}" }
+        }
+    }
+
     fn window() -> Element {
-        use_frame_root(|| Start {
+        let line = use_context_provider(|| TypedLine(Signal::new(String::new())));
+        use_frame_root(line, || Start {
             db: rho_db::RhoDb::in_memory(),
             runtime: tokio::runtime::Handle::current(),
             systems: vec![|_| Rc::new(Blank)],
@@ -917,83 +949,76 @@ mod tests {
         });
     }
 
-    /// The prompt's line edits where its caret is, as rho-gui's minibuffer
-    /// did, and `alt` with a letter types nothing.
+    /// The frame keeps a prompt's own keys and hands its line the rest;
+    /// whatever changes the line, a key or a paste after it, chooses the
+    /// first answer again and tells the prompt.
     #[test]
-    fn the_prompt_line_edits_at_its_caret() {
+    fn a_prompt_hands_its_line_every_key_but_its_own() {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let (dom, frame) = open();
+        let (mut dom, frame) = open();
+        let told = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let answered = Rc::new(std::cell::RefCell::new(None::<String>));
         dom.in_runtime(|| {
-            let answered = answered.clone();
+            let (told, answered) = (told.clone(), answered.clone());
+            let rows = |_: &str| {
+                ["x", "y"]
+                    .map(|text| crate::Answer {
+                        text: text.to_owned(),
+                        ..Default::default()
+                    })
+                    .to_vec()
+            };
             frame.ask(
-                crate::Prompt::new(
-                    "words:",
-                    |_| Vec::new(),
-                    move |_, line, _| {
-                        *answered.borrow_mut() = Some(line);
-                    },
-                )
-                .line("one two"),
+                crate::Prompt::new("words:", rows, move |_, line, answer| {
+                    *answered.borrow_mut() = Some(format!("{line} {}", answer.unwrap().text));
+                })
+                .on_typed(move |_, line| told.borrow_mut().push(line.to_owned()))
+                .line("ab"),
             )
         });
-        let named = |key: NamedKey| press(Key::Named(key));
-        let ctrl = |c: &str| chord(Key::Character(c.into()), Modifiers::CONTROL);
-        let keys = |keys: &[Rc<KeyboardData>]| {
-            for key in keys {
-                dom.in_runtime(|| assert!(frame.take(key)));
-            }
-        };
-        let line = || dom.in_runtime(|| frame.line());
-        let typed = |text: &str| -> Vec<Rc<KeyboardData>> {
-            text.chars()
-                .map(|c| press(Key::Character(c.to_string())))
-                .collect()
-        };
-        // Typed at the caret, which the line opens at the end of.
-        keys(&typed("x"));
-        assert_eq!(line(), "one twox");
-        keys(&[named(NamedKey::Backspace), named(NamedKey::ArrowLeft)]);
-        keys(&typed("_"));
-        assert_eq!(line(), "one tw_o");
-        keys(&[named(NamedKey::Home)]);
-        keys(&typed("["));
-        keys(&[named(NamedKey::End)]);
-        keys(&typed("]"));
-        assert_eq!(line(), "[one tw_o]");
-        // `ctrl-a` goes to the start, not selecting all.
-        keys(&[ctrl("a"), named(NamedKey::Delete)]);
-        assert_eq!(line(), "one tw_o]");
-        // A word back and forth.
-        keys(&[
-            chord(Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL),
-            named(NamedKey::Delete),
-        ]);
-        assert_eq!(line(), "onetw_o]");
-        keys(&[ctrl("z")]);
-        assert_eq!(line(), "one tw_o]");
-        // `alt-f` is a chord, not an `f`.
-        keys(&[chord(Key::Character("f".into()), Modifiers::ALT)]);
-        assert_eq!(line(), "one tw_o]");
-        // `ctrl-w` takes the word before the caret, the spaces after it too.
-        keys(&[named(NamedKey::End)]);
-        keys(&typed(" three  "));
-        keys(&[ctrl("w")]);
-        assert_eq!(line(), "one tw_o] ");
-        // `ctrl-shift-backspace` closes nothing and deletes nothing.
-        keys(&[chord(
-            Key::Named(NamedKey::Backspace),
-            Modifiers::CONTROL | Modifiers::SHIFT,
-        )]);
-        assert_eq!(line(), "one tw_o] ");
+        let take =
+            |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| assert!(frame.take(&key)));
+        let chosen = |dom: &VirtualDom| dom.in_runtime(|| frame.asking().map(|open| open.chosen));
+        take(&dom, press(Key::Named(NamedKey::ArrowDown)));
+        assert_eq!(chosen(&dom), Some(1));
+        take(&dom, press(Key::Character("c".into())));
+        assert_eq!(dom.in_runtime(|| frame.line()), "abc");
+        assert_eq!(
+            chosen(&dom),
+            Some(0),
+            "a key that edits chooses the first again"
+        );
+        // The window's close is the prompt's, and no edit of the line.
+        take(
+            &dom,
+            chord(
+                Key::Named(NamedKey::Backspace),
+                Modifiers::CONTROL | Modifiers::SHIFT,
+            ),
+        );
+        assert_eq!(dom.in_runtime(|| frame.line()), "abc");
         assert!(dom.in_runtime(|| frame.is_asking()));
-        // `ctrl-backspace` takes the word, a bracket being one.
-        keys(&[
-            chord(Key::Named(NamedKey::Backspace), Modifiers::CONTROL),
-            named(NamedKey::Enter),
-        ]);
-        assert_eq!(answered.borrow().as_deref(), Some("one tw_o"));
+        // A paste comes back after its key.
+        let settle = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        settle(&mut dom);
+        take(&dom, press(Key::Named(NamedKey::ArrowDown)));
+        dom.in_runtime(|| {
+            let mut typed = dom.in_scope(ScopeId::APP, || use_context::<TypedLine>()).0;
+            typed.set("abc pasted".to_owned());
+        });
+        settle(&mut dom);
+        settle(&mut dom);
+        assert_eq!(chosen(&dom), Some(0));
+        assert_eq!(*told.borrow(), ["ab", "abc", "abc pasted"]);
+        take(&dom, press(Key::Named(NamedKey::Enter)));
+        assert_eq!(answered.borrow().as_deref(), Some("abc pasted x"));
     }
 
     /// Keys typed in `NOR` while the screen still acts on the ones before
