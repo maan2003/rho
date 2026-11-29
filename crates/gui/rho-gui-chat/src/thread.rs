@@ -1220,7 +1220,6 @@ fn MessageView(
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
-                Standing::Edited => rsx! { div { class: "quiet", "· edited" } },
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }

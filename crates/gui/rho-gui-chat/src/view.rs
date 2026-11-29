@@ -94,7 +94,6 @@ pub fn project(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     Logged,
-    Edited,
     TakenBack,
     /// The user's, not yet in the host's log.
     Sending,
@@ -424,8 +423,10 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
             .map(|(image, _)| image)
             .collect(),
         standing: match mail.revision {
-            Revision::Original => Standing::Logged,
-            Revision::Edited { .. } | Revision::Recovered { .. } => Standing::Edited,
+            // An edit shows no mark: the words are what the message says now.
+            Revision::Original | Revision::Edited { .. } | Revision::Recovered { .. } => {
+                Standing::Logged
+            }
             Revision::TakenBack { .. } => Standing::TakenBack,
             Revision::Deleted => unreachable!("deleted messages are filtered out"),
         },
