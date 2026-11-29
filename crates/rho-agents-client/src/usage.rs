@@ -105,7 +105,7 @@ pub struct ShareSummary {
 pub struct AgentCostSummary {
     /// Axis labels, top to bottom.
     pub ticks: Vec<String>,
-    /// The per-agent costs and their legends in [`AGENT_COST_LINES`] order.
+    /// The per-agent costs and their legends in `AGENT_COST_LINES` order.
     pub curves: [Vec<ChartPoint>; AGENT_COST_LINES.len()],
     pub legend: Vec<Legend>,
     /// Where each decade line sits, as y.

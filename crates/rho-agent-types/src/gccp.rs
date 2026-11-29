@@ -8,7 +8,7 @@ use senax_encoder::{Decode, Encode, Pack, Unpack};
 
 /// An iroh endpoint id: its public key. As text, everywhere rho shows or
 /// reads one, it is z-base-32 as pkarr and iroh's `to_z32` write it: 52 of
-/// [`Z32`], most significant bit first, the last 4 bits zero.
+/// `Z32`, most significant bit first, the last 4 bits zero.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, Pack, Unpack,
 )]

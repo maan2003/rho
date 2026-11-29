@@ -3,7 +3,7 @@
 //!
 //! The loop does three things, over and over: record what arrives (inputs
 //! from policy Python, and what the notebook hands back), ask
-//! [`wake::decide`] whether the model should look, and if so wake it with a
+//! `wake::decide` whether the model should look, and if so wake it with a
 //! report and run the cell it answers with. The model answers every wake
 //! with one `exec` call; what it says to anyone goes through the tools
 //! policy gave its notebook.

@@ -195,7 +195,7 @@ pub enum Request {
 /// not what a thirty-day chart shows. Per host because the hosts are
 /// merged on the way out: unlike quota headroom, cost incurred on two
 /// machines is cost incurred twice. Quota history lives in
-/// [`rho_agents_client::quota::Quotas`] with the rest of what hosts say
+/// [`crate::quota::Quotas`] with the rest of what hosts say
 /// about quota, since every rate-limit chart reads the same series.
 #[derive(Default)]
 pub struct Usage {
