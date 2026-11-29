@@ -610,6 +610,7 @@ impl Frame {
             return;
         }
         let name = spec.name.clone();
+        let endpoint = spec.target.endpoint();
         let systems = shared.systems.clone();
         let runtime = shared.runtime.clone();
         let mut link_of = None;
@@ -623,7 +624,7 @@ impl Frame {
                     .chain(
                         systems
                             .iter()
-                            .flat_map(|system| system.streams(host, &name, &link)),
+                            .flat_map(|system| system.streams(host, &name, endpoint, &link)),
                     )
                     .collect()
             },

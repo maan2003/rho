@@ -42,7 +42,7 @@ done when: hosts are reconnected or calmly noted as `away`, queued sends are del
 day: Know what wants them, and where they were.
 
 ## concept Host
-purpose: be a place where the user's agents, repositories, and standing actors run, which the window can reach from the laptop or the phone.
+purpose: be a place where the user's agents, repositories, and standing actors run, which the window can reach from any of the user's devices.
 principle: the user attaches the server as `lab`; its threads, auto-discovered repo labels (`:rho`), and standing actors (`:roboman`) are immediately available in `window.Places` and inline `:token` completion; when the host is away, the Top-Right Global Status Bar notes `lab away` calmly while locally cached threads and waiting cards remain readable and answerable.
 sees: its name, which the user chose (used with `:host <name>` when routing explicitly across multiple attached hosts); one unified state: `online`, `connecting`, `away` (normal everyday offline/reconnecting state — calm `quiet` tone with no ticking red counter on every screen, turning red only when the current screen or an attempted action needs that host), or `needs you` (waiting for a security key touch, device enrollment, or refused trust).
 has:
@@ -69,7 +69,7 @@ A pairing link saves typing where the host is. It works once, to make the host t
 A host on this machine shows no agent's desktop; see `agents.Desktop`.
 
 ## concept Device
-purpose: make each laptop or phone the user works on hold the same verdicts, notes, and bookmarks as the others, without any host being able to read them.
+purpose: make each laptop the user works on hold the same verdicts, notes, and bookmarks as the others, without any host being able to read them.
 principle: on first launch on a second laptop, the user chooses existing user and types their twelve-word secret phrase once; the cards they put away on the first laptop are away here too, and their notes and bookmarks are here. If a device is lost, they revoke it from another device.
 sees: until it is paired, the status line saying that its verdicts stay on this device.
 does:
@@ -110,7 +110,7 @@ steps:
    - if the host does not trust this device yet, the host enters `needs you` state with the enrollment command and code; the user runs that command on the host, and the window connects within half a minute
 system: remembers the host for the next start, reconnects quietly by itself, and asks for the security key only once each time the window starts.
 user: the name, the touch of the key, and, without a link, the command on the host.
-cases: the phone, where typing the way to reach a host by thumb is long and a link saves it; a host on this machine, which needs no key
+cases: a host on this machine, which needs no key
 
 ## flow Know my hosts are reachable
 runs: 1 a week

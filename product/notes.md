@@ -35,7 +35,7 @@ principle: an agent messages a result the user doubts; they press `alt-r` on the
 sees: directly under the message, `🔒 you · time` and the text, dim and slanted; while writing, a line says `── private · only you see this · escape keeps it`.
 does:
 - reply privately `alt-r` on the message, or `reply privately` from `window.Commands`: start writing beneath it; if the message already has a private reply, edit it there
-- edit `enter` or a tap on an existing private reply: write in place; `escape`, or `keep` on the phone, returns to reading
+- edit `enter` on an existing private reply: write in place; `escape` returns to reading
 
 Writing a private reply never settles or alters the thread's `deal.Card`. Opening a private reply from `Notes` or `window.Places` opens its thread at that message.
 
@@ -44,7 +44,7 @@ purpose: find a `Note` by words the user remembers, or start one with those word
 principle: the user types `signed copy` and sees the note whose second line says to bring it; the words only become a new note if nothing matches and the user presses Enter.
 sees: `find or start:`, the words typed (`words from a note`, quiet, until there are some), and only the `Note` rows containing every word, in any order, anywhere in their text.
 does:
-- search `/` or tap: put the cursor in the line and type to narrow the list, using standard `window.Prompt` editing keys (`ctrl-w`, `ctrl-u`, `ctrl-a`, `ctrl-n`, `ctrl-p`)
+- search `/` or a click on `find or start:`: put the cursor in the line and type to narrow the list, using standard `window.Prompt` editing keys (`ctrl-w`, `ctrl-u`, `ctrl-a`, `ctrl-n`, `ctrl-p`)
 - open `enter`: open the selected row; with no match, start a note with the typed text as its first line, in Insert
 - leave `escape`: move to the rows without opening either a match or a new note
 
@@ -52,16 +52,16 @@ does:
 answers: What did the user write down, and can they find it or start another note?
 shows: `Find or start` at the top; then `Note` rows, last written first, with their first line, a few quieter words from the rest, any reminder time, and age; a `Private reply` adds its message's first words after `↳`, and the thread's subject when different.
 states:
-- empty: `no notes yet · i or o to start` (on the phone, `no notes yet · tap new to start`)
+- empty: `no notes yet · i or o to start`
 - loading: no separate loading state; the device lists the notes it holds
 - partial: only matching rows; with none, `no match · enter to start a note`
 - error: no separate error state
 - full: all nonempty notes, private replies too; on return from a note, the list picks that note if it is still there and shows all rows again
 keys:
-- `enter` or tap a row: open the picked note
-- `/` or tap `find or start:`: find by any words in a note (with standard `window.Prompt` editing keys)
+- `enter`: open the picked note; a click picks a row
+- `/` or click `find or start:`: find by any words in a note (with standard `window.Prompt` editing keys)
 - `down` and `up` in the query: pick a match
-- `o`, `i` with no notes, or `new` on the phone: start an empty note in Insert
+- `o`, or `i` with no notes: start an empty note in Insert
 - `space` (`f` places, `u` undo), `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
 starts: `Write something down`
 
@@ -76,7 +76,7 @@ states:
 - full: the note's text, without save controls
 keys:
 - type: write immediately in a new note
-- `i` or tap the text on the phone: edit at that point
+- `i`: edit at that point
 - `escape`: return to Normal
 - `u`, `shift-u`: undo and redo a text edit
 - `space` (`f` places, `s` snooze reminder, `u` undo, plus `d` done when currently due), `space-j` (`ctrl-j`), `tab`, `q`, `:`: leave or act on the note; the text is kept without a save step
@@ -95,7 +95,7 @@ steps:
 4. the user presses `tab` or `space` then `f` to leave; they find the note at the top the next time they open `Notes`
 system: keeps the text without a save step, and lists the note in `Notes` by when it was last written.
 user: every word of it.
-cases: the same note open on the laptop and the phone at once, where the newest text wins and text being typed is not replaced; scheduling a reminder for tomorrow morning.
+cases: the same note open on two of the user's devices at once, where the newest text wins and text being typed is not replaced; scheduling a reminder for tomorrow morning.
 
 ## flow Reply privately
 runs: 2 a week

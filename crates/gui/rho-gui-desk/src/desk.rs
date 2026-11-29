@@ -120,8 +120,13 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
 /// left edge, left of the notch. The subjects take what the project
 /// column (at most a quarter of the sheet) and the ages leave; both are
 /// right-aligned, `24px` apart, and a tag stands `12px` after its subject.
+/// The desk is a glance, not reading: rho-gui drew it in `14px` words on
+/// `22px` rows, smaller than the reading rhythm, and so does this.
 const CSS: &str = r#"
-.desk { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface); }
+.desk {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface);
+  font-size: 14px; line-height: 22px;
+}
 .desk .heading {
   position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
   left: max(24px, calc(50% - 46ch)); right: calc(50% + 117px);

@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_dom::{BaseDocument, Node, NodeId, ScrollBehavior, TextHighlight, local_name};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -232,6 +232,8 @@ struct State {
     /// element of it the point is in: its place among the region's.
     enclosed: Vec<(&'static str, Option<usize>)>,
     sets: Sets,
+    /// An [`Act::Redraw`] waits in the queue.
+    redraw_queued: bool,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -270,6 +272,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 scrolled: 0.0,
                 enclosed: Vec::new(),
                 sets: Sets::new(),
+                redraw_queued: false,
             }))),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
@@ -407,7 +410,13 @@ impl Reader {
 
     /// A region was laid out again, as its `onresize` says: the point and
     /// the matches are drawn on its text as it is now.
+    /// A thread opening resizes every message: one redraw waiting is
+    /// enough.
     pub fn redraw(&self) {
+        let state = self.state.read().clone();
+        if std::mem::replace(&mut state.borrow_mut().redraw_queued, true) {
+            return;
+        }
         self.queue(Act::Redraw);
     }
 
@@ -645,7 +654,9 @@ impl Reader {
         );
     }
 
-    /// Whether the regions are laid out, or there are none.
+    /// Whether the regions are laid out, or there are none. A screen out
+    /// of view keeps the layout it last had, so one under a `display:
+    /// none` is not.
     fn laid_out(&self) -> bool {
         let Some(handle) = self.handle() else {
             return true;
@@ -658,7 +669,9 @@ impl Reader {
                 element
                     .downcast::<NodeHandle>()
                     .and_then(|node| doc.get_node(node.node_id()))
-                    .is_some_and(|node| node.final_layout().size.height > 0.0)
+                    .is_some_and(|node| {
+                        node.final_layout().size.height > 0.0 && displayed(&doc, node)
+                    })
             })
     }
 
@@ -695,9 +708,18 @@ impl Reader {
             (regions, scroller)
         };
         let mut doc = handle.doc_mut();
+        // `ctrl-d` and `ctrl-u` scroll first, so the page is read as it is
+        // then.
+        let half = match act {
+            Act::HalfPage { down } => self.half_page(&mut doc, &regions, scroller, down),
+            _ => None,
+        };
         let page = Page::read(&doc, &regions);
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
+        if act == Act::Redraw {
+            state.redraw_queued = false;
+        }
         let selection = state.selection.as_ref().and_then(|kept| {
             Some(Selection {
                 anchor: find(&page, &kept.anchor)?,
@@ -810,7 +832,10 @@ impl Reader {
                 found.clear();
                 selection.map(|selection| Selection::point(selection.head))
             }
-            Act::HalfPage { down } => self.half_page(&mut doc, &page, scroller, selection, down),
+            Act::HalfPage { .. } => half
+                .and_then(|(y, x)| motion::at_y(&page, y, x))
+                .map(Selection::point)
+                .or(selection),
             Act::Search { query, backward } => {
                 let from = state
                     .before_search
@@ -914,18 +939,21 @@ impl Reader {
             let mut signal = self.point;
             signal.set(point);
         }
-        paint(&mut doc, &sets, &page, shown, &found);
+        let lights = lights(&page, shown, &found);
+        let head_line = next.map(|selection| {
+            let head = selection.head;
+            page.line_box((head.root, page.place(head).0))
+        });
+        // The page is borrowed from the document until here.
+        paint(&mut doc, &sets, lights);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
             doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
         }
         if let Some(scroller) = scroller
             && reveal
         {
-            match next {
-                Some(selection) => {
-                    let line = (selection.head.root, page.place(selection.head).0);
-                    reveal_line(&mut doc, scroller, page.line_box(line));
-                }
+            match head_line {
+                Some(line) => reveal_line(&mut doc, scroller, line),
                 // Left above the regions: to the top, where they start.
                 None if to_top || selection.is_some() => {
                     doc.scroll_to(scroller, 0.0, 0.0, ScrollBehavior::Instant)
@@ -961,7 +989,10 @@ impl Reader {
                 .find(|region| !region.roots.is_empty())?;
             Some(page.root_start(region.roots.start))
         };
-        let last_line = || Some(page.at_x(page.lines().last()?, 0.0));
+        let last_line = || {
+            let root = page.roots.len().checked_sub(1)?;
+            Some(page.at_x((root, page.roots[root].lines().len() - 1), 0.0))
+        };
         let Some(selection) = selection else {
             // Above the regions: only coming down into them.
             let to = match motion {
@@ -1002,15 +1033,30 @@ impl Reader {
 
     /// `ctrl-d`, `ctrl-u`: scrolls half the window; the point, if in a
     /// region, keeps its place in the window.
+    /// Scrolls half the window; returns where the point was in the
+    /// window, as the top of its line and its letter's place in the
+    /// line, for the point to go to the line there now.
     fn half_page(
         &self,
         doc: &mut BaseDocument,
-        page: &Page,
+        regions: &[(String, NodeId)],
         scroller: Option<NodeId>,
-        selection: Option<Selection>,
         down: bool,
-    ) -> Option<Selection> {
+    ) -> Option<(f32, f32)> {
         let scroller = scroller?;
+        let head = self
+            .state
+            .read()
+            .borrow()
+            .selection
+            .clone()
+            .map(|kept| kept.head);
+        let was = head.and_then(|head| {
+            let page = Page::read(doc, regions);
+            let head = find(&page, &head)?;
+            let (top, _) = page.line_box((head.root, page.place(head).0));
+            Some((top, page.letter(head).x))
+        });
         let view = doc.get_client_bounding_rect(scroller)?;
         let offset = doc.get_node(scroller)?.scroll_offset().y;
         let by = view.height / 2.0 * if down { 1.0 } else { -1.0 };
@@ -1020,13 +1066,7 @@ impl Reader {
             (offset + by).max(0.0),
             ScrollBehavior::Instant,
         );
-        let moved = doc.get_node(scroller)?.scroll_offset().y - offset;
-        let selection = selection?;
-        let head = selection.head;
-        let (top, _) = page.line_box((head.root, page.place(head).0));
-        let x = page.letter(head).x;
-        let to = motion::at_y(page, top + moved as f32, x).unwrap_or(head);
-        Some(Selection::point(to))
+        was
     }
 }
 
@@ -1045,7 +1085,7 @@ fn find(page: &Page, spot: &Spot) -> Option<At> {
     let (line, letter) = text.place(offset);
     Some(At {
         root,
-        offset: text.lines[line].letters[letter].range.start,
+        offset: text.lines()[line].letters[letter].range.start,
     })
 }
 
@@ -1058,14 +1098,14 @@ fn spot(page: &Page, at: At) -> Spot {
     }
 }
 
+/// What [`paint`] lights: the matches, and the selection with the point.
+struct Lights {
+    found: Vec<TextHighlight>,
+    selected: Vec<TextHighlight>,
+}
+
 /// Lights `found`, the selection and the point on it.
-fn paint(
-    doc: &mut BaseDocument,
-    sets: &Sets,
-    page: &Page,
-    selection: Option<Selection>,
-    found: &[Selection],
-) {
+fn lights(page: &Page, selection: Option<Selection>, found: &[Selection]) -> Lights {
     let background = oklch(MATCH);
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
@@ -1078,7 +1118,7 @@ fn paint(
             })
             .collect::<Vec<_>>()
     };
-    doc.set_text_highlights(&sets.found, found.iter().flat_map(lit).collect());
+    let found = found.iter().flat_map(lit).collect();
     let mut selected = Vec::new();
     if let Some(selection) = selection {
         if selection.anchor != selection.head {
@@ -1092,11 +1132,31 @@ fn paint(
             color: Some(oklch(POINT_TEXT)),
         });
     }
-    doc.set_text_highlights(&sets.selected, selected);
+    Lights { found, selected }
+}
+
+fn paint(doc: &mut BaseDocument, sets: &Sets, lights: Lights) {
+    doc.set_text_highlights(&sets.found, lights.found);
+    doc.set_text_highlights(&sets.selected, lights.selected);
 }
 
 /// Scrolls `scroller` the least that shows the line from `top` to
 /// `bottom` (viewport pixels), as `scrollIntoView({block: "nearest"})`.
+/// Whether `node` and every element it is in are displayed.
+fn displayed(doc: &BaseDocument, node: &Node) -> bool {
+    let mut at = Some(node);
+    while let Some(node) = at {
+        if node
+            .primary_styles()
+            .is_some_and(|styles| styles.get_box().display.is_none())
+        {
+            return false;
+        }
+        at = node.parent.and_then(|parent| doc.get_node(parent));
+    }
+    true
+}
+
 fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f32)) {
     let (Some(view), Some(node)) = (
         doc.get_client_bounding_rect(scroller),
