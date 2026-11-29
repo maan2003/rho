@@ -30,13 +30,16 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, Name
 use dioxus_native::prelude::*;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
+use rho_chat::git::GitAsks;
+use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
+use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -138,6 +141,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             message: parent,
         })
     });
+    // What the page is marked with, beside its name.
+    let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
     use_effect(move || {
@@ -149,6 +154,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     });
     let here = use_here();
     let mode = here.mode;
+    // An island holds the focus: in `INS` the keys are its own.
+    let in_island = use_context_provider(|| InIsland(Signal::new(false))).0;
     // `>`: the lines go in above the line the draft's caret is on, which
     // stays where it was in its text, beneath them.
     let reader = use_reader(Some(Callback::new(move |quote: Quote| {
@@ -259,6 +266,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
+        if now == Mode::Insert && in_island() {
+            return Keyed::Passed;
+        }
         // Writing a private reply: what is typed before its editor
         // has the keys goes in all the same, and nothing is sent.
         if now == Mode::Insert && private.peek().is_some() {
@@ -368,7 +378,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         };
     };
     let at = selected();
-    let typing = (here.mode)() == Mode::Insert;
+    // Writing in the draft or a private reply, not in an island.
+    let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
     let open = *private.read();
     let attention = frame.attention();
@@ -410,6 +421,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
+                for (marker, tone) in markers() {
+                    span { class: "marker {tone}", "{marker}" }
+                }
             }
             div {
                 class: "scroll",
@@ -446,6 +460,54 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// The thread's page markers, each once and in rho-gui's order: `muted`;
+/// what its card is an exception for, `approve push` or a stop, in the
+/// attention colour; and the page's own: a push or fetch that waits in
+/// it, muted or not, in the attention colour, or else what its work is
+/// doing, `working` or `stopped by you`.
+fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'static str)> {
+    let address = id.address();
+    let mut markers = Vec::new();
+    if frame.attention().read().marks.get(&address).facts().muted() {
+        markers.push(("muted".to_owned(), "quiet"));
+    }
+    let kind = frame.published::<Dealt>().and_then(|dealt| {
+        let hand = dealt.0.read();
+        hand.cards
+            .iter()
+            .find(|card| card.address == address)
+            .map(|card| card.kind)
+    });
+    match kind {
+        Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
+        Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
+        _ => {}
+    }
+    // The page's own marker, muted or not: a request that waits in it, or
+    // else what its work is doing.
+    let asking = frame
+        .published::<Signal<GitAsks>>()
+        .zip(frame.published::<Signal<AgentMap>>())
+        .and_then(|(asks, map)| {
+            let asks = asks.read();
+            let waiting = asks.waiting_in(&map.read(), mailbox, id);
+            waiting.first().map(|(_, waiting)| waiting.action())
+        });
+    let page = match asking {
+        Some(action) => Some((format!("approve {action}"), "attention")),
+        None => mailbox
+            .chat(id.host)
+            .and_then(|chat| chat.work(id.message))
+            .map(|work| (work.words().to_owned(), "quiet")),
+    };
+    if let Some(page) = page
+        && markers.iter().all(|(marker, _)| *marker != page.0)
+    {
+        markers.push(page);
+    }
+    markers
 }
 
 #[component]
@@ -559,11 +621,28 @@ fn Words(text: String) -> Element {
     }
 }
 
-/// An `html` block, run sandboxed off the window's thread.
+/// Whether an island holds the focus, as its focus and blur events say.
+#[derive(Clone, Copy)]
+struct InIsland(Signal<bool>);
+
+/// An `html` block, run sandboxed off the window's thread. Focused, by a
+/// click or a pick, it takes the keys in `INS`, until `escape` gives them
+/// back to the thread.
 #[component]
 fn Mock(block: HtmlBlock) -> Element {
     let island = use_island(move || block.clone());
-    rsx! { Island { island } }
+    let InIsland(mut in_island) = use_context::<InIsland>();
+    let mut mode = use_here().mode;
+    rsx! {
+        Island {
+            island,
+            onfocus: move |_| {
+                in_island.set(true);
+                mode.set(Mode::Insert);
+            },
+            onblur: move |_| in_island.set(false),
+        }
+    }
 }
 
 impl Tail {

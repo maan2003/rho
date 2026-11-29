@@ -27,7 +27,7 @@ use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, FocusNote, Found, Frame, Lamp, Project, ScreenProps,
+    CardHere, Command, DEAL_NEXT, DESK, Dealt, FocusNote, Found, Frame, Lamp, Project, ScreenProps,
     System, Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Taken, Verdict, Write};
@@ -84,6 +84,7 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
         focus_note: Signal::new(None),
     };
     provide_context(desk);
+    frame.publish(Dealt(desk.hand));
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
     spawn(desk.rank());
@@ -646,6 +647,7 @@ impl System for DeskSystem {
                 address: chart.address(),
                 title: chart.title(),
                 description: "usage".to_owned(),
+                thread: None,
                 recency: 0,
                 also: vec![format!("usage {}", chart.title())],
             })

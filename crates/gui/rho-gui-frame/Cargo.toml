@@ -21,9 +21,14 @@ futures.workspace = true
 jiff.workspace = true
 redb.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
+# The agents a host names by id, for the gccp commands; a thread's work,
+# for `Places`.
+rho-agent-types.workspace = true
 rho-db.workspace = true
 rho-dealer.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
+# `Places`: the ranked listing, and the search of remembered words.
+rho-places.workspace = true
 # What a host is asked, for the devices it trusts.
 rho-rpc.workspace = true
 senax-encoder.workspace = true

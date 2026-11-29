@@ -35,11 +35,19 @@ const COLUMNS: usize = 960;
 /// day names under it apart.
 const WIDTH: f32 = 960.0;
 
-/// What the hosts answered for the charts, kept per host.
+/// What the hosts answered for the spend charts, kept per host. Their
+/// allowances are the window's one [`Quotas`], which the agents system
+/// publishes with each host's account and the chart fills with history.
 #[derive(Default)]
 pub(crate) struct Answers {
-    quotas: Quotas,
     usage: Usage,
+}
+
+/// The window's allowances, as the agents system publishes them.
+fn quotas(desk: Desk) -> Signal<Quotas> {
+    desk.frame
+        .published::<Signal<Quotas>>()
+        .expect("the agents system publishes the quotas when it is made")
 }
 
 /// The attached hosts by the names the user gave them.
@@ -64,9 +72,10 @@ fn ask(desk: Desk, chart: UsageChart, hosts: &[(HostId, String)]) {
         match chart.request(now_ms()) {
             Request::QuotaHistory => {
                 let reply = runtime.spawn(link.call(QuotaHistory));
+                let mut quotas = quotas(desk);
                 spawn(async move {
                     match reply.await {
-                        Ok(Ok(series)) => answers.write().quotas.set_history(host, series),
+                        Ok(Ok(series)) => quotas.write().set_history(host, series),
                         Ok(Err(error)) => frame.echo(format!("{name}: {error:#}")),
                         Err(_) => {}
                     }
@@ -264,8 +273,9 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
             .collect(),
     );
     let answers = desk.answers.read();
+    let quotas = quotas(desk);
     let summary = {
-        let quotas = &answers.quotas;
+        let quotas = quotas.read();
         let quota = quotas.has_history().then(|| {
             (
                 quotas.merged_history(&named),

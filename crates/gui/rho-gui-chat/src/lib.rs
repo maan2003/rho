@@ -15,20 +15,29 @@
 //! they are in.
 
 mod list;
+mod projects;
 mod thread;
 mod view;
 
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_hosts::{HostId, HostStream, Link};
+use rho_agent_types::{EndpointId, MessageId, ProjectConfig, ProjectMode, Revision};
 use rho_chat::ThreadId;
+use rho_chat::fold::HostChat;
 use rho_chat::mailbox::{Delivery, Mailbox};
+use rho_chat::names::ProjectNames;
 use rho_chat::stream::MailEvent;
 use rho_dealer::{Addressed as _, Claim, Marks};
-use rho_gui_frame::{Address, Command, Found, Frame, Project, ScreenProps, Spelling, System};
+use rho_gui_frame::{
+    Address, Command, Found, FoundText, FoundThread, Frame, Project, ScreenProps, SearchPoint,
+    Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget,
+};
 
 /// The list of every thread.
 pub const THREADS: &str = "threads";
@@ -78,7 +87,16 @@ pub static OPEN_THREADS: Spelling = Spelling {
 
 /// Every command the chat system spells, for a test that ranks all systems'
 /// together.
-pub static SPELLINGS: &[&Spelling] = &[&OPEN_THREADS, &thread::REPLY_PRIVATELY];
+pub static SPELLINGS: &[&Spelling] = &[
+    &OPEN_THREADS,
+    &thread::REPLY_PRIVATELY,
+    &projects::NEW_PROJECT,
+    &projects::RENAME_PROJECT,
+    &projects::RETIRE_PROJECT,
+    &projects::SET_PROJECT_MODE,
+    &projects::SET_PROJECT_PLACE,
+    &projects::SET_PROJECT_RUNTIME,
+];
 
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
@@ -154,30 +172,200 @@ impl System for Chat {
         self.mailbox.peek().host_of(id.host)
     }
 
-    fn commands(&self, _frame: Frame) -> Vec<Command> {
-        vec![Command::new(&OPEN_THREADS, |frame, _, _| {
+    fn commands(&self, frame: Frame) -> Vec<Command> {
+        let mut commands = vec![Command::new(&OPEN_THREADS, |frame, _, _| {
             frame.open(threads())
-        })]
+        })];
+        commands.extend(projects::commands(self.mailbox, frame));
+        commands
     }
 
     fn find(&self) -> Vec<Found> {
-        view::threads(&self.mailbox.peek())
-            .into_iter()
-            .map(|row| Found {
-                address: row.id.address(),
-                title: row.name,
-                description: row
-                    .work
-                    .map_or_else(String::new, |work| work.words().to_owned()),
-                recency: row.latest.0,
-                also: vec![row.project],
+        find(&self.mailbox.peek())
+    }
+
+    /// The words of every host's messages, and the draft of the thread in
+    /// view.
+    fn text_sources(&self, search: &mut TextSearch, current: Option<&Address>) {
+        if !search.includes(TextKind::Chat) {
+            return;
+        }
+        let mailbox = self.mailbox.peek();
+        if let Some(current) = current
+            && let Some(thread) = ThreadId::from_address(current)
+        {
+            let mut draft = TextIndex::default();
+            let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+            draft.update((), mailbox.draft(thread).to_owned(), now);
+            search.add_draft(&draft, &(), current.clone());
+        }
+        for (host, _) in mailbox.hosts() {
+            if let Some(chat) = mailbox.chat(host) {
+                search.add(chat.text().clone(), move |message| TextTarget::Message {
+                    host,
+                    message,
+                });
+            }
+        }
+    }
+
+    /// A message's words are found in the thread it is read in, named
+    /// with the thread's subject and its project's address; a draft's in
+    /// its thread.
+    fn text_presenter(&self) -> Option<TextPresenter<'_>> {
+        let mailbox = self.mailbox.peek();
+        let names = ProjectNames::new(
+            mailbox
+                .hosts()
+                .iter()
+                .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
+        );
+        let aliases: HashMap<EndpointId, String> = mailbox.hosts().into_iter().collect();
+        let mut threads: HashMap<ThreadId, (Address, String)> = HashMap::new();
+        Some(Box::new(move |hit| {
+            let (host, message) = match &hit.target {
+                TextTarget::Draft(address) => {
+                    ThreadId::from_address(address)?;
+                    return Some(FoundText {
+                        address: address.clone(),
+                        title: "Draft".into(),
+                        line: hit.line().to_owned(),
+                        point: SearchPoint::Draft(hit.row),
+                    });
+                }
+                &TextTarget::Message { host, message } => (host, message),
+                TextTarget::Note(_) => return None,
+            };
+            let chat = mailbox.chat(host)?;
+            if !hit.is_from(chat.text(), &message) {
+                return None;
+            }
+            let thread = chat.subthread_of(message);
+            // A project root is no place to read.
+            if chat.is_project(thread) {
+                return None;
+            }
+            let thread = ThreadId {
+                host,
+                message: thread,
+            };
+            let (owner, title) = match threads.entry(thread) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let subject = chat.name(chat.thread_of(thread.message))?;
+                    let project = context(&names, chat, &aliases[&host], thread.message);
+                    let title = match project.is_empty() {
+                        true => format!("Message · {subject}"),
+                        false => format!("Message · {subject} · {project}"),
+                    };
+                    entry.insert((thread.address(), title))
+                }
+            };
+            Some(FoundText {
+                address: owner.clone(),
+                title: title.clone(),
+                line: hit.line().to_owned(),
+                point: SearchPoint::Message {
+                    message: ThreadId { host, message }.address(),
+                    line: hit.row,
+                },
             })
-            .collect()
+        }))
     }
 
     fn claims(&self, marks: &Marks, now: jiff::Timestamp) -> Vec<Claim> {
         self.mailbox.read().claims(marks, now)
     }
+}
+
+/// Every thread and project `Places` lists, as rho-gui listed them: a
+/// thread with its status words and where it is, a project with where
+/// and how its agents work. `tide@lab` finds what shows as `tide`.
+fn find(mailbox: &Mailbox) -> Vec<Found> {
+    let hosts = mailbox.hosts();
+    let names = ProjectNames::new(
+        hosts
+            .iter()
+            .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
+    );
+    let mut found = Vec::new();
+    for (host, alias) in &hosts {
+        let Some(chat) = mailbox.chat(*host) else {
+            continue;
+        };
+        let mut seen = BTreeSet::new();
+        let ids = chat.roots().iter().flat_map(|&root| {
+            std::iter::once(root).chain(chat.children(Some(root)).iter().copied())
+        });
+        for id in ids.filter(|id| seen.insert(*id)) {
+            let Some(mail) = chat.message(id) else {
+                continue;
+            };
+            if mail.revision == Revision::Deleted || chat.agent_only(id) {
+                continue;
+            }
+            let Some(subject) = chat.name(id) else {
+                continue;
+            };
+            let project = context(&names, chat, alias, id);
+            let qualified = chat
+                .project(chat.root_of(id))
+                .map(|held| rho_chat::names::qualified(&held.name, alias))
+                .filter(|qualified| *qualified != project);
+            let address = ThreadId {
+                host: *host,
+                message: id,
+            }
+            .address();
+            let place = if chat.is_project(id) {
+                // A project row says where and how its agents work.
+                Found {
+                    address,
+                    title: project,
+                    description: chat
+                        .project(id)
+                        .map(|held| project_details(&held.config))
+                        .unwrap_or_default(),
+                    thread: None,
+                    recency: 0,
+                    also: qualified.into_iter().collect(),
+                }
+            } else {
+                let (words, latest) = chat.thread_activity(id);
+                Found {
+                    address,
+                    title: subject,
+                    description: project,
+                    thread: Some(FoundThread {
+                        status: words,
+                        work: chat.work(id),
+                    }),
+                    recency: latest.map_or(0, |at| at.0),
+                    also: qualified.into_iter().collect(),
+                }
+            };
+            found.push(place);
+        }
+    }
+    found
+}
+
+/// Where a thread is: the address of the project above it, or the host
+/// for a thread in no project.
+fn context(names: &ProjectNames, chat: &HostChat, alias: &str, thread: MessageId) -> String {
+    chat.project(chat.root_of(thread)).map_or_else(
+        || alias.to_owned(),
+        |project| names.address(&project.name, alias),
+    )
+}
+
+/// Where and how a project's agents work: `on rho · one agent · sol-medium`.
+fn project_details(config: &ProjectConfig) -> String {
+    let mode = match config.mode {
+        ProjectMode::One => "one agent",
+        ProjectMode::PerIdea => "per idea",
+    };
+    format!("on {} · {mode} · {}", config.place.label(), config.runtime)
 }
 
 /// Hands every host's session events to the mailbox, and sends what they

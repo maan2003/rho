@@ -191,6 +191,7 @@ impl Desk {
                     text,
                     word: word.to_owned(),
                     keys: String::new(),
+                    ..Default::default()
                 })
                 .collect()
         };

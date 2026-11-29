@@ -25,8 +25,10 @@ use rho_agent_hosts::git::{
 };
 use rho_agent_hosts::protocol::{GitDecision, GitPush, GitRefChange, MAX_PUSH_DIFF_BYTES};
 use rho_agent_types::{AgentId, MessageId};
+use rho_agents_client::map::AgentMap;
 
-use crate::HostChat;
+use crate::mailbox::Mailbox;
+use crate::{HostChat, ThreadId};
 
 /// What the user can say to a request, on the line below it.
 pub const HINT: &str = "space a approves · space x denies (with draft reply) · space s snoozes";
@@ -121,6 +123,17 @@ impl GitAsks {
         self.waiting.iter().map(|(id, waiting)| (*id, waiting))
     }
 
+    /// The requests that wait in `thread`, the oldest first: the one the
+    /// thread's answers go to leads.
+    pub fn waiting_in(&self, map: &AgentMap, mail: &Mailbox, thread: ThreadId) -> Vec<(u64, &Waiting)> {
+        let mut waiting: Vec<_> = self
+            .iter()
+            .filter(|(_, waiting)| waiting_thread(map, mail, waiting) == Some(thread))
+            .collect();
+        waiting.sort_by_key(|(id, waiting)| (waiting.ask.requested_at_ms, *id));
+        waiting
+    }
+
     /// The user's word on a request, handed to its host; it no longer
     /// waits here. Says what the echo line reads, given what the user calls
     /// the host.
@@ -165,6 +178,16 @@ pub fn ask_thread(
         agent = parent(agent)?;
     }
     None
+}
+
+/// The thread `waiting` shows in, once the mail holds the thread its
+/// agent is met in ([`ask_thread`]).
+pub fn waiting_thread(map: &AgentMap, mail: &Mailbox, waiting: &Waiting) -> Option<ThreadId> {
+    let host = map.host_endpoint(waiting.host)?;
+    let chat = mail.chat(host)?;
+    let agent = waiting.ask.request.agent?;
+    let message = ask_thread(chat, agent, |agent| map.participant(host, agent)?.parent)?;
+    Some(ThreadId { host, message })
 }
 
 /// What a request does, where, in short: `push branch main to

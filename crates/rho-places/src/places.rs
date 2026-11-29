@@ -10,14 +10,14 @@ use rho_agent_types::ThreadWork;
 use rho_dealer::Card;
 
 use crate::matching::{Folded, Hit, best_hit, merge_marks, ordered_starts};
-use crate::system::{Found, FoundText, FoundThread};
 use crate::text_search::{TextQuery, TextScope};
+use crate::{Found, FoundText, FoundThread};
 
 // Eight rows are visible. Beyond this many results the user types more.
-pub(crate) const LISTED: usize = 100;
+pub const LISTED: usize = 100;
 const DAY_MS: u64 = 86_400_000;
 
-pub(crate) struct Place {
+pub struct Place {
     pub found: Found,
     /// The key that reaches it without `Places`, shown flush right: `tab`
     /// for Desk.
@@ -38,7 +38,7 @@ pub(crate) struct Place {
 /// at work, those stopped or failed, and those the user muted or snoozed,
 /// so a muted thread is found again without its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlaceState {
+pub enum PlaceState {
     Working,
     Stopped,
     Muted,
@@ -46,10 +46,10 @@ pub(crate) enum PlaceState {
 }
 
 impl PlaceState {
-    pub(crate) const ALL: [Self; 4] = [Self::Working, Self::Stopped, Self::Muted, Self::Snoozed];
+    pub const ALL: [Self; 4] = [Self::Working, Self::Stopped, Self::Muted, Self::Snoozed];
 
     /// What the query starts with to narrow to it.
-    pub(crate) fn prefix(self) -> &'static str {
+    pub fn prefix(self) -> &'static str {
         match self {
             Self::Working => "working:",
             Self::Stopped => "stopped:",
@@ -59,7 +59,7 @@ impl PlaceState {
     }
 }
 
-pub(crate) enum Choice {
+pub enum Choice {
     Place(Place),
     Words(FoundText),
 }
@@ -312,17 +312,17 @@ impl Named {
     }
 }
 
-pub(crate) struct Matched {
+pub struct Matched {
     pub index: usize,
     group: Group,
     pub marks: [Vec<Range<usize>>; 3],
 }
 
-pub(crate) struct Listing {
+pub struct Listing {
     pub choices: Vec<Choice>,
     named: Vec<Named>,
     now_ms: u64,
-    pub(crate) desk: bool,
+    pub desk: bool,
 }
 
 impl Listing {
@@ -481,7 +481,7 @@ mod tests {
     use rho_dealer::Address;
 
     use super::*;
-    use crate::system::SearchPoint;
+    use crate::SearchPoint;
 
     fn thread(
         title: &str,

@@ -67,6 +67,7 @@ pub static SET_AGENT_RUNTIME: Spelling = Spelling {
         ("switch model", 9),
         ("change model", 9),
         ("runtime", 8),
+        ("effort", 6),
     ],
     argument: Some("runtime"),
 };
@@ -84,6 +85,7 @@ pub static CANCEL_AGENT_REQUEST: Spelling = Spelling {
         ("interrupt", 8),
         ("abort", 8),
         ("kill", 7),
+        ("stop request", 7),
     ],
     argument: Some("agent"),
 };
@@ -105,6 +107,7 @@ pub static OPEN_TRANSCRIPT: Spelling = Spelling {
         ("transcript", 9),
         ("inspect work", 8),
         ("what did it do", 6),
+        ("log", 5),
     ],
     argument: None,
 };
@@ -117,7 +120,7 @@ pub static FILTER_TRANSCRIPT: Spelling = Spelling {
         ("whole workset", 6),
         ("filter", 6),
     ],
-    argument: Some("agent"),
+    argument: Some("agent or whole workset"),
 };
 
 /// What runs once the agent is known.
@@ -239,6 +242,7 @@ pub(crate) fn choose(
                         text: label,
                         word: choice.about,
                         key: agent.encoded(),
+                        ..Default::default()
                     },
                 )
             })
@@ -435,9 +439,10 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         ),
         {
             let here = here.clone();
-            Command::new(&FILTER_TRANSCRIPT, move |frame, _, named| {
-                let act: Then = Rc::new(move |frame, agent| filter(frame, model, agent));
-                choose(frame, model, &here.work, Ask::Workset, named, act);
+            Command::new(&FILTER_TRANSCRIPT, move |frame, _, typed| {
+                let act: Then =
+                    Rc::new(move |frame, agent| filter(frame, model, agent, typed.clone()));
+                choose(frame, model, &here.work, Ask::Workset, None, act);
             })
             .target(work_row.clone())
         },
@@ -648,6 +653,7 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
                     text: runtime.clone(),
                     word: String::new(),
                     key: runtime.clone(),
+                    ..Default::default()
                 })
                 .collect()
         },
@@ -660,7 +666,8 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
 
 /// Narrows the workset's transcript to one of its agents, or widens it to
 /// the whole workset again, in place of the transcript of it in view.
-fn filter(frame: Frame, model: Model, lead: AgentId) {
+/// `typed`, words after the command's name, names the choice at once.
+fn filter(frame: Frame, model: Model, lead: AgentId, typed: Option<String>) {
     const WHOLE: &str = "whole workset";
     let Some(workset) = model.map.peek().agent_workset(lead) else {
         frame.echo("the agent is unavailable");
@@ -678,6 +685,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
                     count => format!("{count} agents"),
                 },
                 key: WHOLE.to_owned(),
+                ..Default::default()
             },
         )];
         choices.extend(agents.into_iter().map(|agent| {
@@ -689,6 +697,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
                     text: choice.label,
                     word: choice.about,
                     key: agent.encoded(),
+                    ..Default::default()
                 },
             )
         }));
@@ -700,6 +709,28 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
         .and_then(|here| Scope::from_address(&here))
         .and_then(|scope| choices.iter().find(|(held, _)| *held == scope))
         .map_or(WHOLE.to_owned(), |(_, answer)| answer.text.clone());
+    let pick = move |frame: Frame, input: &str| {
+        let input = input.trim();
+        let Some((scope, _)) = choices
+            .iter()
+            .find(|(_, choice)| choice.key == input || choice.text.eq_ignore_ascii_case(input))
+        else {
+            frame.echo(format!("{}: none called {input:?}", FILTER_TRANSCRIPT.name));
+            return;
+        };
+        // The filtered transcript takes the place of the one in view.
+        let in_view = frame
+            .here()
+            .and_then(|here| Scope::from_address(&here))
+            .is_some_and(|scope| model.map.peek().scope_workset(scope) == Some(workset));
+        if in_view {
+            frame.close();
+        }
+        frame.open(scope.address());
+    };
+    if let Some(typed) = typed {
+        return pick(frame, &typed);
+    }
     frame.ask(Prompt::new(
         format!("filter ({shown}):"),
         move |line| {
@@ -712,23 +743,8 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
                 .collect()
         },
         move |frame, line, answer| {
-            let Some((scope, _)) = answer.and_then(|answer| {
-                choices
-                    .iter()
-                    .find(|(_, offered)| offered.key == answer.key)
-            }) else {
-                frame.echo(format!("filter: none called {:?}", line.trim()));
-                return;
-            };
-            // The filtered transcript takes the place of the one in view.
-            let in_view = frame
-                .here()
-                .and_then(|here| Scope::from_address(&here))
-                .is_some_and(|scope| model.map.peek().scope_workset(scope) == Some(workset));
-            if in_view {
-                frame.close();
-            }
-            frame.open(scope.address());
+            let input = answer.map_or(line, |answer| answer.key);
+            pick(frame, &input)
         },
     ));
 }
