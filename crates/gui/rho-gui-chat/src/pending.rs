@@ -11,7 +11,7 @@ use rho_chat::outbox::{Outgoing, OutgoingState};
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_screen,
+    Behaviour, Command, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_screen,
 };
 
 use crate::idea::{self, Wanted};
@@ -111,8 +111,7 @@ pub fn Pending(ScreenProps { address }: ScreenProps) -> Element {
     };
     rsx! {
         div { class: "chat-pending",
-            div { class: "top-left sheet-aligned",
-                span { class: "heading", "{shown.title}" }
+            Heading { title: shown.title.clone(),
                 if let Some(refusal) = &shown.refusal {
                     span { class: "marker attention", "{refusal}" }
                 }

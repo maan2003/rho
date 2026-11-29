@@ -33,5 +33,5 @@ pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
 
 /// The raw places' look, on the frame's design tokens.
 pub const CSS: &str = include_str!("raw.css");
-pub use terminal::grid::FONTS as TERMINAL_FONTS;
+pub use terminal::grid::{FAMILY as TERMINAL_FACE, FONTS as TERMINAL_FONTS};
 pub use terminal::{TerminalPlace, TerminalScreen};

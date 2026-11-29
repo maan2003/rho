@@ -46,11 +46,12 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, SearchPoint,
-    Spelling, Target, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
+    SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
 };
-use rho_gui_reading::{Left, Quote, Reader, use_reader};
+use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
+use url::Url;
 
 use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
@@ -131,6 +132,30 @@ struct Writing {
 /// The page system's command that opens a web address.
 const OPEN_PAGE: &str = "open page";
 
+/// Opens a message's link, on `enter` or a click (`browser.Page.open`):
+/// an http or https address as a page, through the page system's `open
+/// page`; anything else says that nothing opens it. Nothing leaves rho
+/// for the system's browser or mail client.
+pub fn open_link(frame: Frame, href: &str) {
+    match web_address(href) {
+        Ok(url) => frame.run_named(OPEN_PAGE, Some(url.into())),
+        Err(refused) => frame.echo(refused),
+    }
+}
+
+/// The web address a link's `href` goes to, or what to say instead. An
+/// `href` is a whole URL, not words typed at `open page`: `mailto:a@b.c`
+/// is no address at `b.c`.
+fn web_address(href: &str) -> Result<Url, String> {
+    match Url::parse(href) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url),
+        // The message's link went somewhere that could run or read, and
+        // rendering dropped it.
+        _ if href.is_empty() => Err("nothing opens this link".to_owned()),
+        _ => Err(format!("nothing opens {href}")),
+    }
+}
+
 /// The agents system's command that opens the transcript at the step that
 /// wrote the message under the point.
 const OPEN_TRANSCRIPT: &str = "open transcript";
@@ -191,6 +216,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
+    // Since the mail was scrolled from its top, sticking the draft there,
+    // an agent wrote, which the user has not seen yet.
+    let mut news = use_signal(|| false);
+    // A thread opens with the point after the draft's last letter.
+    use_hook(move || {
+        let (mut editor, end) = (editor, mailbox.peek().draft(id).len());
+        editor.select(end, end);
+    });
     use_effect(move || {
         let text = editor.text();
         if mailbox.peek().draft(id) != text {
@@ -361,11 +394,37 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             reader.to(shown.key.clone());
         }
     });
+    // An agent's message lands below the draft while the draft is stuck:
+    // it shows `↑ new` until the mail is scrolled back to the top
+    // (`chat.new messages land below the draft`).
+    let mut newest = use_signal(|| None::<String>);
+    use_effect(move || {
+        let opened = opened.read();
+        let Some(last) = opened.as_ref().and_then(|(_, shown, _)| shown.last()) else {
+            return;
+        };
+        let before = newest.peek().clone();
+        if before.as_ref() == Some(&last.key) {
+            return;
+        }
+        newest.set(Some(last.key.clone()));
+        if before.is_some() && !reader.at_top() && last.from != Address::User {
+            news.set(true);
+        }
+    });
+    use_effect(move || {
+        if reader.at_top() && *news.peek() {
+            news.set(false);
+        }
+    });
     // `chat.Thread.open`: brought back into view after news, the thread
     // opens at the draft; otherwise as the reader left it, even when its
     // screen went in between.
     let lefts = use_hook(move || frame.published::<Lefts>());
     let mut viewed = use_signal(|| None::<Viewed>);
+    // Hidden, the page is not laid out and loses its scroll: where the
+    // reader was as it hid, to be back there.
+    let mut hid = use_hook(|| CopyValue::new(None::<Left>));
     use_effect(move || {
         let shown = here.shown();
         let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
@@ -374,6 +433,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let before = *viewed.peek();
         if !shown {
             if let Some(before) = before.filter(|before| before.shown) {
+                hid.set(Some(reader.left()));
                 viewed.set(Some(Viewed {
                     shown: false,
                     ..before
@@ -398,7 +458,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.back(left);
                 }
             }
-            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(before) if !before.shown && before.through != through => {
+                hid.set(None);
+                reader.leave();
+            }
+            Some(before) if !before.shown => {
+                if let Some(left) = hid.write().take() {
+                    reader.back(left);
+                }
+            }
             Some(_) => {}
         }
     });
@@ -428,7 +496,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let open_under = move || -> bool {
         match what_opens() {
             Some(Opens::Reply) => return reply_privately(),
-            Some(Opens::Page(link)) => frame.run_named(OPEN_PAGE, Some(link)),
+            Some(Opens::Page(link)) => open_link(frame, &link),
             Some(Opens::Quote(key, index)) => {
                 let quote = (key.clone(), index);
                 let mut open_quotes = open_quotes;
@@ -511,6 +579,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 true => Keyed::Handled,
                 false => Keyed::Passed,
             };
+        }
+        // `/` or `?` with the point on the draft searches the draft first,
+        // as rho-gui did.
+        if let Key::Character(c) = key.key()
+            && (c == "/" || c == "?")
+            && !ctrl
+            && !alt
+            && reader.point().is_none()
+            && !reader.goto_pending()
+        {
+            search_draft_first(frame, editor, reader, c == "?");
+            return Keyed::Handled;
         }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
@@ -620,6 +700,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    let stuck = !reader.at_top();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -658,8 +740,28 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
-            div { class: "top-left sheet-aligned",
-                span { class: if open.is_some() { "heading slanted" } else { "heading" }, "{name}" }
+            // The draft stays at the top while the mail scrolls below it;
+            // scrolled, it is stuck there under one canopy with the
+            // heading (`design.Draft`, stuck).
+            div { class: if stuck { "canopy stuck" } else { "canopy" },
+                div { class: "sheet",
+                    Editor {
+                        editor,
+                        // Writing a private reply, the caret is there; in
+                        // `NOR` it shows where the point is on the draft.
+                        caret: open.is_none() && (typing || on_draft),
+                        class: match (typing, on_draft) {
+                            (true, _) => "draft here",
+                            (false, true) => "draft here reading",
+                            (false, false) => "draft",
+                        },
+                    }
+                    if stuck && news() {
+                        div { class: "news", "↑ new" }
+                    }
+                }
+            }
+            Heading { title: name.clone(), class: if open.is_some() { "slanted" } else { "" },
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
@@ -675,15 +777,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 },
                 onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
-                    // The draft above the mail, newest first, as rho-gui
+                    // Below the draft, the mail newest first, as rho-gui
                     // reads a thread; what other systems show in the
-                    // thread, such as a push to approve, right below it.
-                    Editor {
-                        editor,
-                        // Writing a private reply, the caret is there.
-                        caret: typing && open.is_none(),
-                        class: if typing || at.is_none() { "draft here" } else { "draft" },
-                    }
+                    // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
@@ -707,6 +803,44 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// `/` (or `?`, `backward`) from the draft, as rho-gui searched from it:
+/// the draft first, the point staying on it, and the mail only when the
+/// draft has no match; `n` and `N` then go on into the mail. Each line
+/// typed searches again from where the draft's caret was as the search
+/// began.
+fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward: bool) {
+    let from = editor.caret();
+    // Whether the draft answers `line`, its match selected when it does.
+    let in_draft = move |line: &str| {
+        let mut editor = editor;
+        editor.select(from, from);
+        !line.is_empty() && editor.search(line, backward).is_some()
+    };
+    let question = if backward { "rsearch:" } else { "search:" };
+    frame.ask(
+        Prompt::new(
+            question,
+            |_| Vec::new(),
+            move |_, line, _| {
+                reader.search(&line, backward);
+                reader.end_search(match in_draft(&line) {
+                    true => SearchEnd::Aside,
+                    false => SearchEnd::OnMatch,
+                });
+            },
+        )
+        .on_typed(move |_, line| match in_draft(line) {
+            true => reader.end_search(SearchEnd::Dropped),
+            false => reader.search(line, backward),
+        })
+        .on_cancel(move |_| {
+            let mut editor = editor;
+            editor.select(from, from);
+            reader.end_search(SearchEnd::Dropped);
+        }),
+    );
 }
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
@@ -1078,5 +1212,31 @@ mod tests {
             opened,
             r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
         );
+    }
+
+    #[test]
+    fn a_link_opens_only_a_web_address_and_says_so_otherwise() {
+        let opens = |href: &str| web_address(href).map(String::from);
+        assert_eq!(
+            opens("https://github.com/o/r/pull/1#x"),
+            Ok("https://github.com/o/r/pull/1#x".to_owned())
+        );
+        assert_eq!(
+            opens("HTTP://Example.com"),
+            Ok("http://example.com/".to_owned())
+        );
+        // `open page` would read these as typed words: a host `b.c` with a
+        // user `mailto`, a host `tel` on port 123, a host `github.com`.
+        assert_eq!(
+            opens("mailto:a@b.c"),
+            Err("nothing opens mailto:a@b.c".to_owned())
+        );
+        assert_eq!(opens("tel:123"), Err("nothing opens tel:123".to_owned()));
+        assert_eq!(
+            opens("github.com/o/r"),
+            Err("nothing opens github.com/o/r".to_owned())
+        );
+        assert_eq!(opens("#fn-1"), Err("nothing opens #fn-1".to_owned()));
+        assert_eq!(opens(""), Err("nothing opens this link".to_owned()));
     }
 }

@@ -43,6 +43,7 @@ use rho_gui_frame::{
     Address, Command, Found, FoundText, FoundThread, Frame, Project, ScreenProps, SearchPoint,
     Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget, WRITE_IDEA,
 };
+pub use thread::open_link;
 
 /// The list of every thread.
 pub const THREADS: &str = "threads";

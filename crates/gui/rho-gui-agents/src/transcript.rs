@@ -25,13 +25,13 @@ use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
     use_screen,
 };
-use rho_gui_reading::{Reader, use_reader};
+use rho_gui_reading::{Left, Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
-use crate::model::Model;
+use crate::model::{Model, Reread};
 use crate::naming::Names;
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
 use crate::visualization::{self, Piece, Visualization};
@@ -178,7 +178,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
         match steps::mail_block(blocks, mail) {
             Some(block) => Some(lines::at_block(&steps, block)),
-            None if landing.read => Some(None),
+            None if landing.reread == Reread::Read => Some(None),
             None => None,
         }
     });
@@ -340,6 +340,20 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         }
     });
 
+    // Hidden, the page is not laid out and loses its scroll; shown again,
+    // it is as the reader left it. Before the landing, which a first
+    // showing goes to instead.
+    let mut hidden = use_hook(|| CopyValue::new(None::<Left>));
+    use_effect(move || {
+        if !here.shown() {
+            if hidden.peek().is_none() {
+                hidden.set(Some(reader.left()));
+            }
+        } else if let Some(left) = hidden.write().take() {
+            reader.back(left);
+        }
+    });
+
     // Where it opens, once it has steps; a message it was opened at, as
     // soon as its step is read.
     use_effect(move || {
@@ -385,8 +399,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
-            div { class: "agents-title",
-                span { class: "title", "{shown.title}" }
+            Heading { title: shown.title.clone(),
                 for words in shown.context.iter() {
                     span { class: "context", "{words}" }
                 }
@@ -403,6 +416,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
             div { class: "agents-scroll",
                 onmounted: move |event| reader.scroller(event.data()),
+                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "agents-column",
                     if let Some(brief) = &shown.brief {
                         div { class: "agents-brief",

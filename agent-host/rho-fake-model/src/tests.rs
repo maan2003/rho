@@ -137,6 +137,58 @@ async fn anthropic_stream_has_native_sse_events_and_real_error_body() {
 }
 
 #[tokio::test]
+async fn a_scripted_reply_is_the_words_of_the_answer_on_both_providers() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let reply = "## Heading\n\nFirst paragraph.\n\nSecond paragraph.";
+    let mut config = FakeModelConfig::seeded(11);
+    config.scenario = Scenario::ClarifyingQuestion;
+    config.reply = Some(reply.to_owned());
+    let server = FakeModel::start(config).await.unwrap();
+    let client = reqwest::Client::new();
+    let body = client
+        .post(format!("{}/v1/messages", server.anthropic_base_url()))
+        .json(&json!({
+            "model":"claude-test","stream":true,
+            "messages":[{"role":"user","content":"hello"}],
+            "tools":[{"name":"exec","input_schema":{"type":"object"}}]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let said = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .filter_map(|event| event["delta"]["text"].as_str().map(str::to_owned))
+        .collect::<String>();
+    assert_eq!(said, reply);
+
+    let events = openai_events(
+        &client,
+        &server,
+        json!({"model":"gpt-test","tools":[{"type":"custom","name":"exec"}],"input":[{"role":"user","content":"[#57 tide@lab] Plot it"}]}),
+    )
+    .await;
+    let code = events
+        .iter()
+        .find_map(|event| {
+            (event["type"] == "response.output_item.done"
+                && event["item"]["type"] == "custom_tool_call")
+                .then(|| event["item"]["input"].as_str())
+                .flatten()
+        })
+        .unwrap();
+    assert!(
+        code.starts_with(&format!("chat.send({reply:?}, \"message\", thread=57)")),
+        "{code}"
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn rate_limit_scenario_uses_provider_http_errors_and_retry_after() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::Client::new();
