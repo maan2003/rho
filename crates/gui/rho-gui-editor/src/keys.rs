@@ -637,12 +637,16 @@ impl Core {
                 _ => return,
             },
         };
+        // The shell could not read the clipboard's text
+        let Some(text) = &paste.text else {
+            return;
+        };
         let response = match put {
-            Some((put, count)) => self.put(put, count, &paste.text),
+            Some((put, count)) => self.put(put, count, text),
             None if self.read_only => return,
             None => self
                 .editor
-                .handle_input(&mut self.cx, EditorInput::Paste(paste.text.clone())),
+                .handle_input(&mut self.cx, EditorInput::Paste(text.clone())),
         };
         self.answered(&response);
     }

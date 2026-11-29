@@ -136,8 +136,12 @@ impl Widget for Grid {
                     return;
                 }
                 live.paste = None;
+                // The shell could not read the clipboard's text
+                let Some(text) = &paste.text else {
+                    return;
+                };
                 live.viewport.show_live();
-                live.send(TermClientFrame::Paste(paste.text.clone()));
+                live.send(TermClientFrame::Paste(text.clone()));
                 crate::place::repaint(self.generation);
             }
             UiEvent::Wheel(wheel) => self.wheel(wheel),
