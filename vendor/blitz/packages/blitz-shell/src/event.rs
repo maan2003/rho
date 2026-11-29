@@ -19,6 +19,7 @@ pub enum BlitzShellEvent {
     },
     RequestClipboardText {
         window_id: WindowId,
+        request: blitz_traits::shell::ClipboardRequest,
     },
     Poll {
         window_id: WindowId,
