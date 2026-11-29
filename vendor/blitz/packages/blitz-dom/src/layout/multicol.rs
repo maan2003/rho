@@ -53,6 +53,29 @@
 //! that one column, or fewer than the box holds, would show whole. It is a
 //! custom property because Stylo parses only standard ones.
 //!
+//! # rho's overhang
+//!
+//! A rho extension, `--rho-column-overhang: <widest>` (a number of columns, at
+//! least 1) on a multicol container: an `img` wider than a column, up to
+//! `widest` columns, keeps its width instead of being shrunk to the column. It
+//! starts at its column's left edge and hangs into the next column, whose
+//! lines beside it start a gap to its right; the lines below it, and the boxes
+//! of the next column above it, have the whole column. A wider image alone in
+//! its block goes across the columns as a `column-span: all` child does (one
+//! among words is shrunk). One that cannot hang (in the last column, or one
+//! column only, across a column break, beside a spanner, or with the columns'
+//! content having floats of its own) is shrunk to the column, as without the
+//! property: it stays by its words, which a spanner would move to the top of
+//! the next page.
+//!
+//! The image takes room in the flow of the next column as a left float of its
+//! overhang's width, seeded into the container's block formatting context
+//! before its content is laid out. Where it lands depends on the column
+//! breaks, which depend on the lines it shortens, so the flow is laid out again
+//! until the floats are where the images are, a few rounds at most; an image
+//! still moving after that is shrunk. Lines beside a float stay Knuth–Plass
+//! breaks, given the width of each line ahead.
+//!
 //! Everything that maps a box to the screen goes through [`MulticolLayout`]:
 //! paint, hit testing, `absolute_position` and client rects, and so focus and
 //! scroll-into-view, see a box in a later column where its column box shows it.
@@ -80,6 +103,8 @@ use taffy::{
     AvailableSpace, CoreStyle as _, LayoutBlockContainer as _, LayoutPartialTree as _,
     MaybeResolve as _, NodeId, ResolveOrZero as _, RunMode, compute_block_layout,
 };
+
+use markup5ever::local_name;
 
 use crate::layout::LayoutPassState;
 use crate::node::NodeData;
@@ -259,6 +284,9 @@ pub(crate) struct MulticolParams {
     font_size: f32,
     /// The floor of `--rho-column-strip`, when the container is a rho strip.
     strip_floor: Option<f32>,
+    /// `--rho-column-overhang`: how many column widths wide an image hangs
+    /// into the next column at most.
+    overhang: Option<f32>,
 }
 
 /// A place where a column may end (`end`) and the next one begin (`next`).
@@ -288,6 +316,91 @@ struct SpannerInFlow {
 }
 
 const EPS: f32 = 0.01;
+
+/// A multicol container's flow while it is laid out (see
+/// [`LayoutPassState::multicol_flow`]).
+pub(crate) struct FlowInLayout {
+    container: DomNodeId,
+    /// The width of a page of columns, across which spanners are laid out.
+    page_width: f32,
+    /// The container's children that span its columns.
+    spanners: Vec<DomNodeId>,
+    /// Its hanging images, with `--rho-column-overhang`.
+    overhang: Option<Overhang>,
+}
+
+/// The images of a flow laid out wider than their column, to hang into the
+/// next one (see the module docs).
+struct Overhang {
+    /// How much wider an image's containing block is without columns: a
+    /// page's width less a column's.
+    widening: f32,
+    /// The widest an image hangs: `--rho-column-overhang` columns.
+    widest: f32,
+    /// Images kept in their column, as they cannot hang where they are.
+    kept: Vec<DomNodeId>,
+    /// The images laid out hanging, with their width.
+    hung: Vec<(DomNodeId, f32)>,
+    /// The boxes laid out, not taken from a cache, since the container's
+    /// layout started.
+    laid_out: Vec<DomNodeId>,
+}
+
+/// Where an image hanging out of its column pushes the next column's content
+/// aside: a band of the flow whose content starts `width` in from the
+/// column's edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exclusion {
+    /// Top of the band in the flow (container border-box coordinates).
+    pub top: f32,
+    /// Bottom of the band in the flow.
+    pub bottom: f32,
+    /// From the column's edge to the image's right edge plus the column gap.
+    pub width: f32,
+}
+
+/// What a multicol container's flow was last laid out with that the cached
+/// layouts of its boxes hold: its next layout starts from it and lays these
+/// boxes out again.
+#[derive(Debug, Clone, Default)]
+pub struct Hanging {
+    /// Where hanging images pushed content aside.
+    pub exclusions: Vec<Exclusion>,
+    /// The boxes beside an exclusion and the images, hanging or kept in their
+    /// column, whose cached layouts (and their ancestors') depend on them.
+    pub marked: Vec<DomNodeId>,
+}
+
+/// How many times a flow is laid out again for where its images hang before
+/// they are kept in their columns.
+const MAX_HANG_ROUNDS: usize = 4;
+
+impl Exclusion {
+    /// Whether `self` pushes the same content aside as `other`, give or take
+    /// rounding.
+    fn matches(&self, other: &Self) -> bool {
+        (self.top - other.top).abs() <= EDGE_SLOP
+            && (self.bottom - other.bottom).abs() <= EDGE_SLOP
+            && (self.width - other.width).abs() <= EDGE_SLOP
+    }
+}
+
+/// Whether two sets of exclusions push the same content aside.
+fn same_exclusions(a: &[Exclusion], b: &[Exclusion]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b))
+}
+
+/// The top of the first exclusion in one of `a` and `b` and not the other:
+/// the flow is the same above it.
+fn first_moved(a: &[Exclusion], b: &[Exclusion]) -> f32 {
+    let unmatched = |of: &[Exclusion], in_: &[Exclusion]| {
+        (of.iter())
+            .filter(|e| !in_.iter().any(|o| o.matches(e)))
+            .map(|e| e.top)
+            .fold(f32::INFINITY, f32::min)
+    };
+    unmatched(a, b).min(unmatched(b, a))
+}
 
 impl LayoutPassState<'_> {
     pub(crate) fn multicol_params(&self, node_id: NodeId) -> Option<MulticolParams> {
@@ -331,18 +444,22 @@ impl LayoutPassState<'_> {
         };
         // rho's strip (see the module docs), a custom property as Stylo has no
         // property of its own for it.
-        let strip_floor = styles
-            .custom_properties()
-            .get_for_cssom(&style::Atom::from("rho-column-strip"))
-            .and_then(|value| value.as_universal())
-            .and_then(|value| value.css.trim().parse::<f32>().ok())
-            .filter(|floor| (0.0..=1.0).contains(floor));
+        let number = |name: &str| {
+            styles
+                .custom_properties()
+                .get_for_cssom(&style::Atom::from(name))
+                .and_then(|value| value.as_universal())
+                .and_then(|value| value.css.trim().parse::<f32>().ok())
+        };
+        let strip_floor = number("rho-column-strip").filter(|floor| (0.0..=1.0).contains(floor));
+        let overhang = number("rho-column-overhang").filter(|ratio| *ratio >= 1.0);
         Some(MulticolParams {
             width,
             count,
             gap,
             font_size,
             strip_floor,
+            overhang,
         })
     }
 
@@ -442,6 +559,17 @@ impl LayoutPassState<'_> {
             });
         }
 
+        // The boxes whose cached layouts hold the hanging images of the last
+        // layout, and the boxes beside them, are laid out again.
+        let previous = self.nodes[dom_id]
+            .element_data_mut()
+            .and_then(|el| el.hanging.take());
+        if let Some(previous) = &previous {
+            for &id in &previous.marked {
+                self.clear_caches_up_to(id, dom_id);
+            }
+        }
+
         let max_height = style_max_height.map(|h| (h - pb_h).max(0.0));
         // A rho strip whose content fits its max height laid out as an ordinary
         // block, at the box's own width, is that block.
@@ -476,11 +604,18 @@ impl LayoutPassState<'_> {
             }
         }
 
-        let spanner_ids = self.spanning_children(dom_id);
+        let mut spanner_ids = self.spanning_children(dom_id);
+        let overhang = params.overhang.filter(|_| cfg!(feature = "floats"));
+        let widest = overhang.map(|ratio| ratio * column_width);
+        if let Some(widest) = widest {
+            self.add_spanning_images(dom_id, page_width, widest, &mut spanner_ids);
+        }
 
         // Lay the content out once, as one column of the used column width.
         // Spanners are laid out across a page right away (see
-        // `spanner_inputs`), so that they are laid out once.
+        // `spanner_inputs`), so that they are laid out once. With hanging
+        // images, the flow is laid out again as long as where they push the
+        // next column's content aside moves (see `hang_exclusions`).
         let mut flow_inputs = inputs;
         flow_inputs.run_mode = RunMode::PerformLayout;
         flow_inputs.known_dimensions = taffy::Size {
@@ -491,83 +626,143 @@ impl LayoutPassState<'_> {
             width: AvailableSpace::Definite(column_width + pb_w),
             height: AvailableSpace::MaxContent,
         };
-        let outer_spanners = std::mem::replace(
-            &mut self.multicol_spanners,
-            (!spanner_ids.is_empty()).then_some((dom_id, page_width)),
-        );
-        let flow_output = compute_block_layout(self, node_id, flow_inputs, None);
-        self.multicol_spanners = outer_spanners;
+        let mut exclusions = previous.map(|p| p.exclusions).unwrap_or_default();
+        if overhang.is_none() {
+            exclusions.clear();
+        }
+        let mut kept: Vec<DomNodeId> = Vec::new();
+        let mut laid_out: Vec<DomNodeId> = Vec::new();
+        // The images laid out hanging in any round: a later round takes the
+        // boxes above where the flow changed from the cache.
+        let mut hung: Vec<(DomNodeId, f32)> = Vec::new();
+        let mut rounds = 0;
+        let (flow_output, flow_end, spanners, columns, hanging) = loop {
+            rounds += 1;
+            let flow = FlowInLayout {
+                container: dom_id,
+                page_width,
+                spanners: spanner_ids.clone(),
+                overhang: widest.map(|widest| Overhang {
+                    widening: page_width - column_width,
+                    widest,
+                    kept: kept.clone(),
+                    hung: std::mem::take(&mut hung),
+                    laid_out: std::mem::take(&mut laid_out),
+                }),
+            };
+            let outer_flow = self.multicol_flow.replace(flow);
+            let (flow_output, content_floats) =
+                self.lay_out_flow(node_id, flow_inputs, &exclusions, pb);
+            let flow = std::mem::replace(&mut self.multicol_flow, outer_flow)
+                .expect("the flow's state is kept while it is laid out");
 
-        let mut breaks = Vec::new();
-        let mut atoms = Vec::new();
-        let flow_end = self
-            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut atoms)
-            .max(pb.top);
-        breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
+            let mut breaks = Vec::new();
+            let mut atoms = Vec::new();
+            let flow_end = self
+                .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut atoms)
+                .max(pb.top);
+            breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
 
-        let spanners: Vec<SpannerInFlow> = spanner_ids
-            .iter()
-            .map(|&child| {
-                let layout = self.nodes[child].unrounded_layout();
-                SpannerInFlow {
-                    node: child,
-                    flow_start: layout.location.y - layout.margin.top,
-                    flow_end: layout.location.y + layout.size.height + layout.margin.bottom,
-                    border_end: layout.location.y + layout.size.height,
-                    height: layout.size.height + layout.margin.top + layout.margin.bottom,
-                    margin_top: layout.margin.top,
-                }
-            })
-            .collect();
-
-        let (content_height, segments, placements) = match definite_height {
-            Some(h) => {
-                let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
-                let (segments, placements) = fragment_pages(&flow, h, page_columns, &spanners, gap);
-                (h, segments, placements)
-            }
-            None => match strip {
-                Some((floor, max)) => {
-                    let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
-                    let (at_max, _) = fragment_pages(&flow, max, page_columns, &spanners, gap);
-                    let columns = at_max.last().map_or(1, |s| s.column + 1);
-                    // Two columns are balanced, as tall as the content needs.
-                    let balanced = (columns <= 2)
-                        .then(|| {
-                            balance_rows(&breaks, &atoms, pb.top, flow_end, columns, &spanners)
-                        })
-                        .filter(|balanced| balanced.0 <= max + EPS);
-                    balanced.unwrap_or_else(|| {
-                        balance_overflow(&flow, max, floor, page_columns, &spanners, gap)
-                    })
-                }
-                None => {
-                    let balanced =
-                        balance_rows(&breaks, &atoms, pb.top, flow_end, page_columns, &spanners);
-                    match max_height {
-                        // Balanced columns taller than the max height are as tall as it,
-                        // and the rest of the content overflows into more columns, as
-                        // with a definite height.
-                        Some(max) if balanced.0 > max => {
-                            let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
-                            let (segments, placements) =
-                                fragment_pages(&flow, max, page_columns, &spanners, gap);
-                            (max, segments, placements)
-                        }
-                        _ => balanced,
-                    }
-                }
-            },
-        };
-        // A page that holds a spanner is as wide as the page, whatever its
-        // columns show.
-        let column_count = segments.last().map_or(1, |s: &Segment| s.column + 1).max(
-            placements
+            let spanners: Vec<SpannerInFlow> = spanner_ids
                 .iter()
-                .map(|&(_, page, _)| (page + 1) * page_columns)
-                .max()
-                .unwrap_or(0),
-        );
+                .map(|&child| {
+                    let layout = self.nodes[child].unrounded_layout();
+                    SpannerInFlow {
+                        node: child,
+                        flow_start: layout.location.y - layout.margin.top,
+                        flow_end: layout.location.y + layout.size.height + layout.margin.bottom,
+                        border_end: layout.location.y + layout.size.height,
+                        height: layout.size.height + layout.margin.top + layout.margin.bottom,
+                        margin_top: layout.margin.top,
+                    }
+                })
+                .collect();
+            let columns = place_columns(
+                &breaks,
+                &atoms,
+                pb.top,
+                flow_end,
+                &spanners,
+                ColumnHeight {
+                    definite: definite_height,
+                    strip,
+                    max: max_height,
+                },
+                page_columns,
+                gap,
+            );
+
+            let Some(overhang) = flow.overhang else {
+                break (flow_output, flow_end, spanners, columns, None);
+            };
+            laid_out = overhang.laid_out;
+            hung = overhang.hung;
+            hung.retain(|(image, _)| !kept.contains(image));
+            let hung_images: Vec<DomNodeId> = hung.iter().map(|&(image, _)| image).collect();
+            // Floats in the content would be placed among the exclusions,
+            // which only hold where nothing else floats: no image hangs.
+            let keep = if content_floats {
+                hung_images.clone()
+            } else if rounds > MAX_HANG_ROUNDS {
+                // Where an image hangs keeps moving: it stays in its column.
+                hung_images.clone()
+            } else {
+                Vec::new()
+            };
+            let geometry = ColumnGeometry {
+                column_width,
+                gap,
+                page_width,
+                origin: pb.left,
+                segments: &columns.1,
+                placements: &columns.2,
+                spanners: &spanners,
+                column_count: column_count_of(&columns.1, &columns.2, page_columns),
+            };
+            let (wanted, cannot_hang) = if keep.is_empty() {
+                self.hang_exclusions(dom_id, &hung, &geometry)
+            } else {
+                (Vec::new(), keep)
+            };
+            if !cannot_hang.is_empty() {
+                // The images kept in their column are narrower: the flow
+                // below the first of them moves.
+                let top = (cannot_hang.iter())
+                    .map(|&image| self.flow_rect(image, dom_id).top)
+                    .fold(f32::INFINITY, f32::min);
+                self.clear_flow_caches_below(dom_id, top);
+                kept.extend(cannot_hang);
+                continue;
+            }
+            if same_exclusions(&wanted, &exclusions) {
+                // A box beside an exclusion is laid out beside it in this
+                // container's layout, not taken from a cache from before it.
+                let beside = self.boxes_beside(dom_id, &exclusions);
+                let laid_out_now: std::collections::HashSet<DomNodeId> =
+                    laid_out.iter().copied().collect();
+                let stale: Vec<DomNodeId> = (beside.iter().copied())
+                    .filter(|id| !laid_out_now.contains(id))
+                    .collect();
+                if stale.is_empty() {
+                    let mut marked = beside;
+                    marked.extend(hung_images);
+                    marked.extend(kept);
+                    let hanging = Hanging { exclusions, marked };
+                    break (flow_output, flow_end, spanners, columns, Some(hanging));
+                }
+                for id in stale {
+                    self.clear_caches_up_to(id, dom_id);
+                }
+                continue;
+            }
+            self.clear_flow_caches_below(dom_id, first_moved(&wanted, &exclusions));
+            exclusions = wanted;
+        };
+        if let Some(el) = self.nodes[dom_id].element_data_mut() {
+            el.hanging = hanging.map(Box::new);
+        }
+        let (content_height, segments, placements) = columns;
+        let column_count = column_count_of(&segments, &placements, page_columns);
 
         if inputs.run_mode == RunMode::PerformLayout {
             for &(index, page, y) in &placements {
@@ -634,15 +829,16 @@ impl LayoutPassState<'_> {
     /// The inputs with which a block container lays out `node_id` when it is a
     /// spanner of the multicol container whose flow is being laid out: it is
     /// sized against a page of columns, not against the column (see
-    /// [`LayoutPassState::multicol_spanners`]). `None` for any other child.
+    /// [`LayoutPassState::multicol_flow`]). `None` for any other child.
     pub(crate) fn spanner_inputs(
         &self,
         node_id: NodeId,
         mut inputs: taffy::LayoutInput,
     ) -> Option<taffy::LayoutInput> {
-        let (container, page_width) = self.multicol_spanners?;
+        let flow = self.multicol_flow.as_ref()?;
+        let (container, page_width) = (flow.container, flow.page_width);
         let node = &self.nodes[dom_node_id(node_id)];
-        if node.layout_parent.get() != Some(container) || !is_spanner(node) {
+        if node.layout_parent.get() != Some(container) || !flow.spanners.contains(&node.id) {
             return None;
         }
         let style = self.get_block_child_style(node_id);
@@ -776,6 +972,443 @@ impl LayoutPassState<'_> {
     }
 }
 
+/// The column geometry [`LayoutPassState::hang_exclusions`] places hanging
+/// images in.
+struct ColumnGeometry<'a> {
+    column_width: f32,
+    gap: f32,
+    page_width: f32,
+    /// The left edge of the content box, from the border box's.
+    origin: f32,
+    segments: &'a [Segment],
+    placements: &'a [(usize, usize, f32)],
+    spanners: &'a [SpannerInFlow],
+    column_count: usize,
+}
+
+impl ColumnGeometry<'_> {
+    fn column_x(&self, column: usize) -> f32 {
+        column as f32 * (self.column_width + self.gap)
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// The inputs an image in a multicol flow with `--rho-column-overhang` is
+    /// laid out with: as wide as without columns (its containing block widened
+    /// to a page of them) where that is wider than its column and at most the
+    /// overhang's columns wide, which then hangs into the next column; the
+    /// inputs it came with otherwise.
+    pub(crate) fn hanging_image_inputs(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::LayoutInput,
+    ) -> taffy::LayoutInput {
+        let Some(flow) = &self.multicol_flow else {
+            return inputs;
+        };
+        let Some(overhang) = &flow.overhang else {
+            return inputs;
+        };
+        let dom_id = dom_node_id(node_id);
+        let (Some(containing_width), taffy::Size { width: None, height: None }) =
+            (inputs.parent_size.width, inputs.known_dimensions)
+        else {
+            return inputs;
+        };
+        if !self.nodes[dom_id].data.is_element_with_tag_name(&local_name!("img"))
+            || overhang.kept.contains(&dom_id)
+            || !self.flows_through_columns(dom_id, flow)
+        {
+            return inputs;
+        }
+        let (widening, widest) = (overhang.widening, overhang.widest);
+        let wide_basis = containing_width + widening;
+        let mut wide = inputs;
+        wide.run_mode = RunMode::ComputeSize;
+        wide.axis = taffy::RequestedAxis::Both;
+        wide.parent_size.width = Some(wide_basis);
+        wide.available_space.width = AvailableSpace::Definite(wide_basis);
+        let size = taffy::compute_cached_layout(self, node_id, wide, |tree, node_id, inputs| {
+            tree.compute_child_layout_internal(node_id, inputs, None)
+        })
+        .size;
+        let width = size.width;
+        if width <= containing_width + EPS || width > widest + EPS {
+            return inputs;
+        }
+        if let Some(overhang) = self
+            .multicol_flow
+            .as_mut()
+            .and_then(|flow| flow.overhang.as_mut())
+            && !overhang.hung.iter().any(|&(image, _)| image == dom_id)
+        {
+            overhang.hung.push((dom_id, width));
+        }
+        let mut hanging = inputs;
+        hanging.known_dimensions = taffy::Size {
+            width: Some(width),
+            height: Some(size.height),
+        };
+        hanging
+    }
+
+    /// Notes that `node_id` is laid out (not taken from a cache) in the flow
+    /// of a multicol container with hanging images.
+    pub(crate) fn note_laid_out(&mut self, node_id: NodeId, inputs: &taffy::LayoutInput) {
+        if inputs.run_mode == RunMode::PerformLayout
+            && let Some(overhang) = self
+                .multicol_flow
+                .as_mut()
+                .and_then(|flow| flow.overhang.as_mut())
+        {
+            overhang.laid_out.push(dom_node_id(node_id));
+        }
+    }
+
+    /// Whether `dom_id` is in `flow`'s columns as a box of its own: its
+    /// containing blocks up to the container are blocks of the flow or inline
+    /// boxes in one, none a spanner or a box kept whole.
+    fn flows_through_columns(&self, dom_id: DomNodeId, flow: &FlowInLayout) -> bool {
+        let mut ancestor = self.nodes[dom_id].layout_parent.get();
+        while let Some(id) = ancestor {
+            if id == flow.container {
+                return true;
+            }
+            let node = &self.nodes[id];
+            let inline_box = node.primary_styles().is_some_and(|s| {
+                let display = s.get_box().display;
+                display.outside() == style::values::specified::box_::DisplayOutside::Inline
+                    && display.inside() == style::values::specified::box_::DisplayInside::Flow
+            });
+            if flow.spanners.contains(&id) || (!inline_box && is_monolithic(node)) {
+                return false;
+            }
+            ancestor = node.layout_parent.get();
+        }
+        false
+    }
+
+    /// Adds to `spanners`, in flow order, the children of `container` that
+    /// hold nothing but an image wider than `widest` without columns: it spans
+    /// the columns, as wide as a page of them allows.
+    fn add_spanning_images(
+        &mut self,
+        container: DomNodeId,
+        page_width: f32,
+        widest: f32,
+        spanners: &mut Vec<DomNodeId>,
+    ) {
+        let children = self.nodes[container].layout_children.borrow().clone();
+        let Some(children) = children else {
+            return;
+        };
+        let mut added = false;
+        for child in children {
+            if spanners.contains(&child) {
+                continue;
+            }
+            let Some(image) = self.lone_image(child) else {
+                continue;
+            };
+            let parent = Some(page_width);
+            let resolve = crate::layout::resolve_calc_value;
+            let margin = self
+                .get_block_child_style(taffy_node_id(child))
+                .margin()
+                .resolve_or_zero(parent, resolve);
+            let style = self.get_core_container_style(taffy_node_id(child));
+            let insets = style.padding().resolve_or_zero(parent, resolve)
+                + style.border().resolve_or_zero(parent, resolve);
+            drop(style);
+            let basis =
+                (page_width - margin.left - margin.right - insets.left - insets.right).max(0.0);
+            let inputs = taffy::LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                parent_size: taffy::Size {
+                    width: Some(basis),
+                    height: None,
+                },
+                available_space: taffy::Size {
+                    width: AvailableSpace::Definite(basis),
+                    height: AvailableSpace::MaxContent,
+                },
+                ..taffy::LayoutInput::HIDDEN
+            };
+            let width = taffy::compute_cached_layout(
+                self,
+                taffy_node_id(image),
+                inputs,
+                |tree, node_id, inputs| tree.compute_child_layout_internal(node_id, inputs, None),
+            )
+            .size
+            .width;
+            if width > widest + EPS {
+                spanners.push(child);
+                added = true;
+            }
+        }
+        if added {
+            let children = self.nodes[container].layout_children.borrow();
+            let order = |id: &DomNodeId| {
+                (children.as_ref())
+                    .and_then(|c| c.iter().position(|c| c == id))
+                    .unwrap_or(usize::MAX)
+            };
+            spanners.sort_by_key(order);
+        }
+    }
+
+    /// The image `dom_id` holds and nothing else but whitespace, if it is a
+    /// block that does.
+    fn lone_image(&self, dom_id: DomNodeId) -> Option<DomNodeId> {
+        let node = &self.nodes[dom_id];
+        if !matches!(node.taffy_display(), taffy::Display::Block)
+            || node.taffy_position().is_out_of_flow()
+            || is_spanner(node)
+        {
+            return None;
+        }
+        let mut image = None;
+        for &child in &node.children {
+            let child_node = &self.nodes[child];
+            match &child_node.data {
+                NodeData::Text(_) if child_node.is_whitespace_node() => {}
+                NodeData::Comment { .. } => {}
+                NodeData::Element(el) if image.is_none() && el.name.local == local_name!("img") => {
+                    image = Some(child);
+                }
+                _ => return None,
+            }
+        }
+        image
+    }
+
+    /// Lays the flow out, in a block formatting context in which `exclusions`
+    /// are placed first as left floats. Returns the output and whether the
+    /// content placed floats of its own.
+    fn lay_out_flow(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::LayoutInput,
+        exclusions: &[Exclusion],
+        pb: taffy::Rect<f32>,
+    ) -> (taffy::LayoutOutput, bool) {
+        #[cfg(feature = "floats")]
+        if self
+            .multicol_flow
+            .as_ref()
+            .is_some_and(|flow| flow.overhang.is_some())
+        {
+            let mut bfc = taffy::BlockFormattingContext::new();
+            let mut ctx = bfc.root_block_context();
+            let width = inputs.known_dimensions.width.unwrap_or(0.0);
+            ctx.set_width(width);
+            ctx.apply_content_box_inset(taffy::FloatInsets::new(pb.left, pb.right));
+            for (index, exclusion) in exclusions.iter().enumerate() {
+                let size = taffy::Size {
+                    width: exclusion.width,
+                    height: exclusion.bottom - exclusion.top,
+                };
+                let placed = ctx.place_floated_box(
+                    u64::MAX - index as u64,
+                    size,
+                    exclusion.top,
+                    taffy::FloatDirection::Left,
+                    taffy::Clear::None,
+                    false,
+                );
+                debug_assert!((placed.y - exclusion.top).abs() <= EPS, "{placed:?} {exclusion:?}");
+            }
+            let mark = ctx.float_mark();
+            let output = compute_block_layout(self, node_id, inputs, Some(&mut ctx));
+            let content_floats = ctx.floats_placed_since(mark).next().is_some();
+            return (output, content_floats);
+        }
+        let _ = (exclusions, pb);
+        (compute_block_layout(self, node_id, inputs, None), false)
+    }
+
+    /// Where each image in `hung` pushes the content of the column after its
+    /// own aside, in the flow: the part of that column beside the image, from
+    /// the column's edge to the image's right edge plus the gap. Also returns
+    /// the images that cannot hang where they are: in the last column, cut by
+    /// a column's end, or hanging over a spanner.
+    fn hang_exclusions(
+        &self,
+        container: DomNodeId,
+        hung: &[(DomNodeId, f32)],
+        geometry: &ColumnGeometry,
+    ) -> (Vec<Exclusion>, Vec<DomNodeId>) {
+        let mut exclusions = Vec::new();
+        let mut cannot_hang = Vec::new();
+        for &(image, _) in hung {
+            let rect = self.flow_rect(image, container);
+            let Some(segment) = geometry.segments.iter().find(|s| {
+                s.start - EDGE_SLOP <= rect.top
+                    && rect.top < s.end
+                    && rect.bottom <= s.end + EDGE_SLOP
+            }) else {
+                cannot_hang.push(image);
+                continue;
+            };
+            let column = segment.column;
+            let left = geometry.column_x(column) + rect.left - geometry.origin;
+            let right = left + (rect.right - rect.left);
+            let next_x = geometry.column_x(column + 1);
+            if right <= next_x - geometry.gap + EPS {
+                // It stays in its column.
+                continue;
+            }
+            let top = segment.top + rect.top - segment.start;
+            let bottom = top + (rect.bottom - rect.top);
+            let over_spanner = geometry.placements.iter().any(|&(index, page, y)| {
+                let spanner = &geometry.spanners[index];
+                let x = page as f32 * (geometry.page_width + geometry.gap);
+                let width = self.nodes[spanner.node].unrounded_layout().size.width;
+                x < right && x + width > left && y < bottom && y + spanner.height > top
+            });
+            if column + 1 >= geometry.column_count || over_spanner {
+                cannot_hang.push(image);
+                continue;
+            }
+            let width = right - (next_x - geometry.gap);
+            let next_column = geometry.segments.iter().enumerate();
+            for (index, next) in next_column.filter(|(_, s)| s.column == column + 1) {
+                // The flow after a segment that a later one shows is not
+                // pushed aside; past the end of the flow's last, the lines
+                // that pushing it aside adds are.
+                let shown = match geometry.segments.get(index + 1) {
+                    Some(_) => next.end - next.start,
+                    None => f32::INFINITY,
+                };
+                if next.top >= bottom || next.top + shown <= top {
+                    continue;
+                }
+                let from = (top - next.top).max(0.0);
+                let to = (bottom - next.top).min(shown);
+                exclusions.push(Exclusion {
+                    top: next.start + from,
+                    bottom: next.start + to,
+                    width,
+                });
+            }
+        }
+        exclusions.sort_by(|a, b| a.top.total_cmp(&b.top));
+        (exclusions, cannot_hang)
+    }
+
+    /// The border box of `dom_id` in the flow of `container` (its border-box
+    /// coordinates).
+    fn flow_rect(&self, dom_id: DomNodeId, container: DomNodeId) -> taffy::Rect<f32> {
+        let layout = self.nodes[dom_id].unrounded_layout();
+        let (mut x, mut y) = (layout.location.x, layout.location.y);
+        let mut ancestor = self.nodes[dom_id].layout_parent.get();
+        while let Some(id) = ancestor.filter(|&id| id != container) {
+            let location = self.nodes[id].unrounded_layout().location;
+            x += location.x;
+            y += location.y;
+            ancestor = self.nodes[id].layout_parent.get();
+        }
+        taffy::Rect {
+            left: x,
+            right: x + layout.size.width,
+            top: y,
+            bottom: y + layout.size.height,
+        }
+    }
+
+    /// Drops the cached layouts of the boxes in `container`'s flow that reach
+    /// below `y`, so that they are laid out again where the flow below `y`
+    /// changes.
+    fn clear_flow_caches_below(&mut self, container: DomNodeId, y: f32) {
+        if y.is_finite() {
+            self.clear_caches_below(container, 0.0, y);
+        }
+    }
+
+    fn clear_caches_below(&mut self, dom_id: DomNodeId, offset: f32, y: f32) {
+        let children = self.nodes[dom_id].layout_children.borrow().clone();
+        for child in children.into_iter().flatten() {
+            let node = &self.nodes[child];
+            if matches!(node.taffy_display(), taffy::Display::None)
+                || node.taffy_position().is_out_of_flow()
+            {
+                continue;
+            }
+            let layout = node.unrounded_layout();
+            let top = offset + layout.location.y;
+            if top + layout.size.height < y - EDGE_SLOP {
+                continue;
+            }
+            let leaf = is_monolithic(node)
+                || node
+                    .element_data()
+                    .is_some_and(|el| el.inline_layout_data.is_some());
+            self.nodes[child].clear_layout_cache();
+            if !leaf {
+                self.clear_caches_below(child, top, y);
+            }
+        }
+    }
+
+    /// Drops the cached layouts of `dom_id` and its ancestors below
+    /// `container`.
+    fn clear_caches_up_to(&mut self, dom_id: DomNodeId, container: DomNodeId) {
+        let mut node = Some(dom_id);
+        while let Some(id) = node.filter(|&id| id != container) {
+            let Some(n) = self.nodes.get_mut(id) else {
+                return;
+            };
+            n.clear_layout_cache();
+            node = n.layout_parent.get();
+        }
+    }
+
+    /// The boxes of `container`'s flow whose lines or content an exclusion
+    /// pushes aside: the inline formatting contexts and boxes kept whole that
+    /// reach into one.
+    fn boxes_beside(&self, container: DomNodeId, exclusions: &[Exclusion]) -> Vec<DomNodeId> {
+        let mut beside = Vec::new();
+        if !exclusions.is_empty() {
+            self.collect_beside(container, 0.0, exclusions, &mut beside);
+        }
+        beside
+    }
+
+    fn collect_beside(
+        &self,
+        dom_id: DomNodeId,
+        offset: f32,
+        exclusions: &[Exclusion],
+        beside: &mut Vec<DomNodeId>,
+    ) {
+        let children = self.nodes[dom_id].layout_children.borrow();
+        for &child in children.iter().flatten() {
+            let node = &self.nodes[child];
+            if matches!(node.taffy_display(), taffy::Display::None)
+                || node.taffy_position().is_out_of_flow()
+            {
+                continue;
+            }
+            let layout = node.unrounded_layout();
+            let top = offset + layout.location.y;
+            let bottom = top + layout.size.height;
+            if !exclusions.iter().any(|e| e.top < bottom && e.bottom > top) {
+                continue;
+            }
+            let leaf = is_monolithic(node)
+                || node
+                    .element_data()
+                    .is_some_and(|el| el.inline_layout_data.is_some());
+            if leaf {
+                beside.push(child);
+            } else {
+                self.collect_beside(child, top, exclusions, beside);
+            }
+        }
+    }
+}
+
 /// Whether `node` is an in-flow `column-span: all` box (when its parent is a
 /// multicol container, it spans the columns).
 fn is_spanner(node: &crate::node::Node) -> bool {
@@ -890,6 +1523,82 @@ impl<'a> Flow<'a> {
             None => (start, start),
         }
     }
+}
+
+/// How tall a multicol container's columns may be: a definite height, a rho
+/// strip's floor and max height, or a max height.
+#[derive(Clone, Copy)]
+struct ColumnHeight {
+    definite: Option<f32>,
+    strip: Option<(f32, f32)>,
+    max: Option<f32>,
+}
+
+/// Places the flow in columns: returns the content height, the segments and,
+/// for each spanner, `(spanner index, page, y)`.
+#[allow(clippy::too_many_arguments)]
+fn place_columns(
+    breaks: &[Break],
+    atoms: &[Atom],
+    start: f32,
+    end: f32,
+    spanners: &[SpannerInFlow],
+    height: ColumnHeight,
+    page_columns: usize,
+    gap: f32,
+) -> (f32, Vec<Segment>, Vec<(usize, usize, f32)>) {
+    match height.definite {
+        Some(h) => {
+            let flow = Flow::new(breaks, atoms, start, end);
+            let (segments, placements) = fragment_pages(&flow, h, page_columns, spanners, gap);
+            (h, segments, placements)
+        }
+        None => match height.strip {
+            Some((floor, max)) => {
+                let flow = Flow::new(breaks, atoms, start, end);
+                let (at_max, _) = fragment_pages(&flow, max, page_columns, spanners, gap);
+                let columns = at_max.last().map_or(1, |s| s.column + 1);
+                // Two columns are balanced, as tall as the content needs.
+                let balanced = (columns <= 2)
+                    .then(|| balance_rows(breaks, atoms, start, end, columns, spanners))
+                    .filter(|balanced| balanced.0 <= max + EPS);
+                balanced.unwrap_or_else(|| {
+                    balance_overflow(&flow, max, floor, page_columns, spanners, gap)
+                })
+            }
+            None => {
+                let balanced = balance_rows(breaks, atoms, start, end, page_columns, spanners);
+                match height.max {
+                    // Balanced columns taller than the max height are as tall as it,
+                    // and the rest of the content overflows into more columns, as
+                    // with a definite height.
+                    Some(max) if balanced.0 > max => {
+                        let flow = Flow::new(breaks, atoms, start, end);
+                        let (segments, placements) =
+                            fragment_pages(&flow, max, page_columns, spanners, gap);
+                        (max, segments, placements)
+                    }
+                    _ => balanced,
+                }
+            }
+        },
+    }
+}
+
+/// The number of column boxes: as many as show content, and a page's worth
+/// across a page that holds a spanner, whatever its columns show.
+fn column_count_of(
+    segments: &[Segment],
+    placements: &[(usize, usize, f32)],
+    page_columns: usize,
+) -> usize {
+    segments.last().map_or(1, |s| s.column + 1).max(
+        placements
+            .iter()
+            .map(|&(_, page, _)| (page + 1) * page_columns)
+            .max()
+            .unwrap_or(0),
+    )
 }
 
 /// Splits the flow into columns of `column_height`, ending each column at the

@@ -95,6 +95,10 @@ pub struct ElementData {
     /// Column boxes of a multi-column container (see `layout::multicol`)
     pub multicol: Option<Box<crate::layout::multicol::MulticolLayout>>,
 
+    /// What a multi-column container's flow was last laid out with for its
+    /// hanging images (see `layout::multicol`)
+    pub hanging: Option<Box<crate::layout::multicol::Hanging>>,
+
     /// The element's template contents (\<template\> elements only)
     pub template_contents: Option<NodeId>,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
@@ -350,6 +354,7 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             multicol: None,
+            hanging: None,
             template_contents: self.template_contents,
 
             // Runtime state: reset to defaults.
@@ -465,6 +470,7 @@ impl ElementData {
             inline_layout_data: None,
             list_item_data: None,
             multicol: None,
+            hanging: None,
             special_data: SpecialElementData::None,
             template_contents: None,
             background_images: ThinVec::new(),
