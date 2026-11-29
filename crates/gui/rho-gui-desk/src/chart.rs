@@ -115,6 +115,9 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
     // Switching picture or window happens in place: one chart screen.
     let chart = use_signal(|| first);
     let pending = use_signal(|| None::<char>);
+    // The height left under the words, and a row's, as laid out.
+    let mut room = use_signal(|| 0.0_f64);
+    let mut row = use_signal(|| 0.0_f64);
     // The words, a line each, and what they summarise, as of what the
     // hosts answered.
     let shown = use_memo(move || shown(desk, chart()));
@@ -200,8 +203,14 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
     let chart = chart();
     let at = at();
     let shown = shown.read();
+    // The picture takes whole rows of what the words leave, as rho-gui's
+    // did: it was a block in an editor, which gives a block whole lines.
+    let height = match (room(), row()) {
+        (room, row) if room > 0.0 && row > 0.0 => Some((room / row).floor() * row),
+        _ => None,
+    };
     let picture = match &*shown.summary {
-        Ok(summary) if summary.has_picture() => Some(picture(summary)),
+        Ok(summary) if summary.has_picture() => Some(picture(summary, height)),
         _ => None,
     };
     rsx! {
@@ -220,8 +229,24 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                         picked: index == at,
                     }
                 }
-                if let Some(picture) = picture {
-                    {picture}
+                div {
+                    class: "room",
+                    onresize: move |event: Event<ResizeData>| {
+                        if let Ok(size) = event.get_content_box_size() {
+                            room.set(size.height);
+                        }
+                    },
+                    div {
+                        class: "row",
+                        onresize: move |event: Event<ResizeData>| {
+                            if let Ok(size) = event.get_content_box_size() {
+                                row.set(size.height);
+                            }
+                        },
+                    }
+                    if let Some(picture) = picture {
+                        {picture}
+                    }
                 }
             }
         }
@@ -333,12 +358,17 @@ fn Line(text: String, color: Option<String>, picked: bool) -> Element {
 }
 
 /// The picture: values down the left, the chart, and the days under it.
-fn picture(summary: &Summary) -> Element {
+/// The picture of `summary`, `height` tall once the room for it is
+/// measured.
+fn picture(summary: &Summary, height: Option<f64>) -> Element {
     let (labels, midnights, marks) = marks(summary);
     let widget = CustomWidgetAttr::new(Picture::new(marks));
     let days = day_labels(&midnights);
+    let style = height
+        .map(|height| format!("height: {height}px"))
+        .unwrap_or_default();
     rsx! {
-        div { class: "picture",
+        div { class: "picture", style,
             div { class: "values",
                 for label in labels {
                     div { "{label}" }
@@ -567,8 +597,11 @@ const CSS: &str = r#"
 /* The line the point is on, as an editor's current line. */
 .chart .line.picked { background: oklch(24.5% 0.018 150); }
 .chart .line .cursor { background: var(--keys-in-motion); color: var(--reading-surface); }
+/* What the words leave: the picture takes its whole rows. */
+.chart .room { flex: 1 1 0; min-height: 0; position: relative; }
+.chart .room .row { position: absolute; top: 0; left: 0; width: 0; height: var(--row); }
 .chart .picture {
-  flex: 1 1 0; min-height: 242px; display: flex; padding: 0 8px 4px;
+  height: 100%; min-height: 242px; display: flex; padding: 0 8px 4px; box-sizing: border-box;
   font-size: 11px; line-height: 14px; color: var(--quiet);
 }
 .chart .values {
