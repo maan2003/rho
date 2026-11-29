@@ -153,6 +153,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     });
     let here = use_here();
     let mode = here.mode;
+    // An island holds the focus: in `INS` the keys are its own.
+    let in_island = use_context_provider(|| InIsland(Signal::new(false))).0;
     // `>`: the lines go in above the line the draft's caret is on, which
     // stays where it was in its text, beneath them.
     let reader = use_reader(Some(Callback::new(move |quote: Quote| {
@@ -263,6 +265,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
+        if now == Mode::Insert && in_island() {
+            return Keyed::Passed;
+        }
         // Writing a private reply: what is typed before its editor
         // has the keys goes in all the same, and nothing is sent.
         if now == Mode::Insert && private.peek().is_some() {
@@ -372,7 +377,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         };
     };
     let at = selected();
-    let typing = (here.mode)() == Mode::Insert;
+    // Writing in the draft or a private reply, not in an island.
+    let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
     let open = *private.read();
     let attention = frame.attention();
@@ -596,11 +602,28 @@ fn Words(text: String) -> Element {
     }
 }
 
-/// An `html` block, run sandboxed off the window's thread.
+/// Whether an island holds the focus, as its focus and blur events say.
+#[derive(Clone, Copy)]
+struct InIsland(Signal<bool>);
+
+/// An `html` block, run sandboxed off the window's thread. Focused, by a
+/// click or a pick, it takes the keys in `INS`, until `escape` gives them
+/// back to the thread.
 #[component]
 fn Mock(block: HtmlBlock) -> Element {
     let island = use_island(move || block.clone());
-    rsx! { Island { island } }
+    let InIsland(mut in_island) = use_context::<InIsland>();
+    let mut mode = use_here().mode;
+    rsx! {
+        Island {
+            island,
+            onfocus: move |_| {
+                in_island.set(true);
+                mode.set(Mode::Insert);
+            },
+            onblur: move |_| in_island.set(false),
+        }
+    }
 }
 
 impl Tail {
