@@ -4,7 +4,7 @@
 //! the frame; [`make`] is what the binary lists.
 //!
 //! The model is [`rho_agents_client`]'s, fed by every host's agents
-//! session ([`model`]). The directory is published at the root as
+//! session (`model`). The directory is published at the root as
 //! `Signal<AgentMap>`, and what waits for the user as
 //! `Signal<rho_chat::git::GitAsks>`, and each host's account and quota
 //! as `Signal<rho_agents_client::quota::Quotas>`, for the systems that

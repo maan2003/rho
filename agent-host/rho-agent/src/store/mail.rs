@@ -2,9 +2,9 @@
 //! one, and the indexes folded from it in the commit of every append.
 //!
 //! The log holds a forest of messages. Each message keeps its parent now
-//! ([`PARENT`]) and each parent its children ([`CHILDREN`]), so a thread is
+//! (`PARENT`) and each parent its children (`CHILDREN`), so a thread is
 //! read as a range and a move rewrites two rows. Membership is explicit per
-//! thread ([`MEMBERS`]) and read up the chain of parents: the nearest
+//! thread (`MEMBERS`) and read up the chain of parents: the nearest
 //! record for an agent decides, so a join on a root is a bot in a channel
 //! and a leave on a subthread cuts that branch. The project's words to the
 //! user are readable in their thread but never delivered to agents. The

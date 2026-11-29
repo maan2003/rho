@@ -11,7 +11,6 @@ use anyrender_svg::usvg;
 use dioxus_native::prelude::*;
 use dioxus_native::{CustomWidgetAttr, Widget};
 use kurbo::Affine;
-use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_types::AgentId;
 
 use crate::model::Model;
@@ -214,15 +213,7 @@ pub fn Visualization(agent: AgentId, id: String, rows: u32) -> Element {
     let mut state = use_signal(|| State::Loading);
     // Fetched once the host is online, and again only after a failure
     // the host has since come back from.
-    let online = use_memo(move || {
-        let Some(host) = model.map.read().host_of_agent(agent) else {
-            return false;
-        };
-        frame
-            .hosts()
-            .iter()
-            .any(|view| view.id == host && view.status == HostStatus::Online)
-    });
+    let online = use_memo(move || model.online(frame, agent));
     let mut asked = use_signal(|| false);
     use_effect(move || {
         if !online() {

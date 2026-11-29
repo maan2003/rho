@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
-use rho_agent_types::Address;
+use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
@@ -57,6 +57,7 @@ use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
+pub(crate) mod flashes;
 
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
@@ -189,9 +190,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // system names them by their codes, as for a host not attached.
     let frame = use_frame();
     let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
+    // The agents whose earlier flashes are shown in their places.
+    let open_flashes = use_signal(HashSet::<AgentId>::new);
     let opened = use_memo(move || {
         let mailbox = mailbox.read();
-        match agents {
+        let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
                 view::thread(&mailbox, id, &|host, agent| {
@@ -201,7 +204,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 })
             }
             None => view::thread(&mailbox, id, &|_, _| None),
-        }
+        };
+        let open = open_flashes.read();
+        opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
     });
     // The project it is in, beside its name.
     let project = use_memo(move || {
@@ -335,6 +340,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .find(|note| reply_region(*note) == key)?;
                 Some((at, note))
             })
+    };
+    // The agent whose fold line of earlier flashes the point is on.
+    let on_earlier = move || -> Option<AgentId> {
+        let key = reader.point()?;
+        flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
     };
     // The message under the cursor, its words, and the private reply
     // under it the point is on.
@@ -493,6 +503,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if on_reply().is_some() {
             return Some(Opens::Reply);
         }
+        if let Some(agent) = on_earlier() {
+            return Some(Opens::Flashes(agent));
+        }
         let key = reader.point()?;
         if let Some(link) = reader.link() {
             return Some(Opens::Page(link));
@@ -515,6 +528,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     open.insert(quote);
                 }
                 reader.to_enclosed(key, QUOTE, index);
+            }
+            Some(Opens::Flashes(agent)) => {
+                let mut open_flashes = open_flashes;
+                let mut open = open_flashes.write();
+                if !open.remove(&agent) {
+                    open.insert(agent);
+                }
+                reader.to(flashes::earlier_region(agent));
             }
             Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
             None => return false,
@@ -712,6 +733,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let reply_at = on_reply();
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
     let stuck = !reader.at_top();
+    let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -799,6 +821,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
                                 reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
+                                earlier_at: !typing
+                                    && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
                                 // A tap on a reply writes in it.
                                 edit: move |(message, note)| {
@@ -908,6 +932,8 @@ fn MessageView(
     replies: Vec<Reply>,
     /// The reply the point is on.
     reply_at: Option<NoteId>,
+    /// The point is on the fold line of earlier flashes under it.
+    earlier_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -942,6 +968,11 @@ fn MessageView(
         ),
         (selected, " selected"),
         (sending && slow(), " slow"),
+        (shown.flash.is_some(), " flash"),
+        (
+            shown.flash.is_some_and(|flash| flash.earlier.is_some()),
+            " folds",
+        ),
         (strip(), " has-strip"),
     ] {
         if on {
@@ -978,6 +1009,9 @@ fn MessageView(
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }
+        }
+        if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
+            flashes::EarlierLine { agent, earlier, selected: earlier_at }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {

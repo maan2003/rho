@@ -6,8 +6,8 @@
 //! the disk copy a client starts from ([`cache`]), what the user wrote
 //! that no host has taken yet ([`outbox`]), the session that carries a
 //! host's log in ([`stream`]), what the window calls each project
-//! ([`names`]), what an agent's work is called ([`work`]), and what the mail claims of the user's attention
-//! ([`cards`]). Nothing here draws.
+//! ([`names`]), what an agent's work is called ([`work`]), and what the mail
+//! claims of the user's attention ([`cards`]). Nothing here draws.
 
 pub mod protocol;
 

@@ -16,7 +16,7 @@ does:
 
 A page is never a dealable `deal.Card`; `space` never offers `done`, `mute`, `snooze`, `approve`, or `deny` for a page.
 
-A link in a message is drawn underlined, in the accent colour. Closing a page closes its tab. A tab no screen shows, such as one the browser restored on its own, is closed after ten minutes. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
+A link in a message is drawn underlined, in the accent colour. A page the window restores at start shows in `NOR`, so keys typed after a restart reach no site. Closing a page closes its tab. A tab no screen shows, such as one the browser restored on its own, is closed after ten minutes. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
 rejected:
 - dedicated `ctrl-shift-f9` / `ctrl-shift-f10` / `ctrl-shift-f11` bindings for back, forward, and close · 2026-11-26 · replaced by `window.raw places share one dual-escape model`
 
