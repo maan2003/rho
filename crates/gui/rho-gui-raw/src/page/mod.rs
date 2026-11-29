@@ -11,8 +11,9 @@
 //!
 //! The browser runs on this device, not on a host: it holds the user's
 //! logins. Its state is [`Browsing`], published at the root for every page
-//! screen. Closing a page's screen closes its tab; a tab no screen shows
-//! is closed after [`rho_browser::pages::GRACE`].
+//! screen. Closing a page closes its tab; a tab no screen shows is closed
+//! after [`rho_browser::pages::GRACE`]. The window going away closes none:
+//! the pages it restores at start are still there.
 
 mod view;
 
@@ -285,10 +286,15 @@ impl Browsing {
         }
     }
 
-    /// The screen over `page` went: the user closed the page, so its tab
-    /// closes with it.
+    /// The screen over `page` went. Its tab closes only when the user
+    /// closed the page: a screen also goes when the window does, or when
+    /// the page falls behind the places the frame keeps, and either way
+    /// the page is still one of the user's places.
     fn hidden(&self, page: PageId) {
         self.browser.borrow_mut().hide(page);
+        if self.frame.recent().contains(&page.address()) {
+            return;
+        }
         if self.pages.borrow_mut().hide(page) {
             self.close_tab(page);
         }

@@ -7,8 +7,9 @@
 //! message, with Helix's motions, selections, `/` search and `y`; `>`
 //! quotes the lines selected in one message into the draft. `i`, `a`, `r`
 //! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back. On a link, `enter` opens it as a page
-//! instead.
+//! `escape` gives the keys back; `A`, `I`, `o` and `O` are the draft's
+//! Helix keys, and `u` and `U` undo and redo it with the point on it. On a
+//! link, `enter` opens it as a page instead.
 //!
 //! An `html` block runs as an island. `gf` labels the targets of the
 //! islands in view, as rho-browser's hints do; typing a label clicks its
@@ -44,7 +45,7 @@ use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
-use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
+use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
     SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
@@ -70,6 +71,13 @@ const STRIP_FROM: f64 = 20.0 * 24.0;
 /// Whether a message taller than [`STRIP_FROM`] reads as a strip of
 /// columns. Off until rho's look takes it.
 const STRIP: bool = false;
+
+/// How many of a thread's newest messages it opens with: more than a
+/// window holds.
+const FIRST_MOUNTED: usize = 24;
+
+/// How many more messages each frame after the first mounts.
+const MOUNT_CHUNK: usize = 48;
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -376,6 +384,57 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         _ => false,
     };
+    // How many of the newest messages are in the page. A long thread
+    // opened fresh mounts a window's worth and the rest a chunk a frame
+    // after, so opening it does not lay out the whole mail at once; one
+    // opened to land somewhere, or to be read where it was left, mounts
+    // them all, since the point goes among them.
+    let mut mounted = use_signal(move || {
+        let left = frame
+            .published::<Lefts>()
+            .is_some_and(|lefts| lefts.0.peek().contains_key(&id));
+        match here.at.peek().is_some() || left {
+            true => usize::MAX,
+            false => FIRST_MOUNTED,
+        }
+    });
+    use_effect(move || {
+        let count = opened
+            .read()
+            .as_ref()
+            .map_or(0, |(_, shown, _)| shown.len());
+        let now = mounted();
+        if now >= count {
+            return;
+        }
+        // Made on the runtime: a tokio timer needs one to exist. It most
+        // often fires after this frame is drawn, the window's thread being
+        // busy drawing it.
+        let frame_drawn = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+        spawn(async move {
+            let _ = frame_drawn.await;
+            let next = now.saturating_add(MOUNT_CHUNK);
+            if *mounted.peek() < next {
+                mounted.set(next);
+            }
+        });
+    });
+    // Mounts every message, and holds the reader's next act until the
+    // oldest, the last to mount, is laid out.
+    let mount_all = move || {
+        let mut mounted = mounted;
+        if *mounted.peek() == usize::MAX {
+            return;
+        }
+        mounted.set(usize::MAX);
+        if let Some((_, shown, _)) = opened.peek().as_ref()
+            && let Some(oldest) = shown.first()
+        {
+            reader.await_region(oldest.key.clone());
+        }
+    };
     // Opened for a private reply under one of its messages (from
     // `Notes`), or a line `Places` found in one: the point lands on that
     // message. A line found in the draft opens the thread as it was.
@@ -401,6 +460,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .iter()
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
+            mount_all();
             reader.to(shown.key.clone());
         }
     });
@@ -465,6 +525,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some((seen, left)) = left()
                     && seen == through
                 {
+                    mount_all();
                     reader.back(left);
                 }
             }
@@ -474,10 +535,21 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
+                    mount_all();
                     reader.back(left);
                 }
             }
             Some(_) => {}
+        }
+    });
+    // Mail that lands or grows above the window, scrolled, leaves the
+    // window on what it showed (`chat.new messages land below the
+    // draft`).
+    use_effect(move || {
+        opened.read();
+        let shown = viewed.peek().is_some_and(|viewed| viewed.shown);
+        if shown && !reader.at_top() {
+            reader.hold();
         }
     });
     use_drop(move || {
@@ -553,6 +625,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
+        // A key that reaches across the whole thread mounts all of it
+        // first, so it never sees only the newest messages.
+        if now == Mode::Normal
+            && !ctrl
+            && !alt
+            && let Key::Character(c) = key.key()
+            && ["G", "g", "/", "?", "n", "N", "*"].contains(&c.as_str())
+        {
+            mount_all();
+        }
         if now == Mode::Insert && in_island() {
             return Keyed::Passed;
         }
@@ -613,6 +695,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             search_draft_first(frame, editor, reader, c == "?");
             return Keyed::Handled;
         }
+        // `gg` goes to the draft's first letter, as rho-gui's did.
+        if reader.goto_pending() && key.key() == Key::Character("g".into()) && !ctrl && !alt {
+            editor.select(0, 0);
+        }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
         if reader.key(key) == Keyed::Handled {
@@ -620,6 +706,30 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
+            // The draft's own Helix keys (`chat.Draft` edit and undo): from
+            // a message, the editing ones write at the draft's end as `i`
+            // does; `u` and `U` undo only with the point on the draft.
+            Key::Character(c)
+                if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O" | "u" | "U") =>
+            {
+                if reader.point().is_some() {
+                    if c == "u" || c == "U" {
+                        return Keyed::Passed;
+                    }
+                    reader.leave();
+                    let end = editor.text().len();
+                    editor.select(end, end);
+                }
+                return match editor.normal_key(key) {
+                    NormalKey::Insert => {
+                        mode.set(Mode::Insert);
+                        editor.focus();
+                        Keyed::Handled
+                    }
+                    NormalKey::Handled => Keyed::Handled,
+                    NormalKey::Passed => Keyed::Passed,
+                };
+            }
             Key::Named(NamedKey::Enter) => {
                 // Anywhere nothing opens, `enter` writes in the draft.
                 if open_under() {
@@ -706,6 +816,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
     });
 
+    // A tap on a reply writes in it. One callback for every message, so a
+    // message whose words did not change is not drawn again.
+    let edit = use_callback(move |(message, note): (ThreadId, NoteId)| {
+        if let Some(typing) = typed_notes {
+            tail.open(frame, typing, mode, message, Some(note));
+        }
+    });
     let opened = opened.read();
     let Some((name, shown, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
@@ -721,7 +838,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
-    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    // Under a prompt the keys are the prompt's, and the draft shows no
+    // point, as rho-gui's unfocused editor did.
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
     let stuck = !reader.at_top();
     let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.
@@ -804,7 +923,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
-                        for (index, message) in shown.iter().enumerate().rev() {
+                        for (index, message) in shown.iter().enumerate().rev().take(mounted()) {
                             MessageView {
                                 key: "{message.key}",
                                 shown: message.clone(),
@@ -814,12 +933,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 earlier_at: !typing
                                     && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
-                                // A tap on a reply writes in it.
-                                edit: move |(message, note)| {
-                                    if let Some(typing) = typed_notes {
-                                        tail.open(frame, typing, mode, message, Some(note));
-                                    }
-                                },
+                                edit,
                             }
                         }
                     }

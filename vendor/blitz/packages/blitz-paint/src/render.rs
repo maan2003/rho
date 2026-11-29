@@ -18,12 +18,12 @@ use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
-use crate::text::{Backdrop, DrawTextContext, TextPaintOptions};
+use crate::text::{Backdrop, DrawTextContext, OverflowCut, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
-    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
-    TextNodeData,
+    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextBrush,
+    TextInputData, TextLayout, TextNodeData,
 };
 use blitz_dom::{BaseDocument, ElementData, Node, NodeId, TextHighlight, local_name};
 use blitz_traits::devtools::DevtoolSettings;
@@ -751,9 +751,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_sub_document(scene);
                                 cx.draw_input(scene);
                                 cx.draw_text_input_text(scene, content_position);
+                                // The ends of the lines that `text-overflow` cuts are hidden, and
+                                // its marker drawn in the gap, before the boxes painted over the text
+                                let block = node.text_overflow_block();
+                                let clips_inline_axis = match block == node.id {
+                                    true => clipped_axes.x,
+                                    false => {
+                                        let block = &self.dom.as_ref().tree()[block];
+                                        block.primary_styles().is_some_and(|styles| {
+                                            self.clipped_axes(block, &styles).x
+                                        })
+                                    }
+                                };
+                                let text_overflow =
+                                    cx.text_overflow(content_position, clips_inline_axis);
+                                if let Some(text_overflow) = &text_overflow {
+                                    text_overflow.push_clip_layer(scene);
+                                }
                                 cx.draw_inline_layout(scene, content_position);
+                                if let Some(text_overflow) = &text_overflow {
+                                    scene.pop_layer();
+                                    cx.draw_text_overflow_markers(scene, text_overflow);
+                                }
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                let hidden_boxes = text_overflow
+                                    .iter()
+                                    .flat_map(|text_overflow| &text_overflow.cuts)
+                                    .flat_map(|cut| &cut.hidden_boxes)
+                                    .copied()
+                                    .collect::<Vec<_>>();
+                                cx.draw_children(
+                                    scene,
+                                    cx.transform,
+                                    child_clip_rect,
+                                    &hidden_boxes,
+                                );
                             },
                         );
 
@@ -901,6 +933,31 @@ struct ElementCx<'dom, 'a> {
     custom_widget_scene: Option<&'a Scene>,
 }
 
+/// The lines of an inline root that `text-overflow` cuts (see [`crate::text::overflow_cuts`]),
+/// with the transform of its inline layout and the marker drawn at each cut.
+struct TextOverflow<'a> {
+    transform: Affine,
+    /// The box of the inline layout's lines, reaching to the end edge at least.
+    bounds: Rect,
+    marker: &'a parley::Layout<TextBrush>,
+    cuts: Vec<OverflowCut>,
+}
+
+impl TextOverflow<'_> {
+    /// Hides the text each cut line has past its cut: the clip keeps everything but a band over
+    /// each cut line's box, from its cut rightwards.
+    fn push_clip_layer(&self, scene: &mut impl PaintScene) {
+        // Far enough out to keep ink that strays from the lines
+        const FAR: f64 = 1e4;
+        let outer = self.bounds.inflate(FAR, FAR);
+        let mut clip = outer.to_path(0.1);
+        for cut in &self.cuts {
+            clip.extend(Rect::new(cut.x, cut.top, outer.x1, cut.bottom).path_elements(0.1));
+        }
+        scene.push_clip_layer(Fill::EvenOdd, self.transform, &clip);
+    }
+}
+
 /// Converts parley BoundingBox into peniko Rect
 fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
     peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
@@ -1035,6 +1092,81 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Where the lines of the inline layout start, given the content box at `pos`.
+    fn inline_layout_transform(&self, text_layout: &TextLayout, pos: Point) -> Affine {
+        // Text keeps its unrounded position; only box edges are snapped to whole pixels.
+        let subpixel_offset = text_layout.content_box_subpixel_offset;
+        let pos = Point {
+            x: pos.x + subpixel_offset.x as f64,
+            y: pos.y + subpixel_offset.y as f64 + text_layout.block_offset as f64,
+        };
+        self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale))
+    }
+
+    /// The lines of this inline root that overflow the end edge of its content box and that
+    /// `text-overflow` cuts, if it has a marker and its block container clips overflow in the
+    /// inline axis. The edge is the visible one, so scrolling moves the cut.
+    fn text_overflow(&self, pos: Point, clips_inline_axis: bool) -> Option<TextOverflow<'_>> {
+        if !clips_inline_axis || !self.node.flags.is_inline_root() {
+            return None;
+        }
+        let text_layout = self.element.inline_layout_data.as_deref()?;
+        let marker = text_layout.overflow_marker.as_deref()?;
+        let layout = self.node.unrounded_layout();
+        let content_width = layout.size.width
+            - layout.padding.left
+            - layout.padding.right
+            - layout.border.left
+            - layout.border.right;
+        let block = &self.context.dom.tree()[self.node.text_overflow_block()];
+        let end = (block.scroll_offset().x as f32 + content_width) * self.scale as f32;
+        let cuts = crate::text::overflow_cuts(&text_layout.layout, end, marker.width());
+        if cuts.is_empty() {
+            return None;
+        }
+        let lines = &text_layout.layout;
+        Some(TextOverflow {
+            transform: self.inline_layout_transform(text_layout, pos),
+            bounds: Rect::new(
+                0.0,
+                0.0,
+                lines.full_width().max(end) as f64,
+                lines.height() as f64,
+            ),
+            marker,
+            cuts,
+        })
+    }
+
+    fn draw_text_overflow_markers(
+        &self,
+        scene: &mut impl PaintScene,
+        text_overflow: &TextOverflow,
+    ) {
+        let marker_baseline = text_overflow
+            .marker
+            .lines()
+            .next()
+            .map_or(0.0, |line| line.metrics().baseline as f64);
+        let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+        for cut in &text_overflow.cuts {
+            crate::text::stroke_text(
+                scene,
+                text_overflow.marker.lines(),
+                self.context.dom,
+                text_overflow.transform
+                    * Affine::translate((cut.x, cut.baseline - marker_baseline)),
+                TextPaintOptions {
+                    scale: self.scale,
+                    brush_override: None,
+                    backdrop: Backdrop::Ancestors,
+                },
+                self.node.id,
+                &mut draw_text_context,
+            );
+        }
+    }
+
     fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
         if self.node.flags.is_inline_root() {
             let text_layout = self.element
@@ -1043,15 +1175,7 @@ impl ElementCx<'_, '_> {
                 .unwrap_or_else(|| {
                     panic!("Tried to render node marked as inline root that does not have an inline layout: {:?}", self.node);
                 });
-
-            // Text keeps its unrounded position; only box edges are snapped to whole pixels.
-            let subpixel_offset = text_layout.content_box_subpixel_offset;
-            let pos = Point {
-                x: pos.x + subpixel_offset.x as f64,
-                y: pos.y + subpixel_offset.y as f64 + text_layout.block_offset as f64,
-            };
-            let transform =
-                self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+            let transform = self.inline_layout_transform(text_layout, pos);
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
@@ -1286,11 +1410,13 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Paints the children but those in `hidden`, the inline boxes that `text-overflow` hides.
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        hidden: &[NodeId],
     ) {
         // Negative z_index hoisted nodes
 
@@ -1324,6 +1450,7 @@ impl ElementCx<'_, '_> {
                 y: -self.initial_y,
             }) * parent_style_transform;
             let in_columns = |child: &Node| columns.shows_in_columns(self.node.id, child);
+            let shown_in_columns = |child: &Node| in_columns(child) && !hidden.contains(&child.id);
             for segment in &columns.segments {
                 let rect = columns.segment_rect(segment);
                 let clip = Rect::new(
@@ -1346,16 +1473,18 @@ impl ElementCx<'_, '_> {
                     translation.y as f64 * s,
                 ));
                 scene.push_clip_layer(Fill::NonZero, parent_style_transform, &clip);
-                self.draw_regular_children(scene, transform, segment_clip_rect, &in_columns);
+                self.draw_regular_children(scene, transform, segment_clip_rect, &shown_in_columns);
                 scene.pop_layer();
             }
             // Spanners, and boxes positioned against the container, are not in
             // the flow.
             self.draw_regular_children(scene, parent_style_transform, clip_rect, &|child| {
-                !in_columns(child)
+                !in_columns(child) && !hidden.contains(&child.id)
             });
         } else {
-            self.draw_regular_children(scene, parent_style_transform, clip_rect, &|_| true);
+            self.draw_regular_children(scene, parent_style_transform, clip_rect, &|child| {
+                !hidden.contains(&child.id)
+            });
         }
 
         // Positive z_index hoisted nodes
