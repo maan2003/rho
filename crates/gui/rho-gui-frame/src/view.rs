@@ -393,6 +393,9 @@ mod tests {
         }
 
         fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
+            if *address == Address::new("blank", "counted") {
+                return Some(CountedScreen);
+            }
             match *address == Address::new("blank", "busy") {
                 true => Some(BusyScreen),
                 false => Some(BlankScreen),
@@ -480,6 +483,35 @@ mod tests {
         rsx! { div {} }
     }
 
+    /// What the counted screen's memo and effect read.
+    #[derive(Clone, Copy)]
+    struct Source(Signal<u32>);
+
+    thread_local! {
+        /// How often the counted screen's memo and effect ran, and what
+        /// its memo last gave.
+        static COUNTED: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+
+    #[allow(non_snake_case)]
+    fn CountedScreen(_: ScreenProps) -> Element {
+        let Source(source) = use_context::<Source>();
+        let memo = crate::use_shown_memo(move || {
+            let (runs, effects, last) = COUNTED.get();
+            COUNTED.set((runs + 1, effects, last));
+            source() * 10
+        });
+        crate::use_shown_effect(move || {
+            let _ = source();
+            let (runs, effects, last) = COUNTED.get();
+            COUNTED.set((runs, effects + 1, last));
+        });
+        let value = memo();
+        let (runs, effects, _) = COUNTED.get();
+        COUNTED.set((runs, effects, value));
+        rsx! { div { "{value}" } }
+    }
+
     /// A key as the window gets it.
     struct Pressed(Key);
 
@@ -533,6 +565,7 @@ mod tests {
             theme: Theme::OkSolarP3,
         });
         use_context_provider(|| Busy(Signal::new(false)));
+        use_context_provider(|| Source(Signal::new(0)));
         rsx! { super::FrameView {} }
     }
 
@@ -571,6 +604,42 @@ mod tests {
             let here = frame.here_of(&thread).expect("the place is kept");
             assert!(here.shown());
         });
+    }
+
+    /// A kept screen's shown memo and effect do nothing while another
+    /// is in view, however often what they read changes, and catch up
+    /// once when it comes back.
+    #[test]
+    fn a_hidden_screen_runs_its_shown_memo_and_effect_only_when_back() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let Source(mut source) = dom.in_scope(ScopeId::APP, consume_context);
+        let counted = Address::new("blank", "counted");
+        // Every task and effect the change woke, then the render.
+        let settle = |dom: &mut VirtualDom| {
+            for _ in 0..4 {
+                dom.process_events();
+                dom.render_immediate_to_vec();
+            }
+        };
+        COUNTED.set((0, 0, 0));
+        dom.in_runtime(|| frame.open(counted.clone()));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (1, 1, 0), "made once, the effect run once");
+        dom.in_runtime(|| source.set(1));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (2, 2, 10), "in view, both follow");
+        dom.in_runtime(|| frame.open(Address::new("blank", "b")));
+        settle(&mut dom);
+        for value in 2..6 {
+            dom.in_runtime(|| source.set(value));
+            settle(&mut dom);
+        }
+        assert_eq!(COUNTED.get(), (2, 2, 10), "hidden, neither ran");
+        dom.in_runtime(|| frame.open(counted.clone()));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (3, 3, 50), "back in view, each ran once");
     }
 
     /// A place restored at start has not been opened; opening it, or
