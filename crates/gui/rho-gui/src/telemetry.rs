@@ -416,6 +416,10 @@ struct FrameRecord {
     latency_ms: Option<f64>,
     /// Styles and layout.
     resolve_ms: f64,
+    /// Of `resolve_ms`, restyling.
+    style_ms: f64,
+    /// Of `resolve_ms`, box construction and layout.
+    layout_ms: f64,
     paint_ms: f64,
     /// A hidden window, or a document waiting on a resource, only resolves.
     painted: bool,
@@ -465,6 +469,8 @@ fn frame_record(frame: &FrameTiming, started: Instant) -> FrameRecord {
             .requested
             .map(|requested| ms(frame.end.saturating_duration_since(requested))),
         resolve_ms: ms(frame.resolved.saturating_duration_since(frame.start)),
+        style_ms: ms(frame.resolve.style),
+        layout_ms: ms(frame.resolve.layout),
         paint_ms: ms(frame.end.saturating_duration_since(frame.resolved)),
         painted: frame.painted,
     }
@@ -489,6 +495,8 @@ struct FrameProfile {
     over_16ms: usize,
     latency_ms: Distribution,
     resolve_ms: Distribution,
+    style_ms: Distribution,
+    layout_ms: Distribution,
     paint_ms: Distribution,
     frames: Vec<FrameRecord>,
 }
@@ -514,6 +522,8 @@ fn frame_profile(frames: &[FrameTiming], started: Instant) -> FrameProfile {
             .count(),
         latency_ms: distribution(records.iter().filter_map(|frame| frame.latency_ms)),
         resolve_ms: distribution(records.iter().map(|frame| frame.resolve_ms)),
+        style_ms: distribution(records.iter().map(|frame| frame.style_ms)),
+        layout_ms: distribution(records.iter().map(|frame| frame.layout_ms)),
         paint_ms: distribution(records.iter().map(|frame| frame.paint_ms)),
         frames: records,
     }
@@ -651,6 +661,8 @@ fn upload(frame: Frame) {
 
 #[cfg(test)]
 mod tests {
+    use blitz_shell::timing::ResolveTiming;
+
     use super::*;
 
     fn at(start: Instant, ms: u64) -> Instant {
@@ -664,6 +676,10 @@ mod tests {
             requested: Some(at(t, 100)),
             start: at(t, 104),
             resolved: at(t, 110),
+            resolve: ResolveTiming {
+                style: Duration::from_millis(2),
+                layout: Duration::from_millis(3),
+            },
             end: at(t, 113),
             painted: true,
         };
@@ -673,6 +689,8 @@ mod tests {
                 at_ms: 104.0,
                 latency_ms: Some(13.0),
                 resolve_ms: 6.0,
+                style_ms: 2.0,
+                layout_ms: 3.0,
                 paint_ms: 3.0,
                 painted: true,
             }
@@ -687,6 +705,7 @@ mod tests {
                 requested: None,
                 start: at(t, 10),
                 resolved: at(t, 12),
+                resolve: ResolveTiming::default(),
                 end: at(t, 15),
                 painted: true,
             },
@@ -694,6 +713,7 @@ mod tests {
                 requested: Some(at(t, 20)),
                 start: at(t, 30),
                 resolved: at(t, 31),
+                resolve: ResolveTiming::default(),
                 end: at(t, 31),
                 painted: false,
             },
@@ -748,6 +768,7 @@ mod tests {
                 requested: None,
                 start: at(t, n),
                 resolved: at(t, n),
+                resolve: ResolveTiming::default(),
                 end: at(t, n),
                 painted: true,
             });
@@ -869,6 +890,7 @@ mod tests {
             requested: Some(t),
             start: at(t, 1),
             resolved: at(t, 3),
+            resolve: ResolveTiming::default(),
             end: at(t, 7),
             painted: true,
         });

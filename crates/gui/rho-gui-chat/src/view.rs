@@ -94,7 +94,6 @@ pub fn project(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     Logged,
-    Edited,
     TakenBack,
     /// The user's, not yet in the host's log.
     Sending,
@@ -185,8 +184,6 @@ pub struct ThreadView {
 /// A message of the thread as kept, with what its voice turns on.
 struct Kept {
     said: Said,
-    /// The version it reads as: how far the thread reads ([`Opened`]).
-    version: u64,
     /// Its name line as last read; the words are [`ThreadView::lines`].
     voiced: Option<Voiced>,
     shown: Rc<Shown>,
@@ -203,7 +200,6 @@ impl Kept {
         };
         Kept {
             said: Said::of(mail),
-            version: mail.version().0.0,
             voiced: None,
             shown: Rc::new(logged(chat, thread, mail, voice)),
         }
@@ -280,7 +276,7 @@ impl ThreadView {
             .kept
             .iter()
             .filter(|kept| kept.said.voice != Voice::Flash)
-            .map(|kept| kept.version)
+            .map(|kept| kept.shown.version)
             .max()
             .unwrap_or_default();
         let local: Vec<Rc<Shown>> = mailbox
@@ -427,8 +423,10 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
             .map(|(image, _)| image)
             .collect(),
         standing: match mail.revision {
-            Revision::Original => Standing::Logged,
-            Revision::Edited { .. } | Revision::Recovered { .. } => Standing::Edited,
+            // An edit shows no mark: the words are what the message says now.
+            Revision::Original | Revision::Edited { .. } | Revision::Recovered { .. } => {
+                Standing::Logged
+            }
             Revision::TakenBack { .. } => Standing::TakenBack,
             Revision::Deleted => unreachable!("deleted messages are filtered out"),
         },

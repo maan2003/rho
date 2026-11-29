@@ -41,8 +41,6 @@ pub(super) type Replies = Rc<HashMap<ThreadId, Vec<Reply>>>;
 pub(super) struct Regions {
     /// The messages they are made of, oldest first.
     shown: Vec<Rc<Shown>>,
-    /// The stamp of each message's words ([`Listed::stamp`]).
-    stamps: Vec<u64>,
     /// The lines under each message.
     lines: Vec<Vec<Line>>,
     /// How many regions the messages before each hold, and all of them
@@ -127,12 +125,6 @@ impl Regions {
             start..kept - end,
             shown[start..shown.len() - end].iter().cloned(),
         );
-        self.stamps.splice(
-            start..kept - end,
-            shown[start..shown.len() - end]
-                .iter()
-                .map(|message| message_stamp(message)),
-        );
         self.lines.splice(start..kept - end, lines);
         self.items.splice(start..kept - end, items);
         // Those made again join the index, and those after them move by as
@@ -207,7 +199,7 @@ impl Regions {
 
     fn stamp(&self, index: usize) -> u64 {
         match self.locate(index) {
-            (item, 0) => self.stamps[item],
+            (item, 0) => message_stamp(&self.shown[item]),
             // A line's words are short: they are their own stamp.
             (item, line) => {
                 let mut stamp = DefaultHasher::new();
@@ -216,14 +208,6 @@ impl Regions {
             }
         }
     }
-}
-
-/// The stamp of a message region's words: which message, at which
-/// version, and the voice read above it.
-fn message_stamp(message: &Shown) -> u64 {
-    let mut stamp = DefaultHasher::new();
-    (&message.key, message.version, &message.voice).hash(&mut stamp);
-    stamp.finish()
 }
 
 /// The lines under `message`, with `replies` under it, and its item.
@@ -260,6 +244,14 @@ fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> (Vec<Line>
         estimate: height,
     };
     (lines, item)
+}
+
+/// The stamp of a message region's words: which message, at which
+/// version, and the voice read above it.
+fn message_stamp(message: &Shown) -> u64 {
+    let mut stamp = DefaultHasher::new();
+    (&message.key, message.version, &message.voice).hash(&mut stamp);
+    stamp.finish()
 }
 
 /// What an agent's fold line of earlier flashes reads.
@@ -365,25 +357,6 @@ mod tests {
         (0..regions.len())
             .map(|at| (regions.key(at), regions.locate(at).0))
             .collect()
-    }
-
-    /// A message region's stamp is its own message's after a message
-    /// came between two and another was edited, and an edit changes it.
-    #[test]
-    fn a_message_region_keeps_its_own_messages_stamp() {
-        let (a, c) = (Rc::new(message("a", "one")), Rc::new(message("c", "three")));
-        let replies = Replies::default();
-        let mut regions = followed(&[a.clone(), c.clone()], &replies);
-        let b = Rc::new(message("b", "two"));
-        let edited = Rc::new(Shown {
-            version: 1,
-            ..(*c).clone()
-        });
-        regions.follow(&[a.clone(), b.clone(), edited.clone()], &replies, None);
-        let stamps: Vec<u64> = (0..regions.len()).map(|at| regions.stamp(at)).collect();
-        let newest_first = [&edited, &b, &a].map(|message| message_stamp(message));
-        assert_eq!(stamps, newest_first);
-        assert_ne!(message_stamp(&c), message_stamp(&edited));
     }
 
     /// Three messages, oldest first: the regions go newest first, each
@@ -508,6 +481,10 @@ mod tests {
                 (0..regions.len()).map(|at| regions.text(at)).collect()
             };
             assert_eq!(texts(&kept), texts(&fresh), "step {step}");
+            let stamps = |regions: &Regions| -> Vec<u64> {
+                (0..regions.len()).map(|at| regions.stamp(at)).collect()
+            };
+            assert_eq!(stamps(&kept), stamps(&fresh), "step {step}");
             for at in 0..fresh.len() {
                 assert_eq!(kept.index(&fresh.key(at)), Some(at), "step {step}");
             }

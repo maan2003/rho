@@ -57,6 +57,7 @@ mod box_shadow;
 pub use box_shadow::*;
 mod null_backend;
 pub use null_backend::*;
+pub mod damage;
 pub mod recording;
 pub use recording::Scene;
 mod pattern;
@@ -181,6 +182,30 @@ pub trait ImageRenderer: RenderContext {
         vec: &mut Vec<u8>,
     );
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, buffer: &mut [u8]);
+
+    /// Draws the part inside `rect` of the frame `draw_fn` paints, which is as big as the
+    /// renderer and `frame_width` pixels wide, into `buffer`, which holds only `rect`'s pixels,
+    /// row by row.
+    ///
+    /// By default the whole frame is drawn and `rect` copied out of it; a renderer that can
+    /// draw part of a frame by itself should do so.
+    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
+        &mut self,
+        draw_fn: F,
+        frame_width: u32,
+        rect: damage::PixelRect,
+        buffer: &mut [u8],
+    ) {
+        let mut frame = Vec::new();
+        self.render_to_vec(draw_fn, &mut frame);
+        let frame_row = frame_width as usize * 4;
+        let row = rect.width() as usize * 4;
+        let rows = frame.chunks_exact(frame_row).skip(rect.y0 as usize);
+        for (src, dest) in rows.zip(buffer.chunks_exact_mut(row)) {
+            let start = rect.x0 as usize * 4;
+            dest.copy_from_slice(&src[start..start + row]);
+        }
+    }
 }
 
 /// Draw a scene to a buffer using an `ImageRenderer`

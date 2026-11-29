@@ -9,6 +9,7 @@ exclude = [
   "vendor/noq",
   "vendor/parley",
   "vendor/ste_checker",
+  "vendor/vello",
 ]
 members = [
   "agent-host/google-server",
@@ -354,6 +355,16 @@ parley = { path = "vendor/parley/parley" }
 parley_data = { path = "vendor/parley/parley_data" }
 parley_emoji = { path = "vendor/parley/parley_emoji" }
 parley_engine = { path = "vendor/parley/parley_engine" }
+
+# Vello's sparse-strips renderers and glyph cache, which AnyRender paints
+# through, vendored so the CPU path's raster and glyph atlas are fixed where
+# they are drawn. Every crate of it Rho builds is patched, so there is one
+# copy of each.
+glifo = { path = "vendor/vello/glifo" }
+vello_common = { path = "vendor/vello/vello_common" }
+vello_cpu = { path = "vendor/vello/vello_cpu" }
+vello_gpu = { path = "vendor/vello/vello_gpu" }
+vello_gpu_shaders = { path = "vendor/vello/vello_gpu_shaders" }
 
 # Share MoQ model primitives with its Iroh transport.
 kio = { path = "vendor/moq/rs/kio" }
