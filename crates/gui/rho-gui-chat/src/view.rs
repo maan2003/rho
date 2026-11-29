@@ -1,7 +1,7 @@
 //! What the window shows of the mail, read from the [`Mailbox`]: the
 //! threads to pick from, and one thread's messages top to bottom.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rho_agent_types::{
@@ -11,7 +11,7 @@ use rho_agent_types::{
 use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
 use rho_chat::outbox::OutgoingState;
-use rho_chat::voices::{short_tag, voices};
+use rho_chat::voices::{Said, Voiced, short_tag, voices};
 use rho_chat::{HostChat, ThreadId};
 use rho_dealer::Addressed as _;
 use rho_gui_content::Attached;
@@ -155,11 +155,12 @@ pub type Participants<'a> = &'a dyn Fn(EndpointId, AgentId) -> Option<(String, S
 /// which a reply settles through.
 pub type Opened = (String, Vec<Rc<Shown>>, u64);
 
-/// One thread as the window shows it, kept as its host's log grows: a
-/// message is made again only when a record touched it
-/// ([`HostChat::touched_since`]) or its voice changed, so mail coming
-/// into a long thread reads the messages it touched, not every one, and
-/// every other message stays the same `Rc`.
+/// One thread as the window shows it, kept as its host's log grows: it
+/// keeps the thread's messages in reading order and patches them where a
+/// record touched them ([`HostChat::touched_since`]), so mail coming into
+/// a long thread reads the messages it touched, not every one, and every
+/// other message stays the same `Rc`. Whose voice each message is in is
+/// read again over the kept order, which costs no lookup of the log.
 ///
 /// Deleted messages are not shown; flashes are, every one
 /// ([`fold`](crate::thread::flashes::fold) folds them), but a flash is
@@ -167,10 +168,43 @@ pub type Opened = (String, Vec<Rc<Shown>>, u64);
 /// whose voice a message is in.
 #[derive(Default)]
 pub struct ThreadView {
-    /// The host's log as last read.
-    read: Option<ChatSeq>,
-    /// Each message as made then.
-    made: HashMap<MessageId, Rc<Shown>>,
+    /// The thread, and how far its host's log was read.
+    read: Option<(ThreadId, ChatSeq)>,
+    /// Its messages as last read, in reading order: its own message, then
+    /// those right under it by id.
+    kept: Vec<Kept>,
+    /// The user's replies on their way, as last shown.
+    local: Vec<Rc<Shown>>,
+    /// The words of each name line, as last said.
+    lines: HashMap<Voiced, String>,
+}
+
+/// A message of the thread as kept, with what its voice turns on.
+struct Kept {
+    said: Said,
+    /// The version it reads as: how far the thread reads ([`Opened`]).
+    version: u64,
+    /// Its name line as last read; the words are [`ThreadView::lines`].
+    voiced: Option<Voiced>,
+    shown: Rc<Shown>,
+}
+
+impl Kept {
+    /// `mail` as the thread `thread` shows it, before its voice is read:
+    /// rho's own word on the thread says it is rho's.
+    fn of(chat: &HostChat, thread: ThreadId, mail: &Message) -> Self {
+        let voice = match mail.from {
+            Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
+            Address::StartFailed => Some("rho · start failed".to_owned()),
+            Address::User | Address::Agent(_) => None,
+        };
+        Kept {
+            said: Said::of(mail),
+            version: mail.version().0.0,
+            voiced: None,
+            shown: Rc::new(logged(chat, thread, mail, voice)),
+        }
+    }
 }
 
 impl ThreadView {
@@ -185,97 +219,153 @@ impl ThreadView {
     ) -> Option<Opened> {
         let chat = mailbox.chat(id.host)?;
         let name = chat.name(id.message)?;
+        // Its own message first, then those under it by id.
+        let place = |message: MessageId| (message != id.message, message);
+        let shown = |mail: &&Message| {
+            mail.revision != Revision::Deleted
+                && (mail.id == id.message || mail.parent == Some(id.message))
+        };
         match self.read {
-            Some(read) if read <= chat.head => {
-                for touched in chat.touched_since(read) {
-                    self.made.remove(&touched);
+            Some((thread, read)) if thread == id && read <= chat.head => {
+                let touched: Vec<MessageId> = chat.touched_since(read).collect();
+                for message in touched {
+                    let at = self
+                        .kept
+                        .binary_search_by_key(&place(message), |kept| place(kept.said.id));
+                    match (at, chat.message(message).filter(shown)) {
+                        (Ok(at), Some(mail)) => {
+                            made(mail);
+                            let was = &self.kept[at];
+                            let mut now = Kept::of(chat, id, mail);
+                            if !matches!(mail.from, Address::System { .. } | Address::StartFailed) {
+                                Rc::get_mut(&mut now.shown).expect("just made").voice =
+                                    was.shown.voice.clone();
+                                now.voiced = was.voiced;
+                            }
+                            if now.shown == was.shown {
+                                now.shown = was.shown.clone();
+                            }
+                            self.kept[at] = now;
+                        }
+                        (Ok(at), None) => {
+                            self.kept.remove(at);
+                        }
+                        (Err(at), Some(mail)) => {
+                            made(mail);
+                            self.kept.insert(at, Kept::of(chat, id, mail));
+                        }
+                        (Err(_), None) => {}
+                    }
                 }
             }
-            // A log read from its start again keeps nothing made of the
-            // one before.
-            _ => self.made.clear(),
+            // Another thread, or a log read from its start again: read
+            // whole.
+            _ => {
+                self.kept = chat
+                    .reading_order(id.message)
+                    .filter(|mail| mail.revision != Revision::Deleted)
+                    .map(|mail| {
+                        made(mail);
+                        Kept::of(chat, id, mail)
+                    })
+                    .collect();
+            }
         }
-        self.read = Some(chat.head);
-        let kept: Vec<&Message> = chat
-            .reading_order(id.message)
-            .filter(|mail| mail.revision != Revision::Deleted)
-            .collect();
-        let order: Vec<&Message> = kept
+        self.read = Some((id, chat.head));
+        self.voice(id.host, participants);
+        let through = self
+            .kept
             .iter()
-            .copied()
-            .filter(|mail| mail.voice != Voice::Flash)
+            .filter(|kept| kept.said.voice != Voice::Flash)
+            .map(|kept| kept.version)
+            .max()
+            .unwrap_or_default();
+        let local: Vec<Rc<Shown>> = mailbox
+            .local_in(id)
+            .into_iter()
+            .enumerate()
+            .map(|(at, outgoing)| {
+                let text = content_text(&outgoing.content);
+                let now = Shown {
+                    key: format!("local-{}", outgoing.at.0),
+                    id: None,
+                    voice: None,
+                    from: Address::User,
+                    at: outgoing.at,
+                    rows: text_rows(&text),
+                    text,
+                    images: Vec::new(),
+                    standing: match &outgoing.state {
+                        OutgoingState::Queued => Standing::Sending,
+                        OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
+                    },
+                    flash: None,
+                    tangent: None,
+                };
+                match self.local.get(at) {
+                    Some(was) if **was == now => was.clone(),
+                    _ => Rc::new(now),
+                }
+            })
             .collect();
+        self.local = local;
+        let shown = self
+            .kept
+            .iter()
+            .map(|kept| kept.shown.clone())
+            .chain(self.local.iter().cloned())
+            .collect();
+        Some((name, shown, through))
+    }
+
+    /// Reads whose voice each kept message is in, and says it on those
+    /// whose name line moved, or whose agent is now called otherwise.
+    fn voice(&mut self, host: EndpointId, participants: Participants) {
         let tag = |agent: AgentId| {
             let code = agent.encoded();
-            participants(id.host, agent)
+            participants(host, agent)
                 .map(|(tag, _)| tag)
                 .filter(|tag| *tag != code)
                 .unwrap_or_else(|| short_tag(&code))
         };
-        let named = |agent: AgentId| {
-            let code = agent.encoded();
-            participants(id.host, agent)
-                .map(|(_, label)| label)
-                .filter(|label| *label != code && !label.trim().is_empty())
-                .unwrap_or_else(|| tag(agent))
+        let say = |voiced: Voiced| match voiced {
+            Voiced::Tagged(agent) => tag(agent),
+            Voiced::Named(agent) => {
+                let code = agent.encoded();
+                participants(host, agent)
+                    .map(|(_, label)| label)
+                    .filter(|label| *label != code && !label.trim().is_empty())
+                    .unwrap_or_else(|| tag(agent))
+            }
         };
-        let mut voices = voices(&order, tag, named);
-        let through = order
-            .iter()
-            .map(|mail| mail.version().0.0)
-            .max()
-            .unwrap_or_default();
-        let mut shown: Vec<Rc<Shown>> = Vec::with_capacity(kept.len());
-        for mail in &kept {
-            let voice = match mail.from {
-                Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
-                Address::StartFailed => Some("rho · start failed".to_owned()),
-                Address::User | Address::Agent(_) => voices.remove(&mail.id),
-            };
-            let message = match self.made.get(&mail.id) {
-                Some(was) if was.voice == voice => was.clone(),
-                was => {
-                    let message = Rc::new(match was {
-                        Some(was) => Shown {
-                            voice,
-                            ..(**was).clone()
-                        },
-                        None => {
-                            made(mail);
-                            logged(chat, id, mail, voice)
-                        }
-                    });
-                    self.made.insert(mail.id, message.clone());
-                    message
-                }
-            };
-            shown.push(message);
+        let mut renamed = false;
+        for (voiced, line) in &mut self.lines {
+            let now = say(*voiced);
+            if *line != now {
+                *line = now;
+                renamed = true;
+            }
         }
-        // What left the thread, moved or deleted.
-        if self.made.len() > kept.len() {
-            let here: HashSet<MessageId> = kept.iter().map(|mail| mail.id).collect();
-            self.made.retain(|message, _| here.contains(message));
+        let order: Vec<Said> = self.kept.iter().map(|kept| kept.said).collect();
+        for (kept, voiced) in self.kept.iter_mut().zip(voices(&order)) {
+            if matches!(
+                kept.said.from,
+                Address::System { .. } | Address::StartFailed
+            ) || (kept.voiced == voiced && !renamed)
+            {
+                continue;
+            }
+            kept.voiced = voiced;
+            let line = voiced.map(|voiced| {
+                self.lines
+                    .entry(voiced)
+                    .or_insert_with(|| say(voiced))
+                    .clone()
+            });
+            if kept.shown.voice != line {
+                Rc::make_mut(&mut kept.shown).voice = line;
+            }
         }
-        shown.extend(mailbox.local_in(id).into_iter().map(|outgoing| {
-            let text = content_text(&outgoing.content);
-            Rc::new(Shown {
-                key: format!("local-{}", outgoing.at.0),
-                id: None,
-                voice: None,
-                from: Address::User,
-                at: outgoing.at,
-                rows: text_rows(&text),
-                text,
-                images: Vec::new(),
-                standing: match &outgoing.state {
-                    OutgoingState::Queued => Standing::Sending,
-                    OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
-                },
-                flash: None,
-                tangent: None,
-            })
-        }));
-        Some((name, shown, through))
     }
 }
 
@@ -651,7 +741,7 @@ mod tests {
                 .read(&mailbox, id, &|_, _| None, |mail| made.push(mail.id))
                 .unwrap();
             assert_eq!(opened, fresh, "after {seq:?}");
-            let touched: HashSet<MessageId> = mailbox
+            let touched: std::collections::HashSet<MessageId> = mailbox
                 .chat(ENDPOINT)
                 .unwrap()
                 .touched_since(ChatSeq(seq.0 - 1))
@@ -676,6 +766,29 @@ mod tests {
             was = opened.1;
         }
         assert!(same > 20, "kept {same}");
+        // An agent the agents system comes to name is called so on the
+        // messages kept, as on a fresh read.
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records: vec![
+                from(19, 3, agent, Voice::Message, "live again"),
+                from(20, 3, other, Voice::Message, "and another"),
+            ],
+        });
+        let named =
+            |_, who: AgentId| (who == agent).then(|| ("eng-pip".to_owned(), "pip".to_owned()));
+        kept.read(&mailbox, id, &|_, _| None, |_| {}).unwrap();
+        let opened = kept.read(&mailbox, id, &named, |_| {}).unwrap();
+        let fresh = ThreadView::default()
+            .read(&mailbox, id, &named, |_| {})
+            .unwrap();
+        assert_eq!(opened, fresh);
+        assert!(
+            opened
+                .1
+                .iter()
+                .any(|shown| shown.voice.as_deref() == Some("eng-pip"))
+        );
     }
 
     /// Threads are listed by their newest words, not by when they began;

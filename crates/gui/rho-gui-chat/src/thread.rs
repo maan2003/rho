@@ -62,9 +62,9 @@ use rho_gui_content::{
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
-    SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
-    use_shown_memo,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Newest, Prompt,
+    ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window,
+    use_screen, use_shown_memo,
 };
 use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -862,7 +862,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Every private reply, by its message, in one walk of the notes as
     // the marks change: not one walk per message, nor one per move of the
     // point.
-    let all_replies = use_memo(move || {
+    let all_replies = use_memo(move || -> listing::Replies {
         let attention = frame.attention();
         let attention = attention.read();
         attention
@@ -890,28 +890,28 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 Some((about, under))
             })
             .collect::<HashMap<_, _>>()
+            .into()
     });
     // Only the messages near the view are in the page; the reader reaches
     // the rest through the model. A reply being written is the editor's,
-    // not a region.
-    let regions = use_memo(move || {
-        let opened = opened.read();
-        let all_replies = all_replies.read();
-        let open = *private.read();
-        let shown = opened.as_ref().map_or(&[][..], |(_, shown, _)| shown);
-        Rc::new(listing::Regions::of(shown, |message| {
-            replies_of(&all_replies, message)
-                .into_iter()
-                .filter(|reply| open.is_none_or(|open| open.note != reply.note))
-                .collect()
-        }))
+    // not a region. The regions are kept, and follow what changed.
+    let regions = use_hook(|| Rc::new(RefCell::new(listing::Regions::default())));
+    let items = use_memo({
+        let regions = regions.clone();
+        move || {
+            let opened = opened.read();
+            let shown = opened.as_ref().map_or(&[][..], |(_, shown, _)| shown);
+            let written = (*private.read()).map(|open| open.note);
+            let mut regions = regions.borrow_mut();
+            regions.follow(shown, &all_replies.read(), written);
+            regions.items()
+        }
     });
-    let items = use_memo(move || regions.read().items.clone());
-    let window = use_list_window(items, move |at| regions.peek().estimate(at));
+    let window = use_list_window(items, Newest::Top);
     use_hook(|| {
         reader.list(Rc::new(listing::Listing {
-            regions,
-            opened,
+            regions: regions.clone(),
+            items,
             window,
         }))
     });
@@ -1005,8 +1005,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             item: move |at: usize| {
                                 let opened = thread.read();
                                 let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
-                                let index = shown.len() - 1 - at;
-                                let message = &shown[index];
+                                let message = &shown[at];
                                 rsx! {
                                     MessageView {
                                         shown: message.clone(),

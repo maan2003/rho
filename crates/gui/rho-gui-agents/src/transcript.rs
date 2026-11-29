@@ -30,8 +30,8 @@ use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, ListWindow, Mode, ScreenProps,
-    Target, Windowed, use_frame, use_here, use_list_window, use_screen,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Item, Keyed, ListWindow, Mode, Newest,
+    ScreenProps, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
 };
 use rho_gui_reading::{Left, Listed, Reader, use_reader};
 
@@ -397,23 +397,19 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let mut follow_queued = use_hook(|| CopyValue::new(false));
     // Only the pieces near the view are in the page; the reader reaches
     // the rest through the model.
-    let piece_keys = use_memo(move || {
+    let pieces = use_memo(move || {
         let shown = shown.read();
         shown
             .steps
             .pieces()
             .iter()
-            .map(|piece| region(&shown.steps[shown.steps.piece_start(piece)]))
-            .collect::<Rc<[String]>>()
+            .map(|piece| Item {
+                key: region(&shown.steps[shown.steps.piece_start(piece)]).into(),
+                estimate: piece.rows as f64 * ROW,
+            })
+            .collect::<Rc<[Item]>>()
     });
-    let window = use_list_window(piece_keys, move |at| {
-        shown
-            .peek()
-            .steps
-            .pieces()
-            .get(at)
-            .map_or(ROW, |piece| piece.rows as f64 * ROW)
-    });
+    let window = use_list_window(pieces, Newest::Bottom);
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));
 
     // Blocks are left to read: the next pass reads more, after this one is
