@@ -123,6 +123,13 @@ pub trait Widget {
         false
     }
 
+    /// Whether the widget asked for the clipboard text without holding the focus, as an
+    /// editor does for a paste key its page handled. The next [`UiEvent::Paste`] goes to such
+    /// a widget rather than to the focused node.
+    fn awaits_paste(&self) -> bool {
+        false
+    }
+
     /// The widget's node gained (`true`) or lost (`false`) focus. Return `true` if the widget
     /// takes text input, to have the IME enabled while it is focused (and disabled on blur).
     fn focus_changed(&mut self, focused: bool) -> bool {
