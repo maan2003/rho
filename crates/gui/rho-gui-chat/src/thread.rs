@@ -191,9 +191,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
-    // The mail is scrolled, and the draft stuck at the top; and, since
-    // then, an agent wrote, which the user has not seen yet.
-    let mut stuck = use_signal(|| false);
+    // Since the mail was scrolled from its top, sticking the draft there,
+    // an agent wrote, which the user has not seen yet.
     let mut news = use_signal(|| false);
     // A thread opens with the point after the draft's last letter.
     use_hook(move || {
@@ -384,8 +383,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             return;
         }
         newest.set(Some(last.key.clone()));
-        if before.is_some() && *stuck.peek() && last.from != Address::User {
+        if before.is_some() && !reader.at_top() && last.from != Address::User {
             news.set(true);
+        }
+    });
+    use_effect(move || {
+        if reader.at_top() && *news.peek() {
+            news.set(false);
         }
     });
     // `chat.Thread.open`: brought back into view after news, the thread
@@ -393,6 +397,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // screen went in between.
     let lefts = use_hook(move || frame.published::<Lefts>());
     let mut viewed = use_signal(|| None::<Viewed>);
+    // Hidden, the page is not laid out and loses its scroll: where the
+    // reader was as it hid, to be back there.
+    let mut hid = use_hook(|| CopyValue::new(None::<Left>));
     use_effect(move || {
         let shown = here.shown();
         let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
@@ -401,6 +408,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let before = *viewed.peek();
         if !shown {
             if let Some(before) = before.filter(|before| before.shown) {
+                hid.set(Some(reader.left()));
                 viewed.set(Some(Viewed {
                     shown: false,
                     ..before
@@ -425,7 +433,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.back(left);
                 }
             }
-            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(before) if !before.shown && before.through != through => {
+                hid.set(None);
+                reader.leave();
+            }
+            Some(before) if !before.shown => {
+                if let Some(left) = hid.write().take() {
+                    reader.back(left);
+                }
+            }
             Some(_) => {}
         }
     });
@@ -648,6 +664,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let at = selected();
     let reply_at = on_reply();
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    let stuck = !reader.at_top();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -689,7 +706,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             // The draft stays at the top while the mail scrolls below it;
             // scrolled, it is stuck there under one canopy with the
             // heading (`design.Draft`, stuck).
-            div { class: if stuck() { "canopy stuck" } else { "canopy" },
+            div { class: if stuck { "canopy stuck" } else { "canopy" },
                 div { class: "sheet",
                     Editor {
                         editor,
@@ -702,7 +719,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             (false, false) => "draft",
                         },
                     }
-                    if stuck() && news() {
+                    if stuck && news() {
                         div { class: "news", "↑ new" }
                     }
                 }
@@ -722,16 +739,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.scroller(event.data());
                     scroller.set(Some(event.data()));
                 },
-                onscroll: move |event: ScrollEvent| {
-                    let top = event.scroll_top();
-                    reader.scrolled(top);
-                    if *stuck.peek() != (top > 0.0) {
-                        stuck.set(top > 0.0);
-                    }
-                    if top <= 0.0 && *news.peek() {
-                        news.set(false);
-                    }
-                },
+                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
                     // Below the draft, the mail newest first, as rho-gui
                     // reads a thread; what other systems show in the

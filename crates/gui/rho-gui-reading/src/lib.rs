@@ -28,7 +28,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_dom::{
+    BaseDocument, CopyStyleGetters as _, NodeId, ScrollBehavior, TextHighlight, local_name,
+};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -245,6 +247,8 @@ pub struct Reader {
     point: Signal<Option<String>>,
     /// `v`: motions move the point and keep the anchor.
     extending: Signal<bool>,
+    /// The regions are scrolled to their top ([`Reader::at_top`]).
+    at_top: Signal<bool>,
     /// How many acts wait in `acts`: until they are acted on, where the
     /// point will be is not known.
     queued: CopyValue<Rc<Cell<usize>>>,
@@ -277,6 +281,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             acts: CopyValue::new(acts),
             point: Signal::new(None),
             extending: Signal::new(false),
+            at_top: Signal::new(true),
             queued: CopyValue::new(Rc::default()),
             frame,
         };
@@ -326,6 +331,21 @@ impl Reader {
     /// [`Reader::left`].
     pub fn scrolled(&self, top: f64) {
         self.state.read().borrow_mut().scrolled = top;
+        self.note_top(top);
+    }
+
+    /// Whether the regions are scrolled to their top. Reading it
+    /// subscribes to its changes.
+    pub fn at_top(&self) -> bool {
+        (self.at_top)()
+    }
+
+    fn note_top(&self, scrolled: f64) {
+        let at_top = scrolled <= 0.0;
+        if *self.at_top.peek() != at_top {
+            let mut signal = self.at_top;
+            signal.set(at_top);
+        }
     }
 
     /// Where the reader is now, for [`Reader::back`] on a later reader of
@@ -654,7 +674,10 @@ impl Reader {
         );
     }
 
-    /// Whether the regions are laid out, or there are none.
+    /// Whether the regions are laid out, or there are none. A screen
+    /// hidden with `display: none` is not, even as it is shown again,
+    /// until it is styled and laid out shown: its old boxes are still
+    /// there, but it cannot be scrolled.
     fn laid_out(&self) -> bool {
         let Some(handle) = self.handle() else {
             return true;
@@ -662,6 +685,16 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         let doc = handle.doc();
+        let mut ancestor = doc.get_node(handle.node_id());
+        while let Some(node) = ancestor {
+            if node
+                .primary_styles()
+                .is_some_and(|style| style.clone_display().is_none())
+            {
+                return false;
+            }
+            ancestor = node.parent.and_then(|parent| doc.get_node(parent));
+        }
         state.regions.is_empty()
             || state.regions.iter().any(|(_, element)| {
                 element
@@ -958,11 +991,14 @@ impl Reader {
             }
         }
         // Programmatic scrolls are kept too, should the page not say so.
-        if let Some(node) = scroller.and_then(|scroller| doc.get_node(scroller)) {
-            let state = self.state.read().clone();
-            state.borrow_mut().scrolled = node.scroll_offset().y;
-        }
+        let scrolled = scroller
+            .and_then(|scroller| doc.get_node(scroller))
+            .map(|node| node.scroll_offset().y);
         drop(doc);
+        if let Some(scrolled) = scrolled {
+            self.state.read().borrow_mut().scrolled = scrolled;
+            self.note_top(scrolled);
+        }
         if let Some((quote, text)) = quoted {
             quote.call(text);
         }
