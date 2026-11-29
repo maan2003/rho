@@ -289,8 +289,8 @@ impl Index<usize> for Steps {
     }
 }
 
-/// About how many rows a step takes: its head, the rows each line of its
-/// words wraps to, and one for the space around a turn. A call's words
+/// About how many rows a step takes: the rows each line of its head and
+/// its words wraps to, and one for the space around a turn. A call's words
 /// are counted off its output, not made.
 fn rows(step: &Step) -> usize {
     let lines = |text: &str| {
@@ -312,30 +312,28 @@ fn rows(step: &Step) -> usize {
             _ => 0,
         },
     };
-    usize::from(!step.head.is_empty()) + body + usize::from(step.part == 0)
+    lines(&step.head) + body + usize::from(step.part == 0)
 }
 
 /// How many letters a row of the column holds at most (`128ch`).
 const COLUMNS: usize = 128;
 
-/// How a run's steps are laid out: each part of a long call alone, and
-/// the steps between as one, with about how many rows each takes.
+/// How a run's steps are laid out, with about how many rows each piece
+/// takes: as many steps as fit in [`PART_LINES`] rows as one, so a piece
+/// lays out about as much as a long call's part does. A step longer than
+/// that, such as a long message, is a piece alone.
 fn pieces(steps: &[Step]) -> Rc<[(Range<usize>, usize)]> {
     let mut pieces = Vec::new();
     let mut from = 0;
     let mut rows_from = 0;
     for (at, step) in steps.iter().enumerate() {
         let rows = rows(step);
-        if matches!(step.body, Body::Part { .. }) {
-            if from < at {
-                pieces.push((from..at, rows_from));
-            }
-            pieces.push((at..at + 1, rows));
-            from = at + 1;
+        if from < at && rows_from + rows > PART_LINES {
+            pieces.push((from..at, rows_from));
+            from = at;
             rows_from = 0;
-        } else {
-            rows_from += rows;
         }
+        rows_from += rows;
     }
     if from < steps.len() {
         pieces.push((from..steps.len(), rows_from));
@@ -474,8 +472,13 @@ impl Read {
         }
         for (at, value) in blocks.iter().enumerate().take(old) {
             if read.again(value) && !replaced.contains(&at) {
-                self.kept[at].1 = read.step(at, value);
-                changed[at / RUN] = true;
+                // Read again, its run is drawn again only if its step moved
+                // on: most captions are as they were.
+                let steps = read.step(at, value);
+                if steps != self.kept[at].1 {
+                    self.kept[at].1 = steps;
+                    changed[at / RUN] = true;
+                }
             }
         }
         // The blocks not read before, newest first, while the budget lasts.
@@ -1349,8 +1352,8 @@ mod tests {
     }
 
     /// A call's long output is a step for each part, the first under the
-    /// call's head, each laid out alone and the steps around it together;
-    /// only its first part is an error to go to.
+    /// call's head, laid out with the steps around it as rows allow; only
+    /// its first part is an error to go to.
     #[test]
     fn a_long_output_is_a_step_for_each_part() {
         let mut call = tool(UiToolStatus::Error, 1, Some(2));
@@ -1402,9 +1405,12 @@ mod tests {
             .iter()
             .map(|piece| piece.steps.clone())
             .collect();
-        assert_eq!(pieces, [0..1, 1..2, 2..3, 3..4]);
-        assert_eq!(shown.piece_of(2), Some(2));
-        assert_eq!(shown.piece_of(3), Some(3));
+        // Two rows, then 202 and 100: the second part shares its piece
+        // with the last step's two.
+        assert_eq!(pieces, [0..1, 1..2, 2..4]);
+        assert_eq!(shown.piece_of(1), Some(1));
+        assert_eq!(shown.piece_of(3), Some(2));
+        assert_eq!(shown.piece_of(4), None);
         // Just short of a part's length: one step, laid out with the rest.
         call.output = Some("x".repeat(PART_BYTES - 100));
         let short = steps(&blocks(vec![UiBlock::Tool(call)]), 0, &Fixed);
