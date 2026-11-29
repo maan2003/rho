@@ -97,4 +97,15 @@ mod tests {
         // "ß" is two bytes; the match after it starts where it ends.
         assert_eq!(matches("ßab ab", "ab"), vec![2..4, 5..7]);
     }
+
+    /// `é` is two bytes and `ü` folds from `Ü`: the ranges land on the
+    /// text's own boundaries whatever its letters, and a match may end
+    /// the text.
+    #[test]
+    fn matches_are_byte_ranges_of_the_text_whatever_its_letters() {
+        let text = "café ÜBER über";
+        assert_eq!(matches(text, "über"), vec![6..11, 12..17]);
+        assert_eq!(&text[6..11], "ÜBER");
+        assert_eq!(matches("ends on it", "it"), vec![8..10]);
+    }
 }

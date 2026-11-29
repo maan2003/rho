@@ -205,3 +205,37 @@ impl Desk {
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The focus comes back after a restart as it was set last: a quiet
+    /// with its end, and a project by its address.
+    #[test]
+    fn the_dealer_focus_comes_back_as_it_was_last_set() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let db = RhoDb::in_memory();
+        assert_eq!(load(&db), DealerFocus::All, "nothing set yet");
+        let until: Timestamp = "2026-11-26T12:45:00Z".parse().unwrap();
+        let tide = rho_dealer::Address::new("thread", "lab/1");
+        for focus in [
+            DealerFocus::QuietUntil(until),
+            DealerFocus::All,
+            DealerFocus::Project(tide),
+        ] {
+            keep(db.clone(), runtime.handle(), focus.clone());
+            runtime.block_on(async {
+                for _ in 0..1_000 {
+                    if load(&db) == focus {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            });
+            assert_eq!(load(&db), focus);
+        }
+    }
+}
