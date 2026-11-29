@@ -1,7 +1,6 @@
-# Notes: what a note is, as the user's ledger holds it, and with the `ui`
-# feature the note surface, the list of every note and the commands over
-# them as rho-gui's frame shows them. Notes live in the user's ledger,
-# which the window owns; this crate keeps no state of its own on disk.
+# Notes: what a note is, as the user's ledger holds it. Notes live in the
+# user's ledger, which the window owns; this crate keeps no state of its
+# own on disk.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -10,51 +9,13 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
-[features]
-# Notes as rho-gui's frame shows them.
-ui = [
-  "dep:editor",
-  "dep:gpui",
-  "dep:language",
-  "dep:multi_buffer",
-  "dep:rho-frame",
-  "dep:rho-transcript",
-  "dep:rho-window",
-  "dep:theme",
-]
-
 [dependencies]
 jiff.workspace = true
 rho-dealer.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 uuid.workspace = true
 
-editor = { path = "../../vendor/zed/crates/editor", default-features = false, features = [
-  "native",
-], optional = true }
-gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
-  "wayland",
-], optional = true }
-language = { path = "../../vendor/zed/crates/language", optional = true }
-multi_buffer = { path = "../../vendor/zed/crates/multi_buffer", optional = true }
-rho-frame = { workspace = true, optional = true }
-rho-transcript = { workspace = true, optional = true }
-rho-window = { workspace = true, optional = true }
-theme = { path = "../../vendor/zed/crates/theme", optional = true }
-
 [dev-dependencies]
-rho-notes = { path = ".", features = ["ui"] }
-assets = { path = "../../vendor/zed/crates/assets" }
 futures-lite = "2"
-gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
-  "test-support",
-] }
-release_channel = { path = "../../vendor/zed/crates/release_channel" }
 rho-db.workspace = true
-rho-ledger = { workspace = true, features = ["client"] }
-semver = "1"
-settings = { path = "../../vendor/zed/crates/settings", features = [
-  "test-support",
-] }
 tempfile.workspace = true
-theme_settings = { path = "../../vendor/zed/crates/theme_settings" }

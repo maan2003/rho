@@ -173,14 +173,12 @@ hold are Linked Specs beside the code (`agent-host/specs`,
 
 ## As built
 
-- The shell is `crates/rho-frame`. `Frame` is the window: one surface at
-  a time from a history of addresses, Home, the minibuffer, the bottom
-  transient, the hosts and the ledger. A system implements `System`
-  (`kinds`, `open`, `streams`, `rows`, `claims`, `name`, `seen`, `rooms`,
-  `find`, `said`, `marks_moved`, `mutes_itself`) and builds `Surface`s
-  (`title`, `editor`, `subject`, `rows`); `rho-gui` listed the systems
-  until it went on 2026-11-28 (`rho-gui` lists its own). A system
-  reaches the frame only through `FrameLink`.
+- The shell is `crates/gui/rho-gui-frame`. `Frame` is the window: one
+  screen in view at a time, the places visited most recent first, the
+  `Prompt`, the echo, the hosts and the ledger. A system implements
+  `System` (`kinds`, `screen`, `streams`, `commands`, `find`, `claims`,
+  …) and opens a Dioxus screen per address; `rho-gui` lists the systems.
+  The gpui shell, `crates/rho-frame`, went on 2026-11-29.
 - Home is the list of rooms, since 2026-11-16: roots across hosts and
   notes about nothing, one row each with where it is and
   what waits in it. A room with a card in the dealer's hand goes first,

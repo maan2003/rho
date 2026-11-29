@@ -1,7 +1,7 @@
 //! Notes as the user's ledger holds them, apart from any window: what a
 //! note is called, what is written when the user leaves its text, the
 //! reminder on it and the card it claims once due, and the list `Notes`
-//! shows. rho-gui and the old gpui `ui` both read notes through here.
+//! shows.
 //!
 //! A note is the user's own text, a private message: the ledger keeps a
 //! revision per save and the newest is the note. The machine never writes
