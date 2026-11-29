@@ -293,7 +293,10 @@ pub fn next_paragraph(text: &str, at: usize) -> usize {
     let blank = |i: usize| text[lines[i].clone()].trim().is_empty();
     (here + 1..lines.len())
         .find(|&i| blank(i) && !blank(i - 1))
-        .map_or_else(|| text.previous(text.len()).unwrap_or(0), |i| lines[i].start)
+        .map_or_else(
+            || text.previous(text.len()).unwrap_or(0),
+            |i| lines[i].start,
+        )
 }
 
 /// `{`: the start of the last blank line before a line that is not

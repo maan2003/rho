@@ -411,7 +411,11 @@ fn braces_go_a_count_of_paragraphs_to_the_blank_line_between() {
     nor.press("2}");
     assert_eq!(nor.selected(), (9, 9));
     nor.press("}");
-    assert_eq!(nor.selected(), (10, 10), "no blank line after: the last letter");
+    assert_eq!(
+        nor.selected(),
+        (10, 10),
+        "no blank line after: the last letter"
+    );
     nor.press("{");
     assert_eq!(nor.selected(), (9, 9));
     nor.press("2{");

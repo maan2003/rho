@@ -1060,7 +1060,13 @@ impl Core {
                     true => Motion::Down,
                     false => Motion::Up,
                 };
-                self.move_lines(&text, &selections, motion, rows.floor().max(1.0) as usize, false);
+                self.move_lines(
+                    &text,
+                    &selections,
+                    motion,
+                    rows.floor().max(1.0) as usize,
+                    false,
+                );
                 (false, false)
             }
             Act::Scroll { down } => {
