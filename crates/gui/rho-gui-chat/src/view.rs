@@ -118,6 +118,9 @@ pub struct Shown {
     pub at: UnixMs,
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
+    /// Which version of the message it is: an edit moves it on, and the
+    /// words are the same while it is.
+    pub version: u64,
     /// The images its words show ([`attached`]).
     pub images: Vec<Attached>,
     pub standing: Standing,
@@ -197,6 +200,8 @@ pub fn thread(
         from: Address::User,
         at: outgoing.at,
         text: content_text(&outgoing.content),
+        // A message on its way keeps its words.
+        version: 0,
         images: Vec::new(),
         standing: match &outgoing.state {
             OutgoingState::Queued => Standing::Sending,
@@ -248,6 +253,7 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         from: mail.from,
         at: mail.at,
         text: content_text(&mail.content),
+        version: mail.version().0.0,
         images: attached(thread.host, mail)
             .map(|(image, _)| image)
             .collect(),

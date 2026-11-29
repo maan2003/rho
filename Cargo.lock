@@ -11644,6 +11644,7 @@ dependencies = [
  "blitz-traits",
  "dioxus-native",
  "futures",
+ "memchr",
  "parley",
  "peniko",
  "rho-gui-editor",

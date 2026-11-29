@@ -211,27 +211,55 @@ pub(crate) fn contains(text: &str, query: &str, exact: bool) -> bool {
 }
 
 /// Where `query` starts in `text`, and its length there in bytes, at
-/// every letter, so matches may overlap. A query that starts with an
-/// ASCII letter is looked for only where that byte is, which a long page
-/// needs (so `k` does not find the Kelvin sign, which lowers to it).
+/// every letter, so matches may overlap. An ASCII query matches only
+/// ASCII letters, found by a vectorised search for its first byte, which
+/// a long page and a list's count need (so `k` does not find the Kelvin
+/// sign, which lowers to it).
 fn starts<'t>(
     text: &'t str,
     query: &'t str,
     exact: bool,
 ) -> Box<dyn Iterator<Item = (usize, usize)> + 't> {
-    let at = move |start: usize| Some((start, matches(&text[start..], query, exact)?));
-    match query.as_bytes().first() {
-        Some(&first) if first.is_ascii() => Box::new(
-            text.bytes()
-                .enumerate()
-                .filter(move |&(_, byte)| match exact {
-                    true => byte == first,
-                    false => byte.eq_ignore_ascii_case(&first),
-                })
-                .filter_map(move |(start, _)| at(start)),
-        ),
-        _ => Box::new(text.char_indices().filter_map(move |(start, _)| at(start))),
+    if query.is_ascii() {
+        return Box::new(ascii_starts(text, query, exact).map(move |start| (start, query.len())));
     }
+    let at = move |start: usize| Some((start, matches(&text[start..], query, exact)?));
+    Box::new(text.char_indices().filter_map(move |(start, _)| at(start)))
+}
+
+/// Where the ASCII `query` starts in `text`, matches overlapping.
+fn ascii_starts<'t>(
+    text: &'t str,
+    query: &'t str,
+    exact: bool,
+) -> impl Iterator<Item = usize> + 't {
+    let (text, query) = (text.as_bytes(), query.as_bytes());
+    let first = query.first().copied().unwrap_or_default();
+    let (lower, upper) = match exact {
+        true => (first, first),
+        false => (first.to_ascii_lowercase(), first.to_ascii_uppercase()),
+    };
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        if query.is_empty() {
+            return None;
+        }
+        while from < text.len() {
+            let start = from + memchr::memchr2(lower, upper, &text[from..])?;
+            from = start + 1;
+            let Some(there) = text.get(start..start + query.len()) else {
+                return None;
+            };
+            let same = match exact {
+                true => there == query,
+                false => there.eq_ignore_ascii_case(query),
+            };
+            if same {
+                return Some(start);
+            }
+        }
+        None
+    })
 }
 
 /// The length in bytes of `query` at the start of `text`, if it is there.
@@ -530,6 +558,22 @@ mod tests {
         assert_eq!(found[3].head, at(1, 4));
         assert_eq!(find(&page, "aA").len(), 1);
         assert_eq!(find(&page, "·a").len(), 1);
+    }
+
+    /// A list's count is the page's: overlapping, smart-case, and an ASCII
+    /// query matches only ASCII letters, a match at the very end too.
+    #[test]
+    fn a_count_finds_what_the_page_finds() {
+        let text = "Soak, soAK; soaksoak · sOaK";
+        let page = Page::of(&[&[&[text]]]);
+        assert_eq!(count(text, "soak", false), 5);
+        assert_eq!(count(text, "soak", false), find(&page, "soak").len());
+        assert_eq!(count(text, "Soak", true), 1);
+        assert_eq!(count("aaaa", "aa", false), 3);
+        // The Kelvin sign lowers to `k`, but is not an ASCII `k`.
+        assert_eq!(count("s\u{212A} sk", "sk", false), 1);
+        assert_eq!(count("·aé·", "aé", false), 1);
+        assert_eq!(count("abc", "", false), 0);
     }
 
     #[test]

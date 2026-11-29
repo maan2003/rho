@@ -123,6 +123,7 @@ mod tests {
             },
             at: UnixMs(0),
             text: key.to_owned(),
+            version: 0,
             images: Vec::new(),
             standing: Standing::Logged,
             flash: flash.map(|agent| Flash {
