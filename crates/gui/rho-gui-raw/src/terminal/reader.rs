@@ -66,7 +66,8 @@ pub(crate) fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
 
 /// How a run paints in the editor, as the grid paints it: its colours
 /// (swapped when inverse, the text faded when dim, hidden as its
-/// background), bold, italic and underline. `None` for the default look.
+/// background), bold, italic, underline and strikeout. `None` for the
+/// default look.
 fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
     let mut fg = colors.fg(paint.fg);
     let mut bg = colors.bg(paint.bg);
@@ -87,7 +88,7 @@ fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
         bold: paint.flags & TermCellFlags::BOLD != 0,
         italic: paint.flags & TermCellFlags::ITALIC != 0,
         underline: paint.flags & TermCellFlags::UNDERLINE != 0,
-        ..SpanStyle::default()
+        strikethrough: paint.flags & TermCellFlags::STRIKEOUT != 0,
     };
     (style != SpanStyle::default()).then_some(style)
 }
@@ -174,6 +175,17 @@ mod tests {
         assert_eq!(style.background, Some(colors.foreground));
         // Plain text is left to the editor.
         assert_eq!(span_style(paint(TermColor::Foreground, 0), colors), None);
+    }
+
+    #[test]
+    fn underline_and_strikeout_each_mark_only_their_own_line() {
+        let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
+        let style = |flags| span_style(paint(TermColor::Foreground, flags), colors).unwrap();
+        let under = style(TermCellFlags::UNDERLINE);
+        assert!(under.underline && !under.strikethrough);
+        let strike = style(TermCellFlags::STRIKEOUT);
+        assert!(strike.strikethrough && !strike.underline);
+        assert_eq!(strike.foreground, None);
     }
 
     #[test]
