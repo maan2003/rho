@@ -58,3 +58,4 @@
 /* A private reply: the user's own, under its message, seen by no agent. */
 .private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
+.private.selected { background: var(--current-answer); }

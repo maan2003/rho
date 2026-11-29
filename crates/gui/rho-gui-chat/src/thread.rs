@@ -71,6 +71,14 @@ pub static REPLY_PRIVATELY: Spelling = Spelling {
     argument: None,
 };
 
+/// What the key of a private reply's region starts with: the point moves
+/// through replies as through messages.
+const REPLY_REGION: &str = "private-";
+
+fn reply_region(note: NoteId) -> String {
+    format!("{REPLY_REGION}{}", note.0)
+}
+
 /// What a private reply being written reads above its words.
 const PRIVATE_SEPARATOR: &str = "── private · only you see this · escape keeps it";
 
@@ -256,12 +264,40 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let opened = opened.peek();
         opened.as_ref()?.1.iter().position(|shown| shown.key == key)
     };
-    // The message under the cursor.
-    let under = move || -> Option<(ThreadId, String)> {
-        let at = selected()?;
+    // The private reply the point is on, and the message it hangs
+    // under, as an index into reading order.
+    let on_reply = move || -> Option<(usize, NoteId)> {
+        let key = reader.point()?;
+        if !key.starts_with(REPLY_REGION) {
+            return None;
+        }
+        let opened = opened.peek();
+        let attention = frame.attention();
+        let marks = &attention.peek().marks;
+        opened
+            .as_ref()?
+            .1
+            .iter()
+            .enumerate()
+            .find_map(|(at, shown)| {
+                let note = marks
+                    .replies_to(&shown.id?.address())
+                    .into_iter()
+                    .filter_map(|(address, _)| NoteId::from_address(address))
+                    .find(|note| reply_region(*note) == key)?;
+                Some((at, note))
+            })
+    };
+    // The message under the cursor, its words, and the private reply
+    // under it the point is on.
+    let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
+        let (at, note) = match selected() {
+            Some(at) => (at, None),
+            None => on_reply().map(|(at, note)| (at, Some(note)))?,
+        };
         let opened = opened.peek();
         let shown = opened.as_ref()?.1.get(at)?;
-        Some((shown.id?, excerpt(shown.text.split_whitespace())))
+        Some((shown.id?, excerpt(shown.text.split_whitespace()), note))
     };
     // An agent wrote the message under the cursor, or rho said it for one.
     let under_agent = move || {
@@ -274,9 +310,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .and_then(|(_, shown, _)| shown.get(at))
             .is_some_and(|shown| matches!(shown.from, Address::Agent(_) | Address::System { .. }))
     };
+    // On a private reply, it is written in again.
     let reply_privately = move || match (under(), typed_notes) {
-        (Some((message, _)), Some(typing)) => {
-            tail.open(frame, typing, mode, message, None);
+        (Some((message, _, note)), Some(typing)) => {
+            tail.open(frame, typing, mode, message, note);
             true
         }
         _ => false,
@@ -355,11 +392,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
         }
     });
-    // `enter` in a message (`chat.Thread` keys): a link under the point
-    // opens as a page; a quote opens whole, or folds again; elsewhere in
-    // a message an agent wrote, the work that wrote it opens. Whether
-    // anything opened.
+    // `enter` in a message (`chat.Thread` keys): a private reply is
+    // written in again; a link under the point opens as a page; a quote
+    // opens whole, or folds again; elsewhere in a message an agent wrote,
+    // the work that wrote it opens. Whether anything opened.
     let open_under = move || -> bool {
+        if on_reply().is_some() {
+            return reply_privately();
+        }
         if reader.point().is_some()
             && let Some(link) = reader.link()
         {
@@ -458,7 +498,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .card(|| CardHere::Itself)
             .commands(move || {
                 let target = match under() {
-                    Some((_, words)) => words,
+                    Some((_, words, _)) => words,
                     None => "no message here".to_owned(),
                 };
                 vec![
@@ -472,14 +512,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .here(),
                 ]
             })
-            .point(move || {
-                let at = selected()?;
-                opened
-                    .peek()
-                    .as_ref()
-                    .and_then(|(_, shown, _)| shown.get(at).and_then(|shown| shown.id))
-                    .map(|message| message.address())
-            })
+            .point(move || under().map(|(message, _, _)| message.address()))
             .selecting(move || reader.extending())
             .draft(move || {
                 Some(mailbox.peek().draft(id).to_owned()).filter(|draft| !draft.is_empty())
@@ -500,6 +533,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         };
     };
     let at = selected();
+    let reply_at = on_reply();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -569,6 +603,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 shown: message.clone(),
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
+                                reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
                                 writing: writing(message),
                                 // A tap on a reply writes in it.
                                 edit: move |(message, note)| {
@@ -638,6 +673,8 @@ fn MessageView(
     shown: Shown,
     selected: bool,
     replies: Vec<Reply>,
+    /// The reply the point is on.
+    reply_at: Option<NoteId>,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -712,7 +749,11 @@ fn MessageView(
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
                 key: "{reply.note.0}",
-                class: "private",
+                class: if reply_at == Some(reply.note) { "private selected" } else { "private" },
+                onmounted: {
+                    let region = reply_region(reply.note);
+                    move |event: MountedEvent| reader.region(region.clone(), event.data())
+                },
                 onclick: {
                     let note = reply.note;
                     move |_| {
