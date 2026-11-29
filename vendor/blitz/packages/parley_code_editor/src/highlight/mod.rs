@@ -4,6 +4,9 @@
 //! behind it can be swapped without touching the editor. The editor caches each line's end state
 //! and spans, and after an edit re-highlights from the first changed line until the state matches
 //! what it was before.
+//!
+//! Text whose look comes with it, such as a terminal's colours, is styled by [`LineSpans`]
+//! instead: spans given for each line, which no line needs the lines before it to find.
 
 use std::ops::Range;
 
@@ -154,6 +157,41 @@ impl<H: SyntaxHighlighter> LineHighlights for HighlightCache<H> {
             Some(Some(entry)) if line < self.first_stale => &entry.spans,
             _ => &[],
         }
+    }
+}
+
+/// Spans given for each line up front. They move with their lines; an edit drops those of the
+/// lines it touched, and replacing the text drops them all.
+pub(crate) struct LineSpans {
+    lines: Vec<Vec<StyledSpan>>,
+}
+
+impl LineSpans {
+    /// `lines[n]` styles line `n` of a text of `num_lines` lines.
+    pub(crate) fn new(mut lines: Vec<Vec<StyledSpan>>, num_lines: usize) -> Self {
+        lines.resize_with(num_lines, Vec::new);
+        Self { lines }
+    }
+}
+
+impl LineHighlights for LineSpans {
+    fn reset(&mut self, num_lines: usize) {
+        self.lines.clear();
+        self.lines.resize_with(num_lines, Vec::new);
+    }
+
+    fn invalidate(&mut self, inval: &InvalLines, num_lines: usize) {
+        let start = inval.start_line.min(self.lines.len());
+        let end = (inval.start_line + inval.inval_count).min(self.lines.len());
+        self.lines
+            .splice(start..end, std::iter::repeat_with(Vec::new).take(inval.new_count));
+        self.lines.resize_with(num_lines, Vec::new);
+    }
+
+    fn ensure(&mut self, _buffer: &Buffer, _line: usize, _changed: &mut dyn FnMut(usize)) {}
+
+    fn spans(&self, line: usize) -> &[StyledSpan] {
+        self.lines.get(line).map_or(&[], Vec::as_slice)
     }
 }
 

@@ -13,7 +13,7 @@ use floem_editor_core::{
 };
 use kurbo::{Point, Rect, Size, Vec2};
 
-use crate::highlight::{HighlightCache, SyntaxHighlighter};
+use crate::highlight::{HighlightCache, LineSpans, StyledSpan, SyntaxHighlighter};
 use crate::layout::{LayoutConfig, LineCache, Metrics, caret_point, col_at_point};
 use crate::{
     CaretShape, EditorInput, EditorStyle, ImeInput, Key, KeyInput, Modifiers, PointerButton,
@@ -197,6 +197,11 @@ impl CodeEditor {
 
     /// Replaces the whole text, clearing the undo history and selection
     pub fn set_text(&mut self, text: &str) {
+        self.set_rope(Rope::from(text));
+    }
+
+    /// [`Self::set_text`] with a text already in a rope, which can be built on another thread
+    pub fn set_rope(&mut self, text: Rope) {
         self.buffer = Buffer::new(text);
         self.cursor = Cursor::origin(false);
         self.cache.reset(self.buffer.num_lines());
@@ -238,6 +243,15 @@ impl CodeEditor {
         let highlights = HighlightCache::new(highlighter, num_lines);
         self.cache
             .set_highlights(Some(Box::new(highlights)), num_lines);
+    }
+
+    /// Styles each line with the spans given for it, `spans[n]` being line `n`'s, in place of a
+    /// highlighter: for text whose look comes with it, such as a terminal's colours. An edit drops
+    /// the spans of the lines it touches, and [`Self::set_text`] drops them all.
+    pub fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
+        let num_lines = self.buffer.num_lines();
+        self.cache
+            .set_highlights(Some(Box::new(LineSpans::new(spans, num_lines))), num_lines);
     }
 
     /// Stops highlighting the text
