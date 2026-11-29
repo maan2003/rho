@@ -52,7 +52,8 @@ impl Frame {
 
     /// `Places`, or with `scope` only the places in that project.
     fn places_in(&self, scope: Option<Project>) {
-        let mut listing = Listing::new(place_rows(*self, scope.as_ref()));
+        let places = place_rows(*self, scope.as_ref());
+        let mut listing = self.with_folds(|folds| Listing::new(places, folds));
         listing.desk = self.here().is_some_and(|here| here.kind() == DESK);
         let question = match &scope {
             Some(project) => format!("places · {}:", project.name),
@@ -174,7 +175,8 @@ impl Open {
 /// words after a command that acts on a place name the place it acts on
 /// (`stop agent clock`). Each line is answered once.
 pub(crate) fn find_place(frame: Frame) -> impl Fn(&str) -> Option<Resolved> {
-    let listing = Listing::new(place_rows(frame, None));
+    let places = place_rows(frame, None);
+    let listing = frame.with_folds(|folds| Listing::new(places, folds));
     let found = RefCell::new(HashMap::<String, Option<Resolved>>::new());
     move |words| {
         if let Some(place) = found.borrow().get(words) {
