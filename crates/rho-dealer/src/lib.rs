@@ -6,7 +6,7 @@
 //! wrote, is kept in the ledger as facts ([`facts`]). [`marks`] reads them into
 //! what each address comes to.
 //!
-//! [`rank`] reads what the sources claim and the user's facts as they were
+//! [`mod@rank`] reads what the sources claim and the user's facts as they were
 //! said, and deals the hand; nothing about ranking is stored. The curves
 //! are tuned by hand, so their constants all sit in [`curve`].
 

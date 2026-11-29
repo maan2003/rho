@@ -3,7 +3,7 @@
 //! below the top row, with the user's keys, clicks and wheel sent back.
 //!
 //! It opens live (`INS`): every key the frame passes goes to the app by
-//! its physical position ([`keys`]), and the physical `escape` reaches the
+//! its physical position (`keys`), and the physical `escape` reaches the
 //! app as its `escape`. In `NOR` the window's keys work, the app goes on
 //! live but hears no keys, and `i` gives it the keys again; a click on
 //! the app does too.

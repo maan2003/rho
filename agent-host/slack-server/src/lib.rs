@@ -7,7 +7,7 @@
 //! with people. Slack validates the arguments.
 //!
 //! One method is the server's own: `rho.events` long-polls the events the
-//! app's Socket Mode connection receives (see [`events`]). `GET /download`
+//! app's Socket Mode connection receives (see `events`). `GET /download`
 //! fetches a file Slack hosts, which also needs the bot token.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
