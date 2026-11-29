@@ -4,7 +4,7 @@
 //! A stop remains after its agent moves on, and no addressed result fades
 //! unread. Marks still belong to the user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use rho_agent_types::{
@@ -80,120 +80,205 @@ pub fn claims(
     local_answers: impl IntoIterator<Item = MessageVersion>,
 ) -> Vec<Claim> {
     let chat = host.chat;
-    // One walk over the chat, not one per thread: every thread's mentions
-    // of the user in log order, and the newest message the user wrote in
-    // it. Ranking happens on every change, and a host's chat is long.
-    let mut threads: BTreeMap<MessageId, ThreadMessages<'_>> = BTreeMap::new();
-    for message in chat.messages() {
-        let mentioned = message.pings_user();
-        let from_user = message.from == Party::User;
-        if !mentioned && !from_user {
-            continue;
-        }
-        let thread = threads.entry(chat.subthread_of(message.id)).or_default();
-        if mentioned {
-            thread.mentions.push(message);
-        }
-        if from_user {
-            thread.user_wrote = Some(message);
-            thread.replied = thread.replied.max(replied_through(message));
-        }
-    }
-    for answer in local_answers {
-        if let Some(thread) = threads.get_mut(&chat.subthread_of(answer.message)) {
-            thread.replied = thread.replied.max(Some(answer.version));
-        }
-    }
+    let replied = local_replied(chat, local_answers);
+    let mut contexts = Contexts::default();
     let mut claims = Vec::new();
-    for (thread, messages) in threads {
+    for thread in heads(chat) {
         let address = ThreadId {
             host: host.endpoint,
             message: thread,
         }
         .address();
         let facts = marks.get(&address).facts();
-        let user_wrote = messages.user_wrote;
-        let seen = SeenMail::new(facts, messages.replied);
-        let through = |mail| seen.through(mail);
-        let mut unseen = messages
-            .mentions
-            .iter()
-            .copied()
-            .filter(|message| {
-                through(message.id).is_none_or(|version| message.version().0 > version)
-            })
-            .collect::<Vec<_>>();
-        let waiting_since = |message: &Message| message.ping_since(through(message.id));
-        unseen.sort_by_key(|message| waiting_since(message).0);
-        if let Some(trace) = trace.as_deref_mut() {
-            trace.input(
-                &address,
-                "unseen mentions",
-                format!(
-                    "{:?}",
-                    unseen.iter().map(|mail| mail.id).collect::<Vec<_>>()
-                ),
-            );
-            trace.input(&address, "read", format!("{seen:?}"));
-        }
-        // The card waits from the oldest mail not yet read.
-        let Some(mail) = unseen.first().copied() else {
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.outcome(&address, "no card: nothing unread".to_owned());
-            }
+        let replied = replied.get(&thread).copied();
+        let Some(made) = thread_claim(chat, thread, address, facts, replied, trace.as_deref_mut())
+        else {
             continue;
         };
-        let reason = match mail.from {
-            Party::System { stop, .. } => CardKind::Stop(stop.word()),
-            Party::StartFailed => CardKind::Stop("failed"),
-            _ => CardKind::Waits,
-        };
-        let since = unix(
-            match mail.from {
-                Party::System {
-                    stop: rho_agent_types::Stop::Stuck,
-                    since,
-                    ..
-                } => since,
-                _ => waiting_since(mail).1,
-            }
-            .0,
-        );
-        let curve = Curve::Waiting {
-            head_start: curve::AGENT_BLOCKED_HEAD_START,
-            since,
-        };
-        // The cursor locates the oldest unread mail and notices new pings,
-        // not edits of a ping the user hasn't settled yet.
-        let newest = unseen
-            .iter()
-            .map(|mail| waiting_since(mail).0)
-            .max()
-            .expect("the oldest unread is unseen");
-        let cursor = format!("{}/{}", mail.id.0.0, newest.0);
-        let mut claim = Claim::new(address, curve, reason, cursor);
-        // Done or a reply reads the thread through its newest mail in
-        // view, so every ping in it now is settled at once.
-        claim.seen = Seen::Topic(
-            messages
-                .mentions
-                .iter()
-                .map(|mail| mail.version().0.0)
-                .max()
-                .expect("the thread has unread mail"),
-        );
-        claim.title = chat.name(thread).unwrap_or_default();
-        claim.context = context(host, thread);
-        if let Some(wrote) = user_wrote {
-            let spoke = unix(wrote.at.0);
-            claim.bonus = curve::recency_bonus(spoke, now);
-            if since.duration_since(spoke) <= curve::REPLY_BREAKTHROUGH {
-                claim.breaks_snooze_set_by = Some(spoke);
-            }
-        }
-        claims.push(claim);
+        claims.push(made.claim(contexts.of(host, thread), now));
     }
     claims
+}
+
+/// The threads of a host's chat that can hold a card: each root and
+/// each project's thread, and every message with mail under it.
+pub(crate) fn heads(chat: &HostChat) -> BTreeSet<MessageId> {
+    let mut heads = BTreeSet::new();
+    for &root in chat.children(None) {
+        heads.insert(root);
+        if chat.is_project(root) {
+            heads.extend(chat.children(Some(root)));
+        }
+    }
+    heads.extend(chat.parents().filter(|parent| !chat.is_project(*parent)));
+    heads
+}
+
+/// How far this device's replies the host has not logged yet read each
+/// thread.
+pub(crate) fn local_replied(
+    chat: &HostChat,
+    local_answers: impl IntoIterator<Item = MessageVersion>,
+) -> HashMap<MessageId, ChatSeq> {
+    let mut replied = HashMap::new();
+    for answer in local_answers {
+        let through = replied
+            .entry(chat.subthread_of(answer.message))
+            .or_insert(answer.version);
+        *through = (*through).max(answer.version);
+    }
+    replied
+}
+
+/// Each root's context, said once a rank.
+#[derive(Default)]
+pub(crate) struct Contexts(HashMap<MessageId, String>);
+
+impl Contexts {
+    pub(crate) fn of(&mut self, host: &Host<'_>, thread: MessageId) -> String {
+        let root = host.chat.root_of(thread);
+        self.0
+            .entry(root)
+            .or_insert_with(|| context_at_root(host, root))
+            .clone()
+    }
+}
+
+/// A thread's claim as its mail and marks make it, before the time and
+/// where it is say the rest ([`Made::claim`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Made {
+    claim: Claim,
+    /// When the user last wrote in the thread.
+    spoke: Option<Timestamp>,
+}
+
+impl Made {
+    /// The claim in `context`, at `now`.
+    pub(crate) fn claim(&self, context: String, now: Timestamp) -> Claim {
+        let mut claim = self.claim.clone();
+        claim.context = context;
+        if let Some(spoke) = self.spoke {
+            claim.bonus = curve::recency_bonus(spoke, now);
+        }
+        claim
+    }
+}
+
+/// The claim of `thread`, at `address`, if it has mail the user has not
+/// read: from the thread's own mail ([`HostChat::touched`] moves when it
+/// does), the user's `facts` on it and how far `replied` reads it.
+pub(crate) fn thread_claim(
+    chat: &HostChat,
+    thread: MessageId,
+    address: rho_dealer::Address,
+    facts: Facts<'_>,
+    replied: Option<ChatSeq>,
+    mut trace: Option<&mut Trace>,
+) -> Option<Made> {
+    let mut messages = thread_messages(chat, thread);
+    messages.replied = messages.replied.max(replied);
+    let user_wrote = messages.user_wrote;
+    let seen = SeenMail::new(facts, messages.replied);
+    let through = |mail| seen.through(mail);
+    let mut unseen = messages
+        .mentions
+        .iter()
+        .copied()
+        .filter(|message| through(message.id).is_none_or(|version| message.version().0 > version))
+        .collect::<Vec<_>>();
+    let waiting_since = |message: &Message| message.ping_since(through(message.id));
+    unseen.sort_by_key(|message| waiting_since(message).0);
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.input(
+            &address,
+            "unseen mentions",
+            format!(
+                "{:?}",
+                unseen.iter().map(|mail| mail.id).collect::<Vec<_>>()
+            ),
+        );
+        trace.input(&address, "read", format!("{seen:?}"));
+    }
+    // The card waits from the oldest mail not yet read.
+    let Some(mail) = unseen.first().copied() else {
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.outcome(&address, "no card: nothing unread".to_owned());
+        }
+        return None;
+    };
+    let reason = match mail.from {
+        Party::System { stop, .. } => CardKind::Stop(stop.word()),
+        Party::StartFailed => CardKind::Stop("failed"),
+        _ => CardKind::Waits,
+    };
+    let since = unix(
+        match mail.from {
+            Party::System {
+                stop: rho_agent_types::Stop::Stuck,
+                since,
+                ..
+            } => since,
+            _ => waiting_since(mail).1,
+        }
+        .0,
+    );
+    let curve = Curve::Waiting {
+        head_start: curve::AGENT_BLOCKED_HEAD_START,
+        since,
+    };
+    // The cursor locates the oldest unread mail and notices new pings,
+    // not edits of a ping the user hasn't settled yet.
+    let newest = unseen
+        .iter()
+        .map(|mail| waiting_since(mail).0)
+        .max()
+        .expect("the oldest unread is unseen");
+    let cursor = format!("{}/{}", mail.id.0.0, newest.0);
+    let mut claim = Claim::new(address, curve, reason, cursor);
+    // Done or a reply reads the thread through its newest mail in
+    // view, so every ping in it now is settled at once.
+    claim.seen = Seen::Topic(
+        messages
+            .mentions
+            .iter()
+            .map(|mail| mail.version().0.0)
+            .max()
+            .expect("the thread has unread mail"),
+    );
+    claim.title = chat.name(thread).unwrap_or_default();
+    let spoke = user_wrote.map(|wrote| unix(wrote.at.0));
+    if let Some(spoke) = spoke
+        && since.duration_since(spoke) <= curve::REPLY_BREAKTHROUGH
+    {
+        claim.breaks_snooze_set_by = Some(spoke);
+    }
+    Some(Made { claim, spoke })
+}
+
+/// The mail of `thread`: itself, when it is a thread of its own, and
+/// what hangs right under it, unless it is a project, whose threads are
+/// their own. In log order.
+fn thread_messages(chat: &HostChat, thread: MessageId) -> ThreadMessages<'_> {
+    let mut ids: Vec<MessageId> = match chat.is_project(thread) {
+        true => Vec::new(),
+        false => chat.children(Some(thread)).to_vec(),
+    };
+    if chat.subthread_of(thread) == thread {
+        let at = ids.partition_point(|id| *id < thread);
+        ids.insert(at, thread);
+    }
+    let mut messages = ThreadMessages::default();
+    for message in ids.into_iter().filter_map(|id| chat.message(id)) {
+        if message.pings_user() {
+            messages.mentions.push(message);
+        }
+        if message.from == Party::User {
+            messages.user_wrote = Some(message);
+            messages.replied = messages.replied.max(replied_through(message));
+        }
+    }
+    messages
 }
 
 /// What a reply on a card tells the host it answers: the newest ping the
