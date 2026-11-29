@@ -97,11 +97,6 @@ impl Keys {
     pub(crate) fn awaits_paste(&self) -> Option<ClipboardRequest> {
         self.pasting.map(|pasting| pasting.request)
     }
-
-    /// Whether a key waits for the next, as `f` for its letter.
-    pub(crate) fn awaits_key(&self) -> bool {
-        self.pending.is_some()
-    }
 }
 
 /// Where `p`, `P` and `R` put the clipboard's text.
@@ -204,6 +199,28 @@ enum Motion {
     Object {
         object: Object,
         around: bool,
+    },
+    /// `)` (`forward`) and `(`: the start of the next sentence, or of this
+    /// one or the one before, as vim's go.
+    Sentence {
+        forward: bool,
+    },
+    /// `+`, `enter` (`forward`) and `-`: the first letter that is not a
+    /// space of the next line, or the line before.
+    NextLine {
+        forward: bool,
+    },
+    /// `|`: the letter this many letters into the line.
+    Column(usize),
+    /// `g_`: the last letter that is not a space of the line this many
+    /// less one below.
+    LastLetter(usize),
+    /// A count then `%`: the line that far through the text, in
+    /// hundredths.
+    Percent(usize),
+    /// `gE`: the last letter of the WORD before.
+    WordEndBack {
+        big: bool,
     },
 }
 
@@ -411,6 +428,10 @@ fn act(
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
+            (Pending::Goto, Some("_"), _) => Act::Move(Motion::LastLetter(count), 1),
+            (Pending::Goto, Some("E"), _) => Act::Move(Motion::WordEndBack { big: true }, count),
+            (Pending::Goto, Some("j"), _) => Act::Move(Motion::Down, count),
+            (Pending::Goto, Some("k"), _) => Act::Move(Motion::Up, count),
             (Pending::Goto, Some("q"), _) if !read_only => {
                 keys.pending = Some(Pending::Rewrap { around: None });
                 Act::Wait
@@ -502,6 +523,9 @@ fn act(
             NamedKey::ArrowRight => Some(Act::Move(Motion::Right, count)),
             NamedKey::ArrowUp => Some(Act::Move(Motion::Up, count)),
             NamedKey::ArrowDown => Some(Act::Move(Motion::Down, count)),
+            NamedKey::Enter if !shift => Some(Act::Move(Motion::NextLine { forward: true }, count)),
+            NamedKey::Backspace if !shift => Some(Act::Move(Motion::Left, count)),
+            NamedKey::Insert if !shift => Some(Act::Write { after: false }),
             NamedKey::Home => Some(Act::Move(Motion::LineStart, 1)),
             NamedKey::End => Some(Act::Move(Motion::LineEnd, 1)),
             NamedKey::PageUp => Some(step(Movement::PageUp)),
@@ -529,6 +553,7 @@ fn act(
             "e" if scrolls => Some(Act::Scroll { down: true }),
             "y" if scrolls => Some(Act::Scroll { down: false }),
             "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
+            "m" => Some(Act::Move(Motion::NextLine { forward: true }, count)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
             _ => None,
@@ -567,6 +592,11 @@ fn act(
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
             "^" => Some(Act::Move(Motion::FirstLetter, 1)),
+            ")" => Some(Act::Move(Motion::Sentence { forward: true }, count)),
+            "(" => Some(Act::Move(Motion::Sentence { forward: false }, count)),
+            "+" => Some(Act::Move(Motion::NextLine { forward: true }, count)),
+            "-" => Some(Act::Move(Motion::NextLine { forward: false }, count)),
+            "|" => Some(Act::Move(Motion::Column(count), 1)),
             "}" => Some(Act::Move(Motion::Paragraph { forward: true }, count)),
             "{" => Some(Act::Move(Motion::Paragraph { forward: false }, count)),
             "z" if scrolls => {
@@ -576,6 +606,8 @@ fn act(
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
+                // For the key that ends it, as `2g_`.
+                keys.count = counted;
                 Some(Act::Wait)
             }
             "f" | "t" | "F" | "T" | "m" | "]" | "[" => {
@@ -603,7 +635,10 @@ fn act(
             "C" => Some(Act::Copy { below: true, count }),
             "_" => Some(Act::Trim),
             "s" => Some(Act::Select),
-            "%" => Some(Act::Run(vec![Command::SelectAll], false)),
+            "%" => Some(match counted {
+                Some(percent) => Act::Move(Motion::Percent(percent), 1),
+                None => Act::Run(vec![Command::SelectAll], false),
+            }),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
             "y" => Some(Act::Yank),
@@ -1832,6 +1867,11 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
     if text.is_empty() {
         return None;
     }
+    // The text's end, where a motion may run out, is its last letter.
+    let last = |at: usize| match at < text.len() {
+        true => at,
+        false => text.previous(text.len()).unwrap_or(0),
+    };
     // The caret may sit after the last letter, where writing left it: it
     // moves from that letter.
     let head = text.letter(selection.head, selection.head);
@@ -1863,6 +1903,15 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::Paragraph { forward: false } => point(m::previous_paragraph(text, selection.head)),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
         Motion::Object { object, around } => m::object(text, head, object, around),
+        Motion::Sentence { forward: true } => point(last(m::next_sentence(text, head))),
+        Motion::Sentence { forward: false } => point(m::previous_sentence(text, head)),
+        Motion::NextLine { forward } => {
+            point(m::line_start(text, head, if forward { 1 } else { -1 }))
+        }
+        Motion::Column(column) => point(m::column(text, head, column)),
+        Motion::LastLetter(count) => point(m::last_letter(text, head, count)),
+        Motion::Percent(percent) => point(m::percent(text, head, percent)),
+        Motion::WordEndBack { big } => point(m::previous_word_end(text, head, big)),
     }
 }
 
