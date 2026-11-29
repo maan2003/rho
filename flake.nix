@@ -583,9 +583,12 @@
           pkgs.cmake
           pkgs.pkg-config
           pkgs.protobuf
+          # Blitz's stylo generates its style properties with Python at
+          # build time.
+          pkgs.python3
         ];
-        # A package set's libraries the workspace links, the gpui crates
-        # among them, for the dev shell and the workspace build.
+        # A package set's libraries the workspace links, for the dev shell
+        # and the workspace build.
         guiLibraries = p: [
           p.alsa-lib
           p.fontconfig
@@ -741,8 +744,8 @@
             };
 
             # `rho` ships only these binaries. Keeping this cache separate
-            # avoids building the workspace-only dependency graphs (the gpui
-            # crates rho-gui does not reach) when users run `nix build .#rho`.
+            # avoids building the workspace-only dependency graphs when users
+            # run `nix build .#rho`.
             packageDeps = craneLib.buildDepsOnly {
               inherit extraDummyScript;
               cargoExtraArgs = packageCargoExtraArgs;
