@@ -29,8 +29,6 @@ pub mod outbox;
 mod reading;
 #[cfg(feature = "client")]
 pub mod stream;
-#[cfg(feature = "ui")]
-pub mod ui;
 #[cfg(feature = "client")]
 pub mod voices;
 #[cfg(feature = "client")]
