@@ -739,10 +739,42 @@ pub(crate) fn read_mail(db: &RhoDb, host: EndpointId, head: ChatSeq) -> HostChat
     let mail = read.open_table(MAIL);
     let facts = read.open_table(FACTS);
     let joins = read.open_table(JOINS);
+    // Decoding every message is most of reading a long history: the ids
+    // are cut into a run for each core.
+    let mut ids = mail
+        .range((host.0, 0)..=(host.0, u64::MAX))
+        .map(|(key, _)| key.value().1);
+    let first = ids.next().unwrap_or(0);
+    let last = ids.next_back().unwrap_or(first);
+    drop(ids);
+    let width = (last - first).div_ceil(crate::fold::cores() as u64).max(1);
+    let runs: Vec<Vec<(MessageId, Message)>> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (first..=last)
+            .step_by(width as usize)
+            .map(|from| {
+                let mail = &mail;
+                scope.spawn(move || {
+                    mail.range((host.0, from)..=(host.0, from.saturating_add(width - 1)))
+                        .map(|(_, mail)| {
+                            let mail = mail.value().into_owned();
+                            (mail.id, mail)
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("a run of the mail"))
+            .collect()
+    });
+    // One run, which the map is built over in place.
+    let mut all = Vec::with_capacity(runs.iter().map(Vec::len).sum());
+    for run in runs {
+        all.extend(run);
+    }
     HostChat::from_heads(
         head,
-        mail.range((host.0, 0)..=(host.0, u64::MAX))
-            .map(|(_, mail)| mail.value().into_owned()),
+        all,
         facts
             .range((host.0, 0)..=(host.0, u64::MAX))
             .map(|(key, facts)| {

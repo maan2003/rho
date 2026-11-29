@@ -83,6 +83,8 @@ pub struct SoftbufferWindowRenderer<Renderer: ImageRenderer> {
     height: u32,
     /// What the last render took; `None` when it drew nothing.
     timing: Option<PaintTiming>,
+    /// Called right before each frame is presented
+    on_present: Option<Box<dyn Fn()>>,
 }
 
 impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
@@ -101,6 +103,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             width: 0,
             height: 0,
             timing: None,
+            on_present: None,
         }
     }
 
@@ -114,6 +117,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             width: 0,
             height: 0,
             timing: None,
+            on_present: None,
         }
     }
 
@@ -129,6 +133,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             width: 0,
             height: 0,
             timing: None,
+            on_present: None,
         })
     }
 
@@ -147,6 +152,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             width: 0,
             height: 0,
             timing: None,
+            on_present: None,
         }
     }
 }
@@ -289,6 +295,9 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
         timer.record_time("swizel");
         let copied = Instant::now();
 
+        if let Some(notify) = &self.on_present {
+            notify();
+        }
         surface_buffer
             .present_with_damage(
                 &self.presented[0]
@@ -314,6 +323,10 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
 
     fn paint_timing(&self) -> Option<PaintTiming> {
         self.timing
+    }
+
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        self.on_present = Some(notify);
     }
 }
 

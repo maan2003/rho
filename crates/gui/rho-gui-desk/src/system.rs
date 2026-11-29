@@ -3,9 +3,10 @@
 //!
 //! The frame holds no queue. The hand is ranked afresh when anything it
 //! read moves (what any system claims, what the user said in the frame's
-//! ledger, the skips) or the time its words next change comes, but at
-//! most every [`RANK_AT_MOST_EVERY`]: a host catching up writes its mail
-//! hundreds of times a minute. A rank asks again only the systems whose
+//! ledger, the skips) or the time its words next change comes: at once
+//! after a rest, and in a run of wakes at most every
+//! [`RANK_AT_MOST_EVERY`], as a host catching up writes its mail hundreds
+//! of times a minute. A rank asks again only the systems whose
 //! reads moved ([`Claimed`]), and the desk's [`Ranker`] reads again only
 //! the claims and marks that moved. A pull passes over the card in view
 //! and opens the top of the rest. A verdict
@@ -51,7 +52,8 @@ const PUSH_WAITS: &str = "a push waits · space a approves, space x denies";
 /// The longest the hand goes unranked with nobody touching anything: a
 /// claim's recency bonus fades by the minute.
 const RANK_AT_LEAST_EVERY: Duration = Duration::from_secs(60);
-/// The least time between two ranks. What waits is seen this much late at
+/// The least time between two ranks in a run of wakes; the first wake
+/// after a rest ranks at once. What waits is seen this much late at
 /// worst; a pull and a verdict rank afresh themselves.
 const RANK_AT_MOST_EVERY: Duration = Duration::from_millis(250);
 
@@ -135,6 +137,17 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
     Rc::new(DeskSystem { desk })
 }
 
+/// How long a wake at `now` waits to rank: at once after a rest, and in a
+/// run of wakes (the last came less than [`RANK_AT_MOST_EVERY`] ago)
+/// until that long after the last rank, at `ranked_at`.
+fn held_for(woke_at: Option<Instant>, ranked_at: Instant, now: Instant) -> Duration {
+    let in_run = woke_at.is_some_and(|at| now.duration_since(at) < RANK_AT_MOST_EVERY);
+    match in_run {
+        true => RANK_AT_MOST_EVERY.saturating_sub(now.duration_since(ranked_at)),
+        false => Duration::ZERO,
+    }
+}
+
 /// `claims` ranked against what the user said, by `ranker`.
 fn rank_claims(frame: Frame, ranker: &mut Ranker, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
     let attention = frame.attention();
@@ -165,6 +178,8 @@ impl Desk {
         let mut signals = Signals::default();
         let mut awake = Awake::default();
         let mut by = vec![Woke::Start];
+        // When the last wake came, the clock's included, or was let rank.
+        let mut woke_at = None;
         loop {
             let (ranked, rings, focus_changes) = watch.reset_and_run_in(|| {
                 let now = Zoned::now();
@@ -208,10 +223,12 @@ impl Desk {
                 let clock = self.sleep(due.saturating_duration_since(Instant::now()));
                 futures::pin_mut!(clock);
                 futures::future::select(moved.next(), clock).await;
-                let rested = ranked_at.elapsed();
-                if rested < RANK_AT_MOST_EVERY {
-                    self.sleep(RANK_AT_MOST_EVERY - rested).await;
+                let hold = held_for(woke_at, ranked_at, Instant::now());
+                if !hold.is_zero() {
+                    self.sleep(hold).await;
                 }
+                // The wakes it held for are part of the run.
+                woke_at = Some(Instant::now());
                 // What moved while it rested is in this rank.
                 while moved.try_recv().is_ok() {}
                 let mut by: Vec<Woke> = self
@@ -757,5 +774,36 @@ impl System for DeskSystem {
                 .map(Rc::new)
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first wake after a rest ranks at once, even soon after the
+    /// window's first rank; a wake in a run waits out the rest of the
+    /// least time since the last rank, and a run long after it does not.
+    #[test]
+    fn a_wake_after_a_rest_ranks_at_once_and_a_run_is_held() {
+        let ms = Duration::from_millis;
+        let ranked = Instant::now();
+        let at = |offset| ranked + ms(offset);
+        assert_eq!(
+            held_for(None, ranked, at(100)),
+            Duration::ZERO,
+            "first wake"
+        );
+        assert_eq!(
+            held_for(Some(at(0)), ranked, at(400)),
+            Duration::ZERO,
+            "after a rest"
+        );
+        assert_eq!(held_for(Some(at(50)), ranked, at(100)), ms(150), "in a run");
+        assert_eq!(
+            held_for(Some(at(300)), ranked, at(350)),
+            Duration::ZERO,
+            "a run, ranked long ago"
+        );
     }
 }

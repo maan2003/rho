@@ -24,6 +24,7 @@ rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
+rho-db.workspace = true
 rho-dealer.workspace = true
 rho-gui-content = { path = "../rho-gui-content" }
 rho-gui-editor.workspace = true
@@ -36,5 +37,4 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-rho-db.workspace = true
 tempfile.workspace = true
