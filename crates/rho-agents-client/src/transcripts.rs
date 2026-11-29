@@ -288,8 +288,8 @@ impl Transcripts {
     }
 
     /// Shows `scope` as the merge of `agents`, headed by `lead`, each
-    /// opened with [`Self::seed`] before or after. A view already showing them is
-    /// left as it is; one whose agents changed is merged again. Answers
+    /// opened with [`Self::seed`] before or after. A view already showing them
+    /// is left as it is; one whose agents changed is merged again. Answers
     /// what moved.
     pub fn show(&mut self, scope: Scope, lead: AgentId, agents: Vec<AgentId>) -> FrameSummary {
         if let Some(view) = self.views.get(&scope)
@@ -427,7 +427,11 @@ mod tests {
             self.seed(agent_id, folded(agent_id, rows), false)
         }
 
-        fn reread_rows(&mut self, agent_id: AgentId, rows: &[(Wpos, LogEvent)]) -> Option<UiAgentState> {
+        fn reread_rows(
+            &mut self,
+            agent_id: AgentId,
+            rows: &[(Wpos, LogEvent)],
+        ) -> Option<UiAgentState> {
             self.reread(agent_id, folded(agent_id, rows))
         }
     }
@@ -710,7 +714,10 @@ mod tests {
         let mut transcripts = Transcripts::default();
         transcripts.show(workset(), lead, vec![lead, helper]);
         transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
-        assert!(transcripts.view(&workset()).is_none(), "the helper is not open");
+        assert!(
+            transcripts.view(&workset()).is_none(),
+            "the helper is not open"
+        );
         transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
         assert_eq!(
             lines(&transcripts, &workset()),
@@ -727,9 +734,15 @@ mod tests {
         transcripts.show(workset(), lead, vec![lead, helper]);
         transcripts.seed(lead, folded(lead, &[]), true);
         transcripts.seed(helper, folded(helper, &[]), false);
-        assert!(!transcripts.read_through(&workset()), "the lead's read goes on");
+        assert!(
+            !transcripts.read_through(&workset()),
+            "the lead's read goes on"
+        );
         transcripts.reread(helper, folded(helper, &[]));
-        assert!(!transcripts.read_through(&workset()), "another agent's read ended");
+        assert!(
+            !transcripts.read_through(&workset()),
+            "another agent's read ended"
+        );
         transcripts.reread(lead, folded(lead, &[said(lead, 0, "plan")]));
         assert!(transcripts.read_through(&workset()));
     }

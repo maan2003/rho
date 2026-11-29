@@ -19,12 +19,12 @@ use rho_agent_hosts::HostStream;
 use rho_agent_types::{AgentId, EndpointId, MessageId, WorksetId, WorksetKind, Wpos};
 
 use crate::fold::{AgentIdentity, MirroredAgent};
-use crate::{HostId, TranscriptFold};
 use crate::protocol::transcript::{Live, RuntimeState};
 use crate::protocol::worksets::{
     AgentEntry, AgentLogPage, ClientFrame, LogEvent, LogNext, ServerFrame, WorksetEntry,
 };
 use crate::stream::{AgentCommands, AgentEvent, AgentFrame, AgentStream, ReadId};
+use crate::{HostId, TranscriptFold};
 
 /// What the main thread hears from the model.
 pub enum ModelMsg {
@@ -1109,16 +1109,28 @@ mod tests {
         let out = model.command(ModelCommand::Follow(BTreeSet::from([agent(1)])));
         assert_eq!(opened(&out), [agent(1)]);
         assert!(
-            matches!(out.as_slice(), [ModelEvent { msg: ModelMsg::Opened { reading: true, .. }, .. }]),
+            matches!(
+                out.as_slice(),
+                [ModelEvent {
+                    msg: ModelMsg::Opened { reading: true, .. },
+                    ..
+                }]
+            ),
             "its read has started: a Read comes"
         );
         let out = model.command(ModelCommand::Follow(BTreeSet::from([agent(1), agent(2)])));
         assert_eq!(opened(&out), [agent(2)], "only the newly followed");
 
-        let out = model.ingest(HOST, page(agent(1), 0, Vec::new(), LogNext::Follow(Wpos(0))));
+        let out = model.ingest(
+            HOST,
+            page(agent(1), 0, Vec::new(), LogNext::Follow(Wpos(0))),
+        );
         assert!(matches!(
             out.as_slice(),
-            [ModelEvent { msg: ModelMsg::Read { fold: Some(_), .. }, .. }]
+            [ModelEvent {
+                msg: ModelMsg::Read { fold: Some(_), .. },
+                ..
+            }]
         ));
         let out = model.command(ModelCommand::InspectMail {
             host: HOST,
@@ -1127,7 +1139,10 @@ mod tests {
         });
         assert!(matches!(
             out.as_slice(),
-            [ModelEvent { msg: ModelMsg::Read { fold: None, .. }, .. }]
+            [ModelEvent {
+                msg: ModelMsg::Read { fold: None, .. },
+                ..
+            }]
         ));
 
         model.ingest(
