@@ -604,6 +604,38 @@ fn highlighting_restyles_cached_lines_after_an_edit_above() {
     assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![plain]);
 }
 
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn line_spans_style_their_lines_and_outlast_a_new_layout() {
+    use crate::highlight::tests::COMMENT;
+    let (mut editor, mut cx) = editor("a\nb\nc");
+    let comment = COMMENT.foreground.unwrap();
+    editor.set_line_spans(vec![
+        vec![],
+        vec![],
+        vec![StyledSpan {
+            range: 0..1,
+            style: COMMENT,
+        }],
+    ]);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    let plain = editor.theme().foreground;
+    assert_eq!(line_colors(&mut editor, &mut cx, 1), vec![plain]);
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![comment]);
+
+    // A new font size lays every line out again; the spans stay
+    editor.set_style(crate::EditorStyle {
+        font_size: editor.style().font_size * 2.0,
+        ..editor.style().clone()
+    });
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![comment]);
+
+    editor.set_text("a\nb\nc");
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![plain]);
+}
+
 /// An editor with soft wrapping, sized so a line wraps after about `columns` characters
 fn wrapping_editor(text: &str, columns: f64) -> (CodeEditor, TextContext) {
     let (mut editor, mut cx) = editor(text);

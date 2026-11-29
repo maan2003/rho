@@ -8,7 +8,7 @@ use floem_editor_core::editor::EditType;
 use floem_editor_core::selection::Selection;
 use peniko::Color;
 
-use super::{HighlightCache, LineHighlights, SpanStyle, StyledSpan, SyntaxHighlighter};
+use super::{HighlightCache, LineHighlights, LineSpans, SpanStyle, StyledSpan, SyntaxHighlighter};
 
 pub(crate) const COMMENT: SpanStyle = SpanStyle {
     foreground: Some(Color::from_rgb8(0, 128, 0)),
@@ -148,6 +148,25 @@ fn inserted_lines_are_highlighted() {
         assert_eq!(cache.spans(line)[0].style, COMMENT, "line {line}");
     }
     assert!(cache.spans(5).is_empty());
+}
+
+#[test]
+fn line_spans_move_with_their_lines_and_an_edit_drops_those_it_touched() {
+    let mut buffer = Buffer::new("a\nb\nc");
+    let span = |end| StyledSpan {
+        range: 0..end,
+        style: COMMENT,
+    };
+    let mut spans = LineSpans::new(vec![vec![span(1)], vec![span(2)], vec![span(3)]], 3);
+    let selection = Selection::caret(1, CursorAffinity::Backward);
+    let (_, _, inval) = buffer.edit([(&selection, "\nnew")], EditType::InsertChars);
+    spans.invalidate(&inval, buffer.num_lines());
+    spans.ensure(&buffer, 3, &mut |line| panic!("line {line} restyled"));
+    assert_eq!(buffer.num_lines(), 4);
+    assert!(spans.spans(0).is_empty());
+    assert!(spans.spans(1).is_empty());
+    assert_eq!(spans.spans(2), [span(2)]);
+    assert_eq!(spans.spans(3), [span(3)]);
 }
 
 #[cfg(feature = "syntaxmate")]
