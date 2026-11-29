@@ -902,13 +902,15 @@ fn underlines_sit_below_the_baseline_and_strikethroughs_above_it() {
 
 #[test]
 #[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
-fn a_caret_before_a_coloured_letter_is_in_its_colour() {
-    let (mut editor, mut cx) = editor("ab cd ef");
+fn a_caret_is_in_its_letter_s_colour_and_the_theme_s_at_a_line_end() {
+    let (mut editor, mut cx) = editor("ab cd ef\nx");
     editor.set_highlighter(Decorations);
     editor.set_caret_shape(crate::CaretShape::Block);
     editor.handle_input(&mut cx, EditorInput::Focus(true));
     let lh = editor.line_height(&mut cx);
     let theme = editor.theme().caret;
+    let text = editor.theme().foreground;
+    assert_ne!(theme, text);
     let row = editor.theme().current_line;
     // The colour of the line-high fill other than the row's shade, the
     // caret, with the caret at `offset`
@@ -937,13 +939,15 @@ fn a_caret_before_a_coloured_letter_is_in_its_colour() {
         };
         color
     };
-    // `c` and `d` are struck through in blue; the space after them and the
-    // one before are not coloured
+    // `c` and `d` are struck through in blue; the spaces either side are
+    // in the text's colour; past `f` the line ends
     assert_eq!(caret(3), BLUE);
     assert_eq!(caret(4), BLUE);
-    assert_eq!(caret(2), theme);
-    assert_eq!(caret(5), theme);
+    assert_eq!(caret(2), text);
+    assert_eq!(caret(5), text);
     assert_eq!(caret(0), RED);
+    assert_eq!(caret(7), text);
+    assert_eq!(caret(8), theme);
 }
 
 #[test]
