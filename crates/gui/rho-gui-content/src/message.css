@@ -34,3 +34,11 @@
 .rho-island:not(:first-child), .rho-island-stopped:not(:first-child) { margin-top: var(--row); }
 .rho-island:not(:last-child), .rho-island-stopped:not(:last-child) { margin-bottom: var(--row); }
 .rho-island-stopped { color: var(--quiet); }
+/* A label over an island's target while picking by keys, as rho-browser's. */
+.rho-island { position: relative; }
+.rho-island-label {
+  position: absolute; padding: 1px 3px; border-radius: 2px;
+  background: var(--attention); color: var(--reading-surface);
+  font-size: 12px; line-height: 1.2; font-weight: 700; text-transform: uppercase;
+}
+.rho-island-label b { color: var(--failed); }

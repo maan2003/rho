@@ -360,7 +360,8 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
 fn writes(input: &EditorInput) -> bool {
     match input {
         EditorInput::Paste(_) => true,
-        EditorInput::Ime(ime) => matches!(ime, ImeInput::Preedit { .. } | ImeInput::Commit(_)),
+        // Only the IME turning on or off leaves the text as it was.
+        EditorInput::Ime(ime) => !matches!(ime, ImeInput::Enabled | ImeInput::Disabled),
         EditorInput::Key(key) => {
             let moves = matches!(
                 key.key,
@@ -540,6 +541,12 @@ mod tests {
             DomModifiers::empty()
         )));
         assert!(writes(&EditorInput::Paste("x".into())));
+        assert!(writes(&EditorInput::Ime(ImeInput::Commit("x".into()))));
+        assert!(writes(&EditorInput::Ime(ImeInput::DeleteSurrounding {
+            before_bytes: 1,
+            after_bytes: 0
+        })));
+        assert!(!writes(&EditorInput::Ime(ImeInput::Enabled)));
         assert!(!writes(&key(letter("c"), DomModifiers::CONTROL)));
         assert!(!writes(&key(
             DomKey::Named(NamedKey::ArrowDown),

@@ -54,7 +54,6 @@ members = [
   "crates/rho-agent-hosts",
   "crates/rho-agent-types",
   "crates/rho-agents-client",
-  "crates/rho-agents-view",
   "crates/rho-browser",
   "crates/rho-browser-wayland",
   "crates/rho-chat",
@@ -63,7 +62,6 @@ members = [
   "crates/rho-desktop-client",
   "crates/rho-desktop-media",
   "crates/rho-desktop-proto",
-  "crates/rho-frame",
   "crates/rho-iroh-auth",
   "crates/rho-journal",
   "crates/rho-ledger",
@@ -145,7 +143,6 @@ rho-agent-host = { path = "agent-host/rho-agent-host" }
 rho-agent-hosts = { path = "crates/rho-agent-hosts" }
 rho-agent-types = { path = "crates/rho-agent-types" }
 rho-agents-client = { path = "crates/rho-agents-client" }
-rho-agents-view = { path = "crates/rho-agents-view" }
 rho-browser = { path = "crates/rho-browser" }
 rho-browser-wayland = { path = "crates/rho-browser-wayland" }
 rho-chat = { path = "crates/rho-chat" }
@@ -159,7 +156,6 @@ rho-desktop-media = { path = "crates/rho-desktop-media" }
 rho-desktop-proto = { path = "crates/rho-desktop-proto", features = ["senax"] }
 rho-devshell = { path = "agent-host/rho-devshell" }
 rho-fake-model = { path = "agent-host/rho-fake-model" }
-rho-frame = { path = "crates/rho-frame" }
 rho-fs-view = { path = "agent-host/rho-fs-view" }
 rho-git = { path = "agent-host/rho-git" }
 rho-image = { path = "agent-host/rho-image" }

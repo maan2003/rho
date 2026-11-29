@@ -17,7 +17,7 @@ use rho_dealer::{Addressed, Claim, Marks};
 
 use crate::fold::HostChat;
 use crate::names::ProjectNames;
-use crate::{AgentRef, ThreadId};
+use crate::{AgentRef, PendingIdeaId, ThreadId};
 
 impl Addressed for ThreadId {
     const KIND: &'static str = Self::KIND;
@@ -28,6 +28,18 @@ impl Addressed for ThreadId {
 
     fn from_rest(rest: &str) -> Option<Self> {
         Self::parse(rest)
+    }
+}
+
+impl Addressed for PendingIdeaId {
+    const KIND: &'static str = "pending-idea";
+
+    fn rest(&self) -> String {
+        self.0.to_string()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        rest.parse().ok().map(Self)
     }
 }
 

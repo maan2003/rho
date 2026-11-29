@@ -58,3 +58,35 @@
 /* A private reply: the user's own, under its message, seen by no agent. */
 .private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
+
+/* chat:idea, and pending-idea: an idea not yet a thread. */
+.chat-idea, .chat-pending { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+.idea-sheet {
+  position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0;
+  max-width: 128ch; margin: 0 auto; padding: 0 24px 24px 24px;
+  display: flex; flex-direction: column;
+}
+/* The `to:`, `in:` and `on:` lines start on the words' left edge. */
+.idea-line { flex: none; display: flex; gap: 12px; height: var(--row); line-height: var(--row); color: var(--quiet); }
+.idea-label { flex: none; }
+.idea-field { position: relative; flex: 1; min-width: 0; }
+.idea-input {
+  display: block; width: 100%; height: var(--row);
+  background: transparent; color: var(--reading-text); caret-color: var(--keys-in-motion);
+  border: none; padding: 0; font: inherit; line-height: var(--row); outline: none;
+}
+/* The project's mode or runtime, until the line is written on. */
+.idea-hint { position: absolute; top: 0; left: 0; color: var(--quiet); }
+.idea-words {
+  flex: 1; min-height: 0; max-width: 80ch; overflow-y: auto;
+  /* Room on the left for the words' bar, which the scroll would clip. */
+  margin-left: -12px; padding: calc(var(--row) / 2) 0 0 12px;
+}
+/* The words are the user's, as a thread's draft: their bar hangs left. */
+.idea-editor {
+  display: block; width: 100%; min-height: var(--row); margin-left: -12px;
+  background: transparent; color: var(--marked); caret-color: var(--keys-in-motion);
+  border: none; border-left: 2px solid var(--marked-bar); padding: 0 0 0 10px;
+  font: inherit; line-height: var(--row); outline: none;
+}
+.chat-pending .idea-editor { color: var(--reading-text); border-left: none; margin-left: 0; padding-left: 0; }

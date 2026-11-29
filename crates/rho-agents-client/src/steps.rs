@@ -607,6 +607,8 @@ pub fn mail_block(
 
 #[cfg(test)]
 mod tests {
+    use rho_agent_types::UnixMs;
+
     use super::*;
 
     fn tool(status: UiToolStatus) -> UiTool {
@@ -821,5 +823,286 @@ mod tests {
         ] {
             assert_eq!(chat_output_line("chat.read(14)", line), shown);
         }
+    }
+
+    fn exec(source: &str, status: UiToolStatus) -> UiTool {
+        let mut exec = tool(status);
+        exec.name = "exec".into();
+        exec.arguments = source.into();
+        exec
+    }
+
+    /// A message the agent is writing reads as its words, not as the call
+    /// that sends it; a send whose words are not literal says only that.
+    #[test]
+    fn a_send_reads_as_the_words_it_sends() {
+        let running = exec("", UiToolStatus::Running);
+        assert_eq!(
+            tool_heading(&running, "mail.send('user', 'Hello', thread=2, ping=False)"),
+            "writing to you: Hello"
+        );
+        assert_eq!(
+            tool_heading(
+                &running,
+                r#"chat.send("Checking the clock.", "flash", thread=2)"#
+            ),
+            "writing to you: Checking the clock."
+        );
+        assert_eq!(
+            tool_heading(&running, "chat.send(result, kind, thread=2)"),
+            "send a message"
+        );
+        assert_eq!(
+            tool_heading(&running, "mail.send(agent, text, thread=2)"),
+            "send a message"
+        );
+    }
+
+    /// Handed-over mail loses the model's envelope, never the user's words.
+    #[test]
+    fn delivered_mail_keeps_the_words_and_finds_who_sent_them() {
+        for footer in ["message", "mail"] {
+            assert_eq!(
+                delivered_mail(&format!(
+                    "[message from eng-source]\nTiming note\n\n[#31 tide › Slow clock] · {footer} #46"
+                )),
+                (Some("eng-source"), "Timing note")
+            );
+        }
+        assert_eq!(
+            delivered_mail("[#219 tide › Clock] Message from eng-ab:\nDone."),
+            (Some("eng-ab"), "Done.")
+        );
+        assert_eq!(
+            delivered_mail("[#219 tide › Clock] Message from the user:\nGo."),
+            (Some("you"), "Go.")
+        );
+        assert_eq!(
+            delivered_mail(
+                "[#219 tide › Check the delayed timer] Mail from the user:\nSearch #31 in my tests."
+            ),
+            (Some("you"), "Search #31 in my tests.")
+        );
+        assert_eq!(
+            delivered_mail("[#12] is my code's literal\nkeep it"),
+            (None, "[#12] is my code's literal\nkeep it")
+        );
+    }
+
+    #[test]
+    fn long_shell_and_code_inputs_keep_their_last_token_and_lines() {
+        let done = exec("", UiToolStatus::Success);
+        let shell = format!("printf '%s' {}", "x".repeat(150));
+        let source = format!("command({shell:?})");
+        assert_eq!(tool_heading(&done, &source), format!("$ {shell}"));
+        assert!(tool_detail(&done, &source).is_none());
+
+        let source = format!("{}\nsecond_call()", "long_call(".repeat(12));
+        assert_eq!(tool_heading(&done, &source), format!("ran code: {source}"));
+    }
+
+    #[test]
+    fn a_status_step_describes_the_action_without_printing_machine_arguments() {
+        let done = exec("", UiToolStatus::Success);
+        assert_eq!(
+            tool_heading(
+                &done,
+                "mail.status(273, 'Waiting for clarification')\nend_turn()"
+            ),
+            "set status \"Waiting for clarification\""
+        );
+        assert_eq!(
+            tool_heading(
+                &done,
+                "mail.status(pick_thread(a, b), pending_status)\nend_turn()"
+            ),
+            "set thread status"
+        );
+    }
+
+    /// A streak of retries reads once, naming the runtime, counted, from
+    /// when the streak began.
+    #[test]
+    fn retry_noise_uses_the_runtime_and_the_start_of_the_streak() {
+        let retrying = FailureKind::Retrying {
+            runtime: Some("sol-low".into()),
+        };
+        assert_eq!(
+            failure_summary(
+                &retrying,
+                "connecting to the Responses endpoint: IO error: Connection refused (os error 111)",
+                12,
+                "09:12"
+            ),
+            "can't reach its model sol-low · retrying ×12 · since 09:12"
+        );
+        assert_eq!(
+            failure_summary(
+                &FailureKind::Retrying { runtime: None },
+                "overloaded",
+                1,
+                "09:12"
+            ),
+            "its model did not answer · retrying · since 09:12"
+        );
+    }
+
+    #[test]
+    fn a_literal_notebook_shell_command_reads_as_a_shell_prompt() {
+        let mut done = exec(
+            r#"await command("printf '%s' \"the clock\"")"#,
+            UiToolStatus::Success,
+        );
+        done.output = Some("the clock".into());
+        let (source, verb) = tool_label(&done.name, &done.arguments, done.format);
+        assert_eq!(verb, ToolVerb::Shell);
+        assert_eq!(tool_heading(&done, &source), "$ printf '%s' \"the clock\"");
+        assert_eq!(tool_detail(&done, &source).as_deref(), Some("  the clock"));
+        assert_eq!(
+            python_shell_command("await command('test ' + filename)"),
+            None
+        );
+    }
+
+    /// A failed call keeps its output under it, and one that left none says
+    /// so; a report is no success and has no duration.
+    #[test]
+    fn a_failed_call_keeps_its_output_and_a_report_has_no_duration() {
+        let mut failed = tool(UiToolStatus::Error);
+        failed.output = Some("500 samples\nFAIL: clock jumped backward\n".to_owned());
+        assert_eq!(
+            tool_detail(&failed, "echo ok").as_deref(),
+            Some("  500 samples\n  FAIL: clock jumped backward")
+        );
+        let mut silent = tool(UiToolStatus::Error);
+        silent.started_at = Some(UnixMs(1_000));
+        silent.finished_at = Some(UnixMs(1_240));
+        assert_eq!(
+            tool_detail(&silent, "echo ok").as_deref(),
+            Some("  the host recorded no output")
+        );
+        assert_eq!(
+            tool_duration_at(&silent, 10_000).map(format_tool_duration),
+            Some("240ms".to_owned())
+        );
+
+        let mut reported = tool(UiToolStatus::Reported);
+        reported.started_at = Some(UnixMs(1_000));
+        assert_eq!(tool_status_label(UiToolStatus::Reported), "reported");
+        assert_eq!(tool_duration_at(&reported, 10_000), None);
+    }
+
+    #[test]
+    fn a_running_call_counts_from_a_second() {
+        let mut running = tool(UiToolStatus::Running);
+        running.started_at = Some(UnixMs(1_000));
+        assert_eq!(tool_duration_at(&running, 1_999), None);
+        assert_eq!(
+            tool_duration_at(&running, 2_000),
+            Some(Duration::from_secs(1))
+        );
+        let mut done = tool(UiToolStatus::Success);
+        done.started_at = Some(UnixMs(1_000));
+        done.finished_at = Some(UnixMs(3_500));
+        assert_eq!(
+            tool_duration_at(&done, 10_000).map(format_tool_duration),
+            Some("2s".to_owned())
+        );
+    }
+
+    /// Only errors since the last step that went right count, but every
+    /// error is still there to move to.
+    #[test]
+    fn only_errors_after_recovery_count_but_older_errors_are_navigable() {
+        use std::sync::Arc;
+        let failed = |times| {
+            Arc::new(UiBlock::Failure {
+                kind: FailureKind::Retrying { runtime: None },
+                since: UnixMs(4),
+                at: UnixMs(18),
+                text: "connecting to the model".into(),
+                times,
+            })
+        };
+        let mut blocks = vec![
+            failed(12),
+            Arc::new(UiBlock::AssistantMessage {
+                text: "partial reply".into(),
+                phase: None,
+            }),
+        ];
+        assert_eq!(current_errors(&blocks), 12);
+        blocks.push(Arc::new(UiBlock::Responded));
+        assert_eq!(current_errors(&blocks), 0);
+        blocks.push(failed(2));
+        assert_eq!(current_errors(&blocks), 2);
+        assert_eq!(
+            error_blocks(&blocks)
+                .map(|(_, times, _)| times)
+                .collect::<Vec<_>>(),
+            [12, 2]
+        );
+    }
+
+    #[test]
+    fn mail_lands_on_the_latest_write_or_the_failure_of_its_own_run() {
+        use std::sync::Arc;
+
+        use rho_agent_types::{
+            Address, AgentId, ChatSeq, Message, MessageId, Revision, Stop, Voice,
+        };
+
+        let agent = AgentId::from_counter(15, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let id = MessageId(ChatSeq(19));
+        let mut mail = Message {
+            id,
+            at: UnixMs(32),
+            parent: None,
+            retry_of: None,
+            thread_reply: None,
+            voice: Voice::Message,
+            from: Address::Agent(agent),
+            content: Vec::new(),
+            revision: Revision::Edited {
+                seq: ChatSeq(2),
+                at: UnixMs(2),
+            },
+        };
+        let mark = |message| {
+            Arc::new(UiBlock::MailWritten {
+                message,
+                version: None,
+            })
+        };
+        let failure = |at| {
+            Arc::new(UiBlock::Failure {
+                kind: FailureKind::Stopped,
+                since: UnixMs(at),
+                text: "fixture failure".into(),
+                times: 1,
+                at: UnixMs(at),
+            })
+        };
+        let blocks = [
+            mark(id),
+            failure(12), // Before this run.
+            failure(24),
+            mark(id),    // The edit, or the system stop when framed as that mail.
+            failure(32), // Same millisecond but after the host posted.
+            mark(MessageId(ChatSeq(103))), // Mail in a later step.
+        ];
+        assert_eq!(mail_block(&blocks, &mail), Some(3));
+        mail.from = Address::System {
+            agent,
+            since: UnixMs(20),
+            stop: Stop::Failed,
+        };
+        assert_eq!(mail_block(&blocks, &mail), Some(2));
+        mail.from = Address::System {
+            agent,
+            since: UnixMs(25),
+            stop: Stop::Failed,
+        };
+        assert_eq!(mail_block(&blocks, &mail), Some(3));
     }
 }

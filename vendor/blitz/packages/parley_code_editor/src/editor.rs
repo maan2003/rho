@@ -148,6 +148,9 @@ pub struct CodeEditor {
     pub(crate) caret_shape: CaretShape,
     /// Whether the caret is in the visible half of its blink cycle
     pub(crate) caret_visible: bool,
+    /// The caret was to be brought into view before the editor had a size:
+    /// the first use with one does it, unless a scroll came first.
+    reveal_caret: bool,
 }
 
 impl CodeEditor {
@@ -172,6 +175,7 @@ impl CodeEditor {
             caret_blink: Some(DEFAULT_CARET_BLINK),
             caret_shape: CaretShape::Bar,
             caret_visible: true,
+            reveal_caret: false,
         }
     }
 
@@ -291,6 +295,8 @@ impl CodeEditor {
 
     /// Scrolls to `offset` (clamped to the text)
     pub fn set_scroll_offset(&mut self, offset: Vec2) {
+        // An explicit scroll wins over a reveal still waiting for a size.
+        self.reveal_caret = false;
         self.scroll = offset;
         self.clamp_scroll();
     }
@@ -384,6 +390,10 @@ impl CodeEditor {
         };
         if self.cache.configure(config, self.buffer.num_lines()) {
             self.clamp_scroll();
+        }
+        // Last, as it needs the cache configured.
+        if self.reveal_caret && !self.size.is_zero_area() {
+            self.scroll_to_caret(cx);
         }
     }
 
@@ -507,6 +517,13 @@ impl CodeEditor {
     }
 
     fn scroll_to_offset(&mut self, cx: &mut TextContext, offset: usize) {
+        // Without a size nothing is in view, and any scroll would be a
+        // guess: the caret is brought into view once there is one.
+        if self.size.is_zero_area() {
+            self.reveal_caret = true;
+            return;
+        }
+        self.reveal_caret = false;
         let lh = self.metrics.line_height;
         let Point { x, y: top } = self.offset_point(cx, offset);
         if top < self.scroll.y {
@@ -538,6 +555,7 @@ impl CodeEditor {
             ScrollDelta::Pixels(x, y) => (x, y),
         };
         let before = self.scroll;
+        self.reveal_caret = false;
         self.scroll -= Vec2::new(dx, dy);
         self.clamp_scroll();
         resp.handled = self.scroll != before;

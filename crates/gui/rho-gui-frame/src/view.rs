@@ -28,10 +28,10 @@ pub fn FrameView() -> Element {
     };
     // A prompt types what it is given, so the mode says INS while one is
     // open, as rho-gui's did.
-    let mode = if asking.is_some() {
-        Mode::Insert
+    let (mode, word) = if asking.is_some() {
+        (Mode::Insert, Mode::Insert.word())
     } else {
-        frame.mode()
+        (frame.mode(), frame.mode_word())
     };
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "frame-echo", "{echo}" } },
@@ -99,7 +99,7 @@ pub fn FrameView() -> Element {
                 if lit {
                     span { class: "frame-lamp", "●" }
                 }
-                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{mode.word()}" }
+                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
             if let Some(open) = asking {
                 div { class: "frame-dim" }
@@ -388,6 +388,52 @@ mod tests {
         dom.in_runtime(|| {
             let here = frame.here_of(&thread).expect("the place is kept");
             assert!(here.shown());
+        });
+    }
+
+    /// An idea sent from its screen is remembered right behind the place
+    /// the user is back on, and turns into its thread where it stands, in
+    /// view or not, the thread's older place going.
+    #[test]
+    fn a_remembered_place_is_replaced_where_it_stands() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let (a, b, idea, thread) = (
+            Address::new("blank", "a"),
+            Address::new("blank", "b"),
+            Address::new("blank", "idea"),
+            Address::new("blank", "thread"),
+        );
+        dom.in_runtime(|| {
+            for address in [&thread, &a, &b] {
+                frame.open(address.clone());
+            }
+            frame.remember(idea.clone());
+            assert_eq!(
+                frame.recent()[..4],
+                [b.clone(), idea.clone(), a.clone(), thread.clone()]
+            );
+            frame.replace(&idea, thread.clone());
+            assert_eq!(frame.recent()[..3], [b.clone(), thread.clone(), a.clone()]);
+            assert!(!frame.recent().contains(&idea));
+            assert_eq!(
+                frame
+                    .recent()
+                    .iter()
+                    .filter(|held| **held == thread)
+                    .count(),
+                1
+            );
+            // In view, the new name is what is shown.
+            frame.open(idea.clone());
+            frame.replace(&idea, a.clone());
+            assert_eq!(frame.here(), Some(a.clone()));
+            assert_eq!(frame.recent().iter().filter(|held| **held == a).count(), 1);
+            // Not among the places, nothing moves.
+            let before = frame.recent();
+            frame.replace(&idea, b.clone());
+            assert_eq!(frame.recent(), before);
         });
     }
 

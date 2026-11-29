@@ -335,6 +335,54 @@ impl Frame {
         self.keep_place();
     }
 
+    /// `address` was visited just now, though the user is still where
+    /// they were, such as an idea sent from its own screen: it is the most
+    /// recent place behind the one in view.
+    pub fn remember(&self, address: Address) {
+        let mut recent = self.recent;
+        recent.with_mut(|recent| {
+            if recent.first().is_some_and(|held| held.address == address) {
+                return;
+            }
+            recent.retain(|held| held.address != address);
+            let at = recent.len().min(1);
+            recent.insert(
+                at,
+                Place {
+                    address,
+                    from: None,
+                },
+            );
+        });
+        self.keep_heres();
+        self.keep_place();
+    }
+
+    /// `new` is `old` under another name and takes its place among the
+    /// places, in view or not, rather than adding one: a queued idea
+    /// becoming its thread. Nothing happens when `old` is not among them.
+    pub fn replace(&self, old: &Address, new: Address) {
+        let mut recent = self.recent;
+        let replaced = recent.with_mut(|recent| {
+            let Some(at) = recent.iter().position(|held| held.address == *old) else {
+                return false;
+            };
+            recent[at].address = new.clone();
+            // Where `new` was already, it is no longer.
+            let mut index = 0;
+            recent.retain(|held| {
+                let keep = index == at || held.address != new;
+                index += 1;
+                keep
+            });
+            true
+        });
+        if replaced {
+            self.keep_heres();
+            self.keep_place();
+        }
+    }
+
     /// Writes the places down, for the next start.
     fn keep_place(&self) {
         let places = self
@@ -481,6 +529,22 @@ impl Frame {
     /// The mode the keys are in on the screen in view.
     pub fn mode(&self) -> Mode {
         self.current().map_or(Mode::Normal, |here| (here.mode)())
+    }
+
+    /// The mode word of the screen in view: `SEL` for `NOR` keys that
+    /// extend the selection.
+    pub(crate) fn mode_word(&self) -> &'static str {
+        match self.mode() {
+            Mode::Normal
+                if self
+                    .behaviour()
+                    .selecting
+                    .is_some_and(|selecting| selecting()) =>
+            {
+                "SEL"
+            }
+            mode => mode.word(),
+        }
     }
 
     /// The card a verdict lands on, from the screen in view.
@@ -964,7 +1028,6 @@ impl Frame {
                         keys: command.keys.unwrap_or_default().to_owned(),
                         key: pick.index.to_string(),
                         shape,
-                        ..Default::default()
                     }
                 })
                 .collect()
