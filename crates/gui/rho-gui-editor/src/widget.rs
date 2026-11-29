@@ -255,6 +255,9 @@ impl Core {
     pub(crate) fn write_key(&mut self, key: &DomKey, mods: DomModifiers) -> Option<EditorResponse> {
         let response = self.key(key, mods, None)?;
         self.respond(&response);
+        if response.text_changed {
+            self.edited(true);
+        }
         Some(response)
     }
 
@@ -263,6 +266,9 @@ impl Core {
             return;
         }
         let response = self.editor.handle_input(&mut self.cx, input);
+        if response.text_changed {
+            self.edited(true);
+        }
         self.answered(&response);
     }
 
@@ -361,6 +367,9 @@ impl Widget for EditorWidget {
             if key.state == KeyState::Pressed
                 && let Some(response) = core.key(&key.key, key.modifiers, key.text.as_deref())
             {
+                if response.text_changed {
+                    core.edited(true);
+                }
                 core.answered(&response);
             }
             return;
