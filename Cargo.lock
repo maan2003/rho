@@ -11458,7 +11458,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "url",
  "uuid",
 ]
 
@@ -11542,6 +11541,7 @@ dependencies = [
  "senax-encoder",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

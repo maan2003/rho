@@ -2,7 +2,7 @@
 //! document's navigation provider, whose default opens an http, https or
 //! mailto address with the system's browser or mail client. rho-gui's
 //! opens it in rho instead, as `enter` on the link does
-//! ([`rho_gui_chat::open_link`]): what a message links to leaves rho
+//! ([`rho_gui_frame::open_link`]): what a message links to leaves rho
 //! only through a page the user opened.
 
 use std::sync::Arc;
@@ -33,6 +33,6 @@ impl NavigationProvider for Clicks {
 /// Opens each link clicked in the window.
 pub async fn open(frame: Frame, mut clicks: mpsc::UnboundedReceiver<String>) {
     while let Some(link) = clicks.next().await {
-        rho_gui_chat::open_link(frame, &link);
+        rho_gui_frame::open_link(frame, &link);
     }
 }
