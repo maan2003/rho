@@ -6,8 +6,9 @@
 //! ledger, the skips) or the time its words next change comes, but at
 //! most every [`RANK_AT_MOST_EVERY`]: a host catching up writes its mail
 //! hundreds of times a minute. A rank asks again only the systems whose
-//! reads moved ([`Claimed`]), and the chat's claims read every thread. A pull
-//! passes over the card in view and opens the top of the rest. A verdict
+//! reads moved ([`Claimed`]), and the desk's [`Ranker`] reads again only
+//! the claims and marks that moved. A pull passes over the card in view
+//! and opens the top of the rest. A verdict
 //! is a fact in the ledger; `space u` takes the last one back by
 //! retracting it, and takes a skip back by forgetting it.
 
@@ -27,7 +28,7 @@ use rho_agents_client::charts::UsageChart;
 use rho_dealer::awake::Awake;
 use rho_dealer::facts::Seen;
 use rho_dealer::focus::DealerFocus;
-use rho_dealer::rank::{CardKind, Hand};
+use rho_dealer::rank::{CardKind, Hand, Ranker};
 use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Until};
@@ -78,6 +79,8 @@ pub(crate) struct Desk {
     focus_note: Signal<Option<String>>,
     /// What every system claims, as they last said it.
     claimed: CopyValue<Claimed>,
+    /// What the last rank read, for the next ([`Ranker`]).
+    ranker: CopyValue<Ranker>,
 }
 
 /// One rank of the desk's hand, as a performance report
@@ -122,6 +125,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
         focus: Signal::new(crate::focus::load(&frame.db())),
         focus_note: Signal::new(None),
         claimed: CopyValue::new(Claimed::new(woke.clone())),
+        ranker: CopyValue::new(Ranker::default()),
     };
     provide_context(desk);
     frame.publish(Dealt(desk.hand));
@@ -131,11 +135,11 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
     Rc::new(DeskSystem { desk })
 }
 
-/// `claims` ranked against what the user said.
-fn rank_claims(frame: Frame, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
+/// `claims` ranked against what the user said, by `ranker`.
+fn rank_claims(frame: Frame, ranker: &mut Ranker, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
     let attention = frame.attention();
     let attention = attention.read();
-    deal::rank(claims, &attention.marks, &attention.skips, now)
+    deal::rank(ranker, claims, &attention.marks, &attention.skips, now)
 }
 
 impl Desk {
@@ -167,7 +171,7 @@ impl Desk {
                 let at = Instant::now();
                 let claims = self.claims();
                 let claimed = at.elapsed();
-                let ranked = rank_claims(self.frame, &claims, &now);
+                let ranked = self.rank_claims(&claims, &now);
                 let rings = self.hear(&mut signals, &mut awake, &ranked, &claims, &now);
                 (self.ranked)(Ranked {
                     at,
@@ -199,41 +203,63 @@ impl Desk {
                 .and_then(|at| Duration::try_from(Timestamp::now().duration_until(at)).ok())
                 .unwrap_or(RANK_AT_LEAST_EVERY)
                 .min(RANK_AT_LEAST_EVERY);
-            let clock = self.sleep(by_itself);
-            futures::pin_mut!(clock);
-            futures::future::select(moved.next(), clock).await;
-            let rested = ranked_at.elapsed();
-            if rested < RANK_AT_MOST_EVERY {
-                self.sleep(RANK_AT_MOST_EVERY - rested).await;
-            }
-            // What moved while it rested is in this rank.
-            while moved.try_recv().is_ok() {}
-            by = self
-                .claimed
-                .peek()
-                .moved()
-                .into_iter()
-                .map(Woke::System)
-                .collect();
-            if read_moved.swap(false, Ordering::Relaxed) {
-                by.push(Woke::Rank);
-            }
-            if by.is_empty() {
-                by.push(Woke::Clock);
-            }
+            let due = ranked_at + by_itself;
+            by = loop {
+                let clock = self.sleep(due.saturating_duration_since(Instant::now()));
+                futures::pin_mut!(clock);
+                futures::future::select(moved.next(), clock).await;
+                let rested = ranked_at.elapsed();
+                if rested < RANK_AT_MOST_EVERY {
+                    self.sleep(RANK_AT_MOST_EVERY - rested).await;
+                }
+                // What moved while it rested is in this rank.
+                while moved.try_recv().is_ok() {}
+                let mut by: Vec<Woke> = self
+                    .claimed
+                    .peek()
+                    .moved()
+                    .into_iter()
+                    .map(Woke::System)
+                    .collect();
+                if read_moved.swap(false, Ordering::Relaxed) {
+                    by.push(Woke::Rank);
+                }
+                if by.is_empty() {
+                    by.push(Woke::Clock);
+                }
+                // A system asked again that claims as it did moves nothing
+                // the rank reads, such as a draft typed in a thread.
+                let systems_only = by.iter().all(|woke| matches!(woke, Woke::System(_)));
+                if !systems_only || self.claims_moved() {
+                    break by;
+                }
+            };
         }
     }
 
     /// Every system's claims now ([`Claimed`]).
     fn claims(self) -> Vec<Rc<Claim>> {
+        self.claims_moved();
+        self.claimed.peek().claims()
+    }
+
+    /// Asks again the systems whose reads moved, and says whether any
+    /// claims differently.
+    fn claims_moved(self) -> bool {
         let mut claimed = self.claimed;
-        claimed.write().claims(self.frame)
+        claimed.write().refresh(self.frame)
+    }
+
+    /// `claims` ranked against what the user said, by the desk's ranker.
+    fn rank_claims(self, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
+        let mut ranker = self.ranker;
+        rank_claims(self.frame, &mut ranker.write(), claims, now)
     }
 
     /// Every system's claims, ranked against what the user said, now.
     fn rank_now(self) -> Hand {
         let now = Zoned::now();
-        rank_claims(self.frame, &self.claims(), &now)
+        self.rank_claims(&self.claims(), &now)
     }
 
     /// Hears `hand` for the lamp and the chime, and says whether the chime
@@ -260,22 +286,24 @@ impl Desk {
                     Rc::new(claim)
                 })
                 .collect();
-            rank_claims(self.frame, &claims, now)
+            // Claims made for the hearing only: the desk's ranker keeps
+            // what it read for the claims the systems keep.
+            rank_claims(self.frame, &mut Ranker::default(), &claims, now)
         });
         let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
         let in_view = self.in_view();
         let away = self.away_hosts();
         let heard = signals.hear(hand, awake_hand.as_ref().unwrap_or(hand), |card| {
             !on_desk
-                && Some(&card.address) != in_view.as_ref()
-                && self.admits(&card.address, now.timestamp())
+                && Some(card.address()) != in_view.as_ref()
+                && self.admits(card.address(), now.timestamp())
                 && !self
-                    .host_of(&card.address)
+                    .host_of(card.address())
                     .is_some_and(|host| away.contains(&host))
         });
         let mut lamp = self.lamp;
-        if *lamp.peek() != heard.lamp() {
-            lamp.set(heard.lamp());
+        if *lamp.peek() != heard.lamp {
+            lamp.set(heard.lamp);
         }
         heard.crossed.is_some()
     }
@@ -326,7 +354,7 @@ impl Desk {
             .peek()
             .cards
             .iter()
-            .find(|card| &card.address == address)
+            .find(|card| card.address() == address)
             .cloned()
     }
 
@@ -366,7 +394,7 @@ impl Desk {
         }
         self.frame
             .title(address)
-            .or_else(|| self.card(address).map(|card| card.title))
+            .or_else(|| self.card(address).map(|card| card.title().to_owned()))
             .unwrap_or_else(|| address.key().to_owned())
     }
 
@@ -430,29 +458,30 @@ impl Desk {
         // Only what the focus lets deal is dealt; the desk keeps the hand.
         let mut hand = self.rank_now();
         let now = Timestamp::now();
-        hand.cards.retain(|card| self.admits(&card.address, now));
+        hand.cards.retain(|card| self.admits(card.address(), now));
         match deal::pull(&hand, in_view.as_ref()) {
-            Pull::Only(card) => self
-                .frame
-                .echo(format!("only waiting card: {}", self.called(&card.address))),
+            Pull::Only(card) => self.frame.echo(format!(
+                "only waiting card: {}",
+                self.called(card.address())
+            )),
             Pull::Deal { next, skip } => {
                 let skipped = skip.map(|card| {
                     let mut attention = self.frame.attention();
                     attention.write().skips.skip(
-                        card.address.clone(),
-                        card.cursor.clone(),
+                        card.address().clone(),
+                        card.cursor().to_owned(),
                         Timestamp::now(),
                     );
                     attention.write().said.push(Said {
                         verb: "skip".to_owned(),
-                        address: card.address.clone(),
+                        address: card.address().clone(),
                         taken: Taken::Skip,
                     });
-                    self.called(&card.address)
+                    self.called(card.address())
                 });
                 match next {
                     Some(card) => {
-                        self.frame.open(card.address);
+                        self.frame.open(card.address().clone());
                         if let Some(called) = skipped {
                             self.frame.echo(format!("skipped: {called}"));
                         }
@@ -472,7 +501,7 @@ impl Desk {
     fn verdict(self, address: &Address, verdict: Verdict, verb: String) {
         let waited = self.card(address);
         let called = self.called(address);
-        let seen = waited.as_ref().map_or(Seen::Whole, |card| card.seen);
+        let seen = waited.as_ref().map_or(Seen::Whole, |card| card.seen());
         let fact = Attention::fact(address, &verdict, seen);
         let takeback = self.frame.say(vec![Write::Fact(fact)]);
         let mut attention = self.frame.attention();
@@ -497,7 +526,7 @@ impl Desk {
         }
         match self.rank_now().top(Some(address)) {
             Some(card) => {
-                self.frame.open(card.address.clone());
+                self.frame.open(card.address().clone());
                 self.frame.echo(said);
             }
             None => {
@@ -512,10 +541,10 @@ impl Desk {
         let Some(card) = self.waiting_here() else {
             return self.frame.echo("done: not waiting here");
         };
-        if matches!(card.kind, CardKind::Approve(_)) {
+        if matches!(card.kind(), CardKind::Approve(_)) {
             return self.frame.echo(format!("done: {PUSH_WAITS}"));
         }
-        self.verdict(&card.address, Verdict::Done, "done".to_owned());
+        self.verdict(card.address(), Verdict::Done, "done".to_owned());
     }
 
     fn mute(self) {
@@ -527,7 +556,7 @@ impl Desk {
         };
         if self
             .card(&thread)
-            .is_some_and(|card| matches!(card.kind, CardKind::Approve(_)))
+            .is_some_and(|card| matches!(card.kind(), CardKind::Approve(_)))
         {
             return self.frame.echo(format!("mute: {PUSH_WAITS}"));
         }
@@ -624,7 +653,7 @@ impl Desk {
             Some(address) => Target::Here(self.called(&address)),
             None => Target::Shown(none.to_owned()),
         };
-        let waiting = self.waiting_here().map(|card| card.address);
+        let waiting = self.waiting_here().map(|card| card.address().clone());
         let thread = self.thread_here();
         let snoozable = self.snoozable();
         let snoozed = thread.clone().filter(|thread| self.snoozed(thread));

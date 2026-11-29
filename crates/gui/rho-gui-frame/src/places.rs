@@ -378,11 +378,11 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         }
     }
     for card in cards {
-        if !listing.lists(&card.address, own) && known.insert(&card.address) {
+        if !listing.lists(card.address(), own) && known.insert(card.address()) {
             more.push(named(
-                card.address.clone(),
-                card.title.clone(),
-                card.context.clone(),
+                card.address().clone(),
+                card.title().to_owned(),
+                card.context().to_owned(),
             ));
         }
     }
