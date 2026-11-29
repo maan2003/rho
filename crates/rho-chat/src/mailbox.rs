@@ -13,7 +13,8 @@
 //! to say, is [`Mailbox::take_said`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -26,7 +27,7 @@ use rho_agent_types::{
 use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
-use rho_dealer::{Addressed as _, Claim, Marks};
+use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved};
 use rho_rpc::protocol::Answer;
 
 use crate::cache::{Cache, IdeaDraft};
@@ -65,21 +66,47 @@ pub struct Mailbox {
     /// What came of what the user sent, until the window says it.
     said: Vec<Said>,
     events: UnboundedSender<MailEvent>,
-    /// Each thread's claim as [`Self::claims`] last made it, by what it
-    /// was made from: a rank makes again only the threads whose mail or
-    /// marks moved since.
-    made: RefCell<HashMap<ThreadId, Made>>,
+    /// The claims [`Self::claims`] last gave, and what they were read
+    /// from: a call makes again only the threads that moved since.
+    claimed: RefCell<Claimed>,
 }
 
-/// A thread's claim and what it was made from.
-struct Made {
-    address: rho_dealer::Address,
-    touched: ChatSeq,
-    /// Whether the thread is its own, not mail in its parent's.
-    own: bool,
-    replied: Option<ChatSeq>,
-    facts: Vec<rho_dealer::facts::Entry>,
-    made: Option<cards::Made>,
+/// The claims [`Mailbox::claims`] last gave, and what they were read from.
+#[derive(Default)]
+struct Claimed {
+    hosts: HashMap<EndpointId, ClaimedHost>,
+    /// The project names more than one host uses, as contexts were said
+    /// with them.
+    names: ProjectNames,
+    /// How far the ledger was read.
+    marks: Option<MarksRevision>,
+}
+
+/// One host's claims, and what they were read from.
+#[derive(Default)]
+struct ClaimedHost {
+    /// What the user calls the host, as contexts were said with it.
+    alias: String,
+    /// The log as far as it was read ([`HostChat::touched_since`]).
+    through: ChatSeq,
+    /// Each root's context, and whether it is a project: the threads
+    /// under a root are made again when either changes.
+    roots: HashMap<MessageId, (String, bool)>,
+    /// How far replies not yet logged read each thread.
+    replied: HashMap<MessageId, ChatSeq>,
+    /// Each thread's claim, for the threads that have one.
+    threads: BTreeMap<MessageId, Rc<Claim>>,
+}
+
+/// Every message under `root`.
+fn descendants(chat: &HostChat, root: MessageId) -> Vec<MessageId> {
+    let mut under = chat.children(Some(root)).to_vec();
+    let mut at = 0;
+    while let Some(&id) = under.get(at) {
+        under.extend_from_slice(chat.children(Some(id)));
+        at += 1;
+    }
+    under
 }
 
 /// An idea for its project's host.
@@ -197,7 +224,7 @@ impl Mailbox {
             last_project: loaded.last_project,
             said: Vec::new(),
             events,
-            made: RefCell::default(),
+            claimed: RefCell::default(),
         };
         Ok((mailbox, unread, incoming))
     }
@@ -547,78 +574,133 @@ impl Mailbox {
 
     /// Every thread on every host that wants the user, as a claim each
     /// (`cards::claims`). A reply still in the outbox settles its thread
-    /// as a logged one does.
-    pub fn claims(&self, marks: &Marks) -> Vec<Claim> {
+    /// as a logged one does. A thread whose mail, marks, replies and
+    /// project did not move since the last call gives the same claim, so
+    /// a call makes and the desk weighs only what moved.
+    pub fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
         let hosts = self.hosts();
         let names = ProjectNames::new(
             hosts
                 .iter()
                 .filter_map(|(endpoint, _)| self.chat(*endpoint)),
         );
-        let mut made = self.made.borrow_mut();
-        let mut kept = HashMap::with_capacity(made.len());
+        let mut claimed = self.claimed.borrow_mut();
+        let claimed = &mut *claimed;
+        let renamed = claimed.names != names;
+        claimed.names = names;
+        // The threads whose marks moved, by host.
+        let moved = claimed.marks.map(|revision| marks.moved_since(revision));
+        let mut moved = match moved {
+            Some(Moved::Nodes(nodes)) => {
+                let mut by_host: HashMap<EndpointId, Vec<MessageId>> = HashMap::new();
+                for thread in nodes.into_iter().filter_map(ThreadId::from_address) {
+                    by_host.entry(thread.host).or_default().push(thread.message);
+                }
+                by_host
+            }
+            // Marks never read, or another ledger: every thread is made
+            // again.
+            Some(Moved::Everything) | None => {
+                claimed.hosts.clear();
+                HashMap::new()
+            }
+        };
+        claimed.marks = Some(marks.revision());
+        claimed
+            .hosts
+            .retain(|endpoint, _| hosts.iter().any(|(held, _)| held == endpoint));
         let mut claims = Vec::new();
-        for (endpoint, name) in &hosts {
+        for (endpoint, alias) in &hosts {
             let Some(chat) = self.chat(*endpoint) else {
                 continue;
             };
+            let kept = claimed.hosts.entry(*endpoint).or_default();
+            // A host renamed, or a log read again from the start: every
+            // thread is made again.
+            if kept.alias != *alias || chat.head < kept.through {
+                *kept = ClaimedHost {
+                    alias: alias.clone(),
+                    ..ClaimedHost::default()
+                };
+            }
             let host = cards::Host {
                 endpoint: *endpoint,
                 chat,
-                name,
-                names: &names,
+                name: alias,
+                names: &claimed.names,
             };
+            // Each thread that may have moved; one named twice is made twice.
+            // Read from the start, that is every thread.
+            let mut dirty: Vec<MessageId> = match kept.through {
+                ChatSeq(0) => cards::heads(chat).into_iter().collect(),
+                through => chat.touched_since(through).collect(),
+            };
+            dirty.extend(moved.remove(endpoint).into_iter().flatten());
             let replied = cards::local_replied(chat, self.outbox.settlements(*endpoint));
-            let mut contexts = cards::Contexts::default();
-            for thread in cards::heads(chat) {
-                let id = ThreadId {
-                    host: *endpoint,
-                    message: thread,
-                };
-                let (touched, own, replied) = (
-                    chat.touched(thread),
-                    chat.subthread_of(thread) == thread,
-                    replied.get(&thread).copied(),
-                );
-                let address = match made.remove(&id) {
-                    Some(was) => {
-                        let facts = &marks.get(&was.address).facts;
-                        if was.touched == touched
-                            && was.own == own
-                            && was.replied == replied
-                            && was.facts == *facts
-                        {
-                            if let Some(made) = &was.made {
-                                claims.push(made.claim(contexts.of(&host, thread)));
-                            }
-                            kept.insert(id, was);
-                            continue;
-                        }
-                        was.address
-                    }
-                    None => id.address(),
-                };
-                let node = marks.get(&address);
-                let thread_made =
-                    cards::thread_claim(chat, thread, address.clone(), node.facts(), replied, None);
-                if let Some(made) = &thread_made {
-                    claims.push(made.claim(contexts.of(&host, thread)));
-                }
-                kept.insert(
-                    id,
-                    Made {
-                        address,
-                        touched,
-                        own,
-                        replied,
-                        facts: node.facts.clone(),
-                        made: thread_made,
-                    },
-                );
+            dirty.extend(
+                replied
+                    .iter()
+                    .filter(|(thread, through)| kept.replied.get(thread) != Some(through))
+                    .chain(
+                        kept.replied
+                            .iter()
+                            .filter(|(thread, _)| !replied.contains_key(thread)),
+                    )
+                    .map(|(thread, _)| *thread),
+            );
+            kept.replied = replied;
+            // A root's context, or whether it is a project, says where
+            // every thread under it is and which are threads of their own.
+            let was_or_is_root = |id: &MessageId| chat.is_root(*id) || kept.roots.contains_key(id);
+            let mut roots: Vec<MessageId> = dirty.iter().copied().filter(was_or_is_root).collect();
+            if renamed {
+                roots.extend(kept.roots.keys());
             }
+            let mut under = Vec::new();
+            for root in roots {
+                let now = chat
+                    .message(root)
+                    .filter(|message| message.parent.is_none())
+                    .map(|_| (cards::context_at_root(&host, root), chat.is_project(root)));
+                let was = match &now {
+                    Some(now) => kept.roots.insert(root, now.clone()),
+                    None => kept.roots.remove(&root),
+                };
+                if was.is_some() && was != now {
+                    under.extend(descendants(chat, root));
+                }
+            }
+            dirty.extend(under);
+            for thread in dirty {
+                let claim = cards::is_head(chat, thread)
+                    .then(|| {
+                        let id = ThreadId {
+                            host: *endpoint,
+                            message: thread,
+                        };
+                        let address = id.address();
+                        let facts = marks.get(&address).facts();
+                        let mut claim = cards::thread_claim(
+                            chat,
+                            thread,
+                            address,
+                            facts,
+                            kept.replied.get(&thread).copied(),
+                            None,
+                        )?;
+                        claim.context = kept.roots[&chat.root_of(thread)].0.clone();
+                        Some(claim)
+                    })
+                    .flatten();
+                match claim {
+                    Some(claim) => kept.threads.insert(thread, Rc::new(claim)),
+                    None => kept.threads.remove(&thread),
+                };
+            }
+            kept.through = chat.head;
+            claims.extend(kept.threads.values().cloned());
         }
-        *made = kept;
-        claims.extend(self.refused_idea_claims());
+        claims.extend(self.refused_idea_claims().into_iter().map(Rc::new));
         claims
     }
 
@@ -1332,7 +1414,13 @@ mod tests {
                 .claims(&Marks::default())
                 .into_iter()
                 .filter(|claim| claim.address.kind() == PendingIdeaId::KIND)
-                .map(|claim| (claim.address.to_string(), claim.title, claim.context))
+                .map(|claim| {
+                    (
+                        claim.address.to_string(),
+                        claim.title.clone(),
+                        claim.context.clone(),
+                    )
+                })
                 .collect()
         };
         assert_eq!(
@@ -1632,7 +1720,11 @@ mod tests {
         let mut marks = Marks::default();
         let check = |mailbox: &Mailbox, marks: &Marks, what: &str| {
             let claims = mailbox.claims(marks);
-            assert_eq!(claims, claimed_afresh(mailbox, marks), "{what}");
+            let afresh: Vec<Rc<Claim>> = claimed_afresh(mailbox, marks)
+                .into_iter()
+                .map(Rc::new)
+                .collect();
+            assert_eq!(claims, afresh, "{what}");
             claims
         };
         let first = check(&mailbox, &marks, "first");
@@ -1663,6 +1755,11 @@ mod tests {
         }]);
         let done = check(&mailbox, &marks, "done");
         assert_eq!(done.len(), 1, "{done:?}");
+        // Another ledger, one with no done in it: every thread is read
+        // against it, and the card is back.
+        let ledger = check(&mailbox, &Marks::default(), "another ledger");
+        assert_eq!(ledger.len(), 2, "{ledger:?}");
+        check(&mailbox, &marks, "the ledger again");
 
         // The project is named anew: where the card is says so.
         tell(
@@ -1689,6 +1786,98 @@ mod tests {
             }
             .address()
         );
+
+        // Nothing moved: the very same claim.
+        let again = check(&mailbox, &marks, "nothing moved");
+        assert!(Rc::ptr_eq(&again[0], &named[0]));
+
+        // A root that is no project, with an ask two deep: 21 is a thread
+        // with mail under it, said to be on the host.
+        tell(
+            &mut mailbox,
+            vec![
+                posted(20, None, Address::User, "loose"),
+                posted(21, Some(20), Address::User, "a loose thread"),
+                posted(22, Some(21), Address::Agent(agent), "loose ask?"),
+            ],
+        );
+        let loose = check(&mailbox, &marks, "a loose root");
+        let at = |claims: &[Rc<Claim>], message: u64| {
+            let address = ThreadId {
+                host: ENDPOINT,
+                message: MessageId(ChatSeq(message)),
+            }
+            .address();
+            claims
+                .iter()
+                .find(|claim| claim.address == address)
+                .cloned()
+        };
+        assert_eq!(at(&loose, 21).unwrap().context, "lab");
+        assert!(Rc::ptr_eq(&at(&loose, 6).unwrap(), &named[0]), "untouched");
+
+        // The root becomes a project: the record touches only the root,
+        // but 21 is now a thread of the project, and says so.
+        tell(
+            &mut mailbox,
+            vec![record(
+                23,
+                ChatEvent::Project {
+                    project: ProjectId(MessageId(ChatSeq(20))),
+                    config: ProjectConfig {
+                        place: ProjectPlace::parse("/tmp/loose").unwrap(),
+                        mode: ProjectMode::One,
+                        runtime: RuntimeLabel::default(),
+                    },
+                },
+            )],
+        );
+        let project = check(&mailbox, &marks, "the root is a project");
+        assert_eq!(at(&project, 21).unwrap().context, "loose");
+
+        // Another loose root, 30, with 32 two deep under it and an ask
+        // under 32: then 31 moves under the first project, and 32, which
+        // the move does not name, is in that project now.
+        tell(
+            &mut mailbox,
+            vec![
+                posted(30, None, Address::User, "drift"),
+                posted(31, Some(30), Address::User, "a drifting thread"),
+                posted(32, Some(31), Address::User, "deeper"),
+                posted(33, Some(32), Address::Agent(agent), "drift ask?"),
+            ],
+        );
+        let drift = check(&mailbox, &marks, "a second loose root");
+        assert_eq!(at(&drift, 32).unwrap().context, "lab");
+        tell(
+            &mut mailbox,
+            vec![record(
+                34,
+                ChatEvent::Reparented {
+                    message: MessageId(ChatSeq(31)),
+                    parent: Some(MessageId(ChatSeq(1))),
+                },
+            )],
+        );
+        let moved = check(&mailbox, &marks, "moved under a project");
+        assert_eq!(at(&moved, 32).unwrap().context, "tide");
+
+        // A reply not yet logged answers the ask in 21; 32 stays as it was.
+        let seen = at(&moved, 21).unwrap().seen;
+        mailbox.reply(
+            ThreadId {
+                host: ENDPOINT,
+                message: MessageId(ChatSeq(21)),
+            },
+            "yes".into(),
+            Some(seen),
+        );
+        let replied = check(&mailbox, &marks, "a reply in the outbox");
+        assert!(at(&replied, 21).is_none(), "{replied:?}");
+        assert!(Rc::ptr_eq(
+            &at(&replied, 32).unwrap(),
+            &at(&moved, 32).unwrap()
+        ));
     }
 }
 

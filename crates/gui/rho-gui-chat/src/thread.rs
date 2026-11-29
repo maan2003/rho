@@ -900,6 +900,48 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             tail.open(frame, typing, mode, message, Some(note));
         }
     });
+    // Every private reply, by its message, in one walk of the notes as
+    // the marks change: not one walk per message, nor one per move of the
+    // point.
+    let all_replies = use_memo(move || {
+        let attention = frame.attention();
+        let attention = attention.read();
+        attention
+            .marks
+            .replies()
+            .into_iter()
+            .map(|(about, under)| {
+                let under = under
+                    .into_iter()
+                    .filter_map(|(address, held)| {
+                        Some(Reply {
+                            note: NoteId::from_address(address)?,
+                            when: held.written_ms.map_or_else(|| "now".to_owned(), when),
+                            body: held
+                                .body
+                                .as_deref()
+                                .unwrap_or_default()
+                                .trim_end()
+                                .to_owned(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (about.clone(), under)
+            })
+            .collect::<HashMap<_, _>>()
+    });
+    // What the point says of the draft, the fold lines and the tangent
+    // lines: a move of the point draws the thread again only when one of
+    // these changes.
+    let off_the_mail = use_memo(move || reader.point().is_none());
+    let earlier_at = use_memo(move || {
+        opened.read();
+        on_earlier()
+    });
+    let tangent_at = use_memo(move || {
+        opened.read();
+        on_tangent()
+    });
     let opened = opened.read();
     let Some((name, shown, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
@@ -915,40 +957,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     // Under a prompt the keys are the prompt's, and the draft shows no
     // point, as rho-gui's unfocused editor did.
-    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
+    let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    let earlier_at = on_earlier();
-    let tangent_at = on_tangent();
+    let earlier_at = earlier_at();
+    let tangent_at = tangent_at();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
     let open = *private.read();
-    let attention = frame.attention();
-    let attention = attention.read();
-    // Every private reply, by its message, in one walk of the notes: not
-    // one walk per message of a long thread.
-    let all_replies = attention.marks.replies();
+    let all_replies = all_replies.read();
     let replies = |message: &Shown| -> Vec<Reply> {
-        let Some(id) = message.id else {
-            return Vec::new();
-        };
-        all_replies
-            .get(&id.address())
-            .into_iter()
-            .flatten()
-            .filter_map(|&(address, held)| {
-                Some(Reply {
-                    note: NoteId::from_address(address)?,
-                    when: held.written_ms.map_or_else(|| "now".to_owned(), when),
-                    body: held
-                        .body
-                        .as_deref()
-                        .unwrap_or_default()
-                        .trim_end()
-                        .to_owned(),
-                })
-            })
-            .collect()
+        message
+            .id
+            .and_then(|id| all_replies.get(&id.address()).cloned())
+            .unwrap_or_default()
     };
     let writing = |message: &Shown| {
         open.filter(|open| message.id == Some(open.under))

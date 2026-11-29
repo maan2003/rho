@@ -82,6 +82,9 @@ pub(crate) fn build_layout(
     builder.push_default(StyleProperty::FontWeight(FontWeight::new(
         style.font_weight,
     )));
+    if style.italic {
+        builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+    }
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(
         metrics.line_height as f32,
     )));
@@ -220,25 +223,45 @@ impl RowCounts {
     fn reset(&mut self, num_lines: usize) {
         self.counts.clear();
         self.counts.resize(num_lines, 1);
-        self.rebuild();
+        self.rebuild_from(0);
     }
 
+    /// The lines `lines` replaced by `new_count` lines of one row. Typing within lines keeps
+    /// their count, which costs a tree update per line; adding or removing lines shifts the
+    /// ones after them, whose part of the tree is built anew, as their layouts shift in
+    /// [`LineCache::invalidate`]
     fn splice(&mut self, lines: Range<usize>, new_count: usize, num_lines: usize) {
+        if lines.len() == new_count && self.counts.len() == num_lines {
+            for line in lines {
+                self.set(line, 1);
+            }
+            return;
+        }
+        let start = lines.start.min(self.counts.len());
         self.counts.splice(lines, std::iter::repeat_n(1, new_count));
         self.counts.resize(num_lines, 1);
-        self.rebuild();
+        self.rebuild_from(start);
     }
 
-    fn rebuild(&mut self) {
+    /// Builds the tree's entries for the lines from `start` on, those before it being right:
+    /// entry `i` sums the counts of lines `i - lowbit(i)` to `i - 1`
+    fn rebuild_from(&mut self, start: usize) {
         let n = self.counts.len();
-        self.tree.clear();
-        self.tree.push(0);
-        self.tree.extend(self.counts.iter().map(|&c| c as u64));
-        for i in 1..=n {
-            let parent = i + (i & i.wrapping_neg());
-            if parent <= n {
-                self.tree[parent] += self.tree[i];
-            }
+        let start = start.min(n);
+        self.tree.truncate(start + 1);
+        let first = self.before(start) as u64;
+        // `sums[j]`: the rows before line `start + j`
+        let mut sums = Vec::with_capacity(n - start + 1);
+        sums.push(first);
+        for i in start + 1..=n {
+            let sum = sums[sums.len() - 1] + self.counts[i - 1] as u64;
+            sums.push(sum);
+            let low = i - (i & i.wrapping_neg());
+            let below = match low.checked_sub(start) {
+                Some(j) => sums[j],
+                None => self.before(low) as u64,
+            };
+            self.tree.push(sum - below);
         }
     }
 
@@ -453,8 +476,9 @@ impl LineCache {
         if line >= self.lines.len() {
             self.lines
                 .resize_with(buffer.num_lines().max(line + 1), || None);
+            let from = self.rows.counts.len();
             self.rows.counts.resize(self.lines.len(), 1);
-            self.rows.rebuild();
+            self.rows.rebuild_from(from);
         }
         // This may drop this line's layout if an edit above changed its highlighting
         self.update_highlights(buffer, line);
@@ -569,5 +593,43 @@ mod tests {
         assert_eq!(rows.line_at(4), (3, 0));
         rows.set(2, 5);
         assert_eq!(rows.before(4), 2 + 1 + 5 + 1);
+    }
+
+    #[test]
+    fn splices_in_place_and_shifting_agree_with_a_plain_list() {
+        let mut model: Vec<u32> = (0..37).map(|i| 1 + i % 4).collect();
+        let mut rows = rows(&model);
+        // A small linear congruential generator: the same edits each run.
+        let mut seed = 7u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below.max(1)
+        };
+        for _ in 0..400 {
+            let start = next(model.len() + 1);
+            let end = (start + next(4)).min(model.len());
+            // As often the same count (typing in a line) as not.
+            let new_count = match next(2) {
+                0 => end - start,
+                _ => next(5),
+            };
+            model.splice(start..end, std::iter::repeat_n(1, new_count));
+            if model.is_empty() {
+                model.push(1);
+            }
+            rows.splice(start..end, new_count, model.len());
+            // Lines get laid out again with more rows.
+            let line = next(model.len());
+            let count = 1 + next(6) as u32;
+            model[line] = count;
+            rows.set(line, count);
+            let mut before = 0;
+            for (line, &count) in model.iter().enumerate() {
+                assert_eq!(rows.before(line), before, "before {line} of {model:?}");
+                assert_eq!(rows.line_at(before + count as usize - 1).0, line);
+                before += count as usize;
+            }
+            assert_eq!(rows.total(), before);
+        }
     }
 }

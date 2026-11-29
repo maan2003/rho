@@ -9,6 +9,7 @@
 //! the cases the dealer itself must meet are in `cases.md`, and each has a test
 //! under its name.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
@@ -161,10 +162,10 @@ impl Trace {
     }
 }
 
-/// Everything [`rank`] reads.
-#[derive(Clone, Copy)]
-pub struct Sources<'a> {
-    pub claims: &'a [Claim],
+/// Everything [`rank`] reads. The claims are owned or shared
+/// (`Rc<Claim>`), as their source keeps them.
+pub struct Sources<'a, C = Claim> {
+    pub claims: &'a [C],
     pub marks: &'a Marks,
     pub skips: &'a Skips,
 }
@@ -210,21 +211,21 @@ impl Skips {
 }
 
 /// One reason an address wants the user, as weighed.
-struct Part {
+struct Part<'a> {
     curve: Curve,
     kind: CardKind,
-    cursor: String,
+    cursor: &'a str,
     seen: Seen,
     spoke: Option<Timestamp>,
     breaks_snooze_set_by: Option<Timestamp>,
 }
 
-impl Part {
-    fn claimed(claim: &Claim) -> Self {
+impl<'a> Part<'a> {
+    fn claimed(claim: &'a Claim) -> Self {
         Self {
             curve: claim.curve,
             kind: claim.kind,
-            cursor: claim.cursor.clone(),
+            cursor: &claim.cursor,
             seen: claim.seen,
             spoke: claim.spoke,
             breaks_snooze_set_by: claim.breaks_snooze_set_by,
@@ -239,46 +240,52 @@ impl Part {
 }
 
 /// The hand right now.
-pub fn rank(sources: &Sources<'_>, now: &Zoned) -> Hand {
+pub fn rank<C: Borrow<Claim>>(sources: &Sources<'_, C>, now: &Zoned) -> Hand {
     rank_into(sources, now, None)
 }
 
 /// [`rank`], with everything it weighed, added to what the sources wrote
 /// into `trace` on their way to their claims.
-pub fn rank_traced(sources: &Sources<'_>, now: &Zoned, mut trace: Trace) -> (Hand, Trace) {
+pub fn rank_traced<C: Borrow<Claim>>(
+    sources: &Sources<'_, C>,
+    now: &Zoned,
+    mut trace: Trace,
+) -> (Hand, Trace) {
     let hand = rank_into(sources, now, Some(&mut trace));
     (hand, trace)
 }
 
-fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) -> Hand {
+fn rank_into<C: Borrow<Claim>>(
+    sources: &Sources<'_, C>,
+    now: &Zoned,
+    mut trace: Option<&mut Trace>,
+) -> Hand {
     let at = now.timestamp();
     let marks = sources.marks;
-    let mut parts: BTreeMap<Address, Vec<Part>> = BTreeMap::new();
-    let mut named: HashMap<Address, (String, String)> = HashMap::new();
-
-    for claim in sources.claims {
+    // Each address's parts, and the first claim's names for it.
+    let mut parts: HashMap<&Address, (&Claim, Vec<Part<'_>>)> =
+        HashMap::with_capacity(sources.claims.len());
+    for claim in sources.claims.iter().map(Borrow::borrow) {
         parts
-            .entry(claim.address.clone())
-            .or_default()
+            .entry(&claim.address)
+            .or_insert_with(|| (claim, Vec::with_capacity(1)))
+            .1
             .push(Part::claimed(claim));
-        named
-            .entry(claim.address.clone())
-            .or_insert_with(|| (claim.title.clone(), claim.context.clone()));
     }
 
     // One card per address (X1): what the user said about it decides
     // whether it shows, and its strongest part is the card.
     let mut steps = Vec::new();
     let mut cards = Vec::new();
-    for (address, mut address_parts) in parts {
-        let held = marks.get(&address);
+    for (address, (named, mut address_parts)) in parts {
+        let held = marks.get(address);
         if let Some(trace) = trace.as_deref_mut() {
             let facts = &held.facts;
             let recent = facts.len().saturating_sub(12);
             for entry in &facts[recent..] {
-                trace.input(&address, "fact", format!("{} {:?}", entry.at, entry.fact));
+                trace.input(address, "fact", format!("{} {:?}", entry.at, entry.fact));
             }
-            let weighed = trace.nodes.entry(address.clone()).or_default();
+            let weighed = trace.nodes.entry((*address).clone()).or_default();
             weighed.parts = address_parts
                 .iter()
                 .map(|part| {
@@ -297,7 +304,7 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
         if held.deleted || held.facts().muted() {
             if let Some(trace) = trace.as_deref_mut() {
                 let why = if held.deleted { "deleted" } else { "muted" };
-                trace.outcome(&address, format!("no card: {why}"));
+                trace.outcome(address, format!("no card: {why}"));
             }
             continue;
         }
@@ -311,7 +318,7 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
             if address_parts.is_empty() {
                 if let Some(trace) = trace.as_deref_mut() {
                     trace.outcome(
-                        &address,
+                        address,
                         format!(
                             "no card: snoozed until {} (said {})",
                             snooze.until, snooze.set
@@ -343,19 +350,19 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
             .max_by(|a, b| a.1.total_cmp(&b.1))
         else {
             if let Some(trace) = trace.as_deref_mut() {
-                trace.outcome(&address, "no card: a deadline not yet in view".to_owned());
+                trace.outcome(address, "no card: a deadline not yet in view".to_owned());
             }
             continue;
         };
-        let skip = sources.skips.held(&address, &part.cursor, at);
+        let skip = sources.skips.held(address, part.cursor, at);
         if let Some(trace) = trace.as_deref_mut() {
             let snooze = snooze.as_ref().map_or_else(
                 || "none".to_owned(),
                 |snooze| format!("until {} (said {})", snooze.until, snooze.set),
             );
-            trace.input(&address, "snooze", snooze);
+            trace.input(address, "snooze", snooze);
             trace.outcome(
-                &address,
+                address,
                 format!(
                     "card at {:.3}{}",
                     priority,
@@ -370,21 +377,18 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
         }
         // Its words say how long it has waited: they move on by themselves.
         steps.push(part.curve.label_changes(at));
-        let (title, context) = named
-            .remove(&address)
-            .expect("every address here was claimed");
         cards.push((
             skip.map(|(skipped, _)| skipped),
             Card {
-                title,
-                context,
+                title: named.title.clone(),
+                context: named.context.clone(),
                 label: part.curve.label(&part.kind.words(), at),
                 kind: part.kind,
                 priority,
-                cursor: part.cursor.clone(),
+                cursor: part.cursor.to_owned(),
                 seen: part.seen,
                 skipped: skip.is_some(),
-                address,
+                address: address.clone(),
             },
         ));
     }

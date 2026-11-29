@@ -63,6 +63,18 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Editor (notes, composer, shell line, terminal NOR)
 - `ctrl-d`/`ctrl-u` move the caret half the editor's height and the view follows, rather than scrolling the view by half a page. Only editors that scroll take them. — deliberate design
+- `j`/`k` and `gj`/`gk` both move by display rows, as `j`/`k` already did. — deliberate design
+- `+`, `enter` and `ctrl-m` don't land on an empty last line after a trailing newline. — deliberate design
+- `|` past the line's end goes to the line's last letter. — deliberate design
+- In editors as tall as their text, which don't scroll themselves, `H`, `M`, `L` and `gt`, `gc`, `gb` pass through, like `zz`/`zt`/`zb`. — deliberate design
+- `gq` rewraps only at whitespace, keeps no comment or list prefix, and takes only an object; a motion after `gq` cancels it. — deliberate design
+- These keys are not bound, because gui1 bound them but they did nothing there (checked in vendor/zed). — deliberate design
+  - `ctrl-o`, `ctrl-i`, `ctrl-s`: pane and workspace actions, and gui1 had no pane.
+  - `z enter`, `z .`, `z -`: `workspace::SendKeystrokes`, which only a workspace handles.
+  - `g .`, `g v`: vim marks, which return none without a workspace.
+  - `g f`: `OpenSelectedFilename` returns early without a workspace.
+  - `Z Z`, `Z Q`: `pane::CloseActiveItem`.
+  - `ctrl-g`: `vim::ShowLocation`, whose status label gui1 never drew.
 
 ## Open gaps
 

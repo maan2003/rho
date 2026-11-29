@@ -1447,3 +1447,64 @@ fn h_m_and_l_go_to_rows_of_the_editor_as_zed_s_window_motions() {
     assert_eq!(nor.press("M"), NormalKey::Passed);
     assert_eq!(nor.press("gc"), NormalKey::Handled);
 }
+
+#[test]
+fn bracket_minus_plus_and_equals_go_to_lines_indented_less_more_or_as_much() {
+    let mut nor = nor("a\n  b\n    c\n  d\ne").at(4, 4);
+    assert_eq!(nor.press("]+"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (10, 10));
+    nor.press("[-");
+    assert_eq!(nor.selected(), (4, 4), "the first line back less than c's");
+    nor.press("]=");
+    assert_eq!(nor.selected(), (14, 14));
+    nor.press("gg");
+    nor.press("v]-");
+    assert_eq!(nor.selected(), (0, 0), "nothing less than a's: it stays");
+    // A count measures against the first line: `x` is less than `c`,
+    // though not less than `b`.
+    let mut nor = self::nor("a\n   x\n  b\n    c").at(15, 15);
+    nor.press("2[-");
+    assert_eq!(nor.selected(), (5, 5));
+}
+
+#[test]
+fn g_semicolon_and_comma_go_back_and_forth_through_where_edits_were() {
+    let mut nor = nor("one\ntwo\nthree").at(0, 0);
+    nor.press("r1");
+    nor.press("jr2");
+    nor.press("jr3");
+    // Another edit on the same line moves its entry, adds none.
+    nor.press("lr4");
+    nor.press("gg");
+    assert_eq!(nor.text(), "1ne\n2wo\n34ree");
+    // Newest first; an older count; back newer.
+    assert_eq!(nor.press("g;"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("2g;");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("g;");
+    assert_eq!(nor.selected(), (0, 0), "the oldest stays");
+    nor.press("g,");
+    assert_eq!(nor.selected(), (4, 4));
+    // Typing at the start moves those after it; its own entry is the
+    // letter before the caret.
+    nor.press("gg");
+    assert_eq!(nor.press("i"), NormalKey::Insert);
+    for letter in ["a", "b"] {
+        nor.core
+            .write_key(&Key::Character(letter.into()), Modifiers::empty());
+    }
+    assert_eq!(nor.text(), "ab1ne\n2wo\n34ree");
+    nor.press("g;");
+    assert_eq!(nor.selected(), (1, 1), "b, the letter before the caret");
+    nor.press("g;");
+    assert_eq!(nor.selected(), (11, 11));
+    nor.press("g;");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("g;");
+    assert_eq!(nor.selected(), (0, 0), "written after, it stays");
+    assert_eq!(nor.press("g,"), NormalKey::Handled);
+    let mut nor = self::nor("ab").at(1, 1);
+    nor.press("g;");
+    assert_eq!(nor.selected(), (1, 1), "no edits: it stays");
+}

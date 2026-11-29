@@ -2,7 +2,7 @@
 
 use blitz_dom::CopyStyleGetters as _;
 use blitz_dom::node::ComputedStyles;
-use parley_code_editor::{SpanStyle, StyledSpan, SyntaxHighlighter, Theme};
+use parley_code_editor::Theme;
 use peniko::Color;
 use style::values::computed::font::{FontStyle, LineHeight};
 use style::values::generics::color::GenericColorOrAuto as ColorOrAuto;
@@ -109,24 +109,4 @@ fn srgb(color: &style::color::AbsoluteColor) -> Color {
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {
     peniko::color::AlphaColor::<peniko::color::Oklch>::new([l, c, h, 1.0]).convert()
-}
-
-/// Slants every line: the editor's font is italic (`design.private
-/// aside`).
-pub(crate) struct Italic;
-
-impl SyntaxHighlighter for Italic {
-    type State = ();
-
-    fn initial_state(&self) {}
-
-    fn highlight_line(&mut self, line: &str, _: &mut (), spans: &mut Vec<StyledSpan>) {
-        spans.push(StyledSpan {
-            range: 0..line.len(),
-            style: SpanStyle {
-                italic: true,
-                ..SpanStyle::default()
-            },
-        });
-    }
 }
