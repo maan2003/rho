@@ -204,7 +204,29 @@ impl CodeEditor {
                 }
             }
 
-            draw_layout(scene, layout, line_transform, None, ink);
+            // The letters labels cover are left out, glyph by glyph as Zed fades them: what is
+            // behind the editor shows there
+            let covered: Vec<Rect> = self
+                .labels
+                .iter()
+                .filter(|label| (range.start..=range.end).contains(&label.covers.start))
+                .flat_map(|label| {
+                    let end = label.covers.end.min(range.end);
+                    range_rects(layout, label.covers.start - range.start..end - range.start)
+                })
+                .map(|rect| Rect::new(rect.x0, rect.y0, rect.x1, rect.y1))
+                .collect();
+            draw_layout(scene, layout, line_transform, None, &covered, ink);
+            let labels: Vec<(Point, usize)> = self
+                .labels
+                .iter()
+                .enumerate()
+                .filter(|(_, label)| (range.start..=range.end).contains(&label.at))
+                .map(|(index, label)| {
+                    let origin = caret_point(layout, label.at - range.start);
+                    (Point::new(origin.x - label.shift, origin.y), index)
+                })
+                .collect();
 
             if let Some((col, p)) = &preedit {
                 let end = col + p.text.len();
@@ -258,16 +280,26 @@ impl CodeEditor {
                             None,
                             None,
                         );
-                        draw_layout(scene, layout, line_transform, Some(Color::BLACK), ink);
+                        let black = Some(Color::BLACK);
+                        draw_layout(scene, layout, line_transform, black, &covered, ink);
                         scene.pop_layer();
                         scene.pop_layer();
                     } else if self.caret_shape == CaretShape::Block {
                         // The letter shows through the block
                         scene.push_clip_layer(Fill::NonZero, line_transform, &rect);
-                        draw_layout(scene, layout, line_transform, Some(theme.caret_text), ink);
+                        let letter = Some(theme.caret_text);
+                        draw_layout(scene, layout, line_transform, letter, &covered, ink);
                         scene.pop_layer();
                     }
                 }
+            }
+            for (origin, index) in labels {
+                let label = &self.labels[index];
+                let text = self
+                    .cache
+                    .text_layout(cx, &label.text, label.scale, Some(label.color));
+                let at = line_transform * Affine::translate(origin.to_vec2());
+                draw_layout(scene, &text, at, None, &[], ink);
             }
             visible.push((line, y, has_caret));
         }
@@ -296,6 +328,7 @@ impl CodeEditor {
                     layout,
                     transform * Affine::translate(Vec2::new(x, y)),
                     Some(color),
+                    &[],
                     ink,
                 );
             }
@@ -338,8 +371,16 @@ fn draw_layout(
     layout: &TextLayout,
     transform: Affine,
     brush_override: Option<Color>,
+    hidden: &[Rect],
     ink: &dyn TextInk,
 ) {
+    // A glyph starts where its cluster's rect does, so one starting in a rect is its letters'
+    let shown = |glyph: &parley::Glyph| {
+        let (x, y) = (glyph.x as f64, glyph.y as f64);
+        !hidden
+            .iter()
+            .any(|rect| x >= rect.x0 - 0.01 && x < rect.x1 - 0.01 && y >= rect.y0 && y <= rect.y1)
+    };
     for line in layout.lines() {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
@@ -363,7 +404,7 @@ fn draw_layout(
                 1.0,
                 transform,
                 glyph_transform,
-                glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+                glyph_run.positioned_glyphs().filter(shown).map(|glyph| anyrender::Glyph {
                     id: glyph.id as _,
                     x: glyph.x,
                     y: glyph.y,
