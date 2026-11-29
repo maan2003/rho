@@ -50,7 +50,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-prompt .frame-missing { height: var(--row); line-height: var(--row); padding: 0 8px; color: var(--quiet); }
 .frame-prompt .frame-answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
 .frame-prompt .frame-answer.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
-.frame-prompt .frame-answer .frame-text { color: var(--title); }
+.frame-prompt .frame-answer .frame-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title); }
 .frame-prompt .frame-answer .frame-given { color: var(--terminal-green); margin-left: 1ch; max-width: 320px; overflow: hidden; flex: none; }
 .frame-prompt .frame-answer .frame-word { color: var(--quiet); margin-left: 1ch; }
 .frame-prompt .frame-answer .frame-keys { color: var(--quiet); margin-left: auto; }
@@ -68,3 +68,15 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-prompt .frame-places .frame-word { max-width: calc(var(--room) * 0.25); color: var(--quiet); }
 .frame-prompt .frame-places .frame-keys { justify-self: end; padding-right: 8px; color: var(--quiet); }
 .frame-prompt .frame-places .frame-found-line { padding-left: 18px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
+/* A screen's heading (`Heading`): from the sheet's column to the band gap
+   before the notch, as rho-gui's left ear; the title gives way first. */
+.frame-heading {
+  position: absolute; top: 0; left: 0; right: calc(50% + 105px);
+  height: var(--top-row); line-height: var(--top-row);
+  padding-left: max(24px, calc((100vw - 128ch) / 2)); padding-right: 12px;
+  display: flex; gap: 12px; white-space: nowrap; overflow: hidden;
+}
+.frame-heading > * { flex: none; }
+.frame-heading > .frame-heading-title {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title);
+}

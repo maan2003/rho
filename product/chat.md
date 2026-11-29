@@ -109,7 +109,6 @@ does:
 - reach nothing: a mock loads nothing from the network or the user's files, opens no file picker or link, and cannot read or write the clipboard
 
 ## rule a message's markup never acts
-status: not built yet · today the thread shows a message's Markdown as text, so tags already read as typed
 when a message's words hold HTML tags or a link to a script then the user sees the tags as typed text and the link as dead text; only a `Mock` runs, and only inside itself.
 
 ## concept Flash

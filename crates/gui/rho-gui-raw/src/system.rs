@@ -107,6 +107,14 @@ impl System for Raw {
         crate::CSS
     }
 
+    /// A terminal is set in its grid's face.
+    fn face(&self, address: &Address) -> Option<&'static str> {
+        match place(address)? {
+            (_, Part::Terminal(_)) => Some(crate::terminal::grid::FAMILY),
+            _ => None,
+        }
+    }
+
     /// The work and the tool, `tide · Flaky clock test · term 1`; by the
     /// agent's code until the mail is in.
     fn title(&self, address: &Address) -> Option<String> {

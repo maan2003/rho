@@ -73,6 +73,10 @@ impl System for Harness {
         rho_gui_raw::CSS
     }
 
+    fn face(&self, _: &Address) -> Option<&'static str> {
+        Some(rho_gui_raw::TERMINAL_FACE)
+    }
+
     fn title(&self, address: &Address) -> Option<String> {
         Some(format!("harness · {}", address.rest()))
     }

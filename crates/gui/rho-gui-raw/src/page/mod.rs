@@ -29,8 +29,8 @@ use rho_browser::{PLACE, PageId, live_pages, page_open_echo, recent_pages, title
 use rho_browser_wayland::BrowserCursor;
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_frame::{
-    Answer, Behaviour, Command, Found, Frame, Keyed, Mode, Prompt, ScreenProps, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Answer, Behaviour, Command, Found, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use url::Url;
 
@@ -697,9 +697,8 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
     });
     rsx! {
         div { class: "raw",
-            div { class: "raw-title",
-                span { class: "raw-name", "{name}" }
-                "  {PLACE}"
+            Heading { title: name(),
+                span { class: "raw-place", "{PLACE}" }
             }
             div { class: "raw-surface",
                 object {
