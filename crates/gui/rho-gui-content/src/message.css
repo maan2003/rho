@@ -38,8 +38,8 @@
 /* An attached image is as wide as it is drawn, at most the column. */
 .rho-message img { max-width: 100%; height: auto; }
 /* An island sits a blank row away from the words around it. */
-.rho-island:not(:first-child), .rho-island-stopped:not(:first-child) { margin-top: var(--row); }
-.rho-island:not(:last-child), .rho-island-stopped:not(:last-child) { margin-bottom: var(--row); }
+.rho-island:not(:first-child) { margin-top: var(--row); }
+.rho-island:not(:last-child) { margin-bottom: var(--row); }
 .rho-island-stopped { color: var(--quiet); }
 /* A label over an island's target while picking by keys, as rho-browser's. */
 .rho-island { position: relative; }

@@ -29,6 +29,7 @@ mod details_element;
 mod device_coalescing;
 mod dir_attribute;
 mod display_contents;
+mod display_none_geometry;
 mod drag_and_drop;
 mod event_queue;
 mod flex_br;
