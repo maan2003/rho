@@ -6,8 +6,6 @@ use vello_cpu::{PixmapMut, RasterizerSettings, RenderContext};
 
 pub struct VelloCpuImageRenderer {
     scene: VelloCpuScenePainter,
-    /// A damage rect's pixels, drawn before they are copied into the frame
-    rect_pixels: Vec<u8>,
 }
 
 impl VelloCpuImageRenderer {
@@ -19,7 +17,6 @@ impl VelloCpuImageRenderer {
                 height as u16,
                 config,
             ),
-            rect_pixels: Vec::new(),
         }
     }
 
@@ -45,7 +42,6 @@ impl ImageRenderer for VelloCpuImageRenderer {
     fn new(width: u32, height: u32) -> Self {
         Self {
             scene: VelloCpuScenePainter::new(width as u16, height as u16),
-            rect_pixels: Vec::new(),
         }
     }
 
@@ -83,43 +79,26 @@ impl ImageRenderer for VelloCpuImageRenderer {
         timer.print_times("vello_cpu: ");
     }
 
-    /// Draws each rect alone: the scene is laid out at the renderer's size, and the rect is
-    /// the part of it Vello rasterizes, so the render context and its threads are kept. The
-    /// caches are maintained once, after the last rect.
-    fn render_rects<F: FnMut(PixelRect, &mut Self::ScenePainter<'_>)>(
+    /// Draws only `rect`: the scene is laid out at the renderer's size, and `rect` is the
+    /// part of it Vello rasterizes, so the render context and its threads are kept.
+    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
         &mut self,
-        rects: &[PixelRect],
-        mut draw_fn: F,
-        frame_width: u32,
-        frame: &mut [u8],
+        draw_fn: F,
+        _frame_width: u32,
+        rect: PixelRect,
+        buffer: &mut [u8],
     ) {
-        let frame_row = frame_width as usize * 4;
-        for &rect in rects {
-            draw_fn(rect, &mut self.scene);
-            self.scene.render_ctx.flush();
-            let settings = RasterizerSettings {
-                offset: (-(rect.x0 as i32), -(rect.y0 as i32)),
-                ..RasterizerSettings::default()
-            };
-            let row = rect.width() as usize * 4;
-            self.rect_pixels.resize(row * rect.height() as usize, 0);
-            self.scene.render_ctx.render_with(
-                PixmapMut::new(
-                    rect.width() as u16,
-                    rect.height() as u16,
-                    &mut self.rect_pixels,
-                )
-                .unwrap(),
-                &mut self.scene.resources,
-                settings,
-            );
-            self.scene.render_ctx.reset();
-            let start = rect.x0 as usize * 4;
-            for (y, src) in (rect.y0 as usize..).zip(self.rect_pixels.chunks_exact(row)) {
-                let at = y * frame_row + start;
-                frame[at..at + row].copy_from_slice(src);
-            }
-        }
+        draw_fn(&mut self.scene);
+        self.scene.render_ctx.flush();
+        let settings = RasterizerSettings {
+            offset: (-(rect.x0 as i32), -(rect.y0 as i32)),
+            ..RasterizerSettings::default()
+        };
+        self.scene.render_ctx.render_with(
+            PixmapMut::new(rect.width() as u16, rect.height() as u16, buffer).unwrap(),
+            &mut self.scene.resources,
+            settings,
+        );
         self.scene.maintain();
     }
 

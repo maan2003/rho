@@ -29,6 +29,10 @@ struct Args {
     /// A file whose text is the words of every final answer.
     #[arg(long)]
     reply_file: Option<std::path::PathBuf>,
+    /// A file of Python the final exec call runs in place of sending the
+    /// answer; `{thread}` in it is the thread's number.
+    #[arg(long)]
+    code_file: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]
@@ -40,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     config.real_tool_rounds = args.rounds;
     config.report_allowance = args.report_allowance;
     config.reply = args.reply_file.map(std::fs::read_to_string).transpose()?;
+    config.code = args.code_file.map(std::fs::read_to_string).transpose()?;
     if args.wall_clock_timing || args.scenario == Scenario::SlowTrickle {
         config.timing.mode = TimingMode::Timed;
     }

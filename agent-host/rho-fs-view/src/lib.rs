@@ -73,6 +73,12 @@ pub fn shared_cargo_bin() -> Option<PathBuf> {
     bundled("shared-cargo-bin", option_env!("RHO_SHARED_CARGO_BIN"))
 }
 
+/// Typst with the packages and fonts `render_typst` draws with (`flake.nix`
+/// rhoTypst): `bin/typst` and its packages at `lib/typst/packages`.
+pub fn typst() -> Option<PathBuf> {
+    bundled("typst", option_env!("RHO_TYPST"))
+}
+
 /// The directory Rho's git really lives in; the workset PATH
 /// is the user's own with this first.
 pub fn git_dir() -> PathBuf {
