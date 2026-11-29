@@ -175,6 +175,7 @@ pub fn output_content(report: &rho_notebook::Report) -> Vec<ContentPart> {
         .chain(rendered.images.into_iter().map(|image| ContentPart::Image {
             media_type: image.media_type,
             data: image.data,
+            name: None,
         }))
         .collect()
 }
@@ -354,6 +355,7 @@ mod tests {
         vec![ContentPart::Image {
             media_type: "image/png".into(),
             data: vec![byte],
+            name: None,
         }]
     }
 

@@ -39,7 +39,6 @@ rho-db.workspace = true
 rho-desktop-client.workspace = true
 rho-desktop-proto = { workspace = true, features = ["local"] }
 rho-fs-view.workspace = true
-rho-image.workspace = true
 rho-inference.workspace = true
 rho-iroh-auth.workspace = true
 rho-ledger-server.workspace = true

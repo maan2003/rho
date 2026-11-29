@@ -128,7 +128,9 @@ fn images_of(content: &[ContentPart]) -> Vec<Image> {
     content
         .iter()
         .filter_map(|part| match part {
-            ContentPart::Image { media_type, data } => Some(Image {
+            ContentPart::Image {
+                media_type, data, ..
+            } => Some(Image {
                 media_type: media_type.clone(),
                 data: data.clone(),
             }),
@@ -161,6 +163,7 @@ mod tests {
         ContentPart::Image {
             media_type: "image/png".into(),
             data: bytes,
+            name: None,
         }
     }
     fn output(text: &str, bytes: Vec<u8>) -> Vec<ContentPart> {

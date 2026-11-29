@@ -738,6 +738,48 @@ fn agent_content(text: String, message: bool) -> PyResult<Vec<ContentPart>> {
     Ok(vec![ContentPart::Text { text }])
 }
 
+/// The content of an agent's words in a thread: [`agent_content`], with
+/// each image they show attached, so the user sees it.
+fn chat_content(py: Python<'_>, text: String, message: bool) -> PyResult<Vec<ContentPart>> {
+    // Relative to this thread's directory: the notebook's own.
+    let cwd = std::env::current_dir()
+        .map_err(|error| PyRuntimeError::new_err(format!("the notebook's directory: {error}")))?;
+    let images = py
+        .detach(|| attached_images(&text, &cwd))
+        .map_err(|error| PyValueError::new_err(format!("{error:#}")))?;
+    let mut content = agent_content(text, message)?;
+    content.extend(images);
+    Ok(content)
+}
+
+/// An image for each file `text` shows, named by its target: a target
+/// that is not a URL is a path, read as the agent sees it, relative to
+/// `cwd`. A URL stays a link; the user's window loads nothing from the
+/// network. A file that cannot be read, or is not an image, is an error.
+fn attached_images(text: &str, cwd: &std::path::Path) -> anyhow::Result<Vec<ContentPart>> {
+    use anyhow::Context as _;
+    rho_chat::markdown::image_targets(text)
+        .into_iter()
+        .filter(|target| url::Url::parse(target).is_err())
+        .map(|name| {
+            let path = cwd.join(&name);
+            let data = crate::worker::image_tool::read_bounded(&path)
+                .with_context(|| format!("image {name}"))?;
+            let media_type = rho_image::media_type(&data).with_context(|| {
+                format!(
+                    "image {name}: {} is not a PNG, JPEG, WebP or GIF image",
+                    path.display()
+                )
+            })?;
+            Ok(ContentPart::Image {
+                media_type: media_type.to_owned(),
+                data,
+                name: Some(name),
+            })
+        })
+        .collect()
+}
+
 /// Speaks to the user in a thread; `kind` is "message" or "flash".
 #[pyfunction]
 #[pyo3(signature = (sender, thread, text, kind))]
@@ -752,7 +794,7 @@ fn send_chat(py: Python<'_>, sender: &str, thread: u64, text: String, kind: &str
         PyRequest::SendChat {
             sender: agent_id(sender)?,
             thread: MessageId(ChatSeq(thread)),
-            content: agent_content(text, kind == ChatKind::Message)?,
+            content: chat_content(py, text, kind == ChatKind::Message)?,
             kind,
         },
     )? {
@@ -807,7 +849,7 @@ fn edit_message(py: Python<'_>, agent: &str, id: u64, text: String) -> PyResult<
     if existing.from != Address::Agent(agent) {
         return Err(PyValueError::new_err("you can only change your own words"));
     }
-    let content = agent_content(text, existing.voice == Voice::Message)?;
+    let content = chat_content(py, text, existing.voice == Voice::Message)?;
     match PyHost::block(
         py,
         PyRequest::Edit {
@@ -1464,6 +1506,80 @@ fn spec_from_py(spec: &Bound<'_, PyDict>, current: Option<&AgentSpec>) -> PyResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 3×2 PNG.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
+        0, 0, 0, 157, 116, 102, 26, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 56, 161, 161, 241,
+        31, 134, 25, 144, 57, 0, 161, 45, 12, 139, 63, 134, 202, 182, 0, 0, 0, 0, 73, 69, 78, 68,
+        174, 66, 96, 130,
+    ];
+
+    /// An agent's message attaches the files its images show, by the
+    /// targets as written; a URL, an image in code and text that only
+    /// looks like an image attach nothing.
+    #[test]
+    fn a_message_attaches_the_files_its_images_show() {
+        let work = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir(work.path().join("out")).unwrap();
+        std::fs::write(work.path().join("out/chart.png"), PNG).unwrap();
+        let absolute = elsewhere.path().join("capture.png");
+        std::fs::write(&absolute, PNG).unwrap();
+        let absolute = absolute.to_str().unwrap();
+        let text = format!(
+            "![chart](out/chart.png) ![shot]({absolute}) ![web](https://example.com/x.png) \
+             ![inline](data:image/png;base64,iVBORw0KGgo=)\n\n\
+             `![code](missing.png)`\n\n```\n![fenced](missing.png)\n```\n\n\
+             ![again](out/chart.png)"
+        );
+        let images = attached_images(&text, work.path()).unwrap();
+        let named: Vec<_> = images
+            .iter()
+            .map(|part| match part {
+                ContentPart::Image {
+                    media_type,
+                    data,
+                    name,
+                } => (
+                    name.as_deref().unwrap(),
+                    media_type.as_str(),
+                    data.as_slice(),
+                ),
+                ContentPart::Text { .. } => panic!("an image part"),
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("out/chart.png", "image/png", PNG),
+                (absolute, "image/png", PNG)
+            ]
+        );
+    }
+
+    /// A path that names no image file fails the send, saying which.
+    #[test]
+    fn an_image_that_is_not_there_is_an_error() {
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("notes.png"), b"not a picture").unwrap();
+        let missing = attached_images("![a](out/gone.png)", work.path()).unwrap_err();
+        let missing = format!("{missing:#}");
+        assert!(
+            missing.starts_with("image out/gone.png: open "),
+            "{missing}"
+        );
+        assert!(missing.contains("No such file"), "{missing}");
+        let wrong = format!(
+            "{:#}",
+            attached_images("![a](notes.png)", work.path()).unwrap_err()
+        );
+        assert!(
+            wrong.starts_with("image notes.png: ") && wrong.contains("is not a PNG"),
+            "{wrong}"
+        );
+        assert!(attached_images("![a](out)", work.path()).is_err());
+    }
 
     /// Each Claude model goes out to Python by the name Python gives it back.
     #[test]

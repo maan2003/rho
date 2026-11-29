@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use rho_agent::host::images;
 use rho_agent::host::pool::{ProjectIdea, ProjectIdeaResult};
 use rho_agent::store::{Appended, MailRead as _, ProjectRead as _};
 use rho_agent_types::ChatSeq;
@@ -16,7 +17,7 @@ use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, write_frame};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::{Services, prepare_image_content};
+use crate::Services;
 
 /// How many events travel in one frame while a client is catching up, so
 /// a cold copy goes in pages the connection can interleave.
@@ -237,7 +238,7 @@ where
                      mut content,
                      host_label,
                  }| async move {
-                    prepare_image_content(&mut content).await?;
+                    images::prepare_content(&mut content).await?;
                     let pool = services.pool.clone();
                     // The connection does not own the start: after a drop the
                     // outbox repeats the same client id and learns its receipt.
@@ -289,7 +290,7 @@ where
                         // `on:` lines asked for; the rest is the project's now.
                         (parent, project, read.idea_choices(parent))
                     };
-                    prepare_image_content(&mut content).await?;
+                    images::prepare_content(&mut content).await?;
                     let pool = services.pool.clone();
                     let result = tokio::spawn(async move {
                         pool.post_project_idea(ProjectIdea {
@@ -323,7 +324,7 @@ where
                      settles,
                      mut content,
                  }| async move {
-                    prepare_image_content(&mut content).await?;
+                    images::prepare_content(&mut content).await?;
                     services
                         .pool
                         .post_user(client_id, parent, settles, content)

@@ -43,7 +43,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 ### Message body and links (Thread, Transcript)
 - Markdown is drawn as HTML with CSS. gpui showed the source in an editor buffer with the markup hidden. — Blitz limit
 - Raw HTML in a message shows as typed text. Links to `javascript:`, `vbscript:`, `file:` or `data:text` are dropped. — safety
-- An image shows as a link to its address, worded with its alt text, and is never loaded. — safety
+- An image an agent attached to its message (`![alt](path)`, read by the agent's host when it sends) draws from the bytes its host sent, no wider than the column, and `y` copies it as that Markdown. Any other image, and every image in the transcript, shows as a link to its address, worded with its alt text, and is never loaded. — safety
 - A top-level ```` ```html ```` block runs in place as a sandboxed mock: no network, files, clipboard or links, and it is stopped after 2 s busy. gpui showed it as code. — deliberate design (chat.Mock)
 - Text wraps at an 80ch measure, a few letters wider than gpui's. — Blitz limit
 - Ordered-list numbers sit at a slightly different offset. — Blitz limit

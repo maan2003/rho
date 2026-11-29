@@ -64,7 +64,7 @@ fn app() -> Element {
     use_context_provider(|| LOOK.with(|look| look.borrow_mut().take()).unwrap());
     let family =
         use_hook(|| std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned()));
-    let parts = use_hook(|| render_message(&message()).parts);
+    let parts = use_hook(|| render_message(&message(), &[]).parts);
     let picker = use_island_picker();
     let root: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 
