@@ -71,7 +71,10 @@
    An image a little wider than a column keeps its width and hangs into the
    next one, whose lines flow around it, up to 1.4 columns wide; a wider one
    goes across the columns as an island does (`--rho-column-overhang` in
-   Blitz's multicol.rs). */
+   Blitz's multicol.rs).
+   A strip the wheel or a trackpad leaves within a quarter of a column of
+   resting on columns' edges settles there once the wheel is still
+   (`--rho-column-snap` in Blitz's multicol.rs). */
 .message .words {
   overflow-wrap: break-word;
   width: min(calc(100vw - var(--sheet-left) - 24px), calc(160ch + 32px));
@@ -80,6 +83,7 @@
   column-width: 520px; column-count: 2; column-gap: 32px;
   --rho-column-strip: 0.75;
   --rho-column-overhang: 1.4;
+  --rho-column-snap: 0.25;
   scrollbar-color: var(--attention) transparent;
   --rho-scroll-marks: 10px 18px;
 }
