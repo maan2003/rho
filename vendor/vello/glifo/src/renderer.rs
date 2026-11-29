@@ -286,17 +286,17 @@ fn render_uncached_colr_glyph(
     renderer.restore_state(state);
 }
 
-/// Render a cached glyph from the atlas.
+/// Render a cached glyph from the atlas; an outline glyph in `context_color`, the renderer's.
 pub(crate) fn render_cached_glyph(
     renderer: &mut impl GlyphRenderer,
     cached_slot: AtlasSlot,
     transform: Affine,
     glyph_type: CachedGlyphType,
+    context_color: AlphaColor<Srgb>,
 ) {
     match glyph_type {
         CachedGlyphType::Outline => {
-            let tint = renderer.get_context_color();
-            render_outline_glyph_from_atlas(renderer, cached_slot, transform, tint);
+            render_outline_glyph_from_atlas(renderer, cached_slot, transform, context_color);
         }
         CachedGlyphType::Bitmap => {
             render_bitmap_glyph_from_atlas(renderer, cached_slot, transform);
@@ -328,14 +328,7 @@ fn render_from_atlas(
         },
     };
 
-    let state = renderer.save_state();
-    renderer.set_tint(tint);
-    renderer.set_transform(rect_transform);
-    renderer.set_paint_image(image);
-    renderer.set_paint_transform(paint_transform);
-    renderer.fill_rect(&area);
-    renderer.set_tint(None);
-    renderer.restore_state(state);
+    renderer.fill_rect_with_image(rect_transform, &area, image, paint_transform, tint);
 }
 
 /// Record outline glyph draw commands into the atlas command recorder.
