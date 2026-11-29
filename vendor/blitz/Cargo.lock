@@ -10798,7 +10798,6 @@ dependencies = [
  "taffy",
  "tempfile",
  "terminal-link",
- "thread_local",
  "url",
  "wpt_manifest",
  "wptreport",

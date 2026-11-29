@@ -9,7 +9,7 @@
 //!
 //! In `INS` the keys are typed into the screen: the frame takes only
 //! `escape` (to `NOR`), the [`os`] gestures, `ctrl-shift-;` (`Commands`),
-//! `ctrl-alt-m` (a new thread) and `ctrl-shift-backspace` (close); those
+//! `ctrl-alt-m` (`write idea`) and `ctrl-shift-backspace` (close); those
 //! work in `NOR` too. The rest goes to the screen, and a
 //! key it passes reaches the focused element's default action, such as a
 //! textarea typing it.
