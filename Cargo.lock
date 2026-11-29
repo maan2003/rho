@@ -14849,52 +14849,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-agents-view"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assets",
- "bytes",
- "camino",
- "chrono",
- "collections",
- "editor",
- "futures",
- "gpui",
- "gpui_tokio",
- "jiff",
- "json-stream",
- "language",
- "multi_buffer",
- "redb",
- "release_channel",
- "rho-agent-hosts",
- "rho-agent-types",
- "rho-agents-client",
- "rho-chat",
- "rho-db",
- "rho-dealer",
- "rho-desktop-client",
- "rho-frame",
- "rho-rpc",
- "rho-shell-view",
- "rho-terminal",
- "rho-window",
- "rustc-hash 2.1.3",
- "semver",
- "senax-encoder",
- "serde_json",
- "settings",
- "text",
- "theme",
- "theme_settings",
- "tracing",
- "tree-sitter",
- "tree-sitter-md 0.3.2 (git+https://github.com/tree-sitter-grammars/tree-sitter-markdown?rev=9a23c1a96c0513d8fc6520972beedd419a973539)",
- "ui",
-]
-
-[[package]]
 name = "rho-browser"
 version = "0.1.0"
 dependencies = [
