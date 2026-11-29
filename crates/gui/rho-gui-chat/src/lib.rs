@@ -12,9 +12,10 @@
 //!
 //! The mail copy on disk can be hundreds of megabytes; folding it takes
 //! seconds. So the mailbox opens with what hosts need to attach
-//! (`Mailbox::start`), the window draws at once, the logs are folded on a
-//! thread of their own, with each host's catch-up that arrived meanwhile,
-//! and the screens say `reading the mail…` until they are in.
+//! (`Mailbox::start`) as soon as the database does ([`read`]), the logs
+//! are folded on a thread of their own while the window opens, with each
+//! host's catch-up that arrived meanwhile, and the screens say `reading
+//! the mail…` until they are in.
 
 mod idea;
 mod list;
@@ -38,7 +39,7 @@ use rho_agent_types::{
     ChatSeq, EndpointId, MessageId, ProjectConfig, ProjectMode, Revision, ThreadWork,
 };
 use rho_chat::fold::HostChat;
-use rho_chat::mailbox::{Delivery, Mailbox, Said, idea_title};
+use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, idea_title};
 use rho_chat::names::ProjectNames;
 use rho_chat::stream::MailEvent;
 use rho_chat::{PendingIdeaId, ThreadId};
@@ -57,15 +58,19 @@ pub fn threads() -> Address {
     Address::new(THREADS, "")
 }
 
-/// Makes the chat system; a [`rho_gui_frame::Make`].
-pub fn make(frame: Frame) -> Rc<dyn System> {
+/// The mail copy being read, for [`make`]: begun as soon as the database
+/// opens ([`read`]), as on a long history it is the slowest part of a
+/// start.
+pub struct Reading {
+    mailbox: Mailbox,
+    logs: futures::channel::oneshot::Receiver<Logs>,
+}
+
+/// Opens the mail copy in `db`, the window's database, and folds its logs
+/// on a thread of their own.
+pub fn read(db: rho_db::RhoDb) -> Reading {
     let (mailbox, unread) =
-        Mailbox::start(frame.db()).expect("the mail copy opens: the database is the window's");
-    let mailbox = Signal::new(mailbox);
-    frame.publish(mailbox);
-    let wanted = idea::Wanted(Signal::new(None));
-    frame.publish(wanted);
-    frame.publish(thread::Lefts::default());
+        Mailbox::start(db).expect("the mail copy opens: the database is the window's");
     let (folded, logs) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("rho-gui mail".into())
@@ -76,6 +81,17 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
             let _ = folded.send(read);
         })
         .expect("a thread to fold the mail on");
+    Reading { mailbox, logs }
+}
+
+/// Makes the chat system from the mail [`read`] began; a
+/// [`rho_gui_frame::Make`] once the binary hands it that.
+pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> {
+    let mailbox = Signal::new(mailbox);
+    frame.publish(mailbox);
+    let wanted = idea::Wanted(Signal::new(None));
+    frame.publish(wanted);
+    frame.publish(thread::Lefts::default());
     let rows = Rc::new(RefCell::new(Rows::default()));
     let pumped = rows.clone();
     spawn(async move {
