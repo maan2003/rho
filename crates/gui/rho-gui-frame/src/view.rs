@@ -1552,5 +1552,4 @@ mod tests {
         idle(&mut dom);
         assert_eq!(blank(&mut dom), ["Flaky clock test"]);
     }
-
 }
