@@ -362,3 +362,33 @@ fn paste_key() -> blitz_traits::events::BlitzKeyEvent {
         text: Some("v".into()),
     }
 }
+
+#[test]
+fn in_nor_an_island_takes_only_the_keys_that_act_on_its_focus() {
+    use keyboard_types::{Key, Modifiers, NamedKey};
+    use rho_gui_content::{IslandKey, island_key};
+    let none = Modifiers::empty();
+    let enter = Key::Named(NamedKey::Enter);
+    let escape = Key::Named(NamedKey::Escape);
+    let letter = |c: &str| Key::Character(c.into());
+    let button = Some(TargetAction::Click);
+    let field = Some(TargetAction::Focus);
+
+    assert_eq!(island_key(button, &enter, none), Some(IslandKey::Press));
+    assert_eq!(island_key(field, &enter, none), Some(IslandKey::Type));
+    assert_eq!(island_key(field, &letter("i"), none), Some(IslandKey::Type));
+    assert_eq!(island_key(field, &letter("a"), none), Some(IslandKey::Type));
+    assert_eq!(island_key(button, &escape, none), Some(IslandKey::Leave));
+    // On a button, `i` and `a` are the thread's; so are motions, the
+    // leader and every key with a modifier, whatever holds the focus.
+    assert_eq!(island_key(button, &letter("i"), none), None);
+    for key in ["j", "k", "w", "b", "/", "g", "v", "y", ":", " ", "3"] {
+        assert_eq!(island_key(button, &letter(key), none), None, "{key}");
+        assert_eq!(island_key(field, &letter(key), none), None, "{key}");
+    }
+    assert_eq!(island_key(button, &enter, Modifiers::CONTROL), None);
+    assert_eq!(island_key(field, &letter("A"), Modifiers::SHIFT), None);
+    // An island with no focus takes nothing, `enter` and `escape` included.
+    assert_eq!(island_key(None, &enter, none), None);
+    assert_eq!(island_key(None, &escape, none), None);
+}

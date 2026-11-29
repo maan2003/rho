@@ -13,15 +13,6 @@ use rho_agent_types::{
     Revision, ThreadWork, UnixMs, Voice, one_line,
 };
 
-/// Whether a message's words count towards its thread's status: not
-/// deleted or taken back.
-fn counts(mail: &Message) -> bool {
-    !matches!(
-        mail.revision,
-        Revision::Deleted | Revision::TakenBack { .. }
-    )
-}
-
 /// What one record changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Told {
@@ -84,23 +75,6 @@ pub struct HostChat {
     touched: HashMap<MessageId, ChatSeq>,
     /// The same, oldest first ([`Self::touched_since`]).
     by_touch: BTreeSet<(ChatSeq, MessageId)>,
-    /// What each thread's mail says of it ([`Self::thread_activity`]),
-    /// kept as each record changes it.
-    activity: HashMap<MessageId, Activity>,
-}
-
-/// The mail of a thread that says its status: itself and what hangs right
-/// under it, as [`HostChat::reading_order`] reads them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Activity {
-    /// The project's newest words to the user, by the version shown.
-    latest: Option<MessageId>,
-    /// The user's last words, in reading order.
-    latest_user: Option<MessageId>,
-    /// When the project last wrote to the user.
-    project_at: Option<UnixMs>,
-    /// The newest flash, by when it was first posted.
-    flash: Option<MessageId>,
 }
 
 impl HostChat {
@@ -119,11 +93,6 @@ impl HostChat {
                 self.messages.insert(id, message);
                 self.refresh_text_tree(id, true);
                 self.touch(id, record.seq);
-                self.rescan_activity(id);
-                if let Some(parent) = parent {
-                    // The newest child: last in its parent's reading order.
-                    self.fold_in_activity(*parent, id, true);
-                }
                 Told::Posted {
                     message: id,
                     thread: self.thread_of(id),
@@ -147,12 +116,6 @@ impl HostChat {
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
                 self.refresh_text_tree(*message, false);
-                if let Some(from) = from {
-                    self.rescan_activity(from);
-                }
-                if let Some(parent) = parent {
-                    self.rescan_activity(*parent);
-                }
                 // Each message under it is somewhere else now too.
                 let mut moved = vec![*message];
                 while let Some(id) = moved.pop() {
@@ -213,18 +176,7 @@ impl HostChat {
                 let Some(mail) = self.messages.get_mut(message) else {
                     return Told::Nothing;
                 };
-                let was = (counts(mail), mail.from);
                 mail.apply_revision(record);
-                // Words edited only show newer: folded in. Mail that comes or
-                // goes, or changes hands, is read again where it is.
-                let same = was == (counts(mail), mail.from);
-                let parent = mail.parent;
-                for thread in std::iter::once(*message).chain(parent) {
-                    match same {
-                        true => self.fold_in_activity(thread, *message, false),
-                        false => self.rescan_activity(thread),
-                    }
-                }
                 if was_agent_only != self.agent_only(*message) && self.root_of(*message) == *message
                 {
                     self.refresh_text_tree(*message, true);
@@ -319,76 +271,47 @@ impl HostChat {
 
     /// First post order chooses a flash, even if an earlier one was edited.
     pub(crate) fn latest_flash(&self, thread: MessageId) -> Option<&Message> {
-        self.message_of(self.activity.get(&thread)?.flash)
+        self.reading_order(thread)
+            .filter(|mail| mail.flash_deadline().is_some())
+            .max_by_key(|mail| mail.id)
     }
 
     /// The status words and the latest time the project wrote to this
     /// thread. A new user idea can change the status to `working` without
     /// changing when the project last wrote.
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
-        let activity = self.activity.get(&thread).copied().unwrap_or_default();
-        let message = |id: Option<MessageId>| id.and_then(|id| self.message(id));
-        let latest = message(activity.latest);
-        let words = if let Some(flash) = self.latest_flash(thread) {
+        let mut latest = None;
+        let mut latest_user = None;
+        let mut project_at = None;
+        for mail in self.reading_order(thread).filter(|mail| {
+            !matches!(
+                mail.revision,
+                Revision::Deleted | Revision::TakenBack { .. }
+            )
+        }) {
+            if mail.from == Address::User {
+                latest_user = Some(mail);
+            } else if mail.to_user() {
+                // The project's words: a message or a flash, never one
+                // agent's words to another.
+                project_at = project_at.max(Some(mail.version().1));
+                if latest.is_none_or(|old: &Message| old.version().0 < mail.version().0) {
+                    latest = Some(mail);
+                }
+            }
+        }
+        let flash = self.latest_flash(thread);
+        let words = if let Some(flash) = flash {
             Some(flash.headline())
         } else if self.work.get(&thread) == Some(&ThreadWork::Working)
-            && message(activity.latest_user)
+            && latest_user
                 .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
         {
             Some("working".into())
         } else {
             latest.map(Message::headline)
         };
-        (words, activity.project_at)
-    }
-
-    /// `thread`'s activity read again from all its mail.
-    fn rescan_activity(&mut self, thread: MessageId) {
-        let mut activity = Activity::default();
-        let order: Vec<MessageId> = self.reading_order(thread).map(|mail| mail.id).collect();
-        for id in order {
-            self.fold_in(&mut activity, id, true);
-        }
-        self.activity.insert(thread, activity);
-    }
-
-    /// Folds `id`, which changed, into `thread`'s activity; `last` when it
-    /// is last in the thread's reading order.
-    fn fold_in_activity(&mut self, thread: MessageId, id: MessageId, last: bool) {
-        let mut activity = self.activity.get(&thread).copied().unwrap_or_default();
-        self.fold_in(&mut activity, id, last);
-        self.activity.insert(thread, activity);
-    }
-
-    fn fold_in(&self, activity: &mut Activity, id: MessageId, last: bool) {
-        let Some(mail) = self.message(id) else {
-            return;
-        };
-        if mail.flash_deadline().is_some() {
-            activity.flash = activity.flash.max(Some(id));
-        }
-        if !counts(mail) {
-            return;
-        }
-        if mail.from == Address::User {
-            if last {
-                activity.latest_user = Some(id);
-            }
-        } else if mail.to_user() {
-            // The project's words: a message or a flash, never one
-            // agent's words to another.
-            activity.project_at = activity.project_at.max(Some(mail.version().1));
-            let newer = self
-                .message_of(activity.latest)
-                .is_none_or(|old| old.version().0 < mail.version().0);
-            if newer {
-                activity.latest = Some(id);
-            }
-        }
-    }
-
-    fn message_of(&self, id: Option<MessageId>) -> Option<&Message> {
-        id.and_then(|id| self.message(id))
+        (words, project_at)
     }
 
     /// The opening mail and its immediate replies are shown in a thread.
@@ -717,143 +640,6 @@ mod tests {
             log.thread_activity(id(2)).0.as_deref(),
             Some("A later kept result")
         );
-    }
-
-    /// The status a thread's mail says, read from all of it as
-    /// `thread_activity` read it before it was kept.
-    fn scanned_activity(log: &HostChat, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
-        let mut latest = None;
-        let mut latest_user = None;
-        let mut project_at = None;
-        for mail in log.reading_order(thread).filter(|mail| counts(mail)) {
-            if mail.from == Address::User {
-                latest_user = Some(mail);
-            } else if mail.to_user() {
-                project_at = project_at.max(Some(mail.version().1));
-                if latest.is_none_or(|old: &Message| old.version().0 < mail.version().0) {
-                    latest = Some(mail);
-                }
-            }
-        }
-        let flash = log
-            .reading_order(thread)
-            .filter(|mail| mail.flash_deadline().is_some())
-            .max_by_key(|mail| mail.id);
-        let words = if let Some(flash) = flash {
-            Some(flash.headline())
-        } else if log.work.get(&thread) == Some(&ThreadWork::Working)
-            && latest_user
-                .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
-        {
-            Some("working".into())
-        } else {
-            latest.map(Message::headline)
-        };
-        (words, project_at)
-    }
-
-    /// Each thread's status, kept as each record comes, is what reading
-    /// all its mail says, after every kind of record that can change it.
-    #[test]
-    fn a_kept_thread_status_is_what_its_mail_says_after_each_record() {
-        let mut log = HostChat::default();
-        let (a, b) = (agent(1), agent(2));
-        let words = |text: &str| vec![ContentPart::Text { text: text.into() }];
-        let records = vec![
-            posted(1, None, Address::User, "project"),
-            posted(2, Some(1), Address::User, "a thread"),
-            posted(3, Some(2), Address::Agent(a), "first answer"),
-            posted(4, Some(2), Address::User, "a reply"),
-            voiced(
-                posted(5, Some(2), Address::Agent(a), "to b"),
-                Voice::ToAgent(b),
-            ),
-            posted(6, Some(2), Address::Agent(b), "second answer"),
-            // An old edit: words only, the same version.
-            record(
-                7,
-                ChatEvent::Edited {
-                    message: id(3),
-                    content: words("first, edited"),
-                },
-            ),
-            // A revision: newer than the second answer, and by b now.
-            record(
-                8,
-                ChatEvent::Revised {
-                    message: id(3),
-                    author: b,
-                    content: words("first, revised"),
-                },
-            ),
-            voiced(
-                posted(9, Some(2), Address::Agent(a), "a flash"),
-                Voice::Flash,
-            ),
-            record(
-                10,
-                ChatEvent::TakenBack {
-                    message: id(3),
-                    version: ChatSeq(8),
-                    author: b,
-                },
-            ),
-            record(11, ChatEvent::Deleted { message: id(9) }),
-            record(
-                12,
-                ChatEvent::Recovered {
-                    message: id(3),
-                    content: words("first, back"),
-                },
-            ),
-            posted(13, Some(1), Address::User, "another thread"),
-            posted(14, Some(13), Address::Agent(a), "its answer"),
-            // The second answer moves to the other thread, then the user's
-            // reply does, the other's answer comes back, and a deletion in
-            // the thread they left.
-            record(
-                15,
-                ChatEvent::Reparented {
-                    message: id(6),
-                    parent: Some(id(13)),
-                },
-            ),
-            record(
-                16,
-                ChatEvent::Reparented {
-                    message: id(4),
-                    parent: Some(id(13)),
-                },
-            ),
-            // The other thread's answer, its latest word, moves back.
-            record(
-                17,
-                ChatEvent::Reparented {
-                    message: id(14),
-                    parent: Some(id(2)),
-                },
-            ),
-            record(18, ChatEvent::Deleted { message: id(3) }),
-            posted(19, Some(13), Address::User, "last word"),
-        ];
-        for record in records {
-            let seq = record.seq;
-            log.tell(&record);
-            log.set_work(vec![
-                (id(2), ThreadWork::Working),
-                (id(13), ThreadWork::Working),
-            ]);
-            for thread in [1, 2, 3, 4, 6, 13, 14] {
-                assert_eq!(
-                    log.thread_activity(id(thread)),
-                    scanned_activity(&log, id(thread)),
-                    "thread {thread} after record {}",
-                    seq.0
-                );
-            }
-        }
-        // The checks saw something: the thread's newest project words.
-        assert_eq!(log.thread_activity(id(13)).0.as_deref(), Some("working"));
     }
 
     #[test]

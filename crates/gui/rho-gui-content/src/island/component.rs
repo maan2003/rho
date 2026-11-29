@@ -42,6 +42,10 @@ pub struct IslandHandle {
     generation: Signal<u64>,
     stopped: Signal<Option<String>>,
     mounted: Signal<Option<Rc<MountedData>>>,
+    /// What holds the island's focus, as of its last frame.
+    focused: Signal<Option<TargetAction>>,
+    /// Counts the frames in which the reader pressed in the island.
+    presses: Signal<u64>,
 }
 
 /// Starts an island, once, for the component calling it, in the
@@ -60,6 +64,8 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
         let mut height = Signal::new(0.0f32);
         let mut generation = Signal::new(0u64);
         let mut stopped = Signal::new(None);
+        let mut focused = Signal::new(None);
+        let mut presses = Signal::new(0u64);
         let from_worker = shared.clone();
         spawn(async move {
             while let Some(update) = updates.next().await {
@@ -69,6 +75,12 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
                             height.set(frame.height);
                         }
                         generation.set(frame.generation);
+                        if *focused.peek() != frame.focused {
+                            focused.set(frame.focused);
+                        }
+                        if frame.pressed {
+                            *presses.write() += 1;
+                        }
                         from_worker.borrow_mut().frame = Some(frame);
                         if let Some(shell) = &shell {
                             shell.request_redraw();
@@ -80,6 +92,7 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
                         if let Some(frame) = &mut from_worker.borrow_mut().frame {
                             frame.targets.clear();
                         }
+                        focused.set(None);
                         stopped.set(Some(reason));
                     }
                 }
@@ -91,6 +104,8 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
             generation,
             stopped,
             mounted: Signal::new(None),
+            focused,
+            presses,
         }
     })
 }
@@ -109,22 +124,50 @@ impl IslandHandle {
             .unwrap_or_default()
     }
 
-    /// Activates target `index` of [`IslandHandle::targets`]. A field
-    /// also takes the keyboard: the island's element gets the DOM focus,
-    /// so the next keys reach it until the frame takes the focus back.
+    /// Activates target `index` of [`IslandHandle::targets`]: presses it,
+    /// or puts the island's focus in a field.
     pub fn activate(&self, index: usize) {
         let shared = self.shared.read().clone();
         let shared = shared.borrow();
         let Some(frame) = &shared.frame else {
             return;
         };
-        let Some(target) = frame.targets.get(index) else {
-            return;
-        };
-        shared.control.activate(frame.generation, index);
-        if target.action == TargetAction::Focus
-            && let Some(element) = self.mounted.peek().clone()
-        {
+        if index < frame.targets.len() {
+            shared.control.activate(frame.generation, index);
+        }
+    }
+
+    /// What holds the island's focus, as of its last frame: a field
+    /// ([`TargetAction::Focus`]) or a control to press.
+    pub fn focused(&self) -> Option<TargetAction> {
+        (self.focused)()
+    }
+
+    /// [`IslandHandle::focused`], without following it.
+    pub fn focused_now(&self) -> Option<TargetAction> {
+        *self.focused.peek()
+    }
+
+    /// Counts the frames in which the reader pressed in the island, by a
+    /// click or a pick; reading it follows them.
+    pub fn presses(&self) -> u64 {
+        (self.presses)()
+    }
+
+    /// Presses the control that holds the island's focus.
+    pub fn press(&self) {
+        self.shared.read().borrow().control.press();
+    }
+
+    /// Nothing in the island holds the focus any more.
+    pub fn blur(&self) {
+        self.shared.read().borrow().control.blur();
+    }
+
+    /// The keys go to the island: its element takes the window's focus,
+    /// and the island's own focus gets what is typed.
+    pub fn take_keys(&self) {
+        if let Some(element) = self.mounted.peek().clone() {
             spawn(async move {
                 let _ = element.set_focus(true).await;
             });
@@ -197,10 +240,7 @@ pub fn Island(props: IslandProps) -> Element {
                 "data": widget,
                 onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
                 onfocus: move |event| onfocus.call(event),
-                onblur: move |event| {
-                    island.shared.read().borrow().control.blur();
-                    onblur.call(event);
-                },
+                onblur: move |event| onblur.call(event),
             }
             if let Some(reason) = stopped {
                 div { class: "rho-island-stopped", "{reason}" }

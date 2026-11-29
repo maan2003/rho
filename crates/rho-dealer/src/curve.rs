@@ -90,25 +90,6 @@ impl Curve {
         }
     }
 
-    /// The first moment after `now` when its words say another age.
-    pub(crate) fn label_changes(&self, now: Timestamp) -> Timestamp {
-        match *self {
-            Self::Waiting { since, .. } => age_changes(since, now),
-            Self::Deadline { by, .. } => {
-                let day = SignedDuration::from_hours(24);
-                let late = now.duration_since(by);
-                if late >= SignedDuration::ZERO {
-                    let whole = late.as_secs() / day.as_secs();
-                    by + day * (whole as i32 + 1)
-                } else {
-                    let ahead = (-late).as_secs();
-                    let days = (ahead + day.as_secs() - 1) / day.as_secs();
-                    by - day * (days as i32 - 1)
-                }
-            }
-        }
-    }
-
     /// The curve as if the time the window slept through had not passed:
     /// waiting starts later by what `slept` says was slept through since
     /// it began. The chime hears waiting the user could have noticed, so a
@@ -160,19 +141,6 @@ pub fn age(since: Timestamp, now: Timestamp) -> String {
         AgeUnit::TenthHour => format!("{}.{}h", count / 10, count % 10),
         AgeUnit::TenthDay => format!("{}.{}d", count / 10, count % 10),
     }
-}
-
-/// The first moment after `now` when `age(since, ·)` says something else:
-/// halfway to its next count, or where it moves to the next unit.
-pub fn age_changes(since: Timestamp, now: Timestamp) -> Timestamp {
-    let (count, unit) = age_step(since, now);
-    let size = unit.millis();
-    let next = if count == 0 && matches!(unit, AgeUnit::Minute) {
-        size
-    } else {
-        ((count + 1) * size - size / 2).min(unit.until())
-    };
-    since + SignedDuration::from_millis(next)
 }
 
 #[derive(Clone, Copy)]
@@ -298,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn an_age_says_the_nearest_count_and_knows_when_it_changes() {
+    fn an_age_says_the_nearest_count_and_changes_halfway_to_the_next() {
         let since = noon();
         let at = |millis: i64| since + SignedDuration::from_millis(millis);
         let minute = 60_000;
@@ -318,14 +286,12 @@ mod tests {
             (48 * day + 10 * hour, "48.4d", 48 * day + day * 45 / 100),
         ] {
             assert_eq!(age(since, at(elapsed)), words, "at {elapsed}ms");
-            let next = age_changes(since, at(elapsed));
-            assert_eq!(next, at(changes), "after {elapsed}ms");
+            let next = at(changes);
             assert_ne!(age(since, next), words, "it changes at {next}");
             let before = next - SignedDuration::from_millis(1);
             assert_eq!(age(since, before), words, "not before {next}");
         }
         // A clock behind the host's says no age yet, and moves on with it.
         assert_eq!(age(since, at(-5_000)), "now");
-        assert_eq!(age_changes(since, at(-5_000)), at(minute));
     }
 }
