@@ -46,10 +46,10 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, ScreenProps,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
     SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
 };
-use rho_gui_reading::{Left, Quote, Reader, use_reader};
+use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 use url::Url;
 
@@ -537,6 +537,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 false => Keyed::Passed,
             };
         }
+        // `/` or `?` with the point on the draft searches the draft first,
+        // as rho-gui did.
+        if let Key::Character(c) = key.key()
+            && (c == "/" || c == "?")
+            && !ctrl
+            && !alt
+            && reader.point().is_none()
+            && !reader.goto_pending()
+        {
+            search_draft_first(frame, editor, reader, c == "?");
+            return Keyed::Handled;
+        }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
         if reader.key(key) == Keyed::Handled {
@@ -731,6 +743,44 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// `/` (or `?`, `backward`) from the draft, as rho-gui searched from it:
+/// the draft first, the point staying on it, and the mail only when the
+/// draft has no match; `n` and `N` then go on into the mail. Each line
+/// typed searches again from where the draft's caret was as the search
+/// began.
+fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward: bool) {
+    let from = editor.caret();
+    // Whether the draft answers `line`, its match selected when it does.
+    let in_draft = move |line: &str| {
+        let mut editor = editor;
+        editor.select(from, from);
+        !line.is_empty() && editor.search(line, backward).is_some()
+    };
+    let question = if backward { "rsearch:" } else { "search:" };
+    frame.ask(
+        Prompt::new(
+            question,
+            |_| Vec::new(),
+            move |_, line, _| {
+                reader.search(&line, backward);
+                reader.end_search(match in_draft(&line) {
+                    true => SearchEnd::Aside,
+                    false => SearchEnd::OnMatch,
+                });
+            },
+        )
+        .on_typed(move |_, line| match in_draft(line) {
+            true => reader.end_search(SearchEnd::Dropped),
+            false => reader.search(line, backward),
+        })
+        .on_cancel(move |_| {
+            let mut editor = editor;
+            editor.select(from, from);
+            reader.end_search(SearchEnd::Dropped);
+        }),
+    );
 }
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
