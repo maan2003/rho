@@ -7,8 +7,9 @@
 //! message, with Helix's motions, selections, `/` search and `y`; `>`
 //! quotes the lines selected in one message into the draft. `i`, `a`, `r`
 //! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back. On a link, `enter` opens it as a page
-//! instead.
+//! `escape` gives the keys back; `A`, `I`, `o` and `O` are the draft's
+//! Helix keys, and `u` and `U` undo and redo it with the point on it. On a
+//! link, `enter` opens it as a page instead.
 //!
 //! An `html` block runs as an island. `gf` labels the targets of the
 //! islands in view, as rho-browser's hints do; typing a label clicks its
@@ -44,7 +45,7 @@ use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
-use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
+use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
     SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
@@ -680,6 +681,30 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
+            // The draft's own Helix keys (`chat.Draft` edit and undo): from
+            // a message, the editing ones write at the draft's end as `i`
+            // does; `u` and `U` undo only with the point on the draft.
+            Key::Character(c)
+                if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O" | "u" | "U") =>
+            {
+                if reader.point().is_some() {
+                    if c == "u" || c == "U" {
+                        return Keyed::Passed;
+                    }
+                    reader.leave();
+                    let end = editor.text().len();
+                    editor.select(end, end);
+                }
+                return match editor.normal_key(key) {
+                    NormalKey::Insert => {
+                        mode.set(Mode::Insert);
+                        editor.focus();
+                        Keyed::Handled
+                    }
+                    NormalKey::Handled => Keyed::Handled,
+                    NormalKey::Passed => Keyed::Passed,
+                };
+            }
             Key::Named(NamedKey::Enter) => {
                 // Anywhere nothing opens, `enter` writes in the draft.
                 if open_under() {

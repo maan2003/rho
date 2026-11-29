@@ -148,7 +148,7 @@ rejected:
 A thread (and the `desk.Desk` new-thread canvas) has one draft on each device, not shared with other devices.
 
 ## screen Thread
-status: clarification needed · the built window shows no `snoozed until …` marker in a snoozed thread's title row; the thread shows only `snoozed` on its `window.Places` row (`design.Card's words`). Show the marker, or drop it from this list?
+status: clarification needed · the built window shows no `snoozed until …` marker in a snoozed thread's title row; the thread shows only `snoozed` on its `window.Places` row (`design.Card's words`). Show the marker, or drop it from this list? The built window also shows no `↳ N tangents` line under a message, so `enter` cannot open a tangent from the thread (rho-gui showed `↳ 1 tangent · name · N messages · time` and opened it); `fork thread` still starts one. Build the line, or drop it from `Thread` and these keys?
 decided: 2026-11-28 · subject and quiet tags/actors in Thread's top-left title row (no model name, no waits·age; muted / snoozed until … / approve push / working / stopped shown when active), Draft on row 1 with no placeholder, 128ch centered sheet with everything soft-wrapped at 80ch, Mono + Balanced, 0px square corners
 answers: what is this piece of work waiting for from the user?
 shows:
@@ -166,7 +166,7 @@ states:
 - error: the thread is unavailable on an unreachable host
 - full: follows `Thread.open` — full-text match jumps to that line; unseen message/edit/push opens at top `Draft`; otherwise restores scroll & cursor as left
 keys:
-- `enter` on a message/item always opens what is under the cursor regardless of Helix selection width: (1) `notes.Private reply` → edit in place; (2) tangent line (`↳ N tangents`) → open tangent; (3) link → `browser.Page.open`; (4) agent `Message` or `Flash` → `Message.look into the work` (workset transcript at that step)
+- `enter` on a message/item always opens what is under the cursor regardless of Helix selection width: (1) `notes.Private reply` → edit in place; (2) tangent line (`↳ N tangents`) → open tangent; (3) link → `browser.Page.open`; (4) agent `Message` or `Flash` → `Message.look into the work` (workset transcript at that step); a folded quote, or a `Flash`'s `+2 earlier` line, opens in place and folds again on a second `enter`
 - `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
 - `ctrl-u`, `ctrl-d`: scroll history by half a window without moving the point out of the `Draft`
 - `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
