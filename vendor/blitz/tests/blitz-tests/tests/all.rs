@@ -20,6 +20,7 @@ mod checked_attribute;
 mod click_focus;
 mod clipboard;
 mod column_overhang;
+mod column_snap;
 mod comment_layout;
 mod custom_widget_layout;
 mod custom_widget_paint;

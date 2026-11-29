@@ -76,6 +76,19 @@
 //! still moving after that is shrunk. Lines beside a float stay Knuth–Plass
 //! breaks, given the width of each line ahead.
 //!
+//! # rho's column snap
+//!
+//! A rho extension, `--rho-column-snap: <tolerance>` (a number of columns) on
+//! a multicol container that scrolls sideways: when the wheel or a trackpad
+//! leaves it within `tolerance` columns of resting on columns' edges (a
+//! column's start at the scrollport's start, or the last column's end at its
+//! end), it settles there in a short eased scroll; further away, it stays
+//! where it was left ([`MulticolLayout::snap_offset`]). It settles once the
+//! wheel is still: after the fingers lift with no momentum, after momentum
+//! ends, or after a mouse wheel's notches stop. CSS would say it with
+//! `scroll-snap-type: x proximity` and `::column { scroll-snap-align: start }`
+//! (css-multicol-2), which Stylo does not have.
+//!
 //! Everything that maps a box to the screen goes through [`MulticolLayout`]:
 //! paint, hit testing, `absolute_position` and client rects, and so focus and
 //! scroll-into-view, see a box in a later column where its column box shows it.
@@ -277,6 +290,18 @@ impl MulticolLayout {
             .map(|s| self.segment_translation(s))
     }
 
+    /// The scroll offset nearest `offset` at which the container rests on
+    /// columns' edges, when it is at most `tolerance` columns from it: a
+    /// column's start at the scrollport's start, or the end of the range,
+    /// `max`, where the last column's end is at the scrollport's end.
+    pub fn snap_offset(&self, offset: f32, max: f32, tolerance: f32) -> Option<f32> {
+        let pitch = self.column_width + self.column_gap;
+        let starts = (0..self.column_count).map(|index| self.column_x(index));
+        let edges = starts.filter(|&x| x < max).chain([max.max(0.0)]);
+        let nearest = edges.min_by(|a, b| (a - offset).abs().total_cmp(&(b - offset).abs()))?;
+        ((nearest - offset).abs() <= tolerance * pitch).then_some(nearest)
+    }
+
     /// Whether the paint child `child` of the container `container` is painted
     /// (and hit) through the column boxes: a box in the flow, or a
     /// positioned descendant of one lifted into the container's paint list.
@@ -291,6 +316,21 @@ impl MulticolLayout {
     pub fn fragments(&self, child: &crate::node::Node) -> bool {
         !child.taffy_position().is_out_of_flow() && !self.spanners.contains(&child.id)
     }
+}
+
+/// The number a custom property of `styles` holds, if it holds one.
+fn custom_number(styles: &style::properties::ComputedValues, name: &str) -> Option<f32> {
+    styles
+        .custom_properties()
+        .get_for_cssom(&style::Atom::from(name))
+        .and_then(|value| value.as_universal())
+        .and_then(|value| value.css.trim().parse::<f32>().ok())
+}
+
+/// `--rho-column-snap` (see the module docs): how near a column's edge, in
+/// columns, a strip the wheel leaves settles on it.
+pub(crate) fn column_snap(styles: &style::properties::ComputedValues) -> Option<f32> {
+    custom_number(styles, "rho-column-snap").filter(|tolerance| *tolerance > 0.0)
 }
 
 pub(crate) struct MulticolParams {
@@ -460,13 +500,7 @@ impl LayoutPassState<'_> {
         };
         // rho's strip (see the module docs), a custom property as Stylo has no
         // property of its own for it.
-        let number = |name: &str| {
-            styles
-                .custom_properties()
-                .get_for_cssom(&style::Atom::from(name))
-                .and_then(|value| value.as_universal())
-                .and_then(|value| value.css.trim().parse::<f32>().ok())
-        };
+        let number = |name: &str| custom_number(&styles, name);
         let strip_floor = number("rho-column-strip").filter(|floor| (0.0..=1.0).contains(floor));
         let overhang = number("rho-column-overhang").filter(|ratio| *ratio >= 1.0);
         Some(MulticolParams {

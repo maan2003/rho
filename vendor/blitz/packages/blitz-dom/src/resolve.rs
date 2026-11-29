@@ -80,6 +80,7 @@ impl BaseDocument {
             return;
         }
 
+        self.resolve_column_snap();
         self.resolve_scroll_animation();
 
         // Drop scrollbar-activity entries whose fade-out has finished (also
