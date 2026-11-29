@@ -4,6 +4,10 @@
 
 use std::sync::Arc;
 
+use anyrender::Scene;
+use anyrender::recording::RenderCommand;
+use blitz_paint::paint_scene;
+
 use blitz_dom::{BoundingRect, DocumentConfig, ScrollBehavior, ScrollLogicalPosition};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::node_id::NodeId;
@@ -342,4 +346,38 @@ fn a_rect_in_a_paragraph_shows_in_the_column_box_of_its_line() {
     // Line 3 is at the top of the second column, lines 4 and 5 of the third.
     assert_eq!(at(40.0), (223.0, 0.0, 10.0, 20.0));
     assert_eq!(at(80.0), (443.0, 20.0, 10.0, 20.0));
+}
+
+#[test]
+fn later_columns_scrolled_into_view_are_painted() {
+    // One 200px column a page: the container's own box is the first column
+    // only, and with the strip scrolled to the third column it is out of
+    // view while its third and fourth columns show.
+    let mut doc = doc_with(
+        "",
+        &format!("<div class=mc style='width: 200px'>{}</div>", blocks(8)),
+        false,
+    );
+    let strip = id(&doc, "#strip");
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_to(strip, 440.0, 0.0, ScrollBehavior::Instant);
+    doc.resolve(0.0);
+    let mut scene = Scene::default();
+    paint_scene(&mut scene, &mut doc, 1.0, 600, 400, 0, 0);
+    let drawn: Vec<f64> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) => {
+                let x = run.glyphs.first()?.x as f64;
+                let [a, _, _, _, e, _] = run.transform.as_coeffs();
+                Some(a * x + e)
+            }
+            _ => None,
+        })
+        .filter(|x| (0.0..420.0).contains(x))
+        .collect();
+    // The third column's blocks at 0, the fourth's at 220. (A line at a
+    // column's edge may be drawn for both column boxes, clipped by each.)
+    assert!(drawn.iter().any(|x| *x < 200.0), "{drawn:?}");
+    assert!(drawn.iter().any(|x| *x >= 220.0), "{drawn:?}");
 }
