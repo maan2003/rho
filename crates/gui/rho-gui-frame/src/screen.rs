@@ -135,7 +135,8 @@ impl Behaviour {
             selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
                 Rc::new(move || run(scope, || selecting()))
             }),
-            busy: busy.map(|busy| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || busy())) }),
+            busy: busy
+                .map(|busy| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || busy())) }),
         }
     }
 }

@@ -1381,7 +1381,7 @@ fn top_region(
         .iter()
         .filter_map(|(key, node)| {
             let rect = doc.get_client_bounding_rect(*node)?;
-            (rect.height > 0.0 && rect.y + rect.height > view.y).then(|| (key, rect.y - view.y))
+            (rect.height > 0.0 && rect.y + rect.height > view.y).then_some((key, rect.y - view.y))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(key, below)| (key.clone(), below))
