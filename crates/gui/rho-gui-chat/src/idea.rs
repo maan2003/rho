@@ -96,19 +96,10 @@ impl IdeaProject {
     }
 }
 
-fn project_names(mailbox: &Mailbox) -> ProjectNames {
-    let hosts = mailbox.hosts();
-    ProjectNames::new(
-        hosts
-            .iter()
-            .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
-    )
-}
-
 /// The project at `project`, on an attached host. Its address and outbox
 /// stay usable while the connection is interrupted.
 pub(crate) fn project_at(mailbox: &Mailbox, project: ThreadId) -> Option<IdeaProject> {
-    project_in(mailbox, &project_names(mailbox), project)
+    project_in(mailbox, &mailbox.project_names(), project)
 }
 
 fn project_in(mailbox: &Mailbox, names: &ProjectNames, project: ThreadId) -> Option<IdeaProject> {
@@ -124,47 +115,15 @@ fn project_in(mailbox: &Mailbox, names: &ProjectNames, project: ThreadId) -> Opt
     })
 }
 
-/// The project an address names: `tide@lab` on the host this device calls
-/// `lab`, or a bare `tide` while one host alone has a project of that name.
-fn project_named(mailbox: &Mailbox, names: &ProjectNames, address: &str) -> Option<ThreadId> {
-    let (name, alias) = names::split(address.trim());
-    if alias.is_none() && names.is_shared(name) {
-        return None;
-    }
-    let mut found = mailbox.hosts().into_iter().filter_map(|(host, called)| {
-        mailbox.host_of(host)?;
-        if alias.is_some_and(|alias| !called.eq_ignore_ascii_case(alias)) {
-            return None;
-        }
-        let message = mailbox.chat(host)?.root_named(name)?;
-        Some(ThreadId { host, message })
-    });
-    let project = found.next()?;
-    found.next().is_none().then_some(project)
-}
-
 /// Every project an idea can go to. Of roots with the same address, only
 /// the newest; a project chosen for the idea knows its exact id.
 fn projects(mailbox: &Mailbox) -> Vec<IdeaProject> {
-    let names = project_names(mailbox);
-    let mut projects = Vec::new();
-    for (host, _) in mailbox.hosts() {
-        let Some(chat) = mailbox.chat(host) else {
-            continue;
-        };
-        for &message in chat.roots() {
-            if chat.is_retired(message) {
-                continue;
-            }
-            let thread = ThreadId { host, message };
-            if let Some(project) = project_in(mailbox, &names, thread)
-                && project_named(mailbox, &names, &project.qualified) == Some(thread)
-            {
-                projects.push(project);
-            }
-        }
-    }
-    projects
+    let names = mailbox.project_names();
+    mailbox
+        .projects()
+        .into_iter()
+        .filter_map(|(project, _)| project_in(mailbox, &names, project))
+        .collect()
 }
 
 /// Whether the user retired the project, which takes no more ideas.

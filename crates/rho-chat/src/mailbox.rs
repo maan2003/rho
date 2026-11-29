@@ -414,7 +414,8 @@ impl Mailbox {
         projects
     }
 
-    fn project_names(&self) -> ProjectNames {
+    /// Which project names two held hosts share, as their logs say now.
+    pub fn project_names(&self) -> ProjectNames {
         ProjectNames::new(
             self.hosts()
                 .iter()
