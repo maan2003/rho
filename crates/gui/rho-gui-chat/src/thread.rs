@@ -51,7 +51,6 @@ use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
-use rho_chat::mailbox::Mailbox;
 use rho_chat::outbox::Outgoing;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::{Seen, Snooze};
@@ -245,12 +244,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     });
     // The project it is in, beside its name: named again only as its
     // name changes, not as the user types the draft, which the mailbox
-    // holds too. Hidden, it waits.
-    let project_name = use_memo(move || {
+    // holds too. Hidden, both wait: mail to other threads does not name
+    // it again.
+    let project_name = use_shown_memo(move || {
         let mailbox = mailbox.read();
         let chat = mailbox.chat(id.host)?;
         let parent = chat.message(id.message)?.parent?;
-        Some((parent, chat.project(parent)?.name))
+        chat.is_project(parent)
+            .then(|| Some((parent, chat.name(parent)?)))
+            .flatten()
     });
     let project = use_shown_memo(move || {
         let (parent, _) = project_name.read().clone()?;
@@ -264,9 +266,50 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // read at the time of drawing, so an unsnooze, which ends it now,
     // takes it off at once.
     let minute = rho_gui_frame::use_minute(frame);
-    let markers = use_shown_memo(move || {
-        minute.read();
-        markers(frame, &mailbox.read(), id, &Zoned::now())
+    // Each thing a marker says, read apart: a rank reads the hand for
+    // this thread's card, mail reads what its work is doing, and neither
+    // reads the other's. Hidden, they wait.
+    let address = id.address();
+    let card = use_shown_memo({
+        let address = address.clone();
+        move || {
+            let dealt = frame.published::<Dealt>()?;
+            let hand = dealt.0.read();
+            hand.cards
+                .iter()
+                .find(|card| *card.address() == address)
+                .map(|card| card.kind())
+        }
+    });
+    let asking = use_shown_memo(move || {
+        let (asks, map) = frame
+            .published::<Signal<GitAsks>>()
+            .zip(frame.published::<Signal<AgentMap>>())?;
+        let asks = asks.read();
+        let waiting = asks.waiting_in(&map.read(), &mailbox.read(), id);
+        waiting.first().map(|(_, waiting)| waiting.action())
+    });
+    let work = use_memo(move || {
+        let mailbox = mailbox.read();
+        mailbox
+            .chat(id.host)?
+            .work(id.message)
+            .map(|work| work.words())
+    });
+    let markers = use_shown_memo({
+        let address = address.clone();
+        move || {
+            minute.read();
+            let attention = frame.attention();
+            let attention = attention.read();
+            markers(
+                attention.marks.get(&address).facts(),
+                card(),
+                asking(),
+                work(),
+                &Zoned::now(),
+            )
+        }
     });
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
@@ -862,7 +905,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Every private reply, by its message, in one walk of the notes as
     // the marks change: not one walk per message, nor one per move of the
     // point.
-    let all_replies = use_memo(move || -> listing::Replies {
+    let all_replies = use_shown_memo(move || -> listing::Replies {
         let attention = frame.attention();
         let attention = attention.read();
         attention
@@ -1067,50 +1110,29 @@ fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward
 /// page's own: a push or fetch that waits in it, muted or not, in the attention
 /// colour, or else what its work is doing, `working` or `stopped by you`.
 fn markers(
-    frame: Frame,
-    mailbox: &Mailbox,
-    id: ThreadId,
+    facts: rho_dealer::facts::Facts<'_>,
+    card: Option<CardKind>,
+    asking: Option<&'static str>,
+    work: Option<&'static str>,
     now: &Zoned,
 ) -> Vec<(String, &'static str)> {
-    let address = id.address();
     let mut markers = Vec::new();
-    let attention = frame.attention();
-    let facts = attention.read();
-    let facts = facts.marks.get(&address).facts();
     if facts.muted() {
         markers.push(("muted".to_owned(), "quiet"));
     }
     if let Some(snoozed) = snoozed(facts.snooze(), now) {
         markers.push((snoozed, "quiet"));
     }
-    let kind = frame.published::<Dealt>().and_then(|dealt| {
-        let hand = dealt.0.read();
-        hand.cards
-            .iter()
-            .find(|card| *card.address() == address)
-            .map(|card| card.kind())
-    });
-    match kind {
+    match card {
         Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
         Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
         _ => {}
     }
     // The page's own marker, muted or not: a request that waits in it, or
     // else what its work is doing.
-    let asking = frame
-        .published::<Signal<GitAsks>>()
-        .zip(frame.published::<Signal<AgentMap>>())
-        .and_then(|(asks, map)| {
-            let asks = asks.read();
-            let waiting = asks.waiting_in(&map.read(), mailbox, id);
-            waiting.first().map(|(_, waiting)| waiting.action())
-        });
     let page = match asking {
         Some(action) => Some((format!("approve {action}"), "attention")),
-        None => mailbox
-            .chat(id.host)
-            .and_then(|chat| chat.work(id.message))
-            .map(|work| (work.words().to_owned(), "quiet")),
+        None => work.map(|words| (words.to_owned(), "quiet")),
     };
     if let Some(page) = page
         && markers.iter().all(|(marker, _)| *marker != page.0)
@@ -1482,6 +1504,37 @@ mod tests {
         assert_eq!(
             opened,
             r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
+        );
+    }
+
+    /// The page's own marker is said once: a push waiting in the thread is
+    /// both its card and its page marker. A card that only waits says
+    /// nothing; what the work is doing is said after the card's word.
+    #[test]
+    fn each_marker_is_said_once_in_its_order() {
+        let now = Zoned::now();
+        let none = rho_dealer::facts::Facts(&[]);
+        let said = |card, asking, work| -> Vec<String> {
+            markers(none, card, asking, work, &now)
+                .into_iter()
+                .map(|(marker, _)| marker)
+                .collect()
+        };
+        assert_eq!(
+            said(
+                Some(CardKind::Approve("push")),
+                Some("push"),
+                Some("working")
+            ),
+            ["approve push"]
+        );
+        assert_eq!(
+            said(Some(CardKind::Stop("failed")), None, Some("working")),
+            ["failed", "working"]
+        );
+        assert_eq!(
+            said(Some(CardKind::Waits), None, None),
+            Vec::<String>::new()
         );
     }
 
