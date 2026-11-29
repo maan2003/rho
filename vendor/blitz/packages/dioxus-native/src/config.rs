@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use anyrender::CompositeAlphaMode;
 use blitz_dom::FontContext;
+use blitz_traits::navigation::NavigationProvider;
 use dioxus_vdom::LaunchConfig;
 use peniko::Color;
 use winit::window::WindowAttributes;
@@ -12,6 +15,7 @@ pub struct Config {
     pub(crate) font_ctx: Option<FontContext>,
     pub(crate) alpha_mode: Option<CompositeAlphaMode>,
     pub(crate) base_color: Option<Color>,
+    pub(crate) navigation_provider: Option<Arc<dyn NavigationProvider>>,
     #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     pub(crate) devtools_shortcuts: Vec<KeyboardShortcut>,
     #[cfg(all(
@@ -48,6 +52,7 @@ impl Default for Config {
             font_ctx: None,
             alpha_mode: None,
             base_color: None,
+            navigation_provider: None,
             devtools_shortcuts: if cfg!(feature = "devtools") {
                 KeyboardShortcut::chrome_devtools().to_vec()
             } else {
@@ -97,6 +102,14 @@ impl Config {
     /// Set the base (background) color used to clear each frame.
     pub fn with_base_color(mut self, base_color: Color) -> Self {
         self.base_color = Some(base_color);
+        self
+    }
+
+    /// Handle the document's link clicks and form submissions with
+    /// `provider` rather than the default, which opens an `http`, `https`
+    /// or `mailto` URL with the system's handler for it.
+    pub fn with_navigation_provider(mut self, provider: Arc<dyn NavigationProvider>) -> Self {
+        self.navigation_provider = Some(provider);
         self
     }
 

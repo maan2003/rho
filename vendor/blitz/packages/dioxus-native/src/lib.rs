@@ -229,7 +229,12 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
     #[cfg(not(feature = "html"))]
     let html_parser_provider = None;
 
-    let navigation_provider = Some(Arc::new(DioxusNativeNavigationProvider) as _);
+    let navigation_provider = Some(
+        config
+            .navigation_provider
+            .take()
+            .unwrap_or_else(|| Arc::new(DioxusNativeNavigationProvider) as _),
+    );
 
     // Create document + window from the baked virtualdom
     let doc = DioxusDocument::new(
