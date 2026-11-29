@@ -40,8 +40,8 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling,
-    Target, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, SearchPoint,
+    Spelling, Target, use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -282,10 +282,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         _ => false,
     };
     // Opened for a private reply under one of its messages (from
-    // `Notes`): the point lands on that message.
+    // `Notes`), or a line `Places` found in one: the point lands on that
+    // message. A line found in the draft opens the thread as it was.
     use_effect(move || {
         let mut at = here.at;
-        let Some(address) = at() else {
+        let Some(point) = at() else {
+            return;
+        };
+        let SearchPoint::Message {
+            message: address, ..
+        } = point
+        else {
+            at.set(None);
             return;
         };
         let opened = opened.read();
