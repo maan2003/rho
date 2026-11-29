@@ -27,6 +27,7 @@ use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
+use rho_agents_client::transcripts::BlockId;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
@@ -75,9 +76,6 @@ struct Shown {
     landing: Option<Option<usize>>,
     /// Whose host the pictures in what is said come from.
     lead: Option<AgentId>,
-    /// The blocks the steps were read from, which say where a step went
-    /// when a rewind takes blocks away.
-    blocks: Rc<[Arc<UiBlock>]>,
 }
 
 /// What the heading and the sheet say of the work, read from the
@@ -224,7 +222,6 @@ fn shown(
             waiting: Some(waiting.to_owned()),
             landing: None,
             lead: None,
-            blocks: Rc::new([]),
         };
     };
     let runtimes = model.runtimes.read();
@@ -234,7 +231,9 @@ fn shown(
         .map(|heard| heard.state.activity())
         .min_by_key(|activity| pressing(*activity));
     let view = agents.view(&scope);
-    let blocks: &[std::sync::Arc<UiBlock>] = view.map_or(&[], |view| &view.blocks);
+    let (blocks, ids): (&[Arc<UiBlock>], &[BlockId]) = view
+        .as_ref()
+        .map_or((&[], &[]), |view| (&view.state.blocks, view.ids));
     let errors = steps::current_errors(blocks);
     let marker = activity.map(|activity| {
         let tone = match pressing(activity) {
@@ -252,7 +251,7 @@ fn shown(
     });
     let trouble = activity.is_some_and(|activity| pressing(activity) < pressing(Activity::Working))
         && errors != 0;
-    let (steps, partial) = read.steps(blocks, now_ms, said, captioned, READ_FOR);
+    let (steps, partial) = read.steps(blocks, ids, now_ms, said, captioned, READ_FOR);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -269,7 +268,7 @@ fn shown(
         .and_then(|landing| {
             let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
             match steps::mail_block(blocks, mail) {
-                Some(block) => Some(lines::at_block(&steps, block)),
+                Some(block) => Some(lines::at_block(&steps, ids, block)),
                 None if landing.reread == Reread::Read => Some(None),
                 None => None,
             }
@@ -291,7 +290,6 @@ fn shown(
         waiting,
         landing,
         lead: Some(lead),
-        blocks: blocks.into(),
     }
 }
 
@@ -325,29 +323,48 @@ fn away(names: &Names, hosts: &[HostView], lead: rho_agent_types::AgentId) -> Op
     (view.status != HostStatus::Online).then(|| format!("{} away", view.name))
 }
 
-/// The reader's region of a step: its block in the merged view, which
-/// stays as steps come after it, and which part of the block's it is
-/// after the first.
+/// The reader's region of a step: which block of the merged view it is,
+/// which stays as blocks merge in around it ([`BlockId`]), and which part
+/// of the block's it is after the first.
 fn region(step: &Step) -> String {
     match step.part {
-        0 => block_region(step.block),
-        part => format!("{}.{part}", step.block),
+        0 => block_region(step.id),
+        part => format!("{}.{part}", block_region(step.id)),
     }
 }
 
-fn block_region(block: usize) -> String {
-    block.to_string()
-}
-
-fn region_block(key: &str) -> Option<usize> {
-    region_part(key).map(|(block, _)| block)
-}
-
-fn region_part(key: &str) -> Option<(usize, usize)> {
-    match key.split_once('.') {
-        Some((block, part)) => Some((block.parse().ok()?, part.parse().ok()?)),
-        None => Some((key.parse().ok()?, 0)),
+/// An agent's block as `<agent>:<at>`, the heading over it as
+/// `<agent>^<at>`.
+fn block_region(id: BlockId) -> String {
+    match id {
+        BlockId::Said { agent, at } => format!("{}:{at}", agent.encoded()),
+        BlockId::Heading { agent, at } => format!("{}^{at}", agent.encoded()),
     }
+}
+
+fn region_block(key: &str) -> Option<BlockId> {
+    region_part(key).map(|(id, _)| id)
+}
+
+fn region_part(key: &str) -> Option<(BlockId, usize)> {
+    let (block, part) = match key.split_once('.') {
+        Some((block, part)) => (block, part.parse().ok()?),
+        None => (key, 0),
+    };
+    let id = match block.split_once(':') {
+        Some((agent, at)) => BlockId::Said {
+            agent: AgentId::from_encoded(agent).ok()?,
+            at: at.parse().ok()?,
+        },
+        None => {
+            let (agent, at) = block.split_once('^')?;
+            BlockId::Heading {
+                agent: AgentId::from_encoded(agent).ok()?,
+                at: at.parse().ok()?,
+            }
+        }
+    };
+    Some((id, part))
 }
 
 /// The step the point is in.
@@ -422,7 +439,9 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let named = use_memo(move || {
         in_view(here.shown(), named_last, || {
             let agents = model.agents.read();
-            let blocks = agents.view(&scope).map_or(&[][..], |view| &view.blocks[..]);
+            let blocks = agents
+                .view(&scope)
+                .map_or(&[][..], |view| &view.state.blocks[..]);
             Rc::new(named(blocks))
         })
     });
@@ -505,17 +524,30 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let mut follow_queued = use_hook(|| CopyValue::new(false));
     // Only the pieces near the view are in the page; the reader reaches
     // the rest through the model.
+    // A run drawn as before has the items it had, by its drawing.
+    let mut run_items = use_hook(|| CopyValue::new(HashMap::<u64, Rc<[Item]>>::new()));
     let pieces = use_memo(move || {
         let shown = shown.read();
-        shown
-            .steps
-            .pieces()
-            .iter()
-            .map(|piece| Item {
-                key: region(&shown.steps[shown.steps.piece_start(piece)]).into(),
-                estimate: piece.rows as f64 * ROW,
-            })
-            .collect::<Rc<[Item]>>()
+        let steps = &shown.steps;
+        let was = std::mem::take(&mut *run_items.write());
+        let mut now = HashMap::with_capacity(steps.runs().len());
+        let mut items = Vec::with_capacity(steps.pieces().len());
+        for pieces in steps.pieces().chunk_by(|a, b| a.run == b.run) {
+            let run = &steps.runs()[pieces[0].run];
+            let of_run = was.get(&run.drawn()).cloned().unwrap_or_else(|| {
+                pieces
+                    .iter()
+                    .map(|piece| Item {
+                        key: region(&run.steps[piece.steps.start]).into(),
+                        estimate: piece.rows as f64 * ROW,
+                    })
+                    .collect()
+            });
+            items.extend(of_run.iter().cloned());
+            now.insert(run.drawn(), of_run);
+        }
+        run_items.set(now);
+        Rc::<[Item]>::from(items)
     });
     let window = use_list_window(pieces, Newest::Bottom);
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));
@@ -546,7 +578,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             })
             .busy(move || reader.busy())
             .card(|| CardHere::Inspected)
-            .commands(move || here_commands(frame, model, scope, shown, reader))
+            .commands(move || here_commands(frame, model, shown, reader))
     });
     use_hook(move || {
         spawn(async move {
@@ -565,15 +597,14 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // A rewind takes blocks away: the point stays on its step, wherever
     // that step now is, or goes to the nearest one before it that
     // survived.
-    let mut before = use_hook(|| CopyValue::new(Rc::<[Arc<UiBlock>]>::from([])));
+    let mut before = use_hook(|| CopyValue::new(Steps::default()));
     use_effect(move || {
         let shown = shown.read();
-        let old = std::mem::replace(&mut *before.write(), shown.blocks.clone());
+        let old = std::mem::replace(&mut *before.write(), shown.steps.clone());
         let Some(at) = reader.point().and_then(|key| region_block(&key)) else {
             return;
         };
-        let shows = |block: usize| shown.steps.iter().any(|step| step.block == block);
-        if let Some(to) = lines::moved_point(&old, &shown.blocks, at, shows) {
+        if let Some(to) = lines::moved_point(&old, &shown.steps, at) {
             reader.to(block_region(to));
         }
     });
@@ -813,7 +844,7 @@ fn StepRun(
     rsx! {
         for (at, step) in steps.iter().enumerate().take(to).skip(from) {
             StepView {
-                key: "{step.block}.{step.part}",
+                key: "{region(step)}",
                 step: step.clone(),
                 after: match at {
                     at if at == from => before.clone(),
@@ -986,7 +1017,6 @@ fn keys(
 fn here_commands(
     frame: Frame,
     model: Model,
-    scope: Scope,
     shown: Memo<Rc<Shown>>,
     reader: Reader,
 ) -> Vec<Command> {
@@ -994,7 +1024,7 @@ fn here_commands(
     let Some(step) = at_point(reader, &shown.steps).and_then(|at| shown.steps.get(at)) else {
         return Vec::new();
     };
-    let Some((agent, wpos)) = model.agents.peek().transcripts.told_at(&scope, step.block) else {
+    let Some((agent, wpos)) = model.agents.peek().transcripts.told(step.id) else {
         return Vec::new();
     };
     let label = steer::label(frame, model, agent);
