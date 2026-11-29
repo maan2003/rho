@@ -235,13 +235,11 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         let mut capture_end_event = None;
         let mut hover_node_id = doc.hover_node_id;
         let focussed_node_id = doc.focus_node_id;
-        // A widget waiting on the clipboard takes a paste before the focused node
-        #[cfg(feature = "custom-widget")]
-        let paste_node_id = matches!(event, UiEvent::Paste(_))
-            .then(|| doc.paste_awaiting_node_id())
-            .flatten();
-        #[cfg(not(feature = "custom-widget"))]
-        let paste_node_id = None;
+        // A paste goes to the node that asked for it, or nowhere if it waits no longer
+        let paste_node_id = match &event {
+            UiEvent::Paste(paste) => doc.paste_target(paste.request),
+            _ => None,
+        };
         let mut drag_target = None;
         let prev_hover = doc.hover_state();
         drop(doc);
@@ -343,7 +341,10 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::KeyUp(_) => focussed_node_id,
             UiEvent::KeyDown(_) => focussed_node_id,
             UiEvent::Ime(_) => focussed_node_id,
-            UiEvent::Paste(_) => paste_node_id.or(focussed_node_id),
+            UiEvent::Paste(_) => match paste_node_id {
+                Some(node_id) => Some(node_id),
+                None => return,
+            },
             UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
             UiEvent::DragOver(_) => drag_target,
             UiEvent::DragLeave(_) => drag_target,
@@ -391,23 +392,31 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 DomEventData::Ime(data),
                 EventDispatchSource::Input,
             )),
-            UiEvent::Paste(text) => {
+            UiEvent::Paste(paste) => {
                 let mut doc = self.doc.inner_mut();
-                // A focused (or waiting) custom widget takes the clipboard text itself
+                // A custom widget takes the clipboard text itself
                 #[cfg(feature = "custom-widget")]
                 if let Some(widget_data) = doc
                     .get_node_mut(target)
                     .and_then(|node| node.element_data_mut())
                     .and_then(|el| el.custom_widget_data_mut())
                 {
-                    widget_data.widget.handle_event(&UiEvent::Paste(text));
+                    widget_data.widget.handle_event(&UiEvent::Paste(paste));
                     drop(doc);
                     self.flush_pending_events();
                     return;
                 }
+                // The text input's request is answered
+                if let Some(input) = doc
+                    .get_node_mut(target)
+                    .and_then(|node| node.element_data_mut())
+                    .and_then(|el| el.text_input_data_mut())
+                {
+                    input.paste_request = None;
+                }
                 super::ime::handle_ime_event(
                     &mut doc,
-                    blitz_traits::events::BlitzImeEvent::Commit(text),
+                    blitz_traits::events::BlitzImeEvent::Commit(paste.text),
                 );
                 drop(doc);
                 self.flush_pending_events();
