@@ -93,15 +93,30 @@ fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
     let attached = [
         Attached::new("out/chart.png".to_owned(), "host/7/9/1"),
         Attached::new("https://rho.example/c.png".to_owned(), "host/7/9/2"),
+        Attached::new("my (chart).png".to_owned(), "host/7/9/3"),
     ];
     let (html, _) = render_with(
         "![the *chart*](out/chart.png \"t\") ![same](./out/chart.png) `![code](out/chart.png)`\n\n\
-         ![web](https://rho.example/c.png) ![other](other.png)\n",
+         ![web](https://rho.example/c.png) ![other](other.png) ![a [b] `c`](<my (chart).png>)\n",
         &attached,
     );
+    // Copied, it is its Markdown again (`data-copy`).
     assert!(
-        html.contains(r#"<img src="rho-image:host/7/9/1" alt="the chart" title="t" />"#),
+        html.contains(
+            r#"<img src="rho-image:host/7/9/1" alt="the chart" data-copy="![the chart](out/chart.png)" title="t" />"#
+        ),
         "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<img src="rho-image:host/7/9/3" alt="a [b] c" data-copy="![a \[b\] c](&lt;my (chart).png&gt;)" />"#
+        ),
+        "{html}"
+    );
+    // The copy reads back as the image it is.
+    assert_eq!(
+        rho_chat::markdown::image_targets("![a \\[b\\] c](<my (chart).png>)"),
+        ["my (chart).png"]
     );
     // The same file by another spelling is not the name the agent wrote.
     assert!(
@@ -115,11 +130,13 @@ fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
     // A name is matched as written, a URL too: the host attached bytes
     // for it, and the window still loads nothing from the address.
     assert!(
-        html.contains(r#"<img src="rho-image:host/7/9/2" alt="web" />"#),
+        html.contains(
+            r#"<img src="rho-image:host/7/9/2" alt="web" data-copy="![web](https://rho.example/c.png)" />"#
+        ),
         "{html}"
     );
     assert!(html.contains(r#"<a href="other.png">other</a>"#), "{html}");
-    assert_eq!(html.matches("<img").count(), 2, "{html}");
+    assert_eq!(html.matches("<img").count(), 3, "{html}");
 }
 
 #[test]

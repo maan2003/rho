@@ -9,7 +9,9 @@
 //! a quote stays code, since a part of the message cannot sit inside
 //! another.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use comrak::html::ChildRendering;
 use comrak::nodes::{AstNode, NodeValue};
@@ -51,7 +53,7 @@ const SPLIT: &str = "<!--rho-island-->";
 /// Renders one message's source text, with the images it `attached`.
 pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
     let arena = Arena::new();
-    let options = markdown_options();
+    let mut options = markdown_options();
     let root = parse_document(&arena, source, &options);
     // An image the message attached draws from its bytes ([`images`]).
     // Any other would load its URL from the network when the thread draws
@@ -59,17 +61,21 @@ pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
     // to that URL instead, its alt text as the link's words.
     for node in root.descendants() {
         let mut data = node.data_mut();
-        let NodeValue::Image(link) = &mut data.value else {
-            continue;
-        };
-        match attached.iter().find(|image| image.name == link.url) {
-            Some(image) => link.url.clone_from(&image.src),
-            None => {
-                let link = link.clone();
-                data.value = NodeValue::Link(link);
-            }
+        if let NodeValue::Image(link) = &data.value
+            && !attached.iter().any(|image| image.name == link.url)
+        {
+            data.value = NodeValue::Link(link.clone());
         }
     }
+    let srcs: HashMap<String, String> = attached
+        .iter()
+        .map(|image| (image.name.clone(), image.src.clone()))
+        .collect();
+    options.extension.image_url_rewriter = Some(Arc::new(move |name: &str| {
+        srcs.get(name)
+            .cloned()
+            .expect("every image left is attached")
+    }));
     // Blocks written on consecutive lines read together, with no blank
     // row between them, as the thread has always shown a message.
     let containers: Vec<_> = root
@@ -248,4 +254,48 @@ create_formatter!(MessageFormatter<Vec<HtmlBlock>>, {
         }
         return comrak::html::format_node_default(context, node, entering);
     },
+    // Copied, an attached image is its Markdown again (the reader's
+    // `data-copy`), as its alt text was when it showed as a link.
+    NodeValue::Image(ref link) => |context, node, entering| {
+        if !entering {
+            context.write_str("\" data-copy=\"")?;
+            context.escape(&image_markdown(&plain_text(node), &link.url))?;
+        }
+        return comrak::html::format_node_default(context, node, entering);
+    },
 });
+
+/// The words of `node`'s inlines, as an image's alt text has them.
+fn plain_text<'a>(node: &'a AstNode<'a>) -> String {
+    let mut text = String::new();
+    for inline in node.descendants() {
+        match &inline.data().value {
+            NodeValue::Text(words) => text.push_str(words),
+            NodeValue::Code(code) => text.push_str(&code.literal),
+            NodeValue::SoftBreak | NodeValue::LineBreak => text.push(' '),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// `![alt](name)`, written so it reads back as the same image.
+fn image_markdown(alt: &str, name: &str) -> String {
+    let mut markdown = String::from("![");
+    for c in alt.chars() {
+        if matches!(c, '[' | ']' | '\\') {
+            markdown.push('\\');
+        }
+        markdown.push(c);
+    }
+    markdown.push_str("](");
+    if name.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>')) {
+        markdown.push('<');
+        markdown.push_str(name);
+        markdown.push('>');
+    } else {
+        markdown.push_str(name);
+    }
+    markdown.push(')');
+    markdown
+}

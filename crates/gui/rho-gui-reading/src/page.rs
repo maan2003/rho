@@ -14,11 +14,16 @@ use std::rc::Rc;
 
 use blitz_dom::node::TextBrush;
 use blitz_dom::{BaseDocument, NodeId};
-use parley::{Layout, PositionedLayoutItem};
+use parley::{InlineBoxKind, Layout, PositionedLayoutItem};
 
 /// Stands in the text of an inline root for a box laid out inline with
-/// it, such as an image: not a letter, and not text to copy.
+/// it, such as an image: not a letter. Copied, it is the box's
+/// [`COPY`] attribute, or nothing.
 const INLINE_BOX: char = '\u{FFFC}';
+
+/// The attribute that says what copying an inline box gives, such as an
+/// image's Markdown (`![a chart](out/chart.png)`).
+const COPY: &str = "data-copy";
 
 /// Where nodes are in document order: each a place among its parent's
 /// boxes at each depth from the root, a pseudo-element's `::before`
@@ -87,6 +92,9 @@ pub(crate) struct Root<'a> {
     pub node: NodeId,
     pub region: usize,
     pub text: &'a str,
+    /// What copying the lines before it with no letter gives, such as an
+    /// image on a line of its own: a line each.
+    pub before: Vec<&'a str>,
     /// Where it is drawn, read off `doc` when first asked for.
     drawn: OnceCell<Drawn>,
     doc: Option<&'a BaseDocument>,
@@ -142,16 +150,22 @@ impl<'a> Page<'a> {
         let mut places = Places::default();
         regions.sort_by_cached_key(|(_, node)| places.of(doc, *node));
         let mut page = Page::default();
+        // What the lines with no letter since the last root copy as.
+        let mut before = Vec::new();
         for (key, node) in regions {
             let start = page.roots.len();
             let mut nodes = Vec::new();
             inline_roots(doc, *node, &mut nodes);
             let region = page.regions.len();
-            page.roots.extend(
-                nodes
-                    .into_iter()
-                    .filter_map(|node| Root::read(doc, node, region)),
-            );
+            for node in nodes {
+                match Root::read(doc, node, region) {
+                    Some(mut root) => {
+                        root.before = std::mem::take(&mut before);
+                        page.roots.push(root);
+                    }
+                    None => before.extend(box_copies(doc, node).map(|(_, copy)| copy)),
+                }
+            }
             page.regions.push(Region {
                 key: key.clone(),
                 roots: start..page.roots.len(),
@@ -307,18 +321,19 @@ impl<'a> Page<'a> {
     }
 
     /// The text from letter `from` through letter `to`, a line for each
-    /// root it covers.
+    /// root it covers and each line with no letter between them; an
+    /// inline box as its [`COPY`].
     pub fn text(&self, from: At, to: At) -> String {
-        self.ranges(from, to)
-            .into_iter()
-            .map(|(root, range)| {
-                self.roots[root].text[range]
-                    .chars()
-                    .filter(|&c| c != INLINE_BOX)
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        let first = from.min(to).root;
+        let mut lines = Vec::new();
+        for (root, range) in self.ranges(from, to) {
+            let text = &self.roots[root];
+            if root != first {
+                lines.extend(text.before.iter().map(|copy| (*copy).to_owned()));
+            }
+            lines.push(text.copied(range));
+        }
+        lines.join("\n")
     }
 }
 
@@ -334,9 +349,29 @@ impl<'a> Root<'a> {
             node,
             region,
             text: &text.text,
+            before: Vec::new(),
             drawn: OnceCell::new(),
             doc: Some(doc),
         })
+    }
+
+    /// The text of `range` as copied: each inline box as its [`COPY`].
+    fn copied(&self, range: Range<usize>) -> String {
+        let copies: Vec<(usize, &str)> = match self.doc {
+            Some(doc) => box_copies(doc, self.node).collect(),
+            None => Vec::new(),
+        };
+        let mut copied = String::new();
+        for (offset, c) in self.text[range.clone()].char_indices() {
+            if c != INLINE_BOX {
+                copied.push(c);
+            } else if let Some((_, copy)) =
+                copies.iter().find(|(at, _)| *at == range.start + offset)
+            {
+                copied.push_str(copy);
+            }
+        }
+        copied
     }
 
     fn drawn(&self) -> &Drawn {
@@ -407,6 +442,25 @@ fn inline_roots(doc: &BaseDocument, node: NodeId, found: &mut Vec<NodeId>) {
     for &child in children {
         inline_roots(doc, child, found);
     }
+}
+
+/// The inline boxes of inline root `node` that say what copying them
+/// gives: where each stands in its text, and its [`COPY`].
+fn box_copies(doc: &BaseDocument, node: NodeId) -> impl Iterator<Item = (usize, &str)> {
+    let text = doc
+        .get_node(node)
+        .and_then(|node| node.element_data()?.inline_layout_data.as_ref());
+    text.into_iter()
+        .flat_map(|text| text.layout.inline_boxes())
+        .filter(|ibox| ibox.kind == InlineBoxKind::InFlow)
+        .filter_map(|ibox| {
+            let element = doc.get_node(NodeId::from_u64(ibox.id))?.element_data()?;
+            let copy = element
+                .attrs
+                .iter()
+                .find(|attr| &*attr.name.local == COPY)?;
+            Some((ibox.index, copy.value.as_str()))
+        })
 }
 
 /// Where `node`'s text is drawn, and its lines.
@@ -515,6 +569,7 @@ impl Page<'static> {
                     node: NodeId::from_u64(page.roots.len() as u64 + 1),
                     region,
                     text: Box::leak(text.into_boxed_str()),
+                    before: Vec::new(),
                     drawn: OnceCell::from(Drawn {
                         top,
                         left: 0.0,
@@ -564,13 +619,20 @@ mod tests {
         }
     }
 
-    /// A message with an image on a line of its own between its words.
+    /// A message with an image on a line of its own between its words,
+    /// and one among them.
     fn pictured() -> Element {
         rsx! {
             div { id: "m",
                 p { "before" }
-                p { img { style: "display: inline-block; width: 100px; height: 50px" } }
-                p { "after" }
+                p { img { "data-copy": "![a chart](out/chart.png)", style: "display: inline-block; width: 100px; height: 50px" } }
+                p {
+                    "after "
+                    img { "data-copy": "![small](small.png)", style: "display: inline-block; width: 10px; height: 10px" }
+                    " and "
+                    img { style: "display: inline-block; width: 10px; height: 10px" }
+                    " done"
+                }
             }
         }
     }
@@ -587,11 +649,31 @@ mod tests {
         let m = doc.query_selector("#m").unwrap().unwrap();
         let page = Page::read(&doc, &[("m".to_owned(), m)]);
         let texts: Vec<&str> = page.roots.iter().map(|root| root.text).collect();
-        assert_eq!(texts, ["before", "after"]);
+        assert_eq!(texts, ["before", "after \u{FFFC} and \u{FFFC} done"]);
         let end = page.root_end(0);
+        assert_eq!(page.next(end), Some(page.root_start(1)));
+    }
+
+    /// Copied, an image is what it says copying it gives, in its place:
+    /// one on a line of its own is a line between the words around it.
+    /// A box that says nothing copies as nothing.
+    #[test]
+    fn an_image_copies_as_its_markdown() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(pictured), DocumentConfig::default());
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let m = doc.query_selector("#m").unwrap().unwrap();
+        let page = Page::read(&doc, &[("m".to_owned(), m)]);
+        let (start, end) = (page.root_start(0), page.root_end(1));
         assert_eq!(
-            page.text(page.next(end).unwrap(), page.root_end(1)),
-            "after"
+            page.text(start, end),
+            "before\n![a chart](out/chart.png)\nafter ![small](small.png) and  done"
+        );
+        // Within one root, the image line above is not copied.
+        assert_eq!(
+            page.text(page.root_start(1), end),
+            "after ![small](small.png) and  done"
         );
     }
 
