@@ -85,11 +85,11 @@ impl CodeEditor {
                     let origin = caret_point(layout, col);
                     let width = match self.caret_shape {
                         CaretShape::Bar => CARET_WIDTH,
-                        CaretShape::Block if composing => self.metrics.char_width,
+                        CaretShape::Block if composing => self.metrics.em_width,
                         CaretShape::Block => {
                             let next = self.buffer.next_grapheme_offset(region.end, 1, range.end);
                             block_width(layout, origin, col, next - range.start)
-                                .unwrap_or(self.metrics.char_width)
+                                .unwrap_or(self.metrics.em_width)
                         }
                     };
                     (origin, width)

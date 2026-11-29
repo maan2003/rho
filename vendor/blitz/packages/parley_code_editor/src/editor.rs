@@ -165,6 +165,7 @@ impl CodeEditor {
             metrics: Metrics {
                 line_height: 0.0,
                 char_width: 0.0,
+                em_width: 0.0,
             },
             measured_style: None,
             size: Size::ZERO,
