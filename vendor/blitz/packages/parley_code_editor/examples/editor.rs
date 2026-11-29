@@ -10,8 +10,8 @@ use anyrender_vello::VelloWindowRenderer;
 use anyrender_vello_cpu::VelloCpuWindowRenderer;
 use kurbo::{Affine, Point, Size};
 use parley_code_editor::{
-    CodeEditor, EditorInput, EditorResponse, ImeInput, Key, KeyInput, Modifiers, PointerButton,
-    ScrollDelta, TextContext,
+    CodeEditor, EditorInput, EditorResponse, ImeInput, Key, KeyInput, Modifiers, PlainInk,
+    PointerButton, ScrollDelta, TextContext,
 };
 use winit::application::ApplicationHandler;
 use winit::cursor::{Cursor, CursorIcon};
@@ -184,8 +184,8 @@ impl App {
         let cx = &mut self.text_cx;
         let transform = Affine::scale(scale);
         match &mut self.renderer {
-            Renderer::Gpu(r) => r.render(|scene| editor.paint(cx, scene, transform)),
-            Renderer::Cpu(r) => r.render(|scene| editor.paint(cx, scene, transform)),
+            Renderer::Gpu(r) => r.render(|scene| editor.paint(cx, scene, transform, &PlainInk)),
+            Renderer::Cpu(r) => r.render(|scene| editor.paint(cx, scene, transform, &PlainInk)),
         }
     }
 }

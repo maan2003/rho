@@ -7,7 +7,7 @@
 
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
-use blitz_dom::node::ComputedStyles;
+use blitz_dom::node::{ComputedStyles, TextInk};
 use kurbo::{Affine, BezPath, Rect, Stroke};
 use peniko::color::{AlphaColor, Oklch};
 use peniko::{Color, Fill};
@@ -119,6 +119,7 @@ impl Widget for Picture {
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &ComputedStyles,
+        _ink: &dyn TextInk,
         width: u32,
         height: u32,
         scale: f64,

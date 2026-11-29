@@ -11,10 +11,41 @@ use crate::{CaretShape, CodeEditor, StyledSpan, TextContext};
 
 const CARET_WIDTH: f64 = 2.0;
 
+/// How an embedder adjusts glyph outlines before filling them, to imitate a
+/// platform's text rendering, so that the editor's text weighs as the text
+/// around it does.
+pub trait TextInk {
+    /// Whether outlines are hinted vertically.
+    fn hint(&self) -> bool;
+
+    /// How far glyphs of `font_size`, filled with `color` and drawn through
+    /// `transform`, are emboldened, in the glyphs' own units.
+    fn embolden(&self, font_size: f64, color: Color, transform: Affine) -> Vec2;
+}
+
+/// The outlines as they are: unhinted, not emboldened.
+pub struct PlainInk;
+
+impl TextInk for PlainInk {
+    fn hint(&self) -> bool {
+        false
+    }
+
+    fn embolden(&self, _font_size: f64, _color: Color, _transform: Affine) -> Vec2 {
+        Vec2::ZERO
+    }
+}
+
 impl CodeEditor {
     /// Paints the editor. `transform` maps editor coordinates (logical pixels, origin at the
     /// editor's top-left corner) to the scene, e.g. `Affine::scale(scale_factor)`.
-    pub fn paint(&mut self, cx: &mut TextContext, scene: &mut impl PaintScene, transform: Affine) {
+    pub fn paint(
+        &mut self,
+        cx: &mut TextContext,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        ink: &dyn TextInk,
+    ) {
         self.prepare(cx);
         let lh = self.metrics.line_height;
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
@@ -173,7 +204,7 @@ impl CodeEditor {
                 }
             }
 
-            draw_layout(scene, layout, line_transform, None);
+            draw_layout(scene, layout, line_transform, None, ink);
 
             if let Some((col, p)) = &preedit {
                 let end = col + p.text.len();
@@ -227,13 +258,13 @@ impl CodeEditor {
                             None,
                             None,
                         );
-                        draw_layout(scene, layout, line_transform, Some(Color::BLACK));
+                        draw_layout(scene, layout, line_transform, Some(Color::BLACK), ink);
                         scene.pop_layer();
                         scene.pop_layer();
                     } else if self.caret_shape == CaretShape::Block {
                         // The letter shows through the block
                         scene.push_clip_layer(Fill::NonZero, line_transform, &rect);
-                        draw_layout(scene, layout, line_transform, Some(theme.caret_text));
+                        draw_layout(scene, layout, line_transform, Some(theme.caret_text), ink);
                         scene.pop_layer();
                     }
                 }
@@ -265,6 +296,7 @@ impl CodeEditor {
                     layout,
                     transform * Affine::translate(Vec2::new(x, y)),
                     Some(color),
+                    ink,
                 );
             }
         }
@@ -306,6 +338,7 @@ fn draw_layout(
     layout: &TextLayout,
     transform: Affine,
     brush_override: Option<Color>,
+    ink: &dyn TextInk,
 ) {
     for line in layout.lines() {
         for item in line.items() {
@@ -322,9 +355,9 @@ fn draw_layout(
             scene.draw_glyphs(
                 run.font(),
                 run.font_size(),
-                false,
+                ink.hint(),
                 normalized_coords,
-                Vec2::ZERO,
+                ink.embolden(run.font_size() as f64, color, transform),
                 Fill::NonZero,
                 &anyrender::Paint::from(color),
                 1.0,
