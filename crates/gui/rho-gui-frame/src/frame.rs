@@ -565,8 +565,13 @@ impl Frame {
         }
     }
 
-    /// The card a verdict lands on, from the screen in view.
+    /// The card a verdict lands on, from the screen in view. A place a
+    /// command runs at ([`Self::run_at`]) is its own card, as rho-gui
+    /// acted from a place named after a command.
     pub fn card_here(&self) -> CardHere {
+        if self.acting.peek().is_some() {
+            return CardHere::Itself;
+        }
         self.behaviour().card.map_or(CardHere::None, |card| card())
     }
 
@@ -783,7 +788,8 @@ impl Frame {
     }
 
     /// The screen in view: none while a command runs at another place,
-    /// which it reaches as rho-gui did, with no point and no card.
+    /// which it reaches as rho-gui did, with no point, the place its own
+    /// card.
     fn current(&self) -> Option<Here> {
         if self.acting.peek().is_some() {
             return None;

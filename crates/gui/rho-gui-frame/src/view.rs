@@ -379,8 +379,8 @@ mod tests {
     };
 
     thread_local! {
-        /// Where `stop blank` ran, each time it did.
-        static STOPPED: std::cell::RefCell<Vec<Option<Address>>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Where `stop blank` ran, each time it did, and the card there.
+        static STOPPED: std::cell::RefCell<Vec<(Option<Address>, crate::CardHere)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     impl System for Blank {
@@ -419,7 +419,9 @@ mod tests {
             };
             vec![
                 crate::Command::new(&STOP_BLANK, |frame, _, _| {
-                    STOPPED.with(|stopped| stopped.borrow_mut().push(frame.here()));
+                    STOPPED.with(|stopped| {
+                        stopped.borrow_mut().push((frame.here(), frame.card_here()))
+                    });
                 })
                 .target(target),
             ]
@@ -770,12 +772,16 @@ mod tests {
             assert_eq!(answers[0].text, "stop blank");
             assert_eq!(answers[0].shape, crate::Shape::Given("clock".into()));
             assert_eq!(answers[0].word, "Flaky clock test · tide");
-            assert_eq!(STOPPED.take(), [Some(clock.clone())]);
+            // There, the place is its own card.
+            assert_eq!(
+                STOPPED.take(),
+                [(Some(clock.clone()), crate::CardHere::Itself)]
+            );
             assert_eq!(frame.here(), Some(a.clone()), "the user stays");
             assert_eq!(frame.recent(), before);
             // Without words after it, it acts on the place in view.
             enter("stop blank");
-            assert_eq!(STOPPED.take(), [Some(a.clone())]);
+            assert_eq!(STOPPED.take(), [(Some(a.clone()), crate::CardHere::None)]);
             // Words that find no place name no command.
             assert!(enter("stop blank zzz").is_empty());
             assert_eq!(frame.echo_line().as_deref(), Some("no match"));
