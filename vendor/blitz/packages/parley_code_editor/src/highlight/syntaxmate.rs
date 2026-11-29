@@ -123,6 +123,8 @@ fn to_color(color: RgbColor) -> Color {
 fn to_span_style(style: Style) -> SpanStyle {
     SpanStyle {
         foreground: style.foreground.map(to_color),
+        // A theme's token backgrounds are left out: code reads on the editor's own
+        background: None,
         bold: style.modifiers.contains(FontModifiers::BOLD),
         italic: style.modifiers.contains(FontModifiers::ITALIC),
         underline: style.modifiers.contains(FontModifiers::UNDERLINED),

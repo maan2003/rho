@@ -16,14 +16,17 @@
 //! per column box. Without a definite width, columns are as wide as the
 //! content's intrinsic width (at least `column-width`).
 //!
-//! `column-span: all` on a child of a multicol container with a definite block
-//! size is laid out like a top float in a paginated layout: the columns that
-//! fit in the container's width form a "page", and the spanning child is placed
-//! at the top of the page in which it occurs, across all of that page's
-//! columns. The columns of that page start below it. A spanner establishes a
-//! new block formatting context, so the columns' floats do not reach it. (In continuous media with
-//! inline overflow, css-multicol-2 does not define spanners well; this follows
-//! what a reader of a horizontal strip expects.)
+//! A `column-span: all` child of a multicol container goes across its columns
+//! and establishes a new block formatting context, so the columns' floats do
+//! not reach it. When the container's height comes from its content, the
+//! content before, between and after spanners forms rows of columns, each
+//! balanced on its own, as css-multicol-1 §6.1 has it. With a definite block
+//! size, a spanner is laid out like a top float in a paginated layout: the
+//! columns that fit in the container's width form a "page", and the spanner is
+//! placed at the top of the page in which it occurs, across all of that page's
+//! columns, which start below it. (In continuous media with inline overflow,
+//! css-multicol-2 does not define spanners well; this follows what a reader of
+//! a horizontal strip expects.)
 //!
 //! Everything that maps a box to the screen goes through [`MulticolLayout`]:
 //! paint, hit testing, `absolute_position` and client rects, and so focus and
@@ -87,8 +90,6 @@ pub struct MulticolLayout {
     pub column_width: f32,
     /// Used column gap (CSS px).
     pub column_gap: f32,
-    /// Height of each column box (CSS px).
-    pub column_height: f32,
     /// Number of column boxes.
     pub column_count: usize,
     /// Offset of the content box from the border box.
@@ -397,13 +398,7 @@ impl LayoutPassState<'_> {
             });
         }
 
-        // Spanners only take part when the columns have a definite height (see
-        // module docs).
-        let spanner_ids = if definite_height.is_some() {
-            self.spanning_children(dom_id)
-        } else {
-            Vec::new()
-        };
+        let spanner_ids = self.spanning_children(dom_id);
 
         // Lay the content out once, as one column of the used column width.
         // Spanners are laid out across a page right away (see
@@ -426,17 +421,11 @@ impl LayoutPassState<'_> {
         self.multicol_spanners = outer_spanners;
 
         let mut breaks = Vec::new();
-        let mut tallest_atom = 0.0;
+        let mut atoms = Vec::new();
         let flow_end = self
-            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut tallest_atom)
+            .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut atoms)
             .max(pb.top);
         breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
-        let flow = Flow {
-            breaks: &breaks,
-            start: pb.top,
-            end: flow_end,
-            tallest_atom,
-        };
 
         let spanners: Vec<SpannerInFlow> = spanner_ids
             .iter()
@@ -452,25 +441,13 @@ impl LayoutPassState<'_> {
             })
             .collect();
 
-        let (column_height, segments, placements) = match definite_height {
+        let (content_height, segments, placements) = match definite_height {
             Some(h) => {
+                let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
                 let (segments, placements) = fragment_pages(&flow, h, page_columns, &spanners, gap);
                 (h, segments, placements)
             }
-            None => {
-                let h = balance(&flow, page_columns);
-                let segments = fragment(&flow, h)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(column, (start, end))| Segment {
-                        column,
-                        start,
-                        end,
-                        top: 0.0,
-                    })
-                    .collect();
-                (h, segments, Vec::new())
-            }
+            None => balance_rows(&breaks, &atoms, pb.top, flow_end, page_columns, &spanners),
         };
         // A page that holds a spanner is as wide as the page, whatever its
         // columns show.
@@ -499,14 +476,14 @@ impl LayoutPassState<'_> {
         let outer_width = outer_width.unwrap_or(page_width + pb_w);
         let size = taffy::Size {
             width: outer_width,
-            height: column_height + pb_h,
+            height: content_height + pb_h,
         };
 
         if std::env::var_os("BLITZ_MULTICOL_DEBUG").is_some()
             && inputs.run_mode == RunMode::PerformLayout
         {
             eprintln!(
-                "multicol {node_id:?}: width {column_width} height {column_height} flow {}..{flow_end} segments {segments:?} spanners {placements:?}",
+                "multicol {node_id:?}: width {column_width} height {content_height} flow {}..{flow_end} segments {segments:?} spanners {placements:?}",
                 pb.top
             );
         }
@@ -517,7 +494,6 @@ impl LayoutPassState<'_> {
             el.multicol = Some(Box::new(MulticolLayout {
                 column_width,
                 column_gap: gap,
-                column_height,
                 column_count,
                 content_origin: taffy::Point {
                     x: pb.left,
@@ -564,12 +540,17 @@ impl LayoutPassState<'_> {
         let margin = style
             .margin()
             .map(|m| m.resolve_or_zero(parent, crate::layout::resolve_calc_value));
-        let width_is_auto = style.size().width.is_auto();
+        // An auto width stretches across the page, except a replaced element's,
+        // which is its own.
+        let stretches = style.size().width.is_auto()
+            && !node
+                .element_data()
+                .is_some_and(|el| crate::layout::replaced::is_replaced_element(&el.name.local));
         drop(style);
         inputs.parent_size.width = parent;
         inputs.available_space.width = AvailableSpace::Definite(page_width);
         inputs.known_dimensions.width =
-            width_is_auto.then(|| (page_width - margin.left - margin.right).max(0.0));
+            stretches.then(|| (page_width - margin.left - margin.right).max(0.0));
         Some(inputs)
     }
 
@@ -595,7 +576,7 @@ impl LayoutPassState<'_> {
         y: f32,
         skip: &[DomNodeId],
         breaks: &mut Vec<Break>,
-        tallest_atom: &mut f32,
+        atoms: &mut Vec<Atom>,
     ) -> f32 {
         let node = &self.nodes[dom_id];
         let mut bottom = y;
@@ -608,7 +589,8 @@ impl LayoutPassState<'_> {
             let scale = self.viewport.scale();
             let layout = node.unrounded_layout();
             let top = y + layout.padding.top + layout.border.top + text.block_offset;
-            let lines: Vec<_> = text.layout.lines().map(|l| *l.metrics()).collect();
+            let lines = text.layout.lines().take(text.line_box_count());
+            let lines: Vec<_> = lines.map(|l| *l.metrics()).collect();
             // CSS `orphans` and `widows` default to 2 (Stylo only has them for
             // Gecko): avoid leaving a single line of a paragraph
             // alone at the bottom or the top of a column.
@@ -617,10 +599,10 @@ impl LayoutPassState<'_> {
             // A break that leaves fewer is still taken when no other break fits
             // (as in Blink), rather than cutting through a line.
             let count = lines.len();
-            for line in &lines {
-                *tallest_atom =
-                    tallest_atom.max((line.block_max_coord - line.block_min_coord) / scale);
-            }
+            atoms.extend(lines.iter().map(|line| Atom {
+                top: top + line.block_min_coord / scale,
+                height: (line.block_max_coord - line.block_min_coord) / scale,
+            }));
             for (index, pair) in lines.windows(2).enumerate() {
                 // The next column starts right after the line, not at the next
                 // line: what lies between (floats pushed past by clearance)
@@ -667,11 +649,14 @@ impl LayoutPassState<'_> {
                 child_bottom
             } else if is_monolithic(child) {
                 if is_unsplittable(child) {
-                    *tallest_atom = tallest_atom.max(layout.size.height);
+                    atoms.push(Atom {
+                        top: child_top,
+                        height: layout.size.height,
+                    });
                 }
                 child_bottom
             } else {
-                self.collect_breaks(child_id, child_top, &[], breaks, tallest_atom)
+                self.collect_breaks(child_id, child_top, &[], breaks, atoms)
                     .max(child_bottom)
             };
             bottom = bottom.max(inner_bottom);
@@ -735,7 +720,16 @@ fn is_scroll_container(styles: &style::properties::ComputedValues) -> bool {
     b.overflow_x != Overflow::Visible || b.overflow_y != Overflow::Visible
 }
 
-/// The single laid-out flow of a multicol container, in flow coordinates.
+/// A line or an unsplittable box (see [`is_unsplittable`]), which balancing
+/// does not cut when a taller column would not.
+#[derive(Debug, Clone, Copy)]
+struct Atom {
+    top: f32,
+    height: f32,
+}
+
+/// The single laid-out flow of a multicol container, or the part of it in one
+/// row of columns, in flow coordinates.
 struct Flow<'a> {
     /// Where a column may end and the next begin, sorted by `end`.
     breaks: &'a [Break],
@@ -748,7 +742,20 @@ struct Flow<'a> {
     tallest_atom: f32,
 }
 
-impl Flow<'_> {
+impl<'a> Flow<'a> {
+    fn new(breaks: &'a [Break], atoms: &[Atom], start: f32, end: f32) -> Self {
+        let tallest_atom = atoms
+            .iter()
+            .filter(|atom| atom.top >= start - EPS && atom.top < end - EPS)
+            .fold(0.0, |tallest: f32, atom| tallest.max(atom.height));
+        Self {
+            breaks,
+            start,
+            end,
+            tallest_atom,
+        }
+    }
+
     /// Fills from `start` up to `limit`: returns where the shown range ends and
     /// where the flow continues. With `force`, an unbreakable box that does
     /// not fit is cut at `limit`; otherwise nothing is taken and `(start,
@@ -825,6 +832,47 @@ fn balance(flow: &Flow, count: usize) -> f32 {
         }
     }
     hi.ceil()
+}
+
+/// Lays out a multicol container whose height comes from its content: the
+/// content before, between and after spanners forms rows of columns, each
+/// balanced on its own, and each spanner goes across the columns below the row
+/// before it (css-multicol-1 §6.1). A row with no content has no columns.
+/// Returns the content height, the segments and, for each spanner,
+/// `(spanner index, page 0, y)`.
+fn balance_rows(
+    breaks: &[Break],
+    atoms: &[Atom],
+    start: f32,
+    end: f32,
+    count: usize,
+    spanners: &[SpannerInFlow],
+) -> (f32, Vec<Segment>, Vec<(usize, usize, f32)>) {
+    let mut segments = Vec::new();
+    let mut placements = Vec::new();
+    let mut top = 0.0;
+    let mut row_start = start;
+    let row_ends = spanners.iter().map(|s| s.flow_start).chain([end]);
+    for (index, row_end) in row_ends.enumerate() {
+        let row = Flow::new(breaks, atoms, row_start, row_end.max(row_start));
+        if row.end > row.start + EPS {
+            let height = balance(&row, count);
+            let columns = fragment(&row, height).into_iter().enumerate();
+            segments.extend(columns.map(|(column, (start, end))| Segment {
+                column,
+                start,
+                end,
+                top,
+            }));
+            top += height;
+        }
+        if let Some(spanner) = spanners.get(index) {
+            placements.push((index, 0, top));
+            top += spanner.height;
+            row_start = spanner.flow_end;
+        }
+    }
+    (top, segments, placements)
 }
 
 /// Fills columns of `height`, grouped in pages of `per_page` columns, skipping

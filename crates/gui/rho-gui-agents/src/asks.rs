@@ -279,15 +279,21 @@ fn decide(frame: Frame, model: Model, thread: ThreadId, request: u64, decision: 
     put_away(frame, thread, said);
 }
 
-/// Says `said`, and when the thread is in view, deals the next card from
-/// the desk, which is the thread again while anything in it still waits;
-/// the last card put away says the deal is empty too.
+/// Says `said`, and when the thread is in view, closes it and deals the
+/// next card, which is the thread again while anything in it still waits;
+/// the last card put away says the deal is empty too. An answer is no
+/// skip: one the thread had is forgotten.
 fn put_away(frame: Frame, thread: ThreadId, said: String) {
-    if frame.here() != Some(thread.address()) {
+    let address = thread.address();
+    if frame.attention().peek().skips.contains(&address) {
+        frame.attention().write().skips.clear(&address);
+    }
+    if frame.here() != Some(address) {
         return frame.echo(said);
     }
-    // From the desk, so the thread is not passed over as if skipped. It
-    // stays among the places, as after a verdict.
+    // Dealt from the desk, so the place the close lands on is not passed
+    // over as if skipped.
+    frame.close();
     frame.open(Address::new(DESK, ""));
     frame.run_named(DEAL_NEXT.name, None);
     if frame.here().is_some_and(|here| here.kind() == DESK) {

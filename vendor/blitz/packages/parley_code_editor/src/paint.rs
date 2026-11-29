@@ -5,7 +5,7 @@ use parley::PositionedLayoutItem;
 use peniko::{Color, Fill};
 
 use crate::layout::{TextLayout, caret_point, line_range, range_rects};
-use crate::{CaretShape, CodeEditor, TextContext};
+use crate::{CaretShape, CodeEditor, StyledSpan, TextContext};
 
 const CARET_WIDTH: f64 = 2.0;
 
@@ -57,9 +57,10 @@ impl CodeEditor {
                 self.cache
                     .line_with_preedit(cx, &self.buffer, line, *col, &p.text)
             });
-            let layout: &TextLayout = match &preedit_layout {
-                Some(layout) => layout,
-                None => self.cache.line(cx, &self.buffer, line),
+            // Composition text moves the columns after it: its line goes without backgrounds
+            let (layout, spans): (&TextLayout, &[StyledSpan]) = match &preedit_layout {
+                Some(layout) => (layout, &[]),
+                None => self.cache.line_with_spans(cx, &self.buffer, line),
             };
 
             let regions_on_line = selection
@@ -108,6 +109,24 @@ impl CodeEditor {
                     &rect,
                     AntiAliasing::Enabled,
                 );
+            }
+
+            // Text backgrounds, under the selection
+            for span in spans {
+                let Some(background) = span.style.background else {
+                    continue;
+                };
+                for rect in range_rects(layout, span.range.clone()) {
+                    let rect = Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+                    scene.fill(
+                        Fill::NonZero,
+                        line_transform,
+                        background,
+                        None,
+                        &rect,
+                        AntiAliasing::Enabled,
+                    );
+                }
             }
 
             // Selection highlights

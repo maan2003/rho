@@ -457,6 +457,17 @@ impl LineCache {
         self.lines[line].as_ref().unwrap()
     }
 
+    /// The layout of `line`, as [`Self::line`], with the highlighter's spans it was built from
+    pub(crate) fn line_with_spans(
+        &mut self,
+        cx: &mut TextContext,
+        buffer: &Buffer,
+        line: usize,
+    ) -> (&TextLayout, &[StyledSpan]) {
+        self.line(cx, buffer, line);
+        (self.lines[line].as_ref().unwrap(), self.spans(line))
+    }
+
     pub(crate) fn number(&mut self, cx: &mut TextContext, number: usize) -> &TextLayout {
         let config = self
             .config
