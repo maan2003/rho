@@ -531,6 +531,58 @@ pub fn percent(text: &str, at: usize, percent: usize) -> usize {
     self::column(text, lines[line].start, column + 1)
 }
 
+/// Which lines `]-`, `]+` and `]=` (and `[`'s) go to: indented less
+/// than the line they start on, more, or as much.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indent {
+    Lesser,
+    Greater,
+    Same,
+}
+
+/// `]-`, `]+`, `]=` (`forward`) and `[-`, `[+`, `[=`: the first letter
+/// that is not a space of the next line below (or above) that is not
+/// blank and is indented as `indent` says against `at`'s line, `times`
+/// over, as Zed's `indent_motion` goes; `at` when its line is blank.
+/// An indent is its count of spaces and of tabs: less when either count
+/// is less.
+pub fn indent_line(text: &str, at: usize, times: usize, forward: bool, indent: Indent) -> usize {
+    let lines = lines(text);
+    let measure = |line: usize| {
+        let text = text[lines[line].clone()].trim_end_matches(['\n', '\r']);
+        let rest = text.trim_start_matches([' ', '\t']);
+        let lead = &text[..text.len() - rest.len()];
+        let count = |c| lead.chars().filter(|&l| l == c).count();
+        (!rest.is_empty()).then(|| (count(' '), count('\t')))
+    };
+    let Some(here) = lines.len().checked_sub(1).map(|_| line_index(&lines, at)) else {
+        return at;
+    };
+    let Some((spaces, tabs)) = measure(here) else {
+        return at;
+    };
+    let fits = |(s, t): (usize, usize)| match indent {
+        Indent::Lesser => s < spaces || t < tabs,
+        Indent::Greater => s > spaces || t > tabs,
+        Indent::Same => s == spaces && t == tabs,
+    };
+    let (mut line, mut point) = (here, at);
+    for _ in 0..times {
+        let found = |i: &usize| measure(*i).is_some_and(fits);
+        let to = match forward {
+            true => (line + 1..lines.len()).find(found),
+            false => (0..line).rev().find(found),
+        }
+        .unwrap_or(line);
+        let next = first_letter(text, lines[to].start);
+        if next == point {
+            break;
+        }
+        (line, point) = (to, next);
+    }
+    point
+}
+
 /// Which of `f`, `t`, `F` and `T`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Find {

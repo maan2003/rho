@@ -387,3 +387,23 @@ fn line_starts_column_last_letter_and_percent_go_by_lines() {
     assert_eq!(percent(text, 1, 51), 11);
     assert_eq!(percent(text, 3, 100), 15);
 }
+
+#[test]
+fn indent_lines_measure_against_the_first_line_and_skip_blank_ones() {
+    use crate::{Indent, indent_line};
+    let text = "a\n  b\n    c\n\n  d\n\te\nf";
+    let b = 4;
+    // From `b` (2 spaces): more is `c`, the same is `d` past a blank line.
+    assert_eq!(indent_line(text, b, 1, true, Indent::Greater), 10);
+    assert_eq!(indent_line(text, b, 1, true, Indent::Same), 15);
+    // Less: `\te` has fewer spaces though a tab more.
+    assert_eq!(indent_line(text, b, 1, true, Indent::Lesser), 18);
+    assert_eq!(indent_line(text, b, 1, false, Indent::Lesser), 0);
+    // Twice counts against `b`'s indent, not the line reached.
+    assert_eq!(indent_line(text, b, 2, true, Indent::Lesser), 20);
+    // A tab more is more, though the spaces are fewer, as Zed's counts go.
+    assert_eq!(indent_line(text, 10, 1, true, Indent::Greater), 18);
+    // None further: it stays; a blank line stays too.
+    assert_eq!(indent_line(text, 20, 1, true, Indent::Greater), 20);
+    assert_eq!(indent_line(text, 12, 1, true, Indent::Same), 12);
+}
