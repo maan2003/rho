@@ -421,6 +421,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         });
     });
+    // Mounts every message, and holds the reader's next act until the
+    // oldest, the last to mount, is laid out.
+    let mount_all = move || {
+        let mut mounted = mounted;
+        if *mounted.peek() == usize::MAX {
+            return;
+        }
+        mounted.set(usize::MAX);
+        if let Some((_, shown, _)) = opened.peek().as_ref()
+            && let Some(oldest) = shown.first()
+        {
+            reader.await_region(oldest.key.clone());
+        }
+    };
     // Opened for a private reply under one of its messages (from
     // `Notes`), or a line `Places` found in one: the point lands on that
     // message. A line found in the draft opens the thread as it was.
@@ -446,10 +460,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .iter()
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
-            // The reader's act runs after the render mounting the rest has
-            // registered its regions, and waits until the newest is laid
-            // out: it relies on that order.
-            mounted.set(usize::MAX);
+            mount_all();
             reader.to(shown.key.clone());
         }
     });
@@ -514,7 +525,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some((seen, left)) = left()
                     && seen == through
                 {
-                    mounted.set(usize::MAX);
+                    mount_all();
                     reader.back(left);
                 }
             }
@@ -524,7 +535,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
-                    mounted.set(usize::MAX);
+                    mount_all();
                     reader.back(left);
                 }
             }
@@ -614,6 +625,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
+        // A key that reaches across the whole thread mounts all of it
+        // first, so it never sees only the newest messages.
+        if now == Mode::Normal
+            && !ctrl
+            && !alt
+            && let Key::Character(c) = key.key()
+            && ["G", "g", "/", "?", "n", "N", "*"].contains(&c.as_str())
+        {
+            mount_all();
+        }
         if now == Mode::Insert && in_island() {
             return Keyed::Passed;
         }
