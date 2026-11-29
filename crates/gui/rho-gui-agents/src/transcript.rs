@@ -398,6 +398,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 }
                 keys(frame, key, shown, reader, bracket, mounting)
             })
+            .busy(move || reader.busy())
             .card(|| CardHere::Inspected)
             .commands(move || here_commands(frame, model, scope, shown, reader))
     });
