@@ -47,6 +47,11 @@ const MATCH: [f32; 3] = [0.35, 0.085, 85.0];
 const POINT: [f32; 3] = [0.78, 0.012, 95.0];
 const POINT_TEXT: [f32; 3] = [0.23, 0.018, 150.0];
 
+/// How long the reader waits for a page to be laid out before it acts
+/// on a key, a frame at a time.
+const LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
+const LAYOUT_WAITS: usize = 60;
+
 /// The highlight sets the reader paints, matches under the selection.
 const FOUND: &str = "reader found";
 const SELECTED: &str = "reader selected";
@@ -121,6 +126,8 @@ enum Act {
     To(String),
     /// [`Reader::show`].
     Show(bool),
+    /// [`Reader::back`].
+    Back(Left),
 }
 
 /// A letter as kept between keys: by its region's key, so it stays put
@@ -137,6 +144,14 @@ struct Spot {
 struct Kept {
     anchor: Spot,
     head: Spot,
+}
+
+/// Where the reader was left ([`Reader::left`]): the selection, by the
+/// keys of its regions, and how far the regions were scrolled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    selection: Option<Kept>,
+    scrolled: f64,
 }
 
 #[derive(Default)]
@@ -158,6 +173,8 @@ struct State {
     link: Option<String>,
     /// The point and selection are not drawn ([`Reader::show`]).
     hidden: bool,
+    /// How far the scroller is scrolled ([`Reader::scrolled`]).
+    scrolled: f64,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -185,6 +202,18 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
         spawn(async move {
             while let Some(act) = queue.next().await {
+                // A screen just made or brought back into view is laid out
+                // on the next frame: its regions have no text until then.
+                for _ in 0..LAYOUT_WAITS {
+                    if reader.laid_out() {
+                        break;
+                    }
+                    // Made on the runtime: the window's thread has no reactor.
+                    let wait = frame
+                        .runtime()
+                        .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
+                    let _ = wait.await;
+                }
                 reader.act(act, quote, clipboard.as_deref());
             }
         });
@@ -207,6 +236,30 @@ impl Reader {
     /// The element that scrolls the regions, from its `onmounted`.
     pub fn scroller(&self, element: Rc<MountedData>) {
         self.state.read().borrow_mut().scroller = Some(element);
+    }
+
+    /// How far the scroller is scrolled, from its `onscroll`, for
+    /// [`Reader::left`].
+    pub fn scrolled(&self, top: f64) {
+        self.state.read().borrow_mut().scrolled = top;
+    }
+
+    /// Where the reader is now, for [`Reader::back`] on a later reader of
+    /// the same regions.
+    pub fn left(&self) -> Left {
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        Left {
+            selection: state.selection.clone(),
+            scrolled: state.scrolled,
+        }
+    }
+
+    /// Puts the point, the selection and the scroll back where `left`
+    /// says, when the region the point was in is still here; otherwise
+    /// the point stays above the regions.
+    pub fn back(&self, left: Left) {
+        let _ = self.acts.read().unbounded_send(Act::Back(left));
     }
 
     /// A region the point moves through, from its `onmounted`; its key
@@ -393,6 +446,23 @@ impl Reader {
         );
     }
 
+    /// Whether the regions are laid out, or there are none.
+    fn laid_out(&self) -> bool {
+        let Some(handle) = self.handle() else {
+            return true;
+        };
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        let doc = handle.doc();
+        state.regions.is_empty()
+            || state.regions.iter().any(|(_, element)| {
+                element
+                    .downcast::<NodeHandle>()
+                    .and_then(|node| doc.get_node(node.node_id()))
+                    .is_some_and(|node| node.final_layout().size.height > 0.0)
+            })
+    }
+
     /// The document, through any element the reader holds.
     fn handle(&self) -> Option<NodeHandle> {
         let state = self.state.read().clone();
@@ -452,6 +522,7 @@ impl Reader {
         let mut reveal = true;
         let mut quoted = None;
         let mut to_top = false;
+        let mut scroll = None;
         let next = match act {
             Act::Move(motion, count) => {
                 let mut next = selection;
@@ -474,6 +545,22 @@ impl Reader {
                 None
             }
             Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
+            Act::Back(left) => {
+                reveal = false;
+                let back = match &left.selection {
+                    None => Some(None),
+                    Some(kept) => find(&page, &kept.anchor)
+                        .zip(find(&page, &kept.head))
+                        .map(|(anchor, head)| Some(Selection { anchor, head })),
+                };
+                match back {
+                    Some(back) => {
+                        scroll = Some(left.scrolled);
+                        back
+                    }
+                    None => selection,
+                }
+            }
             Act::Show(shown) => {
                 reveal = false;
                 state.hidden = !shown;
@@ -585,6 +672,9 @@ impl Reader {
             signal.set(point);
         }
         paint(&mut doc, &page, shown, &found);
+        if let (Some(scroller), Some(top)) = (scroller, scroll) {
+            doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
+        }
         if let Some(scroller) = scroller
             && reveal
         {
@@ -599,6 +689,11 @@ impl Reader {
                 }
                 None => {}
             }
+        }
+        // Programmatic scrolls are kept too, should the page not say so.
+        if let Some(node) = scroller.and_then(|scroller| doc.get_node(scroller)) {
+            let state = self.state.read().clone();
+            state.borrow_mut().scrolled = node.scroll_offset().y;
         }
         drop(doc);
         if let Some((quote, text)) = quoted {

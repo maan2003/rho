@@ -24,6 +24,7 @@
 //! and whether the cursor is on it, so a move draws the two messages it
 //! changes and no other.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
@@ -39,7 +40,7 @@ use rho_gui_frame::{
     Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
     use_frame, use_here, use_screen,
 };
-use rho_gui_reading::{Quote, Reader, use_reader};
+use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing};
@@ -110,6 +111,26 @@ const OPEN_PAGE: &str = "open page";
 /// The agents system's command that opens the transcript at the step that
 /// wrote the message under the point.
 const OPEN_TRANSCRIPT: &str = "open transcript";
+
+/// Where the reader left each thread whose screen went, with how far the
+/// thread read when the user last had it in view (`chat.Thread.open`).
+/// The window's, not kept across a restart.
+#[derive(Clone, Copy)]
+pub(crate) struct Lefts(CopyValue<HashMap<ThreadId, (u64, Left)>>);
+
+impl Default for Lefts {
+    fn default() -> Self {
+        Self(CopyValue::new(HashMap::new()))
+    }
+}
+
+/// How far a thread read when the user last had it in view, and whether
+/// they still do.
+#[derive(Clone, Copy)]
+struct Viewed {
+    through: u64,
+    shown: bool,
+}
 
 /// The `thread:` screen.
 #[allow(non_snake_case)]
@@ -269,6 +290,52 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
             reader.to(shown.key.clone());
+        }
+    });
+    // `chat.Thread.open`: brought back into view after news, the thread
+    // opens at the draft; otherwise as the reader left it, even when its
+    // screen went in between.
+    let lefts = use_hook(move || frame.published::<Lefts>());
+    let mut viewed = use_signal(|| None::<Viewed>);
+    use_effect(move || {
+        let shown = here.shown();
+        let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
+            return;
+        };
+        let before = *viewed.peek();
+        if !shown {
+            if let Some(before) = before.filter(|before| before.shown) {
+                viewed.set(Some(Viewed {
+                    shown: false,
+                    ..before
+                }));
+            }
+            return;
+        }
+        viewed.set(Some(Viewed {
+            through,
+            shown: true,
+        }));
+        // A line to land on comes first.
+        if here.at.peek().is_some() {
+            return;
+        }
+        let left = || lefts.and_then(|lefts| lefts.0.peek().get(&id).cloned());
+        match before {
+            None => {
+                if let Some((seen, left)) = left()
+                    && seen == through
+                {
+                    reader.back(left);
+                }
+            }
+            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(_) => {}
+        }
+    });
+    use_drop(move || {
+        if let (Some(mut lefts), Some(viewed)) = (lefts, *viewed.peek()) {
+            lefts.0.write().insert(id, (viewed.through, reader.left()));
         }
     });
     let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
@@ -435,6 +502,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             div {
                 class: "scroll",
                 onmounted: move |event: MountedEvent| reader.scroller(event.data()),
+                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
                     Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
