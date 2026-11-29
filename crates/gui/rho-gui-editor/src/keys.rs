@@ -6,7 +6,8 @@
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
 use parley_code_editor::{Command, EditCommand, Movement};
-use rho_gui_motion::{Find, Letters as _, Object, Selection};
+use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::Height;
 use crate::widget::Core;
@@ -39,10 +40,30 @@ enum Pending {
 }
 
 /// What `NOR` holds between one key and the next.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Keys {
     pending: Option<Pending>,
     count: Option<usize>,
+    /// The last change, for `.`.
+    last: Option<Change>,
+    /// The text as the last change left it to write in, until `NOR` again:
+    /// what was typed is the difference.
+    writing: Option<String>,
+}
+
+/// A change `.` makes again: the key's act and what was typed after it.
+#[derive(Clone, Debug)]
+struct Change {
+    act: Act,
+    typed: Option<String>,
+}
+
+/// Which way `~`, `` ` `` and `` alt-` `` turn the letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Case {
+    Switch,
+    Lower,
+    Upper,
 }
 
 /// Where a motion goes from the head.
@@ -110,8 +131,12 @@ enum Act {
     StopExtending,
     /// `r` and its letter over every letter selected but a break.
     Replace(char),
-    /// `~`.
-    SwitchCase,
+    /// `~`, `` ` ``, `` alt-` ``.
+    Case(Case),
+    /// `ctrl-a` up, `ctrl-x` down: the numbers by this much.
+    Increment(i64),
+    /// `.`: the last change again, a count of times.
+    Repeat(usize),
     /// `J`: the lines the selection is on, or this and the next, made one.
     Join,
     /// `ctrl-d`, `ctrl-u`: half the editor's height down or up.
@@ -129,19 +154,40 @@ impl Act {
                         .iter()
                         .any(|command| matches!(command, Command::Edit(_) | Command::Paste))
             }
+            Act::StopExtending | Act::Repeat(_) => true,
+            act => act.changes(),
+        }
+    }
+
+    /// Whether `.` makes it again: it writes, or starts writing.
+    fn changes(&self) -> bool {
+        match self {
+            Act::Run(commands, insert) => {
+                *insert
+                    || commands.iter().any(|command| match command {
+                        Command::Edit(edit) => !matches!(
+                            edit,
+                            EditCommand::Undo | EditCommand::Redo | EditCommand::ClipboardCopy
+                        ),
+                        Command::Paste => true,
+                        _ => false,
+                    })
+            }
             Act::Write { .. }
             | Act::WriteFirst
             | Act::Delete { .. }
             | Act::Replace(_)
-            | Act::SwitchCase
-            | Act::Join
-            | Act::StopExtending => true,
+            | Act::Case(_)
+            | Act::Increment(_)
+            | Act::Join => true,
             Act::Wait
             | Act::Move(..)
             | Act::Line(_)
             | Act::Collapse
             | Act::Flip
             | Act::Extend
+            | Act::StopExtending
+            | Act::Repeat(_)
             | Act::HalfPage { .. } => false,
         }
     }
@@ -242,12 +288,15 @@ fn act(
             NamedKey::Escape if extending => Some(Act::StopExtending),
             _ => None,
         },
-        Key::Character(c) if ctrl && !alt && scrolls => match c.as_str() {
-            "d" => Some(Act::HalfPage { down: true }),
-            "u" => Some(Act::HalfPage { down: false }),
+        Key::Character(c) if ctrl && !alt => match c.as_str() {
+            "d" if scrolls => Some(Act::HalfPage { down: true }),
+            "u" if scrolls => Some(Act::HalfPage { down: false }),
+            "a" => writes(Act::Increment(count as i64)),
+            "x" => writes(Act::Increment(-(count as i64))),
             _ => None,
         },
         Key::Character(c) if alt && !ctrl && c == ";" => Some(Act::Flip),
+        Key::Character(c) if alt && !ctrl && c == "`" => writes(Act::Case(Case::Upper)),
         Key::Character(_) if ctrl || alt => None,
         Key::Character(c) => match c.as_str() {
             "h" => Some(Act::Move(Motion::Left, count)),
@@ -291,7 +340,9 @@ fn act(
                 keys.pending = Some(Pending::Replace);
                 Some(Act::Wait)
             }
-            "~" => writes(Act::SwitchCase),
+            "~" => writes(Act::Case(Case::Switch)),
+            "`" => writes(Act::Case(Case::Lower)),
+            "." => writes(Act::Repeat(count)),
             "J" => writes(Act::Join),
             ">" => writes(Act::Run(vec![Edit(EditCommand::IndentLine)], false)),
             "<" => writes(Act::Run(vec![Edit(EditCommand::OutdentLine)], false)),
@@ -309,11 +360,6 @@ fn act(
             _ => None,
         },
     }
-}
-
-/// Where the letter at `at` ends: the byte after it.
-fn after(text: &str, at: usize) -> usize {
-    at + text[at..].chars().next().map_or(0, char::len_utf8)
 }
 
 /// The selection the editor holds as `(anchor, caret)`, caret after the
@@ -345,19 +391,51 @@ fn to_region(text: &str, selection: Selection<usize>) -> (usize, usize) {
     }
 }
 
-/// `~`: lower case to upper and upper to lower.
-fn switch_case(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| -> Box<dyn Iterator<Item = char>> {
-            if c.is_lowercase() {
-                Box::new(c.to_uppercase())
-            } else if c.is_uppercase() {
-                Box::new(c.to_lowercase())
-            } else {
-                Box::new(std::iter::once(c))
+/// `text` turned to `case`.
+fn turn(text: &str, case: Case) -> String {
+    match case {
+        Case::Lower => text.to_lowercase(),
+        Case::Upper => text.to_uppercase(),
+        Case::Switch => text
+            .chars()
+            .flat_map(|c| -> Box<dyn Iterator<Item = char>> {
+                if c.is_lowercase() {
+                    Box::new(c.to_uppercase())
+                } else if c.is_uppercase() {
+                    Box::new(c.to_lowercase())
+                } else {
+                    Box::new(std::iter::once(c))
+                }
+            })
+            .collect(),
+    }
+}
+
+/// What was typed between `before` and `after`: the text added in one
+/// place, or `None` when text there before went too.
+fn typed(before: &str, after: &str) -> Option<String> {
+    let prefix: usize = before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let room = before.len().min(after.len()) - prefix;
+    let suffix: usize = before[prefix..]
+        .chars()
+        .rev()
+        .zip(after[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .take_while({
+            let mut taken = 0;
+            move |len| {
+                taken += len;
+                taken <= room
             }
         })
-        .collect()
+        .sum();
+    (prefix + suffix == before.len()).then(|| after[prefix..after.len() - suffix].to_owned())
 }
 
 /// `J`: each break from the line of `start` up to the line of `end` (or
@@ -391,6 +469,12 @@ impl Core {
         mods: Modifiers,
         extending: &mut bool,
     ) -> (NormalKey, bool) {
+        // Back from writing: what was typed goes with the change.
+        if let Some(before) = self.keys.writing.take()
+            && let Some(last) = &mut self.keys.last
+        {
+            last.typed = typed(&before, &self.editor.text());
+        }
         let scrolls = self.height == Height::Fill;
         let Some(act) = act(
             &mut self.keys,
@@ -405,12 +489,40 @@ impl Core {
         if act.ends_extending() {
             *extending = false;
         }
-        let (insert, changed) = self.act(act, extending);
+        let (insert, changed) = match act {
+            Act::Repeat(count) => (false, self.repeat(count)),
+            act if act.changes() => {
+                let (insert, changed) = self.act(act.clone(), extending);
+                self.keys.last = Some(Change { act, typed: None });
+                if insert {
+                    self.keys.writing = Some(self.editor.text());
+                }
+                (insert, changed)
+            }
+            act => self.act(act, extending),
+        };
         let answer = match insert {
             true => NormalKey::Insert,
             false => NormalKey::Handled,
         };
         (answer, changed)
+    }
+
+    /// `.`: the last change made again, with what was typed after it,
+    /// without writing on.
+    fn repeat(&mut self, count: usize) -> bool {
+        let Some(Change { act, typed }) = self.keys.last.clone() else {
+            return false;
+        };
+        let mut changed = false;
+        for _ in 0..count {
+            let (insert, made) = self.act(act.clone(), &mut false);
+            changed |= made;
+            if insert && let Some(typed) = &typed {
+                changed |= self.type_in(typed.clone());
+            }
+        }
+        changed
     }
 
     /// The primary selection, as Helix holds it.
@@ -514,13 +626,52 @@ impl Core {
             Act::Replace(letter) => {
                 let changed = self.rewrite(&text, selection, |taken| {
                     taken
-                        .chars()
-                        .map(|c| if c == '\n' { c } else { letter })
+                        .graphemes(true)
+                        .map(|g| {
+                            if g.starts_with(['\r', '\n']) {
+                                g.chars().next()
+                            } else {
+                                Some(letter)
+                            }
+                        })
+                        .flatten()
                         .collect()
                 });
                 (false, changed)
             }
-            Act::SwitchCase => (false, self.rewrite(&text, selection, switch_case)),
+            Act::Case(case) => (
+                false,
+                self.rewrite(&text, selection, |taken| turn(taken, case)),
+            ),
+            Act::Increment(delta) => {
+                let head = text.letter(selection.head, selection.head);
+                let selected = (selection.anchor != selection.head)
+                    .then(|| selection.start()..after(&text, selection.end()));
+                let edits = number::increments(&text, head, selected.clone(), delta);
+                let Some((last, _)) = edits.last().cloned() else {
+                    return (false, false);
+                };
+                let grown: isize = edits
+                    .iter()
+                    .map(|(range, with)| with.len() as isize - range.len() as isize)
+                    .sum();
+                let edits: Vec<_> = edits
+                    .iter()
+                    .map(|(range, with)| (range.clone(), with.as_str()))
+                    .collect();
+                let changed = self.replace(&edits);
+                let text = self.editor.text();
+                // On the number's last letter; from a selection, its start.
+                let at = match selected {
+                    Some(selected) => selected.start,
+                    None => text
+                        .previous(last.end.saturating_add_signed(grown))
+                        .unwrap_or(0),
+                };
+                self.set_selection(&text, Selection::point(at));
+                (false, changed)
+            }
+            Act::Repeat(count) => (false, self.repeat(count)),
             Act::Join => {
                 let edits = joins(&text, selection.start(), selection.end());
                 (false, self.replace(&edits))
@@ -678,5 +829,6 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
     }
 }
 
+mod number;
 #[cfg(test)]
 mod tests;

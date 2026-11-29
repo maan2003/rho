@@ -367,3 +367,108 @@ fn the_window_keys_are_not_the_editors() {
     assert_eq!(nor.press("g "), NormalKey::Handled);
     assert_eq!(nor.press(" "), NormalKey::Passed);
 }
+
+#[test]
+fn h_l_and_r_go_by_grapheme() {
+    // An e and its accent, then x.
+    let mut nor = nor("e\u{301}x");
+    nor.press("l");
+    assert_eq!(nor.selected(), (3, 3), "over the accent too");
+    nor.press("h");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("ry");
+    assert_eq!(nor.text(), "yx", "one letter for the two characters");
+}
+
+#[test]
+fn backtick_lowers_and_alt_backtick_raises() {
+    let mut nor = nor("aB c").at(0, 1);
+    nor.press("`");
+    assert_eq!(nor.text(), "ab c");
+    nor.press("<A-`>");
+    assert_eq!(nor.text(), "AB c");
+    assert_eq!(nor.selected(), (0, 1));
+}
+
+#[test]
+fn ctrl_a_and_ctrl_x_count_the_number_at_or_after_the_point() {
+    let cases = [
+        ("x 9 y", 0, "<C-a>", "x 10 y", 3),
+        ("7", 0, "3<C-a>", "10", 1),
+        ("0", 0, "<C-x>", "-1", 1),
+        ("-1", 0, "2<C-a>", "1", 0),
+        ("007", 0, "<C-a>", "008", 2),
+        ("0x0f", 0, "<C-a>", "0x10", 3),
+        ("0xFF", 0, "<C-a>", "0x100", 4),
+        ("0b11", 0, "<C-a>", "0b100", 4),
+        // A dot parts numbers, as in a version.
+        ("0.81.46", 3, "<C-a>", "0.82.46", 3),
+        ("1.2", 1, "<C-a>", "1.3", 2),
+        // A dash before a number is its sign, as in vim.
+        ("2025-05-10", 5, "<C-a>", "2025-04-10", 6),
+        ("2025-05-10", 1, "<C-a>", "2026-05-10", 3),
+        ("x = true;", 0, "<C-a>", "x = false;", 8),
+        ("Yes", 0, "<C-x>", "No", 1),
+        ("ON", 0, "<C-a>", "OFF", 2),
+        // A number behind the point is not counted.
+        ("5 x", 2, "<C-a>", "5 x", 2),
+    ];
+    for (text, at, keys, counted, point) in cases {
+        let mut nor = nor(text).at(at, at);
+        nor.press(keys);
+        assert_eq!(nor.text(), counted, "{keys} on {text:?}");
+        assert_eq!(nor.selected(), (point, point), "{keys} on {text:?}");
+    }
+}
+
+#[test]
+fn ctrl_a_on_a_selection_counts_the_first_number_of_each_line_in_it() {
+    let mut nor = nor("1 1\nx 1\n1").at(0, 6);
+    nor.press("<C-a>");
+    assert_eq!(nor.text(), "2 1\nx 2\n1", "the last line is not selected");
+    assert_eq!(nor.selected(), (0, 0));
+}
+
+#[test]
+fn dot_makes_the_last_change_again() {
+    let mut nor = nor("abcd");
+    nor.press("d");
+    nor.press("l");
+    nor.press("h");
+    nor.press(".");
+    assert_eq!(nor.text(), "cd", "the moves between are not changes");
+    nor.press("2.");
+    assert_eq!(nor.text(), "");
+
+    let mut nor = self::nor("1");
+    nor.press("<C-a>.");
+    assert_eq!(nor.text(), "3");
+}
+
+#[test]
+fn dot_writes_again_what_was_typed_after_a_change() {
+    let mut nor = nor("aa bb");
+    nor.press("e");
+    assert_eq!(nor.press("c"), NormalKey::Insert);
+    nor.core.type_in("X".into());
+    nor.press("w");
+    assert_eq!(nor.selected(), (2, 3));
+    nor.press(".");
+    assert_eq!(nor.text(), "X X");
+    assert_eq!(nor.press("."), NormalKey::Handled, "and stays in NOR");
+
+    let mut nor = self::nor("x");
+    nor.press("i");
+    nor.core.type_in("hi".into());
+    nor.press(".");
+    assert_eq!(nor.text(), "hihix");
+}
+
+#[test]
+fn typed_is_the_text_added_in_one_place() {
+    assert_eq!(typed("ab", "aXYb").as_deref(), Some("XY"));
+    assert_eq!(typed("aa", "aaa").as_deref(), Some("a"));
+    assert_eq!(typed("ab", "ab").as_deref(), Some(""));
+    assert_eq!(typed("ab", "a"), None, "a letter that was there went");
+    assert_eq!(typed("ab", "Xb"), None);
+}
