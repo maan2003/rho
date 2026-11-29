@@ -452,18 +452,30 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // Only the pieces near the view are in the page; the reader reaches
     // the rest through the model.
     // A run drawn as before has the items it had, by its drawing, so the
-    // window passes over it.
-    let mut run_items = use_hook(|| CopyValue::new(HashMap::<u64, Rc<[Item]>>::new()));
+    // window passes over it. Most runs are where they were; a run drawn
+    // since is drawn after every run before it.
+    let mut run_items = use_hook(|| CopyValue::new(Vec::<(u64, Rc<[Item]>)>::new()));
     let pieces = use_memo(move || {
         let shown = shown.read();
         let was = std::mem::take(&mut *run_items.write());
-        let mut now = HashMap::with_capacity(shown.steps.runs().len());
-        let items: Items = shown
+        let newest = was.iter().map(|(drawn, _)| *drawn).max();
+        let mut moved: Option<HashMap<u64, Rc<[Item]>>> = None;
+        let now: Vec<(u64, Rc<[Item]>)> = shown
             .steps
             .runs()
             .iter()
-            .map(|run| {
-                let items = was.get(&run.drawn()).cloned().unwrap_or_else(|| {
+            .enumerate()
+            .map(|(at, run)| {
+                let drawn = run.drawn();
+                let kept = match was.get(at) {
+                    Some((was_drawn, items)) if *was_drawn == drawn => Some(items.clone()),
+                    _ if newest.is_none_or(|newest| drawn > newest) => None,
+                    _ => moved
+                        .get_or_insert_with(|| was.iter().cloned().collect())
+                        .get(&drawn)
+                        .cloned(),
+                };
+                let items = kept.unwrap_or_else(|| {
                     run.pieces()
                         .iter()
                         .map(|(steps, rows)| Item {
@@ -472,10 +484,10 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                         })
                         .collect()
                 });
-                now.insert(run.drawn(), items.clone());
-                items
+                (drawn, items)
             })
             .collect();
+        let items: Items = now.iter().map(|(_, items)| items.clone()).collect();
         run_items.set(now);
         items
     });
