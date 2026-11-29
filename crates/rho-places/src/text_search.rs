@@ -1,6 +1,7 @@
 //! Search snapshots for `Places`. Sources own their documents; a keystroke
-//! hands the worker only shared tree roots and resolves only displayed hits.
+//! hands the worker only shared maps and resolves only displayed hits.
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use memchr::memmem::Finder;
 use rho_agent_types::{EndpointId, MessageId};
 use rho_dealer::Address;
-use sum_tree::TreeMap;
 
 use crate::matching::{best_hit, text_marks};
 use crate::places::PlaceState;
@@ -185,12 +185,14 @@ impl<'a> Pattern<'a> {
     }
 }
 
-/// A copy-on-write projection of the current visible words. Updating the
-/// owner replaces one tree path; an in-flight search keeps its old snapshot
-/// and cannot publish a narrowing cache for the new version.
+/// A copy-on-write projection of the current visible words. A snapshot,
+/// which every keystroke's search takes, shares the map; updating the
+/// owner copies it only while a search still holds one. An in-flight
+/// search keeps its old snapshot and cannot publish a narrowing cache for
+/// the new version.
 #[derive(Clone)]
 pub struct TextIndex<K: Clone + Ord> {
-    docs: TreeMap<K, Arc<Document>>,
+    docs: Arc<BTreeMap<K, Arc<Document>>>,
     previous: Arc<Mutex<Option<Previous<K>>>>,
     generation: Arc<()>,
 }
@@ -198,7 +200,7 @@ pub struct TextIndex<K: Clone + Ord> {
 impl<K: Clone + Ord> Default for TextIndex<K> {
     fn default() -> Self {
         Self {
-            docs: TreeMap::default(),
+            docs: Arc::default(),
             previous: Arc::default(),
             generation: Arc::default(),
         }
@@ -229,7 +231,7 @@ impl<K: Clone + Ord> TextIndex<K> {
         {
             return;
         }
-        self.docs.insert(key, Arc::new(Document::new(text, time)));
+        Arc::make_mut(&mut self.docs).insert(key, Arc::new(Document::new(text, time)));
         self.invalidate();
     }
 
@@ -239,7 +241,8 @@ impl<K: Clone + Ord> TextIndex<K> {
     }
 
     pub fn remove(&mut self, key: &K) {
-        if self.docs.remove(key).is_some() {
+        if self.docs.contains_key(key) {
+            Arc::make_mut(&mut self.docs).remove(key);
             self.invalidate();
         }
     }
@@ -546,6 +549,24 @@ mod tests {
         index.update(5, "a cl oc k".into(), 5);
         assert!(run(&index, "clock", 10).iter().all(|hit| hit.time() != 5));
         assert!(run(&index, "cl oc k", 10).iter().any(|hit| hit.time() == 5));
+    }
+
+    /// A keystroke's snapshot costs no copy of the map, and the owner's
+    /// update copies it only while a snapshot is out.
+    #[test]
+    fn a_snapshot_shares_the_map_until_the_owner_writes() {
+        let mut index = TextIndex::default();
+        index.update(1, "clock".into(), 1);
+        let unshared = Arc::as_ptr(&index.docs);
+        index.update(2, "worker".into(), 2);
+        index.remove(&9);
+        assert_eq!(Arc::as_ptr(&index.docs), unshared, "no snapshot, no copy");
+
+        let snapshot = index.clone();
+        assert!(Arc::ptr_eq(&snapshot.docs, &index.docs));
+        index.remove(&1);
+        assert!(!Arc::ptr_eq(&snapshot.docs, &index.docs));
+        assert!(snapshot.contains(&1) && !index.contains(&1));
     }
 
     #[test]

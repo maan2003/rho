@@ -2,10 +2,9 @@
 //!
 //! The bundled extension owns client-local page identity and persistence; this
 //! crate owns browser runtime integration: the browser a window drives
-//! ([`browser`]), the pages' bookmarks and the timers that close unshown
-//! tabs, and, with the `ui` feature, gpui's page views and the system that
-//! plugs them into the gpui frame ([`ui`]). The browser runs in the GUI
-//! process; the agent host knows nothing of it.
+//! ([`browser`]), and the pages' bookmarks and the timers that close
+//! unshown tabs. The browser runs in the GUI process; the agent host knows
+//! nothing of it.
 
 #![cfg(target_os = "linux")]
 
@@ -16,11 +15,6 @@ pub mod native_host;
 pub mod pages;
 mod runtime;
 mod store;
-#[cfg(feature = "ui")]
-mod view;
-
-#[cfg(feature = "ui")]
-pub mod ui;
 
 pub use handoff::{
     HandoffEvent, InputReplayState, QueuedInput, QueuedInputEvent, snapshot_handoff_events,
@@ -36,8 +30,6 @@ pub use rho_browser_wayland::{
 pub use runtime::{CannotDraw, NoBrowser};
 pub use store::{PageId, PageRecord};
 use url::Url;
-#[cfg(feature = "ui")]
-pub use view::{BrowserModel as PageModel, BrowserView as PageView, PageMetadataChanged};
 
 /// What a page is called while the browser has it open: its title, or the
 /// host it is on.
