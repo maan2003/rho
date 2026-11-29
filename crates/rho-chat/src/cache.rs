@@ -332,6 +332,13 @@ impl Cache {
         self.send(Write::Reset(host.0));
     }
 
+    /// Writes what was folded away from the cache, in order.
+    pub(crate) fn write(&self, Writes(writes): Writes) {
+        for write in writes {
+            self.send(write);
+        }
+    }
+
     pub fn write_outbox(&self, host: EndpointId, kept: Kept, project: Option<MessageId>) {
         self.send(Write::Outbox(host.0, kept, project));
     }
@@ -357,6 +364,23 @@ impl Cache {
         if let Some(sender) = &self.sender {
             let _ = sender.send(write);
         }
+    }
+}
+
+/// Writes made away from the cache, for [`Cache::write`]: the reader of
+/// the logs folds what the sessions sent while it read, off the window.
+#[derive(Default)]
+pub(crate) struct Writes(Vec<Write>);
+
+impl Writes {
+    /// [`Cache::fold`], kept for later.
+    pub(crate) fn fold(&mut self, host: EndpointId, chat: &mut HostChat, records: &[ChatRecord]) {
+        self.0.extend(folded(host.0, chat, records));
+    }
+
+    /// [`Cache::reset`], kept for later.
+    pub(crate) fn reset(&mut self, host: EndpointId) {
+        self.0.push(Write::Reset(host.0));
     }
 }
 
