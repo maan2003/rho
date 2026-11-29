@@ -12,7 +12,9 @@
 //! retracting it, and takes a skip back by forgetting it.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, current_scope_id};
 use dioxus_native::prelude::*;
@@ -66,6 +68,8 @@ pub(crate) struct Desk {
     pub(crate) lamp: Signal<bool>,
     /// Sounds the chime, once for each card that crosses its line.
     chime: fn(),
+    /// Hears each rank of [`Desk::rank`], for the performance report.
+    ranked: fn(Ranked),
     /// What the deal, the lamp and the chime answer to, as this device
     /// keeps it ([`crate::focus`]).
     pub(crate) focus: Signal<DealerFocus>,
@@ -76,10 +80,37 @@ pub(crate) struct Desk {
     claimed: CopyValue<Claimed>,
 }
 
+/// One rank of the desk's hand, as a performance report
+/// carries it: what woke it, and what it cost the window's thread.
+#[derive(Clone, Debug)]
+pub struct Ranked {
+    pub at: Instant,
+    /// Everything that moved since the last rank.
+    pub woke: Vec<Woke>,
+    /// Asking the systems whose reads moved for their claims.
+    pub claimed: Duration,
+    /// Ranking every claim, and hearing the hand for the lamp and chime.
+    pub ranked: Duration,
+}
+
+/// What woke a rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Woke {
+    /// The window started.
+    Start,
+    /// What the claims of the system that owns these kinds read.
+    System(&'static [&'static str]),
+    /// What the rank itself read: the ledger, the focus, the hosts, the
+    /// screen in view.
+    Rank,
+    /// The time the hand next changes came, or the most it waits.
+    Clock,
+}
+
 /// Makes the desk system at the window's root; `chime` is what sounds
 /// when a card crosses the chime's line, which the binary picks for the
-/// device.
-pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
+/// device, and `ranked` hears each rank.
+pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
     let (woke, moved) = futures::channel::mpsc::unbounded();
     let desk = Desk {
         frame,
@@ -87,6 +118,7 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
         answers: Signal::new(Answers::default()),
         lamp: Signal::new(false),
         chime,
+        ranked,
         focus: Signal::new(crate::focus::load(&frame.db())),
         focus_note: Signal::new(None),
         claimed: CopyValue::new(Claimed::new(woke.clone())),
@@ -112,9 +144,15 @@ impl Desk {
     /// hears what `woke` says: a system's claims or the rank's own reads
     /// moved.
     async fn rank(self, woke: UnboundedSender<()>, mut moved: UnboundedReceiver<()>) {
+        // Set when what the rank itself read moves.
+        let read_moved = Arc::new(AtomicBool::new(false));
         let watch = ReactiveContext::new_with_callback(
-            move || {
-                let _ = woke.unbounded_send(());
+            {
+                let read_moved = read_moved.clone();
+                move || {
+                    read_moved.store(true, Ordering::Relaxed);
+                    let _ = woke.unbounded_send(());
+                }
             },
             current_scope_id(),
             std::panic::Location::caller(),
@@ -122,20 +160,21 @@ impl Desk {
         let mut hand = self.hand;
         let mut signals = Signals::default();
         let mut awake = Awake::default();
+        let mut by = vec![Woke::Start];
         loop {
             let (ranked, rings, focus_changes) = watch.reset_and_run_in(|| {
                 let now = Zoned::now();
-                let started = std::time::Instant::now();
+                let at = Instant::now();
                 let claims = self.claims();
-                let claimed = started.elapsed();
+                let claimed = at.elapsed();
                 let ranked = rank_claims(self.frame, &claims, &now);
                 let rings = self.hear(&mut signals, &mut awake, &ranked, &claims, &now);
-                tracing::debug!(
-                    claims = claims.len(),
-                    ?claimed,
-                    ranked = ?(started.elapsed() - claimed),
-                    "ranked"
-                );
+                (self.ranked)(Ranked {
+                    at,
+                    woke: std::mem::take(&mut by),
+                    claimed,
+                    ranked: at.elapsed() - claimed,
+                });
                 // Read here, so a new focus ranks afresh.
                 let focus = self.focus.read().clone();
                 let note = self.focus_note(now.timestamp());
@@ -148,7 +187,7 @@ impl Desk {
             if rings {
                 (self.chime)();
             }
-            let ranked_at = std::time::Instant::now();
+            let ranked_at = Instant::now();
             let next_change = [ranked.next_change, focus_changes]
                 .into_iter()
                 .flatten()
@@ -169,6 +208,19 @@ impl Desk {
             }
             // What moved while it rested is in this rank.
             while moved.try_recv().is_ok() {}
+            by = self
+                .claimed
+                .peek()
+                .moved()
+                .into_iter()
+                .map(Woke::System)
+                .collect();
+            if read_moved.swap(false, Ordering::Relaxed) {
+                by.push(Woke::Rank);
+            }
+            if by.is_empty() {
+                by.push(Woke::Clock);
+            }
         }
     }
 
