@@ -220,7 +220,9 @@ pub struct Steps {
     /// Where each run's first step is among all of them, and how many
     /// there are last.
     starts: Vec<usize>,
-    pieces: Vec<Piece>,
+    /// Where each run's first piece is among all of them, and how many
+    /// there are last.
+    piece_starts: Vec<usize>,
 }
 
 impl StepsRun {
@@ -228,27 +230,31 @@ impl StepsRun {
     pub fn drawn(&self) -> u64 {
         self.drawn
     }
+
+    /// How its steps are laid out: each piece's steps, by where they are
+    /// in the run, and about how many rows it takes.
+    pub fn pieces(&self) -> &[(Range<usize>, usize)] {
+        &self.pieces
+    }
 }
 
 impl Steps {
     fn new(runs: Vec<StepsRun>) -> Self {
         let mut starts = Vec::with_capacity(runs.len() + 1);
-        let mut pieces = Vec::with_capacity(runs.len());
-        let mut at = 0;
-        for (run, drawn) in runs.iter().enumerate() {
+        let mut piece_starts = Vec::with_capacity(runs.len() + 1);
+        let (mut at, mut piece) = (0, 0);
+        for run in &runs {
             starts.push(at);
-            at += drawn.steps.len();
-            pieces.extend(drawn.pieces.iter().map(|(steps, rows)| Piece {
-                run,
-                steps: steps.clone(),
-                rows: *rows,
-            }));
+            piece_starts.push(piece);
+            at += run.steps.len();
+            piece += run.pieces.len();
         }
         starts.push(at);
+        piece_starts.push(piece);
         Self {
             runs,
             starts,
-            pieces,
+            piece_starts,
         }
     }
 
@@ -256,18 +262,38 @@ impl Steps {
         &self.runs
     }
 
-    /// What is laid out as one, in order.
-    pub fn pieces(&self) -> &[Piece] {
-        &self.pieces
+    /// How many pieces there are.
+    #[cfg(test)]
+    pub fn piece_count(&self) -> usize {
+        self.piece_starts.last().copied().unwrap_or(0)
+    }
+
+    /// The piece at `at`, in order.
+    pub fn piece(&self, at: usize) -> Option<Piece> {
+        let run = self
+            .piece_starts
+            .partition_point(|start| *start <= at)
+            .checked_sub(1)?;
+        let (steps, rows) = self
+            .runs
+            .get(run)?
+            .pieces
+            .get(at - self.piece_starts[run])?;
+        Some(Piece {
+            run,
+            steps: steps.clone(),
+            rows: *rows,
+        })
     }
 
     /// The piece step `at` is in.
     pub fn piece_of(&self, at: usize) -> Option<usize> {
-        (at < self.len()).then(|| {
-            self.pieces
-                .partition_point(|piece| self.starts[piece.run] + piece.steps.start <= at)
-                - 1
-        })
+        let run = self.run_of(at)?;
+        let within = at - self.starts[run];
+        let pieces = &self.runs[run].pieces;
+        Some(
+            self.piece_starts[run] + pieces.partition_point(|(steps, _)| steps.start <= within) - 1,
+        )
     }
 
     /// Where a piece's first step is among all of them.
@@ -430,6 +456,10 @@ pub struct Read {
     kept: Vec<Kept>,
     /// The runs read last time.
     runs: Vec<StepsRun>,
+    /// Where the blocks kept that a pass reads however they were before
+    /// are ([`Reading::again`]), in order: a pass looks at them, not at
+    /// every block.
+    again: Vec<usize>,
     /// What the captions were read at last time: a step captioned from
     /// the directory or the mail is read again when it moves on.
     captioned: Option<u64>,
@@ -523,8 +553,11 @@ impl Read {
         let blocks = read.blocks;
         let old = self.kept.len();
         self.kept.truncate(blocks.len());
-        for (at, value) in blocks.iter().enumerate().take(old) {
-            if read.again(value) && !replaced.contains(&at) {
+        let kept = self.kept.len();
+        self.again.retain(|at| *at < kept && !replaced.contains(at));
+        for &at in &self.again {
+            let value = &blocks[at];
+            if read.again(value) {
                 // Read again, its run is drawn again only if its step moved
                 // on: most captions are as they were.
                 let steps = read.step(at, value);
@@ -561,6 +594,14 @@ impl Read {
         }
         added.reverse();
         self.kept.extend(added);
+        self.again.extend(
+            replaced
+                .iter()
+                .copied()
+                .chain(kept..self.kept.len())
+                .filter(|at| read_again(&self.kept[*at].block)),
+        );
+        self.again.sort_unstable();
         more
     }
 
@@ -628,6 +669,9 @@ impl Read {
             self.kept.push(kept);
         }
         self.kept.reverse();
+        self.again = (0..self.kept.len())
+            .filter(|at| read_again(&self.kept[*at].block))
+            .collect();
         more
     }
 
@@ -742,6 +786,11 @@ enum Lasts {
     Captioned,
     /// Not past this pass: a running call's time counts up.
     Not,
+}
+
+/// Whether a pass may read `block` again however it was read before.
+fn read_again(block: &UiBlock) -> bool {
+    !matches!(lasts(block), Lasts::Yes)
 }
 
 fn lasts(block: &UiBlock) -> Lasts {
@@ -1181,6 +1230,48 @@ mod tests {
         assert!(matches!(&again[3].kind, Kind::Call { took, .. } if took == "5s"));
     }
 
+    /// A pass in place reads again the running calls however far back
+    /// they are, those it replaced too, and no longer a call that is done.
+    #[test]
+    fn a_running_call_is_read_again_while_the_newest_block_streams() {
+        let running = Arc::new(UiBlock::Tool(tool(UiToolStatus::Running, 0, None)));
+        let mut blocks: Vec<Arc<UiBlock>> = vec![running.clone()];
+        blocks.extend((0..3 * RUN).map(|at| said(&at.to_string())));
+        blocks.push(said("stream"));
+        let ids = placed(blocks.len());
+        let took = |steps: &Steps, at: usize| match &steps[at].kind {
+            Kind::Call { took, .. } => took.clone(),
+            kind => panic!("not a call: {kind:?}"),
+        };
+        let mut read = Read::default();
+        let (first, _) = read.steps(&blocks, &ids, 2_000, &Fixed, 0, Duration::MAX);
+        assert_eq!(took(&first, 0), "2s");
+
+        // The newest is written into, and the one before it becomes a call
+        // still running: both are read in place, and the first call's time
+        // counts up.
+        let last = blocks.len() - 1;
+        blocks[last] = said("streamed");
+        blocks[last - 1] = Arc::new(UiBlock::Tool(tool(UiToolStatus::Running, 0, None)));
+        let (second, _) = read.steps(&blocks, &ids, 3_000, &Fixed, 0, Duration::MAX);
+        assert_eq!(took(&second, 0), "3s");
+        assert_eq!(took(&second, second.len() - 2), "3s");
+
+        // Again only the newest: both running calls count up.
+        blocks[last] = said("streamed more");
+        let (third, _) = read.steps(&blocks, &ids, 4_000, &Fixed, 0, Duration::MAX);
+        assert_eq!(took(&third, 0), "4s");
+        assert_eq!(took(&third, third.len() - 2), "4s");
+        assert_eq!(third.last().unwrap().body.words(), "streamed more");
+
+        // The first call done: read as done, then left as it is.
+        blocks[0] = Arc::new(UiBlock::Tool(tool(UiToolStatus::Success, 0, Some(1_000))));
+        let (fourth, _) = read.steps(&blocks, &ids, 5_000, &Fixed, 0, Duration::MAX);
+        assert_eq!(took(&fourth, 0), "1s");
+        assert_eq!(took(&fourth, fourth.len() - 2), "5s");
+        assert_eq!(read.again, [blocks.len() - 2]);
+    }
+
     /// With no time to spare, a pass still reads one block it has not
     /// read, the newest, and says more are left; what it read is kept, so
     /// the next pass reads the one before, until all are read.
@@ -1356,11 +1447,10 @@ mod tests {
         let (first, _) = read.steps(&blocks, &ids, 0, &Fixed, 0, Duration::MAX);
         assert_eq!(first.runs().len(), 3);
         let firsts = |steps: &Steps| -> Vec<(BlockId, usize)> {
-            steps
-                .pieces()
-                .iter()
-                .map(|piece| {
-                    let step = &steps[steps.piece_start(piece)];
+            (0..steps.piece_count())
+                .map(|at| {
+                    let piece = steps.piece(at).expect("a piece within the count");
+                    let step = &steps[steps.piece_start(&piece)];
                     (step.id, step.part)
                 })
                 .collect()
@@ -1644,10 +1734,8 @@ mod tests {
             1,
             "one call went wrong"
         );
-        let pieces: Vec<_> = shown
-            .pieces()
-            .iter()
-            .map(|piece| piece.steps.clone())
+        let pieces: Vec<_> = (0..shown.piece_count())
+            .map(|at| shown.piece(at).expect("a piece within the count").steps)
             .collect();
         // Two rows, then 202 and 100: the second part shares its piece
         // with the last step's two.
