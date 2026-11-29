@@ -1,8 +1,7 @@
-# A host-owned terminal shown as a surface: the wire display state, the
-# input stream, the viewport with its raw and normal modes, and the actions
-# and colours that belong to it. Owned by no workspace; the window shows it.
-# Without the `client` feature it is the terminal protocol alone, for the
-# host and the workset runtime.
+# A host-owned terminal as a client reaches it: the wire protocol, the
+# dial, the viewport and the palette. Owned by no workspace; the window
+# shows it. Without the `client` feature it is the terminal protocol alone,
+# for the host and the workset runtime.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -12,24 +11,9 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-# What any window needs, without gpui: the dial, the viewport, the
+# What any window needs: the dial, the viewport, the
 # palette.
 client = ["dep:anyhow", "dep:futures", "dep:rho-agent-hosts"]
-
-# The terminals as rho-gui's frame shows them: the gpui surface and its
-# keys.
-ui = [
-  "client",
-  "dep:editor",
-  "dep:gpui",
-  "dep:language",
-  "dep:multi_buffer",
-  "dep:rho-frame",
-  "dep:rho-window",
-  "dep:settings",
-  "dep:theme",
-  "dep:theme_settings",
-]
 
 [dependencies]
 bytes.workspace = true
@@ -37,22 +21,9 @@ rho-rpc.workspace = true
 senax-encoder.workspace = true
 
 anyhow = { workspace = true, optional = true }
-editor = { path = "../../vendor/zed/crates/editor", default-features = false, features = [
-  "native",
-], optional = true }
 futures = { workspace = true, optional = true }
-gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
-  "wayland",
-], optional = true }
-language = { path = "../../vendor/zed/crates/language", optional = true }
-multi_buffer = { path = "../../vendor/zed/crates/multi_buffer", optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
-rho-frame = { workspace = true, optional = true }
-rho-window = { workspace = true, optional = true }
-settings = { path = "../../vendor/zed/crates/settings", optional = true }
-theme = { path = "../../vendor/zed/crates/theme", optional = true }
-theme_settings = { path = "../../vendor/zed/crates/theme_settings", optional = true }
 
 [dev-dependencies]
 # The tests exercise the client too.
-rho-terminal = { path = ".", features = ["ui"] }
+rho-terminal = { path = ".", features = ["client"] }
