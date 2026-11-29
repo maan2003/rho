@@ -124,7 +124,7 @@ impl Desk {
         let systems = self.frame.systems();
         let hosts = self.frame.hosts();
         let mut projects: Vec<Focusable> = Vec::new();
-        for found in systems.iter().flat_map(|system| system.find()) {
+        for found in self.frame.listed() {
             let Some(project) = self.project(&found.address) else {
                 continue;
             };

@@ -17,15 +17,16 @@ mod list;
 mod model;
 mod note;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use dioxus_native::prelude::{Component, CopyValue, ReadableExt as _, Signal, WritableExt as _};
 pub use list::NotesScreen;
 pub use model::Notes;
 pub use note::NoteScreen;
-use rho_dealer::{Address, Addressed as _, Claim, Marks};
+use rho_dealer::{Address, Addressed as _, Claim, Marks, MarksRevision};
 use rho_gui_frame::{
-    Command, Found, FoundText, Frame, ScreenProps, SearchPoint, Spelling, System, TextIndex,
+    Command, Finds, Found, FoundText, Frame, ScreenProps, SearchPoint, Spelling, System, TextIndex,
     TextKind, TextPresenter, TextSearch, TextTarget,
 };
 use rho_notes::note::{NOTES, NoteId, Typing, notes_address, placed, reminder_claims, title_of};
@@ -70,6 +71,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         frame,
         notes,
         index: CopyValue::new(TextIndex::default()),
+        listed: Cell::new(None),
     })
 }
 
@@ -81,6 +83,9 @@ struct NotesSystem {
     /// on narrows the last one's hits, and a hit is shown only if its
     /// note's words are the ones it was found in.
     index: CopyValue<TextIndex<NoteId>>,
+    /// Where the marks and the typing stood when `Places` last took the
+    /// notes, which it keeps until either moves.
+    listed: Cell<Option<(MarksRevision, u64)>>,
 }
 
 impl System for NotesSystem {
@@ -116,10 +121,18 @@ impl System for NotesSystem {
     }
 
     /// `notes` itself, and every note: a private reply as one, a note
-    /// about nothing as a note, each as new as its last revision.
-    fn find(&self) -> Vec<Found> {
+    /// about nothing as a note, each as new as its last revision. Nothing
+    /// moved while neither the marks nor the typing did.
+    fn find(&self) -> Finds {
         let attention = self.frame.attention();
         let marks = &attention.peek().marks;
+        let now = (marks.revision(), self.notes.edits());
+        if self.listed.replace(Some(now)) == Some(now) {
+            return Finds::Moved {
+                listed: Vec::new(),
+                gone: Vec::new(),
+            };
+        }
         let list = Found {
             address: notes_address(),
             title: NOTES.to_owned(),
@@ -138,7 +151,7 @@ impl System for NotesSystem {
                 recency: placed.recency,
                 also: Vec::new(),
             });
-        std::iter::once(list).chain(notes).collect()
+        Finds::Every(std::iter::once(list).chain(notes).map(Rc::new).collect())
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {

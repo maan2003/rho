@@ -529,16 +529,16 @@ fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
 }
 
 /// Whether `layout` draws a letter, as [`lines`] finds one: a cluster
-/// with text in a glyph run. A line with only an inline box, such as an
-/// image, has a run with text, its U+FFFC, but no glyph run.
+/// with text and a glyph. A line with only an inline box, such as an
+/// image, has a run with text, its U+FFFC, but no glyph for it. Each read
+/// of the page asks it of every root, so it asks the runs as laid out,
+/// and stops at the first letter, not positioning a line's glyph runs.
 fn has_letter(layout: &Layout<TextBrush>) -> bool {
     layout.lines().any(|line| {
-        line.items().any(|item| match item {
-            PositionedLayoutItem::GlyphRun(run) => run
-                .run()
-                .visual_clusters()
-                .any(|cluster| !cluster.text_range().is_empty()),
-            PositionedLayoutItem::InlineBox(_) => false,
+        line.runs().any(|run| {
+            run.clusters().any(|cluster| {
+                !cluster.text_range().is_empty() && cluster.glyphs().next().is_some()
+            })
         })
     })
 }
@@ -700,6 +700,50 @@ mod tests {
         assert_eq!(texts, ["before", "after \u{FFFC} and \u{FFFC} done"]);
         let end = page.root_end(0);
         assert_eq!(page.next(end), Some(page.root_start(1)));
+    }
+
+    /// Text, an image alone on a line or among words, a box that says
+    /// nothing, spaces, a ligature, an emoji and an empty paragraph: a
+    /// root has a letter just when its lines have one.
+    fn mixed() -> Element {
+        rsx! {
+            div { id: "m",
+                p { "before" }
+                p { img { style: "display: inline-block; width: 100px; height: 50px" } }
+                p { img { style: "display: inline-block; width: 10px; height: 10px" } " " }
+                p { "after " img { style: "display: inline-block; width: 10px; height: 10px" } " done" }
+                p { style: "white-space: pre", "   " }
+                p { "office ffi" }
+                p { "🦀 crab" }
+                p { "" }
+                pre { "a\n\nb" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_root_has_a_letter_just_when_its_lines_have_one() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(mixed), DocumentConfig::default());
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let m = doc.query_selector("#m").unwrap().unwrap();
+        let mut roots = Vec::new();
+        super::inline_roots(&doc, m, &mut roots);
+        assert!(roots.len() >= 8, "{roots:?}");
+        let mut letters = Vec::new();
+        for root in roots {
+            let text = doc.get_node(root).unwrap().element_data().unwrap();
+            let layout = &text.inline_layout_data.as_ref().unwrap().layout;
+            let lettered = !super::lines(layout, 1.0).is_empty();
+            assert_eq!(super::has_letter(layout), lettered, "{root:?}");
+            letters.push(lettered);
+        }
+        // Not only one answer: the image alone has none, the words have.
+        assert!(
+            letters.contains(&true) && letters.contains(&false),
+            "{letters:?}"
+        );
     }
 
     /// Copied, an image is what it says copying it gives, in its place:

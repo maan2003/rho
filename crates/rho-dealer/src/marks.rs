@@ -96,6 +96,13 @@ impl Default for Marks {
     }
 }
 
+/// Whether `node` is a note with text that is not deleted.
+fn is_note(node: &Address, marks: &NodeMarks) -> bool {
+    node.as_note().is_some()
+        && marks.body.as_ref().is_some_and(|body| !body.is_empty())
+        && !marks.deleted
+}
+
 /// Where a [`Marks`] stood: [`Marks::moved_since`] says which nodes moved
 /// after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,11 +252,14 @@ impl Marks {
 
     /// Every note that has text and is not deleted.
     pub fn notes(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
-        self.nodes.iter().filter(|(node, marks)| {
-            node.as_note().is_some()
-                && marks.body.as_ref().is_some_and(|body| !body.is_empty())
-                && !marks.deleted
-        })
+        self.nodes
+            .iter()
+            .filter(|(node, marks)| is_note(node, marks))
+    }
+
+    /// The note at `node`, when it has text and is not deleted.
+    pub fn note(&self, node: &Address) -> Option<&NodeMarks> {
+        self.nodes.get(node).filter(|marks| is_note(node, marks))
     }
 
     /// Every bookmark the user keeps.

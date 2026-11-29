@@ -40,6 +40,9 @@
 /* The words start on the sheet's edge; a message's bar hangs left of it,
    as rho-gui's gutter did. */
 .chat-thread .sheet { max-width: 128ch; margin: 0 auto; padding: 0 24px 24px 24px; }
+/* Each message the window draws, with the lines under it, is one box
+   measured whole: its last margin inside it. */
+.chat-thread .messages > div { display: flow-root; }
 .message { max-width: 80ch; margin-left: -12px; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
