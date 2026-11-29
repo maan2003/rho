@@ -4,12 +4,14 @@
 
 use anyrender::damage::{PixelRect, RetainedImage};
 use anyrender::{
-    AntiAliasing, ImageRenderer, PaintScene, RenderContext, Scene, WindowHandle, WindowRenderer,
+    AntiAliasing, ImageRenderer, PaintScene, PaintTiming, RenderContext, Scene, ShownTiming,
+    WindowHandle, WindowRenderer,
 };
 use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
 use softbuffer::{Context, Surface};
 use std::collections::VecDeque;
+use std::time::Instant;
 use std::{num::NonZero, sync::Arc};
 
 /// How many presented frames' damage is kept, for buffers this many frames old
@@ -79,6 +81,8 @@ pub struct SoftbufferWindowRenderer<Renderer: ImageRenderer> {
     config: SoftbufferRendererOptions,
     width: u32,
     height: u32,
+    /// What the last render took; `None` when it drew nothing.
+    timing: Option<PaintTiming>,
 }
 
 impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
@@ -96,6 +100,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             config: SoftbufferRendererOptions::default(),
             width: 0,
             height: 0,
+            timing: None,
         }
     }
 
@@ -108,6 +113,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             config: config.into(),
             width: 0,
             height: 0,
+            timing: None,
         }
     }
 
@@ -122,6 +128,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
             config: config.try_into()?,
             width: 0,
             height: 0,
+            timing: None,
         })
     }
 
@@ -139,6 +146,7 @@ impl<Renderer: ImageRenderer> SoftbufferWindowRenderer<Renderer> {
                 .expect("Invalid Softbuffer renderer configuration"),
             width: 0,
             height: 0,
+            timing: None,
         }
     }
 }
@@ -213,12 +221,14 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
     }
 
     fn render<F: FnOnce(&mut Scene)>(&mut self, draw_fn: F) {
+        self.timing = None;
         let RenderState::Active(state) = &mut self.render_state else {
             return;
         };
 
         debug_timer!(timer, feature = "log_frame_times");
 
+        let started = Instant::now();
         let (width, height) = (self.width, self.height);
         let mut scene = Scene::new();
         scene.fill(
@@ -231,14 +241,24 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
         );
         draw_fn(&mut scene);
         timer.record_time("record");
+        let recorded = Instant::now();
 
         let damage = self.image.update(scene, width, height);
         timer.record_time("render");
+        let rasterized = Instant::now();
+        let mut timing = PaintTiming {
+            record: recorded - started,
+            raster: rasterized - recorded,
+            shown: None,
+        };
         // A surface with nothing presented at this size is drawn whole; another already shows
         // the frame where it has no damage
         let damage = match (self.presented.is_empty(), damage.is_empty()) {
             (true, _) => vec![PixelRect::frame(width, height)],
-            (false, true) => return,
+            (false, true) => {
+                self.timing = Some(timing);
+                return;
+            }
             (false, false) => damage,
         };
 
@@ -246,6 +266,7 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
             return;
         };
         timer.record_time("buffer_mut");
+        let buffered = Instant::now();
 
         // The buffer is brought up to date where it is older than this frame: everywhere if it
         // is new or older than the damage kept
@@ -266,6 +287,7 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
             }
         }
         timer.record_time("swizel");
+        let copied = Instant::now();
 
         surface_buffer
             .present_with_damage(
@@ -277,6 +299,21 @@ impl<Renderer: ImageRenderer> WindowRenderer for SoftbufferWindowRenderer<Render
             .unwrap();
         timer.record_time("present");
         timer.print_times("softbuffer: ");
+        timing.shown = Some(ShownTiming {
+            buffer: buffered - rasterized,
+            copy: copied - buffered,
+            present: copied.elapsed(),
+            damage_rects: self.presented[0].len() as u32,
+            damage_pixels: self.presented[0]
+                .iter()
+                .map(|rect| u64::from(rect.width()) * u64::from(rect.height()))
+                .sum(),
+        });
+        self.timing = Some(timing);
+    }
+
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        self.timing
     }
 }
 
