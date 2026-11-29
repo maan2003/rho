@@ -18,6 +18,9 @@ pub type Answers = Rc<dyn Fn(&str) -> Vec<Answer>>;
 pub struct Answer {
     /// What the row says, and what `tab` puts on the line.
     pub text: String,
+    /// More words may follow it on the line, as after a command that
+    /// takes a value or a place: `tab` leaves a space after it.
+    pub more: bool,
     /// The bytes of `text` the typed words matched, drawn `marked`.
     pub marks: Vec<Range<usize>>,
     /// The quiet word on what it is, shown after it.
