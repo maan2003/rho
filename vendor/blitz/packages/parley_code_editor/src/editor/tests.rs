@@ -938,3 +938,63 @@ fn a_block_caret_covers_the_last_letter_of_a_forward_selection() {
         "a bar stays at the end"
     );
 }
+
+#[test]
+fn set_selections_orders_them_and_names_the_primary_among_them() {
+    let (mut editor, mut cx) = editor("0123456789abcdef");
+    // Given out of order, the primary first.
+    editor.set_selections(&mut cx, &[(12, 10), (0, 1), (5, 6)], 0);
+    assert_eq!(editor.selections(), vec![(0, 1), (5, 6), (12, 10)]);
+    assert_eq!(editor.primary(), 2);
+    assert_eq!(editor.caret(), 10);
+}
+
+#[test]
+fn set_selections_merges_overlaps_and_the_primary_goes_with_its_merge() {
+    let (mut editor, mut cx) = editor("0123456789");
+    editor.set_selections(&mut cx, &[(0, 4), (8, 9), (2, 6)], 2);
+    assert_eq!(editor.selections(), vec![(0, 6), (8, 9)]);
+    assert_eq!(editor.primary(), 0);
+}
+
+#[test]
+fn set_selections_clamps_to_the_end() {
+    let (mut editor, mut cx) = editor("abc");
+    editor.set_selections(&mut cx, &[(1, 1), (2, 99)], 1);
+    assert_eq!(editor.selections(), vec![(1, 1), (2, 3)]);
+}
+
+#[test]
+fn typing_at_several_carets_keeps_the_primary_one() {
+    let (mut editor, mut cx) = editor("a\nb\nc");
+    editor.set_selections(&mut cx, &[(0, 0), (2, 2), (4, 4)], 1);
+    type_text(&mut editor, &mut cx, "xy");
+    assert_eq!(editor.text(), "xya\nxyb\nxyc");
+    assert_eq!(editor.selections(), vec![(2, 2), (6, 6), (10, 10)]);
+    // Without keeping it, editor-core makes the last caret primary.
+    assert_eq!(editor.primary(), 1);
+    assert_eq!(editor.caret(), 6);
+    key(&mut editor, &mut cx, Key::Backspace, Modifiers::default());
+    assert_eq!(editor.text(), "xa\nxb\nxc");
+    assert_eq!(editor.primary(), 1);
+}
+
+#[test]
+fn moving_several_carets_keeps_the_primary_one() {
+    let (mut editor, mut cx) = editor("abc\ndef");
+    editor.set_selections(&mut cx, &[(0, 0), (4, 4)], 0);
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    assert_eq!(editor.selections(), vec![(1, 1), (5, 5)]);
+    assert_eq!(editor.primary(), 0);
+    assert_eq!(editor.caret(), 1);
+}
+
+#[test]
+fn replacing_keeps_the_primary_selection() {
+    let (mut editor, mut cx) = editor("one two three");
+    editor.set_selections(&mut cx, &[(0, 3), (4, 7), (8, 13)], 0);
+    editor.replace(&mut cx, &[(4..7, "2")]);
+    assert_eq!(editor.text(), "one 2 three");
+    assert_eq!(editor.primary(), 0);
+    assert_eq!(editor.caret(), 3);
+}
