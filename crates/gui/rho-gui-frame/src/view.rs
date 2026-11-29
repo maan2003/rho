@@ -442,6 +442,122 @@ mod tests {
         });
     }
 
+    /// A visit brings a place to the front without repeating it, so
+    /// flipping between two places never grows the order: there is no
+    /// stack to pile up.
+    #[test]
+    fn a_visit_brings_a_place_to_the_front_without_repeating_it() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let [first, b, c] = ["a", "b", "c"].map(|key| Address::new("blank", key));
+        dom.in_runtime(|| {
+            frame.open(b.clone());
+            frame.open(c.clone());
+            frame.open(b.clone());
+            assert_eq!(frame.recent(), [b.clone(), c.clone(), first.clone()]);
+            for step in 0..1_000 {
+                frame.open(if step % 2 == 0 { c.clone() } else { b.clone() });
+            }
+            assert_eq!(frame.recent(), [b.clone(), c.clone(), first.clone()]);
+        });
+    }
+
+    /// Closing what is in view hands the front to the place visited
+    /// before it, which is not necessarily the one opened before it; a
+    /// place behind can close too, and with nothing left the desk is.
+    #[test]
+    fn closing_returns_to_the_previous_visit() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let [first, b, c, d] = ["a", "b", "c", "d"].map(|key| Address::new("blank", key));
+        let desk = Address::new(crate::DESK, "");
+        dom.in_runtime(|| {
+            for address in [&b, &c, &b, &d] {
+                frame.open(address.clone());
+            }
+            frame.close();
+            assert_eq!(frame.here(), Some(b.clone()));
+            frame.close_place(&c);
+            assert_eq!(frame.recent(), [b.clone(), first.clone()]);
+            frame.close();
+            frame.close();
+            assert_eq!(frame.recent(), [desk.clone()]);
+            frame.close();
+            assert_eq!(frame.recent(), [desk.clone()], "the desk stays");
+        });
+    }
+
+    /// Coming back to a place brings its screen back as it was left, the
+    /// same hold; a place closed and opened again is a fresh screen.
+    #[test]
+    fn bringing_a_place_back_keeps_its_screen() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let [transcript, page] = ["transcript", "page"].map(|key| Address::new("blank", key));
+        let serial = |address: &Address| frame.here_of(address).map(|here| here.serial);
+        dom.in_runtime(|| frame.open(transcript.clone()));
+        dom.render_immediate_to_vec();
+        let kept = dom.in_runtime(|| serial(&transcript)).expect("a hold");
+        dom.in_runtime(|| {
+            frame.open(page.clone());
+            frame.open(transcript.clone());
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(frame.recent()[..2], [transcript.clone(), page.clone()]);
+            assert_eq!(serial(&transcript), Some(kept));
+            frame.close();
+            frame.open(transcript.clone());
+        });
+        dom.render_immediate_to_vec();
+        let fresh = dom.in_runtime(|| serial(&transcript)).expect("a hold");
+        assert_ne!(fresh, kept);
+    }
+
+    /// A remembered place ages from right behind the screen in view like
+    /// any other; remembering the screen in view moves nothing.
+    #[test]
+    fn a_remembered_place_ages_like_any_other() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let [first, thread, idea, page, term] =
+            ["a", "thread", "idea", "page", "term"].map(|key| Address::new("blank", key));
+        dom.in_runtime(|| {
+            frame.open(thread.clone());
+            frame.remember(idea.clone());
+            frame.open(page.clone());
+            frame.open(term.clone());
+            assert_eq!(
+                frame.recent(),
+                [
+                    term.clone(),
+                    page.clone(),
+                    thread.clone(),
+                    idea.clone(),
+                    first.clone()
+                ]
+            );
+            frame.remember(thread.clone());
+            assert_eq!(
+                frame.recent(),
+                [
+                    term.clone(),
+                    thread.clone(),
+                    page.clone(),
+                    idea.clone(),
+                    first.clone()
+                ]
+            );
+            let before = frame.recent();
+            frame.remember(term.clone());
+            assert_eq!(frame.recent(), before);
+        });
+    }
+
     /// `show messages` lists what the echo line said, newest first, a line
     /// each and the first of several, and typing narrows them; it keeps the
     /// last hundred.
