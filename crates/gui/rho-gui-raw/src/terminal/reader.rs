@@ -135,12 +135,8 @@ mod tests {
         };
         let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
         let lines = painted_lines(&reading, colors);
-        let ranges = |line: usize| -> Vec<_> {
-            lines[line]
-                .iter()
-                .map(|span| span.range.clone())
-                .collect()
-        };
+        let ranges =
+            |line: usize| -> Vec<_> { lines[line].iter().map(|span| span.range.clone()).collect() };
         // "b" in the first line, "ef" in the second at 2..4, "g" bold.
         assert_eq!(ranges(0), vec![1..2]);
         assert_eq!(ranges(1), vec![2..4]);
