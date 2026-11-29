@@ -154,7 +154,7 @@ does:
 - read (`NOR`): standard `window.Screen` keys (`space` leader for `f` places / `u` undo, `space-j` / `ctrl-j`, `tab`, `q`, `:`) plus scrollback (`j`, `k`, `ctrl-d`, `ctrl-u`, `gg`, `G`), search (`/`, `?`, `n`, `N`), and copy (`y`); `i` or `a` returns to typing
 - scroll with the wheel: move back through old lines, or send the wheel to the program when it asks for it
 
-Closing a terminal's screen leaves it running on the host. While it connects, the screen reads `connecting to term 0 of …`, and `q` still closes it. A terminal open on two devices is the same terminal; it takes the size of the window the user types in.
+Opening a terminal types in it (`INS`); one the window restores at start shows in `NOR`, so keys typed after a restart reach no shell. Closing a terminal's screen leaves it running on the host. While it connects, the screen reads `connecting to term 0 of …`, and `q` still closes it. A terminal open on two devices is the same terminal; it takes the size of the window the user types in.
 
 ## concept Desktop
 purpose: let the user see and use a graphical app that a workset runs, such as a browser or the rho window itself.
@@ -169,7 +169,7 @@ does:
 - copy `y`, while drawing: put the picture, with its lines, on the clipboard; the bottom line reads `Annotation copied`
 - back to live `escape` or `ctrl-g`, while drawing, or `back to live` from `window.Commands`: drop the lines and show the app live again
 
-Only a host reached over the network shows a desktop. From a host on this machine, the screen says that the live view needs a host reached over the network. When the window loses the keyboard, every key and button held on the desktop is let go.
+Opening a desktop makes it live (`INS`); one the window restores at start shows in `NOR`. Only a host reached over the network shows a desktop. From a host on this machine, the screen says that the live view needs a host reached over the network. When the window loses the keyboard, every key and button held on the desktop is let go.
 
 ## screen Transcript
 answers: what happened in this workset, and on what brief?

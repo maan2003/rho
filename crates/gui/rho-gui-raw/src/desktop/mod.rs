@@ -2,11 +2,12 @@
 //! picture of a Wayland desktop the host runs, fitted into the window
 //! below the top row, with the user's keys, clicks and wheel sent back.
 //!
-//! It opens live (`INS`): every key the frame passes goes to the app by
-//! its physical position ([`keys`]), and the physical `escape` reaches the
-//! app as its `escape`. In `NOR` the window's keys work, the app goes on
-//! live but hears no keys, and `i` gives it the keys again; a click on
-//! the app does too.
+//! Opened by the user it is live (`INS`); restored at start it is not
+//! ([`crate::place::use_live_when_opened`]). Live, every key the frame passes
+//! goes to the app by its physical position ([`keys`]), and the physical
+//! `escape` reaches the app as its `escape`. In `NOR` the window's keys work,
+//! the app goes on live but hears no keys, and `i` gives it the keys again; a
+//! click on the app does too.
 //!
 //! The picture comes over the host's media transport, so only a host
 //! reached over the network shows one. The screen dials when it mounts
@@ -223,7 +224,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the picture changes: the view paints again.
     let generation = use_signal(|| 0u64);
-    let mut mode = use_here().mode;
+    let mode = use_here().mode;
     let heading = title.unwrap_or_else(|| format!("{agent} · desktop {name}"));
     // The clipboard, for a drawing's picture.
     let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
@@ -344,13 +345,8 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         Feed::Host(_) | Feed::Made(_) => {}
     }
 
-    // An explicit open is to use the app: live once the view is open.
-    let open = use_memo(move || matches!(*state.read(), State::Open { .. }));
-    use_effect(move || {
-        if here.shown() && open() {
-            mode.set(Mode::Insert);
-        }
-    });
+    let attached = use_memo(move || matches!(*state.read(), State::Open { .. }));
+    crate::place::use_live_when_opened(here, attached);
     // Live again, a drawing is dropped.
     use_effect(move || {
         if mode() == Mode::Insert
