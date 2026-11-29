@@ -54,7 +54,8 @@ impl Nor {
         self
     }
 
-    /// Presses each key of `keys`: a letter, or `<esc>`, `<ret>`,
+    /// Presses each key of `keys`: a letter, or `<esc>`, `<ret>`, `<bs>`,
+    /// `<ins>`,
     /// `<A-x>` (alt) and `<C-x>` (ctrl). Returns the last answer.
     fn press(&mut self, keys: &str) -> NormalKey {
         let mut answer = NormalKey::Passed;
@@ -67,6 +68,8 @@ impl Nor {
                     let (key, mods) = match name {
                         "esc" => (Key::Named(NamedKey::Escape), Modifiers::empty()),
                         "ret" => (Key::Named(NamedKey::Enter), Modifiers::empty()),
+                        "bs" => (Key::Named(NamedKey::Backspace), Modifiers::empty()),
+                        "ins" => (Key::Named(NamedKey::Insert), Modifiers::empty()),
                         _ => {
                             let (mods, letter) = name.split_at(2);
                             let mods = match mods {
@@ -1227,4 +1230,59 @@ fn alt_period_finds_the_last_letter_found_again_and_goes_there() {
     assert_eq!(nor.selected(), (4, 3));
     nor.press("v<A-.>");
     assert_eq!(nor.selected(), (4, 1));
+}
+
+#[test]
+fn rho_gui_s_vim_motions_go_to_a_point_as_its_helix_mode_collapsed_them() {
+    // `)` and `(`: sentences, a count of them.
+    let mut nor = nor("One. Two. Three.").at(1, 1);
+    nor.press(")");
+    assert_eq!(nor.selected(), (5, 5));
+    nor.press("2(");
+    assert_eq!(nor.selected(), (0, 0));
+    // `+`, `enter`, `ctrl-m` and `-`: the first letter of the line below
+    // or above, not the column.
+    let mut nor = self::nor("ab\n  cd\n ef").at(1, 1);
+    nor.press("+");
+    assert_eq!(nor.selected(), (5, 5));
+    nor.press("<ret>");
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("2-");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("<C-m>");
+    assert_eq!(nor.selected(), (5, 5));
+    // `backspace` back a letter, as `h` goes.
+    nor.press("<bs><bs>");
+    assert_eq!(nor.selected(), (3, 3));
+    // `|`: a column counted from 1; `g_` the last letter not a space.
+    let mut nor = self::nor("abcd  \nef").at(3, 3);
+    nor.press("2|");
+    assert_eq!(nor.selected(), (1, 1));
+    nor.press("|");
+    assert_eq!(nor.selected(), (0, 0), "no count: the first column");
+    nor.press("g_");
+    assert_eq!(nor.selected(), (3, 3));
+    nor.press("2g_");
+    assert_eq!(nor.selected(), (8, 8), "a count: lines below");
+    // `gE`: back to the end of the WORD before.
+    let mut nor = self::nor("a-b cd").at(5, 5);
+    nor.press("gE");
+    assert_eq!(nor.selected(), (2, 2));
+    // A count then `%`: that far through the lines; `%` alone all.
+    let mut nor = self::nor("a\nb\nc\nd").at(0, 0);
+    nor.press("75%");
+    assert_eq!(nor.selected(), (4, 4));
+    nor.press("%");
+    assert_eq!(nor.selected(), (0, 6));
+}
+
+#[test]
+fn insert_and_gj_gk_are_i_j_and_k() {
+    let mut nor = nor("ab\ncd").at(1, 1);
+    assert_eq!(nor.press("gj"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (4, 4));
+    nor.press("gk");
+    assert_eq!(nor.selected(), (1, 1));
+    assert_eq!(nor.press("<ins>"), NormalKey::Insert);
+    assert_eq!(nor.core.editor.caret(), 1, "before the letter, as `i`");
 }
