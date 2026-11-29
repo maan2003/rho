@@ -341,3 +341,23 @@ parley_engine = { path = "../parley/parley_engine" }
 # block formatting context seeded with exclusions.
 taffy = { path = "../taffy" }
 
+# Rho vendors AnyRender next to Blitz, whose window renderers report what a
+# frame's paint took (`PaintTiming`).
+anyrender = { path = "../anyrender/crates/anyrender" }
+anyrender_serialize = { path = "../anyrender/crates/anyrender_serialize" }
+anyrender_skia = { path = "../anyrender/crates/anyrender_skia" }
+anyrender_svg = { path = "../anyrender/crates/anyrender_svg" }
+anyrender_tiny_skia = { path = "../anyrender/crates/anyrender_tiny_skia" }
+anyrender_vello = { path = "../anyrender/crates/anyrender_vello" }
+anyrender_vello_cpu = { path = "../anyrender/crates/anyrender_vello_cpu" }
+anyrender_vello_gpu = { path = "../anyrender/crates/anyrender_vello_gpu" }
+wgpu_context = { path = "../anyrender/crates/wgpu_context" }
+
+# Rho vendors Vello's sparse-strips renderers and glyph cache, which AnyRender
+# paints through.
+glifo = { path = "../vello/glifo" }
+vello_common = { path = "../vello/vello_common" }
+vello_cpu = { path = "../vello/vello_cpu" }
+vello_gpu = { path = "../vello/vello_gpu" }
+vello_gpu_shaders = { path = "../vello/vello_gpu_shaders" }
+
