@@ -482,13 +482,9 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             return;
         }
         timer.record_time("present");
-
-        render_surface
-            .device()
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-
-        timer.record_time("wait");
+        // The frame is not waited for: the GPU draws it while the thread goes
+        // on, the surface's frame latency paces the next one, and the submit
+        // has already freed what earlier frames finished with.
         timer.print_times("vello_gpu: ");
 
         // Empty the Vello scene (memory optimisation)
