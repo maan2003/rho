@@ -335,7 +335,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
                     div { class: "input",
                         onmounted: move |event| scroller.item("input".to_owned(), event.data()),
                         span { class: "shell-prompt", "{prompt}" }
-                        Editor { editor, caret: typing, class: "line-editor" }
+                        Editor { editor, caret: typing || at.is_none(), class: "line-editor" }
                     }
                 }
             }

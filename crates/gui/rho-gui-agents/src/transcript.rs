@@ -31,7 +31,7 @@ use rho_gui_frame::{
 use rho_gui_reading::{Left, Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
-use crate::model::Model;
+use crate::model::{Model, Reread};
 use crate::naming::Names;
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
 use crate::visualization::{self, Piece, Visualization};
@@ -178,7 +178,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
         match steps::mail_block(blocks, mail) {
             Some(block) => Some(lines::at_block(&steps, block)),
-            None if landing.read => Some(None),
+            None if landing.reread == Reread::Read => Some(None),
             None => None,
         }
     });

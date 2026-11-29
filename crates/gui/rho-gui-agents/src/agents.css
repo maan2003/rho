@@ -3,11 +3,14 @@
 .agents-title {
   position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
   left: max(24px, calc(50% - 64ch)); right: calc(50% + 117px);
+  display: flex; gap: 12px;
   overflow: hidden; white-space: nowrap; font-size: 15.5px;
 }
-.agents-title .title { color: var(--title); }
-.agents-title .context { color: var(--quiet); margin-left: 1.5ch; display: inline-block; }
-.agents-title .marker { margin-left: 1.3ch; display: inline-block; color: var(--quiet); }
+/* The title gives way first; what it is about and its marker stay whole
+   (rho-notes' sheet.rs top_line). */
+.agents-title .title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--title); }
+.agents-title .context { flex: none; color: var(--quiet); }
+.agents-title .marker { flex: none; color: var(--quiet); }
 .agents-title .marker.failed { color: var(--failed); }
 .agents-title .marker.attention { color: var(--attention, oklch(79.5% 0.145 78)); }
 .agents-scroll {
@@ -60,9 +63,15 @@
 .agents-ask { padding-bottom: var(--row); }
 .agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
 .agents-ask .hint { color: var(--quiet); }
+/* The shell is a window-wide buffer below the top row, as gpui's shell
+   editor: its words start past a compact gutter of half a column, and its
+   empty transcript keeps a row above the prompt. */
+.agents-shell .agents-scroll { top: var(--top-row); }
+.agents-shell .agents-column { width: auto; margin: 0; padding: 0 0.5ch 48px 0.5ch; }
+.agents-shell .agents-column > .input:first-child { margin-top: var(--row); }
 .agents-shell .out { white-space: pre-wrap; }
 .agents-shell .ran { color: var(--marked); }
 .agents-shell .note { color: var(--quiet); }
 .agents-shell .input { display: flex; }
 .agents-shell .shell-prompt { color: oklch(74.0% 0.130 145); white-space: pre; }
-.agents-shell .line-editor { flex: 1; color: var(--marked); }
+.agents-shell .line-editor { flex: 1; color: var(--marked); caret-color: var(--title); }
