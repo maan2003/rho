@@ -2,6 +2,9 @@
    its heading (the frame's `Heading`) at top-left beside the notch. */
 .raw { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--reading-surface); }
 .raw-place { color: var(--quiet); }
+/* Typed into, a terminal shows no text of the window's: its heading is in
+   the size rho-gui's chrome line was (Zed's single-line 0.875rem). */
+.raw-typing .frame-heading { font-size: 14px; }
 .raw-surface { position: absolute; top: var(--top-row); left: 0; right: 0; bottom: 0; overflow: hidden; }
 .raw-guest { display: block; width: 100%; height: 100%; }
 /* A terminal in NOR: its copy, in its own face and colours, 5 px in from

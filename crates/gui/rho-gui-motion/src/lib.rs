@@ -1,10 +1,12 @@
 //! Where Helix's keys move and what they select, over any text made of
 //! letters in blocks: the reader's laid-out page, where a block is an
 //! inline root and a letter a drawn grapheme, and the editor's text,
-//! one block of characters ([`Letters`] for `str`).
+//! one block of graphemes ([`Letters`] for `str`).
 //!
 //! A selection runs from its anchor through its head, both letters
 //! included, as Helix's does.
+
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
 /// Text the keys move over: letters in order, grouped in blocks that a
 /// word never crosses.
@@ -29,18 +31,21 @@ pub trait Letters {
     fn letter(&self, at: Self::At, offset: usize) -> Self::At;
 }
 
-/// The editor's text: one block, a letter a character, each where its
+/// The editor's text: one block, a letter a grapheme, each where its
 /// first byte is.
 impl Letters for str {
     type At = usize;
 
     fn next(&self, at: usize) -> Option<usize> {
-        let next = at + self[at..].chars().next()?.len_utf8();
+        let next = letter_end(self, at);
         (next < self.len()).then_some(next)
     }
 
     fn previous(&self, at: usize) -> Option<usize> {
-        self[..at].char_indices().next_back().map(|(i, _)| i)
+        GraphemeCursor::new(at, self.len(), true)
+            .prev_boundary(self, 0)
+            .ok()
+            .flatten()
     }
 
     fn block(&self, at: usize) -> (&str, usize) {
@@ -56,8 +61,18 @@ impl Letters for str {
         while !self.is_char_boundary(offset) {
             offset -= 1;
         }
-        offset
+        let mut cursor = GraphemeCursor::new(offset, self.len(), true);
+        match cursor.is_boundary(self, 0) {
+            Ok(true) => offset,
+            _ => cursor.prev_boundary(self, 0).ok().flatten().unwrap_or(0),
+        }
     }
+}
+
+/// Where the letter of `text` at `at` ends: the byte after it, or `at`
+/// at the end.
+pub fn letter_end(text: &str, at: usize) -> usize {
+    at + text[at..].graphemes(true).next().map_or(0, str::len)
 }
 
 /// The selection: from `anchor` through `head`, both letters included.

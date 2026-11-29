@@ -1,5 +1,5 @@
 //! The motions over plain text, as the editor moves: one block, a
-//! character a letter, hard breaks in it. The reader's page runs them
+//! grapheme a letter, hard breaks in it. The reader's page runs them
 //! over its own letters in its tests.
 
 use super::*;
@@ -9,7 +9,7 @@ fn sel(anchor: usize, head: usize) -> Selection<usize> {
 }
 
 #[test]
-fn letters_are_characters_and_a_letter_holds_each_of_its_bytes() {
+fn letters_are_graphemes_and_a_letter_holds_each_of_its_bytes() {
     let text = "aéb";
     assert_eq!(text.next(0), Some(1));
     assert_eq!(text.next(1), Some(3));
@@ -19,6 +19,15 @@ fn letters_are_characters_and_a_letter_holds_each_of_its_bytes() {
     // The second byte of `é` is in its letter; past the end, the last.
     assert_eq!(text.letter(0, 2), 1);
     assert_eq!(text.letter(0, 9), 3);
+    // An e with its accent apart is one letter of three bytes, as is a
+    // flag of two characters.
+    let text = "ae\u{301}\u{1F1EB}\u{1F1F7}b";
+    assert_eq!(text.next(1), Some(4));
+    assert_eq!(text.next(4), Some(12));
+    assert_eq!(text.previous(12), Some(4));
+    assert_eq!(text.letter(0, 3), 1, "the accent is in the e's letter");
+    assert_eq!(text.letter(0, 9), 4, "inside the flag");
+    assert_eq!(letter_end(text, 4), 12);
 }
 
 #[test]

@@ -235,6 +235,13 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         let mut capture_end_event = None;
         let mut hover_node_id = doc.hover_node_id;
         let focussed_node_id = doc.focus_node_id;
+        // A widget waiting on the clipboard takes a paste before the focused node
+        #[cfg(feature = "custom-widget")]
+        let paste_node_id = matches!(event, UiEvent::Paste(_))
+            .then(|| doc.paste_awaiting_node_id())
+            .flatten();
+        #[cfg(not(feature = "custom-widget"))]
+        let paste_node_id = None;
         let mut drag_target = None;
         let prev_hover = doc.hover_state();
         drop(doc);
@@ -336,7 +343,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::KeyUp(_) => focussed_node_id,
             UiEvent::KeyDown(_) => focussed_node_id,
             UiEvent::Ime(_) => focussed_node_id,
-            UiEvent::Paste(_) => focussed_node_id,
+            UiEvent::Paste(_) => paste_node_id.or(focussed_node_id),
             UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
             UiEvent::DragOver(_) => drag_target,
             UiEvent::DragLeave(_) => drag_target,
@@ -386,7 +393,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             )),
             UiEvent::Paste(text) => {
                 let mut doc = self.doc.inner_mut();
-                // A focused custom widget takes the clipboard text itself
+                // A focused (or waiting) custom widget takes the clipboard text itself
                 #[cfg(feature = "custom-widget")]
                 if let Some(widget_data) = doc
                     .get_node_mut(target)
