@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
@@ -126,7 +127,7 @@ impl Widget for View {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let started = Instant::now();
         let mut scene = Scene::new();
         let place = Rect::new(0.0, 0.0, width as f64, height as f64);
@@ -143,7 +144,7 @@ impl Widget for View {
         let (pixels, strokes) = match (&live.drawing, &live.picture) {
             (Some(drawing), _) => (&drawing.frozen, drawing.strokes.as_slice()),
             (None, Some(picture)) => (&picture.pixels, &[][..]),
-            (None, None) => return scene,
+            (None, None) => return Arc::new(scene),
         };
         let size = (pixels.width, pixels.height);
         let rect = fit((width as f64, height as f64), size);
@@ -170,7 +171,7 @@ impl Widget for View {
             picture.presented();
         }
         self.paint_times.record(started.elapsed());
-        scene
+        Arc::new(scene)
     }
 
     /// The wheel goes to the desktop.

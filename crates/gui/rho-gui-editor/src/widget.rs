@@ -408,7 +408,7 @@ impl Widget for EditorWidget {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let mut core = self.core.borrow_mut();
         core.apply_look(Look::of(styles));
         let size = Size::new(width as f64 / scale, height as f64 / scale);
@@ -433,7 +433,7 @@ impl Widget for EditorWidget {
         let mut scene = Scene::new();
         let Core { editor, cx, .. } = &mut *core;
         editor.paint(cx, &mut scene, Affine::scale(scale), &DocumentInk(ink));
-        scene
+        Arc::new(scene)
     }
 }
 

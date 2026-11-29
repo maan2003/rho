@@ -38,8 +38,9 @@ pub struct IslandFrame {
     /// Counts frames; [`IslandControl::activate`] names the frame whose
     /// targets it means.
     pub generation: u64,
-    /// The island painted at the size it was last given, in device px.
-    pub scene: Scene,
+    /// The island painted at the size it was last given, in device px:
+    /// shared, so the window draws it on every paint without copying it.
+    pub scene: Arc<Scene>,
     /// The island's content height in CSS px: how tall its element is.
     pub height: f32,
     pub targets: Vec<IslandTarget>,
@@ -345,7 +346,7 @@ impl Worker {
                 0,
                 0,
             );
-            (scene, height)
+            (Arc::new(scene), height)
         };
         self.targets = island_targets(&mut self.document);
         let focused = focused_target(&mut self.document).map(|target| target.action);

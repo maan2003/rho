@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene as _, Scene};
@@ -168,7 +169,7 @@ impl Widget for Grid {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let started = Instant::now();
         let mut scene = Scene::new();
         let mut live = self.live.borrow_mut();
@@ -206,7 +207,7 @@ impl Widget for Grid {
             }
         });
         live.paint_times.record(started.elapsed());
-        scene
+        Arc::new(scene)
     }
 }
 

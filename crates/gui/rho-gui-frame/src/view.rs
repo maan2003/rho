@@ -464,6 +464,11 @@ mod tests {
     };
 
     thread_local! {
+        /// How often `Blank` was asked what it finds.
+        static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The pieces `Blank` has left to hand on, and has handed on.
+        static PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static HANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Where `stop blank` ran, each time it did, and the card there.
         static STOPPED: std::cell::RefCell<Vec<(Option<Address>, crate::CardHere)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -483,23 +488,42 @@ mod tests {
             }
         }
 
+        /// `blank:clock` and `blank:bare`; and while `PIECES` are left,
+        /// one `blank:piece-N` at a time, a tenth of a millisecond each.
         fn find(&self) -> crate::Finds {
+            ASKED.set(ASKED.get() + 1);
+            let found = |key: &str, title: &str, description: &str| {
+                Rc::new(crate::Found {
+                    address: Address::new("blank", key),
+                    title: title.to_owned(),
+                    description: description.to_owned(),
+                    thread: None,
+                    recency: 0,
+                    also: Vec::new(),
+                })
+            };
+            let left = PIECES.get();
+            if left > 0 {
+                PIECES.set(left - 1);
+                HANDED.set(HANDED.get() + 1);
+                std::thread::sleep(std::time::Duration::from_micros(100));
+                let n = HANDED.get();
+                return crate::Finds::Part {
+                    listed: vec![found(&format!("piece-{n}"), &format!("Piece {n}"), "")],
+                    gone: Vec::new(),
+                    new: left - 1,
+                };
+            }
             crate::Finds::Every(
                 [
-                    ("clock", "Flaky clock test", "tide"),
-                    ("bare", "Bare room", ""),
+                    found("clock", "Flaky clock test", "tide"),
+                    found("bare", "Bare room", ""),
                 ]
                 .into_iter()
-                .map(|(key, title, description)| {
-                    Rc::new(crate::Found {
-                        address: Address::new("blank", key),
-                        title: title.to_owned(),
-                        description: description.to_owned(),
-                        thread: None,
-                        recency: 0,
-                        also: Vec::new(),
-                    })
-                })
+                .chain(
+                    (1..=HANDED.get())
+                        .map(|n| found(&format!("piece-{n}"), &format!("Piece {n}"), "")),
+                )
                 .collect(),
             )
         }
@@ -1376,5 +1400,79 @@ mod tests {
             frame.take(&press(Key::Named(NamedKey::Escape)));
             assert!(!frame.is_asking());
         });
+    }
+
+    /// `:` lists the places only once words after a command that takes
+    /// one ask for them: a `:` with none never waits on the listing.
+    #[test]
+    fn colon_lists_the_places_only_once_words_name_one() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let answers = |dom: &VirtualDom, line: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                (frame.asking().expect(": asks").prompt.answers)(line)
+            })
+        };
+        let asked = ASKED.get();
+        dom.in_scope(ScopeId::APP, || frame.commands_prompt("stop blank"));
+        assert_eq!(answers(&dom, "stop blank")[0].text, "stop blank");
+        assert_eq!(
+            ASKED.get(),
+            asked,
+            "no words name a place: nothing is listed"
+        );
+        let _ = answers(&dom, "stop blank clock");
+        assert_eq!(
+            ASKED.get(),
+            asked + 1,
+            "words name a place: the places are listed"
+        );
+    }
+
+    /// A long listing is taken in while the window is idle, in slices
+    /// rather than at once, so that opening `:` with a place in it asks
+    /// only for what moved since.
+    #[test]
+    fn a_long_listing_is_taken_in_while_idle() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let idle = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        PIECES.set(50);
+        dom.in_scope(ScopeId::APP, || frame.places_moved());
+        idle(&mut dom);
+        let first = HANDED.get();
+        assert!(first >= 1 && first < 50, "one slice took {first} pieces");
+        for _ in 0..500 {
+            if PIECES.get() == 0 {
+                break;
+            }
+            idle(&mut dom);
+        }
+        assert_eq!(PIECES.get(), 0, "every piece is taken while idle");
+        idle(&mut dom);
+        let asked = ASKED.get();
+        dom.in_scope(ScopeId::APP, || {
+            frame.commands_prompt("stop blank piece 50")
+        });
+        let mut found = Vec::new();
+        for _ in 0..20 {
+            found = dom.in_scope(ScopeId::APP, || {
+                (frame.asking().expect(": asks").prompt.answers)("stop blank piece 50")
+            });
+            if !found.is_empty() {
+                break;
+            }
+            idle(&mut dom);
+        }
+        assert_eq!(found[0].word, "Piece 50");
+        assert_eq!(ASKED.get(), asked + 1, "the open asks once, for what moved");
     }
 }

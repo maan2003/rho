@@ -274,7 +274,7 @@ impl Widget for IslandWidget {
         width: u32,
         _height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let mut shared = self.shared.borrow_mut();
         let size = (width, scale as f32);
         if shared.size != size {

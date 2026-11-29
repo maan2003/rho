@@ -580,7 +580,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         }
 
         #[cfg(feature = "custom-widget")]
-        let custom_widget_scene = self.custom_widget_scenes.get(&(self.dom.id(), node_id));
+        let custom_widget_scene = self
+            .custom_widget_scenes
+            .get(&(self.dom.id(), node_id))
+            .map(|scene| &**scene);
         #[cfg(not(feature = "custom-widget"))]
         let custom_widget_scene = None;
 
@@ -1830,8 +1833,7 @@ impl ElementCx<'_, '_> {
             let Point { x, y } = self.frame.content_box().origin();
             let transform = self.transform.then_translate(Vec2 { x, y });
 
-            // TODO: eliminate clone
-            scene.append_scene(widget_scene.clone(), transform);
+            widget_scene.replay(scene, transform);
         }
     }
 

@@ -1,5 +1,6 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: MIT
+use std::sync::Arc;
 use crate::Color;
 use anyrender::{AntiAliasing, PaintRef, PaintScene, ResourceId};
 use blitz_dom::Widget;
@@ -53,7 +54,7 @@ impl Widget for DemoWidget {
         width: u32,
         height: u32,
         _scale: f64,
-    ) -> anyrender::Scene {
+    ) -> Arc<anyrender::Scene> {
         let mut scene = anyrender::Scene::new();
 
         // if matches!(self.state, DemoRendererState::Suspended) {
@@ -77,7 +78,7 @@ impl Widget for DemoWidget {
             println!("WARNING: render returned None");
         }
 
-        scene
+        Arc::new(scene)
     }
 }
 

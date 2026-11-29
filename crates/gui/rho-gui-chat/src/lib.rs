@@ -28,6 +28,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
 use dioxus_native::prelude::*;
@@ -75,20 +76,22 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
             let _ = folded.send(read);
         })
         .expect("a thread to fold the mail on");
+    let rows = Rc::new(RefCell::new(Rows::default()));
+    let pumped = rows.clone();
     spawn(async move {
         let Ok(logs) = logs.await else {
             return;
         };
         let mut held = mailbox;
         held.write().read_in(logs);
-        pump(mailbox, events).await;
+        pump(frame, mailbox, &pumped, events).await;
     });
     spawn(tell(frame, mailbox));
     Rc::new(Chat {
         mailbox,
         wanted,
         frame,
-        rows: RefCell::default(),
+        rows,
     })
 }
 
@@ -97,7 +100,7 @@ struct Chat {
     wanted: idea::Wanted,
     frame: Frame,
     /// The rows `Places` listed last.
-    rows: RefCell<Rows>,
+    rows: Rc<RefCell<Rows>>,
 }
 
 /// Says what came of what the user sent, whichever system sent it: an
@@ -388,22 +391,33 @@ impl System for Chat {
 
 /// Every thread and project `Places` lists, as rho-gui listed them: a
 /// thread with its status words and where it is, a project with where
-/// and how its agents work. `tide@lab` finds what shows as `tide`.
+/// and how its agents work. `tide@lab` finds what shows as `tide`. While
+/// every row is made anew, each call makes the rows it can in [`PIECE`]
+/// and says more are to come ([`Finds::Part`]).
 fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
     let hosts = mailbox.hosts();
-    let projects = held_projects(mailbox, &hosts);
-    let reread = hosts.iter().any(|(host, _)| {
-        mailbox
-            .chat(*host)
-            .zip(rows.hosts.get(host))
-            .is_some_and(|(chat, kept)| chat.head < kept.head)
-    });
-    let every = reread || rows.projects.as_ref() != Some(&projects);
-    if every {
-        *rows = Rows {
-            projects: Some(projects),
-            ..Rows::default()
-        };
+    let mut gone: Vec<Address> = Vec::new();
+    if let Some(projects) = rows.anew_wanted(mailbox, &hosts) {
+        rows.projects = Some(projects);
+        let held: HashSet<EndpointId> = hosts.iter().map(|(host, _)| *host).collect();
+        rows.hosts.retain(|host, kept| {
+            let stays = held.contains(host);
+            if !stays {
+                gone.extend(kept.all().map(|id| {
+                    ThreadId {
+                        host: *host,
+                        message: id,
+                    }
+                    .address()
+                }));
+            }
+            stays
+        });
+        for (host, kept) in &mut rows.hosts {
+            if let Some(chat) = mailbox.chat(*host) {
+                kept.anew(chat);
+            }
+        }
     }
     let names = ProjectNames::new(
         hosts
@@ -427,28 +441,42 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
         .map(Rc::new)
         .collect();
     let ideas: HashSet<Address> = listed.iter().map(|idea| idea.address.clone()).collect();
-    let mut gone: Vec<Address> = rows.ideas.difference(&ideas).cloned().collect();
+    gone.extend(rows.ideas.difference(&ideas).cloned());
     rows.ideas = ideas;
+    let until = Instant::now() + PIECE;
+    let mut more = false;
     for (host, alias) in &hosts {
         let Some(chat) = mailbox.chat(*host) else {
             continue;
         };
-        match rows.hosts.entry(*host) {
-            Entry::Occupied(kept) => {
-                kept.into_mut()
-                    .moved(&names, chat, *host, alias, &mut listed, &mut gone)
-            }
-            Entry::Vacant(new) => {
-                new.insert(HostRows::default())
-                    .every(&names, chat, *host, alias, &mut listed)
-            }
+        let kept = rows.hosts.entry(*host).or_insert_with(|| {
+            let mut new = HostRows::default();
+            new.anew(chat);
+            new
+        });
+        more |= kept.make(&names, chat, *host, alias, until, &mut listed, &mut gone);
+    }
+    if more {
+        let new = rows.hosts.values().map(HostRows::new).sum();
+        return Finds::Part { listed, gone, new };
+    }
+    for (host, alias) in &hosts {
+        if let Some(chat) = mailbox.chat(*host)
+            && let Some(kept) = rows.hosts.get_mut(host)
+        {
+            kept.moved(&names, chat, *host, alias, &mut listed, &mut gone);
         }
     }
-    match every {
-        true => Finds::Every(listed),
-        false => Finds::Moved { listed, gone },
-    }
+    Finds::Moved { listed, gone }
 }
+
+/// How long one call makes rows for while every row is made anew, give or
+/// take one row: with the listing's fold of them, a fraction of the
+/// frame's slice ([`Frame::places_moved`]), so the frame takes them in
+/// while the window is idle and no key waits on them. A row takes from a
+/// few microseconds to far more for a long thread, so the rows are timed,
+/// not counted.
+const PIECE: Duration = Duration::from_micros(100);
 
 /// The row of `thread` on the host `alias` names, if `Places` lists it.
 fn row(names: &ProjectNames, chat: &HostChat, alias: &str, thread: ThreadId) -> Option<Found> {
@@ -518,15 +546,35 @@ fn held_projects(mailbox: &Mailbox, hosts: &[(EndpointId, String)]) -> HeldProje
 /// message, a name, a move) and of those whose work moved, which the host
 /// says whole ([`HostChat::works`]). Every row is made again when the
 /// projects rows are named under move, or a host's log is read again from
-/// the start.
+/// the start; tens of thousands of rows take tens of milliseconds, so they
+/// are made a piece at a time.
 #[derive(Default)]
-struct Rows {
+pub(crate) struct Rows {
     /// The projects the rows were named under; none before the first
     /// listing.
     projects: Option<HeldProjects>,
     hosts: HashMap<EndpointId, HostRows>,
     /// The ideas the outbox held, which are listed every time.
     ideas: HashSet<Address>,
+}
+
+impl Rows {
+    /// The projects every row is to be made anew under, when the rows were
+    /// named under others or a host's log was read again from the start.
+    fn anew_wanted(
+        &self,
+        mailbox: &Mailbox,
+        hosts: &[(EndpointId, String)],
+    ) -> Option<HeldProjects> {
+        let reread = hosts.iter().any(|(host, _)| {
+            mailbox
+                .chat(*host)
+                .zip(self.hosts.get(host))
+                .is_some_and(|(chat, kept)| chat.head < kept.head)
+        });
+        let projects = held_projects(mailbox, hosts);
+        (reread || self.projects.as_ref() != Some(&projects)).then_some(projects)
+    }
 }
 
 /// One host's rows, as of a point in its log.
@@ -537,31 +585,95 @@ struct HostRows {
     work: BTreeMap<MessageId, ThreadWork>,
     /// The threads listed.
     listed: HashSet<MessageId>,
+    /// While every row is made anew: what is left to make.
+    anew: Option<Anew>,
+}
+
+/// What is left of making every row of a host anew.
+struct Anew {
+    /// The threads there were when it began, not made yet.
+    todo: Vec<MessageId>,
+    /// The threads listed before it began and not listed again yet, which
+    /// go once every row is made.
+    was: HashSet<MessageId>,
 }
 
 impl HostRows {
-    /// Makes every thread's row.
-    fn every(
+    /// Begins making every thread's row anew, as of the newest record:
+    /// what moves meanwhile is made again after ([`Self::moved`]).
+    fn anew(&mut self, chat: &HostChat) {
+        // A root has no parent, so no id comes twice.
+        let mut todo: Vec<MessageId> = chat
+            .roots()
+            .iter()
+            .flat_map(|&root| {
+                std::iter::once(root).chain(chat.children(Some(root)).iter().copied())
+            })
+            .collect();
+        // Made from the end: the first roots first.
+        todo.reverse();
+        let mut was = std::mem::take(&mut self.listed);
+        if let Some(begun) = self.anew.take() {
+            was.extend(begun.was);
+        }
+        self.anew = Some(Anew { todo, was });
+        self.head = chat.head;
+        self.work = chat.works().collect();
+    }
+
+    /// About how many threads left to make anew were not listed before.
+    fn new(&self) -> usize {
+        self.anew
+            .as_ref()
+            .map_or(0, |anew| anew.todo.len().saturating_sub(anew.was.len()))
+    }
+
+    /// Every thread listed, or listed before what is made anew.
+    fn all(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.listed
+            .iter()
+            .chain(self.anew.iter().flat_map(|anew| &anew.was))
+            .copied()
+    }
+
+    /// Makes rows left to make anew until `until`, at least one, and says
+    /// whether some are still left; once none are, the threads not listed
+    /// again go.
+    #[allow(clippy::too_many_arguments)]
+    fn make(
         &mut self,
         names: &ProjectNames,
         chat: &HostChat,
         host: EndpointId,
         alias: &str,
+        until: Instant,
         listed: &mut Vec<Rc<Found>>,
-    ) {
-        // A root has no parent, so no id comes twice.
-        let ids = chat.roots().iter().flat_map(|&root| {
-            std::iter::once(root).chain(chat.children(Some(root)).iter().copied())
-        });
-        for id in ids {
+        gone: &mut Vec<Address>,
+    ) -> bool {
+        let Some(anew) = &mut self.anew else {
+            return false;
+        };
+        while let Some(id) = anew.todo.pop() {
             let thread = ThreadId { host, message: id };
             if let Some(found) = row(names, chat, alias, thread) {
+                anew.was.remove(&id);
                 self.listed.insert(id);
                 listed.push(Rc::new(found));
             }
+            if Instant::now() >= until {
+                break;
+            }
         }
-        self.head = chat.head;
-        self.work = chat.works().collect();
+        if !anew.todo.is_empty() {
+            return true;
+        }
+        let anew = self.anew.take().expect("being made anew");
+        gone.extend(
+            anew.was
+                .into_iter()
+                .map(|message| ThreadId { host, message }.address()),
+        );
+        false
     }
 
     /// Makes again the rows that moved since, and says which threads are
@@ -631,15 +743,24 @@ fn project_details(config: &ProjectConfig) -> String {
 }
 
 /// Hands every host's session events to the mailbox, and sends what they
-/// free.
+/// free. Once the mail is in, and whenever what it heard means every row
+/// `Places` lists is to be made anew, the frame is told to take the rows
+/// in while the window is idle, so no key waits on them.
 async fn pump(
+    frame: Frame,
     mut mailbox: Signal<Mailbox>,
+    rows: &RefCell<Rows>,
     mut events: futures::channel::mpsc::UnboundedReceiver<MailEvent>,
 ) {
+    frame.places_moved();
     while let Some(event) = events.next().await {
         let delivery = mailbox.write().heard(event);
         if let Some(delivery) = delivery {
             deliver(mailbox, delivery);
+        }
+        let held = mailbox.peek();
+        if rows.borrow().anew_wanted(&held, &held.hosts()).is_some() {
+            frame.places_moved();
         }
     }
 }
@@ -701,6 +822,21 @@ mod tests {
         }
     }
 
+    /// Makes every row anew at once.
+    fn every(
+        kept: &mut HostRows,
+        names: &ProjectNames,
+        chat: &HostChat,
+        host: EndpointId,
+        listed: &mut Vec<Rc<Found>>,
+    ) {
+        kept.anew(chat);
+        let mut gone = Vec::new();
+        let until = Instant::now() + Duration::from_secs(3600);
+        assert!(!kept.make(names, chat, host, "lab", until, listed, &mut gone));
+        assert!(gone.is_empty(), "nothing was listed before");
+    }
+
     /// Lists through each step what a listing made anew lists: rows made
     /// again only where something moved, gone where a thread is no longer
     /// listed. Each step stands for a way a row moves.
@@ -710,7 +846,13 @@ mod tests {
         let names = |chat: &HostChat| ProjectNames::new([chat]);
         let fresh = |chat: &HostChat| {
             let mut listed = Vec::new();
-            HostRows::default().every(&names(chat), chat, host, "lab", &mut listed);
+            every(
+                &mut HostRows::default(),
+                &names(chat),
+                chat,
+                host,
+                &mut listed,
+            );
             let mut fresh: Vec<Found> = listed.into_iter().map(|found| (*found).clone()).collect();
             fresh.sort_by(|a, b| a.address.cmp(&b.address));
             fresh
@@ -734,7 +876,7 @@ mod tests {
         let mut kept = HostRows::default();
         let mut listing: BTreeMap<Address, Found> = BTreeMap::new();
         let mut listed = Vec::new();
-        kept.every(&names(&chat), &chat, host, "lab", &mut listed);
+        every(&mut kept, &names(&chat), &chat, host, &mut listed);
         listing.extend(
             listed
                 .into_iter()
@@ -801,5 +943,116 @@ mod tests {
         step(&chat, "and comes back");
         chat.tell(&record(11, ChatEvent::Deleted { message: id(3) }));
         step(&chat, "a deleted thread goes");
+    }
+
+    /// Rows made anew a piece at a time end where making every row at once
+    /// does, whatever moves between the pieces: a thread deleted before the
+    /// pieces began, one deleted once made, one deleted before it was
+    /// made, one renamed once made, and one posted meanwhile.
+    #[test]
+    fn rows_made_anew_in_pieces_list_what_every_row_lists() {
+        let host = EndpointId([7; 32]);
+        let names = |chat: &HostChat| ProjectNames::new([chat]);
+        let fresh = |chat: &HostChat| {
+            let mut listed = Vec::new();
+            every(
+                &mut HostRows::default(),
+                &names(chat),
+                chat,
+                host,
+                &mut listed,
+            );
+            listed
+                .into_iter()
+                .map(|found| (found.address.clone(), (*found).clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut chat = HostChat::default();
+        chat.tell(&posted(1, None, From::User, "tide"));
+        chat.tell(&record(
+            2,
+            ChatEvent::Project {
+                project: ProjectId(id(1)),
+                config: ProjectConfig {
+                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
+                    mode: ProjectMode::One,
+                    runtime: rho_agent_types::RuntimeLabel::default(),
+                },
+            },
+        ));
+        for seq in 3..43 {
+            chat.tell(&posted(
+                seq,
+                Some(1),
+                From::User,
+                &format!("tide thread {seq}"),
+            ));
+        }
+        let mut kept = HostRows::default();
+        let mut listed = Vec::new();
+        every(&mut kept, &names(&chat), &chat, host, &mut listed);
+        let mut listing: BTreeMap<Address, Found> = listed
+            .into_iter()
+            .map(|found| (found.address.clone(), (*found).clone()))
+            .collect();
+        let address = |seq| {
+            ThreadId {
+                host,
+                message: id(seq),
+            }
+            .address()
+        };
+        let take =
+            |listing: &mut BTreeMap<Address, Found>, listed: Vec<Rc<Found>>, gone: Vec<Address>| {
+                for address in gone {
+                    assert!(listing.remove(&address).is_some(), "{address} was listed");
+                }
+                for found in listed {
+                    listing.insert(found.address.clone(), (*found).clone());
+                }
+            };
+        chat.tell(&record(43, ChatEvent::Deleted { message: id(30) }));
+        kept.anew(&chat);
+        let mut pieces = 0;
+        loop {
+            let (mut listed, mut gone) = (Vec::new(), Vec::new());
+            // Past its time at once: one row a piece.
+            let more = kept.make(
+                &names(&chat),
+                &chat,
+                host,
+                "lab",
+                Instant::now(),
+                &mut listed,
+                &mut gone,
+            );
+            assert!(listed.len() <= 1);
+            take(&mut listing, listed, gone);
+            pieces += 1;
+            if !more {
+                break;
+            }
+            if pieces == 3 {
+                // The project's row, then its first threads: 3 and 4 are
+                // made, 42 is not yet.
+                chat.tell(&record(44, ChatEvent::Deleted { message: id(3) }));
+                chat.tell(&record(45, ChatEvent::Deleted { message: id(42) }));
+                chat.tell(&record(
+                    46,
+                    ChatEvent::Named {
+                        thread: id(4),
+                        name: "Tide thread renamed".into(),
+                    },
+                ));
+                chat.tell(&posted(47, Some(1), From::User, "posted meanwhile"));
+            }
+        }
+        assert!(pieces > 2, "{pieces} pieces");
+        let (mut listed, mut gone) = (Vec::new(), Vec::new());
+        kept.moved(&names(&chat), &chat, host, "lab", &mut listed, &mut gone);
+        take(&mut listing, listed, gone);
+        let fresh = fresh(&chat);
+        assert!(fresh.contains_key(&address(47)) && !fresh.contains_key(&address(42)));
+        assert_eq!(listing, fresh);
     }
 }

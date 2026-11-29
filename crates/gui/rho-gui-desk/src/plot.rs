@@ -5,6 +5,8 @@
 //! to the pixels it is laid out at, so a resize repaints and reduces
 //! nothing.
 
+use std::sync::Arc;
+
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
 use blitz_dom::node::{ComputedStyles, TextInk};
@@ -123,7 +125,7 @@ impl Widget for Picture {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let mut scene = Scene::new();
         let (width, height) = (f64::from(width), f64::from(height));
         let hairline = Stroke::new(scale.max(1.0));
@@ -200,6 +202,6 @@ impl Widget for Picture {
                 }
             }
         }
-        scene
+        Arc::new(scene)
     }
 }
