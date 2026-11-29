@@ -50,8 +50,8 @@ pub struct Theme {
     pub gutter_active_foreground: Color,
     pub current_line: Color,
     pub selection: Color,
-    /// A caret before a letter a span colours is in that letter's colour, as in Zed; any other
-    /// is in this
+    /// A caret before a letter is in that letter's colour, as in Zed; one at a line's end, or
+    /// in composition text, is in this
     pub caret: Color,
     /// The letter under a [`CaretShape::Block`] caret; transparent cuts it out of the block
     pub caret_text: Color,

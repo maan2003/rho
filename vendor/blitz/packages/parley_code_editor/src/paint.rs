@@ -70,7 +70,7 @@ impl CodeEditor {
                 .iter()
                 .filter(|r| r.min() <= range.end && r.max() >= range.start);
             // The carets on this line (in layout coordinates): where each starts, for a block how
-            // wide it is, and its colour: a coloured letter's own, as in Zed, else the theme's
+            // wide it is, and its colour: its letter's, as in Zed, else the theme's caret
             let carets: Vec<(Point, f64, Color)> = regions_on_line
                 .clone()
                 .map(|region| (region, drawn_caret(&self.buffer, self.caret_shape, region)))
@@ -95,13 +95,16 @@ impl CodeEditor {
                                 .unwrap_or(self.metrics.em_width)
                         }
                     };
-                    let colour = spans
-                        .iter()
-                        .rev()
-                        .filter(|_| !composing)
-                        .find(|span| span.range.contains(&col))
-                        .and_then(|span| span.style.foreground)
-                        .unwrap_or(theme.caret);
+                    let colour = if composing || at >= range.end {
+                        theme.caret
+                    } else {
+                        spans
+                            .iter()
+                            .rev()
+                            .find(|span| span.range.contains(&col))
+                            .and_then(|span| span.style.foreground)
+                            .unwrap_or(theme.foreground)
+                    };
                     (origin, width, colour)
                 })
                 .collect();
