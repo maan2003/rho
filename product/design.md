@@ -11,7 +11,8 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - attention · `oklch(79.5% 0.145 78)` · something to act on: pending push approval (`approve push` in the thread title row or ambient Desk accent) or `↑ new` in a stuck draft canopy. No `●` waiting lamp.
 - lost connection · `oklch(63.1% 0.160 21.6)` · a host the user cannot reach (`needs you`, or an `away` host required by the open screen).
 - failed · `oklch(75.0% 0.145 25)` · a step that did not finish successfully.
-- answer · `oklch(78.0% 0.105 230)` · links and short explanatory notices (`oklch(74.0% 0.130 145)` for positive echoes).
+- answer · `oklch(78.0% 0.105 230)` · short explanatory notices (`oklch(74.0% 0.130 145)` for positive echoes).
+- link · the words' own colour with a `1 px` `quiet` underline `3 px` below them · a link in a message reads as part of its sentence and does not pull the eye from the words around it (2026-11-29: the user found `answer`-coloured links too loud).
 - marked · `oklch(72.0% 0.072 185)` text with `oklch(60.0% 0.085 185)` `2 px` left gutter bar · muted teal marking the user's own Draft and messages in a thread, plus prompt query matches and choice keys.
 - search match · opaque `oklch(35.0% 0.085 85)` background highlight under the text's own color (at least `4:1` for both `reading text` and `marked`), also the selection, since a `/` match is selected · makes `/` and `?` matches stand out clearly inside both agent prose and muted-teal user messages.
 - keys in motion · `oklch(82.0% 0.125 185)` · font color only (never a background pill) for `INS` mode and active keyboard hints.

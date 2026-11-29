@@ -1,6 +1,6 @@
 use anyrender::{
-    AntiAliasing, PaintScene, RegisterResourceErrorKind, RenderContext, ResourceId, WindowHandle,
-    WindowRenderer,
+    AntiAliasing, PaintScene, PaintTiming, RegisterResourceErrorKind, RenderContext, ResourceId,
+    ShownTiming, WindowHandle, WindowRenderer,
 };
 use debug_timer::debug_timer;
 use futures_channel::oneshot;
@@ -11,6 +11,7 @@ use vello_gpu::{
     RenderOptions, RenderSize, RenderTarget, RenderTargetConfig, Renderer as VelloGpuRenderer,
     Resources, Scene as VelloGpuScene,
 };
+use web_time::Instant;
 use wgpu::{
     CommandEncoderDescriptor, CompositeAlphaMode, Features, PresentMode, Texture, TextureFormat,
     TextureView, TextureViewDescriptor,
@@ -69,6 +70,8 @@ pub struct VelloGpuWindowRenderer {
     cached_images: ImageCache,
     /// Told right before each frame is presented
     on_present: Option<Box<dyn Fn()>>,
+    /// What the last frame took
+    timing: Option<PaintTiming>,
 }
 impl VelloGpuWindowRenderer {
     #[allow(clippy::new_without_default)]
@@ -88,6 +91,7 @@ impl VelloGpuWindowRenderer {
             scene: VelloGpuScene::new_with(0, 0, render_settings.level()),
             cached_images: ImageCache::default(),
             on_present: None,
+            timing: None,
         }
     }
 
@@ -396,6 +400,8 @@ impl WindowRenderer for VelloGpuWindowRenderer {
 
         debug_timer!(timer, feature = "log_frame_times");
 
+        self.timing = None;
+        let started = Instant::now();
         let mut encoder =
             render_surface
                 .device()
@@ -436,7 +442,9 @@ impl WindowRenderer for VelloGpuWindowRenderer {
         // Regenerate the vello scene
         draw_fn(&mut scene_painter);
         timer.record_time("cmd");
+        let recorded = Instant::now();
 
+        // Without an intermediate texture this acquires the surface texture, which is drawn to
         let Ok(texture_view) = render_surface.target_texture_view() else {
             // Skip frame in case of error getting surface texture
             render_surface.clear_surface_texture();
@@ -452,6 +460,7 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             render_surface.queue().submit([encoder.finish()]);
             return;
         };
+        let viewed = Instant::now();
 
         state
             .renderer
@@ -475,7 +484,9 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             &mut state.texture_bindings,
         )
         .finish_frame();
+        let encoded = Instant::now();
         render_surface.queue().submit([encoder.finish()]);
+        let submitted = Instant::now();
         timer.record_time("render");
 
         drop(texture_view);
@@ -486,6 +497,7 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             self.scene.reset();
             return;
         }
+        let acquired = Instant::now();
         if let Some(notify) = &self.on_present {
             notify();
         }
@@ -494,6 +506,20 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             return;
         }
         timer.record_time("present");
+        let (width, height) = (render_surface.config.width, render_surface.config.height);
+        // The surface texture is acquired either before the frame is encoded, when it is drawn
+        // to, or after it is submitted, when an intermediate texture is blitted to it
+        self.timing = Some(PaintTiming {
+            record: recorded - started,
+            raster: encoded - viewed,
+            shown: Some(ShownTiming {
+                buffer: (viewed - recorded) + (acquired - submitted),
+                copy: submitted - encoded,
+                present: acquired.elapsed(),
+                damage_rects: 1,
+                damage_pixels: u64::from(width) * u64::from(height),
+            }),
+        });
         // The frame is not waited for: the GPU draws it while the thread goes
         // on, the surface's frame latency paces the next one, and the submit
         // has already freed what earlier frames finished with.
@@ -505,5 +531,9 @@ impl WindowRenderer for VelloGpuWindowRenderer {
 
     fn on_present(&mut self, notify: Box<dyn Fn()>) {
         self.on_present = Some(notify);
+    }
+
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        self.timing
     }
 }

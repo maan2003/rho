@@ -25,7 +25,13 @@
 .rho-message { text-wrap-style: pretty; hyphens: auto; }
 .rho-message code, .rho-message a { hyphens: manual; }
 .rho-message pre { text-wrap-style: auto; hyphens: manual; }
-.rho-message a { color: var(--answer); text-decoration: underline; }
+/* A link reads in its words' own colour, its one mark a thin quiet
+   underline a little below them (`design.link`). */
+.rho-message a {
+  color: inherit;
+  text-decoration: underline var(--quiet) 1px;
+  text-underline-offset: 3px;
+}
 /* Items hang under their words, after the marker. */
 .rho-message ul, .rho-message ol { padding: 0 0 0 2ch; list-style-position: outside; }
 .rho-message ul { list-style-type: "- "; }
