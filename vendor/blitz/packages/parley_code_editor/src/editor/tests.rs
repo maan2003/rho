@@ -1,7 +1,10 @@
-use kurbo::{Affine, Point, Size};
+use anyrender::recording::RenderCommand;
+use kurbo::{Affine, Point, Rect, Shape, Size};
+use peniko::Color;
 
 use crate::{
-    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PointerButton, TextContext,
+    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PointerButton, SpanStyle,
+    StyledSpan, SyntaxHighlighter, TextContext,
 };
 
 fn editor(text: &str) -> (CodeEditor, TextContext) {
@@ -813,4 +816,86 @@ fn a_scroll_wins_over_a_caret_still_waiting_for_a_size() {
     let mut scene = anyrender::Scene::new();
     editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
     assert_eq!(editor.scroll_offset().y, 0.0);
+}
+
+/// Underlines "ab" in red and strikes "cd" through in blue, on every line
+struct Decorations;
+
+const RED: Color = Color::from_rgb8(255, 0, 0);
+const BLUE: Color = Color::from_rgb8(0, 0, 255);
+
+impl SyntaxHighlighter for Decorations {
+    type State = ();
+
+    fn initial_state(&self) {}
+
+    fn highlight_line(&mut self, _line: &str, _state: &mut (), spans: &mut Vec<StyledSpan>) {
+        spans.push(StyledSpan {
+            range: 0..2,
+            style: SpanStyle {
+                foreground: Some(RED),
+                underline: true,
+                ..SpanStyle::default()
+            },
+        });
+        spans.push(StyledSpan {
+            range: 3..5,
+            style: SpanStyle {
+                foreground: Some(BLUE),
+                strikethrough: true,
+                ..SpanStyle::default()
+            },
+        });
+    }
+}
+
+#[test]
+fn underlines_sit_below_the_baseline_and_strikethroughs_above_it() {
+    let (mut editor, mut cx) = editor("ab cd ef");
+    editor.set_highlighter(Decorations);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    let text_x = editor.text_x();
+    let layout = editor.cache.line(&mut cx, &editor.buffer, 0);
+    let col = |col| super::caret_point(layout, col).x + text_x;
+    let baseline = layout.lines().next().unwrap().metrics().baseline as f64;
+
+    // The rectangles filled in each colour, in editor coordinates
+    let fills = |color: Color| -> Vec<Rect> {
+        scene
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::Fill(fill) if matches!(fill.brush, anyrender::Paint::Solid(c) if c == color) => {
+                    Some(fill.transform.transform_rect_bbox(fill.shape.bounding_box()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 0.5;
+
+    let [under] = fills(RED)[..] else {
+        panic!("one underline, not {:?}", fills(RED));
+    };
+    assert!(
+        close(under.x0, col(0)) && close(under.x1, col(2)),
+        "{under:?}"
+    );
+    assert!(
+        under.y0 > baseline && under.height() > 0.0,
+        "{under:?} vs {baseline}"
+    );
+
+    let [strike] = fills(BLUE)[..] else {
+        panic!("one strikethrough, not {:?}", fills(BLUE));
+    };
+    assert!(
+        close(strike.x0, col(3)) && close(strike.x1, col(5)),
+        "{strike:?}"
+    );
+    assert!(
+        strike.y1 < baseline && strike.height() > 0.0,
+        "{strike:?} vs {baseline}"
+    );
 }
