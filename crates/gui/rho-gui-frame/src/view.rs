@@ -361,8 +361,20 @@ mod tests {
 
     use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
 
-    /// A system whose places are empty screens.
+    /// A system whose places are empty screens, two of them found by
+    /// name, with a command that acts on the blank in view.
     struct Blank;
+
+    static STOP_BLANK: crate::Spelling = crate::Spelling {
+        name: "stop blank",
+        aliases: &[],
+        argument: None,
+    };
+
+    thread_local! {
+        /// Where `stop blank` ran, each time it did.
+        static STOPPED: std::cell::RefCell<Vec<Option<Address>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     impl System for Blank {
         fn kinds(&self) -> &'static [&'static str] {
@@ -371,6 +383,39 @@ mod tests {
 
         fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
             Some(BlankScreen)
+        }
+
+        fn find(&self) -> Vec<crate::Found> {
+            [
+                ("clock", "Flaky clock test", "tide"),
+                ("bare", "Bare room", ""),
+            ]
+            .into_iter()
+            .map(|(key, title, description)| crate::Found {
+                address: Address::new("blank", key),
+                title: title.to_owned(),
+                description: description.to_owned(),
+                thread: None,
+                recency: 0,
+                also: Vec::new(),
+            })
+            .collect()
+        }
+
+        /// `stop blank` acts on any blank but `blank:bare`.
+        fn commands(&self, frame: Frame) -> Vec<crate::Command> {
+            let target = match frame.here() {
+                Some(here) if here != Address::new("blank", "bare") => {
+                    crate::Target::Here(here.to_string())
+                }
+                _ => crate::Target::Shown("nothing to stop".to_owned()),
+            };
+            vec![
+                crate::Command::new(&STOP_BLANK, |frame, _, _| {
+                    STOPPED.with(|stopped| stopped.borrow_mut().push(frame.here()));
+                })
+                .target(target),
+            ]
         }
     }
 
@@ -691,6 +736,50 @@ mod tests {
             frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
             assert!(frame.notch_masked());
             assert_eq!(frame.echo_line().as_deref(), Some("notch mask on"));
+        });
+    }
+
+    /// `stop blank clock` runs `stop blank` at the place `clock` finds,
+    /// as rho-gui's inline places did, and the user stays where they are;
+    /// its row shows the words apart and the place they found. A place
+    /// with nothing of the kind to act on says so.
+    #[test]
+    fn a_place_typed_after_a_command_is_where_it_acts() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let (a, clock) = (Address::new("blank", "a"), Address::new("blank", "clock"));
+        dom.in_scope(ScopeId::APP, || {
+            let enter = |line: &str| {
+                frame.commands_prompt(line);
+                let asking = frame.asking().expect(": asks");
+                let answers = (asking.prompt.answers)(line);
+                (asking.prompt.answer)(frame, line.to_owned(), answers.first().cloned());
+                answers
+            };
+            let before = frame.recent();
+            assert_eq!(frame.here(), Some(a.clone()));
+            let answers = enter("stop blank clock");
+            assert_eq!(answers[0].text, "stop blank");
+            assert_eq!(answers[0].shape, crate::Shape::Given("clock".into()));
+            assert_eq!(answers[0].word, "Flaky clock test · tide");
+            assert_eq!(STOPPED.take(), [Some(clock.clone())]);
+            assert_eq!(frame.here(), Some(a.clone()), "the user stays");
+            assert_eq!(frame.recent(), before);
+            // Without words after it, it acts on the place in view.
+            enter("stop blank");
+            assert_eq!(STOPPED.take(), [Some(a.clone())]);
+            // Words that find no place name no command.
+            assert!(enter("stop blank zzz").is_empty());
+            assert_eq!(frame.echo_line().as_deref(), Some("no match"));
+            // The command there has nothing to act on.
+            enter("stop blank bare");
+            assert!(STOPPED.take().is_empty());
+            assert_eq!(
+                frame.echo_line().as_deref(),
+                Some("stop blank: nothing to act on at Bare room")
+            );
+            assert_eq!(frame.here(), Some(a.clone()));
         });
     }
 }

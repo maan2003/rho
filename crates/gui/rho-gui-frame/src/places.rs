@@ -23,6 +23,7 @@ use rho_places::places::{Choice, LISTED, Listing, Matched, Place, PlaceState};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
+use crate::ranking::Resolved;
 use crate::system::{Found, FoundText, Project};
 use crate::{Address, Answer, DESK, Dealt, Frame, Prompt};
 
@@ -157,6 +158,36 @@ impl Open {
             self.listing.append_text(&mut rows, found.clone());
         }
         rows
+    }
+}
+
+/// Finds the place words name, as `Places` would rank it first: how the
+/// words after a command that acts on a place name the place it acts on
+/// (`stop agent clock`). Each line is answered once.
+pub(crate) fn find_place(frame: Frame) -> impl Fn(&str) -> Option<Resolved> {
+    let listing = Listing::new(place_rows(frame, None));
+    let found = RefCell::new(HashMap::<String, Option<Resolved>>::new());
+    move |words| {
+        if let Some(place) = found.borrow().get(words) {
+            return place.clone();
+        }
+        let query = words.trim().to_lowercase();
+        let place = listing
+            .rank_query(&TextQuery::parse(&query))
+            .into_iter()
+            .next()
+            .and_then(|row| match &listing.choices[row.index] {
+                Choice::Place(place) => Some(Resolved {
+                    address: place.found.address.clone(),
+                    name: match place.found.description.is_empty() {
+                        true => place.found.title.clone(),
+                        false => format!("{} · {}", place.found.title, place.found.description),
+                    },
+                }),
+                Choice::Words(_) => None,
+            });
+        found.borrow_mut().insert(words.to_owned(), place.clone());
+        place
     }
 }
 
