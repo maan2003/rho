@@ -991,3 +991,17 @@ fn the_new_objects_select_after_mi_and_ma() {
     nor.press("d");
     assert_eq!(nor.text(), "");
 }
+
+#[test]
+fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
+    let mut nor = nor("ab\ncd").at(1, 1);
+    nor.press("] ");
+    assert_eq!(nor.text(), "ab\n\ncd");
+    assert_eq!(nor.selected(), (1, 1));
+    let mut nor = self::nor("ab\ncd").at(4, 4);
+    nor.press("2[ ");
+    assert_eq!(nor.text(), "ab\n\n\ncd");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("](");
+    assert_eq!(nor.selected(), (6, 6), "no pair: it stays");
+}
