@@ -128,3 +128,43 @@ fn braces_go_to_the_blank_line_after_or_before_a_paragraph() {
     assert_eq!(previous_paragraph(text, 5), 0, "none before: the start");
     assert_eq!(next_paragraph("", 0), 0);
 }
+
+#[test]
+fn mm_goes_from_the_first_bracket_on_the_line_to_its_pair() {
+    //          0123456789012345
+    let text = "f(a[b](c)) x\n)";
+    assert_eq!(matching_bracket(text, 1), Some(9), "nested pairs skipped");
+    assert_eq!(matching_bracket(text, 9), Some(1), "and back");
+    assert_eq!(
+        matching_bracket(text, 0),
+        Some(9),
+        "the first bracket after"
+    );
+    assert_eq!(matching_bracket(text, 5), Some(3));
+    assert_eq!(matching_bracket(text, 10), None, "none left on the line");
+    assert_eq!(matching_bracket("(a", 0), None, "an open bracket alone");
+}
+
+#[test]
+fn surround_keys_name_a_pair_by_either_letter_or_pair_with_themselves() {
+    assert_eq!(surround_pair('('), ('(', ')'));
+    assert_eq!(surround_pair(')'), ('(', ')'));
+    assert_eq!(surround_pair('|'), ('|', '|'));
+    assert_eq!(surround_pair('b'), ('b', 'b'), "no vim aliases");
+    //          01234567890123
+    let text = "x [a (b) 'c'] y";
+    assert_eq!(surrounding(text, 6, '('), Some((5..6, 7..8)));
+    assert_eq!(
+        surrounding(text, 6, '['),
+        Some((2..3, 12..13)),
+        "the outer pair"
+    );
+    assert_eq!(surrounding(text, 6, 'm'), Some((5..6, 7..8)), "the nearest");
+    assert_eq!(
+        surrounding(text, 10, 'm'),
+        Some((9..10, 11..12)),
+        "quotes too"
+    );
+    assert_eq!(surrounding(text, 0, '('), None);
+    assert_eq!(surrounding("é*x*", 3, '*'), Some((2..3, 4..5)));
+}
