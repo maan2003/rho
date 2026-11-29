@@ -125,7 +125,12 @@ impl GitAsks {
 
     /// The requests that wait in `thread`, the oldest first: the one the
     /// thread's answers go to leads.
-    pub fn waiting_in(&self, map: &AgentMap, mail: &Mailbox, thread: ThreadId) -> Vec<(u64, &Waiting)> {
+    pub fn waiting_in(
+        &self,
+        map: &AgentMap,
+        mail: &Mailbox,
+        thread: ThreadId,
+    ) -> Vec<(u64, &Waiting)> {
         let mut waiting: Vec<_> = self
             .iter()
             .filter(|(_, waiting)| waiting_thread(map, mail, waiting) == Some(thread))

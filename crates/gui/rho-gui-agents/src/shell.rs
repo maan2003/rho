@@ -20,8 +20,8 @@ use rho_agents_client::steering::NOT_ATTACHED;
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
-    use_screen,
+    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
+    use_here, use_screen,
 };
 use rho_shell_view::channel::{ShellChannel, ShellSubmission};
 use rho_shell_view::protocol::{

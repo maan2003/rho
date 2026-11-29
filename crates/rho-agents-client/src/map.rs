@@ -647,7 +647,10 @@ impl AgentMap {
 
     /// The agent a scope's transcript is headed by, and every agent it
     /// shows, the lead first; `None` while none is known.
-    pub fn scope_agents(&self, scope: crate::transcripts::Scope) -> Option<(AgentId, Vec<AgentId>)> {
+    pub fn scope_agents(
+        &self,
+        scope: crate::transcripts::Scope,
+    ) -> Option<(AgentId, Vec<AgentId>)> {
         let agents = match scope {
             crate::transcripts::Scope::Workset(workset) => self.workset_agents(workset),
             crate::transcripts::Scope::Agent(agent) => self
@@ -659,7 +662,10 @@ impl AgentMap {
     }
 
     /// The workset a scope is the work of.
-    pub fn scope_workset(&self, scope: crate::transcripts::Scope) -> Option<rho_agent_types::WorksetId> {
+    pub fn scope_workset(
+        &self,
+        scope: crate::transcripts::Scope,
+    ) -> Option<rho_agent_types::WorksetId> {
         match scope {
             crate::transcripts::Scope::Workset(workset) => Some(workset),
             crate::transcripts::Scope::Agent(agent) => self.agent_workset(agent),
