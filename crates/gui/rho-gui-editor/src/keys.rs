@@ -41,6 +41,16 @@ enum Pending {
     Object { around: bool },
     /// `r`: the letter to write over the selection.
     Replace,
+    /// `z`: where the caret's row goes.
+    View,
+}
+
+/// Where `zz`, `zt` and `zb` put the caret's row in the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Center,
+    Top,
+    Bottom,
 }
 
 /// What `NOR` holds between one key and the next.
@@ -142,6 +152,11 @@ enum Motion {
     Line(Option<usize>),
     /// `ge`: the last letter.
     Bottom,
+    /// `}` (`forward`) and `{`: the blank line after or before the
+    /// paragraph, as vim's go.
+    Paragraph {
+        forward: bool,
+    },
     Find {
         find: Find,
         target: char,
@@ -192,8 +207,14 @@ enum Act {
     Put(Put, usize),
     /// `J`: the lines the selection is on, or this and the next, made one.
     Join,
-    /// `ctrl-d`, `ctrl-u`: half the editor's height down or up.
-    HalfPage { down: bool },
+    /// `ctrl-d`, `ctrl-u`: half the editor's height down or up;
+    /// `ctrl-f`, `ctrl-b` all of it.
+    Page { down: bool, half: bool },
+    /// `ctrl-e`, `ctrl-y`: the text a row up (`down`) or down in the
+    /// editor, the selection moved only to keep it in view.
+    Scroll { down: bool },
+    /// `zz`, `zt`, `zb`: the text scrolled to put the caret's row there.
+    View(View),
     /// `,`: the primary selection alone.
     KeepPrimary,
     /// `C` below, `alt-C` above: each selection copied onto the next line
@@ -252,7 +273,9 @@ impl Act {
             | Act::Yank
             | Act::StopExtending
             | Act::Repeat(_)
-            | Act::HalfPage { .. }
+            | Act::Page { .. }
+            | Act::Scroll { .. }
+            | Act::View(_)
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
@@ -320,6 +343,9 @@ fn act(
                 None => Act::Wait,
             },
             (Pending::Replace, _, Some(letter)) => Act::Replace(letter),
+            (Pending::View, Some("z"), _) => Act::View(View::Center),
+            (Pending::View, Some("t"), _) => Act::View(View::Top),
+            (Pending::View, Some("b"), _) => Act::View(View::Bottom),
             (Pending::Replace, None, None) if *key == Key::Named(NamedKey::Enter) => {
                 Act::Replace('\n')
             }
@@ -357,8 +383,24 @@ fn act(
             _ => None,
         },
         Key::Character(c) if ctrl && !alt => match c.as_str() {
-            "d" if scrolls => Some(Act::HalfPage { down: true }),
-            "u" if scrolls => Some(Act::HalfPage { down: false }),
+            "d" if scrolls => Some(Act::Page {
+                down: true,
+                half: true,
+            }),
+            "u" if scrolls => Some(Act::Page {
+                down: false,
+                half: true,
+            }),
+            "f" if scrolls => Some(Act::Page {
+                down: true,
+                half: false,
+            }),
+            "b" if scrolls => Some(Act::Page {
+                down: false,
+                half: false,
+            }),
+            "e" if scrolls => Some(Act::Scroll { down: true }),
+            "y" if scrolls => Some(Act::Scroll { down: false }),
             "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
@@ -390,6 +432,12 @@ fn act(
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
             "^" => Some(Act::Move(Motion::FirstLetter, 1)),
+            "}" => Some(Act::Move(Motion::Paragraph { forward: true }, count)),
+            "{" => Some(Act::Move(Motion::Paragraph { forward: false }, count)),
+            "z" if scrolls => {
+                keys.pending = Some(Pending::View);
+                Some(Act::Wait)
+            }
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
@@ -728,6 +776,18 @@ impl Core {
         text[selection.start()..after(&text, selection.end())].to_owned()
     }
 
+    /// The word the primary selection's head is in: what `#` searches
+    /// for.
+    pub(crate) fn word_at_head(&self) -> String {
+        let text = self.editor.text();
+        let Selections { all, primary } = self.selections(&text);
+        let head = text.letter(all[primary].head, all[primary].head);
+        match rho_gui_motion::object(text.as_str(), head, Object::Word { big: false }, false) {
+            Some(word) => text[word.start()..after(&text, word.end())].to_owned(),
+            None => String::new(),
+        }
+    }
+
     /// Every selection, as Helix holds them.
     fn selections(&self, text: &str) -> Selections {
         Selections {
@@ -984,14 +1044,47 @@ impl Core {
                 edits.dedup_by_key(|(range, _)| range.start);
                 (false, self.replace(&edits))
             }
-            Act::HalfPage { down } => {
+            Act::Page { down, half } => {
                 let line_height = self.editor.line_height(&mut self.cx);
-                let rows = (self.size.height / line_height / 2.0).floor().max(1.0) as usize;
+                let rows = (self.size.height / line_height).floor();
+                let rows = match half {
+                    true => rows / 2.0,
+                    // As vim's, two rows stay in view.
+                    false => rows - 2.0,
+                };
                 let motion = match down {
                     true => Motion::Down,
                     false => Motion::Up,
                 };
-                self.move_lines(&text, &selections, motion, rows, false);
+                self.move_lines(&text, &selections, motion, rows.floor().max(1.0) as usize, false);
+                (false, false)
+            }
+            Act::Scroll { down } => {
+                let line_height = self.editor.line_height(&mut self.cx);
+                let mut offset = self.editor.scroll_offset();
+                offset.y += if down { line_height } else { -line_height };
+                self.editor.set_scroll_offset(offset);
+                // The caret stays in view, as vim keeps it.
+                let caret = self.editor.caret_rect(&mut self.cx);
+                if caret.y0 < 0.0 {
+                    self.move_lines(&text, &selections, Motion::Down, 1, false);
+                } else if caret.y1 > self.size.height {
+                    self.move_lines(&text, &selections, Motion::Up, 1, false);
+                }
+                (false, false)
+            }
+            Act::View(view) => {
+                let line_height = self.editor.line_height(&mut self.cx);
+                // The caret first, as laying it out may scroll to it.
+                let caret = self.editor.caret_rect(&mut self.cx);
+                let mut offset = self.editor.scroll_offset();
+                let top = caret.y0 + offset.y;
+                offset.y = match view {
+                    View::Top => top,
+                    View::Center => top - (self.size.height - line_height) / 2.0,
+                    View::Bottom => top + line_height - self.size.height,
+                };
+                self.editor.set_scroll_offset(offset);
                 (false, false)
             }
             Act::KeepPrimary => {
@@ -1318,6 +1411,8 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             start.and_then(|start| point(m::first_letter(text, start)))
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
+        Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),
+        Motion::Paragraph { forward: false } => point(m::previous_paragraph(text, selection.head)),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
         Motion::Object { object, around } => m::object(text, head, object, around),
     }

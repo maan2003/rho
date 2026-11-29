@@ -107,3 +107,24 @@ fn x_and_gl_read_lines_between_breaks() {
     assert_eq!(line_end(text, 9), 12);
     assert_eq!(first_letter("  a", 0), 2);
 }
+
+#[test]
+fn braces_go_to_the_blank_line_after_or_before_a_paragraph() {
+    // a b, two blank lines, c d, a blank line, e.
+    let text = "a\nb\n\n\nc\nd\n\ne";
+    assert_eq!(next_paragraph(text, 0), 4, "the first blank line after a b");
+    assert_eq!(
+        next_paragraph(text, 4),
+        10,
+        "from a blank line, over the blank lines and the next paragraph"
+    );
+    assert_eq!(next_paragraph(text, 10), 11, "none after: the last letter");
+    assert_eq!(previous_paragraph(text, 11), 10);
+    assert_eq!(
+        previous_paragraph(text, 10),
+        5,
+        "the blank line right above c d, not the first of the two"
+    );
+    assert_eq!(previous_paragraph(text, 5), 0, "none before: the start");
+    assert_eq!(next_paragraph("", 0), 0);
+}

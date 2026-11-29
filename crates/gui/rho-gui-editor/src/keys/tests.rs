@@ -401,6 +401,79 @@ fn ctrl_d_and_u_go_half_the_editor_down_and_up_where_it_scrolls() {
 }
 
 #[test]
+fn braces_go_a_count_of_paragraphs_to_the_blank_line_between() {
+    // Blank lines at 4 and 9.
+    let text = "a\nb\n\nc\nd\n\ne";
+    let mut nor = nor(text);
+    nor.press("}");
+    assert_eq!(nor.selected(), (4, 4));
+    let mut nor = self::nor(text);
+    nor.press("2}");
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("}");
+    assert_eq!(nor.selected(), (10, 10), "no blank line after: the last letter");
+    nor.press("{");
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("2{");
+    assert_eq!(nor.selected(), (0, 0), "no blank line before: the start");
+}
+
+/// An editor that scrolls, six rows tall, over `lines` lines of `x`:
+/// line `n` starts at `2 * n`.
+fn six_rows(lines: usize) -> (Nor, f64) {
+    let text = vec!["x"; lines].join("\n");
+    let mut nor = nor_of(&text, Height::Fill);
+    let line = nor.core.editor.line_height(&mut nor.core.cx);
+    nor.core.size = Size::new(400.0, line * 6.0);
+    nor.core.editor.set_size(nor.core.size);
+    (nor, line)
+}
+
+#[test]
+fn ctrl_f_and_b_go_a_page_less_two_rows() {
+    let (mut nor, _) = six_rows(20);
+    assert_eq!(nor.press("<C-f>"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (8, 8), "four rows down");
+    nor.press("<C-f>");
+    assert_eq!(nor.selected(), (16, 16));
+    nor.press("<C-b>");
+    assert_eq!(nor.selected(), (8, 8));
+    let mut nor = self::nor("x\nx");
+    assert_eq!(nor.press("<C-f>"), NormalKey::Passed);
+}
+
+#[test]
+fn z_t_b_and_z_put_the_caret_line_at_the_top_bottom_and_middle() {
+    let (mut nor, line) = six_rows(30);
+    nor.press("20G");
+    nor.press("zt");
+    assert_eq!(nor.core.editor.scroll_offset().y, 19.0 * line);
+    nor.press("zb");
+    assert_eq!(nor.core.editor.scroll_offset().y, 14.0 * line);
+    nor.press("zz");
+    assert_eq!(nor.core.editor.scroll_offset().y, 16.5 * line);
+    assert_eq!(nor.selected(), (38, 38), "the caret stays");
+    let mut nor = self::nor("x\nx");
+    assert_eq!(nor.press("z"), NormalKey::Passed);
+}
+
+#[test]
+fn ctrl_e_and_y_scroll_a_row_and_take_the_caret_along_at_the_edge() {
+    let (mut nor, line) = six_rows(30);
+    assert_eq!(nor.press("<C-e>"), NormalKey::Handled);
+    assert_eq!(nor.core.editor.scroll_offset().y, line);
+    assert_eq!(nor.selected(), (2, 2), "line 0 left the view");
+    nor.press("<C-e>");
+    nor.press("<C-y>");
+    assert_eq!(nor.core.editor.scroll_offset().y, line);
+    assert_eq!(nor.selected(), (4, 4), "still in view, it stays");
+    nor.press("8G");
+    nor.press("zb");
+    nor.press("<C-y>");
+    assert_eq!(nor.selected(), (12, 12), "line 7 left the bottom");
+}
+
+#[test]
 fn read_only_text_moves_and_copies_but_takes_no_edit() {
     let (changes, _) = futures::channel::mpsc::unbounded();
     let core = Core::new(
