@@ -141,8 +141,11 @@ impl System for NotesSystem {
         std::iter::once(list).chain(notes).map(Rc::new).collect()
     }
 
-    fn claims(&self, marks: &Marks) -> Vec<Claim> {
+    fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
         reminder_claims(marks, |note| self.notes.title(marks, note))
+            .into_iter()
+            .map(Rc::new)
+            .collect()
     }
 
     /// The words of every note, as the user is typing them.
