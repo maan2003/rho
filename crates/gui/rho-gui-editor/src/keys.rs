@@ -69,8 +69,10 @@ enum Motion {
     FirstLetter,
     /// `gg`.
     Top,
-    /// `G`, `ge`: the start of the last line.
-    LastLine,
+    /// `G`: the start of a line counted from 1, or of the last.
+    Line(Option<usize>),
+    /// `ge`: the last letter.
+    Bottom,
     Find {
         find: Find,
         target: char,
@@ -92,6 +94,8 @@ enum Act {
     Run(Vec<Command>, bool),
     /// `i` before the selection, `a` after it.
     Write { after: bool },
+    /// `I`: before the line's first letter that is not a space.
+    WriteFirst,
     /// `d`, or `c` to write in its place.
     Delete { write: bool },
     /// `x`: the line, or the next as well, a count of times.
@@ -126,6 +130,7 @@ impl Act {
                         .any(|command| matches!(command, Command::Edit(_) | Command::Paste))
             }
             Act::Write { .. }
+            | Act::WriteFirst
             | Act::Delete { .. }
             | Act::Replace(_)
             | Act::SwitchCase
@@ -183,7 +188,7 @@ fn act(
         let letter = character.and_then(|c| c.chars().next());
         return Some(match (waiting, character, letter) {
             (Pending::Goto, Some("g"), _) => Act::Move(Motion::Top, 1),
-            (Pending::Goto, Some("e"), _) => Act::Move(Motion::LastLine, 1),
+            (Pending::Goto, Some("e"), _) => Act::Move(Motion::Bottom, 1),
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
@@ -257,7 +262,7 @@ fn act(
             "B" => Some(Act::Move(Motion::WordBack { big: true }, count)),
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
-            "G" => Some(Act::Move(Motion::LastLine, 1)),
+            "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
                 Some(Act::Wait)
@@ -297,7 +302,7 @@ fn act(
             "U" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "i" => Some(Act::Write { after: false }),
             "a" => Some(Act::Write { after: true }),
-            "I" => Some(Act::Run(vec![Move(Movement::LineStart)], true)),
+            "I" => Some(Act::WriteFirst),
             "A" => Some(Act::Run(vec![Move(Movement::LineEnd)], true)),
             "o" => writes(Act::Run(vec![Edit(EditCommand::NewLineBelow)], true)),
             "O" => writes(Act::Run(vec![Edit(EditCommand::NewLineAbove)], true)),
@@ -450,6 +455,17 @@ impl Core {
             }
             Act::Write { after: true } => {
                 let at = after(&text, selection.end());
+                self.editor.select(&mut self.cx, at, at);
+                (true, false)
+            }
+            Act::WriteFirst => {
+                let at = match text.is_empty() {
+                    true => 0,
+                    false => {
+                        let start = text.letter(selection.start(), selection.start());
+                        rho_gui_motion::first_letter(&*text, start)
+                    }
+                };
                 self.editor.select(&mut self.cx, at, at);
                 (true, false)
             }
@@ -647,11 +663,16 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::LineEnd => point(m::line_end(text, head)),
         Motion::FirstLetter => point(m::first_letter(text, head)),
         Motion::Top => point(0),
-        // A last break ends the last line rather than starting one.
-        Motion::LastLine => {
+        Motion::Line(line) => {
+            // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);
-            point(lines.rfind('\n').map_or(0, |i| i + 1))
+            let starts = std::iter::once(0).chain(lines.match_indices('\n').map(|(i, _)| i + 1));
+            match line {
+                Some(line) => starts.take(line.max(1)).last().and_then(point),
+                None => starts.last().and_then(point),
+            }
         }
+        Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
         Motion::Object { object, around } => m::object(text, head, object, around),
     }

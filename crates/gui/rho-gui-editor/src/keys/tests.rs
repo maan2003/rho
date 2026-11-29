@@ -213,12 +213,25 @@ fn g_keys_go_along_the_line_and_to_its_ends() {
     nor.press("gh");
     assert_eq!(nor.selected(), (0, 0));
     nor.press("ge");
-    assert_eq!(nor.selected(), (5, 5));
+    assert_eq!(nor.selected(), (6, 6), "the last letter");
     nor.press("gg");
     assert_eq!(nor.selected(), (0, 0));
     let mut nor = self::nor("ab\ncd\n");
     nor.press("G");
     assert_eq!(nor.selected(), (3, 3), "a last break starts no line");
+    nor.press("1G");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("2G");
+    assert_eq!(nor.selected(), (3, 3));
+    nor.press("9G");
+    assert_eq!(nor.selected(), (3, 3), "past the last, the last");
+}
+
+#[test]
+fn shift_i_writes_before_the_line_s_first_letter() {
+    let mut nor = nor("x\n  ab cd").at(7, 7);
+    assert_eq!(nor.press("I"), NormalKey::Insert);
+    assert_eq!(nor.core.editor.caret(), 4);
 }
 
 #[test]
