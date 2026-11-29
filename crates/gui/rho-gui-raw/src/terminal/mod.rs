@@ -173,6 +173,7 @@ pub fn TerminalPlace(
         let shell = shell.clone();
         move || {
             Behaviour::new()
+                .live()
                 .card(|| CardHere::Inspected)
                 .selecting(move || editor.extending())
                 .keys(move |event, keys_mode| {
