@@ -7,8 +7,8 @@ use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Keyed, Mode, ScreenProps, SearchPoint, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use rho_ledger::attention::{Said, Write};
 use rho_notes::note::{NoteId, reminder, revision_of, title_of};
@@ -89,6 +89,13 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
                             Keyed::Handled
                         }
                         NormalKey::Passed => Keyed::Passed,
+                        NormalKey::Select => {
+                            frame.ask(Prompt::select_within(move |text| {
+                                let mut editor = editor;
+                                editor.select_within(text)
+                            }));
+                            Keyed::Handled
+                        }
                     }
                 }
             })
@@ -161,10 +168,13 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     let text = editor.text();
     let title = title_of(&text);
     let attention = frame.attention();
-    let reminder = reminder(&attention.read().marks, &address).map(|snooze| {
-        let now = minute();
-        reminder_said(&snooze.until.to_zoned(now.time_zone().clone()), &now)
-    });
+    // Drawn again each minute, so a reminder says when it is due, but
+    // against the time it is drawn: `unsnooze note` makes it due now, not
+    // at the minute.
+    minute.read();
+    let now = Zoned::now();
+    let reminder = reminder(&attention.read().marks, &address)
+        .map(|snooze| reminder_said(&snooze.until.to_zoned(now.time_zone().clone()), &now));
     rsx! {
         div { class: "notes",
         div { class: "notes-sheet",
