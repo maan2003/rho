@@ -20,7 +20,7 @@ use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
     ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
-use rho_gui_frame::Literal;
+use rho_gui_frame::{Next, NextKey};
 
 use crate::look::{Italic, Look};
 use crate::{Height, Options};
@@ -68,8 +68,9 @@ pub(crate) struct Core {
     pub read_only: bool,
     /// The frame hands the editor its keys (`Options::unfocused`).
     unfocused: bool,
-    /// `ctrl-v` was typed: the next key is typed as it is.
-    literal: Literal,
+    /// The window's: whether `ctrl-v` asked for the next key to be typed
+    /// as it is, or a key in `NOR` waits for the next.
+    pub next_key: NextKey,
     /// The screen colours the text itself (`TextEditor::set_highlighter`):
     /// the look's slant leaves the highlighter alone.
     own_highlighter: bool,
@@ -80,7 +81,7 @@ impl Core {
         options: &Options,
         shell: Option<Arc<dyn ShellProvider>>,
         fonts: Option<crate::Fonts>,
-        literal: Literal,
+        next_key: NextKey,
         changes: UnboundedSender<Change>,
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
@@ -106,7 +107,7 @@ impl Core {
             keys: Default::default(),
             read_only: options.read_only,
             unfocused: options.unfocused,
-            literal,
+            next_key,
             own_highlighter: false,
         };
         core.apply_look(Look::default());
@@ -273,7 +274,8 @@ impl Core {
             handled: true,
             ..EditorResponse::default()
         };
-        if !is_modifier(key) && self.literal.take() {
+        if !is_modifier(key) && self.next_key.get() == Next::Literal {
+            self.next_key.take();
             let typed = literal(key, mods, text);
             return Some(match typed {
                 Some(typed) => self
@@ -289,7 +291,7 @@ impl Core {
             return Some(match writing {
                 Writing::Run(command) => self.editor.run(&mut self.cx, command),
                 Writing::Literal => {
-                    self.literal.wait();
+                    self.next_key.set(Next::Literal);
                     handled
                 }
                 Writing::Leave => {
@@ -659,7 +661,7 @@ mod tests {
             &Options::new(text, height),
             None,
             None,
-            Literal::default(),
+            NextKey::default(),
             changes,
         )
     }
@@ -768,14 +770,14 @@ mod tests {
     fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
         let (changes, _) = futures::channel::mpsc::unbounded();
         let options = Options::new("a\nb", Height::Fill);
-        let plain = Core::new(&options, None, None, Literal::default(), changes.clone());
+        let plain = Core::new(&options, None, None, NextKey::default(), changes.clone());
         assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
 
         let mut shaded = Core::new(
             &options.current_line(),
             None,
             None,
-            Literal::default(),
+            NextKey::default(),
             changes,
         );
         let green = Color::from_rgb8(0x20, 0xc0, 0x40);
@@ -800,7 +802,7 @@ mod tests {
             &Options::new("", Height::Content),
             Some(shell.clone()),
             None,
-            Literal::default(),
+            NextKey::default(),
             changes,
         );
         let ctrl = DomModifiers::CONTROL;

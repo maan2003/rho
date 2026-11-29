@@ -23,7 +23,7 @@ fn nor_of(text: &str, height: Height) -> Nor {
         &Options::new(text, height),
         Some(shell),
         None,
-        rho_gui_frame::Literal::default(),
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     core.editor.set_size(Size::new(400.0, 400.0));
@@ -483,7 +483,7 @@ fn read_only_text_moves_and_copies_but_takes_no_edit() {
         &Options::new("ab\ncd", Height::Content).read_only(),
         None,
         None,
-        rho_gui_frame::Literal::default(),
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     let mut nor = Nor {
@@ -687,7 +687,7 @@ fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
         &Options::new("ab", Height::Content),
         Some(shell),
         None,
-        rho_gui_frame::Literal::default(),
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     let mut nor = Nor {
@@ -781,7 +781,7 @@ fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
         &Options::new(text, Height::Content),
         Some(clipboard.clone()),
         None,
-        rho_gui_frame::Literal::default(),
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     let nor = Nor {
@@ -1107,4 +1107,124 @@ fn g_x_finds_the_web_address_under_the_point_without_the_stops_after() {
     assert_eq!(link_at(text, at("(https")), None, "the bracket before it");
     assert_eq!(link_at(text, text.len() - 2), None, "a scheme alone");
     assert_eq!(link_at("é https://x.y", 3), Some("https://x.y"));
+}
+
+/// `text` after `gqie`: every paragraph of it rewrapped.
+fn rewrapped(text: &str) -> String {
+    let mut nor = nor(text).at(0, 0);
+    nor.press("gqie");
+    nor.text()
+}
+
+#[test]
+fn gq_fills_each_line_with_words_up_to_eighty_columns() {
+    // 16 words of 4 letters and the spaces between are 79 columns: the
+    // 17th would make 84.
+    let first = vec!["abcd"; 16].join(" ");
+    assert_eq!(
+        rewrapped(&format!("{first} abcd")),
+        format!("{first}\nabcd")
+    );
+    // 80 columns stay one line.
+    let eighty = format!("{} abcde", vec!["abcd"; 15].join(" "));
+    assert_eq!(eighty.len(), 80);
+    assert_eq!(rewrapped(&eighty), eighty);
+    // Columns are letters, not bytes: 40 `é` and ` a` fit.
+    let wide = format!("{}\na", "é".repeat(40));
+    assert_eq!(rewrapped(&wide), wide.replace('\n', " "));
+}
+
+#[test]
+fn gq_joins_short_lines_and_keeps_empty_lines_between_paragraphs() {
+    assert_eq!(
+        rewrapped("one\ntwo   three\n\n  four\nfive\n   \nsix"),
+        "one two three\n\n  four five\n   \nsix",
+    );
+    // A no-break space holds its words together.
+    assert_eq!(rewrapped("a\u{a0}b\nc"), "a\u{a0}b c");
+}
+
+#[test]
+fn gq_puts_the_first_line_s_indent_on_every_line() {
+    let words = vec!["word"; 20].join(" ");
+    // A tab is 4 columns: 15 words of 4 and 14 spaces after it make 78,
+    // a 16th would make 83.
+    assert_eq!(
+        rewrapped(&format!("\t{words}\n  more")),
+        format!(
+            "\t{}\n\t{} more",
+            vec!["word"; 15].join(" "),
+            vec!["word"; 5].join(" ")
+        ),
+    );
+}
+
+#[test]
+fn gq_gives_a_word_longer_than_a_line_one_to_itself() {
+    let long = "x".repeat(90);
+    assert_eq!(rewrapped(&format!("a {long} b")), format!("a\n{long}\nb"));
+}
+
+#[test]
+fn gqip_rewraps_the_paragraph_of_each_point_and_goes_to_its_line_start() {
+    // The point on `d`: only its paragraph, and to the start of the line
+    // `d` is on after.
+    let mut nor = nor("a\nb\n\nc\nd\n\ne\nf").at(7, 7);
+    nor.press("gqip");
+    assert_eq!(nor.text(), "a\nb\n\nc d\n\ne\nf");
+    assert_eq!(nor.selected(), (5, 5));
+    // Two points in one paragraph rewrap it once.
+    let mut nor = self::nor("a\nb\nc").many(&[(0, 0), (4, 4)], 0);
+    nor.press("gqap");
+    assert_eq!(nor.text(), "a b c");
+    // A key that names no object after `gqi` is spent on it.
+    let mut nor = self::nor("a\nb").at(0, 0);
+    nor.press("gqi!");
+    assert_eq!(nor.text(), "a\nb");
+    nor.press("j");
+    assert_eq!(nor.selected(), (2, 2), "the keys are NOR's again");
+}
+
+#[test]
+fn read_only_text_is_not_rewrapped() {
+    let (changes, _) = futures::channel::mpsc::unbounded();
+    let core = Core::new(
+        &Options::new("a\nb", Height::Content).read_only(),
+        None,
+        None,
+        rho_gui_frame::NextKey::default(),
+        changes,
+    );
+    let mut nor = Nor {
+        core,
+        extending: false,
+    };
+    nor.press("gqip");
+    assert_eq!(nor.text(), "a\nb");
+}
+
+#[test]
+fn alt_period_finds_the_last_letter_found_again_and_goes_there() {
+    let mut nor = nor("a.b.c.d.e").at(0, 0);
+    // Before any find, nothing.
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("f.");
+    assert_eq!(nor.selected(), (0, 1));
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (3, 3), "to a point on it, not a selection");
+    nor.press("2<A-.>");
+    assert_eq!(nor.selected(), (7, 7));
+    // `t` right before its letter goes on to the next, not nowhere.
+    let mut nor = self::nor("a.b.c.c").at(0, 0);
+    nor.press("tc");
+    assert_eq!(nor.selected(), (0, 3));
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (5, 5));
+    // Back with `F`, and in `v` the selection grows.
+    let mut nor = self::nor("x.y.z").at(4, 4);
+    nor.press("F.");
+    assert_eq!(nor.selected(), (4, 3));
+    nor.press("v<A-.>");
+    assert_eq!(nor.selected(), (4, 1));
 }

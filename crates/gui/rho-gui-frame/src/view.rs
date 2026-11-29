@@ -1147,4 +1147,62 @@ mod tests {
         dom.in_runtime(|| assert!(frame.take(&press(letter("d")))));
         assert_eq!(taken().last(), Some(&("d".to_owned(), normal)));
     }
+
+    /// The key after an editor asked for it whole is the screen's, or the
+    /// line's: `:` and `q` after a `NOR` key that waits, `escape` after
+    /// `ctrl-v`. Out of the mode it was asked in, it is the frame's again.
+    #[test]
+    fn a_key_an_editor_waits_for_is_none_of_the_frame_s() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let busy = Address::new("blank", "busy");
+        dom.in_runtime(|| frame.open(busy.clone()));
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        // The pairing prompt a first start opens goes.
+        dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        let next_key = dom.in_scope(ScopeId::APP, crate::NextKey::of_window);
+        let taken = || TAKEN.with(|taken| taken.borrow().clone());
+        let letter = |letter: &str| press(Key::Character(letter.to_owned()));
+        let (normal, insert) = (crate::Mode::Normal, crate::Mode::Insert);
+        let mode = |dom: &VirtualDom| dom.in_runtime(|| frame.mode());
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Awaited);
+            assert!(frame.take(&letter(":")));
+            assert!(!frame.is_asking(), "no prompt");
+            assert!(frame.take(&letter("q")));
+            assert_eq!(frame.here(), Some(busy.clone()), "nothing closed");
+        });
+        assert_eq!(
+            taken(),
+            [(":".to_owned(), normal), ("q".to_owned(), normal)]
+        );
+        // `ctrl-v` in `INS`: `escape` stays in `INS`.
+        dom.in_runtime(|| {
+            frame.take(&letter("i"));
+            next_key.set(crate::Next::Literal);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+        });
+        assert_eq!(mode(&dom), insert);
+        // Back in `NOR` some other way, a `ctrl-v` left over is spent.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Any);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            next_key.set(crate::Next::Literal);
+            frame.take(&letter(":"));
+            assert!(frame.is_asking(), "`:` is the frame's again");
+        });
+        assert_eq!(mode(&dom), normal);
+        assert_eq!(next_key.get(), crate::Next::Any);
+        // In a prompt, `escape` after the line's `ctrl-v` is the line's.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Literal);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            assert!(frame.is_asking(), "the prompt stays");
+            next_key.set(crate::Next::Any);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            assert!(!frame.is_asking());
+        });
+    }
 }
