@@ -84,7 +84,10 @@ pub(crate) fn at_y(page: &Page, y: f32, x: f32) -> Option<At> {
 }
 
 /// Where `query` is in the page, smart-case: a query with a capital
-/// letter matches case, one without does not. A match is within a root.
+/// letter matches case, one without does not. A match is within a root,
+/// from the letter it starts in to the one its last letter starts, read
+/// off the text alone: a page's matches are counted and stepped through
+/// without laying out the roots they are in.
 pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     if query.is_empty() {
         return Vec::new();
@@ -97,17 +100,13 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
                 .char_indices()
                 .next_back()
                 .map_or(start, |(i, _)| i);
-            let (line, letter) = text.place(last);
-            let head = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start.max(start),
-            };
-            let (line, letter) = text.place(start);
-            let anchor = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start,
-            };
-            found.push(Selection { anchor, head });
+            found.push(Selection {
+                anchor: At {
+                    root,
+                    offset: start,
+                },
+                head: At { root, offset: last },
+            });
         }
     }
     found
