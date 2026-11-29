@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
+use rho_gui_editor::Editor;
 use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
@@ -112,16 +113,16 @@ pub fn FrameView() -> Element {
                 div { class: "frame-dim" }
                 div { class: "frame-prompt",
                     {
-                        let answers = (open.prompt.answers)(&open.line);
+                        let line = frame.line();
+                        let answers = (open.prompt.answers)(&line);
                         let count = answers.len();
-                        let (counted, missing) = choice(&open.prompt, &open.line, count, open.chosen);
+                        let (counted, missing) = choice(&open.prompt, &line, count, open.chosen);
                         // The rows shown keep the chosen one among them.
                         let first = open.chosen.saturating_sub(SHOWN - 1);
                         rsx! {
                             div { class: "frame-line",
                                 span { class: "frame-question", "{open.prompt.question}" }
-                                span { class: "frame-typed", "{open.line}" }
-                                span { class: "frame-caret" }
+                                Editor { editor: frame.line_editor(), caret: true, class: "frame-typed" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
                                 if let Some(counted) = counted {
@@ -481,11 +482,11 @@ mod tests {
     }
 
     /// A key as the window gets it.
-    struct Pressed(Key);
+    struct Pressed(Key, Modifiers);
 
     impl ModifiersInteraction for Pressed {
         fn modifiers(&self) -> Modifiers {
-            Modifiers::empty()
+            self.1
         }
     }
 
@@ -516,7 +517,11 @@ mod tests {
     }
 
     fn press(key: Key) -> Rc<KeyboardData> {
-        Rc::new(KeyboardData::new(Pressed(key)))
+        chord(key, Modifiers::empty())
+    }
+
+    fn chord(key: Key, modifiers: Modifiers) -> Rc<KeyboardData> {
+        Rc::new(KeyboardData::new(Pressed(key, modifiers)))
     }
 
     fn window() -> Element {
@@ -910,6 +915,78 @@ mod tests {
             );
             assert_eq!(frame.here(), Some(a.clone()));
         });
+    }
+
+    /// The prompt's line edits where its caret is, as rho-gui's minibuffer
+    /// did, and `alt` with a letter types nothing.
+    #[test]
+    fn the_prompt_line_edits_at_its_caret() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let answered = Rc::new(std::cell::RefCell::new(None::<String>));
+        dom.in_runtime(|| {
+            let answered = answered.clone();
+            frame.ask(
+                crate::Prompt::new(
+                    "words:",
+                    |_| Vec::new(),
+                    move |_, line, _| {
+                        *answered.borrow_mut() = Some(line);
+                    },
+                )
+                .line("one two"),
+            )
+        });
+        let named = |key: NamedKey| press(Key::Named(key));
+        let ctrl = |c: &str| chord(Key::Character(c.into()), Modifiers::CONTROL);
+        let keys = |keys: &[Rc<KeyboardData>]| {
+            for key in keys {
+                dom.in_runtime(|| assert!(frame.take(key)));
+            }
+        };
+        let line = || dom.in_runtime(|| frame.line());
+        let typed = |text: &str| -> Vec<Rc<KeyboardData>> {
+            text.chars()
+                .map(|c| press(Key::Character(c.to_string())))
+                .collect()
+        };
+        // Typed at the caret, which the line opens at the end of.
+        keys(&typed("x"));
+        assert_eq!(line(), "one twox");
+        keys(&[named(NamedKey::Backspace), named(NamedKey::ArrowLeft)]);
+        keys(&typed("_"));
+        assert_eq!(line(), "one tw_o");
+        keys(&[named(NamedKey::Home)]);
+        keys(&typed("["));
+        keys(&[named(NamedKey::End)]);
+        keys(&typed("]"));
+        assert_eq!(line(), "[one tw_o]");
+        // `ctrl-a` goes to the start, not selecting all.
+        keys(&[ctrl("a"), named(NamedKey::Delete)]);
+        assert_eq!(line(), "one tw_o]");
+        // A word back and forth.
+        keys(&[
+            chord(Key::Named(NamedKey::ArrowRight), Modifiers::CONTROL),
+            named(NamedKey::Delete),
+        ]);
+        assert_eq!(line(), "onetw_o]");
+        keys(&[ctrl("z")]);
+        assert_eq!(line(), "one tw_o]");
+        // `alt-f` is a chord, not an `f`.
+        keys(&[chord(Key::Character("f".into()), Modifiers::ALT)]);
+        assert_eq!(line(), "one tw_o]");
+        // `ctrl-w` takes the word before the caret, the spaces after it too.
+        keys(&[named(NamedKey::End)]);
+        keys(&typed(" three  "));
+        keys(&[ctrl("w")]);
+        assert_eq!(line(), "one tw_o] ");
+        // `ctrl-backspace` takes the word too, a bracket being one.
+        keys(&[
+            chord(Key::Named(NamedKey::Backspace), Modifiers::CONTROL),
+            named(NamedKey::Enter),
+        ]);
+        assert_eq!(answered.borrow().as_deref(), Some("one tw_o"));
     }
 
     /// Keys typed in `NOR` while the screen still acts on the ones before

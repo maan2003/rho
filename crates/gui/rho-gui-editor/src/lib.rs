@@ -16,6 +16,9 @@
 //! action: typing, `ctrl-z`, `ctrl-shift-z`, `ctrl-c`/`x`/`v`, word moves on
 //! `ctrl-arrow`, selection on `shift`. In `NOR` the frame holds the focus,
 //! and the screen hands the editor its keys with [`TextEditor::normal_key`].
+//! The prompt line never takes the focus ([`Options::unfocused`]): the
+//! frame hands it every key with [`TextEditor::write_key`], and the focus
+//! stays on the screen under the prompt.
 //!
 //! ```ignore
 //! let editor = use_editor(|| Options::new(text, Height::Content));
@@ -70,6 +73,11 @@ pub struct Options {
     /// The caret's row is shaded across the editor, as the reading views
     /// of rho-gui did: a terminal's copy in `NOR`.
     pub current_line: bool,
+    /// The editor never takes the focus: the frame hands it its keys
+    /// ([`TextEditor::write_key`]), so the focus stays where the screen
+    /// had it. Its caret is the bar of writing all the same: the prompt
+    /// line.
+    pub unfocused: bool,
 }
 
 impl Options {
@@ -80,6 +88,7 @@ impl Options {
             hanging_indent: height != Height::Line,
             read_only: false,
             current_line: false,
+            unfocused: false,
         }
     }
 
@@ -92,6 +101,12 @@ impl Options {
     /// The same, shading the caret's row.
     pub fn current_line(mut self) -> Self {
         self.current_line = true;
+        self
+    }
+
+    /// The same, written without the focus.
+    pub fn unfocused(mut self) -> Self {
+        self.unfocused = true;
         self
     }
 }
@@ -313,6 +328,23 @@ impl TextEditor {
             self.after_change(&core, changed);
         }
         answer
+    }
+
+    /// A key for an editor written without the focus
+    /// ([`Options::unfocused`]): it takes it as its element would with the
+    /// focus, typing, moving, deleting, undoing or pasting. Returns whether
+    /// it did; `alt` with a letter types nothing.
+    pub fn write_key(&mut self, key: &KeyboardData) -> bool {
+        let Some(input) = widget::key_input(&key.key(), key.modifiers(), None) else {
+            return false;
+        };
+        let core = self.core.read().clone();
+        let response = core.borrow_mut().write_key(input);
+        let Some(response) = response else {
+            return false;
+        };
+        self.after_change(&core, response.text_changed);
+        response.handled
     }
 
     /// Whether the next key in `NOR` ends one that waits, such as the

@@ -11551,6 +11551,7 @@ dependencies = [
  "rho-agent-types",
  "rho-db",
  "rho-dealer",
+ "rho-gui-editor",
  "rho-ledger",
  "rho-places",
  "rho-rpc",

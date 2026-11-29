@@ -26,6 +26,8 @@ rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-db.workspace = true
 rho-dealer.workspace = true
+# The prompt's line.
+rho-gui-editor.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 # `Places`: the ranked listing, and the search of remembered words.
 rho-places.workspace = true

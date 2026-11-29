@@ -14,6 +14,9 @@ use jiff::{SignedDuration, Timestamp};
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
+use rho_gui_editor::{
+    Command as EditorCommand, EditCommand, Height, Movement, Options, TextEditor, use_editor,
+};
 use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Target, Via};
@@ -99,8 +102,10 @@ struct Said {
 #[derive(Clone)]
 pub(crate) struct Asking {
     pub(crate) prompt: Prompt,
-    pub(crate) line: String,
     pub(crate) chosen: usize,
+    /// The line's version the prompt was last told of
+    /// ([`Frame::line_moved`]): a paste changes it after its key.
+    told: u64,
 }
 
 /// The window, as every system and screen holds it. Cheap to copy into
@@ -112,6 +117,10 @@ pub struct Frame {
     echo: Signal<Option<String>>,
     echoes: Signal<u64>,
     asking: Signal<Option<Asking>>,
+    /// The open prompt's line, one editor for the window that each prompt
+    /// starts anew. It never takes the focus, which stays on the screen
+    /// under the prompt: the frame hands it the keys.
+    line: TextEditor,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
     /// Whether the black mask over the notch is drawn (`toggle notch
@@ -139,7 +148,8 @@ pub(crate) struct Place {
 /// Makes the frame at the window's root component, from what `start`
 /// gives, and provides it to every component under it.
 pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
-    use_hook(move || {
+    let line = use_editor(|| Options::new("", Height::Line).unfocused());
+    let frame = use_hook(move || {
         let start = start();
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
         let (attention, mut ledger_events) = Attention::open(start.db.clone());
@@ -154,6 +164,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             echo: Signal::new_in_scope(None, window),
             echoes: Signal::new_in_scope(0, window),
             asking: Signal::new_in_scope(None, window),
+            line,
             hosts: Signal::new_in_scope(Vec::new(), window),
             armed: Signal::new_in_scope(false, window),
             notch_mask: Signal::new_in_scope(true, window),
@@ -215,7 +226,13 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             }
         });
         frame
-    })
+    });
+    // A paste comes back after its key.
+    use_effect(move || {
+        line.version();
+        frame.line_moved();
+    });
+    frame
 }
 
 /// The frame, from any component under the root.
@@ -497,16 +514,52 @@ impl Frame {
 
     /// Opens a prompt; it takes every key until it closes.
     pub fn ask(&self, prompt: Prompt) {
-        let line = prompt.line.clone();
+        let mut line = self.line;
+        line.set_text(&prompt.line);
+        line.select(prompt.line.len(), prompt.line.len());
         let typed = prompt.typed.clone();
+        let text = prompt.line.clone();
         let mut asking = self.asking;
         asking.set(Some(Asking {
             prompt,
-            line: line.clone(),
             chosen: 0,
+            told: line.version(),
         }));
         if let Some(typed) = typed {
-            typed(*self, &line);
+            typed(*self, &text);
+        }
+    }
+
+    /// The open prompt's line as typed so far; reading it follows it.
+    pub(crate) fn line(&self) -> String {
+        self.line.text()
+    }
+
+    /// The editor the prompt's line is.
+    pub(crate) fn line_editor(&self) -> TextEditor {
+        self.line
+    }
+
+    /// The prompt's line changed, by a key or a paste come back: the first
+    /// answer is chosen again, and the prompt told.
+    fn line_moved(&self) {
+        let version = self.line.version();
+        let stale = self
+            .asking
+            .peek()
+            .as_ref()
+            .is_some_and(|open| open.told != version);
+        if !stale {
+            return;
+        }
+        let mut asking = self.asking;
+        let typed = asking.write().as_mut().and_then(|open| {
+            open.told = version;
+            open.chosen = 0;
+            open.prompt.typed.clone()
+        });
+        if let Some(typed) = typed {
+            typed(*self, &self.line.text());
         }
     }
 
@@ -987,7 +1040,8 @@ impl Frame {
         }
         let mode = self.mode();
         let mut armed = self.armed;
-        let route = keys::route(mode, armed(), &key.key(), key.modifiers());
+        let live = mode == Mode::Insert && self.behaviour().live;
+        let route = keys::route(mode, live, armed(), &key.key(), key.modifiers());
         if route != Route::Arm && route != Route::Pending && armed() {
             armed.set(false);
         }
@@ -1178,14 +1232,20 @@ impl Frame {
         );
     }
 
+    /// A key while a prompt is open, which takes them all. Its own keys
+    /// answer, cancel, choose and complete; the rest edit the line as
+    /// rho-gui's minibuffer, an editor, did.
     fn prompt_key(&self, event: &KeyboardData) {
         let mut asking = self.asking;
         let Some(mut open) = asking.peek().clone() else {
             return;
         };
-        let ctrl = event.modifiers().contains(Modifiers::CONTROL);
-        let line = open.line.clone();
-        let answers = (open.prompt.answers)(&open.line);
+        let modifiers = event.modifiers();
+        let ctrl = modifiers.contains(Modifiers::CONTROL);
+        let plain_ctrl = ctrl && !modifiers.intersects(Modifiers::ALT | Modifiers::SHIFT);
+        let mut line = self.line;
+        let text = line.text();
+        let answers = (open.prompt.answers)(&text);
         let count = answers.len();
         match event.key() {
             Key::Named(NamedKey::Escape) => {
@@ -1195,7 +1255,7 @@ impl Frame {
                 }
                 return;
             }
-            Key::Character(c) if ctrl && c == "g" => {
+            Key::Character(c) if plain_ctrl && c == "g" => {
                 asking.set(None);
                 if let Some(cancel) = &open.prompt.cancel {
                     cancel(*self);
@@ -1205,38 +1265,44 @@ impl Frame {
             Key::Named(NamedKey::Enter) => {
                 asking.set(None);
                 let answer = answers.get(open.chosen).cloned();
-                (open.prompt.answer)(*self, open.line, answer);
+                (open.prompt.answer)(*self, text, answer);
                 return;
             }
             Key::Named(NamedKey::ArrowDown) => open.chosen = next(open.chosen, count, 1),
             Key::Named(NamedKey::ArrowUp) => open.chosen = next(open.chosen, count, -1),
-            Key::Character(c) if ctrl && c == "n" => open.chosen = next(open.chosen, count, 1),
-            Key::Character(c) if ctrl && c == "p" => open.chosen = next(open.chosen, count, -1),
-            Key::Character(c) if ctrl && c == "u" => open.line.clear(),
-            Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
+            Key::Character(c) if plain_ctrl && c == "n" => {
+                open.chosen = next(open.chosen, count, 1)
+            }
+            Key::Character(c) if plain_ctrl && c == "p" => {
+                open.chosen = next(open.chosen, count, -1)
+            }
+            Key::Character(c) if plain_ctrl && c == "u" => {
+                line.run(EditorCommand::SelectAll);
+                line.run(EditorCommand::Edit(EditCommand::DeleteSelection));
+            }
+            Key::Character(c) if plain_ctrl && c == "w" => {
+                let caret = line.caret();
+                line.select(word_start(&text[..caret]), caret);
+                line.run(EditorCommand::Edit(EditCommand::DeleteSelection));
+            }
+            Key::Character(c) if plain_ctrl && c == "a" => {
+                line.run(EditorCommand::Move(Movement::LineStart));
+            }
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = completed(open.prompt.takes, &open.line, answer);
-                    open.chosen = 0;
+                    let completed = completed(open.prompt.takes, &text, answer);
+                    line.set_text(&completed);
+                    line.select(completed.len(), completed.len());
                 }
             }
-            Key::Named(NamedKey::Backspace) => {
-                open.line.pop();
+            _ => {
+                line.write_key(event);
             }
-            Key::Character(c) if !ctrl => {
-                open.line.push_str(&c);
-                open.chosen = 0;
-            }
-            _ => return,
         }
-        let typed = (open.line != line)
-            .then(|| open.prompt.typed.clone())
-            .flatten();
-        let line = open.line.clone();
-        asking.set(Some(open));
-        if let Some(typed) = typed {
-            typed(*self, &line);
+        if asking.peek().as_ref().map(|open| open.chosen) != Some(open.chosen) {
+            asking.set(Some(open));
         }
+        self.line_moved();
     }
 }
 
@@ -1272,9 +1338,16 @@ fn next(at: usize, count: usize, by: isize) -> usize {
     (at as isize + by).rem_euclid(count as isize) as usize
 }
 
-fn delete_word(line: &mut String) {
-    let kept = line.trim_end().rfind(' ').map_or(0, |at| at + 1);
-    line.truncate(kept);
+/// Where `ctrl-w` deletes back to from the caret, with the text before
+/// it: the start of the word before it, past the spaces after it, as
+/// rho-gui's minibuffer did.
+fn word_start(before: &str) -> usize {
+    let before = before.trim_end();
+    before
+        .char_indices()
+        .rev()
+        .find_map(|(at, c)| c.is_whitespace().then_some(at + c.len_utf8()))
+        .unwrap_or(0)
 }
 
 pub static OPEN_PLACES: Spelling = Spelling {

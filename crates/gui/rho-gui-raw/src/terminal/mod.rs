@@ -177,6 +177,7 @@ pub fn TerminalPlace(
         move || {
             let last_search = last_search.clone();
             Behaviour::new()
+                .live()
                 .card(|| CardHere::Inspected)
                 .selecting(move || editor.extending())
                 .keys(move |event, keys_mode| {

@@ -54,6 +54,8 @@ pub(crate) struct Core {
     pub keys: crate::keys::Keys,
     /// Nothing writes into the text (`Options::read_only`).
     pub read_only: bool,
+    /// The frame hands the editor its keys (`Options::unfocused`).
+    unfocused: bool,
     /// The screen colours the text itself (`TextEditor::set_highlighter`):
     /// the look's slant leaves the highlighter alone.
     own_highlighter: bool,
@@ -88,6 +90,7 @@ impl Core {
             caret_shown: false,
             keys: Default::default(),
             read_only: options.read_only,
+            unfocused: options.unfocused,
             own_highlighter: false,
         };
         core.apply_look(Look::default());
@@ -169,10 +172,11 @@ impl Core {
         // Writing (`INS`) holds the DOM focus; the screen shows the caret
         // without it in `NOR`, where it covers a letter as rho's other
         // carets do.
-        self.editor.set_caret_shape(match self.dom_focused {
-            true => CaretShape::Bar,
-            false => CaretShape::Block,
-        });
+        self.editor
+            .set_caret_shape(match self.dom_focused || self.unfocused {
+                true => CaretShape::Bar,
+                false => CaretShape::Block,
+            });
         let focused = self.caret_shown || self.dom_focused;
         if self.editor.is_focused() != focused {
             // The IME follows the DOM focus (Widget::focus_changed), not this.
@@ -221,6 +225,19 @@ impl Core {
     /// `UiEvent::Paste` that answers the request ([`Core::paste`]).
     pub(crate) fn request_clipboard(&self) -> Option<ClipboardRequest> {
         self.shell.as_ref()?.request_clipboard_text().ok()
+    }
+
+    /// A key handed over without the focus (`TextEditor::write_key`), as
+    /// the widget takes one with it; `None` when it would write into read
+    /// only text.
+    pub(crate) fn write_key(&mut self, input: KeyInput) -> Option<EditorResponse> {
+        let input = EditorInput::Key(input);
+        if self.read_only && writes(&input) {
+            return None;
+        }
+        let response = self.editor.handle_input(&mut self.cx, input);
+        self.respond(&response);
+        Some(response)
     }
 
     fn input(&mut self, input: EditorInput) {
