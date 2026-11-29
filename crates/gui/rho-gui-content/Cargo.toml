@@ -26,6 +26,8 @@ keyboard-types = "0.8"
 url.workspace = true
 
 [dev-dependencies]
+# The markup test puts a message in a page as the thread does.
+blitz-html = { path = "../../../vendor/blitz/packages/blitz-html" }
 # `file-input`: the sandbox test clicks a live file input.
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
   "file-input",

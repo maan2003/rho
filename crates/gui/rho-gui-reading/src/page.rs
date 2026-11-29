@@ -366,7 +366,7 @@ fn inline_roots(doc: &BaseDocument, node: NodeId, found: &mut Vec<NodeId>) {
 fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
     let element = doc.get_node(node)?;
     let text = element.element_data()?.inline_layout_data.as_ref()?;
-    let lines = lines(&text.layout);
+    let lines = lines(&text.layout, doc.viewport().scale());
     if lines.is_empty() {
         return None;
     }
@@ -393,8 +393,8 @@ fn has_letter(layout: &Layout<TextBrush>) -> bool {
 }
 
 /// The lines of `layout` that have a letter, each letter where it is
-/// drawn.
-fn lines(layout: &Layout<TextBrush>) -> Vec<Line> {
+/// drawn, in CSS pixels: the layout is in device pixels, `scale` to one.
+fn lines(layout: &Layout<TextBrush>, scale: f32) -> Vec<Line> {
     let mut lines = Vec::new();
     for line in layout.lines() {
         let mut letters = Vec::new();
@@ -406,7 +406,10 @@ fn lines(layout: &Layout<TextBrush>) -> Vec<Line> {
             for cluster in run.run().visual_clusters() {
                 let range = cluster.text_range();
                 if !range.is_empty() {
-                    letters.push(Letter { range, x });
+                    letters.push(Letter {
+                        range,
+                        x: x / scale,
+                    });
                 }
                 x += cluster.advance();
             }
@@ -417,8 +420,8 @@ fn lines(layout: &Layout<TextBrush>) -> Vec<Line> {
         letters.sort_by_key(|letter| letter.range.start);
         let metrics = line.metrics();
         lines.push(Line {
-            top: metrics.block_min_coord,
-            bottom: metrics.block_max_coord,
+            top: metrics.block_min_coord / scale,
+            bottom: metrics.block_max_coord / scale,
             letters,
         });
     }
@@ -483,5 +486,52 @@ impl Root<'_> {
         let drawn = self.drawn.get_mut().expect("a test root is drawn");
         drawn.top = top;
         drawn.left = left;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blitz_dom::Document as _;
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use dioxus_native::prelude::*;
+    use dioxus_native::{DioxusDocument, DocumentConfig};
+
+    use super::Page;
+
+    /// A paragraph that wraps, laid out on a screen of two device pixels
+    /// to the CSS pixel.
+    fn wrapped() -> Element {
+        rsx! {
+            p {
+                id: "p",
+                style: "margin: 0; padding-top: 7px; width: 60px; font-size: 16px; line-height: 20px",
+                "aaa bbb ccc ddd eee fff"
+            }
+        }
+    }
+
+    #[test]
+    fn lines_and_letters_are_where_they_show_in_css_pixels() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(wrapped),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 2.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let rect = doc.get_client_bounding_rect(p).unwrap();
+        let page = Page::read(&doc, &[("p".to_owned(), p)]);
+        let root = &page.roots[0];
+        assert!(root.lines().len() >= 2, "{:?}", root.lines());
+        // The second line is a line-height below the padding, not two.
+        let (top, bottom) = page.line_box((0, 1));
+        assert_eq!((top, bottom), (rect.y as f32 + 27.0, rect.y as f32 + 47.0));
+        // Every letter is inside the 60 pixels the paragraph is wide.
+        let right = root.lines()[0].letters.last().unwrap().x;
+        assert!(right > 0.0 && right < 60.0, "{right}");
     }
 }

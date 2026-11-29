@@ -79,12 +79,19 @@ pub fn FrameView() -> Element {
     let lit = frame.here().is_none_or(|here| here.kind() != DESK)
         && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
+    // A screen set in its own face, such as a terminal's, sets the window
+    // in it while it is in view.
+    let face = frame
+        .face()
+        .map(|face| format!("font-family: {face};"))
+        .unwrap_or_default();
     rsx! {
         style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
         div {
             class,
+            style: face,
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
@@ -393,6 +400,35 @@ mod tests {
         dom.in_runtime(|| {
             let here = frame.here_of(&thread).expect("the place is kept");
             assert!(here.shown());
+        });
+    }
+
+    /// A place restored at start has not been opened; opening it, or
+    /// opening it again from behind another, is; showing it because the
+    /// place in front closed is not.
+    #[test]
+    fn only_the_users_open_counts_as_opening_a_place() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let first = Address::new("blank", "a");
+        let term = Address::new("blank", "term");
+        let opened = |address: &Address| {
+            let here = frame.here_of(address).expect("the place is kept");
+            *here.opened.peek()
+        };
+        dom.in_runtime(|| assert_eq!(opened(&first), 0));
+        dom.in_runtime(|| frame.open(term.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(opened(&term), 1);
+            frame.open(first.clone());
+            assert_eq!(opened(&first), 1);
+            frame.open(term.clone());
+            assert_eq!(opened(&term), 2);
+            frame.close();
+            assert_eq!(frame.here(), Some(first.clone()));
+            assert_eq!(opened(&first), 1);
         });
     }
 

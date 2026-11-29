@@ -8,6 +8,7 @@ mod chime;
 mod command_ranking;
 mod fonts;
 mod idle;
+mod links;
 mod renderer;
 mod settings;
 mod telemetry;
@@ -109,6 +110,9 @@ thread_local! {
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
     static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
+    /// The links clicked in the window ([`links`]); set and taken as
+    /// [`START`] is.
+    static CLICKS: RefCell<Option<mpsc::UnboundedReceiver<String>>> = const { RefCell::new(None) };
 }
 
 /// The desk, with the chime this device sounds.
@@ -245,6 +249,8 @@ fn run() -> Result<()> {
         .with_platform_attributes(Box::new(
             WindowAttributesWayland::default().with_name(APP_ID, ""),
         ));
+    let (navigation, clicks) = links::Clicks::new();
+    CLICKS.with(|slot| *slot.borrow_mut() = Some(clicks));
     dioxus_native::launch_cfg(
         app,
         Vec::new(),
@@ -252,7 +258,8 @@ fn run() -> Result<()> {
             Config::new()
                 .with_window_attributes(window)
                 .with_font_ctx(font_ctx)
-                .with_renderer(renderer),
+                .with_renderer(renderer)
+                .with_navigation_provider(navigation),
         )],
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
@@ -303,6 +310,11 @@ fn app() -> Element {
                     shell.request_window_close();
                 }
             });
+        }
+    });
+    use_hook(move || {
+        if let Some(clicks) = CLICKS.with(|slot| slot.borrow_mut().take()) {
+            spawn(links::open(frame, clicks));
         }
     });
     // Back after a cold return, the desk is on screen: back to the

@@ -107,6 +107,14 @@ impl System for Raw {
         crate::CSS
     }
 
+    /// A terminal is set in its grid's face.
+    fn face(&self, address: &Address) -> Option<&'static str> {
+        match place(address)? {
+            (_, Part::Terminal(_)) => Some(crate::terminal::grid::FAMILY),
+            _ => None,
+        }
+    }
+
     /// The work and the tool, `tide · Flaky clock test · term 1`; by the
     /// agent's code until the mail is in.
     fn title(&self, address: &Address) -> Option<String> {
@@ -128,7 +136,13 @@ impl System for Raw {
         Some(rho_agents_client::work_name::tool_title(&work, &part))
     }
 
-    fn streams(&self, host: HostId, _name: &str, _link: &Link) -> Vec<Arc<dyn HostStream>> {
+    fn streams(
+        &self,
+        host: HostId,
+        _name: &str,
+        _endpoint: Option<rho_agent_types::EndpointId>,
+        _link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         vec![self.streams.stream(host)]
     }
 

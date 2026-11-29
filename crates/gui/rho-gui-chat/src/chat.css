@@ -6,7 +6,7 @@
 }
 .top-left .heading { color: var(--title); }
 /* Writing a private reply, the thread's name slants as the reply does. */
-.top-left .heading.slanted { font-style: italic; }
+.frame-heading-title.slanted { font-style: italic; }
 .quiet { color: var(--quiet); }
 .failed { color: var(--failed); }
 .waiting { padding: 0 26px; }
@@ -24,11 +24,8 @@
 .chat-list .row .name { color: var(--reading-text); }
 
 /* thread: */
-/* The name sits over the words of the sheet, as in rho-gui. */
-.top-left.sheet-aligned { right: calc(50% + 105px); padding-left: max(24px, calc((100vw - 128ch) / 2)); }
 .top-left .quiet { margin-left: 1ch; display: inline-block; }
-.top-left .marker { margin-left: 1ch; display: inline-block; }
-.top-left .marker.attention { color: var(--attention); }
+.marker.attention { color: var(--attention); }
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
 /* From the window's top through one row below the draft: scrolled, the
    one canopy that holds the heading and the stuck draft. */

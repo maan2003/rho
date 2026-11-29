@@ -21,3 +21,9 @@ parley = { version = "0.13", default-features = false, features = ["std"] }
 peniko = "0.6"
 rho-gui-frame.workspace = true
 tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+# `system-fonts`: the page is read off laid-out text.
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "system-fonts",
+] }
