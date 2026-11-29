@@ -682,20 +682,26 @@ impl CodeEditor {
     }
 
     fn run_command(&mut self, cmd: EditCommand, resp: &mut EditorResponse) {
-        self.keeping_primary(|this| {
-            let mut clipboard = CapturedClipboard::default();
-            let conf = this.edit_conf();
-            let deltas = Action::do_edit(
-                &mut this.cursor,
-                &mut this.buffer,
-                &cmd,
-                &mut clipboard,
-                &mut this.register,
-                conf,
-            );
-            this.apply_deltas(&deltas, resp);
-            resp.set_clipboard = clipboard.0;
-        })
+        // Undo and redo bring back the selection the history holds, its primary too.
+        if matches!(cmd, EditCommand::Undo | EditCommand::Redo) {
+            return self.run_on_selections(cmd, resp);
+        }
+        self.keeping_primary(|this| this.run_on_selections(cmd, resp))
+    }
+
+    fn run_on_selections(&mut self, cmd: EditCommand, resp: &mut EditorResponse) {
+        let mut clipboard = CapturedClipboard::default();
+        let conf = self.edit_conf();
+        let deltas = Action::do_edit(
+            &mut self.cursor,
+            &mut self.buffer,
+            &cmd,
+            &mut clipboard,
+            &mut self.register,
+            conf,
+        );
+        self.apply_deltas(&deltas, resp);
+        resp.set_clipboard = clipboard.0;
     }
 
     fn insert(&mut self, text: &str, resp: &mut EditorResponse) {

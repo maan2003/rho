@@ -4,7 +4,7 @@ use floem_editor_core::buffer::rope_text::RopeText;
 use floem_editor_core::selection::SelRegion;
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use parley::PositionedLayoutItem;
-use peniko::{Color, Fill};
+use peniko::{Color, Compose, Fill, Mix};
 
 use crate::layout::{TextLayout, caret_point, line_range, range_rects};
 use crate::{CaretShape, CodeEditor, StyledSpan, TextContext};
@@ -101,7 +101,7 @@ impl CodeEditor {
                 .iter()
                 .filter(|r| r.min() <= range.end && r.max() >= range.start);
             // The carets on this line (in layout coordinates): where each starts, for a block how
-            // wide it is, and its colour: a coloured letter's own, as in Zed, else the theme's
+            // wide it is, and its colour: its letter's, as in Zed, else the theme's caret
             let carets: Vec<(Point, f64, Color)> = regions_on_line
                 .clone()
                 .map(|region| (region, drawn_caret(&self.buffer, self.caret_shape, region)))
@@ -126,13 +126,16 @@ impl CodeEditor {
                                 .unwrap_or(self.metrics.em_width)
                         }
                     };
-                    let colour = spans
-                        .iter()
-                        .rev()
-                        .filter(|_| !composing)
-                        .find(|span| span.range.contains(&col))
-                        .and_then(|span| span.style.foreground)
-                        .unwrap_or(theme.caret);
+                    let colour = if composing || at >= range.end {
+                        theme.caret
+                    } else {
+                        spans
+                            .iter()
+                            .rev()
+                            .find(|span| span.range.contains(&col))
+                            .and_then(|span| span.style.foreground)
+                            .unwrap_or(theme.foreground)
+                    };
                     (origin, width, colour)
                 })
                 .collect();
@@ -221,6 +224,22 @@ impl CodeEditor {
             if self.focused && self.caret_visible {
                 for (origin, width, colour) in carets {
                     let rect = Rect::from_origin_size(origin, Size::new(width, lh));
+                    // A transparent `caret_text` cuts the letter out of the block, so what is
+                    // behind the editor shows through it: the block and its cut are a group of
+                    // their own.
+                    let cut = self.caret_shape == CaretShape::Block
+                        && theme.caret_text.components[3] == 0.0;
+                    if cut {
+                        scene.push_layer(
+                            Fill::NonZero,
+                            Mix::Normal,
+                            1.0,
+                            line_transform,
+                            &rect,
+                            None,
+                            None,
+                        );
+                    }
                     scene.fill(
                         Fill::NonZero,
                         line_transform,
@@ -229,7 +248,20 @@ impl CodeEditor {
                         &rect,
                         AntiAliasing::Enabled,
                     );
-                    if self.caret_shape == CaretShape::Block {
+                    if cut {
+                        scene.push_layer(
+                            Fill::NonZero,
+                            Compose::DestOut,
+                            1.0,
+                            line_transform,
+                            &rect,
+                            None,
+                            None,
+                        );
+                        draw_layout(scene, layout, line_transform, Some(Color::BLACK), ink);
+                        scene.pop_layer();
+                        scene.pop_layer();
+                    } else if self.caret_shape == CaretShape::Block {
                         // The letter shows through the block
                         scene.push_clip_layer(Fill::NonZero, line_transform, &rect);
                         draw_layout(scene, layout, line_transform, Some(theme.caret_text), ink);

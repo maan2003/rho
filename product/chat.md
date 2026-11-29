@@ -148,7 +148,7 @@ rejected:
 A thread (and the `desk.Desk` new-thread canvas) has one draft on each device, not shared with other devices.
 
 ## screen Thread
-status: clarification needed · the built window shows no `snoozed until …` marker in a snoozed thread's title row; the thread shows only `snoozed` on its `window.Places` row (`design.Card's words`). Show the marker, or drop it from this list? The built window also shows no `↳ N tangents` line under a message, so `enter` cannot open a tangent from the thread (rho-gui showed `↳ 1 tangent · name · N messages · time` and opened it); `fork thread` still starts one. Build the line, or drop it from `Thread` and these keys?
+status: clarification needed · the built window shows no `snoozed until …` marker in a snoozed thread's title row; the thread shows only `snoozed` on its `window.Places` row (`design.Card's words`). Show the marker, or drop it from this list?
 decided: 2026-11-28 · subject and quiet tags/actors in Thread's top-left title row (no model name, no waits·age; muted / snoozed until … / approve push / working / stopped shown when active), Draft on row 1 with no placeholder, 128ch centered sheet with everything soft-wrapped at 80ch, Mono + Balanced, 0px square corners
 answers: what is this piece of work waiting for from the user?
 shows:

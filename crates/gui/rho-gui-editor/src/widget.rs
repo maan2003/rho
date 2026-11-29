@@ -9,7 +9,7 @@ use anyrender::{RenderContext, Scene};
 use blitz_dom::Widget;
 use blitz_dom::node::{ComputedStyles, TextInk};
 use blitz_traits::events::{BlitzImeEvent, BlitzWheelDelta, KeyState, MouseEventButton, UiEvent};
-use blitz_traits::shell::ShellProvider;
+use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
     Key as DomKey, Modifiers as DomModifiers, NamedKey,
 };
@@ -17,8 +17,8 @@ use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
 use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
-    CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
-    KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
+    CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
+    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -206,28 +206,35 @@ impl Core {
     }
 
     /// Does what the editor asks of the shell: the clipboard.
-    pub(crate) fn respond(&self, response: &EditorResponse) {
-        let Some(shell) = &self.shell else {
-            return;
-        };
-        if let Some(text) = response.set_clipboard.clone() {
+    pub(crate) fn respond(&mut self, response: &EditorResponse) {
+        if let Some(text) = response.set_clipboard.clone()
+            && let Some(shell) = &self.shell
+        {
             let _ = shell.set_clipboard_text(text);
         }
         if response.request_clipboard {
-            // Comes back as UiEvent::Paste.
-            let _ = shell.request_clipboard_text();
+            self.ask_clipboard(None);
         }
     }
 
+    /// Asks the shell for the clipboard's text, which comes back as a
+    /// `UiEvent::Paste` that answers the request ([`Core::paste`]).
+    pub(crate) fn request_clipboard(&self) -> Option<ClipboardRequest> {
+        self.shell.as_ref()?.request_clipboard_text().ok()
+    }
+
     pub(crate) fn input(&mut self, input: EditorInput) {
-        let response = match input {
-            // The clipboard's text a key in `NOR` asked for (`p`).
-            EditorInput::Paste(text) if self.keys.awaits_paste() => {
-                self.put(&text).unwrap_or_default()
-            }
-            input => self.editor.handle_input(&mut self.cx, input),
+        let response = match writing_key(&input) {
+            Some(command) => self.editor.run(&mut self.cx, command),
+            None => self.editor.handle_input(&mut self.cx, input),
         };
-        self.respond(&response);
+        self.answered(&response);
+    }
+
+    /// Does what `response` asks, and tells the component how the text and
+    /// its height changed.
+    pub(crate) fn answered(&mut self, response: &EditorResponse) {
+        self.respond(response);
         let height = self.settle();
         let _ = self.changes.unbounded_send(Change {
             text: response.text_changed,
@@ -253,6 +260,10 @@ impl EditorWidget {
 
 impl Widget for EditorWidget {
     fn handle_event(&mut self, event: &UiEvent) {
+        if let UiEvent::Paste(paste) = event {
+            self.core.borrow_mut().paste(paste);
+            return;
+        }
         let Some(input) = editor_input(event) else {
             return;
         };
@@ -270,15 +281,12 @@ impl Widget for EditorWidget {
     }
 
     /// `p` in `NOR` asks for the clipboard while the page holds the focus.
-    fn awaits_paste(&self) -> bool {
+    fn awaits_paste(&self) -> Option<ClipboardRequest> {
         self.core.borrow().keys.awaits_paste()
     }
 
     fn focus_changed(&mut self, focused: bool) -> bool {
         let mut core = self.core.borrow_mut();
-        if focused {
-            core.keys.forget_paste();
-        }
         core.dom_focused = focused;
         core.sync_focus();
         core.redraw();
@@ -357,7 +365,6 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
             },
             BlitzImeEvent::Disabled => ImeInput::Disabled,
         }),
-        UiEvent::Paste(text) => EditorInput::Paste(text.clone()),
         // Both say a positive `y` scrolls up.
         UiEvent::Wheel(wheel) => EditorInput::Wheel {
             delta: match wheel.delta {
@@ -392,6 +399,28 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
         },
         _ => return None,
     })
+}
+
+/// The command a key that writes asks for in rho's editors rather than
+/// the editor's own, as rho-gui's had them: `ctrl-w` deletes the word
+/// before the caret and `ctrl-u` the line before it.
+fn writing_key(input: &EditorInput) -> Option<Command> {
+    let EditorInput::Key(KeyInput {
+        key: Key::Character(c),
+        mods,
+        ..
+    }) = input
+    else {
+        return None;
+    };
+    if !mods.ctrl || mods.alt || mods.shift || mods.meta {
+        return None;
+    }
+    Some(Command::Edit(match c.as_str() {
+        "w" => EditCommand::DeleteWordBackward,
+        "u" => EditCommand::DeleteToBeginningOfLine,
+        _ => return None,
+    }))
 }
 
 /// Whether `input` would write into the text: typing, a paste, what the

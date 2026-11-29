@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene as _, Scene};
 use blitz_traits::events::{BlitzWheelDelta, BlitzWheelEvent, UiEvent};
+use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::Widget;
 use dioxus_native::prelude::Signal;
 use kurbo::{Affine, Rect, Stroke, Vec2};
@@ -129,15 +130,25 @@ impl Widget for Grid {
     /// Clipboard text `ctrl-shift-v` asked for; the host brackets it.
     fn handle_event(&mut self, event: &UiEvent) {
         match event {
-            UiEvent::Paste(text) => {
+            UiEvent::Paste(paste) => {
                 let mut live = self.live.borrow_mut();
+                if paste.request.is_some() && paste.request != live.paste {
+                    return;
+                }
+                live.paste = None;
                 live.viewport.show_live();
-                live.send(TermClientFrame::Paste(text.clone()));
+                live.send(TermClientFrame::Paste(paste.text.clone()));
                 crate::place::repaint(self.generation);
             }
             UiEvent::Wheel(wheel) => self.wheel(wheel),
             _ => {}
         }
+    }
+
+    /// The answer to `ctrl-shift-v` comes here, though the page has the
+    /// focus.
+    fn awaits_paste(&self) -> Option<ClipboardRequest> {
+        self.live.try_borrow().ok()?.paste
     }
 
     /// The wheel scrolls the terminal's history, or goes to its program.
