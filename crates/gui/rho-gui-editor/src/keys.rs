@@ -13,7 +13,7 @@ use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Move
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::widget::Core;
+use crate::widget::{Ask, Core};
 use crate::{Height, search};
 
 /// What the editor did with a key in `NOR`.
@@ -812,8 +812,9 @@ impl Core {
                 _ => return,
             },
         };
-        // The shell could not read the clipboard's text
         let Some(text) = &paste.text else {
+            // The shell could not read the clipboard's text
+            self.ask(Ask::Echo("paste: the clipboard holds no text"));
             return;
         };
         let response = match put {

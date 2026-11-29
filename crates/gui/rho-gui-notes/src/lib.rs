@@ -141,7 +141,7 @@ impl System for NotesSystem {
         std::iter::once(list).chain(notes).collect()
     }
 
-    fn claims(&self, marks: &Marks, _now: jiff::Timestamp) -> Vec<Claim> {
+    fn claims(&self, marks: &Marks) -> Vec<Claim> {
         reminder_claims(marks, |note| self.notes.title(marks, note))
     }
 

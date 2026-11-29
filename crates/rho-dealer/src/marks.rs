@@ -214,6 +214,21 @@ impl Marks {
         replies.sort_by_key(|(_, marks)| marks.created_ms);
         replies
     }
+
+    /// Every private reply, by what it is about, as [`Self::replies_to`]
+    /// says each node's: one walk of the notes for a page of many nodes.
+    pub fn replies(&self) -> HashMap<&Address, Vec<(&Address, &NodeMarks)>> {
+        let mut replies: HashMap<&Address, Vec<_>> = HashMap::new();
+        for (note, marks) in self.notes() {
+            if let Some(about) = &marks.about {
+                replies.entry(about).or_default().push((note, marks));
+            }
+        }
+        for under in replies.values_mut() {
+            under.sort_by_key(|(_, marks)| marks.created_ms);
+        }
+        replies
+    }
 }
 
 #[cfg(test)]
@@ -471,6 +486,10 @@ mod tests {
             .collect();
         assert_eq!(replies, ["first, edited last", "second"]);
         assert!(marks.replies_to(&Address::note(first)).is_empty());
+        // All at once, the same.
+        let all = marks.replies();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[&agent()], marks.replies_to(&agent()));
     }
 
     #[test]
