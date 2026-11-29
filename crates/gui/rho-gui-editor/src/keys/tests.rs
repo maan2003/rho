@@ -367,3 +367,218 @@ fn the_window_keys_are_not_the_editors() {
     assert_eq!(nor.press("g "), NormalKey::Handled);
     assert_eq!(nor.press(" "), NormalKey::Passed);
 }
+
+#[test]
+fn h_l_and_r_go_by_grapheme() {
+    // An e and its accent, then x.
+    let mut nor = nor("e\u{301}x");
+    nor.press("l");
+    assert_eq!(nor.selected(), (3, 3), "over the accent too");
+    nor.press("h");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("ry");
+    assert_eq!(nor.text(), "yx", "one letter for the two characters");
+}
+
+#[test]
+fn backtick_lowers_and_alt_backtick_raises() {
+    let mut nor = nor("aB c").at(0, 1);
+    nor.press("`");
+    assert_eq!(nor.text(), "ab c");
+    nor.press("<A-`>");
+    assert_eq!(nor.text(), "AB c");
+    assert_eq!(nor.selected(), (0, 1));
+}
+
+#[test]
+fn ctrl_a_and_ctrl_x_count_the_number_at_or_after_the_point() {
+    let cases = [
+        ("x 9 y", 0, "<C-a>", "x 10 y", 3),
+        ("7", 0, "3<C-a>", "10", 1),
+        ("0", 0, "<C-x>", "-1", 1),
+        ("-1", 0, "2<C-a>", "1", 0),
+        ("007", 0, "<C-a>", "008", 2),
+        ("0x0f", 0, "<C-a>", "0x10", 3),
+        ("0xFF", 0, "<C-a>", "0x100", 4),
+        ("0b11", 0, "<C-a>", "0b100", 4),
+        // A dot parts numbers, as in a version.
+        ("0.81.46", 3, "<C-a>", "0.82.46", 3),
+        ("1.2", 1, "<C-a>", "1.3", 2),
+        // A dash before a number is its sign, as in vim.
+        ("2025-05-10", 5, "<C-a>", "2025-04-10", 6),
+        ("2025-05-10", 1, "<C-a>", "2026-05-10", 3),
+        ("x = true;", 0, "<C-a>", "x = false;", 8),
+        ("Yes", 0, "<C-x>", "No", 1),
+        ("ON", 0, "<C-a>", "OFF", 2),
+        // A number behind the point is not counted.
+        ("5 x", 2, "<C-a>", "5 x", 2),
+    ];
+    for (text, at, keys, counted, point) in cases {
+        let mut nor = nor(text).at(at, at);
+        nor.press(keys);
+        assert_eq!(nor.text(), counted, "{keys} on {text:?}");
+        assert_eq!(nor.selected(), (point, point), "{keys} on {text:?}");
+    }
+}
+
+#[test]
+fn ctrl_a_on_a_selection_counts_the_first_number_of_each_line_in_it() {
+    let mut nor = nor("1 1\nx 1\n1").at(0, 6);
+    nor.press("<C-a>");
+    assert_eq!(nor.text(), "2 1\nx 2\n1", "the last line is not selected");
+    assert_eq!(nor.selected(), (0, 0));
+}
+
+#[test]
+fn dot_makes_the_last_change_again() {
+    let mut nor = nor("abcd");
+    nor.press("d");
+    nor.press("l");
+    nor.press("h");
+    nor.press(".");
+    assert_eq!(nor.text(), "cd", "the moves between are not changes");
+    nor.press("2.");
+    assert_eq!(nor.text(), "");
+
+    let mut nor = self::nor("1");
+    nor.press("<C-a>.");
+    assert_eq!(nor.text(), "3");
+}
+
+#[test]
+fn dot_writes_again_what_was_typed_after_a_change() {
+    let mut nor = nor("aa bb");
+    nor.press("e");
+    assert_eq!(nor.press("c"), NormalKey::Insert);
+    nor.core.type_in("X".into());
+    nor.press("w");
+    assert_eq!(nor.selected(), (2, 3));
+    nor.press(".");
+    assert_eq!(nor.text(), "X X");
+    assert_eq!(nor.press("."), NormalKey::Handled, "and stays in NOR");
+
+    let mut nor = self::nor("x");
+    nor.press("i");
+    nor.core.type_in("hi".into());
+    nor.press(".");
+    assert_eq!(nor.text(), "hihix");
+}
+
+#[test]
+fn typed_is_the_text_added_in_one_place() {
+    assert_eq!(typed("ab", "aXYb").as_deref(), Some("XY"));
+    assert_eq!(typed("aa", "aaa").as_deref(), Some("a"));
+    assert_eq!(typed("ab", "ab").as_deref(), Some(""));
+    assert_eq!(typed("ab", "a"), None, "a letter that was there went");
+    assert_eq!(typed("ab", "Xb"), None);
+}
+
+/// Presses `keys`, which ask for the clipboard, and hands the editor
+/// `pasted` as the shell would.
+fn put(nor: &mut Nor, keys: &str, pasted: &str) {
+    nor.press(keys);
+    assert!(
+        nor.core.keys.awaits_paste(),
+        "{keys} asks for the clipboard"
+    );
+    nor.core
+        .input(parley_code_editor::EditorInput::Paste(pasted.into()));
+    assert!(!nor.core.keys.awaits_paste());
+}
+
+#[test]
+fn p_and_shift_p_put_the_clipboard_after_and_before_and_select_it() {
+    let mut nor = nor("ab").at(0, 0);
+    put(&mut nor, "p", "XY");
+    assert_eq!(nor.text(), "aXYb");
+    assert_eq!(nor.selected(), (1, 2));
+    let mut nor = self::nor("ab").at(1, 1);
+    put(&mut nor, "P", "XY");
+    assert_eq!(nor.text(), "aXYb");
+    assert_eq!(nor.selected(), (1, 2));
+    let mut nor = self::nor("ab").at(0, 0);
+    put(&mut nor, "2p", "x");
+    assert_eq!(nor.text(), "axxb");
+    // `.` asks again.
+    nor.press(".");
+    assert!(nor.core.keys.awaits_paste());
+}
+
+#[test]
+fn lines_go_after_or_before_the_selection_s_line() {
+    let mut nor = nor("one\ntwo").at(1, 1);
+    put(&mut nor, "p", "new\n");
+    assert_eq!(nor.text(), "one\nnew\ntwo");
+    assert_eq!(nor.selected(), (4, 7));
+    let mut nor = self::nor("one\ntwo").at(5, 5);
+    put(&mut nor, "P", "new\n");
+    assert_eq!(nor.text(), "one\nnew\ntwo");
+    let mut nor = self::nor("one").at(0, 0);
+    put(&mut nor, "p", "new\n");
+    assert_eq!(
+        nor.text(),
+        "one\nnew",
+        "after the last line, on a line of its own"
+    );
+}
+
+#[test]
+fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
+    let mut nor = nor("ab cd").at(0, 1);
+    put(&mut nor, "R", "Z");
+    assert_eq!(nor.text(), "Z cd");
+    assert_eq!(nor.selected(), (0, 0));
+}
+
+#[test]
+fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
+    let mut nor = nor("ab").at(1, 1);
+    nor.core
+        .input(parley_code_editor::EditorInput::Paste("X".into()));
+    assert_eq!(nor.text(), "aXb");
+}
+
+/// The shell's clipboard, as an editor's keys set it.
+#[derive(Default)]
+struct Clipboard(std::sync::Mutex<Vec<String>>);
+
+impl blitz_traits::shell::ShellProvider for Clipboard {
+    fn set_clipboard_text(&self, text: String) -> Result<(), blitz_traits::shell::ClipboardError> {
+        self.0.lock().unwrap().push(text);
+        Ok(())
+    }
+}
+
+fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
+    let (changes, _) = futures::channel::mpsc::unbounded();
+    let clipboard = std::sync::Arc::new(Clipboard::default());
+    let core = Core::new(
+        &Options::new(text, Height::Content),
+        Some(clipboard.clone()),
+        None,
+        changes,
+    );
+    let nor = Nor {
+        core,
+        extending: false,
+    };
+    (nor, clipboard)
+}
+
+#[test]
+fn y_d_and_c_put_the_letters_on_the_clipboard_and_alt_d_and_alt_c_do_not() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.at(1, 1);
+    nor.press("y");
+    nor.press("w");
+    nor.press("d");
+    nor.press("<A-d>");
+    // From the end of a word, `w` takes the space before the next.
+    assert_eq!(*clipboard.0.lock().unwrap(), ["b", " "]);
+    assert_eq!(nor.text(), "abd", "alt-d deleted the c too");
+    let (nor, clipboard) = with_clipboard("ab");
+    let mut nor = nor.at(0, 0);
+    assert_eq!(nor.press("<A-c>"), NormalKey::Insert);
+    assert_eq!(nor.text(), "b");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}

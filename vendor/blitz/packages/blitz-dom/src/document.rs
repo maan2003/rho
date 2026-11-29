@@ -2509,6 +2509,18 @@ impl BaseDocument {
             .and_then(|el| el.sub_doc_data_mut())
     }
 
+    /// A custom widget that asked for the clipboard text without the focus, to take the next
+    /// paste (`Widget::awaits_paste`).
+    #[cfg(feature = "custom-widget")]
+    pub(crate) fn paste_awaiting_node_id(&self) -> Option<NodeId> {
+        self.custom_widget_nodes.iter().copied().find(|&node_id| {
+            self.nodes[node_id]
+                .element_data()
+                .and_then(|el| el.custom_widget_data())
+                .is_some_and(|data| data.widget.awaits_paste())
+        })
+    }
+
     pub fn is_animating(&self) -> bool {
         #[cfg(feature = "custom-widget")]
         let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
