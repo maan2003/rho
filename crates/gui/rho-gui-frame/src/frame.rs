@@ -359,11 +359,16 @@ impl Frame {
         });
         self.keep_heres();
         self.keep_place();
+        // The element that had the keys, if the screen was writing, is
+        // gone with it: the keys come back to the window, or none would
+        // reach it.
+        self.refocus();
     }
 
     /// Closes `address` wherever it is among the places, in view or not
     /// (a page whose tab went away); with nothing left, the desk.
     pub fn close_place(&self, address: &Address) {
+        let in_view = self.recent.peek().first().map(|place| &place.address) == Some(address);
         let mut recent = self.recent;
         recent.with_mut(|recent| {
             recent.retain(|held| held.address != *address);
@@ -376,6 +381,9 @@ impl Frame {
         });
         self.keep_heres();
         self.keep_place();
+        if in_view {
+            self.refocus();
+        }
     }
 
     /// `address` was visited just now, though the user is still where
@@ -1288,6 +1296,9 @@ impl Frame {
             Key::Character(c) if plain_ctrl && c == "a" => {
                 line.run(EditorCommand::Move(Movement::LineStart));
             }
+            // The window's close, which a prompt keeps from closing
+            // anything, as rho-gui's did: not a word deleted either.
+            Key::Named(NamedKey::Backspace) if ctrl && modifiers.contains(Modifiers::SHIFT) => {}
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
                     let completed = completed(open.prompt.takes, &text, answer);

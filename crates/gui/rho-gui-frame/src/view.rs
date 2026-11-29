@@ -981,7 +981,14 @@ mod tests {
         keys(&typed(" three  "));
         keys(&[ctrl("w")]);
         assert_eq!(line(), "one tw_o] ");
-        // `ctrl-backspace` takes the word too, a bracket being one.
+        // `ctrl-shift-backspace` closes nothing and deletes nothing.
+        keys(&[chord(
+            Key::Named(NamedKey::Backspace),
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        )]);
+        assert_eq!(line(), "one tw_o] ");
+        assert!(dom.in_runtime(|| frame.is_asking()));
+        // `ctrl-backspace` takes the word, a bracket being one.
         keys(&[
             chord(Key::Named(NamedKey::Backspace), Modifiers::CONTROL),
             named(NamedKey::Enter),
