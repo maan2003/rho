@@ -1,6 +1,6 @@
 //! Images entering the mail log: bounded, then re-encoded from their
-//! pixels ([`rho_image`]), whoever sent them. A client sees only bytes
-//! this prepared.
+//! pixels ([`rho_image`]), whoever sent them; an SVG is drawn to a PNG.
+//! A client sees only bytes this prepared.
 
 use anyhow::Context as _;
 use rho_agent_types::ContentPart;
@@ -27,7 +27,7 @@ fn validate(content: &[ContentPart]) -> anyhow::Result<()> {
         }
         if !matches!(
             media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/svg+xml"
         ) {
             anyhow::bail!("unsupported image format: {media_type}");
         }
@@ -142,5 +142,25 @@ mod tests {
         };
         assert_eq!(media_type, "image/png");
         assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[tokio::test]
+    async fn an_svg_is_drawn_to_a_png() {
+        let mut content = vec![ContentPart::Image {
+            media_type: "image/svg+xml".to_owned(),
+            data: br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>"#.to_vec(),
+            name: Some("flow.svg".to_owned()),
+        }];
+
+        prepare_content(&mut content).await.unwrap();
+        let ContentPart::Image {
+            media_type, data, ..
+        } = &content[0]
+        else {
+            panic!("expected image")
+        };
+        assert_eq!(media_type, "image/png");
+        let png = image::load_from_memory(data).unwrap();
+        assert_eq!((png.width(), png.height()), (8, 4));
     }
 }

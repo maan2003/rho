@@ -767,7 +767,7 @@ fn attached_images(text: &str, cwd: &std::path::Path) -> anyhow::Result<Vec<Cont
                 .with_context(|| format!("image {name}"))?;
             let media_type = rho_image::media_type(&data).with_context(|| {
                 format!(
-                    "image {name}: {} is not a PNG, JPEG, WebP or GIF image",
+                    "image {name}: {} is not a PNG, JPEG, WebP, GIF or SVG image",
                     path.display()
                 )
             })?;
@@ -1515,6 +1515,9 @@ mod tests {
         174, 66, 96, 130,
     ];
 
+    const SVG: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2"/></svg>"#;
+
     /// An agent's message attaches the files its images show, by the
     /// targets as written; a URL, an image in code and text that only
     /// looks like an image attach nothing.
@@ -1533,6 +1536,8 @@ mod tests {
              `![code](missing.png)`\n\n```\n![fenced](missing.png)\n```\n\n\
              ![again](out/chart.png)"
         );
+        std::fs::write(work.path().join("out/flow.svg"), SVG).unwrap();
+        let text = format!("{text}\n\n![flow](out/flow.svg)");
         let images = attached_images(&text, work.path()).unwrap();
         let named: Vec<_> = images
             .iter()
@@ -1553,7 +1558,8 @@ mod tests {
             named,
             [
                 ("out/chart.png", "image/png", PNG),
-                (absolute, "image/png", PNG)
+                (absolute, "image/png", PNG),
+                ("out/flow.svg", "image/svg+xml", SVG),
             ]
         );
     }
