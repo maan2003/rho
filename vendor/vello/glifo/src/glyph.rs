@@ -33,7 +33,8 @@ use core::ops::RangeInclusive;
 use core_maths::CoreFloat as _;
 use hashbrown::hash_map::{Entry, RawEntryMut};
 use hashbrown::{Equivalent, HashMap};
-use skrifa::bitmap::{BitmapData, BitmapFormat, Origin};
+use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes, Origin};
+use skrifa::color::ColorGlyphCollection;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlineGlyphFormat};
 use skrifa::outline::{HintingInstance, HintingOptions, OutlinePen};
@@ -436,14 +437,9 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
         renderer: &mut impl crate::GlyphRenderer,
     ) -> Result<(), GlyphRenderError> {
         let font_ref = self.prepared_run.font.as_skrifa();
-
-        let outlines = font_ref.outline_glyphs();
-        let color_glyphs = font_ref.color_glyphs();
-        let bitmaps = font_ref.bitmap_strikes();
-        let is_apple_color_emoji = bitmaps.format() == Some(BitmapFormat::Sbix)
-            && font_ref
-                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
-                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
+        // Read on the first glyph the atlas does not hold: a run drawn from the atlas alone
+        // needs none of them.
+        let mut tables = None;
 
         let mut outline_cache_session = OutlineCacheSession::new(
             self.outline_cache,
@@ -527,9 +523,17 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                     cached_slot,
                     outline_transform,
                     CachedGlyphType::Outline,
+                    context_color,
                 );
                 continue;
             }
+            let FontTables {
+                outlines,
+                color_glyphs,
+                bitmaps,
+                is_apple_color_emoji,
+            } = tables.get_or_insert_with(|| FontTables::new(&font_ref));
+            let is_apple_color_emoji = *is_apple_color_emoji;
 
             // ── COLR Glyphs ───────────────────────────────────────────
             if let Some(color_glyph) = color_glyphs.get(glyph_id) {
@@ -580,6 +584,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                         cached_slot,
                         outline_transform,
                         CachedGlyphType::Colr(area),
+                        context_color,
                     );
                     continue;
                 }
@@ -683,6 +688,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                         cached_slot,
                         outline_transform,
                         CachedGlyphType::Bitmap,
+                        context_color,
                     );
                     continue;
                 }
@@ -1678,6 +1684,30 @@ impl Debug for PreparedGlyphRun<'_> {
             .field("transforms", &self.draw_props)
             .field("normalized_coords", &self.normalized_coords)
             .finish()
+    }
+}
+
+/// The tables a run reads its glyphs from when the atlas does not hold them.
+struct FontTables<'a> {
+    outlines: OutlineGlyphCollection<'a>,
+    color_glyphs: ColorGlyphCollection<'a>,
+    bitmaps: BitmapStrikes<'a>,
+    is_apple_color_emoji: bool,
+}
+
+impl<'a> FontTables<'a> {
+    fn new(font_ref: &FontRef<'a>) -> Self {
+        let bitmaps = font_ref.bitmap_strikes();
+        let is_apple_color_emoji = bitmaps.format() == Some(BitmapFormat::Sbix)
+            && font_ref
+                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
+        Self {
+            outlines: font_ref.outline_glyphs(),
+            color_glyphs: font_ref.color_glyphs(),
+            bitmaps,
+            is_apple_color_emoji,
+        }
     }
 }
 

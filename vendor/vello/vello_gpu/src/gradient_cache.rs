@@ -319,7 +319,7 @@ mod tests {
         let mut encoded_paints = vec![];
         gradient.encode_into(&mut encoded_paints, Affine::IDENTITY, None);
         match encoded_paints.into_iter().last().unwrap() {
-            EncodedPaint::Gradient(encoded_gradient) => encoded_gradient,
+            EncodedPaint::Gradient(encoded_gradient) => *encoded_gradient,
             _ => panic!("Expected a gradient paint"),
         }
     }

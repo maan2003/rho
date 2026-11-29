@@ -86,6 +86,29 @@ pub trait GlyphRenderer: DrawSink {
     /// Get the currently active paint.
     fn current_paint(&self) -> &PaintType;
 
+    /// Fill `area`, placed by `transform`, with `image`, placed by `paint_transform` relative to
+    /// it and tinted by `tint`, and leave the current state as it was.
+    ///
+    /// Each glyph drawn from the atlas is one such fill. The default sets the state, fills and
+    /// restores it; a backend overrides it to fill without touching its state.
+    fn fill_rect_with_image(
+        &mut self,
+        transform: Affine,
+        area: &Rect,
+        image: Image,
+        paint_transform: Affine,
+        tint: Option<Tint>,
+    ) {
+        let state = self.save_state();
+        self.set_tint(tint);
+        self.set_transform(transform);
+        self.set_paint_image(image);
+        self.set_paint_transform(paint_transform);
+        self.fill_rect(area);
+        self.set_tint(None);
+        self.restore_state(state);
+    }
+
     // Hopefully we can get rid of those below in the future.
 
     /// Construct the [`ImageSource`] for sampling a cached glyph from the atlas.

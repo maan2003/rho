@@ -21,6 +21,8 @@ use vello_common::geometry::{RectU16, SizeU16};
 use vello_common::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
 use vello_common::mask::Mask;
 use vello_common::multi_atlas::AtlasConfig;
+#[cfg(feature = "text")]
+use vello_common::paint::Image;
 use vello_common::paint::{Paint, PaintType, PremulColor, Tint};
 #[cfg(feature = "text")]
 use vello_common::peniko::FontData;
@@ -496,36 +498,77 @@ impl Scene {
             let Some(paint) = ctx.encode_current_paint() else {
                 return;
             };
-
-            if let Some(bounds) = ctx.fast_rect_bounds(rect) {
-                ctx.recorder
-                    .push_draw(RecordedDraw::new_rect(bounds, paint), &[]);
-
-                return;
-            }
-
-            let transform = ctx.effective_path_transform();
-            if let Some(transformed_rect) =
-                into_fast_path_rect(*rect, &transform, ctx.aliasing_threshold)
-            {
-                ctx.record_generated_path(paint, |strip_generator, strip_storage, clip_path| {
-                    strip_generator.generate_filled_rect_fast(
-                        &transformed_rect,
-                        strip_storage,
-                        clip_path,
-                    );
-                });
-            } else {
-                // TODO: Use a temporary storage for rect paths, like in `vello_cpu`.
-                ctx.fill_path_with(
-                    &rect.to_path(DEFAULT_TOLERANCE),
-                    transform,
-                    ctx.render_state.fill_rule,
-                    paint,
-                    ctx.aliasing_threshold,
-                );
-            }
+            ctx.fill_rect_with(rect, ctx.effective_path_transform(), paint);
         });
+    }
+
+    /// Fill `rect` with `image`, as setting the transform, the image as the paint, its paint
+    /// transform and the tint and then calling [`Self::fill_rect`] would, but leave the current
+    /// state as it was: each glyph drawn from the atlas is one such fill.
+    #[cfg(feature = "text")]
+    pub(crate) fn fill_rect_with_image(
+        &mut self,
+        transform: Affine,
+        rect: &Rect,
+        image: Image,
+        paint_transform: Affine,
+        tint: Option<Tint>,
+    ) {
+        if self.render_state.blend_mode != BlendMode::default() || self.filter.is_some() {
+            // The fill goes in a layer, which can move the root transform.
+            let state = self.save_current_state();
+            self.render_state.transforms.set_transform(transform);
+            self.render_state
+                .transforms
+                .set_paint_transform(paint_transform);
+            self.render_state.paint = image.into();
+            self.render_state.tint = tint;
+            self.fill_rect(rect);
+            self.restore_state(state);
+            return;
+        }
+        if rect.is_zero_area() {
+            return;
+        }
+        let path_transform = self.root_transforms.root_transform() * transform;
+        let Some(paint) = image.encode_into(
+            &mut self.encoded_paints,
+            path_transform * paint_transform,
+            tint,
+        ) else {
+            return;
+        };
+        self.fill_rect_with(rect, path_transform, paint);
+    }
+
+    /// Record `rect`, placed by the effective path `transform`, filled with an encoded `paint`.
+    fn fill_rect_with(&mut self, rect: &Rect, transform: Affine, paint: Paint) {
+        if let Some(bounds) = self.fast_rect_bounds(rect, transform) {
+            self.recorder
+                .push_draw(RecordedDraw::new_rect(bounds, paint), &[]);
+            return;
+        }
+
+        if let Some(transformed_rect) =
+            into_fast_path_rect(*rect, &transform, self.aliasing_threshold)
+        {
+            self.record_generated_path(paint, |strip_generator, strip_storage, clip_path| {
+                strip_generator.generate_filled_rect_fast(
+                    &transformed_rect,
+                    strip_storage,
+                    clip_path,
+                );
+            });
+        } else {
+            // TODO: Use a temporary storage for rect paths, like in `vello_cpu`.
+            self.fill_path_with(
+                &rect.to_path(DEFAULT_TOLERANCE),
+                transform,
+                self.render_state.fill_rule,
+                paint,
+                self.aliasing_threshold,
+            );
+        }
     }
 
     fn record_generated_path<F>(&mut self, paint: Paint, generate: F)
@@ -551,11 +594,12 @@ impl Scene {
         self.recorder.push_draw(draw, &strip_storage.strips[strips]);
     }
 
-    fn fast_rect_bounds(&self, rect: &Rect) -> Option<Rect> {
+    /// The device bounds of `rect` placed by the effective path `transform`, when it can be
+    /// recorded as a rectangle.
+    fn fast_rect_bounds(&self, rect: &Rect, transform: Affine) -> Option<Rect> {
         // We can't handle skewed rectangles.
         // TODO: Maybe support rotated rectangles (https://github.com/linebender/vello/pull/1482#discussion_r2881223621)
 
-        let transform = self.effective_path_transform();
         let mut transformed_rect = into_fast_path_rect(*rect, &transform, self.aliasing_threshold)?
             .intersect(self.active_rect());
 
@@ -602,7 +646,9 @@ impl Scene {
             let kernel_size = 2.5 * std_dev;
             let inflated_rect = rect.inflate(f64::from(kernel_size), f64::from(kernel_size));
 
-            if let Some(bounds) = ctx.fast_rect_bounds(&inflated_rect) {
+            if let Some(bounds) =
+                ctx.fast_rect_bounds(&inflated_rect, ctx.effective_path_transform())
+            {
                 ctx.recorder
                     .push_draw(RecordedDraw::new_rect(bounds, paint), &[]);
                 return;
@@ -1177,6 +1223,171 @@ mod tests {
         assert!(scene.strip_storage.borrow().strips.is_empty());
         assert!(scene.recorder.draws.is_empty());
         assert!(scene.recorder.nodes.is_empty());
+    }
+
+    /// `fill_rect_with_image` records what setting the state, `fill_rect` and restoring the
+    /// state record, in every case a glyph from the atlas can meet.
+    #[cfg(feature = "text")]
+    #[test]
+    fn fill_rect_with_image_records_as_fill_rect_does() {
+        use alloc::format;
+        use alloc::string::String;
+        use vello_common::filter_effects::{Filter, FilterPrimitive};
+        use vello_common::kurbo::Affine;
+        use vello_common::paint::{ImageId, Tint, TintMode};
+        use vello_common::peniko::color::AlphaColor;
+        use vello_common::peniko::{BlendMode, Compose, ImageQuality, Mix};
+
+        fn reference(
+            scene: &mut Scene,
+            transform: Affine,
+            rect: &Rect,
+            image: Image,
+            paint_transform: Affine,
+            tint: Option<Tint>,
+        ) {
+            let state = scene.save_current_state();
+            scene.set_tint(tint);
+            scene.set_transform(transform);
+            scene.set_paint(image);
+            scene.set_paint_transform(paint_transform);
+            scene.fill_rect(rect);
+            scene.set_tint(None);
+            scene.restore_state(state);
+        }
+
+        // Debug output, but for the sign of zero, which no pixel sees.
+        fn recorded(scene: &Scene) -> String {
+            format!("{scene:?}").replace("-0.0", "0.0")
+        }
+
+        let image = |quality| Image {
+            image: ImageSource::Atlas(ImageId::new(3)),
+            sampler: ImageSampler {
+                quality,
+                ..ImageSampler::default()
+            },
+        };
+        let tint = Some(Tint {
+            color: AlphaColor::from_rgba8(200, 100, 50, 255),
+            mode: TintMode::AlphaMask,
+        });
+        let padding = Affine::translate((-1.0, -1.0));
+        type Setup = (&'static str, fn(&mut Scene));
+        let setups: [Setup; 7] = [
+            ("plain", |_| {}),
+            ("clip rect", |s| {
+                s.push_clip_rect(&Rect::new(13.5, 9.0, 60.25, 41.0));
+            }),
+            ("clip path", |s| {
+                s.push_clip_path(&{
+                    let mut path = BezPath::new();
+                    path.move_to((0.0, 0.0));
+                    path.line_to((150.0, 10.0));
+                    path.line_to((20.0, 120.0));
+                    path.close_path();
+                    path
+                });
+            }),
+            ("blend", |s| {
+                s.set_blend_mode(BlendMode::new(Mix::Multiply, Compose::SrcOver));
+            }),
+            ("filter", |s| {
+                s.set_filter_effect(Filter::from_primitive(FilterPrimitive::Offset {
+                    dx: 3.0,
+                    dy: -2.0,
+                }));
+            }),
+            ("in a filter layer", |s| {
+                s.push_filter_layer(Filter::from_primitive(FilterPrimitive::Offset {
+                    dx: 3.0,
+                    dy: -2.0,
+                }));
+            }),
+            ("aliased", |s| s.set_aliasing_threshold(Some(128))),
+        ];
+        let draws = [
+            // A glyph: whole pixels, the atlas slot past its padding.
+            (
+                Affine::translate((20.0, 17.0)),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Low,
+            ),
+            // Half outside the viewport, and wholly outside it.
+            (
+                Affine::translate((195.0, -6.0)),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Low,
+            ),
+            (
+                Affine::translate((300.0, 40.0)),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Low,
+            ),
+            // A bitmap glyph: a fractional place, sampled with Medium quality.
+            (
+                Affine::translate((20.25, 17.5)),
+                Rect::new(0.0, 0.0, 9.5, 12.0),
+                padding,
+                ImageQuality::Medium,
+            ),
+            (
+                Affine::translate((20.0, 17.0)),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Medium,
+            ),
+            // A scaled and a skewed COLR glyph, and an empty one.
+            (
+                Affine::scale_non_uniform(1.5, 2.0).then_translate((30.0, 5.0).into()),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Low,
+            ),
+            (
+                Affine::skew(0.2, 0.0).then_translate((30.0, 5.0).into()),
+                Rect::new(0.0, 0.0, 9.0, 12.0),
+                padding,
+                ImageQuality::Medium,
+            ),
+            (
+                Affine::translate((20.0, 17.0)),
+                Rect::new(0.0, 0.0, 0.0, 12.0),
+                padding,
+                ImageQuality::Low,
+            ),
+        ];
+        for (name, setup) in setups {
+            let mut expected = Scene::new(200, 100);
+            let mut actual = Scene::new(200, 100);
+            for scene in [&mut expected, &mut actual] {
+                setup(scene);
+                scene.set_paint(BLUE);
+                scene.set_transform(Affine::scale(2.0));
+                scene.set_paint_transform(Affine::translate((4.0, 0.0)));
+            }
+            for (i, (transform, rect, paint_transform, quality)) in draws.iter().enumerate() {
+                reference(
+                    &mut expected,
+                    *transform,
+                    rect,
+                    image(*quality),
+                    *paint_transform,
+                    tint,
+                );
+                actual.fill_rect_with_image(
+                    *transform,
+                    rect,
+                    image(*quality),
+                    *paint_transform,
+                    tint,
+                );
+                assert_eq!(recorded(&actual), recorded(&expected), "{name}, draw {i}");
+            }
+        }
     }
 
     #[cfg(all(feature = "text", feature = "full_image_support"))]

@@ -12,7 +12,7 @@ use core::ops::{Index, IndexMut};
 use fearless_simd::{f32x16, prelude::*, u8x16, u32x16};
 #[cfg(not(feature = "std"))]
 use peniko::kurbo::common::FloatFuncs as _;
-use peniko::kurbo::{Affine, Rect};
+use peniko::kurbo::{Affine, Rect, Vec2};
 
 /// Convert f32x16 to u8x16.
 ///
@@ -165,8 +165,21 @@ pub fn into_fast_path_rect(
     transform: &Affine,
     aliasing_threshold: Option<u8>,
 ) -> Option<Rect> {
-    (is_axis_aligned(transform) && aliasing_threshold.is_none())
-        .then(|| transform.transform_rect_bbox(rect))
+    if aliasing_threshold.is_some() || !is_axis_aligned(transform) {
+        return None;
+    }
+    if let Some(offset) = translation(transform) {
+        // What `transform_rect_bbox` gives, without transforming four corners.
+        return Some(rect.abs() + offset);
+    }
+    Some(transform.transform_rect_bbox(rect))
+}
+
+/// The offset of a transform that only translates.
+#[inline]
+pub fn translation(transform: &Affine) -> Option<Vec2> {
+    let [a, b, c, d, e, f] = transform.as_coeffs();
+    (a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0).then_some(Vec2::new(e, f))
 }
 
 /// Extract scale factors from an affine transform using singular value decomposition.
@@ -582,6 +595,25 @@ mod tests {
     use crate::strip::Strip;
     use crate::tile::Tile;
     use peniko::kurbo::{Affine, Rect};
+
+    #[test]
+    fn translation_fast_path_gives_the_transformed_bbox() {
+        let rects = [
+            Rect::new(0.0, 0.0, 9.0, 12.0),
+            Rect::new(-3.5, 2.25, 7.75, -4.0),
+            Rect::new(1e6, -1e6, 1e6 + 0.5, -1e6 + 0.25),
+        ];
+        for rect in rects {
+            for offset in [(20.0, 17.0), (-195.25, 6.5), (0.1, 0.2), (1e9 + 0.5, -3.0)] {
+                let transform = Affine::translate(offset);
+                assert_eq!(
+                    into_fast_path_rect(rect, &transform, None),
+                    Some(transform.transform_rect_bbox(rect)),
+                    "{rect:?} by {offset:?}"
+                );
+            }
+        }
+    }
 
     fn sentinel(y: u16, alpha_idx: u32) -> Strip {
         Strip::new(u16::MAX, y, alpha_idx, false)

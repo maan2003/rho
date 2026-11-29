@@ -12,6 +12,7 @@ use crate::paint::{Image, ImageSource, IndexedPaint, Paint, PremulColor, Tint, T
 use crate::peniko::{ColorStop, ColorStops, Extend, Gradient, GradientKind, ImageQuality};
 use crate::util::f32_to_u8;
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::fmt::Debug;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -538,8 +539,9 @@ impl EncodeExt for Image {
 /// An encoded paint.
 #[derive(Debug)]
 pub enum EncodedPaint {
-    /// An encoded gradient.
-    Gradient(EncodedGradient),
+    /// An encoded gradient, boxed: it is several times the size of the others, and a scene
+    /// holds one paint for each image drawn, such as each glyph from the atlas.
+    Gradient(Box<EncodedGradient>),
     /// An encoded image.
     Image(EncodedImage),
     /// A blurred, rounded rectangle.
@@ -569,7 +571,7 @@ impl Paint {
 
 impl From<EncodedGradient> for EncodedPaint {
     fn from(value: EncodedGradient) -> Self {
-        Self::Gradient(value)
+        Self::Gradient(Box::new(value))
     }
 }
 
@@ -1212,6 +1214,10 @@ fn determine_lut_size(ranges: &[GradientRange]) -> usize {
 /// coefficients. Those would otherwise reach the samplers, whose NaN handling differs between
 /// scalar, SIMD and GPU backends.
 pub fn invert_paint_transform(transform: Affine) -> Option<Affine> {
+    if let Some(offset) = crate::util::translation(&transform) {
+        // What `inverse` gives, but for the sign of zero.
+        return (offset.x.is_finite() && offset.y.is_finite()).then(|| Affine::translate(-offset));
+    }
     let inverse = transform.inverse();
     inverse.is_finite().then_some(inverse)
 }
@@ -1239,6 +1245,24 @@ mod tests {
         RadialGradientPosition,
     };
     use smallvec::smallvec;
+
+    #[test]
+    fn translations_invert_to_what_inverse_gives() {
+        for offset in [(20.0, 17.0), (-195.25, 6.5), (0.1, 0.2), (1e9 + 0.5, -3.0)] {
+            let transform = Affine::translate(offset);
+            assert_eq!(
+                super::invert_paint_transform(transform),
+                Some(transform.inverse()),
+                "{offset:?}"
+            );
+        }
+        for offset in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            assert_eq!(
+                super::invert_paint_transform(Affine::translate(offset)),
+                None
+            );
+        }
+    }
 
     #[test]
     fn gradient_missing_stops() {
