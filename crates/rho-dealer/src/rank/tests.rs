@@ -704,13 +704,16 @@ fn x3_the_hand_says_when_it_next_changes() {
     assert_eq!(w.deal().next_change, Some(w.now.timestamp() + hours(1)));
     w.pass(hours(1));
     // Back from its snooze, it counts from the snooze's end: `now` for
-    // the first minute.
-    assert_eq!(w.deal().cards[0].label(), "waits · now");
+    // the first minute. Its age moving on is the view's to say, not a
+    // change to the hand.
     let back = w.now.timestamp();
-    assert_eq!(w.deal().next_change, Some(back + mins(1)));
+    let card = w.deal().cards[0].clone();
+    assert_eq!(card.label(), "waits · now");
+    assert_eq!(card.label_at(back + mins(1)), "waits · 1m");
+    assert_eq!(w.deal().next_change, None);
     w.pass(hours(2));
     assert_eq!(w.deal().cards[0].label(), "waits · 2.0h");
-    assert_eq!(w.deal().next_change, Some(w.now.timestamp() + mins(3)));
+    assert_eq!(w.deal().next_change, None);
     let cursor = w.deal().cards[0].cursor().to_owned();
     let skipped = w.now.timestamp();
     w.skips.skip(d, cursor, skipped);

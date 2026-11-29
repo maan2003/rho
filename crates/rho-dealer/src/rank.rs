@@ -161,7 +161,13 @@ impl Card {
 
     /// What is waiting and for how long, as of the rank: `waits · 2h`.
     pub fn label(&self) -> String {
-        self.curve.label(&self.kind().words(), self.ranked_at)
+        self.label_at(self.ranked_at)
+    }
+
+    /// Its words as of `now`, for a view that says ages as the clock
+    /// moves on between ranks.
+    pub fn label_at(&self, now: Timestamp) -> String {
+        self.curve.label(&self.kind().words(), now)
     }
 
     /// What the card is called on one line: where it is and what it is
@@ -176,8 +182,10 @@ impl Card {
     }
 }
 
-/// Every card, in deal order, and when the hand
-/// next changes with nobody touching anything.
+/// Every card, in deal order, and when the order next changes with
+/// nobody touching anything: a skip runs out, a deadline comes into view.
+/// The ages its cards say move on by themselves, and a view says them as
+/// of its own clock ([`Card::label_at`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hand {
     pub cards: Vec<Card>,
@@ -564,8 +572,6 @@ impl Ranker {
             if let Some((_, gone)) = skip {
                 steps.push(gone);
             }
-            // Its words say how long it has waited: they move on by themselves.
-            steps.push(part.curve.label_changes(at));
             cards.push((
                 skip.map(|(skipped, _)| skipped),
                 Card {
