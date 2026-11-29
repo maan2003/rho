@@ -154,6 +154,12 @@ pub struct Here {
     /// for a place it shows (`System::shown_in`) or a line `Places` found
     /// in it, open already or not. The screen takes it: `here.at.take()`.
     pub at: Signal<Option<SearchPoint>>,
+    /// How many times the user has brought the place into view
+    /// ([`Frame::open`](crate::Frame::open)). A place restored at start,
+    /// or shown because the one in front of it closed, has not been
+    /// opened: a screen that takes the keys when opened leaves those in
+    /// `NOR`, so keys typed after a restart reach no shell.
+    pub opened: Signal<u64>,
 }
 
 impl Here {
@@ -168,6 +174,7 @@ impl Here {
             recent,
             early: CopyValue::new_in_scope(Vec::new(), ScopeId::ROOT),
             at: Signal::new_in_scope(None, ScopeId::ROOT),
+            opened: Signal::new_in_scope(0, ScopeId::ROOT),
         }
     }
 
@@ -189,6 +196,7 @@ impl Here {
         self.behaviour.manually_drop();
         self.early.manually_drop();
         self.at.manually_drop();
+        self.opened.manually_drop();
     }
 
     /// Holds a key for the screen until it says how it takes keys; a
