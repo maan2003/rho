@@ -17,7 +17,7 @@ profile-agent-host OUTPUT="rho-agent-host-profile.bin" *ARGS="":
 check-split:
   #!/usr/bin/env bash
   set -euo pipefail
-  gui='^(gpui|dioxus-native|blitz-[a-z-]+|rho-gui(-[a-z]+)?|rho-window|rho-transcript|rho-journal|rho-browser|rho-browser-wayland) |^rho-[a-z-]+ feature "client"'
+  gui='^(gpui|dioxus-native|blitz-[a-z-]+|rho-gui(-[a-z]+)?|rho-window|rho-journal|rho-browser|rho-browser-wayland) |^rho-[a-z-]+ feature "client"'
   status=0
   for manifest in agent-host/*/Cargo.toml; do
     package=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n1)

@@ -72,7 +72,6 @@ members = [
   "crates/rho-rtc",
   "crates/rho-shell-view",
   "crates/rho-terminal",
-  "crates/rho-transcript",
   "crates/rho-window",
   "crates/senax-encoder",
   "crates/senax-encoder/derive",
@@ -184,7 +183,6 @@ rho-shell = { path = "agent-host/rho-shell" }
 rho-shell-view = { path = "crates/rho-shell-view" }
 rho-terminal = { path = "crates/rho-terminal" }
 rho-tool-shell = { path = "agent-host/rho-tool-shell" }
-rho-transcript = { path = "crates/rho-transcript" }
 rho-visualizations = { path = "agent-host/rho-visualizations" }
 rho-watch = { path = "agent-host/rho-watch" }
 rho-web-search = { path = "agent-host/rho-web-search" }

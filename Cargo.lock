@@ -15737,24 +15737,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-transcript"
-version = "0.1.0"
-dependencies = [
- "assets",
- "collections",
- "editor",
- "gpui",
- "language",
- "multi_buffer",
- "release_channel",
- "semver",
- "settings",
- "text",
- "theme",
- "theme_settings",
-]
-
-[[package]]
 name = "rho-visualizations"
 version = "0.1.0"
 dependencies = [
