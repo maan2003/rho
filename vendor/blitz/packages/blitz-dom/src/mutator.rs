@@ -1646,7 +1646,9 @@ mod test {
     use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
 
     use super::{DocumentMutator, NodeId};
+    use crate::layout::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, ONLY_RELAYOUT};
     use crate::{Attribute, BaseDocument, DocumentConfig, ElementData, NodeData, qual_name};
+    use style::selector_parser::RestyleDamage;
 
     #[test]
     fn unresolvable_relative_urls_are_skipped() {
@@ -2439,6 +2441,29 @@ mod test {
         }
     }
 
+    /// An 800x600 document whose `html` element `build` fills, styled by `css`, with the
+    /// node ids `build` returns.
+    fn new_test_document(
+        css: &str,
+        build: impl Fn(&mut DocumentMutator<'_>) -> Vec<NodeId>,
+    ) -> (BaseDocument, Vec<NodeId>) {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(&format!(
+            "html, div {{ display: block }} {css}"
+        )));
+        let root_id = doc.root_node().id;
+        let ids = {
+            let mut m = doc.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            m.append_children(root_id, &[html]);
+            build(&mut m)
+        };
+        (doc, ids)
+    }
+
     /// Checks that a document mutated after its first layout ends up with the same layout
     /// and styles as a document built directly in the mutated state. `build` returns the
     /// node ids that `mutate` operates on; the mutation must change the layout or styles.
@@ -2460,24 +2485,7 @@ mod test {
         build: impl Fn(&mut DocumentMutator<'_>) -> Vec<NodeId>,
         steps: &[Step<'_>],
     ) {
-        let new_document = || {
-            let mut doc = BaseDocument::new(DocumentConfig {
-                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-                ..Default::default()
-            });
-            doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(&format!(
-                "html, div {{ display: block }} {css}"
-            )));
-            let root_id = doc.root_node().id;
-            let ids = {
-                let mut m = doc.mutate();
-                let html = m.create_element(qual_name!("html"), vec![]);
-                m.append_children(root_id, &[html]);
-                build(&mut m)
-            };
-            (doc, ids)
-        };
-
+        let new_document = || new_test_document(css, &build);
         let (mut incremental, ids) = new_document();
         incremental.resolve(0.0);
         let before = snapshot(&incremental);
@@ -2519,6 +2527,97 @@ mod test {
 
     fn unhide(m: &mut DocumentMutator<'_>, ids: &[NodeId]) {
         m.clear_attribute(ids[0], qual_name!("class"));
+    }
+
+    /// The damage the whole tree takes when `mutate` restyles it after its first layout,
+    /// anonymous boxes included, before box construction and layout consume it.
+    fn restyle_damage(
+        css: &str,
+        build: impl Fn(&mut DocumentMutator<'_>) -> Vec<NodeId>,
+        mutate: impl Fn(&mut DocumentMutator<'_>, &[NodeId]),
+    ) -> RestyleDamage {
+        let (mut doc, ids) = new_test_document(css, build);
+        doc.resolve(0.0);
+        mutate(&mut doc.mutate(), &ids);
+        doc.resolve_stylist(0.0);
+        let root_id = doc.root_element().id;
+        doc.propagate_damage_flags(root_id)
+    }
+
+    const LAYOUT_DAMAGE: RestyleDamage = ONLY_RELAYOUT
+        .union(CONSTRUCT_BOX)
+        .union(CONSTRUCT_FC)
+        .union(CONSTRUCT_DESCENDENT);
+
+    /// `html > div.screen::before > [text, div > text, text]`: the texts beside the
+    /// block child sit in anonymous blocks.
+    fn screen(m: &mut DocumentMutator<'_>) -> Vec<NodeId> {
+        let root_id = m.doc.root_element().id;
+        let screen = div(m, &[("class", "screen")]);
+        let block = div(m, &[]);
+        let inner = m.create_text_node("inner");
+        m.append_children(block, &[inner]);
+        let before = m.create_text_node("before");
+        let after = m.create_text_node("after");
+        m.append_children(screen, &[before, block, after]);
+        m.append_children(root_id, &[screen]);
+        vec![screen]
+    }
+
+    const SCREEN_CSS: &str = ".screen::before { content: 'b' } .hidden { visibility: hidden } \
+        .collapsed { visibility: collapse } .wide { width: 200px }";
+
+    fn set_class(class: &'static str) -> impl Fn(&mut DocumentMutator<'_>, &[NodeId]) {
+        move |m, ids| m.set_attribute(ids[0], qual_name!("class"), &format!("screen {class}"))
+    }
+
+    #[test]
+    fn visibility_hidden_only_repaints() {
+        let damage = restyle_damage(SCREEN_CSS, screen, set_class("hidden"));
+        assert!(
+            !damage.intersects(LAYOUT_DAMAGE),
+            "hiding with visibility relaid out: {damage:?}"
+        );
+        assert!(damage.contains(RestyleDamage::REPAINT), "{damage:?}");
+    }
+
+    #[test]
+    fn visibility_shown_only_repaints() {
+        let (mut doc, ids) = new_test_document(SCREEN_CSS, screen);
+        set_class("hidden")(&mut doc.mutate(), &ids);
+        doc.resolve(0.0);
+        doc.mutate()
+            .set_attribute(ids[0], qual_name!("class"), "screen");
+        doc.resolve_stylist(0.0);
+        let root_id = doc.root_element().id;
+        let damage = doc.propagate_damage_flags(root_id);
+        assert!(
+            !damage.intersects(LAYOUT_DAMAGE),
+            "showing with visibility relaid out: {damage:?}"
+        );
+        assert!(damage.contains(RestyleDamage::REPAINT), "{damage:?}");
+    }
+
+    #[test]
+    fn visibility_with_width_change_relays_out() {
+        let damage = restyle_damage(SCREEN_CSS, screen, set_class("hidden wide"));
+        assert!(damage.contains(RestyleDamage::RELAYOUT), "{damage:?}");
+    }
+
+    #[test]
+    fn visibility_collapse_relays_out() {
+        let damage = restyle_damage(SCREEN_CSS, screen, set_class("collapsed"));
+        assert!(damage.contains(CONSTRUCT_BOX), "{damage:?}");
+    }
+
+    #[test]
+    fn visibility_hidden_then_shown_matches_fresh() {
+        check_incremental_restyle(SCREEN_CSS, screen, set_class("hidden"));
+        check_incremental_restyle_steps(
+            SCREEN_CSS,
+            screen,
+            &[&set_class("hidden"), &set_class("wide")],
+        );
     }
 
     #[test]

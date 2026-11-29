@@ -48,7 +48,7 @@ pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
     Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
-use rho_gui_frame::{Frame, Prompt};
+use rho_gui_frame::{Frame, Next, Prompt};
 use widget::{Ask, Core, EditorWidget};
 
 /// How tall the editor is.
@@ -166,7 +166,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             &options,
             shell,
             fonts,
-            rho_gui_frame::Literal::of_window(),
+            rho_gui_frame::NextKey::of_window(),
             changes,
         )));
         let mut version = Signal::new(0u64);
@@ -355,6 +355,19 @@ impl TextEditor {
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
+        let answer = self.take_normal_key(key);
+        // While a key waits for the next, the frame hands that one here
+        // whatever it is.
+        let core = self.core.read().clone();
+        let core = core.borrow();
+        core.next_key.set(match core.keys.waiting() {
+            true => Next::Awaited,
+            false => Next::Any,
+        });
+        answer
+    }
+
+    fn take_normal_key(&mut self, key: &KeyboardData) -> NormalKey {
         if let Some(answer) = self.search_key(key).or_else(|| self.link_key(key)) {
             return answer;
         }
@@ -415,35 +428,40 @@ impl TextEditor {
     /// `/` and `?` ask what to find, selecting the match as it is typed;
     /// `n` and `N` find it again, a count of times; `*` searches for what
     /// the selection takes, and `#` back for the word the point is in, as
-    /// rho-gui's vim `#` went (`window.Screen`). `None` for any
+    /// rho-gui's vim `#` went (`window.Screen`), `g*` and `g#` forward and
+    /// back for it as its `g*` and `g#` did. `None` for any
     /// other key, and for `n` and `N` before a search, which a screen may
     /// take for a search of its own.
     fn search_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
         let modifiers = key.modifiers();
-        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
-            || self.waiting()
-        {
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
             return None;
         }
         let Key::Character(c) = key.key() else {
             return None;
         };
         let frame = (*self.frame.peek())?;
-        match c.as_str() {
-            "/" | "?" => {
+        // `g*` and `g#`: forward and back for the word the point is in.
+        let word =
+            matches!(c.as_str(), "*" | "#") && self.core.read().borrow_mut().keys.take_goto();
+        if self.waiting() {
+            return None;
+        }
+        match (c.as_str(), word) {
+            ("/" | "?", _) => {
                 self.core.read().borrow_mut().keys.take_count();
                 self.ask_search(frame, c == "?");
             }
-            "n" | "N" | "#" => {
+            ("n" | "N" | "#", _) | ("*", true) => {
                 let count = self.core.read().borrow_mut().keys.take_count();
-                if c == "#" {
+                if c == "#" || word {
                     let word = self.core.read().borrow().word_at_head();
                     if word.trim().is_empty() {
                         return Some(NormalKey::Handled);
                     }
                     self.searched.set(Some(Searched {
                         query: word,
-                        backwards: true,
+                        backwards: c == "#",
                     }));
                 }
                 let searched = self.searched.peek().clone()?;
@@ -454,7 +472,7 @@ impl TextEditor {
                 }
                 frame.echo(search_said(&searched.query, found));
             }
-            "*" => {
+            ("*", false) => {
                 let query = {
                     let core = self.core.read().clone();
                     let mut core = core.borrow_mut();

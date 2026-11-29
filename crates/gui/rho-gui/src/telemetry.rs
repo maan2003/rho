@@ -21,6 +21,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use blitz_shell::timing::{FrameTiming, WorkKind, WorkTiming};
 use dioxus_native::prelude::spawn;
+use rho_gui_desk::{Ranked, Woke};
 use rho_gui_frame::{Address, Command, Frame, ScreenProps, Spelling, System};
 
 use crate::renderer::Choice;
@@ -39,6 +40,9 @@ const RIG_HZ: u64 = 1000;
 /// The newest frames and pieces of work a report carries.
 const KEPT_FRAMES: usize = 8192;
 const KEPT_WORK: usize = 8192;
+/// The newest ranks of the desk a report carries: a rank is at most
+/// every quarter second, so this is a quarter of an hour at the busiest.
+const KEPT_RANKS: usize = 4096;
 /// The newest screens a report carries. The user changes screen by hand,
 /// so this reaches back further than the frames do.
 const KEPT_SCREENS: usize = 1024;
@@ -50,6 +54,8 @@ static RECORD: Mutex<Record> = Mutex::new(Record {
     work: VecDeque::new(),
     work_pushed: 0,
     screens: VecDeque::new(),
+    ranks: VecDeque::new(),
+    ranks_pushed: 0,
     renderer: None,
     keep_all: false,
     tid: None,
@@ -68,6 +74,9 @@ struct Record {
     /// The screen in view from each time on: what a frame or a poll
     /// after it was drawing or running for.
     screens: VecDeque<(Instant, Address)>,
+    /// Each rank of the desk: what woke it, and its cost.
+    ranks: VecDeque<Ranked>,
+    ranks_pushed: u64,
     renderer: Option<RendererRecord>,
     /// A rig keeps the whole run.
     keep_all: bool,
@@ -94,6 +103,14 @@ impl Record {
         self.work_pushed += 1;
     }
 
+    fn push_rank(&mut self, rank: Ranked) {
+        if !self.keep_all && self.ranks.len() == KEPT_RANKS {
+            self.ranks.pop_front();
+        }
+        self.ranks.push_back(rank);
+        self.ranks_pushed += 1;
+    }
+
     fn push_screen(&mut self, at: Instant, address: Option<Address>) {
         let Some(address) = address else {
             return;
@@ -110,6 +127,11 @@ impl Record {
         }
         self.screens.push_back((at, address));
     }
+}
+
+/// The desk ranked its hand ([`rho_gui_desk::make`]).
+pub fn ranked(rank: Ranked) {
+    RECORD.lock().unwrap().push_rank(rank);
 }
 
 /// The screen in view is now `address`, as the frame says
@@ -191,7 +213,8 @@ fn start_rolling() -> Result<Rolling> {
 
 impl Running {
     /// Stops the profile, once the window is gone: a rig's is written,
-    /// with the frames on its timeline and as JSON beside it.
+    /// with the frames on its timeline and as JSON beside it, and the
+    /// desk's ranks beside that.
     pub fn finish(self) -> Result<()> {
         if let Some(rolling) = ROLLING.lock().unwrap().take() {
             rolling
@@ -203,16 +226,25 @@ impl Running {
             return Ok(());
         };
         let started = *STARTED.get_or_init(Instant::now);
-        let (frames, work, tid) = {
+        let (frames, work, ranks, tid) = {
             let record = RECORD.lock().unwrap();
             (
                 Vec::from(record.frames.clone()),
                 Vec::from(record.work.clone()),
+                record
+                    .ranks
+                    .iter()
+                    .map(|rank| rank_record(rank, started))
+                    .collect::<Vec<_>>(),
                 record.tid.unwrap_or_else(rho_profiling::current_tid),
             )
         };
         let frames_path = rho_profiling::sidecar_path(cpu.path(), ".frames.json");
         write_json(&frames_path, &frame_profile(&frames, started))?;
+        write_json(
+            &rho_profiling::sidecar_path(cpu.path(), ".ranks.json"),
+            &ranks,
+        )?;
         let cpu_path = cpu.finish_with_gui_spans(spans(&frames, &work, tid))?;
         eprintln!(
             "rho-gui: wrote CPU profile to {}, frames to {}",
@@ -243,7 +275,7 @@ fn snapshot() -> Result<Vec<u8>> {
                 .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
                 .collect(),
         });
-    let (frames, frames_pushed, work, work_pushed, screens, renderer) = {
+    let (frames, frames_pushed, work, work_pushed, screens, ranks, ranks_pushed, renderer) = {
         let record = RECORD.lock().unwrap();
         (
             record
@@ -266,12 +298,18 @@ fn snapshot() -> Result<Vec<u8>> {
                     address: address.to_string(),
                 })
                 .collect(),
+            record
+                .ranks
+                .iter()
+                .map(|rank| rank_record(rank, started))
+                .collect(),
+            record.ranks_pushed,
             record.renderer.clone(),
         )
     };
     let snapshot = Snapshot {
         schema: "rho-gui-telemetry",
-        version: 5,
+        version: 6,
         captured_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -294,6 +332,8 @@ fn snapshot() -> Result<Vec<u8>> {
         work,
         work_pushed,
         screens,
+        ranks,
+        ranks_pushed,
     };
     serde_json::to_vec(&snapshot).context("encode the performance snapshot")
 }
@@ -301,7 +341,8 @@ fn snapshot() -> Result<Vec<u8>> {
 #[derive(serde::Serialize)]
 struct Snapshot {
     schema: &'static str,
-    /// 5: with the screens and the renderer; 4: Blitz's frames and work;
+    /// 6: with the desk's ranks; 5: with the screens and the renderer;
+    /// 4: Blitz's frames and work;
     /// 3 and before were GPUI's rings.
     version: u32,
     captured_unix_ms: u64,
@@ -319,6 +360,8 @@ struct Snapshot {
     work: Vec<WorkRecord>,
     work_pushed: u64,
     screens: Vec<ScreenRecord>,
+    ranks: Vec<RankRecord>,
+    ranks_pushed: u64,
 }
 
 /// What the renderer was chosen at start from. The GPU renderer can still
@@ -384,6 +427,35 @@ struct WorkRecord {
     ms: f64,
     /// `event` or `poll`.
     kind: &'static str,
+}
+
+/// One rank of the desk: what moved since the last, each system by its
+/// kinds (`threads/thread/chat/pending-idea`), `rank` for what the rank
+/// itself read, `clock` for its timer, `start` for the first.
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct RankRecord {
+    at_ms: f64,
+    woke: Vec<String>,
+    claimed_ms: f64,
+    ranked_ms: f64,
+}
+
+fn rank_record(rank: &Ranked, started: Instant) -> RankRecord {
+    RankRecord {
+        at_ms: ms(rank.at.saturating_duration_since(started)),
+        woke: rank
+            .woke
+            .iter()
+            .map(|woke| match woke {
+                Woke::Start => "start".to_owned(),
+                Woke::System(kinds) => kinds.join("/"),
+                Woke::Rank => "rank".to_owned(),
+                Woke::Clock => "clock".to_owned(),
+            })
+            .collect(),
+        claimed_ms: ms(rank.claimed),
+        ranked_ms: ms(rank.ranked),
+    }
 }
 
 fn frame_record(frame: &FrameTiming, started: Instant) -> FrameRecord {
@@ -665,6 +737,8 @@ mod tests {
             work: VecDeque::new(),
             work_pushed: 0,
             screens: VecDeque::new(),
+            ranks: VecDeque::new(),
+            ranks_pushed: 0,
             renderer: None,
             keep_all: false,
             tid: None,
@@ -686,6 +760,49 @@ mod tests {
         assert_eq!(record.frames.len(), KEPT_FRAMES + 1);
     }
 
+    /// A rank says what woke it as the report's reader looks for it, and
+    /// the report keeps the newest while counting them all.
+    #[test]
+    fn a_rank_says_what_woke_it_and_the_newest_are_kept() {
+        let t = Instant::now();
+        let rank = |n: u64, woke: Vec<Woke>| Ranked {
+            at: at(t, n),
+            woke,
+            claimed: Duration::from_micros(1500),
+            ranked: Duration::from_micros(250),
+        };
+        assert_eq!(
+            rank_record(
+                &rank(7, vec![Woke::System(&["threads", "thread"]), Woke::Rank]),
+                t
+            ),
+            RankRecord {
+                at_ms: 7.0,
+                woke: vec!["threads/thread".to_owned(), "rank".to_owned()],
+                claimed_ms: 1.5,
+                ranked_ms: 0.25,
+            }
+        );
+        let mut record = Record {
+            frames: VecDeque::new(),
+            frames_pushed: 0,
+            work: VecDeque::new(),
+            work_pushed: 0,
+            screens: VecDeque::new(),
+            ranks: VecDeque::new(),
+            ranks_pushed: 0,
+            renderer: None,
+            keep_all: false,
+            tid: None,
+        };
+        for n in 0..KEPT_RANKS as u64 + 1 {
+            record.push_rank(rank(n, vec![Woke::Clock]));
+        }
+        assert_eq!(record.ranks.len(), KEPT_RANKS);
+        assert_eq!(record.ranks_pushed, KEPT_RANKS as u64 + 1);
+        assert_eq!(record.ranks.front().unwrap().at, at(t, 1));
+    }
+
     /// A screen is recorded when it comes into view, so going back to one
     /// records it again while staying on it does not.
     #[test]
@@ -697,6 +814,8 @@ mod tests {
             work: VecDeque::new(),
             work_pushed: 0,
             screens: VecDeque::new(),
+            ranks: VecDeque::new(),
+            ranks_pushed: 0,
             renderer: None,
             keep_all: false,
             tid: None,
@@ -759,6 +878,12 @@ mod tests {
             end: at(t, 1),
         });
         shown(Some(Address::new("thread", "7")));
+        ranked(Ranked {
+            at: at(t, 2),
+            woke: vec![Woke::Clock],
+            claimed: Duration::ZERO,
+            ranked: Duration::from_millis(1),
+        });
         chose(&Choice::Gpu(crate::renderer::Adapter {
             name: "Apple M2".into(),
             device_type: dioxus_native::DeviceType::IntegratedGpu,
@@ -771,7 +896,7 @@ mod tests {
         let report: serde_json::Value = serde_json::from_slice(&snapshot().unwrap()).unwrap();
         running.finish().unwrap();
         assert_eq!(report["schema"], "rho-gui-telemetry");
-        assert_eq!(report["version"], 5);
+        assert_eq!(report["version"], 6);
         let frames = report["frames"].as_array().unwrap();
         let frame = frames.last().unwrap();
         assert_eq!(
@@ -793,6 +918,10 @@ mod tests {
         assert_eq!(
             report["screens"].as_array().unwrap().last().unwrap()["address"],
             "thread:7"
+        );
+        assert_eq!(
+            report["ranks"].as_array().unwrap().last().unwrap()["woke"],
+            serde_json::json!(["clock"])
         );
         assert_eq!(
             report["renderer"],
