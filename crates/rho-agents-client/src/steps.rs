@@ -3,6 +3,7 @@
 //! and what a failure was. Every screen of a transcript says the same;
 //! this is the one place the words are chosen. Nothing here draws.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use crate::protocol::transcript::ArgumentsFormat;
@@ -224,15 +225,33 @@ pub fn preview(text: &str) -> String {
 }
 
 pub fn tool_detail(tool: &UiTool, source: &str) -> Option<String> {
+    tool_detail_part(tool, source, 0..tool_output(tool).map_or(0, str::len))
+}
+
+/// What a call printed, or the error it ended with, as [`tool_detail`]
+/// shows it.
+pub fn tool_output(tool: &UiTool) -> Option<&str> {
+    tool.output
+        .as_deref()
+        .or(tool.error.as_deref())
+        .map(str::trim_end)
+}
+
+/// [`tool_detail`] of the part of [`tool_output`] in `range` alone, which
+/// a long output is shown in: the first part has what comes before the
+/// output too.
+pub fn tool_detail_part(tool: &UiTool, source: &str, range: Range<usize>) -> Option<String> {
+    let first = range.start == 0;
     let mut detail = Vec::new();
-    if matches!(tool.name.as_str(), "exec" | "mcp__py__exec")
+    if first
+        && matches!(tool.name.as_str(), "exec" | "mcp__py__exec")
         && let Some(mail) = chat_preview(source)
         && preview(&mail) != mail
     {
         detail.push(mail);
     }
-    if let Some(output) = tool.output.as_deref().or(tool.error.as_deref()) {
-        let output = output.trim_end();
+    if let Some(output) = tool_output(tool) {
+        let output = &output[range];
         detail.push(if chat_operation(source).is_some() {
             output
                 .lines()
@@ -242,7 +261,7 @@ pub fn tool_detail(tool: &UiTool, source: &str) -> Option<String> {
         } else {
             output.to_owned()
         });
-    } else if tool.status == UiToolStatus::Error {
+    } else if first && tool.status == UiToolStatus::Error {
         detail.push("the host recorded no output".into());
     }
     (!detail.is_empty()).then(|| indented(&detail.join("\n")))
