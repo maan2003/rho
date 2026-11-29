@@ -18,4 +18,4 @@ mod spell;
 mod system;
 
 pub use spell::SPELLINGS;
-pub use system::make;
+pub use system::{Ranked, Woke, make};

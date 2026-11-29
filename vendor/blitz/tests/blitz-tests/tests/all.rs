@@ -21,6 +21,7 @@ mod click_focus;
 mod clipboard;
 mod comment_layout;
 mod custom_widget_layout;
+mod custom_widget_paint;
 mod custom_widget_paste;
 mod custom_widget_wheel;
 mod detached_attribute;
