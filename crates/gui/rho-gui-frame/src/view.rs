@@ -91,7 +91,9 @@ pub fn FrameView() -> Element {
             for (address, here) in kept {
                 ScreenSlot { key: "{address}/{here.serial}", address, serial: here.serial }
             }
-            div { class: "frame-notch" }
+            if frame.notch_masked() {
+                div { class: "frame-notch" }
+            }
             div { class: "frame-status",
                 {status}
                 if lit {
@@ -352,19 +354,29 @@ mod tests {
         rsx! { super::FrameView {} }
     }
 
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+    }
+
+    /// The window, drawn once, and its frame; in the runtime entered.
+    fn open() -> (VirtualDom, Frame) {
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        (dom, frame)
+    }
+
     /// `close and deal` on a place the deal brings straight back: the
     /// place closes and opens again in one tick, and its screen is drawn
     /// with a hold on the frame that is still there.
     #[test]
     fn a_place_closed_and_opened_in_one_tick_draws_again() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
+        let runtime = runtime();
         let _entered = runtime.enter();
-        let mut dom = VirtualDom::new(window);
-        dom.rebuild_in_place();
-        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        let (mut dom, frame) = open();
         let thread = Address::new("blank", "b");
         dom.in_runtime(|| frame.open(thread.clone()));
         dom.render_immediate_to_vec();
@@ -376,6 +388,68 @@ mod tests {
         dom.in_runtime(|| {
             let here = frame.here_of(&thread).expect("the place is kept");
             assert!(here.shown());
+        });
+    }
+
+    /// `show messages` lists what the echo line said, newest first, a line
+    /// each and the first of several, and typing narrows them; it keeps the
+    /// last hundred.
+    #[test]
+    fn show_messages_lists_the_echoes_newest_first() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        dom.in_scope(ScopeId::APP, || {
+            let listed = |line: &str| -> Vec<String> {
+                let asking = frame.asking().expect("show messages asks");
+                (asking.prompt.answers)(line)
+                    .into_iter()
+                    .map(|answer| answer.text)
+                    .collect()
+            };
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            assert_eq!(
+                frame.echo_line().as_deref(),
+                Some("show messages: nothing said yet")
+            );
+            frame.echo("lab away");
+            frame.echo("done: Flaky clock\nsecond line");
+            assert_eq!(frame.echo_line().as_deref(), Some("done: Flaky clock"));
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            assert_eq!(
+                listed(""),
+                [
+                    "done: Flaky clock",
+                    "lab away",
+                    "show messages: nothing said yet"
+                ]
+            );
+            assert_eq!(listed("LAB"), ["lab away"]);
+            for n in 0..150 {
+                frame.echo(format!("echo {n}"));
+            }
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            let all = listed("");
+            assert_eq!(all.len(), 100);
+            assert_eq!((all[0].as_str(), all[99].as_str()), ("echo 149", "echo 50"));
+        });
+    }
+
+    /// `toggle notch mask` takes the mask off the notch and puts it back,
+    /// saying which.
+    #[test]
+    fn the_notch_mask_toggles() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        dom.in_scope(ScopeId::APP, || {
+            assert!(frame.notch_masked());
+            frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
+            assert!(!frame.notch_masked());
+            assert_eq!(frame.echo_line().as_deref(), Some("notch mask off"));
+            frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
+            assert!(frame.notch_masked());
+            assert_eq!(frame.echo_line().as_deref(), Some("notch mask on"));
         });
     }
 }

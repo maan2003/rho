@@ -55,7 +55,7 @@ mod view;
 
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS, Start, use_frame, use_frame_root,
+    DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,
 };
 pub use keys::{Keyed, Mode};
 pub use prompt::{Answer, Prompt, Shape};
