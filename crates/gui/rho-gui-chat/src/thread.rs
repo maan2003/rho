@@ -1093,8 +1093,8 @@ fn markers(
         let hand = dealt.0.read();
         hand.cards
             .iter()
-            .find(|card| card.address == address)
-            .map(|card| card.kind)
+            .find(|card| *card.address() == address)
+            .map(|card| card.kind())
     });
     match kind {
         Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
@@ -1418,7 +1418,7 @@ impl Tail {
         let text = {
             let attention = frame.attention();
             let attention = attention.peek();
-            typing.peek().text(&attention.marks, note)
+            typing.peek().text(&attention.marks, note).to_owned()
         };
         synced.set(text.clone());
         editor.set_text(&text);

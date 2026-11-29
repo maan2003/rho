@@ -88,10 +88,10 @@ impl DeskRows {
 
 /// How long `card` has waited, as its words end: `3.0h` of `waits · 3.0h`.
 fn age_of(card: &Card) -> String {
-    match card.kind {
+    match card.kind() {
         CardKind::Other => String::new(),
         _ => card
-            .label
+            .label()
             .rsplit_once(" · ")
             .map_or_else(String::new, |(_, age)| age.to_owned()),
     }
@@ -100,7 +100,7 @@ fn age_of(card: &Card) -> String {
 /// Why a card is an exception rather than a plain wait: a push to approve
 /// or a stop. A card cached from a host that is away says `away`.
 fn tag_of(card: &Card, away: bool) -> Option<Tag> {
-    let (words, tone) = match card.kind {
+    let (words, tone) = match card.kind() {
         CardKind::Approve(what) => (format!("approve {what}"), Tone::Approve),
         CardKind::Stop(word) => (word.to_owned(), Tone::Stop),
         CardKind::Waits | CardKind::Due | CardKind::Other if away => {
@@ -126,7 +126,7 @@ pub fn desk_rows(
     let mut stops = HashMap::new();
     for card in &hand.cards {
         let project = project_of(card);
-        let key = match (card.kind, &project) {
+        let key = match (card.kind(), &project) {
             (CardKind::Stop(word), Some(project)) => {
                 if let Some(&index) = stops.get(project) {
                     let (_, kind, count, mixed): &mut (DeskRow, CardKind, usize, bool) =
@@ -138,19 +138,19 @@ pub fn desk_rows(
                 stops.insert(project.clone(), waiting.len());
                 DeskKey::Stops(project.clone())
             }
-            _ => DeskKey::Waiting(card.address.clone()),
+            _ => DeskKey::Waiting(card.address().clone()),
         };
         waiting.push((
             DeskRow {
                 key,
-                subject: card.title.clone(),
-                tag: tag_of(card, away(&card.address)),
-                project: project.unwrap_or_else(|| card.context.clone()),
+                subject: card.title().to_owned(),
+                tag: tag_of(card, away(card.address())),
+                project: project.unwrap_or_else(|| card.context().to_owned()),
                 age: age_of(card),
-                flash: flash_at(&card.address),
-                card: card.address.clone(),
+                flash: flash_at(card.address()),
+                card: card.address().clone(),
             },
-            card.kind,
+            card.kind(),
             1,
             false,
         ));
@@ -206,18 +206,27 @@ mod tests {
         Address::new("thread", format!("t{n}"))
     }
 
+    /// Card `n`, waiting `n` minutes.
     fn card(n: u32) -> Card {
-        Card {
-            address: address(n),
-            title: format!("idea {n}"),
-            context: "unformatted channel".into(),
-            label: format!("waits · {n}m"),
-            kind: CardKind::Waits,
-            priority: f64::from(n),
-            cursor: format!("{n}/100"),
-            seen: Default::default(),
-            skipped: false,
-        }
+        card_as(n, CardKind::Waits, i64::from(n))
+    }
+
+    /// Card `n` as `kind`, waiting `minutes`.
+    fn card_as(n: u32, kind: CardKind, minutes: i64) -> Card {
+        let now: jiff::Timestamp = "2026-08-23T09:00:00Z".parse().unwrap();
+        let since = now - jiff::SignedDuration::from_mins(minutes);
+        let mut claim = crate::Claim::new(
+            address(n),
+            crate::curve::Curve::Waiting {
+                head_start: 1.0,
+                since,
+            },
+            kind,
+            format!("{n}/100"),
+        );
+        claim.title = format!("idea {n}");
+        claim.context = "unformatted channel".into();
+        Card::new(std::rc::Rc::new(claim), f64::from(n), now)
     }
 
     fn hand(cards: impl Into<Vec<Card>>) -> Hand {
@@ -236,15 +245,10 @@ mod tests {
     /// the end of the card's words, never the words before it.
     #[test]
     fn a_row_takes_each_cell_from_its_own_part_of_the_card() {
-        let mut push = card(4);
-        push.kind = CardKind::Approve("push");
-        push.label = "approve push · 3.0h".into();
-        let mut stop = card(5);
-        stop.kind = CardKind::Stop("failed");
-        stop.label = "failed · 12m".into();
-        let mut other = card(6);
-        other.kind = CardKind::Other;
-        other.label = "something · 9m".into();
+        let push = card_as(4, CardKind::Approve("push"), 180);
+        assert_eq!(push.label(), "approve push · 3.0h");
+        let stop = card_as(5, CardKind::Stop("failed"), 12);
+        let other = card_as(6, CardKind::Other, 9);
         let rows = desk_rows(
             &hand([card(7), push, stop, other]),
             |_| None,
@@ -336,18 +340,16 @@ mod tests {
 
     #[test]
     fn folding_preserves_the_first_card_and_reports_hidden_cards_not_groups() {
-        let mut cards = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16, 9, 1, 3, 11].map(card);
-        for index in [0, 2, 7, 9, 10, 12, 13] {
-            cards[index].label = format!("failed · {index}m");
-            cards[index].kind = CardKind::Stop("failed");
+        let numbers = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16, 9, 1, 3, 11];
+        let mut cards = numbers.map(card);
+        for index in [0, 2, 7, 9, 12, 13] {
+            cards[index] = card_as(numbers[index], CardKind::Stop("failed"), index as i64);
         }
-        cards[10].label = "stuck · 1m".into();
-        cards[10].kind = CardKind::Stop("stuck");
-        cards[8].label = "waits · 6m".into();
-        cards[8].kind = CardKind::Waits;
+        cards[10] = card_as(numbers[10], CardKind::Stop("stuck"), 1);
+        cards[8] = card_as(numbers[8], CardKind::Waits, 6);
         let hand = hand(cards);
         let project = |card: &Card| {
-            let id = match card.address.rest() {
+            let id = match card.address().rest() {
                 "t7" | "t2" | "t85" => 1,
                 "t44" | "t16" | "t9" => 2,
                 "t3" | "t11" => 3,
@@ -374,7 +376,7 @@ mod tests {
             cards: hand
                 .cards
                 .into_iter()
-                .filter(|card| card.address != address(7))
+                .filter(|card| *card.address() != address(7))
                 .collect(),
             next_change: None,
         };
@@ -385,10 +387,10 @@ mod tests {
 
     #[test]
     fn two_results_from_one_project_keep_their_subjects_and_name_hidden_cards() {
-        let mut cards = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16].map(card);
-        for card in &mut cards[8..] {
-            card.kind = CardKind::Waits;
-            card.label = "waits · now".into();
+        let numbers = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16];
+        let mut cards = numbers.map(card);
+        for index in 8..cards.len() {
+            cards[index] = card_as(numbers[index], CardKind::Waits, 0);
         }
         let hand = hand(cards);
         let project = |_: &Card| Some("clock@lab".into());

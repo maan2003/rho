@@ -53,9 +53,7 @@
 .message.flash { color: var(--quiet); }
 .message.folds { margin-bottom: 0; }
 .earlier { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 10px; border-left: 2px solid transparent; color: var(--quiet); }
-.earlier.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .tangent { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 22px; border-left: 2px solid transparent; color: var(--quiet); }
-.tangent.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 /* The words box is a rho strip (`chat.a long message reads as a strip of
    columns`, `--rho-column-strip` in Blitz's multicol.rs): Blitz lays out
    words that fit its max height as one column, those that fit two columns

@@ -7,13 +7,15 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use memchr::memmem::Finder;
 use rho_agent_types::ThreadWork;
 use rho_dealer::rank::CardKind;
 use rho_dealer::{Address, Card};
 
-use crate::matching::{Folded, Hit, best_hit, merge_marks, ordered_starts};
+use crate::matching::{Folded, Hit, hit_at, merge_marks, ordered_starts};
 use crate::text_search::{TextQuery, TextScope};
 use crate::{Found, FoundText, FoundThread};
 
@@ -53,6 +55,8 @@ pub struct Said {
 pub struct Waits {
     pub rank: usize,
     pub card: Card,
+    /// The card's words, as of its rank ([`Card::label`]).
+    pub label: String,
 }
 
 impl Place {
@@ -69,7 +73,7 @@ impl Place {
                         .said
                         .waits
                         .as_ref()
-                        .is_some_and(|waits| matches!(waits.card.kind, CardKind::Stop(_)))
+                        .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
             }
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
@@ -90,6 +94,10 @@ pub enum PlaceState {
 
 impl PlaceState {
     pub const ALL: [Self; 4] = [Self::Working, Self::Stopped, Self::Muted, Self::Snoozed];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
 
     /// What the query starts with to narrow to it.
     pub fn prefix(self) -> &'static str {
@@ -175,7 +183,7 @@ impl<'a> Choice<'a> {
 /// waits in it, that its host is away while it works, or its status.
 fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
     match (&said.waits, &said.away, &found.thread) {
-        (Some(waits), _, _) => waits.card.label.as_str(),
+        (Some(waits), _, _) => waits.label.as_str(),
         (
             None,
             Some(away),
@@ -208,11 +216,17 @@ impl Place {
         }
     }
 
-    fn group(&self, strength: Strength) -> Group {
-        match strength {
-            _ if self.said.current => Group::CurrentPlace,
-            Strength::ExactName => Group::ExactPlace,
-            _ => Group::OtherPlace,
+    fn ranks(&self) -> Ranks {
+        Ranks {
+            current: self.said.current,
+            activity: self.activity(),
+            recency: self.found.recency,
+            waits: self.said.waits.is_some(),
+            tie: self.tie(),
+            states: PlaceState::ALL
+                .into_iter()
+                .filter(|&state| self.is(state))
+                .fold(0, |states, state| states | state.bit()),
         }
     }
 
@@ -224,15 +238,12 @@ impl Place {
     }
 
     /// Orders places that tie on everything else: what waits in the deal's
-    /// order, then the rest by address.
-    fn tie(&self) -> (usize, &Address) {
-        (
-            self.said
-                .waits
-                .as_ref()
-                .map_or(usize::MAX, |waits| waits.rank),
-            &self.found.address,
-        )
+    /// order, then the rest in the listing's own order.
+    fn tie(&self) -> usize {
+        self.said
+            .waits
+            .as_ref()
+            .map_or(usize::MAX, |waits| waits.rank)
     }
 }
 
@@ -243,19 +254,37 @@ type FieldHit = (Hit, usize, Range<usize>);
 struct Named {
     fields: [Folded; 3],
     aliases: Vec<Folded>,
+    /// Every folded field and alias, apart by a byte no typed word holds,
+    /// so that one search finds a word in all of them.
+    joined: String,
+    /// Where each field, then each alias, starts in `joined`.
+    bounds: Vec<usize>,
     words: [String; 3],
     also: Vec<String>,
 }
 
 impl Named {
     fn new(choice: Choice<'_>) -> Self {
+        let fields = choice.fields().map(Folded::new);
+        let aliases: Vec<Folded> = choice
+            .aliases()
+            .iter()
+            .map(|word| Folded::new(word))
+            .collect();
+        let mut joined = String::new();
+        let mut bounds = Vec::with_capacity(fields.len() + aliases.len());
+        for folded in fields.iter().chain(&aliases) {
+            if !bounds.is_empty() {
+                joined.push('\0');
+            }
+            bounds.push(joined.len());
+            joined.push_str(&folded.text);
+        }
         Self {
-            fields: choice.fields().map(Folded::new),
-            aliases: choice
-                .aliases()
-                .iter()
-                .map(|word| Folded::new(word))
-                .collect(),
+            fields,
+            aliases,
+            joined,
+            bounds,
             words: choice.fields().map(str::to_owned),
             also: choice.aliases().to_vec(),
         }
@@ -266,30 +295,35 @@ impl Named {
         self.words == choice.fields() && self.also == choice.aliases()
     }
 
+    /// Where `finder` hits these words best: the best hit in the name, and
+    /// the best in any field, an earlier field first on a tie. One search
+    /// runs over every field at once.
     fn hits(&self, finder: &Finder<'_>) -> (Option<Hit>, Option<FieldHit>) {
-        let name = best_hit(&self.fields[0].text, finder);
-        let name_quality = name.as_ref().map(|(quality, _)| *quality);
-        let mut best = name.map(|(hit, range)| (hit, 0, range));
-        if name_quality == Some(Hit::WholeWord) {
-            return (name_quality, best);
-        }
-        for (field, text) in self
-            .fields
-            .iter()
-            .enumerate()
-            .skip(1)
-            .chain(self.aliases.iter().map(|alias| (3, alias)))
-        {
-            if let Some((hit, range)) = best_hit(&text.text, finder)
-                && best.as_ref().is_none_or(|(prior, _, _)| hit < *prior)
-            {
-                best = Some((hit, field, range));
+        let text = self.joined.as_str();
+        let mut name = None;
+        let mut best: Option<FieldHit> = None;
+        let mut from = 0;
+        while let Some(offset) = finder.find(&text.as_bytes()[from..]) {
+            let start = from + offset;
+            let end = start + finder.needle().len();
+            let part = self.bounds.partition_point(|&bound| bound <= start) - 1;
+            let hit = hit_at(text, start, end);
+            if part == 0 && name.is_none_or(|prior| hit < prior) {
+                name = Some(hit);
+            }
+            if best.as_ref().is_none_or(|(prior, _, _)| hit < *prior) {
+                let at = self.bounds[part];
+                // Every alias is one field past the shown ones.
+                best = Some((hit, part.min(3), start - at..end - at));
                 if hit == Hit::WholeWord {
                     break;
                 }
             }
+            // Both strings are UTF-8, so a nonempty needle never begins in
+            // a continuation byte even when we advance only one byte.
+            from = start + 1;
         }
-        (name_quality, best)
+        (name, best)
     }
 
     fn qualities(&self, byte: u8) -> Option<(Option<Hit>, Hit, usize)> {
@@ -378,6 +412,7 @@ impl Named {
     }
 }
 
+#[derive(Clone)]
 pub struct Matched {
     pub index: usize,
     group: Group,
@@ -418,12 +453,18 @@ pub struct Listing {
     /// add letters or words to them find no place they did not, so they
     /// are looked for among these.
     found: RefCell<Option<Narrowed>>,
+    /// Each row's words, folded for matching, and what ranks it beside
+    /// them, as another thread scores them: a row's at its index. Each
+    /// line typed hands it on without a copy; a row that moves while a
+    /// scoring holds it copies the table, not the words.
+    scorable: Arc<Vec<Scorable>>,
+    /// How many times the rows moved: a place's row, or its words, may
+    /// not be what they were.
+    moved: u64,
 }
 
 struct Row {
     place: Place,
-    /// Its words, folded for matching.
-    named: Rc<Named>,
     /// The source that lists it: a system by its place among them.
     from: usize,
 }
@@ -438,7 +479,7 @@ impl Listing {
     /// Takes what source `from` lists now. A place another source listed
     /// passes to this one.
     pub fn list(&mut self, from: usize, finds: Finds) {
-        self.found.take();
+        self.moved();
         match finds {
             Finds::Every(listed) => {
                 let mut kept = HashSet::with_capacity(listed.len());
@@ -470,6 +511,12 @@ impl Listing {
         }
     }
 
+    /// The rows may move: what was found and scored in them is not kept.
+    fn moved(&mut self) {
+        self.found.take();
+        self.moved += 1;
+    }
+
     /// Lists `found` from `from`, folding its words only if they moved.
     fn put(&mut self, from: usize, found: Rc<Found>) -> Address {
         let address = found.address.clone();
@@ -479,7 +526,7 @@ impl Listing {
                 row.from = from;
                 if !Rc::ptr_eq(&row.place.found, &found) {
                     row.place.found = found;
-                    row.fold();
+                    self.fold(index);
                 }
             }
             None => {
@@ -487,16 +534,35 @@ impl Listing {
                     found,
                     said: Said::default(),
                 };
-                let named = Rc::new(Named::new(Choice::Place(&place)));
+                Arc::make_mut(&mut self.scorable).push(Scorable::new(&place));
                 self.at.insert(address.clone(), self.rows.len());
-                self.rows.push(Row { place, named, from });
+                self.rows.push(Row { place, from });
             }
         }
         address
     }
 
+    /// Says of a row's place what `say` does.
+    fn tell(&mut self, index: usize, say: impl FnOnce(&mut Said)) {
+        say(&mut self.rows[index].place.said);
+        self.fold(index);
+    }
+
+    /// Takes in what a row's place says now, folding its words again
+    /// unless they are the words folded already.
+    fn fold(&mut self, index: usize) {
+        let place = &self.rows[index].place;
+        let scorable = &mut Arc::make_mut(&mut self.scorable)[index];
+        let choice = Choice::Place(place);
+        if !scorable.named.names(choice) {
+            scorable.named = Arc::new(Named::new(choice));
+        }
+        scorable.ranks = place.ranks();
+    }
+
     fn remove(&mut self, index: usize) {
         let row = self.rows.swap_remove(index);
+        Arc::make_mut(&mut self.scorable).swap_remove(index);
         self.at.remove(&row.place.found.address);
         if let Some(moved) = self.rows.get(index) {
             self.at.insert(moved.place.found.address.clone(), index);
@@ -530,13 +596,13 @@ impl Listing {
     /// is passed over. A place is touched only if what is said of it
     /// moved.
     pub fn say(&mut self, said: HashMap<Address, Said>, cards: &[Card]) {
-        self.found.take();
+        self.moved();
         self.now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
         let mut now = HashSet::with_capacity(said.len());
         for (address, said) in said {
             if let Some(&index) = self.at.get(&address) {
                 now.insert(index);
-                self.rows[index].tell(|was| {
+                self.tell(index, |was| {
                     *was = Said {
                         waits: was.waits.take(),
                         ..said
@@ -544,8 +610,8 @@ impl Listing {
                 });
             }
         }
-        for &index in self.said.difference(&now) {
-            self.rows[index].tell(|was| {
+        for index in self.said.difference(&now).copied().collect::<Vec<_>>() {
+            self.tell(index, |was| {
                 *was = Said {
                     waits: was.waits.take(),
                     ..Said::default()
@@ -555,31 +621,36 @@ impl Listing {
         self.said = now;
         let mut dealt = HashSet::with_capacity(cards.len());
         for (rank, card) in cards.iter().enumerate() {
-            let Some(&index) = self.at.get(&card.address) else {
+            let Some(&index) = self.at.get(card.address()) else {
                 continue;
             };
             // A place's first card is the one that waits in it.
             if !dealt.insert(index) {
                 continue;
             }
-            let row = &mut self.rows[index];
-            let same = row
+            // A row says the card's words and kind at its rank; the
+            // card's priority and time of rank move every rank.
+            let label = card.label();
+            let same = self.rows[index]
                 .place
                 .said
                 .waits
                 .as_ref()
-                .is_some_and(|waits| waits.rank == rank && waits.card == *card);
+                .is_some_and(|waits| {
+                    waits.rank == rank && waits.label == label && waits.card.kind() == card.kind()
+                });
             if !same {
-                row.tell(|was| {
+                self.tell(index, |was| {
                     was.waits = Some(Waits {
                         rank,
                         card: card.clone(),
+                        label,
                     })
                 });
             }
         }
-        for &index in self.dealt.difference(&dealt) {
-            self.rows[index].tell(|was| was.waits = None);
+        for index in self.dealt.difference(&dealt).copied().collect::<Vec<_>>() {
+            self.tell(index, |was| was.waits = None);
         }
         self.dealt = dealt;
     }
@@ -591,7 +662,12 @@ impl Listing {
             desk: self.desk,
             ..Self::default()
         };
-        for row in self.rows.iter().filter(|row| keep(&row.place)) {
+        let scorable = Arc::make_mut(&mut within.scorable);
+        for (row, kept) in self.rows.iter().zip(self.scorable.iter()) {
+            if !keep(&row.place) {
+                continue;
+            }
+            scorable.push(kept.clone());
             let index = within.rows.len();
             within.at.insert(row.place.found.address.clone(), index);
             if row.place.said.waits.is_some() {
@@ -606,7 +682,6 @@ impl Listing {
             }
             within.rows.push(Row {
                 place: row.place.clone(),
-                named: row.named.clone(),
                 from: row.from,
             });
         }
@@ -657,6 +732,10 @@ impl Listing {
     }
 
     pub fn rank_query(&self, query: &TextQuery<'_>) -> Vec<Matched> {
+        if let Some(scoring) = self.scoring(query) {
+            let scored = scoring.rank(query, &AtomicBool::new(false));
+            return self.narrow(scored);
+        }
         let state = match query.scope {
             TextScope::Text(_) => return Vec::new(),
             TextScope::State(state) => Some(state),
@@ -714,70 +793,223 @@ impl Listing {
                 })
                 .collect();
         }
+        Vec::new()
+    }
+
+    /// What ranking `query` asks of another thread, when its words are
+    /// looked for in every place's: scoring the places that may hold them.
+    /// None when nothing is scored, which [`Self::rank_query`] ranks at
+    /// once.
+    pub fn scoring(&self, query: &TextQuery<'_>) -> Option<Scoring> {
+        let state = match query.scope {
+            TextScope::Text(_) => return None,
+            TextScope::State(state) => Some(state),
+            TextScope::All => None,
+        };
+        if query.terms.is_empty() {
+            return None;
+        }
         // Typing on narrows: a place must hold every word typed, and a
         // longer word only in a place that holds the shorter.
-        let narrowed = self.found.borrow_mut().take().filter(|narrowed| {
+        let narrowed = self.found.borrow();
+        let narrowed = narrowed.as_ref().filter(|narrowed| {
             narrowed.scope == query.scope && query.text.starts_with(&narrowed.text)
         });
-        let candidates: Box<dyn Iterator<Item = (usize, &Place)>> = match &narrowed {
-            Some(narrowed) => Box::new(
-                narrowed
-                    .places
-                    .iter()
-                    .map(|&index| (index, &self.rows[index].place)),
-            ),
-            None => Box::new(places()),
-        };
-        let mut found = Vec::new();
-        let mut rows: Vec<_> = candidates
-            .filter_map(|(index, place)| {
-                let (strength, score) = self.rows[index].named.score(query)?;
-                found.push(index);
-                let active = place.activity();
-                let effective = strength
-                    .with_recency(active.is_some_and(|at| self.now_ms.saturating_sub(at) < DAY_MS));
-                Some((
-                    place.group(strength),
-                    effective,
-                    effective == strength,
-                    score,
-                    place.said.waits.is_none(),
-                    Reverse(active.unwrap_or(place.found.recency)),
-                    place.tie(),
-                    index,
-                ))
-            })
-            .collect();
-        *self.found.borrow_mut() = Some(Narrowed {
+        Some(Scoring {
+            moved: self.moved,
+            now_ms: self.now_ms,
             scope: query.scope,
+            state,
             text: query.text.to_owned(),
-            places: found,
+            scorable: self.scorable.clone(),
+            places: narrowed.map(|narrowed| narrowed.places.clone()),
+        })
+    }
+
+    /// The rows `scored` ranks, unless the places moved since they were
+    /// handed to it.
+    pub fn ranked(&self, scored: Scored) -> Option<Vec<Matched>> {
+        (scored.moved == self.moved).then(|| self.narrow(scored))
+    }
+
+    /// Keeps the places `scored` found to look for longer words among.
+    fn narrow(&self, scored: Scored) -> Vec<Matched> {
+        *self.found.borrow_mut() = Some(Narrowed {
+            scope: scored.scope,
+            text: scored.text,
+            places: scored.found,
         });
-        keep_best(&mut rows);
-        rows.into_iter()
-            .map(|(group, .., index)| Matched {
-                index,
-                group,
-                marks: self.rows[index].named.marks(query),
-            })
-            .collect()
+        scored.rows
     }
 }
 
-impl Row {
-    /// Says of its place what `say` does, folding its words again if that
-    /// moved them.
-    fn tell(&mut self, say: impl FnOnce(&mut Said)) {
-        say(&mut self.place.said);
-        self.fold();
+/// The places whose words a line is looked for in, which another thread
+/// scores and ranks ([`Listing::scoring`]).
+pub struct Scoring {
+    moved: u64,
+    now_ms: u64,
+    scope: TextScope,
+    state: Option<PlaceState>,
+    text: String,
+    scorable: Arc<Vec<Scorable>>,
+    /// The rows that may hold the words, when fewer than all may.
+    places: Option<Vec<usize>>,
+}
+
+/// A place as scoring sees it: its words, and what ranks it beside them.
+#[derive(Clone)]
+struct Scorable {
+    named: Arc<Named>,
+    ranks: Ranks,
+}
+
+impl Scorable {
+    fn new(place: &Place) -> Self {
+        Self {
+            named: Arc::new(Named::new(Choice::Place(place))),
+            ranks: place.ranks(),
+        }
+    }
+}
+
+/// What ranks a place its words find beside how well they find it, and
+/// the states it is in, by [`PlaceState`] bit.
+#[derive(Clone, Copy)]
+struct Ranks {
+    current: bool,
+    activity: Option<u64>,
+    recency: u64,
+    waits: bool,
+    tie: usize,
+    states: u8,
+}
+
+impl Scoring {
+    /// Scores and ranks every place, unless `stop` is set before it is done.
+    pub fn score(self, stop: &AtomicBool) -> Option<Scored> {
+        let query = TextQuery {
+            scope: self.scope,
+            text: &self.text,
+            terms: terms(&self.text),
+        };
+        let scored = self.rank(&query, stop);
+        (!stop.load(Ordering::Relaxed)).then_some(scored)
     }
 
-    /// Folds its words again, unless they are the words folded already.
-    fn fold(&mut self) {
-        let choice = Choice::Place(&self.place);
-        if !self.named.names(choice) {
-            self.named = Rc::new(Named::new(choice));
+    /// The places `query` finds, ranked; some of them once `stop` is set.
+    fn rank(&self, query: &TextQuery<'_>, stop: &AtomicBool) -> Scored {
+        let every: Vec<usize>;
+        let places = match &self.places {
+            Some(places) => places,
+            None => {
+                every = (0..self.scorable.len()).collect();
+                &every
+            }
+        };
+        let mut found = Vec::with_capacity(places.len());
+        let mut rows = Vec::with_capacity(places.len());
+        for (at, &index) in places.iter().enumerate() {
+            if at % 256 == 0 && stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let Scorable { named, ranks } = &self.scorable[index];
+            if self
+                .state
+                .is_some_and(|state| ranks.states & state.bit() == 0)
+            {
+                continue;
+            }
+            let Some((strength, score)) = named.score(query) else {
+                continue;
+            };
+            found.push(index);
+            let effective = strength.with_recency(
+                ranks
+                    .activity
+                    .is_some_and(|at| self.now_ms.saturating_sub(at) < DAY_MS),
+            );
+            let group = match strength {
+                _ if ranks.current => Group::CurrentPlace,
+                Strength::ExactName => Group::ExactPlace,
+                _ => Group::OtherPlace,
+            };
+            rows.push((
+                Ranked {
+                    group,
+                    effective,
+                    lifted: effective != strength,
+                    score,
+                    waits: ranks.waits,
+                    active: ranks.activity.unwrap_or(ranks.recency),
+                    tie: ranks.tie,
+                }
+                .key(),
+                index,
+                group,
+            ));
         }
+        keep_best(&mut rows);
+        let rows = rows
+            .into_iter()
+            .map(|(_, index, group)| Matched {
+                index,
+                group,
+                marks: self.scorable[index].named.marks(query),
+            })
+            .collect();
+        Scored {
+            moved: self.moved,
+            scope: self.scope,
+            text: self.text.clone(),
+            found,
+            rows,
+        }
+    }
+}
+
+fn terms(text: &str) -> Vec<Finder<'_>> {
+    text.split_whitespace().map(Finder::new).collect()
+}
+
+/// The places a line's words are in, as [`Scoring::score`] ranked them,
+/// for [`Listing::ranked`] to take.
+pub struct Scored {
+    moved: u64,
+    scope: TextScope,
+    text: String,
+    /// Every place the words are in.
+    found: Vec<usize>,
+    rows: Vec<Matched>,
+}
+
+/// What orders the places a line finds, first to last: the group, the
+/// match as recent activity lifts it, a lifted match before one as strong
+/// by its words alone, the words' score, what waits first, the most
+/// recently active first, and what ties on all of that in the deal's
+/// order.
+struct Ranked {
+    group: Group,
+    effective: Strength,
+    lifted: bool,
+    score: usize,
+    waits: bool,
+    active: u64,
+    tie: usize,
+}
+
+impl Ranked {
+    /// The order as one number, so that ranking thousands of places
+    /// compares numbers only.
+    fn key(&self) -> u128 {
+        let score = self.score.min(0xffff) as u128;
+        let tie = self.tie.min(0x7fff_ffff) as u128;
+        (self.group as u128) << 116
+            | (self.effective as u128) << 113
+            | u128::from(!self.lifted) << 112
+            | score << 96
+            | u128::from(!self.waits) << 95
+            | ((u64::MAX - self.active) as u128) << 31
+            | tie
     }
 }
 
@@ -803,8 +1035,38 @@ impl Strength {
 
 #[cfg(test)]
 mod tests {
+    use rho_dealer::Claim;
+    use rho_dealer::curve::Curve;
+
     use super::*;
     use crate::SearchPoint;
+
+    /// A card at `address` whose words are `words`, as `asks · 1h` or
+    /// `asks`: `waits` is a card that waits, any other word one that stops.
+    fn saying(address: &Address, title: &str, project: &str, words: &str) -> Card {
+        let ranked_at = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
+        let (word, age) = words.split_once(" · ").unwrap_or((words, "0h"));
+        let (count, unit) = age.split_at(age.len() - 1);
+        let hours: i64 = count.parse().unwrap();
+        let hours = if unit == "d" { hours * 24 } else { hours };
+        let kind = match word {
+            "waits" => CardKind::Waits,
+            word => CardKind::Stop(Box::leak(word.to_owned().into_boxed_str())),
+        };
+        let since = ranked_at - jiff::SignedDuration::from_hours(hours);
+        let mut claim = Claim::new(
+            address.clone(),
+            Curve::Waiting {
+                head_start: 1.0,
+                since,
+            },
+            kind,
+            "",
+        );
+        claim.title = title.into();
+        claim.context = project.into();
+        Card::new(Rc::new(claim), 1., ranked_at)
+    }
 
     fn thread(
         title: &str,
@@ -829,17 +1091,8 @@ mod tests {
             said: Said {
                 waits: card.map(|words| Waits {
                     rank: 0,
-                    card: Card {
-                        address,
-                        title: title.into(),
-                        context: project.into(),
-                        label: words.into(),
-                        kind: CardKind::Other,
-                        priority: 1.,
-                        cursor: "".into(),
-                        seen: Default::default(),
-                        skipped: false,
-                    },
+                    label: words.into(),
+                    card: saying(&address, title, project, words),
                 }),
                 visit,
                 visited_ms: visit.map(|rank| 100 - rank as u64),
@@ -861,9 +1114,14 @@ mod tests {
             .map(|(index, mut place)| {
                 let address = Address::new("thread", format!("{index:03}"));
                 Rc::make_mut(&mut place.found).address = address.clone();
-                if let Some(mut waits) = place.said.waits.take() {
-                    waits.card.address = address.clone();
-                    cards.push(waits.card);
+                if let Some(waits) = place.said.waits.take() {
+                    let found = &place.found;
+                    cards.push(saying(
+                        &address,
+                        &found.title,
+                        &found.description,
+                        &waits.label,
+                    ));
                 }
                 said.insert(address, place.said);
                 place.found
@@ -893,9 +1151,8 @@ mod tests {
         })
     }
 
-    fn card(address: &str, label: &str) -> Card {
-        let place = thread("", address, None, false, Some(label));
-        place.said.waits.unwrap().card
+    fn card(address: &str, words: &str) -> Card {
+        saying(&Address::new("thread", address), "", address, words)
     }
 
     /// A place listed again at its address is found by the words it says
@@ -1086,6 +1343,45 @@ mod tests {
         );
     }
 
+    /// A card ranked again with the same words leaves its row as it was;
+    /// one whose age reads on is said anew.
+    #[test]
+    fn a_card_ranked_again_touches_its_row_only_when_its_words_move() {
+        let mut listing = listed(vec![thread("Clock", "wave@lab", None, false, None)]);
+        let base = jiff::Timestamp::UNIX_EPOCH;
+        let claim = Rc::new(Claim::new(
+            Address::new("thread", "000"),
+            Curve::Waiting {
+                head_start: 1.0,
+                since: base - jiff::SignedDuration::from_hours(1),
+            },
+            CardKind::Stop("asks"),
+            "",
+        ));
+        let ranked = |minutes: i64, priority: f64| {
+            let at = base + jiff::SignedDuration::from_mins(minutes);
+            Card::new(Rc::clone(&claim), priority, at)
+        };
+        let first = ranked(0, 1.);
+        let again = |minutes: i64| ranked(minutes, 2.);
+        listing.say(HashMap::new(), &[first.clone()]);
+        let named = Arc::clone(&listing.scorable[0].named);
+        listing.say(HashMap::new(), &[again(1)]);
+        assert!(
+            Arc::ptr_eq(&named, &listing.scorable[0].named),
+            "the words did not move"
+        );
+        listing.say(HashMap::new(), &[again(120)]);
+        assert_eq!(
+            listing.rows[0].place.said.waits.as_ref().unwrap().label,
+            "asks · 3.0h"
+        );
+        assert!(
+            !Arc::ptr_eq(&named, &listing.scorable[0].named),
+            "the age read on"
+        );
+    }
+
     #[test]
     fn matching_marks_the_display_bytes_in_all_fields() {
         let listing = listed(vec![thread(
@@ -1095,9 +1391,9 @@ mod tests {
             false,
             Some("asks · 2h"),
         )]);
-        let rows = listing.rank("la 2h I clo lock");
+        let rows = listing.rank("la 2.0h I clo lock");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..10], vec![5..7]]);
+        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..12], vec![5..7]]);
     }
 
     #[test]
@@ -1239,6 +1535,52 @@ mod tests {
             let fresh = listed(places());
             assert_eq!(ids(&typing, query), ids(&fresh, query), "{query:?}");
         }
+    }
+
+    /// Words scored on another thread rank as they would at once, unless
+    /// the rows moved under them or the scoring was stopped.
+    #[test]
+    fn words_scored_apart_rank_only_in_the_rows_they_were_scored_in() {
+        let places = || {
+            vec![
+                thread("tidy clock", "p0", None, false, None),
+                thread("clock", "p1", Some(0), false, None),
+                thread("lamp", "p2", None, false, None),
+            ]
+        };
+        let listing = listed(places());
+        let query = TextQuery::parse("clo");
+        let scored = listing
+            .scoring(&query)
+            .expect("words to score")
+            .score(&AtomicBool::new(false))
+            .expect("not stopped");
+        let apart: Vec<usize> = listing
+            .ranked(scored)
+            .expect("the same rows")
+            .iter()
+            .map(|row| row.index)
+            .collect();
+        assert_eq!(apart, ids(&listed(places()), "clo"));
+        assert_eq!(apart, [1, 0]);
+
+        let stopped = listing.scoring(&query).expect("words to score");
+        assert!(stopped.score(&AtomicBool::new(true)).is_none());
+
+        let mut listing = listed(places());
+        let scoring = listing.scoring(&query).expect("words to score");
+        // The rows move before the scores come back: a row's index may
+        // name another place now.
+        listing.list(
+            0,
+            Finds::Moved {
+                listed: Vec::new(),
+                gone: vec![Address::new("thread", "000")],
+            },
+        );
+        let scored = scoring.score(&AtomicBool::new(false)).expect("not stopped");
+        assert!(listing.ranked(scored).is_none());
+        assert!(listing.scoring(&TextQuery::parse("")).is_none());
     }
 
     #[test]
@@ -1411,7 +1753,7 @@ mod tests {
         let details: Vec<&str> = (0..3)
             .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
-        assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
+        assert_eq!(details, ["lab away", "Docs pass", "waits · 2.0h"]);
     }
 
     #[test]
@@ -1436,5 +1778,92 @@ mod tests {
             });
         }
         bench.final_summary();
+    }
+
+    /// Typing a line key by key into 8000 places with sentences for
+    /// names, as `Places` does on a scale rig: each key's rank, the
+    /// slowest of each over repeats being noise, the fastest is printed.
+    #[test]
+    #[ignore = "performance benchmark"]
+    fn bench_places_typing() {
+        let words = [
+            "what",
+            "another",
+            "soak",
+            "retry",
+            "past",
+            "warms",
+            "cache",
+            "node",
+            "saw",
+            "deadline",
+            "while",
+            "watermark",
+            "test",
+            "scheduler",
+            "fresh",
+            "epoch",
+            "moves",
+            "parks",
+            "drifts",
+            "runner",
+            "shard",
+            "before",
+            "restarts",
+            "flaky",
+            "clock",
+            "lint",
+            "docs",
+            "build",
+        ];
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut sentence = |count: usize| {
+            let words: Vec<&str> = (0..count).map(|_| words[next() % words.len()]).collect();
+            words.join(" ")
+        };
+        let places = (0..8_000)
+            .map(|index| {
+                let title = match index % 400 {
+                    0 => format!("Mail test {:02}: report each soak run here.", index / 400),
+                    _ => sentence(12),
+                };
+                let mut place = thread(
+                    &title,
+                    &format!("project-{:02}", index % 12),
+                    None,
+                    false,
+                    None,
+                );
+                let found = Rc::make_mut(&mut place.found);
+                found.recency = (index * 7919 % 8000) as u64;
+                found.thread = Some(FoundThread {
+                    status: Some(sentence(14)),
+                    work: None,
+                });
+                place
+            })
+            .collect();
+        let listing = listed(places);
+        let line = std::env::var("PLACES_LINE").unwrap_or_else(|_| "mail test 00".to_owned());
+        let line = line.as_str();
+        let mut best = vec![std::time::Duration::MAX; line.len()];
+        for _ in 0..30 {
+            listing.found.take();
+            for (at, best) in best.iter_mut().enumerate() {
+                let typed = &line[..=at];
+                let started = std::time::Instant::now();
+                std::hint::black_box(listing.rank(typed));
+                *best = (*best).min(started.elapsed());
+            }
+        }
+        for (at, best) in best.iter().enumerate() {
+            println!("{:>12} {:>8.3} ms", &line[..=at], best.as_secs_f64() * 1e3);
+        }
     }
 }
