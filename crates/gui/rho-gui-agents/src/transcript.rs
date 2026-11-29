@@ -49,14 +49,12 @@ enum Tone {
     Failed,
 }
 
-/// What the screen draws, read from the model, the directory and the mail.
+/// What the screen draws, read from the model, the directory and the
+/// captions ([`Said`]).
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
-    title: String,
-    context: Vec<String>,
     /// `working · 2 errors`.
     marker: Option<(String, Tone)>,
-    brief: Option<String>,
     /// In runs, by their blocks: a run is drawn as one, and one whose
     /// steps did not change is the one drawn before.
     steps: Steps,
@@ -82,27 +80,114 @@ struct Shown {
     blocks: Rc<[Arc<UiBlock>]>,
 }
 
-/// The words the steps need from the directory and the mail.
-struct Said<'a> {
-    names: &'a Names<'a>,
-    lead: rho_agent_types::AgentId,
-    written: HashMap<(MessageId, Option<ChatSeq>), String>,
-    /// Each agent named once a pass: a workset heads hundreds of steps
-    /// with a handful of agents.
-    agents: std::cell::RefCell<HashMap<rho_agent_types::AgentId, String>>,
+/// What the heading and the sheet say of the work, read from the
+/// directory and the mail: it moves with them, not with the steps.
+#[derive(Clone, Debug, PartialEq)]
+struct Titled {
+    title: String,
+    context: Vec<String>,
+    brief: Option<String>,
 }
 
-impl Captions for Said<'_> {
-    fn agent(&self, agent: rho_agent_types::AgentId) -> String {
+fn titled(names: &Names, scope: Scope) -> Titled {
+    let Some((lead, _)) = names.map.scope_agents(scope) else {
+        return Titled {
+            title: "transcript".to_owned(),
+            context: Vec::new(),
+            brief: None,
+        };
+    };
+    let runtime = names.map.agent_spec(lead).map(|spec| spec.runtime_label());
+    let heading = transcript_heading(
+        &names.work_name(lead),
+        matches!(scope, Scope::Agent(_)),
+        runtime.as_deref(),
+    );
+    Titled {
+        title: heading.title,
+        context: heading.context,
+        brief: names.brief(lead),
+    }
+}
+
+/// What the blocks name from the directory and the mail: the agents
+/// they head steps with, and the messages handed over or written.
+#[derive(Debug, Default, PartialEq)]
+struct Named {
+    agents: HashSet<AgentId>,
+    delivered: HashSet<MessageId>,
+    writes: HashSet<(MessageId, Option<ChatSeq>)>,
+}
+
+fn named(blocks: &[Arc<UiBlock>]) -> Named {
+    let mut named = Named::default();
+    for block in blocks {
+        match &**block {
+            UiBlock::AgentHeading { agent } => {
+                named.agents.insert(*agent);
+            }
+            UiBlock::MessageDraft { from, .. } => {
+                named.agents.insert(*from);
+            }
+            UiBlock::Delivered { message, .. } => {
+                named.delivered.insert(*message);
+            }
+            UiBlock::MailWritten { message, version } => {
+                named.writes.insert((*message, *version));
+            }
+            _ => {}
+        }
+    }
+    named
+}
+
+/// The words the steps read from the directory and the mail, for what
+/// the blocks name ([`Named`]): mail that changes none of them reads no
+/// step again.
+#[derive(Debug, Default, PartialEq)]
+struct Said {
+    agents: HashMap<AgentId, String>,
+    delivered: HashMap<MessageId, String>,
+    written: HashMap<(MessageId, Option<ChatSeq>), String>,
+}
+
+fn said(names: &Names, scope: Scope, named: &Named) -> Said {
+    let Some((lead, _)) = names.map.scope_agents(scope) else {
+        return Said::default();
+    };
+    let written = match (names.mail, names.endpoint(lead)) {
+        (Some(mail), Some(endpoint)) if !named.writes.is_empty() => mail
+            .written_mail(endpoint, &named.writes)
+            .into_iter()
+            .map(|(key, written)| (key, written.caption()))
+            .collect(),
+        _ => HashMap::new(),
+    };
+    Said {
+        agents: named
+            .agents
+            .iter()
+            .map(|agent| (*agent, names.work_name(*agent).agent()))
+            .collect(),
+        delivered: named
+            .delivered
+            .iter()
+            .filter_map(|message| Some((*message, names.delivery(lead, *message)?)))
+            .collect(),
+        written,
+    }
+}
+
+impl Captions for Said {
+    fn agent(&self, agent: AgentId) -> String {
         self.agents
-            .borrow_mut()
-            .entry(agent)
-            .or_insert_with(|| self.names.work_name(agent).agent())
+            .get(&agent)
+            .expect("the captions name every agent the blocks do")
             .clone()
     }
 
     fn delivery(&self, message: MessageId) -> Option<String> {
-        self.names.delivery(self.lead, message)
+        self.delivered.get(&message).cloned()
     }
 
     fn write(&self, message: MessageId, version: Option<ChatSeq>) -> Option<String> {
@@ -110,6 +195,7 @@ impl Captions for Said<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shown(
     model: Model,
     names: &Names,
@@ -117,6 +203,7 @@ fn shown(
     scope: Scope,
     now_ms: u64,
     read: &mut lines::Read,
+    said: &Said,
     captioned: u64,
 ) -> Shown {
     let map = names.map;
@@ -128,10 +215,7 @@ fn shown(
             "loading the work…"
         };
         return Shown {
-            title: "transcript".to_owned(),
-            context: Vec::new(),
             marker: None,
-            brief: None,
             steps: Steps::default(),
             partial: false,
             running: false,
@@ -143,12 +227,6 @@ fn shown(
             blocks: Rc::new([]),
         };
     };
-    let runtime = map.agent_spec(lead).map(|spec| spec.runtime_label());
-    let heading = transcript_heading(
-        &names.work_name(lead),
-        matches!(scope, Scope::Agent(_)),
-        runtime.as_deref(),
-    );
     let runtimes = model.runtimes.read();
     let activity = members
         .iter()
@@ -174,29 +252,7 @@ fn shown(
     });
     let trouble = activity.is_some_and(|activity| pressing(activity) < pressing(Activity::Working))
         && errors != 0;
-    let endpoint = names.endpoint(lead);
-    let writes: HashSet<(MessageId, Option<ChatSeq>)> = blocks
-        .iter()
-        .filter_map(|block| match &**block {
-            UiBlock::MailWritten { message, version } => Some((*message, *version)),
-            _ => None,
-        })
-        .collect();
-    let written = match (names.mail, endpoint) {
-        (Some(mail), Some(endpoint)) if !writes.is_empty() => mail
-            .written_mail(endpoint, &writes)
-            .into_iter()
-            .map(|(key, written)| (key, written.caption()))
-            .collect(),
-        _ => HashMap::new(),
-    };
-    let said = Said {
-        names,
-        lead,
-        written,
-        agents: Default::default(),
-    };
-    let (steps, partial) = read.steps(blocks, now_ms, &said, captioned, READ_FOR);
+    let (steps, partial) = read.steps(blocks, now_ms, said, captioned, READ_FOR);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -226,10 +282,7 @@ fn shown(
         Some(_) => None,
     };
     Shown {
-        title: heading.title,
-        context: heading.context,
         marker,
-        brief: names.brief(lead),
         partial,
         steps,
         running,
@@ -240,6 +293,22 @@ fn shown(
         lead: Some(lead),
         blocks: blocks.into(),
     }
+}
+
+/// What `read` reads while the screen is `shown`; out of view, what it
+/// read `last`, so nothing it would read wakes it. It is read again when
+/// the screen comes back.
+fn in_view<T: Clone + 'static>(
+    shown: bool,
+    mut last: CopyValue<Option<T>>,
+    read: impl FnOnce() -> T,
+) -> T {
+    if !shown && let Some(last) = &*last.peek() {
+        return last.clone();
+    }
+    let value = read();
+    last.set(Some(value.clone()));
+    value
 }
 
 /// How long a pass reads blocks it has not read before; the rest wait for
@@ -346,46 +415,85 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // The steps of the blocks read before, so a transcript read again
     // reads only its new and changed blocks.
     let mut read = use_hook(|| CopyValue::new(lines::Read::default()));
-    // Moves on as the directory or the mail changes: the steps captioned
-    // from them are read again then, and only then.
-    let mut captions_read = use_hook(|| CopyValue::new(0u64));
-    let captioned = use_memo(move || {
-        let _ = model.map.read();
-        if let Some(mail) = crate::mailbox(frame) {
-            let _ = mail.read();
-        }
-        let mut read = captions_read.write();
-        *read += 1;
-        *read
+    // What the blocks name, and the words the directory and the mail have
+    // for it: mail that changes none of them reads no step again. Like
+    // the steps, they are not read out of view.
+    let named_last = use_hook(|| CopyValue::new(None));
+    let named = use_memo(move || {
+        in_view(here.shown(), named_last, || {
+            let agents = model.agents.read();
+            let blocks = agents.view(&scope).map_or(&[][..], |view| &view.blocks[..]);
+            Rc::new(named(blocks))
+        })
     });
-    let mut last = use_hook(|| CopyValue::new(None::<Rc<Shown>>));
+    let said_last = use_hook(|| CopyValue::new(None));
+    let said = use_memo(move || {
+        in_view(here.shown(), said_last, || {
+            let map = model.map.read();
+            let mail = crate::mailbox(frame);
+            let mail = mail.as_ref().map(|mail| mail.read());
+            let names = Names {
+                map: &map,
+                mail: mail.as_deref(),
+            };
+            Rc::new(said(&names, scope, &named.read()))
+        })
+    });
+    let titled_last = use_hook(|| CopyValue::new(None));
+    let titled = use_memo(move || {
+        in_view(here.shown(), titled_last, || {
+            let map = model.map.read();
+            let mail = crate::mailbox(frame);
+            let mail = mail.as_ref().map(|mail| mail.read());
+            let names = Names {
+                map: &map,
+                mail: mail.as_deref(),
+            };
+            titled(&names, scope)
+        })
+    });
+    // The captions the steps were read with, and how many times they
+    // changed: the steps captioned from them are read again then.
+    let mut captioned = use_hook(|| CopyValue::new((None::<Rc<Said>>, 0u64)));
+    let shown_last = use_hook(|| CopyValue::new(None));
     let shown = use_memo(move || {
-        // Out of view, it reads nothing, so nothing it would read wakes
-        // it; it is read again when it comes back.
-        if !here.shown()
-            && let Some(last) = &*last.peek()
-        {
-            return last.clone();
-        }
-        let _ = tick();
-        let map = model.map.read();
-        let mail = crate::mailbox(frame);
-        let mail = mail.as_ref().map(|mail| mail.read());
-        let names = Names {
-            map: &map,
-            mail: mail.as_deref(),
-        };
-        let shown = Rc::new(shown(
-            model,
-            &names,
-            &frame.hosts(),
-            scope,
-            rho_agents_client::now_ms(),
-            &mut read.write(),
-            captioned(),
-        ));
-        last.set(Some(shown.clone()));
-        shown
+        in_view(here.shown(), shown_last, || {
+            let _ = tick();
+            // The blocks' names first: a said read before them would be for
+            // the blocks before.
+            let _ = named.read();
+            let said = said();
+            let captions = {
+                let mut captioned = captioned.write();
+                if !captioned
+                    .0
+                    .as_ref()
+                    .is_some_and(|was| Rc::ptr_eq(was, &said))
+                {
+                    *captioned = (Some(said.clone()), captioned.1 + 1);
+                }
+                captioned.1
+            };
+            let map = model.map.read();
+            // Only a landing reads the mail, and the message it lands on is
+            // there before it opens.
+            let mail = crate::mailbox(frame);
+            let mail = mail.as_ref().map(|mail| mail.peek());
+            let names = Names {
+                map: &map,
+                mail: mail.as_deref(),
+            };
+            Rc::new(shown(
+                model,
+                &names,
+                &frame.hosts(),
+                scope,
+                rho_agents_client::now_ms(),
+                &mut read.write(),
+                &said,
+                captions,
+            ))
+        })
     });
     let reader = use_reader(None);
     let bracket = use_signal(|| None::<char>);
@@ -555,8 +663,8 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
-            Heading { title: shown.title.clone(),
-                for words in shown.context.iter() {
+            Heading { title: titled.read().title.clone(),
+                for words in titled.read().context.iter() {
                     span { class: "context", "{words}" }
                 }
                 if let Some((words, tone)) = &shown.marker {
@@ -582,7 +690,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     }
                 },
                 div { class: "agents-column",
-                    if let Some(brief) = &shown.brief {
+                    if let Some(brief) = &titled.read().brief {
                         div { class: "agents-brief",
                             div { class: "label", "brief" }
                             div { class: "text", "{brief}" }
@@ -906,4 +1014,74 @@ fn here_commands(
         .target(Target::Here(label))
         .here(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use rho_agent_types::{AgentId, AgentIdDomain, ChatSeq, MessageId};
+    use rho_agents_client::state::UiBlock;
+
+    use super::named;
+    use crate::lines::{self, Captions};
+
+    /// Answers every caption, noting what it was asked for.
+    #[derive(Default)]
+    struct Asked {
+        agents: RefCell<HashSet<AgentId>>,
+        delivered: RefCell<HashSet<MessageId>>,
+        writes: RefCell<HashSet<(MessageId, Option<ChatSeq>)>>,
+    }
+
+    impl Captions for Asked {
+        fn agent(&self, agent: AgentId) -> String {
+            self.agents.borrow_mut().insert(agent);
+            "an agent".to_owned()
+        }
+        fn delivery(&self, message: MessageId) -> Option<String> {
+            self.delivered.borrow_mut().insert(message);
+            None
+        }
+        fn write(&self, message: MessageId, version: Option<ChatSeq>) -> Option<String> {
+            self.writes.borrow_mut().insert((message, version));
+            None
+        }
+    }
+
+    /// The captions are read for what the blocks name alone, so the
+    /// blocks name every agent and message the steps ask a caption of.
+    #[test]
+    fn the_blocks_name_all_the_steps_caption() {
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(0)).unwrap();
+        let message = |n| MessageId(ChatSeq(n));
+        let blocks = [
+            UiBlock::AgentHeading { agent: agent(1) },
+            UiBlock::MessageDraft {
+                from: agent(2),
+                text: "drafting".to_owned(),
+            },
+            UiBlock::Delivered {
+                message: message(3),
+                text: "handed over".to_owned(),
+            },
+            UiBlock::MailWritten {
+                message: message(4),
+                version: Some(ChatSeq(5)),
+            },
+            UiBlock::UserMessage {
+                text: "names nothing".to_owned(),
+            },
+        ]
+        .map(Arc::new);
+        let asked = Asked::default();
+        lines::steps(&blocks, 0, &asked);
+        let named = named(&blocks);
+        assert_eq!(*asked.agents.borrow(), named.agents);
+        assert_eq!(*asked.delivered.borrow(), named.delivered);
+        assert_eq!(*asked.writes.borrow(), named.writes);
+        assert_eq!(named.agents.len(), 2);
+    }
 }
