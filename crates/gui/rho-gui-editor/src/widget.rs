@@ -37,6 +37,8 @@ pub(crate) struct Core {
     pub cx: TextContext,
     pub height: Height,
     hanging_indent: bool,
+    /// The caret's row is shaded (`Options::current_line`).
+    current_line: bool,
     shell: Option<Arc<dyn ShellProvider>>,
     changes: UnboundedSender<Change>,
     /// The page's look the editor was last painted with.
@@ -74,6 +76,7 @@ impl Core {
             cx,
             height: options.height,
             hanging_indent: options.hanging_indent,
+            current_line: options.current_line,
             shell,
             changes,
             look: None,
@@ -103,7 +106,7 @@ impl Core {
             text_margin: false,
             hanging_indent: self.hanging_indent,
         });
-        self.editor.set_theme(look.theme());
+        self.editor.set_theme(look.theme(self.current_line));
         if !self.own_highlighter && self.look.as_ref().map(|look| look.italic) != Some(look.italic)
         {
             if look.italic {
@@ -434,6 +437,8 @@ pub(crate) fn key_input(key: &DomKey, mods: DomModifiers, text: Option<&str>) ->
 
 #[cfg(test)]
 mod tests {
+    use peniko::Color;
+
     use super::*;
 
     fn core(text: &str, height: Height) -> Core {
@@ -528,6 +533,28 @@ mod tests {
             core.normal_key(&data(" "), DomModifiers::empty()).0,
             crate::NormalKey::Passed
         );
+    }
+
+    #[test]
+    fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
+        let (changes, _) = futures::channel::mpsc::unbounded();
+        let options = Options::new("a\nb", Height::Fill);
+        let plain = Core::new(&options, None, None, changes.clone());
+        assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
+
+        let mut shaded = Core::new(&options.current_line(), None, None, changes);
+        let green = Color::from_rgb8(0x20, 0xc0, 0x40);
+        shaded.apply_look(Look {
+            color: green,
+            ..Look::default()
+        });
+        let row = shaded.editor.theme().current_line;
+        assert_eq!(
+            row.to_rgba8().to_u8_array()[..3],
+            green.to_rgba8().to_u8_array()[..3]
+        );
+        let alpha = row.components[3];
+        assert!(alpha > 0.0 && alpha < 0.1, "a faint shade, not {alpha}");
     }
 
     #[test]
