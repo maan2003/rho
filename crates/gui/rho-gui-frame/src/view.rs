@@ -1625,10 +1625,10 @@ mod tests {
             rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
         };
         dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("clock", "Clock card"), card("gone", "Gone card")],
-                next_change: None,
-            })
+            hand.set(rho_dealer::Hand::of(
+                vec![card("clock", "Clock card"), card("gone", "Gone card")],
+                None,
+            ))
         });
         idle(&mut dom);
         assert_eq!(
@@ -1637,22 +1637,17 @@ mod tests {
             "a place no system lists is listed by its card"
         );
         // Opened again at once, before the window was idle.
-        dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("bare", "Bare card")],
-                next_change: None,
-            })
-        });
+        dom.in_runtime(|| hand.set(rho_dealer::Hand::of(vec![card("bare", "Bare card")], None)));
         assert_eq!(blank(&mut dom), ["Bare room"]);
         // The hand moving deals it again, and asks no system what it
         // finds: none of them moved.
         idle(&mut dom);
         let asked = ASKED.get();
         dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("clock", "Clock card")],
-                next_change: None,
-            })
+            hand.set(rho_dealer::Hand::of(
+                vec![card("clock", "Clock card")],
+                None,
+            ))
         });
         idle(&mut dom);
         assert_eq!(ASKED.get(), asked, "a hand move asks no system");

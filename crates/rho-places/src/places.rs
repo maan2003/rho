@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use memchr::memmem::Finder;
 use rho_agent_types::ThreadWork;
 use rho_dealer::rank::CardKind;
-use rho_dealer::{Address, Card};
+use rho_dealer::{Address, Card, Hand};
 
 use crate::matching::{Folded, Hit, hit_at, merge_marks, ordered_starts};
 use crate::text_search::{TextQuery, TextScope};
@@ -53,7 +53,8 @@ pub struct Said {
 /// The card that waits in a place, and where the deal ranks it.
 #[derive(Clone, PartialEq)]
 pub struct Waits {
-    pub rank: usize,
+    /// Where it deals among the others ([`Card::order`]).
+    pub order: u64,
     pub card: Card,
     /// The card's words, as of its rank ([`Card::label`]).
     pub label: String,
@@ -206,14 +207,14 @@ impl Place {
     // in the deal's order. A visited waiting place keeps its card words in
     // both cases. A place with a key of its own is reached by it, so it
     // does not crowd the recent places.
-    fn blank(&self, desk: bool) -> Option<(u8, usize)> {
+    fn blank(&self, desk: bool) -> Option<(u8, u64)> {
         let said = &self.said;
         if said.current || said.key.is_some() || (desk && said.waits.is_some()) {
             return None;
         }
         match (said.visit, &said.waits) {
-            (Some(visit), _) => Some((0, visit)),
-            (None, Some(waits)) => Some((1, waits.rank)),
+            (Some(visit), _) => Some((0, visit as u64)),
+            (None, Some(waits)) => Some((1, waits.order)),
             (None, None) => None,
         }
     }
@@ -241,11 +242,11 @@ impl Place {
 
     /// Orders places that tie on everything else: what waits in the deal's
     /// order, then the rest in the listing's own order.
-    fn tie(&self) -> usize {
+    fn tie(&self) -> u64 {
         self.said
             .waits
             .as_ref()
-            .map_or(usize::MAX, |waits| waits.rank)
+            .map_or(u64::MAX, |waits| waits.order)
     }
 }
 
@@ -462,12 +463,14 @@ pub struct Listing {
     /// The rows the window says something of beside the deal
     /// ([`Self::say`]).
     said: HashSet<usize>,
-    /// The rows a card waits in, in the deal's order.
-    dealt_order: Vec<usize>,
     /// A deal said a piece at a time, while it lasts ([`Self::deal`]).
     dealing: Option<Dealing>,
     /// How many deals began.
     deals: u64,
+    /// The hand the rows say, by number ([`Hand::number`]): what moved
+    /// in the next is all there is to tell them. None while a deal is
+    /// under way, or was left there.
+    dealt_hand: Option<u64>,
     /// The rows whose places are at work.
     working: HashSet<usize>,
     /// How many rows each source lists, by its index.
@@ -518,8 +521,6 @@ struct Dealing {
     number: u64,
     /// The rank of the next card.
     next: usize,
-    /// The rows the cards dealt so far wait in, in the deal's order.
-    order: Vec<usize>,
 }
 
 struct Row {
@@ -666,16 +667,6 @@ impl Listing {
         // What the window said of it went with it; the row moved into its
         // place keeps its own.
         let last = self.rows.len();
-        let orders = [
-            Some(&mut self.dealt_order),
-            self.dealing.as_mut().map(|dealing| &mut dealing.order),
-        ];
-        for order in orders.into_iter().flatten() {
-            order.retain(|&dealt| dealt != index);
-            for dealt in order.iter_mut().filter(|dealt| **dealt == last) {
-                *dealt = index;
-            }
-        }
         for said in [&mut self.said, &mut self.working] {
             said.remove(&index);
             if said.remove(&last) {
@@ -734,78 +725,65 @@ impl Listing {
     /// Deals again from the first card: a deal under way was of a hand
     /// that moved since.
     pub fn deal_anew(&mut self) {
-        self.dealing = None;
+        if self.dealing.take().is_some() {
+            self.dealt_hand = None;
+        }
     }
 
-    /// Says of each place a card waits in that it does, the next `left`
-    /// cards at most of a deal under way, or of a new one, and says whether
-    /// cards are left. A place no other source lists is listed from `from`,
-    /// the deal's own. Once no cards are left, the places no card waits in
-    /// any more are told so, and those only the deal listed go. The rows
-    /// listed meanwhile keep what was dealt them, so a deal is dealt again
-    /// only when the hand moves; while the window is idle the frame deals
-    /// a piece at a time.
-    pub fn deal(&mut self, cards: &[Card], left: usize, from: usize) -> bool {
+    /// Says of each place a card of `hand` waits in that it does, and
+    /// says whether cards are left. A hand that says what moved since the
+    /// hand the rows say is told by what moved. Any other is told whole,
+    /// the next `left` cards at most of a deal under way or of a new one;
+    /// once no cards are left, the places no card waits in any more are
+    /// told so. A place no other source lists is listed from `from`, the
+    /// deal's own, and goes with its card. The rows listed meanwhile keep
+    /// what was dealt them, so a deal is dealt again only when the hand
+    /// moves; while the window is idle the frame deals a piece at a time.
+    pub fn deal(&mut self, hand: &Hand, left: usize, from: usize) -> bool {
         self.moved();
         self.dealer = Some(from);
+        let moves = hand
+            .moves
+            .as_ref()
+            .filter(|moves| self.dealing.is_none() && self.dealt_hand == Some(moves.after));
+        if let Some(moves) = moves {
+            for &rank in &moves.cards {
+                let card = &hand.cards[rank];
+                let index = self.row_of(card, from);
+                self.tell_card(index, card);
+            }
+            for address in &moves.gone {
+                if let Some(&index) = self.at.get(address) {
+                    self.undeal(index, from);
+                }
+            }
+            self.dealt_hand = hand.number;
+            return false;
+        }
+        let cards = &hand.cards;
         let mut dealing = self.dealing.take().unwrap_or_else(|| {
             self.deals += 1;
+            self.dealt_hand = None;
             Dealing {
                 number: self.deals,
                 next: 0,
-                order: Vec::new(),
             }
         });
         let end = dealing.next.saturating_add(left).min(cards.len());
-        for (rank, card) in cards.iter().enumerate().take(end).skip(dealing.next) {
-            let index = match self.at.get(card.address()).copied() {
-                Some(index) if self.rows[index].from != from => index,
-                // The deal lists the place, by the card's words as they
-                // are now.
-                listed => {
-                    let found = dealt_place(card);
-                    match listed {
-                        Some(index) if *self.rows[index].place.found == found => index,
-                        _ => {
-                            self.put(from, Rc::new(found));
-                            self.at[card.address()]
-                        }
-                    }
-                }
-            };
+        for card in &cards[dealing.next..end] {
+            let index = self.row_of(card, from);
             // A place's first card is the one that waits in it.
             if self.rows[index].dealt == dealing.number {
                 continue;
             }
             self.rows[index].dealt = dealing.number;
-            dealing.order.push(index);
-            // A row says the card's words and kind at its rank; the
-            // card's priority and time of rank move every rank, and its
-            // words are made only once they say something new.
-            let same = self.rows[index]
-                .place
-                .said
-                .waits
-                .as_ref()
-                .is_some_and(|waits| waits.rank == rank && waits.card.says_as(card, waits.until));
-            if !same {
-                let (label, until) = (card.label(), card.label_until());
-                self.tell(index, |was| {
-                    was.waits = Some(Waits {
-                        rank,
-                        card: card.clone(),
-                        label,
-                        until,
-                    })
-                });
-            }
+            self.tell_card(index, card);
         }
         dealing.next = end;
         if end < cards.len() {
             self.dealing = Some(dealing);
             return true;
         }
-        self.dealt_order = dealing.order;
         // The rows a card waited in that this deal did not tell one; from
         // the last, as a row that goes takes the last row's index.
         let undealt: Vec<usize> = (self.rows.iter().enumerate().rev())
@@ -813,12 +791,67 @@ impl Listing {
             .map(|(index, _)| index)
             .collect();
         for index in undealt {
-            match self.rows[index].from == from {
-                true => self.remove(index),
-                false => self.tell(index, |was| was.waits = None),
+            self.undeal(index, from);
+        }
+        self.dealt_hand = hand.number;
+        false
+    }
+
+    /// The row of the place `card` waits in, listed from `from`, the
+    /// deal's own, by the card's words as they are now when no other
+    /// source lists it.
+    fn row_of(&mut self, card: &Card, from: usize) -> usize {
+        let listed = self.at.get(card.address()).copied();
+        match listed {
+            Some(index) if self.rows[index].from != from => index,
+            _ => {
+                let found = dealt_place(card);
+                match listed {
+                    Some(index) if *self.rows[index].place.found == found => index,
+                    _ => {
+                        self.put(from, Rc::new(found));
+                        self.at[card.address()]
+                    }
+                }
             }
         }
-        false
+    }
+
+    /// Tells a row that `card` waits in its place. A row says the card's
+    /// words and where it deals; the card's priority and time of rank move
+    /// every rank, and its words are made only once they say something new.
+    fn tell_card(&mut self, index: usize, card: &Card) {
+        let same = self.rows[index]
+            .place
+            .said
+            .waits
+            .as_ref()
+            .is_some_and(|waits| {
+                waits.order == card.order() && waits.card.says_as(card, waits.until)
+            });
+        if !same {
+            let (label, until) = (card.label(), card.label_until());
+            self.tell(index, |was| {
+                was.waits = Some(Waits {
+                    order: card.order(),
+                    card: card.clone(),
+                    label,
+                    until,
+                })
+            });
+        }
+    }
+
+    /// Tells a row its card went: a place only the deal listed, from
+    /// `from`, goes with it.
+    fn undeal(&mut self, index: usize, from: usize) {
+        if self.rows[index].place.said.waits.is_none() {
+            return;
+        }
+        match self.rows[index].from == from {
+            true => self.remove(index),
+            false => self.tell(index, |was| was.waits = None),
+        }
     }
 
     /// A row its source no longer lists goes, unless a card waits in its
@@ -872,11 +905,6 @@ impl Listing {
                 dealt: row.dealt,
             });
         }
-        let mut order: Vec<_> = (within.rows.iter().enumerate())
-            .filter_map(|(index, row)| Some((row.place.said.waits.as_ref()?.rank, index)))
-            .collect();
-        order.sort_unstable();
-        within.dealt_order = order.into_iter().map(|(_, index)| index).collect();
         within
     }
 
@@ -968,30 +996,30 @@ impl Listing {
             // Only places something is said of are visited or wait: those
             // visited, then the first that wait, in the deal's order. On
             // the desk, which deals them, they are not listed.
-            let waiting = match self.desk {
-                true => &[][..],
-                false => &self.dealt_order[..],
-            };
-            let mut rows: Vec<_> = self
-                .said
-                .iter()
-                .copied()
-                .filter_map(|index| {
-                    let place = &self.rows[index].place;
-                    Some((place.blank(self.desk)?, place.tie(), index))
-                })
-                .chain(
-                    waiting
-                        .iter()
-                        .copied()
-                        .filter(|index| !self.said.contains(index))
-                        .filter_map(|index| {
-                            let place = &self.rows[index].place;
-                            Some((place.blank(self.desk)?, place.tie(), index))
-                        })
-                        .take(LISTED),
-                )
-                .collect();
+            let said = self.said.iter().filter_map(|&index| {
+                let place = &self.rows[index].place;
+                Some((place.blank(self.desk)?, place.tie(), index))
+            });
+            // The others a card waits in, read off what scoring keeps of
+            // each row: where its card deals, in a few bytes.
+            let mut told: Vec<usize> = self.said.iter().copied().collect();
+            told.sort_unstable();
+            // The first that deal, of thousands, kept as they come.
+            let mut first = std::collections::BinaryHeap::with_capacity(LISTED + 1);
+            let waiting = (self.scorable.iter().enumerate()).filter(|(index, kept)| {
+                !self.desk && kept.ranks.waits && told.binary_search(index).is_err()
+            });
+            for (index, kept) in waiting {
+                let dealt = (kept.ranks.tie, index);
+                if first.len() < LISTED {
+                    first.push(dealt);
+                } else if first.peek().is_some_and(|last| dealt < *last) {
+                    first.pop();
+                    first.push(dealt);
+                }
+            }
+            let waiting = first.into_iter().map(|(tie, index)| ((1, tie), tie, index));
+            let mut rows: Vec<_> = said.chain(waiting).collect();
             keep_best(&mut rows);
             return rows
                 .into_iter()
@@ -1089,7 +1117,7 @@ struct Ranks {
     activity: Option<u64>,
     recency: u64,
     waits: bool,
-    tie: usize,
+    tie: u64,
     states: u8,
 }
 
@@ -1203,22 +1231,21 @@ struct Ranked {
     score: usize,
     waits: bool,
     active: u64,
-    tie: usize,
+    tie: u64,
 }
 
 impl Ranked {
-    /// The order as one number, so that ranking thousands of places
+    /// The order as two numbers, so that ranking thousands of places
     /// compares numbers only.
-    fn key(&self) -> u128 {
+    fn key(&self) -> (u128, u64) {
         let score = self.score.min(0xffff) as u128;
-        let tie = self.tie.min(0x7fff_ffff) as u128;
-        (self.group as u128) << 116
+        let packed = (self.group as u128) << 116
             | (self.effective as u128) << 113
             | u128::from(!self.lifted) << 112
             | score << 96
             | u128::from(!self.waits) << 95
-            | ((u64::MAX - self.active) as u128) << 31
-            | tie
+            | ((u64::MAX - self.active) as u128) << 31;
+        (packed, self.tie)
     }
 }
 
@@ -1256,7 +1283,7 @@ mod tests {
     fn say(listing: &mut Listing, said: HashMap<Address, Said>, cards: &[Card]) {
         listing.say(said);
         listing.deal_anew();
-        listing.deal(cards, usize::MAX, DEALER);
+        listing.deal(&Hand::of(cards.to_vec(), None), usize::MAX, DEALER);
     }
     use crate::SearchPoint;
 
@@ -1311,7 +1338,7 @@ mod tests {
                 waits: card.map(|words| {
                     let card = saying(&address, title, project, words);
                     Waits {
-                        rank: 0,
+                        order: 0,
                         label: words.into(),
                         until: card.label_until(),
                         card,
@@ -2024,56 +2051,90 @@ mod tests {
         bench.final_summary();
     }
 
-    /// A hand of 6500 cards dealt again a minute on, one card gone to the
-    /// top: what the deal costs each time the hand moves.
+    /// A hand of 6500 cards ranked again a minute on, one card gone to
+    /// the top: what telling the rows costs each time the hand moves, by
+    /// what moved and whole.
     #[test]
     #[ignore = "performance benchmark"]
     fn bench_deal_again() {
+        use rho_dealer::rank::{Ranker, Sources};
         let count = 6_500;
         let places = (0..count)
             .map(|index| thread(&format!("Thread {index}"), "project", None, false, None))
             .collect();
         let mut listing = listed(places);
+        // The window says nothing of them but that their cards wait.
+        listing.say(HashMap::new());
         let base = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
-        let claims: Vec<Rc<Claim>> = (0..count)
-            .map(|index| {
-                Rc::new(Claim::new(
-                    Address::new("thread", format!("{index:03}")),
-                    Curve::Waiting {
-                        head_start: 1.0,
-                        since: base - jiff::SignedDuration::from_mins(index as i64),
-                    },
-                    CardKind::Waits,
-                    "",
-                ))
-            })
-            .collect();
-        let hand = |minutes: i64, top: usize| {
-            let at = base + jiff::SignedDuration::from_mins(minutes);
-            let mut order: Vec<usize> = (0..count).collect();
-            order.retain(|&index| index != top);
-            order.insert(0, top);
-            order
-                .into_iter()
-                .enumerate()
-                .map(|(rank, index)| {
-                    Card::new(Rc::clone(&claims[index]), (count - rank) as f64, at)
-                })
-                .collect::<Vec<_>>()
+        let claim = |index: usize, minutes: i64| {
+            Rc::new(Claim::new(
+                Address::new("thread", format!("{index:03}")),
+                Curve::Waiting {
+                    head_start: 1.0,
+                    since: base - jiff::SignedDuration::from_mins(minutes),
+                },
+                CardKind::Waits,
+                "",
+            ))
         };
-        listing.deal_anew();
-        listing.deal(&hand(0, 0), usize::MAX, DEALER);
-        let mut best = std::time::Duration::MAX;
+        // Waiting from minutes to a month.
+        let mut claims: Vec<Rc<Claim>> = (0..count)
+            .map(|index| claim(index, index as i64 * 7))
+            .collect();
+        let (marks, skips) = (rho_dealer::Marks::default(), rho_dealer::Skips::default());
+        let mut ranker = Ranker::default();
+        let mut rank = |claims: &[Rc<Claim>], minutes: i64| {
+            let now = (base + jiff::SignedDuration::from_mins(minutes))
+                .in_tz("UTC")
+                .unwrap();
+            let sources = Sources {
+                claims,
+                marks: &marks,
+                skips: &skips,
+            };
+            ranker.rank(&sources, &now)
+        };
+        listing.deal(&rank(&claims, 0), usize::MAX, DEALER);
+        let (mut moved, mut whole) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        let mut moves_seen = Vec::new();
+        let mut ranking = std::time::Duration::MAX;
         for round in 1..30 {
-            let cards = hand(round, (round as usize * 97) % count);
+            let top = (round as usize * 97) % count;
+            claims[top] = claim(top, 100_000 + round);
+            let started = std::time::Instant::now();
+            let hand = rank(&claims, round);
+            ranking = ranking.min(started.elapsed());
+            let moves = hand.moves.as_ref().map_or(0, |moves| moves.cards.len());
             // Scoring holds the rows, as an open `Places` does.
             let _held = Arc::clone(&listing.scorable);
             let started = std::time::Instant::now();
-            listing.deal_anew();
-            listing.deal(&cards, usize::MAX, DEALER);
-            best = best.min(started.elapsed());
+            listing.deal(&hand, usize::MAX, DEALER);
+            moved = moved.min(started.elapsed());
+            assert!(moves < count / 10, "{moves} cards moved");
+            assert_eq!(listing.dealt_hand, hand.number, "told by what moved");
+            moves_seen.push(moves);
+            let mut told = listing.within(|_| true);
+            let started = std::time::Instant::now();
+            told.deal_anew();
+            told.dealt_hand = None;
+            told.deal(&hand, usize::MAX, DEALER);
+            whole = whole.min(started.elapsed());
         }
-        println!("deal again: {:.3} ms", best.as_secs_f64() * 1e3);
+        let mut blank = std::time::Duration::MAX;
+        for _ in 0..30 {
+            let started = std::time::Instant::now();
+            let rows = listing.rank("");
+            blank = blank.min(started.elapsed());
+            assert_eq!(rows.len(), LISTED);
+        }
+        let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
+        println!("blank: {:.3} ms", ms(blank));
+        println!(
+            "rank: {:.3} ms, deal again by what moved: {:.3} ms, whole: {:.3} ms; cards moved: {moves_seen:?}",
+            ms(ranking),
+            ms(moved),
+            ms(whole)
+        );
     }
 
     /// Typing a line key by key into 8000 places with sentences for
@@ -2179,7 +2240,10 @@ mod tests {
                 row("d", "Davit"),
             ]),
         );
-        let hand = [card("d", "asks"), card("b", "waits"), card("c", "blocks")];
+        let hand = Hand::of(
+            vec![card("d", "asks"), card("b", "waits"), card("c", "blocks")],
+            None,
+        );
         assert!(pieces.deal(&hand, 2, DEALER), "a card is left");
         assert_eq!(titles(&pieces, "asks"), ["Davit"]);
         // Davit's row takes the place of Anchor's, and the hand moves on.
@@ -2202,6 +2266,94 @@ mod tests {
             assert_eq!(titles(&pieces, words), titles(&whole, words), "{words:?}");
         }
         assert_eq!(titles(&pieces, ""), ["Cleat"]);
+    }
+
+    /// Telling the rows by what moved in each hand leaves them as telling
+    /// each hand whole does, over hands whose cards come, go, move about
+    /// and age, some for places no system lists.
+    #[test]
+    fn a_hand_told_by_what_moved_is_the_hand_told_whole() {
+        use rho_dealer::rank::{Ranker, Sources};
+        let mut seed = 11u64;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let base = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
+        let claim = |index: usize, minutes: usize, kind: usize| {
+            let mut claim = Claim::new(
+                Address::new("thread", format!("{index:03}")),
+                Curve::Waiting {
+                    head_start: 1.0,
+                    since: base - jiff::SignedDuration::from_mins(minutes as i64),
+                },
+                [CardKind::Waits, CardKind::Stop("asks")][kind],
+                "",
+            );
+            claim.title = format!("Card {index}");
+            Rc::new(claim)
+        };
+        // Half the places a system lists; the deal lists the others.
+        let places = (0..20)
+            .map(|index| thread(&format!("Thread {index}"), "project", None, false, None))
+            .collect();
+        let mut moved = listed(places);
+        let mut whole = moved.within(|_| true);
+        let mut by_moves = 0;
+        let (marks, skips) = (rho_dealer::Marks::default(), rho_dealer::Skips::default());
+        let mut ranker = Ranker::default();
+        let mut claims: Vec<Option<Rc<Claim>>> = vec![None; 40];
+        let said = |listing: &Listing| {
+            let mut rows: Vec<_> = listing
+                .places()
+                .map(|place| {
+                    let waits = place.said.waits.as_ref();
+                    (
+                        place.found.address.clone(),
+                        waits.map(|waits| (waits.order, waits.label.clone())),
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        for round in 0..200 {
+            for _ in 0..1 + next(4) {
+                let index = next(claims.len());
+                claims[index] = match next(3) {
+                    0 => None,
+                    _ => Some(claim(index, next(3_000), next(2))),
+                };
+            }
+            let now = (base + jiff::SignedDuration::from_mins(round))
+                .in_tz("UTC")
+                .unwrap();
+            let held: Vec<Rc<Claim>> = claims.iter().flatten().cloned().collect();
+            let hand = ranker.rank(
+                &Sources {
+                    claims: &held,
+                    marks: &marks,
+                    skips: &skips,
+                },
+                &now,
+            );
+            let follows = hand.moves.as_ref().map(|moves| moves.after) == moved.dealt_hand;
+            by_moves += usize::from(follows && moved.dealt_hand.is_some());
+            moved.deal(&hand, usize::MAX, DEALER);
+            whole.dealt_hand = None;
+            whole.deal(&hand, usize::MAX, DEALER);
+            assert_eq!(said(&moved), said(&whole), "round {round}");
+            for words in ["", "waits", "asks", "card 1"] {
+                assert_eq!(
+                    titles(&moved, words),
+                    titles(&whole, words),
+                    "{words:?} in round {round}"
+                );
+            }
+        }
+        assert!(by_moves > 190, "{by_moves} hands told by what moved");
     }
 
     /// A place a card waits in and no source lists is listed by the deal;

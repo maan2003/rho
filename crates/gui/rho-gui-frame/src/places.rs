@@ -24,7 +24,7 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
-use rho_dealer::Card;
+use rho_dealer::Hand;
 use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
 use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Scoring};
 use rho_places::{TextHit, TextQuery, TextSearch};
@@ -650,9 +650,10 @@ impl Kept {
         }
         let dealt = frame.published::<Dealt>();
         let held = dealt.as_ref().map(|Dealt(hand)| hand.peek());
-        let cards: &[Card] = held.as_ref().map_or(&[], |hand| &hand.cards);
+        let none = Hand::default();
+        let hand_now: &Hand = held.as_deref().unwrap_or(&none);
         // The deal lists its places after the frame's own.
-        let more = listing.deal(cards, left, frame.systems().len() + 1);
+        let more = listing.deal(hand_now, left, frame.systems().len() + 1);
         self.dealt.set(Some(match more {
             true => Deal::Dealing(hand),
             false => Deal::Dealt(hand),

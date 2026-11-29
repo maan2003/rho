@@ -114,10 +114,7 @@ mod tests {
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
-        Hand {
-            cards,
-            next_change: None,
-        }
+        Hand::of(cards, None)
     }
 
     fn at(key: &str) -> Address {

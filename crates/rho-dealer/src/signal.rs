@@ -112,6 +112,7 @@ mod tests {
         Hand {
             cards,
             next_change: None,
+            ..Default::default()
         }
     }
 

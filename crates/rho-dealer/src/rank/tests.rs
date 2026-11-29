@@ -830,6 +830,40 @@ fn addresses(hand: &Hand) -> BTreeSet<Address> {
         .collect()
 }
 
+/// The cards that keep their order keep their keys, the most of them
+/// there can be, and the others take keys between them: one card gone to
+/// the top moves alone, and so does one gone back.
+#[test]
+fn keys_stay_with_the_cards_that_keep_their_order() {
+    let keys = |keys: &[u64]| keys.iter().map(|&key| Some(key)).collect::<Vec<_>>();
+    // 40 went to the top; 10, 20, 30 kept their order.
+    let top = keys(&[40, 10, 20, 30]);
+    let kept = longest_rising(&top);
+    assert_eq!(kept, [false, true, true, true]);
+    let orders = between(&top, &kept).unwrap();
+    assert_eq!(&orders[1..], [10, 20, 30]);
+    assert!(orders[0] < 10);
+    // 10 went back behind 30, and a new card came between 20 and 30.
+    let back = vec![Some(20), None, Some(30), Some(10)];
+    let kept = longest_rising(&back);
+    assert_eq!(kept, [true, false, true, false]);
+    let orders = between(&back, &kept).unwrap();
+    assert_eq!((orders[0], orders[2]), (20, 30));
+    assert!(20 < orders[1] && orders[1] < 30 && 30 < orders[3]);
+    // 30 went ahead of 20 and 25: they are the most that keep their order.
+    assert_eq!(
+        longest_rising(&keys(&[10, 30, 20, 25])),
+        [true, false, true, true]
+    );
+    // Runs between two kept keys spread out and keep rising.
+    let crowd = vec![Some(100), None, None, None, Some(104)];
+    let orders = between(&crowd, &longest_rising(&crowd)).unwrap();
+    assert_eq!(orders, [100, 101, 102, 103, 104]);
+    // No room: every card is keyed afresh.
+    let full = vec![Some(100), None, None, None, None, Some(104)];
+    assert_eq!(between(&full, &longest_rising(&full)), None);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(200))]
 
@@ -856,6 +890,53 @@ proptest::proptest! {
             let warm = ranker.rank(&sources, &w.now);
             proptest::prop_assert_eq!(&warm, &rank(&sources, &w.now));
             proptest::prop_assert_eq!(&warm, &w.deal());
+            kept = claims;
+        }
+    }
+
+    /// A hand says every card that moved since the hand before it: the
+    /// cards of that hand, with those it names as they are now and those
+    /// it says went taken out, are its cards, each where it deals and
+    /// saying what it says. Its keys rise along it.
+    #[test]
+    fn a_hand_says_every_card_that_moved(steps in proptest::collection::vec(step(), 1..40)) {
+        let mut w = world();
+        let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
+        let mut notes = Vec::new();
+        let mut ranker = Ranker::default();
+        let mut kept: Vec<Rc<Claim>> = Vec::new();
+        let mut told: HashMap<Address, (u64, String)> = HashMap::new();
+        let mut before = None;
+        for step in steps {
+            w.take(step, &agents, &mut notes);
+            let claims: Vec<Rc<Claim>> = w
+                .claims(None)
+                .into_iter()
+                .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
+                .collect();
+            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips };
+            let hand = ranker.rank(&sources, &w.now);
+            let says = |card: &Card| (card.order(), card.label());
+            proptest::prop_assert!(hand.cards.windows(2).all(|pair| pair[0].order() < pair[1].order()));
+            match &hand.moves {
+                Some(moves) => {
+                    proptest::prop_assert_eq!(Some(moves.after), before);
+                    for address in &moves.gone {
+                        proptest::prop_assert!(told.remove(address).is_some(), "{address} was dealt");
+                    }
+                    for &rank in &moves.cards {
+                        let card = &hand.cards[rank];
+                        told.insert(card.address().clone(), says(card));
+                    }
+                }
+                None => {
+                    told = hand.cards.iter().map(|card| (card.address().clone(), says(card))).collect();
+                }
+            }
+            let now: HashMap<Address, (u64, String)> =
+                hand.cards.iter().map(|card| (card.address().clone(), says(card))).collect();
+            proptest::prop_assert_eq!(&told, &now);
+            before = hand.number;
             kept = claims;
         }
     }

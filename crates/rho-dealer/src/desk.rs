@@ -273,6 +273,7 @@ mod tests {
         Hand {
             cards: cards.into(),
             next_change: None,
+            ..Default::default()
         }
     }
 
@@ -436,6 +437,7 @@ mod tests {
                 .filter(|card| *card.address() != address(7))
                 .collect(),
             next_change: None,
+            ..Default::default()
         };
         let rows = desk_rows(&afterwards, ranked_at(), project, |_| None, nowhere);
         assert_eq!(rows.waiting[1].card, address(2));
@@ -461,6 +463,7 @@ mod tests {
         let hand = Hand {
             cards: hand.cards[8..].into(),
             next_change: None,
+            ..Default::default()
         };
         let rows = desk_rows(&hand, ranked_at(), project, |_| None, nowhere);
         assert_eq!(
