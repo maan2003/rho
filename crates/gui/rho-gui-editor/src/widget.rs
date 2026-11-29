@@ -254,6 +254,12 @@ impl Widget for EditorWidget {
         core.input(input);
     }
 
+    /// An editor of a set height scrolls its text; one as tall as its text
+    /// leaves the wheel to the page around it.
+    fn takes_wheel(&self) -> bool {
+        self.core.borrow().height == Height::Fill
+    }
+
     fn focus_changed(&mut self, focused: bool) -> bool {
         let mut core = self.core.borrow_mut();
         core.dom_focused = focused;
@@ -470,6 +476,15 @@ mod tests {
         assert_eq!(line.settle(), Some(row));
         let mut note = core("a\nb\nc", Height::Fill);
         assert_eq!(note.settle(), None);
+    }
+
+    #[test]
+    fn only_an_editor_of_a_set_height_takes_the_wheel_from_the_page() {
+        let takes =
+            |height| EditorWidget::new(Rc::new(RefCell::new(core("a\nb", height)))).takes_wheel();
+        assert!(takes(Height::Fill));
+        assert!(!takes(Height::Content));
+        assert!(!takes(Height::Line));
     }
 
     #[test]

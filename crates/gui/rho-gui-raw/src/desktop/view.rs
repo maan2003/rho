@@ -172,6 +172,11 @@ impl Widget for View {
         scene
     }
 
+    /// The wheel goes to the desktop.
+    fn takes_wheel(&self) -> bool {
+        true
+    }
+
     fn handle_event(&mut self, event: &UiEvent) {
         let had_error = self.live.borrow().error.is_some();
         self.input(event);
