@@ -1,18 +1,15 @@
-use crate::paint_damage;
-use anyrender::damage::{FrameDiff, PixelRect};
 use anyrender::{
-    AntiAliasing, PaintScene, RegisterResourceErrorKind, RenderContext, ResourceId, Scene,
-    WindowHandle, WindowRenderer,
+    AntiAliasing, PaintScene, RegisterResourceErrorKind, RenderContext, ResourceId, WindowHandle,
+    WindowRenderer,
 };
 use debug_timer::debug_timer;
 use futures_channel::oneshot;
 use peniko::Color;
 use std::future::Future;
 use std::sync::Arc;
-use vello_common::geometry::RectU16;
 use vello_gpu::{
-    RenderSize, RenderTarget, RenderTargetConfig, Renderer as VelloGpuRenderer, Resources,
-    Scene as VelloGpuScene,
+    RenderOptions, RenderSize, RenderTarget, RenderTargetConfig, Renderer as VelloGpuRenderer,
+    Resources, Scene as VelloGpuScene,
 };
 use wgpu::{
     CommandEncoderDescriptor, CompositeAlphaMode, Features, PresentMode, Texture, TextureFormat,
@@ -70,12 +67,6 @@ pub struct VelloGpuWindowRenderer {
     scene: VelloGpuScene,
     config: VelloGpuRendererOptions,
     cached_images: ImageCache,
-    /// The last frame drawn, and where the next differs from it
-    diff: FrameDiff,
-    /// Whether the surface's texture holds the frame `diff` took last, so that the next frame
-    /// is drawn only where it differs. A new or resized texture, or a frame not presented,
-    /// holds no such frame.
-    retained: bool,
 }
 impl VelloGpuWindowRenderer {
     #[allow(clippy::new_without_default)]
@@ -94,8 +85,6 @@ impl VelloGpuWindowRenderer {
             window_handle: None,
             scene: VelloGpuScene::new_with(0, 0, render_settings.level()),
             cached_images: ImageCache::default(),
-            diff: FrameDiff::new(),
-            retained: false,
         }
     }
 
@@ -171,7 +160,7 @@ impl RenderContext for VelloGpuWindowRenderer {
 
 impl WindowRenderer for VelloGpuWindowRenderer {
     type ScenePainter<'a>
-        = Scene
+        = VelloGpuScenePainter<'a>
     where
         Self: 'a;
 
@@ -202,7 +191,6 @@ impl WindowRenderer for VelloGpuWindowRenderer {
 
         let (sender, receiver) = oneshot::channel();
         self.render_state = RenderState::Pending { receiver };
-        self.retained = false;
         self.window_handle = Some(window_handle.clone());
 
         // Reset the scene to the new dimensions before init kicks off, so callers that
@@ -281,26 +269,28 @@ impl WindowRenderer for VelloGpuWindowRenderer {
                     .expect("Surface didn't report any alpha modes");
             }
 
-            // Frames are drawn into a texture of their own, which keeps a frame for the next to
-            // be drawn only where it changed, and is blitted to the surface. Vello GPU emits
-            // premultiplied alpha. That matches a `PreMultiplied` surface (and Opaque ignores
-            // alpha), so only `PostMultiplied` (straight alpha) needs the blit to
-            // un-premultiply.
+            // Vello GPU emits premultiplied alpha and renders directly into
+            // its target. That matches a `PreMultiplied` surface (and Opaque
+            // ignores alpha), so those render straight to the surface. Only
+            // `PostMultiplied` (straight alpha) needs conversion, which routes
+            // through an intermediate texture (using the renderer's target
+            // format) that is un-premultiplied while blitting to the surface.
             #[cfg(not(target_vendor = "apple"))]
-            let alpha_conversion = (composite_alpha_mode == CompositeAlphaMode::PostMultiplied)
-                .then_some(wgpu_context::AlphaConversion::Unpremultiply);
+            let intermediate_texture = (composite_alpha_mode == CompositeAlphaMode::PostMultiplied)
+                .then(|| {
+                    use wgpu::TextureUsages;
+                    use wgpu_context::{AlphaConversion, TextureConfiguration};
+                    TextureConfiguration {
+                        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                        format: DEFAULT_TEXTURE_FORMAT,
+                        alpha_conversion: Some(AlphaConversion::Unpremultiply),
+                    }
+                });
 
             // Apple is almost guaranteed to be premultiplied
             // TODO: Remove below once gfx-rs/wgpu#9896 gets fixed
             #[cfg(target_vendor = "apple")]
-            let alpha_conversion = None;
-
-            let intermediate_texture = Some(wgpu_context::TextureConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                format: DEFAULT_TEXTURE_FORMAT,
-                alpha_conversion,
-            });
+            let intermediate_texture = None;
 
             let render_surface = SurfaceRenderer::new(
                 surface,
@@ -383,7 +373,6 @@ impl WindowRenderer for VelloGpuWindowRenderer {
                 height as u16,
                 self.config.render_settings.level(),
             );
-            self.retained = false;
             if let RenderState::Active(active) = &mut self.render_state {
                 active.render_surface.resize(width, height);
                 active.depth_texture_view =
@@ -395,38 +384,14 @@ impl WindowRenderer for VelloGpuWindowRenderer {
         }
     }
 
-    fn render<F: FnOnce(&mut Scene)>(&mut self, draw_fn: F) {
+    fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F) {
         let RenderState::Active(state) = &mut self.render_state else {
             return;
         };
 
         let render_surface = &mut state.render_surface;
-        let (width, height) = (render_surface.config.width, render_surface.config.height);
 
         debug_timer!(timer, feature = "log_frame_times");
-
-        let mut recording = Scene::new();
-        if self.config.base_color != Color::TRANSPARENT {
-            recording.fill(
-                peniko::Fill::NonZero,
-                kurbo::Affine::IDENTITY,
-                self.config.base_color,
-                None,
-                &kurbo::Rect::new(0., 0., f64::from(width), f64::from(height)),
-                AntiAliasing::Enabled,
-            );
-        }
-        draw_fn(&mut recording);
-        timer.record_time("record");
-
-        let frame = PixelRect::frame(width, height);
-        let damage = self.diff.update(recording, width, height);
-        let damage = if self.retained { damage } else { vec![frame] };
-        // The texture already holds this frame
-        if damage.is_empty() {
-            return;
-        }
-        self.retained = false;
 
         let mut encoder =
             render_surface
@@ -450,8 +415,23 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             device_handle: &render_surface.device_handle,
             glyph_caching: self.config.glyph_caching,
         };
-        let mut cleared = [RectU16::new(0, 0, 0, 0)];
-        let options = paint_damage(&self.diff, &damage, frame, &mut scene_painter, &mut cleared);
+        if self.config.base_color != Color::TRANSPARENT {
+            scene_painter.fill(
+                peniko::Fill::NonZero,
+                kurbo::Affine::IDENTITY,
+                self.config.base_color,
+                None,
+                &kurbo::Rect::new(
+                    0.,
+                    0.,
+                    render_surface.config.width as f64,
+                    render_surface.config.height as f64,
+                ),
+                AntiAliasing::Enabled,
+            );
+        }
+        // Regenerate the vello scene
+        draw_fn(&mut scene_painter);
         timer.record_time("cmd");
 
         let Ok(texture_view) = render_surface.target_texture_view() else {
@@ -481,7 +461,7 @@ impl WindowRenderer for VelloGpuWindowRenderer {
                     depth_view: Some(&state.depth_texture_view),
                 },
                 state.texture_bindings.bindings(),
-                options,
+                RenderOptions::default(),
             )
             .expect("failed to render to texture");
         ImageManager::new(
@@ -501,7 +481,6 @@ impl WindowRenderer for VelloGpuWindowRenderer {
             self.scene.reset();
             return;
         }
-        self.retained = true;
         timer.record_time("present");
         // The frame is not waited for: the GPU draws it while the thread goes
         // on, the surface's frame latency paces the next one, and the submit

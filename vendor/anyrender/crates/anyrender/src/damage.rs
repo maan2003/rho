@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Rect, Shape};
 use peniko::{Compose, Style};
 use skrifa::MetadataProvider;
 
@@ -49,8 +49,7 @@ impl PixelRect {
         u64::from(self.width()) * u64::from(self.height())
     }
 
-    /// The smallest rect that holds both
-    pub fn union(&self, other: &Self) -> Self {
+    fn union(&self, other: &Self) -> Self {
         Self {
             x0: self.x0.min(other.x0),
             y0: self.y0.min(other.y0),
@@ -63,8 +62,7 @@ impl PixelRect {
         self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
     }
 
-    /// The rect as kurbo's, in pixels
-    pub fn to_rect(self) -> Rect {
+    fn to_rect(self) -> Rect {
         Rect::new(
             f64::from(self.x0),
             f64::from(self.y0),
@@ -157,13 +155,12 @@ impl FrameDiff {
         damage
     }
 
-    /// Draws the commands of the frame [`update`](Self::update) took last that touch any of
-    /// `rects`, moved by `transform`
-    pub fn replay(&self, rects: &[PixelRect], transform: Affine, painter: &mut impl PaintScene) {
+    /// Draws the commands of the frame [`update`](Self::update) took last that touch `rect`
+    pub fn replay(&self, rect: PixelRect, painter: &mut impl PaintScene) {
         let Some(frame) = &self.last else {
             return;
         };
-        let areas: Vec<Rect> = rects.iter().map(|rect| rect.to_rect()).collect();
+        let area = rect.to_rect();
         // Layers that are drawn, and how deep inside a layer that is skipped we are
         let mut skipped_depth = 0usize;
         let mut filter_depth = 0usize;
@@ -184,7 +181,7 @@ impl FrameDiff {
                 continue;
             }
             // Inside a filter everything is drawn, as the filter reads around what it writes
-            let culled = filter_depth == 0 && !areas.iter().any(|area| bounds.overlaps(*area));
+            let culled = filter_depth == 0 && !bounds.overlaps(area);
             if push && culled {
                 skipped_depth = 1;
                 continue;
@@ -204,7 +201,7 @@ impl FrameDiff {
                 _ if culled => continue,
                 _ => {}
             }
-            command.replay(painter, transform);
+            command.replay(painter, kurbo::Affine::IDENTITY);
         }
     }
 
@@ -522,7 +519,7 @@ fn damage(last: &Frame, next: &Frame) -> Vec<PixelRect> {
 /// Joins rects that overlap or are cheap to draw as one, and then the closest until at most
 /// [`MAX_RECTS`] are left
 fn merge(mut rects: Vec<PixelRect>) -> Vec<PixelRect> {
-    if rects.len() > 4 * MAX_RECTS {
+    if rects.len() > 16 * MAX_RECTS {
         let all = rects
             .iter()
             .skip(1)
@@ -565,6 +562,8 @@ pub struct RetainedImage<R: ImageRenderer> {
     renderer_size: (u32, u32),
     diff: FrameDiff,
     pixels: Vec<u8>,
+    /// A damage rect's pixels, drawn before they are copied into `pixels`
+    rect_pixels: Vec<u8>,
 }
 
 impl<R: ImageRenderer> RetainedImage<R> {
@@ -574,6 +573,7 @@ impl<R: ImageRenderer> RetainedImage<R> {
             renderer_size: (0, 0),
             diff: FrameDiff::new(),
             pixels: Vec::new(),
+            rect_pixels: Vec::new(),
         }
     }
 
@@ -595,17 +595,21 @@ impl<R: ImageRenderer> RetainedImage<R> {
             self.renderer_size = (width, height);
         }
         self.pixels.resize(width as usize * height as usize * 4, 0);
-        let diff = &self.diff;
-        if damage == [PixelRect::frame(width, height)] {
-            let draw =
-                |painter: &mut R::ScenePainter<'_>| diff.replay(&damage, Affine::IDENTITY, painter);
-            self.renderer.render(draw, &mut self.pixels);
+        for &rect in &damage {
+            let diff = &self.diff;
+            let draw = |painter: &mut R::ScenePainter<'_>| diff.replay(rect, painter);
+            if rect == PixelRect::frame(width, height) {
+                self.renderer.render(draw, &mut self.pixels);
+            } else {
+                let row = rect.width() as usize * 4;
+                self.rect_pixels.resize(row * rect.height() as usize, 0);
+                (self.renderer).render_rect(draw, width, rect, &mut self.rect_pixels);
+                for (y, src) in (rect.y0..rect.y1).zip(self.rect_pixels.chunks_exact(row)) {
+                    let start = (y as usize * width as usize + rect.x0 as usize) * 4;
+                    self.pixels[start..start + row].copy_from_slice(src);
+                }
+            }
             self.renderer.reset();
-        } else {
-            let draw = |rect, painter: &mut R::ScenePainter<'_>| {
-                diff.replay(&[rect], Affine::IDENTITY, painter)
-            };
-            (self.renderer).render_rects(&damage, draw, width, &mut self.pixels);
         }
         damage
     }
@@ -655,40 +659,27 @@ mod tests {
     }
 
     #[test]
-    fn rects_are_cut_from_the_whole_frame_by_default_and_the_rest_kept() {
+    fn a_rect_is_cut_from_the_whole_frame_by_default() {
         let mut renderer = Coordinates::new(7, 5);
-        let rects = [
-            PixelRect {
-                x0: 2,
-                y0: 1,
-                x1: 5,
-                y1: 3,
-            },
-            PixelRect {
-                x0: 0,
-                y0: 4,
-                x1: 2,
-                y1: 5,
-            },
-        ];
-        let mut frame = [9; 7 * 5 * 4];
-        let mut drawn = Vec::new();
-        renderer.render_rects(&rects, |rect, _| drawn.push(rect), 7, &mut frame);
-        assert_eq!(drawn, rects);
-        let pixels: Vec<_> = frame
+        let rect = PixelRect {
+            x0: 2,
+            y0: 1,
+            x1: 5,
+            y1: 4,
+        };
+        let mut buffer = vec![0; 3 * 3 * 4];
+        renderer.render_rect(|_| {}, 7, rect, &mut buffer);
+        let pixels: Vec<_> = buffer
             .as_chunks::<4>()
             .0
             .iter()
             .map(|p| (p[0], p[1]))
             .collect();
-        let k = (9, 9);
         #[rustfmt::skip]
         assert_eq!(pixels, [
-            k,      k,      k,      k,      k,      k, k,
-            k,      k,      (2, 1), (3, 1), (4, 1), k, k,
-            k,      k,      (2, 2), (3, 2), (4, 2), k, k,
-            k,      k,      k,      k,      k,      k, k,
-            (0, 4), (1, 4), k,      k,      k,      k, k,
+            (2, 1), (3, 1), (4, 1),
+            (2, 2), (3, 2), (4, 2),
+            (2, 3), (3, 3), (4, 3),
         ]);
     }
 }
