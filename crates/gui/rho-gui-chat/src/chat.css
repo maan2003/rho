@@ -44,7 +44,9 @@
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
-.message.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+/* The message that holds the point is marked by its bar alone; a tint
+   over its whole text was too loud. */
+.message.selected { border-left-color: var(--keys-in-motion); }
 .message .voice { color: var(--quiet); }
 /* A flash is the now, quiet (`design.flash`); an agent's earlier ones
    fold to one quiet line right under its newest. */
@@ -74,7 +76,6 @@
 /* A private reply: the user's own, under its message, seen by no agent. */
 .private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
-.private.selected { background: var(--current-answer); }
 
 /* chat:idea, and pending-idea: an idea not yet a thread. */
 .chat-idea, .chat-pending { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }

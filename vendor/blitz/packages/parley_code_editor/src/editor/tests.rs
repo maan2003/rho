@@ -3,8 +3,8 @@ use kurbo::{Affine, Point, Rect, Shape, Size, Vec2};
 use peniko::Color;
 
 use crate::{
-    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PlainInk, PointerButton,
-    SpanStyle, StyledSpan, SyntaxHighlighter, TextContext, TextInk,
+    CodeEditor, Command, EditorInput, ImeInput, Key, KeyInput, Modifiers, Movement, PlainInk,
+    PointerButton, SpanStyle, StyledSpan, SyntaxHighlighter, TextContext, TextInk,
 };
 
 fn editor(text: &str) -> (CodeEditor, TextContext) {
@@ -150,6 +150,23 @@ fn up_on_the_first_line_goes_to_the_start() {
     key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
     key(&mut editor, &mut cx, Key::ArrowUp, Modifiers::default());
     assert_eq!(editor.caret(), 0);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn rows_stop_on_the_first_and_last_row() {
+    let (mut editor, mut cx) = editor("abc\ndef");
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    editor.run(&mut cx, Command::Move(Movement::Rows(-1)));
+    assert_eq!(editor.caret(), 2);
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 6);
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 6);
+    // A count past the edge goes as far as there are rows
+    editor.run(&mut cx, Command::Move(Movement::Rows(-5)));
+    assert_eq!(editor.caret(), 2);
 }
 
 #[test]
@@ -632,6 +649,20 @@ fn up_and_down_move_through_wrapped_rows() {
 
 #[test]
 #[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn rows_count_wrapped_rows_and_stop_at_the_edges() {
+    let words = "word ".repeat(12);
+    let (mut editor, mut cx) = wrapping_editor(&format!("{words}\nshort"), 20.0);
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 21);
+    editor.run(&mut cx, Command::Move(Movement::Rows(-3)));
+    assert_eq!(editor.caret(), 1);
+    editor.run(&mut cx, Command::Move(Movement::Rows(10)));
+    assert_eq!(editor.caret(), 61 + 1);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
 fn clicks_hit_wrapped_rows() {
     let words = "word ".repeat(12);
     let (mut editor, mut cx) = wrapping_editor(&format!("{words}\nshort"), 20.0);
@@ -950,6 +981,39 @@ fn a_caret_is_in_its_letter_s_colour_and_the_theme_s_at_a_line_end() {
     assert_eq!(caret(8), theme);
 }
 
+/// The blend modes of the layers a block caret on `ab` pushes, each with
+/// whether a glyph run is drawn in it, with `caret_text` as given
+fn caret_layers(caret_text: Color) -> Vec<(Option<peniko::BlendMode>, bool)> {
+    let (mut editor, mut cx) = editor("ab");
+    editor.set_caret_shape(crate::CaretShape::Block);
+    editor.set_theme(crate::Theme {
+        caret_text,
+        ..editor.theme().clone()
+    });
+    editor.handle_input(&mut cx, EditorInput::Focus(true));
+    editor.select(&mut cx, 0, 0);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    // Each layer pushed, `None` for a clip, and whether glyphs were drawn
+    // in it before it was popped
+    let mut layers = Vec::new();
+    let mut open = Vec::new();
+    for command in &scene.commands {
+        match command {
+            RenderCommand::PushLayer(layer) => open.push((Some(layer.blend), false)),
+            RenderCommand::PushClipLayer(_) => open.push((None, false)),
+            RenderCommand::GlyphRun(_) => {
+                if let Some(layer) = open.last_mut() {
+                    layer.1 = true;
+                }
+            }
+            RenderCommand::PopLayer => layers.extend(open.pop()),
+            _ => {}
+        }
+    }
+    layers
+}
+
 /// Emboldens a run by its font size plus its colour's red, across, and by
 /// the vertical offset of the transform it is drawn through, down: what it
 /// was asked about shows in what it answers.
@@ -966,6 +1030,25 @@ impl TextInk for ProbeInk {
             transform.translation().y,
         )
     }
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn a_transparent_caret_text_cuts_the_letter_out_of_the_block() {
+    let dest_out = Some(peniko::BlendMode::from(peniko::Compose::DestOut));
+    let cut = caret_layers(Color::TRANSPARENT);
+    assert!(
+        cut.contains(&(dest_out, true)),
+        "the letter drawn in a cut: {cut:?}"
+    );
+    // An opaque one draws the letter in it, clipped to the block, and cuts
+    // nothing
+    let drawn = caret_layers(Color::WHITE);
+    assert!(drawn.contains(&(None, true)), "the letter drawn: {drawn:?}");
+    assert!(
+        !drawn.iter().any(|(blend, _)| *blend == dest_out),
+        "nothing cut: {drawn:?}"
+    );
 }
 
 #[test]

@@ -11,7 +11,8 @@ use rho_chat::outbox::{Outgoing, OutgoingState};
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_screen,
+    Behaviour, Command, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling, Target, use_frame,
+    use_screen,
 };
 
 use crate::idea::{self, Wanted};
@@ -97,6 +98,13 @@ pub fn Pending(ScreenProps { address }: ScreenProps) -> Element {
                 match editor.normal_key(key) {
                     NormalKey::Handled => Keyed::Handled,
                     NormalKey::Insert | NormalKey::Passed => Keyed::Passed,
+                    NormalKey::Select => {
+                        frame.ask(Prompt::select_within(move |text| {
+                            let mut editor = editor;
+                            editor.select_within(text)
+                        }));
+                        Keyed::Handled
+                    }
                 }
             })
             .commands(move || commands(mailbox, wanted, id))

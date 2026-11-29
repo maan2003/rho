@@ -7,8 +7,8 @@ use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Keyed, Mode, ScreenProps, SearchPoint, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use rho_ledger::attention::{Said, Write};
 use rho_notes::note::{NoteId, reminder, revision_of, title_of};
@@ -89,6 +89,13 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
                             Keyed::Handled
                         }
                         NormalKey::Passed => Keyed::Passed,
+                        NormalKey::Select => {
+                            frame.ask(Prompt::select_within(move |text| {
+                                let mut editor = editor;
+                                editor.select_within(text)
+                            }));
+                            Keyed::Handled
+                        }
                     }
                 }
             })
@@ -143,22 +150,21 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         synced.set(written);
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
+    // Shown, it is the note `Notes` picks next: a note made in the
+    // background, as the window restores its places, was not viewed.
     use_effect(move || {
         let shown = here.shown();
         if !shown || mode() == Mode::Normal {
             notes.save(note);
         }
-        if !shown {
-            notes.leave(note);
+        if shown {
+            notes.viewed(note);
         }
     });
     // Closed (`q`), it is gone before it is hidden.
-    use_drop(move || {
-        notes.save(note);
-        notes.leave(note);
-    });
+    use_drop(move || notes.save(note));
 
-    let minute = crate::clock::use_minute(frame);
+    let minute = rho_gui_frame::use_minute(frame);
     let text = editor.text();
     let title = title_of(&text);
     let attention = frame.attention();
