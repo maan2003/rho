@@ -13,6 +13,7 @@ across an upstream update, and avoid unrelated cleanup inside a subtree.
 
 | Path | Upstream | Branch |
 |---|---|---|
+| `vendor/anyrender` | https://github.com/DioxusLabs/anyrender.git | main |
 | `vendor/brush` | https://github.com/reubeno/brush.git | main |
 | `vendor/iroh` | https://github.com/n0-computer/iroh.git | main |
 | `vendor/noq` | https://github.com/n0-computer/noq.git | main |
