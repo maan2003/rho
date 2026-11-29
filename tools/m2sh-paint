@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Paint on the user's laptop (m2sh, Apple M2, VelloGpu): build a rev of
+rho-gui for aarch64, run it isolated on m2sh, drive fixed scenarios, and
+print what painting cost.
+
+  tools/m2sh-paint build REV           cross-build REV and stage it on m2sh
+  tools/m2sh-paint run REV [-n RUNS]   the table for one rev
+  tools/m2sh-paint compare A B [-n N]  A and B interleaved (A B A B ...)
+  tools/m2sh-paint report DIR...       the table again, from pulled runs
+
+REV is any commit of this repository, pushed or not, or a worktree's
+directory, built as it is on disk: the builder clones the local
+repository, never GitHub. Builds are cached by commit in
+$M2SH_PAINT_CACHE (default ~/.cache/m2sh-paint), and on m2sh as
+/tmp/m2sh-paint/gui-<rev> (a nix out-link, so a reboot rebuilds from the
+cached archive).
+
+Build: the release builder's own `rho-build-inner build` (nixos's
+no-plastic `rho-build`, cross from this machine), under
+/tmp/rho-gui2-cargo.lock and nice; then debug info is stripped, as a
+release does, and the archive is wrapped on m2sh with the deployer's
+rho-gui.nix (its src swapped for the archive), so the binary runs exactly
+as the user's does, fonts and libraries included. Nothing is published.
+
+Run: one at a time (a lock on m2sh), in a fresh dbus-run-session, a headless Sway
+at m2sh's panel size (2560x1664, scale 2) and
+rho-gui (on the performance cores, 4-7, unless --cpus) with `--cpu-profile`, its XDG directories under a temporary
+directory seeded from the fixture (a rig device's state: many threads,
+one with long messages), attached to no host. Each process sits in its
+own process group and the whole group is killed at the end. Both run at
+nice 10. Before each run m2sh must be quiet for 5 seconds: the user's own
+rho-gui under 10% of a core and the whole machine under two of its eight cores (else
+the run waits, up to 10 minutes), so a run starts only while the user is
+not using the GUI; a run takes about a minute.
+
+Scenarios, each a phase of every run: `prompt open` (`:`), `prompt type`,
+`places open` (space f), `places type`, `thread open` (enter on
+"flaky clock test"), `thread j/k` (30 j then 30 k in its long messages,
+read as a column strip), `draft enter` (i), `draft type`. Keys are typed
+with wtype, 120 ms apart (100 for j/k).
+
+Frames are matched to phases by aligning the clocks: the script marks
+each key on m2sh's clock, and the one shift that lines most marks up with
+the frames' requests (end minus latency) on the GUI's clock wins.
+Per phase: paint p50/p90/p99/max over painted frames, latency p50/p99
+(event to frame end), layout p99, frames whose paint is over 2 ms, and
+frames whose resolve plus paint is over 16.7 ms.
+
+Needs: ssh to m2sh (host key and agent as for the deployer), nix with the
+nixos flake at ~/src/nixos, the deployer's ~/src/rho-deployer/rho-gui.nix,
+and a fixture (see --fixture).
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import statistics
+import subprocess
+import sys
+import tarfile
+import io
+import time
+from pathlib import Path
+
+HOST = os.environ.get("M2SH_PAINT_HOST", "m2sh")
+CACHE = Path(os.environ.get("M2SH_PAINT_CACHE", "~/.cache/m2sh-paint")).expanduser()
+PIN = Path(os.environ.get("M2SH_PAINT_PIN", "~/src/rho-deployer/rho-gui.nix")).expanduser()
+NIXOS = Path(os.environ.get("M2SH_PAINT_NIXOS", "~/src/nixos")).expanduser()
+CARGO_LOCK = os.environ.get("M2SH_PAINT_CARGO_LOCK", "/tmp/rho-gui2-cargo.lock")
+REMOTE = "/tmp/m2sh-paint"
+REPO = Path(__file__).resolve().parent.parent
+# Sway, wtype and grim on m2sh, from rho-gui.nix's nixpkgs (see tools()).
+SWAY = f"{REMOTE}/sway-unwrapped/bin"
+WTYPE = f"{REMOTE}/wtype/bin/wtype"
+GRIM = f"{REMOTE}/grim/bin/grim"
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+       "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", HOST]
+NICE = 10
+# m2sh's performance cores (cpu_capacity 1024; 0-3 are efficiency cores):
+# left to the scheduler, the GUI's threads land on either kind, and paint
+# p50 moves 2x from run to run (4.5-9 ms, against 1.4-1.6 ms pinned).
+CPUS = "4-7"
+
+
+def log(*args):
+    print(*args, file=sys.stderr, flush=True)
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, shell=isinstance(cmd, str), check=True, text=True, **kw)
+
+
+def remote(script, *, binary=False, shell="bash -se"):
+    """Runs bash `script` on m2sh, its stdout captured."""
+    return subprocess.run(
+        SSH + [shell],
+        input=script.encode() if binary else script,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=not binary,
+    )
+
+
+# ---------------------------------------------------------------- build
+
+
+def resolve(rev):
+    """The commit for `rev`; a directory is a worktree, taken as it is on
+    disk, uncommitted changes and untracked files included (as a commit no
+    branch holds, so the same files give the same commit)."""
+    if not Path(rev).is_dir():
+        return sh(["git", "-C", str(REPO), "rev-parse", "--verify", f"{rev}^{{commit}}"],
+                  capture_output=True).stdout.strip()
+    git = ["git", "-C", rev]
+    index = CACHE / "worktree.index"
+    CACHE.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    index.unlink(missing_ok=True)
+    sh(git + ["read-tree", "HEAD"], env=env)
+    sh(git + ["add", "-A"], env=env)
+    tree = sh(git + ["write-tree"], env=env, capture_output=True).stdout.strip()
+    index.unlink()
+    head = sh(git + ["rev-parse", "HEAD"], capture_output=True).stdout.strip()
+    stamp = {**os.environ, "GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000",
+             "GIT_AUTHOR_NAME": "m2sh-paint", "GIT_AUTHOR_EMAIL": "m2sh-paint@localhost",
+             "GIT_COMMITTER_NAME": "m2sh-paint", "GIT_COMMITTER_EMAIL": "m2sh-paint@localhost"}
+    return sh(git + ["commit-tree", tree, "-p", head, "-m", f"m2sh-paint: {rev} on disk"],
+              env=stamp, capture_output=True).stdout.strip()
+
+
+def builder():
+    """The release builder's inner script, from nixos's master."""
+    master = sh(["git", "-C", str(NIXOS), "rev-parse", "refs/remotes/origin/master"],
+                capture_output=True).stdout.strip()
+    expr = (f'let f = builtins.getFlake "git+file://{NIXOS}?rev={master}"; in '
+            'builtins.head (builtins.filter (p: (p.name or "") == "rho-build") '
+            "f.nixosConfigurations.no-plastic.config.environment.systemPackages)")
+    outer = sh(["nix", "build", "--no-link", "--print-out-paths", "--impure", "--expr", expr],
+               capture_output=True).stdout.strip()
+    text = Path(outer, "bin", "rho-build").read_text()
+    inner = re.search(r"/nix/store/[a-z0-9]+-rho-build-inner/bin/rho-build-inner", text)[0]
+    return inner
+
+
+def build(rev):
+    """The archive for `rev`, built once; one build at a time, as all share
+    one checkout."""
+    full = resolve(rev)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with open(CACHE / "build.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return full, build_locked(full)
+
+
+def build_locked(full):
+    out = CACHE / "builds" / full[:12]
+    archive = next(out.glob("rho-gui_*_arm64.tar.zst"), None) if out.exists() else None
+    if archive:
+        return archive
+    out.mkdir(parents=True, exist_ok=True)
+    state = CACHE / "build-state"
+    repo = state / "repo"
+    common = sh(["git", "-C", str(REPO), "rev-parse", "--path-format=absolute",
+                 "--git-common-dir"], capture_output=True).stdout.strip()
+    if not (repo / ".git").exists():
+        state.mkdir(parents=True, exist_ok=True)
+        sh(["git", "clone", "--quiet", "--no-checkout", common, str(repo)])
+    sh(["git", "-C", str(repo), "remote", "set-url", "origin", common])
+    # The builder checks out what it fetched or what the clone has; a
+    # commit on no branch (a worktree's state) is pushed in.
+    sh(["git", "-C", str(REPO), "push", "--quiet", "--force", str(repo),
+        f"{full}:refs/m2sh-paint/{full}"])
+    inner = builder()
+    log(f"building {full[:12]} for aarch64 (log: {out}/build.log)")
+    started = time.monotonic()
+    with open(out / "build.log", "w") as build_log:
+        subprocess.run(
+            ["flock", CARGO_LOCK, "nice", "-n", "10", inner, "build", full],
+            env={**os.environ, "STATE_DIRECTORY": str(state)},
+            stdout=build_log, stderr=subprocess.STDOUT, check=True,
+        )
+    text = (out / "build.log").read_text()
+    version = re.search(r"^rho (\S+), linux-arm64$", text, re.M)[1]
+    log(f"built {version} in {time.monotonic() - started:.0f}s")
+    # Package as a release does: debug info out, .symtab kept.
+    path = re.search(r'^export PATH="([^"]*)', Path(inner).read_text(), re.M)[1].replace(":$PATH", "")
+    env = {**os.environ, "PATH": f"{path}:{os.environ['PATH']}"}
+    stage = out / "stage"
+    sh(f"rm -rf {stage} && mkdir -p {stage}/bin", env=env)
+    binary = repo / "target/aarch64-unknown-linux-gnu/release/rho-gui"
+    sh(["llvm-objcopy", "--strip-debug", str(binary), str(stage / "bin/rho-gui")], env=env)
+    archive = out / f"rho-gui_{version}_arm64.tar.zst"
+    sh(f"tar -C {stage} -cf - bin | zstd -q -T0 -10 -o {archive}", env=env)
+    sh(["rm", "-rf", str(stage)])
+    return archive
+
+
+def stage(rev):
+    """The rho-gui package for `rev` on m2sh, as a store path."""
+    full, archive = build(rev)
+    link = f"{REMOTE}/gui-{full[:12]}"
+    found = remote(f"test -x {link}/bin/rho-gui && readlink -f {link} || true").stdout.strip()
+    if found:
+        return full, found
+    version = re.match(r"rho-gui_(.+)_arm64\.tar\.zst", archive.name)[1]
+    target = f"{REMOTE}/{archive.name}"
+    log(f"sending {archive.name} ({archive.stat().st_size >> 20} MB) to {HOST}")
+    with open(archive, "rb") as data:
+        subprocess.run(SSH + [f"mkdir -p {REMOTE} && cat > {target}.part && mv {target}.part {target}"],
+                       stdin=data, check=True)
+    pin = PIN.read_text()
+    pin, versions = re.subn(r'version = "\d{8}-g[0-9a-f]+";', f'version = "{version}";', pin)
+    pin, sources = re.subn(r"src = fetchurl \{.*?\n  \};", f"src = {target};", pin, flags=re.S)
+    assert versions == 1 and sources == 1, "rho-gui.nix changed shape"
+    out = remote(
+        f"set -euo pipefail\ncat > {REMOTE}/pin-{full[:12]}.nix <<'EOF'\n{pin}\nEOF\n"
+        f"nice -n 10 nix build --print-out-paths --out-link {link} --file {REMOTE}/pin-{full[:12]}.nix\n"
+        f"rm -f {target}\n"
+    ).stdout.strip().splitlines()[-1]
+    log(f"staged {out}")
+    return full, out
+
+
+def tools():
+    """Sway, wtype and grim on m2sh, from the nixpkgs rho-gui.nix pins: an
+    older Sway's glibc cannot load the system's Mesa, and Sway needs it to
+    offer the dmabufs the GUI's Vulkan surface needs (with pixman, wgpu
+    loses the surface and the GUI paints on the CPU)."""
+    nixpkgs = re.search(r"builtins\.fetchTarball \{.*?\}", PIN.read_text(), re.S)[0]
+    for name in ("sway-unwrapped", "wtype", "grim"):
+        expr = f'(import ({nixpkgs}) {{ system = "aarch64-linux"; }}).{name}'
+        remote(f"test -e {REMOTE}/{name} || nice -n 10 nix build --out-link {REMOTE}/{name} "
+               f"--expr {shlex.quote(expr)}")
+
+
+# ---------------------------------------------------------------- fixture
+
+
+def fixture_id(fixture):
+    digest = hashlib.sha256()
+    for path in sorted(Path(fixture).rglob("*")):
+        if path.is_file():
+            stat = path.stat()
+            digest.update(f"{path.relative_to(fixture)} {stat.st_size} {stat.st_mtime_ns}\n".encode())
+    return digest.hexdigest()[:12]
+
+
+def send_fixture(fixture):
+    name = f"{REMOTE}/fixture-{fixture_id(fixture)}"
+    if remote(f"test -d {name} && echo yes || true").stdout.strip() == "yes":
+        return name
+    log(f"sending the fixture to {HOST}:{name}")
+    tar = subprocess.Popen(f"tar -C {shlex.quote(str(fixture))} --exclude '*.lock' -cf - state config | zstd -q -T0 -3",
+                           shell=True, stdout=subprocess.PIPE)
+    subprocess.run(SSH + [f"rm -rf {name}.part && mkdir -p {name}.part && zstd -dc | tar -C {name}.part -xf - && mv {name}.part {name}"],
+                   stdin=tar.stdout, check=True)
+    assert tar.wait() == 0
+    return name
+
+
+# ---------------------------------------------------------------- scenarios
+
+
+def scenario():
+    """(phase or None, step) pairs: ("text", s), ("key", name), ("sleep", s)."""
+    steps = []
+
+    def phase(name, keys, gap=0.12, settle=1.5):
+        for kind, value in keys:
+            steps.append((name, (kind, value)))
+            steps.append((name, ("sleep", gap)))
+        steps.append((None, ("sleep", settle)))
+
+    def letters(text):
+        return [("key", "space") if c == " " else ("text", c) for c in text]
+
+    # The desk, settled.
+    steps.append((None, ("sleep", 4.0)))
+    phase("prompt open", [("text", ":")], settle=1.0)
+    phase("prompt type", letters("open terminal and more"), settle=1.0)
+    phase(None, [("key", "Escape")], settle=1.0)
+    for _ in range(3):
+        phase("places open", [("key", "space"), ("text", "f")], settle=1.0)
+        phase("places type", letters("flaky clock test"), settle=1.5)
+        phase("thread open", [("key", "Return")], settle=2.5)
+        phase(None, [("key", "Escape")], settle=1.5)
+    phase("places open", [("key", "space"), ("text", "f")], settle=1.0)
+    phase(None, letters("flaky clock test"), settle=1.5)
+    phase(None, [("key", "Return")], settle=2.5)
+    phase("thread j/k", [("text", "j")] * 30 + [("text", "k")] * 30, gap=0.1, settle=1.5)
+    phase("draft enter", [("text", "i")], settle=1.0)
+    phase("draft type", letters("the quick brown fox jumps over the lazy dog"), settle=1.5)
+    phase(None, [("key", "Escape")], settle=1.0)
+    return steps
+
+
+PHASES = ["prompt open", "prompt type", "places open", "places type", "thread open",
+          "thread j/k", "draft enter", "draft type"]
+
+
+def run_script(gui, fixture, shots, output, cpus, env):
+    lines = []
+    current = None
+    shot = 0
+    for phase, (kind, value) in scenario() + [("done", ("sleep", 0))]:
+        if phase != current:
+            if current:
+                lines.append(f"mark {shlex.quote(current)} end")
+            if phase and shots:
+                # What the phase starts from, outside every phase's frames.
+                shot += 1
+                name = re.sub(r"[^a-z]+", "-", phase)
+                lines.append(f'$grim "$tmp/out/{shot:02}-{name}.png"; sleep 0.5')
+            if phase:
+                lines.append(f"mark {shlex.quote(phase)} start")
+            current = phase
+        if kind == "sleep":
+            lines.append(f"sleep {value}")
+        elif kind == "key":
+            lines.append(f"mark key -; $wtype -k {value}")
+        else:
+            lines.append(f"mark key -; $wtype {shlex.quote(value)}")
+    steps = "\n".join(lines)
+    return f"""set -euo pipefail
+gui={shlex.quote(gui)}; fixture={shlex.quote(fixture)}
+sway={SWAY}; wtype={WTYPE}; grim={GRIM}
+mkdir -p {REMOTE}
+# One run at a time on m2sh; under the lock, any other run is a dead one's
+# leftovers (its ssh dropped before it could clean up), so they go first.
+exec 9>{REMOTE}/lock
+flock -w 900 9 || {{ echo "another run holds {REMOTE}/lock" >&2; exit 19; }}
+stop() {{
+  local groups=() p
+  [[ -f "$1/groups" ]] && mapfile -t groups < "$1/groups"
+  for p in "${{groups[@]}}"; do kill -TERM -- "-$p" 2>/dev/null || true; done
+  ((${{#groups[@]}})) && sleep 1
+  for p in "${{groups[@]}}"; do kill -KILL -- "-$p" 2>/dev/null || true; done
+  rm -rf -- "$1"
+}}
+for old in {REMOTE}/run.*; do [[ -d "$old" ]] && stop "$old"; done
+tmp=$(mktemp -d {REMOTE}/run.XXXXXX)
+trap 'stop "$tmp"' EXIT
+trap 'exit 129' HUP INT TERM PIPE
+export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
+mkdir -m 700 "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$tmp/out"
+cp -a "$fixture/state" "$fixture/config" "$tmp/"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK DISPLAY RHO_GUI_RENDERER
+export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 WLR_HEADLESS_OUTPUTS=1
+printf '%s\\n' {shlex.quote(f"output HEADLESS-1 {output}")} > "$tmp/sway.conf"
+setsid nice -n {NICE} "$sway/sway" -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+echo $! >> "$tmp/groups"
+for ((i=0;i<50;i++)); do
+  for sock in "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; do [[ -S "$sock" ]] && export SWAYSOCK="$sock"; done
+  for disp in "$XDG_RUNTIME_DIR"/wayland-*; do [[ -S "$disp" ]] && export WAYLAND_DISPLAY="${{disp##*/}}"; done
+  [[ -n "${{SWAYSOCK:-}}" && -n "${{WAYLAND_DISPLAY:-}}" ]] && break
+  sleep .2
+done
+[[ -n "${{WAYLAND_DISPLAY:-}}" ]] || {{ tail -20 "$tmp/sway.log" >&2; exit 20; }}
+setsid nice -n {NICE} env {" ".join(map(shlex.quote, env))} taskset -c {cpus} "$gui/bin/rho-gui" --cpu-profile "$tmp/out/prof" --attach none=local:"$tmp/nohost" >"$tmp/out/gui.log" 2>&1 &
+g=$!; echo $g >> "$tmp/groups"
+for ((i=0;i<150;i++)); do
+  kill -0 "$g" 2>/dev/null || {{ tail -25 "$tmp/out/gui.log" >&2; exit 21; }}
+  "$sway/swaymsg" -t get_tree | grep -Eq '"app_id": *"rho-gui"' && break
+  sleep .2
+done
+# A keyboard for the whole run: each wtype adds its own and takes it away,
+# and without another the seat loses its keyboard in between, so the
+# window would miss the first keys of each.
+setsid "$wtype" -s 3600000 &
+echo $! >> "$tmp/groups"
+sleep 1
+mark() {{ printf '%s\\t%s\\t%s\\n' "$1" "$2" "$EPOCHREALTIME" >> "$tmp/out/marks.tsv"; }}
+mark window shown
+{steps}
+"$sway/swaymsg" '[app_id="rho-gui"] kill' >/dev/null
+for ((i=0;i<100;i++)); do kill -0 "$g" 2>/dev/null || break; sleep .2; done
+kill -0 "$g" 2>/dev/null && {{ tail -10 "$tmp/out/gui.log" >&2; exit 23; }}
+wait "$g" || true
+test -s "$tmp/out/prof.frames.json" || {{ tail -25 "$tmp/out/gui.log" >&2; exit 24; }}
+tar -C "$tmp/out" -cf - .
+"""
+
+
+IDLE = r"""
+pid=$(pgrep -u app-rho -f -- '-rho-gui-bin-[^/]*/bin/rho-gui' | head -1 || true)
+t() { [[ -n "$pid" ]] && { read -r -a f < /proc/$pid/stat; echo $(( f[13] + f[14] )); } || echo 0; }
+cpu() { read -r _ u n s i w q sq st _ < /proc/stat; echo $(( u + n + s + q + sq + st )); }
+a=$(t); c=$(cpu); sleep 5; b=$(t); d=$(cpu)
+hz=$(getconf CLK_TCK)
+echo $(( (b - a) * 100 / hz / 5 )) $(( (d - c) * 100 / hz / 5 ))
+"""
+
+
+def wait_until_idle(limit=600):
+    """Waits until m2sh is quiet for 5 seconds: the user's rho-gui under
+    10% of a core and the whole machine under two of its eight cores."""
+    deadline = time.monotonic() + limit
+    while True:
+        gui, machine = map(int, remote(IDLE).stdout.split())
+        if gui < 10 and machine < 200:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"m2sh stayed busy (the user's rho-gui {gui}%, all {machine}% of a core)")
+        log(f"m2sh is busy (the user's rho-gui {gui}%, all {machine}% of a core); waiting")
+        time.sleep(30)
+
+
+def run_once(gui, fixture, out, shots, output, cpus, env):
+    wait_until_idle()
+    started = time.monotonic()
+    # Its own D-Bus session, gone with the script.
+    result = remote(run_script(gui, fixture, shots, output, cpus, env), binary=True, shell="dbus-run-session -- bash -se")
+    out.mkdir(parents=True, exist_ok=True)
+    tarfile.open(fileobj=io.BytesIO(result.stdout)).extractall(out, filter="data")
+    log(f"  {out.name}: {time.monotonic() - started:.0f}s")
+
+
+# ---------------------------------------------------------------- analysis
+
+
+def load(out):
+    frames = json.loads((out / "prof.frames.json").read_text())["frames"]
+    marks = {}
+    for line in (out / "marks.tsv").read_text().splitlines():
+        phase, edge, at = line.split("\t")
+        marks.setdefault(phase, []).append((edge, float(at)))
+    return frames, marks
+
+
+def requested(frame):
+    end = frame["at_ms"] + frame["resolve_ms"] + frame["paint_ms"]
+    return end - frame["latency_ms"]
+
+
+def offset(frames, marks):
+    """Wall clock (s) minus GUI clock (ms/1000): the shift that puts the
+    most keys' marks just before (by wtype's start, under 0.15 s) a frame
+    request. Every key the scenario types is a mark, so one shift fits
+    hundreds of them and nothing else fits many."""
+    keys = [at for _, at in marks["key"]]
+    requests = sorted(requested(f) / 1000 for f in frames if f.get("latency_ms") is not None)
+
+    def fits(shift):
+        found, i = 0, 0
+        for key in keys:
+            while i < len(requests) and requests[i] + shift < key:
+                i += 1
+            if i < len(requests) and requests[i] + shift <= key + 0.15:
+                found += 1
+        return found
+
+    candidates = [key - request for key in keys[:10] for request in requests]
+    best = max(candidates, key=fits, default=None)
+    if best is None or fits(best) < len(keys) // 2:
+        raise SystemExit(f"the keys do not line up with the frames ({best and fits(best)} of {len(keys)})")
+    return best
+
+
+def windows(marks):
+    spans = {}
+    for phase, edges in marks.items():
+        starts = [at for edge, at in edges if edge == "start"]
+        ends = [at for edge, at in edges if edge == "end"]
+        spans[phase] = list(zip(starts, ends))
+    return spans
+
+
+def phase_frames(out):
+    frames, marks = load(out)
+    shift = offset(frames, marks)
+    spans = windows(marks)
+    result = {phase: [] for phase in PHASES}
+    for frame in frames:
+        at = (frame["at_ms"] + frame["resolve_ms"] + frame["paint_ms"]) / 1000 + shift
+        for phase in PHASES:
+            # A phase owns the frames that end from its first key to 0.5 s
+            # after its last (the clocks agree to within wtype's start, a
+            # few ms).
+            if any(start - 0.05 <= at <= end + 0.5 for start, end in spans.get(phase, [])):
+                result[phase].append(frame)
+                break
+    return result
+
+
+def pct(values, p):
+    if not values:
+        return float("nan")
+    values = sorted(values)
+    return values[min(len(values) - 1, round((len(values) - 1) * p))]
+
+
+def stats(frames):
+    painted = [f for f in frames if f.get("painted", True)]
+    paint = [f["paint_ms"] for f in painted]
+    latency = [f["latency_ms"] for f in frames if f.get("latency_ms") is not None]
+    layout = [f.get("layout_ms", f["resolve_ms"]) for f in frames]
+    return {
+        "n": len(painted),
+        "paint p50": pct(paint, 0.5), "p90": pct(paint, 0.9), "p99": pct(paint, 0.99),
+        "max": max(paint, default=float("nan")),
+        "lat p50": pct(latency, 0.5), "lat p99": pct(latency, 0.99),
+        "layout p99": pct(layout, 0.99),
+        ">2ms": sum(p > 2 for p in paint),
+        ">16.7": sum(f["resolve_ms"] + f["paint_ms"] > 16.7 for f in painted),
+    }
+
+
+COUNTS = {"n", ">2ms", ">16.7"}
+COLUMNS = ["n", "paint p50", "p90", "p99", "max", "lat p50", "lat p99", "layout p99", ">2ms", ">16.7"]
+
+
+def table(label, runs):
+    """Frames pooled over `runs`, per phase; and paint p50 per run, the noise."""
+    per_run = [phase_frames(out) for out in runs]
+    head = f"{'phase':<12}" + "".join(f"{c:>11}" for c in COLUMNS) + "   paint p50 per run"
+    lines = [label, head]
+    for phase in PHASES:
+        pooled = [f for run in per_run for f in run[phase]]
+        s = stats(pooled)
+        cells = "".join(f"{s[c]:>11}" if c in COUNTS else f"{s[c]:>11.2f}" for c in COLUMNS)
+        each = " ".join(f"{stats(run[phase])['paint p50']:.2f}" for run in per_run)
+        lines.append(f"{phase:<12}{cells}   {each}")
+    return "\n".join(lines)
+
+
+def versus(a, b):
+    """Paint p50 and p99, B against A, with each run's p50 to judge noise by."""
+    per = [[phase_frames(out) for out in runs] for runs in (a, b)]
+    lines = [f"{'phase':<12}{'A p50':>8}{'B p50':>8}{'B/A':>7}{'A p99':>8}{'B p99':>8}   A runs | B runs"]
+    for phase in PHASES:
+        pooled = [stats([f for run in side for f in run[phase]]) for side in per]
+        each = [" ".join(f"{stats(run[phase])['paint p50']:.2f}" for run in side) for side in per]
+        ratio = pooled[1]["paint p50"] / pooled[0]["paint p50"] if pooled[0]["paint p50"] else float("nan")
+        lines.append(f"{phase:<12}{pooled[0]['paint p50']:>8.2f}{pooled[1]['paint p50']:>8.2f}{ratio:>7.2f}"
+                     f"{pooled[0]['p99']:>8.2f}{pooled[1]['p99']:>8.2f}   {each[0]} | {each[1]}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- main
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("rev")
+    for name in ("run", "compare"):
+        p = sub.add_parser(name)
+        p.add_argument("revs", nargs=1 if name == "run" else 2)
+        p.add_argument("-n", "--runs", type=int, default=3)
+        p.add_argument("--fixture", type=Path, default=CACHE / "fixture",
+                       help="a device's XDG state and config directories, as a rig's "
+                       "$rig/device after the GUI read the threads (default: %(default)s)")
+        p.add_argument("--out", type=Path, help="where runs are pulled (default: under the cache)")
+        p.add_argument("--shots", action="store_true", help="a screenshot before each phase")
+        p.add_argument("--cpus", default=CPUS,
+                       help="the cores the GUI runs on (default: %(default)s, the performance "
+                       "cores; 0-7 measures what the scheduler does)")
+        p.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
+                       help="an environment variable for rho-gui (repeatable)")
+        p.add_argument("--output", default="mode 2560x1664 scale 2",
+                       help="Sway's output: m2sh's panel at the scale its compositor picks "
+                       "for it (default: %(default)s)")
+    r = sub.add_parser("report")
+    r.add_argument("dirs", nargs="+", type=Path)
+    args = parser.parse_args()
+
+    if args.command == "build":
+        full, path = stage(args.rev)
+        print(full, path)
+        return
+    if args.command == "report":
+        print(table(" ".join(map(str, args.dirs)), args.dirs))
+        return
+    staged = [stage(rev) for rev in args.revs]
+    tools()
+    fixture = send_fixture(args.fixture)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    labels = [f"{'AB'[i]}-{full[:9]}" if len(staged) > 1 else full[:9] for i, (full, _) in enumerate(staged)]
+    out = args.out or CACHE / "runs" / f"{stamp}-{'-vs-'.join(labels)}"
+    log(f"runs go to {out}")
+    started = time.monotonic()
+    runs = {label: [] for label in labels}
+    for i in range(args.runs):
+        for label, (_, gui) in zip(labels, staged):
+            target = out / f"{label}-{i}"
+            run_once(gui, fixture, target, args.shots, args.output, args.cpus, args.env)
+            runs[label].append(target)
+    for label in labels:
+        print(table(f"{label} ({len(runs[label])} runs, frames pooled)", runs[label]))
+        print()
+    if len(labels) == 2:
+        print(versus(*(runs[label] for label in labels)))
+    log(f"{len(labels) * args.runs} runs in {time.monotonic() - started:.0f}s")
+
+if __name__ == "__main__":
+    main()
