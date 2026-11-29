@@ -647,6 +647,7 @@ impl System for DeskSystem {
                 address: chart.address(),
                 title: chart.title(),
                 description: "usage".to_owned(),
+                thread: None,
                 recency: 0,
                 also: vec![format!("usage {}", chart.title())],
             })

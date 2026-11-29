@@ -11,25 +11,22 @@ use report::{generate_expectations, generate_report};
 use supports_hyperlinks::Stream as HyperlinkStream;
 use terminal_link::Link;
 use test_runners::{SubtestResult, process_test_file};
-use thread_local::ThreadLocal;
 use url::Url;
 
-use rayon::prelude::*;
 use regex::Regex;
 
 use bitflags::bitflags;
 use log::{error, info};
 use owo_colors::OwoColorize;
-use std::cell::RefCell;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{BufWriter, IsTerminal, Write, stdout};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{self, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
 
@@ -389,182 +386,198 @@ fn main() {
 
     let base_font_context = parley::FontContext::default();
 
-    let thread_state: ThreadLocal<RefCell<ThreadCtx>> = ThreadLocal::new();
-    let worker_counter = AtomicUsize::new(0);
+    let worker_count = rayon::current_num_threads();
     let stdout_is_terminal = stdout().is_terminal();
 
     if !verbose && stdout_is_terminal {
         let mut out = stdout().lock();
-        for _ in 0..rayon::current_num_threads() {
+        for _ in 0..worker_count {
             writeln!(out).unwrap();
         }
         out.flush().unwrap();
     }
 
-    let mut results: Vec<TestResult> = test_paths
-        .into_par_iter()
-        .map(|test| {
-            let mut ctx = thread_state
-                .get_or(|| {
-                    let worker_index = worker_counter.fetch_add(1, Ordering::Relaxed);
-                    let renderer = Renderer::new(renderer_kind, WIDTH, HEIGHT);
-                    let font_ctx = base_font_context.clone();
-                    let test_buffer = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
-                    let ref_buffer = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
-                    let viewport = Viewport::new(
-                        (WIDTH as f64 * SCALE).floor() as u32,
-                        (HEIGHT as f64 * SCALE).floor() as u32,
-                        SCALE as f32,
-                        ColorScheme::Light,
-                    );
-                    let net_provider = Arc::new(WptNetProvider::new(&wpt_dir));
+    // Each worker is a thread of its own with a context of its own, not a rayon
+    // task: a rayon worker that waits on the style and layout work Blitz runs on
+    // rayon steals jobs meanwhile, and would start another test inside the one
+    // it waits in.
+    let new_ctx = |worker_index: usize| {
+        let renderer = Renderer::new(renderer_kind, WIDTH, HEIGHT);
+        let font_ctx = base_font_context.clone();
+        let test_buffer = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+        let ref_buffer = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+        let viewport = Viewport::new(
+            (WIDTH as f64 * SCALE).floor() as u32,
+            (HEIGHT as f64 * SCALE).floor() as u32,
+            SCALE as f32,
+            ColorScheme::Light,
+        );
+        let net_provider = Arc::new(WptNetProvider::new(&wpt_dir));
 
-                    let intrinsic_re =
-                        Regex::new(r#"(width|height): ?(min|max|fit)-content"#).unwrap();
-                    let writing_mode_re = Regex::new(r#"writing-mode:|vertical(RL|LR)"#).unwrap();
-                    let subgrid_re = Regex::new(r#"subgrid"#).unwrap();
-                    let grid_lanes_re = Regex::new(r#"grid-lanes"#).unwrap();
-                    let script_re = Regex::new(r#"<script|onload="#).unwrap();
+        let intrinsic_re = Regex::new(r#"(width|height): ?(min|max|fit)-content"#).unwrap();
+        let writing_mode_re = Regex::new(r#"writing-mode:|vertical(RL|LR)"#).unwrap();
+        let subgrid_re = Regex::new(r#"subgrid"#).unwrap();
+        let grid_lanes_re = Regex::new(r#"grid-lanes"#).unwrap();
+        let script_re = Regex::new(r#"<script|onload="#).unwrap();
 
-                    let attrtest_re =
-                        Regex::new(r#"checkLayout\(\s*['"]([^'"]*)['"]\s*(,\s*(true|false))?\)"#)
-                            .unwrap();
+        let attrtest_re =
+            Regex::new(r#"checkLayout\(\s*['"]([^'"]*)['"]\s*(,\s*(true|false))?\)"#).unwrap();
 
-                    let dummy_base_url = Url::parse("http://dummy.local").unwrap();
-                    let navigation_provider = Arc::new(DummyNavigationProvider);
+        let dummy_base_url = Url::parse("http://dummy.local").unwrap();
+        let navigation_provider = Arc::new(DummyNavigationProvider);
 
-                    RefCell::new(ThreadCtx {
-                        worker_index,
-                        run_quarantined,
-                        viewport,
-                        net_provider,
-                        renderer,
-                        font_ctx,
-                        buffers: Buffers {
-                            test_buffer,
-                            ref_buffer,
-                        },
-                        attrtest_re,
-                        intrinsic_re,
-                        writing_mode_re,
-                        subgrid_re,
-                        grid_lanes_re,
-                        script_re,
-                        out_dir: out_dir.clone(),
-                        wpt_dir: wpt_dir.clone(),
-                        dummy_base_url,
-                        navigation_provider,
-                    })
-                })
-                .borrow_mut();
+        ThreadCtx {
+            worker_index,
+            run_quarantined,
+            viewport,
+            net_provider,
+            renderer,
+            font_ctx,
+            buffers: Buffers {
+                test_buffer,
+                ref_buffer,
+            },
+            attrtest_re,
+            intrinsic_re,
+            writing_mode_re,
+            subgrid_re,
+            grid_lanes_re,
+            script_re,
+            out_dir: out_dir.clone(),
+            wpt_dir: wpt_dir.clone(),
+            dummy_base_url,
+            navigation_provider,
+        }
+    };
 
-            // Clear any pending requests to avoid failed requests from a previous test interfering with subsequent tests
-            ctx.net_provider.reset();
+    let run_test = |ctx: &mut ThreadCtx, test: Test| -> TestResult {
+        // Clear any pending requests to avoid failed requests from a previous test interfering with subsequent tests
+        ctx.net_provider.reset();
 
-            let num = num.fetch_add(1, Ordering::Relaxed) + 1;
+        let num = num.fetch_add(1, Ordering::Relaxed) + 1;
 
-            let relative_path = test.path
-                .strip_prefix(&ctx.wpt_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace("\\", "/");
+        let relative_path = test
+            .path
+            .strip_prefix(&ctx.wpt_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace("\\", "/");
 
-            let start = Instant::now();
+        let start = Instant::now();
 
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                panic_backtrace::backtrace_cutoff(|| process_test_file(&mut ctx, &relative_path, &test.url, &test.test_type))
-            }));
-            let (kind, flags, status, subtest_counts, panic_info, subtest_results) = match result {
-                Ok((kind, flags, status, subtest_counts, subtest_results)) => {
-                    (kind, flags, status, subtest_counts, None, subtest_results)
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            panic_backtrace::backtrace_cutoff(|| {
+                process_test_file(ctx, &relative_path, &test.url, &test.test_type)
+            })
+        }));
+        let (kind, flags, status, subtest_counts, panic_info, subtest_results) = match result {
+            Ok((kind, flags, status, subtest_counts, subtest_results)) => {
+                (kind, flags, status, subtest_counts, None, subtest_results)
+            }
+            Err(_) => {
+                let panic_info = panic_backtrace::take_stashed_panic_info();
+                (
+                    TestKind::Unknown,
+                    TestFlags::empty(),
+                    TestStatus::Crash,
+                    SubtestCounts::ZERO_OF_ZERO,
+                    panic_info,
+                    Vec::new(),
+                )
+            }
+        };
+
+        // Bump counts
+        match status {
+            TestStatus::Pass => pass_count.fetch_add(1, Ordering::Relaxed),
+            TestStatus::Fail => {
+                if flags.contains(TestFlags::USES_GRID_LANES) {
+                    grid_lanes_fail_count.fetch_add(1, Ordering::Relaxed);
+                } else if flags.contains(TestFlags::USES_SUBGRID) {
+                    subgrid_fail_count.fetch_add(1, Ordering::Relaxed);
+                } else if flags.contains(TestFlags::USES_WRITING_MODE) {
+                    writing_mode_fail_count.fetch_add(1, Ordering::Relaxed);
+                } else if flags.contains(TestFlags::USES_INTRINSIC_SIZE) {
+                    intrinsic_size_fail_count.fetch_add(1, Ordering::Relaxed);
+                } else if kind == TestKind::Ref && flags.contains(TestFlags::USES_SCRIPT) {
+                    script_fail_count.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    other_fail_count.fetch_add(1, Ordering::Relaxed);
                 }
-                Err(_) => {
-                    let panic_info = panic_backtrace::take_stashed_panic_info();
-                    (
-                        TestKind::Unknown,
-                        TestFlags::empty(),
-                        TestStatus::Crash,
-                        SubtestCounts::ZERO_OF_ZERO,
-                        panic_info,
-                        Vec::new(),
-                    )
-                }
-            };
+                fail_count.fetch_add(1, Ordering::Relaxed)
+            }
+            TestStatus::Timeout => timeout_count.fetch_add(1, Ordering::Relaxed),
+            TestStatus::Skip => skip_count.fetch_add(1, Ordering::Relaxed),
+            TestStatus::Crash => crash_count.fetch_add(1, Ordering::Relaxed),
+        };
 
-            // Bump counts
-            match status {
-                TestStatus::Pass => pass_count.fetch_add(1, Ordering::Relaxed),
-                TestStatus::Fail => {
-                    if flags.contains(TestFlags::USES_GRID_LANES) {
-                        grid_lanes_fail_count.fetch_add(1, Ordering::Relaxed);
-                    } else if flags.contains(TestFlags::USES_SUBGRID) {
-                        subgrid_fail_count.fetch_add(1, Ordering::Relaxed);
-                    } else if flags.contains(TestFlags::USES_WRITING_MODE) {
-                        writing_mode_fail_count.fetch_add(1, Ordering::Relaxed);
-                    } else if flags.contains(TestFlags::USES_INTRINSIC_SIZE) {
-                        intrinsic_size_fail_count.fetch_add(1, Ordering::Relaxed);
-                    } else if kind == TestKind::Ref && flags.contains(TestFlags::USES_SCRIPT) {
-                        script_fail_count.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        other_fail_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    fail_count.fetch_add(1, Ordering::Relaxed)
-                }
-                TestStatus::Timeout => timeout_count.fetch_add(1, Ordering::Relaxed),
-                TestStatus::Skip => skip_count.fetch_add(1, Ordering::Relaxed),
-                TestStatus::Crash => crash_count.fetch_add(1, Ordering::Relaxed),
-            };
+        // Bump fractional count
+        fractional_pass_count.fetch_add(subtest_counts.pass_fraction(), Ordering::Relaxed);
 
-            // Bump fractional count
-            fractional_pass_count.fetch_add(subtest_counts.pass_fraction(), Ordering::Relaxed);
+        // Bump subtest counts
+        subtest_count.fetch_add(subtest_counts.total, Ordering::Relaxed);
+        subtest_pass_count.fetch_add(subtest_counts.pass, Ordering::Relaxed);
+        subtest_fail_count.fetch_add(
+            subtest_counts.total - subtest_counts.pass,
+            Ordering::Relaxed,
+        );
 
-            // Bump subtest counts
-            subtest_count.fetch_add(subtest_counts.total, Ordering::Relaxed);
-            subtest_pass_count.fetch_add(subtest_counts.pass, Ordering::Relaxed);
-            subtest_fail_count.fetch_add(
-                subtest_counts.total - subtest_counts.pass,
-                Ordering::Relaxed,
-            );
+        let result = TestResult {
+            name: test.url,
+            kind,
+            flags,
+            status,
+            subtest_counts,
+            subtest_results,
+            duration: start.elapsed(),
+            panic_info,
+        };
 
-            let result = TestResult {
-                name: test.url,
-                kind,
-                flags,
-                status,
-                subtest_counts,
-                subtest_results,
-                duration: start.elapsed(),
-                panic_info,
-            };
-
-            if verbose {
-                // Print status line
+        if verbose {
+            // Print status line
+            let mut out = stdout().lock();
+            write!(out, "[{num}/{count}] ").unwrap();
+            result.print_to(out);
+        } else {
+            let completed_num = completed_num.fetch_add(1, Ordering::Relaxed) + 1;
+            if stdout_is_terminal {
+                let worker_index = ctx.worker_index;
+                let up = worker_count - worker_index;
                 let mut out = stdout().lock();
-                write!(out, "[{num}/{count}] ").unwrap();
-                result.print_to(out);
-            } else {
-                let completed_num = completed_num.fetch_add(1, Ordering::Relaxed) + 1;
-                if stdout_is_terminal {
-                    let worker_index = ctx.worker_index;
-                    let worker_count = rayon::current_num_threads();
-                    let up = worker_count - worker_index;
-                    let mut out = stdout().lock();
-                    write!(
+                write!(
                         out,
                         "\x1b[?7l\x1b[{up}A\x1b[2K\r[{completed_num}/{count}] thread {worker_index:>2}: {} {}\x1b[{up}B\r\x1b[?7h",
                         result.status.as_str(),
                         result.name
                     )
                     .unwrap();
-                    out.flush().unwrap();
-                } else if completed_num.is_multiple_of(1000) || completed_num == count as u32 {
-                    println!("[{completed_num}/{count}] ...");
-                }
+                out.flush().unwrap();
+            } else if completed_num.is_multiple_of(1000) || completed_num == count as u32 {
+                println!("[{completed_num}/{count}] ...");
             }
+        }
 
-            result
-        })
-        .collect();
+        result
+    };
+
+    let queue = Mutex::new(test_paths.into_iter());
+    let finished = Mutex::new(Vec::with_capacity(count));
+    std::thread::scope(|scope| {
+        for worker_index in 0..worker_count {
+            let (new_ctx, run_test, queue, finished) = (&new_ctx, &run_test, &queue, &finished);
+            scope.spawn(move || {
+                let mut ctx = new_ctx(worker_index);
+                loop {
+                    let Some(test) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    let result = run_test(&mut ctx, test);
+                    finished.lock().unwrap().push(result);
+                }
+            });
+        }
+    });
+    let mut results: Vec<TestResult> = finished.into_inner().unwrap();
 
     let end_timestamp = unix_timestamp();
 

@@ -9,13 +9,13 @@ use memchr::memmem::Finder;
 use crate::text_search::TextQuery;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Hit {
+pub enum Hit {
     WholeWord,
     WordStart,
     InsideWord,
 }
 
-pub(crate) fn ordered_starts(name: &str, terms: &[Finder<'_>]) -> bool {
+pub fn ordered_starts(name: &str, terms: &[Finder<'_>]) -> bool {
     let mut end = 0;
     for term in terms {
         let mut from = end;
@@ -53,7 +53,7 @@ fn word_end(text: &str, at: usize) -> bool {
     }
 }
 
-pub(crate) fn best_hit(text: &str, term: &Finder<'_>) -> Option<(Hit, Range<usize>)> {
+pub fn best_hit(text: &str, term: &Finder<'_>) -> Option<(Hit, Range<usize>)> {
     let mut best = None;
     let mut from = 0;
     while let Some(offset) = term.find(&text.as_bytes()[from..]) {
@@ -76,7 +76,7 @@ pub(crate) fn best_hit(text: &str, term: &Finder<'_>) -> Option<(Hit, Range<usiz
     best
 }
 
-pub(crate) fn merge_marks(ranges: &mut Vec<Range<usize>>) {
+pub fn merge_marks(ranges: &mut Vec<Range<usize>>) {
     ranges.sort_unstable_by_key(|range| range.start);
     let mut kept = 0;
     for index in 0..ranges.len() {
@@ -92,20 +92,20 @@ pub(crate) fn merge_marks(ranges: &mut Vec<Range<usize>>) {
 
 // For length-changing folds, map every folded byte to the display character.
 // ASCII and length-preserving Unicode need no offset table.
-pub(crate) struct Folded {
-    pub(crate) text: String,
+pub struct Folded {
+    pub text: String,
     display: Vec<Range<usize>>,
     ascii_hits: [u128; 3],
 }
 
 impl Folded {
-    pub(crate) fn new(text: &str) -> Self {
+    pub fn new(text: &str) -> Self {
         let mut folded = Self::for_display(text);
         folded.ascii_hits = ascii_hits(&folded.text);
         folded
     }
 
-    pub(crate) fn for_display(text: &str) -> Self {
+    pub fn for_display(text: &str) -> Self {
         if text.is_ascii() {
             let text = text.to_ascii_lowercase();
             return Self {
@@ -139,7 +139,7 @@ impl Folded {
         }
     }
 
-    pub(crate) fn quality(&self, byte: u8) -> Option<Hit> {
+    pub fn quality(&self, byte: u8) -> Option<Hit> {
         let bit = 1 << byte;
         if self.ascii_hits[Hit::WholeWord as usize] & bit != 0 {
             Some(Hit::WholeWord)
@@ -152,7 +152,7 @@ impl Folded {
         }
     }
 
-    pub(crate) fn display(&self, range: Range<usize>) -> Range<usize> {
+    pub fn display(&self, range: Range<usize>) -> Range<usize> {
         if self.display.is_empty() {
             range
         } else {
@@ -176,13 +176,28 @@ fn ascii_hits(text: &str) -> [u128; 3] {
     hits
 }
 
-pub(crate) fn text_marks(line: &str, query: &TextQuery<'_>) -> Vec<Range<usize>> {
+pub fn text_marks(line: &str, query: &TextQuery<'_>) -> Vec<Range<usize>> {
     let folded = Folded::for_display(line);
     let mut marks: Vec<_> = query
         .terms
         .iter()
         .filter_map(|term| {
             let (_, range) = best_hit(&folded.text, term)?;
+            Some(folded.display(range))
+        })
+        .collect();
+    merge_marks(&mut marks);
+    marks
+}
+
+/// The display bytes of `name` that the typed `terms` hit, each at its
+/// best place in it: what `Commands` marks in a command's name.
+pub fn name_marks(name: &str, terms: &[impl AsRef<str>]) -> Vec<Range<usize>> {
+    let folded = Folded::for_display(name);
+    let mut marks: Vec<_> = terms
+        .iter()
+        .filter_map(|term| {
+            let (_, range) = best_hit(&folded.text, &Finder::new(term.as_ref()))?;
             Some(folded.display(range))
         })
         .collect();

@@ -127,6 +127,7 @@ fn row(device: &IrohDevice) -> Answer {
         },
         keys: String::new(),
         key: device.endpoint_id.clone(),
+        ..Default::default()
     }
 }
 

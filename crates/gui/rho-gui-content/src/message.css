@@ -30,4 +30,7 @@
 .rho-message th, .rho-message td { padding: 0 1ch; border: 1px solid var(--seam); font-weight: inherit; text-align: left; }
 .rho-message hr { border: none; border-top: 1px solid var(--seam); height: 0; margin-top: calc(var(--row) / 2); margin-bottom: calc(var(--row) / 2); }
 .rho-message del { text-decoration: line-through; }
+/* An island sits a blank row away from the words around it. */
+.rho-island:not(:first-child), .rho-island-stopped:not(:first-child) { margin-top: var(--row); }
+.rho-island:not(:last-child), .rho-island-stopped:not(:last-child) { margin-bottom: var(--row); }
 .rho-island-stopped { color: var(--quiet); }

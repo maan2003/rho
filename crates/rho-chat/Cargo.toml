@@ -20,6 +20,7 @@ client = [
   "dep:rho-agent-hosts",
   "dep:rho-db",
   "dep:rho-dealer",
+  "dep:rho-places",
   "dep:tokio",
   "dep:tracing",
 ]
@@ -73,6 +74,7 @@ language = { path = "../../vendor/zed/crates/language", optional = true }
 multi_buffer = { path = "../../vendor/zed/crates/multi_buffer", optional = true }
 rho-frame = { workspace = true, optional = true }
 rho-notes = { workspace = true, features = ["ui"], optional = true }
+rho-places = { workspace = true, optional = true }
 rho-transcript = { workspace = true, optional = true }
 rho-window = { workspace = true, optional = true }
 theme = { path = "../../vendor/zed/crates/theme", optional = true }

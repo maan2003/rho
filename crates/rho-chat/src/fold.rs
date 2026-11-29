@@ -50,8 +50,7 @@ pub struct HostChat {
     /// The newest record told.
     pub head: ChatSeq,
     messages: BTreeMap<MessageId, Message>,
-    #[cfg(feature = "ui")]
-    pub(crate) text: rho_frame::TextIndex<MessageId>,
+    pub(crate) text: rho_places::TextIndex<MessageId>,
     /// Each message's children in log order; `None` holds the roots.
     children: BTreeMap<Option<MessageId>, Vec<MessageId>>,
     names: HashMap<MessageId, String>,
@@ -86,7 +85,6 @@ impl HostChat {
                 let id = message.id;
                 self.children.entry(*parent).or_default().push(id);
                 self.messages.insert(id, message);
-                #[cfg(feature = "ui")]
                 self.refresh_text_tree(id, true);
                 Told::Posted {
                     message: id,
@@ -107,7 +105,6 @@ impl HostChat {
                 let slot = siblings.partition_point(|id| id < message);
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
-                #[cfg(feature = "ui")]
                 self.refresh_text_tree(*message, false);
                 Told::Moved {
                     message: *message,
@@ -122,7 +119,6 @@ impl HostChat {
                 // A root that becomes a project comes into the catalogue
                 // with what hangs under it.
                 let was = self.projects.insert(project.0, config.clone());
-                #[cfg(feature = "ui")]
                 if was.is_none() {
                     self.refresh_text_tree(project.0, true);
                 }
@@ -158,13 +154,11 @@ impl HostChat {
             | ChatEvent::TakenBack { message, .. }
             | ChatEvent::Recovered { message, .. }
             | ChatEvent::Deleted { message } => {
-                #[cfg(feature = "ui")]
                 let was_agent_only = self.agent_only(*message);
                 let Some(mail) = self.messages.get_mut(message) else {
                     return Told::Nothing;
                 };
                 mail.apply_revision(record);
-                #[cfg(feature = "ui")]
                 if was_agent_only != self.agent_only(*message) && self.root_of(*message) == *message
                 {
                     self.refresh_text_tree(*message, true);
@@ -190,7 +184,6 @@ impl HostChat {
 
     // Visibility depends on the containing root. A move or a root's audience
     // change can expose or hide descendants without changing their bodies.
-    #[cfg(feature = "ui")]
     fn refresh_text_tree(&mut self, root: MessageId, changed: bool) {
         self.refresh_text(root, changed);
         let mut descendants = self.children(Some(root)).to_vec();
@@ -200,7 +193,6 @@ impl HostChat {
         }
     }
 
-    #[cfg(feature = "ui")]
     fn refresh_text(&mut self, id: MessageId, changed: bool) {
         let visible = self.messages.get(&id).filter(|mail| {
             mail.revision != Revision::Deleted
@@ -224,7 +216,6 @@ impl HostChat {
     }
 
     /// First post order chooses a flash, even if an earlier one was edited.
-    #[cfg(feature = "ui")]
     pub(crate) fn latest_flash(&self, thread: MessageId) -> Option<&Message> {
         self.reading_order(thread)
             .filter(|mail| mail.flash_deadline().is_some())
@@ -234,8 +225,7 @@ impl HostChat {
     /// The status words and the latest time the project wrote to this
     /// thread. A new user idea can change the status to `working` without
     /// changing when the project last wrote.
-    #[cfg(feature = "ui")]
-    pub(crate) fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
+    pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
         let mut latest = None;
         let mut latest_user = None;
         let mut project_at = None;
@@ -347,6 +337,11 @@ impl HostChat {
         self.children
             .get(&parent)
             .map_or(&[], |children| children.as_slice())
+    }
+
+    /// The words of every message the user reads, for `Places` to search.
+    pub fn text(&self) -> &rho_places::TextIndex<MessageId> {
+        &self.text
     }
 
     pub fn roots(&self) -> &[MessageId] {
@@ -533,7 +528,6 @@ mod tests {
 
     use super::*;
 
-    #[cfg(feature = "ui")]
     #[test]
     fn thread_row_prefers_the_newest_flash_then_falls_back_after_its_tombstone() {
         let mut log = HostChat::default();
@@ -573,7 +567,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ui")]
     #[test]
     fn text_projection_follows_edits_deletion_and_moves_into_or_out_of_private_roots() {
         let mut log = HostChat::default();
@@ -626,7 +619,6 @@ mod tests {
         assert!(!log.text.contains(&id(3)));
     }
 
-    #[cfg(feature = "ui")]
     #[test]
     fn a_human_idea_is_catalogued_but_one_agents_words_to_another_are_not() {
         let mut log = HostChat::default();
@@ -719,7 +711,6 @@ mod tests {
         mail.tell(&posted(4, Some(3), Address::User, "Fix the leap day"));
         assert!(mail.agent_only(id(3)));
         assert_eq!(mail.root_named("Calendar repairs"), None);
-        #[cfg(feature = "ui")]
         assert_eq!(mail.text.body(&id(4)), None);
 
         assert_eq!(
@@ -741,7 +732,6 @@ mod tests {
             mail.project(id(3)).map(|project| project.config),
             Some(config())
         );
-        #[cfg(feature = "ui")]
         assert_eq!(mail.text.body(&id(4)), Some("Fix the leap day"));
 
         // A project event for a message the fold does not know changes

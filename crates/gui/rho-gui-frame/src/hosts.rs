@@ -152,6 +152,7 @@ pub(crate) fn answers(frame: Frame, line: &str) -> Vec<Answer> {
             word: status_words(&host.status),
             keys: String::new(),
             key: host.name,
+            ..Default::default()
         })
         .collect()
 }

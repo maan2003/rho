@@ -20,7 +20,7 @@ pub enum TextKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TextScope {
+pub enum TextScope {
     All,
     Text(Option<TextKind>),
     /// Places only, in one state: `working:`, `muted:`.
@@ -28,9 +28,9 @@ pub(crate) enum TextScope {
 }
 
 pub struct TextQuery<'a> {
-    pub(crate) scope: TextScope,
-    pub(crate) text: &'a str,
-    pub(crate) terms: Vec<Finder<'a>>,
+    pub scope: TextScope,
+    pub text: &'a str,
+    pub terms: Vec<Finder<'a>>,
 }
 
 impl<'a> TextQuery<'a> {
@@ -61,7 +61,7 @@ impl<'a> TextQuery<'a> {
         }
     }
 
-    pub(crate) fn wants_text(&self) -> bool {
+    pub fn wants_text(&self) -> bool {
         !self.terms.is_empty() && !matches!(self.scope, TextScope::State(_))
     }
 
@@ -325,7 +325,7 @@ struct IndexHit<K> {
 pub struct TextHit {
     pub target: TextTarget,
     pub row: u32,
-    pub(crate) marks: Vec<Range<usize>>,
+    pub marks: Vec<Range<usize>>,
     score: usize,
     doc: Arc<Document>,
     generation: Arc<()>,
@@ -428,7 +428,7 @@ impl TextSearch {
         }));
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.limit == 0 || self.sources.is_empty()
     }
 

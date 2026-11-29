@@ -92,6 +92,7 @@ fn words(line: &str) -> Vec<Answer> {
             word: String::new(),
             keys: String::new(),
             key: word.to_owned(),
+            ..Default::default()
         })
         .collect()
 }
@@ -139,6 +140,7 @@ fn show(frame: Frame, secret: Secret, question: &'static str) {
         word: "your secret phrase".to_owned(),
         keys: String::new(),
         key: String::new(),
+        ..Default::default()
     };
     frame.ask(Prompt::new(
         question,

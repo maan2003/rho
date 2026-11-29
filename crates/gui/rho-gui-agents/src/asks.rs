@@ -44,27 +44,16 @@ pub static DENY_PUSH: Spelling = Spelling {
     argument: Some("the draft's words, which go with the denial"),
 };
 
-/// The thread the user meets the agent behind a request in, once the mail
-/// holds that thread ([`rho_chat::git::ask_thread`]).
+/// The thread a request shows in ([`rho_chat::git::waiting_thread`]).
 fn ask_thread(names: &Names, waiting: &Waiting) -> Option<ThreadId> {
-    let host = names.map.host_endpoint(waiting.host)?;
-    let chat = names.mail?.chat(host)?;
-    let agent = waiting.ask.request.agent?;
-    let message = rho_chat::git::ask_thread(chat, agent, |agent| {
-        names.map.participant(host, agent)?.parent
-    })?;
-    Some(ThreadId { host, message })
+    rho_chat::git::waiting_thread(names.map, names.mail?, waiting)
 }
 
-/// The requests that wait in `thread`, the oldest first: the one the
-/// thread's answers go to leads.
+/// The requests that wait in `thread`, the oldest first.
 fn asks_in<'a>(names: &Names, asks: &'a GitAsks, thread: ThreadId) -> Vec<(u64, &'a Waiting)> {
-    let mut waiting: Vec<_> = asks
-        .iter()
-        .filter(|(_, waiting)| ask_thread(names, waiting) == Some(thread))
-        .collect();
-    waiting.sort_by_key(|(id, waiting)| (waiting.ask.requested_at_ms, *id));
-    waiting
+    names
+        .mail
+        .map_or_else(Vec::new, |mail| asks.waiting_in(names.map, mail, thread))
 }
 
 /// A thread with a request that waits is a card that says so, from when
