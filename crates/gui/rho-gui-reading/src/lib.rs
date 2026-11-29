@@ -281,6 +281,9 @@ struct State {
 pub struct Reader {
     state: CopyValue<Rc<RefCell<State>>>,
     acts: CopyValue<UnboundedSender<Act>>,
+    /// Told as the region [`Reader::await_region`] names mounts, so the
+    /// waiting act goes before the frame is drawn.
+    mounts: CopyValue<UnboundedSender<()>>,
     /// The key of the region the point is in.
     point: Signal<Option<String>>,
     /// `v`: motions move the point and keep the anchor.
@@ -300,6 +303,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
+        let (mounts, mut mounted) = unbounded();
         let reader = Reader {
             state: CopyValue::new(Rc::new(RefCell::new(State {
                 regions: Vec::new(),
@@ -321,6 +325,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 held: None,
             }))),
             acts: CopyValue::new(acts),
+            mounts: CopyValue::new(mounts),
             point: Signal::new(None),
             extending: Signal::new(false),
             at_top: Signal::new(true),
@@ -340,7 +345,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                     let wait = frame
                         .runtime()
                         .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
-                    let _ = wait.await;
+                    let _ = futures::future::select(wait, mounted.next()).await;
                 }
                 // Waited for, or waited on long enough.
                 reader.state.read().borrow_mut().awaited = None;
@@ -439,6 +444,9 @@ impl Reader {
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         state.regions.retain(|(kept, _)| *kept != key);
+        if state.awaited.as_ref() == Some(&key) {
+            let _ = self.mounts.read().unbounded_send(());
+        }
         state.regions.push((key, element));
     }
 
@@ -782,6 +790,13 @@ impl Reader {
         };
         let state = self.state.read().clone();
         let state = state.borrow();
+        // The awaited region is in the page: laid out now, the act goes
+        // before the frame draws the page without it.
+        if let Some(awaited) = &state.awaited
+            && state.regions.iter().any(|(key, _)| key == awaited)
+        {
+            handle.doc_mut().resolve(0.0);
+        }
         let doc = handle.doc();
         let laid = |element: &Rc<MountedData>| {
             let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
@@ -807,7 +822,8 @@ impl Reader {
 
     /// Holds every act until the region `key` is in the page and laid
     /// out, or a second has gone by: a screen about to mount more regions
-    /// names the last of them, so no act sees only some.
+    /// names the last of them, so no act sees only some. The act goes as
+    /// the region mounts, before a frame draws the page.
     pub fn await_region(&self, key: String) {
         self.state.read().borrow_mut().awaited = Some(key);
     }

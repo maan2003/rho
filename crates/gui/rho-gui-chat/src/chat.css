@@ -86,7 +86,9 @@
 /* The `to:`, `in:` and `on:` lines start on the words' left edge. */
 .idea-line { flex: none; display: flex; gap: 12px; height: var(--row); line-height: var(--row); color: var(--quiet); }
 .idea-label { flex: none; }
-.idea-field { position: relative; flex: 1; min-width: 0; }
+/* The fields and their hints are a size smaller than the labels, 14px, as
+   rho-gui's single-line editors were. */
+.idea-field { position: relative; flex: 1; min-width: 0; font-size: 14px; }
 .idea-input {
   display: block; width: 100%; height: var(--row);
   background: transparent; color: var(--reading-text); caret-color: var(--keys-in-motion);
