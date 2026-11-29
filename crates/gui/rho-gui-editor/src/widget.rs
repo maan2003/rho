@@ -22,6 +22,7 @@ use parley_code_editor::{
 };
 
 use crate::look::{Italic, Look};
+use crate::registers::Registers;
 use crate::{Height, Options};
 
 /// What the widget tells the component after an event.
@@ -52,6 +53,8 @@ pub(crate) struct Core {
     caret_shown: bool,
     /// The keys of `NOR` typed so far that wait for more: a count, `g`.
     pub keys: crate::keys::Keys,
+    /// The window's registers, which `y`, `d`, `c` and `p` share.
+    pub registers: Registers,
     /// Nothing writes into the text (`Options::read_only`).
     pub read_only: bool,
     /// The frame hands the editor its keys (`Options::unfocused`).
@@ -66,6 +69,7 @@ impl Core {
         options: &Options,
         shell: Option<Arc<dyn ShellProvider>>,
         fonts: Option<crate::Fonts>,
+        registers: Registers,
         changes: UnboundedSender<Change>,
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
@@ -89,6 +93,7 @@ impl Core {
             dom_focused: false,
             caret_shown: false,
             keys: Default::default(),
+            registers,
             read_only: options.read_only,
             unfocused: options.unfocused,
             own_highlighter: false,
@@ -531,7 +536,13 @@ mod tests {
 
     fn core(text: &str, height: Height) -> Core {
         let (changes, _) = futures::channel::mpsc::unbounded();
-        Core::new(&Options::new(text, height), None, None, changes)
+        Core::new(
+            &Options::new(text, height),
+            None,
+            None,
+            Registers::default(),
+            changes,
+        )
     }
 
     #[test]
@@ -638,10 +649,16 @@ mod tests {
     fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
         let (changes, _) = futures::channel::mpsc::unbounded();
         let options = Options::new("a\nb", Height::Fill);
-        let plain = Core::new(&options, None, None, changes.clone());
+        let plain = Core::new(&options, None, None, Registers::default(), changes.clone());
         assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
 
-        let mut shaded = Core::new(&options.current_line(), None, None, changes);
+        let mut shaded = Core::new(
+            &options.current_line(),
+            None,
+            None,
+            Registers::default(),
+            changes,
+        );
         let green = Color::from_rgb8(0x20, 0xc0, 0x40);
         shaded.apply_look(Look {
             color: green,

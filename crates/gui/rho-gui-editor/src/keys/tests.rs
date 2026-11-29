@@ -6,6 +6,7 @@ use kurbo::Size;
 
 use super::*;
 use crate::Options;
+use crate::registers::Registers;
 
 struct Nor {
     core: Core,
@@ -19,7 +20,13 @@ fn nor(text: &str) -> Nor {
 fn nor_of(text: &str, height: Height) -> Nor {
     let (changes, _) = futures::channel::mpsc::unbounded();
     let shell = std::sync::Arc::new(Clipboard::default());
-    let mut core = Core::new(&Options::new(text, height), Some(shell), None, changes);
+    let mut core = Core::new(
+        &Options::new(text, height),
+        Some(shell),
+        None,
+        Registers::default(),
+        changes,
+    );
     core.editor.set_size(Size::new(400.0, 400.0));
     core.select_letters(0, 0);
     Nor {
@@ -484,6 +491,7 @@ fn read_only_text_moves_and_copies_but_takes_no_edit() {
         &Options::new("ab\ncd", Height::Content).read_only(),
         None,
         None,
+        Registers::default(),
         changes,
     );
     let mut nor = Nor {
@@ -737,6 +745,7 @@ fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
         &Options::new(text, Height::Content),
         Some(clipboard.clone()),
         None,
+        Registers::default(),
         changes,
     );
     let nor = Nor {
@@ -1004,4 +1013,96 @@ fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
     assert_eq!(nor.selected(), (6, 6));
     nor.press("](");
     assert_eq!(nor.selected(), (6, 6), "no pair: it stays");
+}
+
+#[test]
+fn a_named_register_keeps_the_letters_off_the_clipboard_and_puts_them_at_once() {
+    let (nor, clipboard) = with_clipboard("one two");
+    let mut nor = nor.at(0, 2);
+    nor.press("\"ay");
+    let mut nor = nor.at(6, 6);
+    nor.press("\"ap");
+    assert_eq!(nor.core.keys.awaits_paste(), None, "no clipboard asked");
+    assert_eq!(nor.text(), "one twoone");
+    assert_eq!(nor.selected(), (7, 9), "what it put is selected");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_capital_appends_to_the_letter() {
+    let mut nor = nor("one two").at(0, 2);
+    nor.press("\"ay");
+    let mut nor = nor.at(4, 6);
+    nor.press("\"Ay");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aP");
+    assert_eq!(nor.text(), "onetwoone two");
+}
+
+#[test]
+fn the_black_hole_keeps_nothing_and_puts_nothing() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.at(0, 1);
+    nor.press("\"_d");
+    assert_eq!(nor.text(), " cd");
+    nor.press("\"_p");
+    assert_eq!(nor.core.keys.awaits_paste(), None);
+    assert_eq!(nor.text(), " cd");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_count_goes_before_or_after_the_register() {
+    for keys in ["2\"ap", "\"a2p"] {
+        let mut nor = nor("x").at(0, 0);
+        nor.press("\"ay");
+        nor.press(keys);
+        assert_eq!(nor.text(), "xxx", "{keys}");
+    }
+}
+
+#[test]
+fn a_register_named_goes_to_waste_on_a_key_that_keeps_nothing() {
+    let (nor, clipboard) = with_clipboard("abc");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aly");
+    assert_eq!(
+        *clipboard.0.lock().unwrap(),
+        ["b"],
+        "the yank went to the clipboard"
+    );
+    nor.press("\"ap");
+    assert_eq!(nor.text(), "abc", "a holds nothing");
+}
+
+#[test]
+fn several_selections_yanked_put_back_a_piece_each() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.many(&[(0, 1), (3, 4)], 0);
+    nor.press("y");
+    assert_eq!(
+        *clipboard.0.lock().unwrap(),
+        ["ab\ncd"],
+        "a line each on the clipboard"
+    );
+    let mut nor = nor.many(&[(1, 1), (4, 4)], 0);
+    put(&mut nor, "p", "ab\ncd");
+    assert_eq!(
+        nor.text(),
+        "abab cdcd",
+        "the first piece at the first selection"
+    );
+    // The clipboard changed since: its text goes whole to each.
+    let mut nor = nor.many(&[(0, 0), (5, 5)], 0);
+    put(&mut nor, "P", "z");
+    assert_eq!(nor.text(), "zabab zcdcd");
+}
+
+#[test]
+fn a_deleted_line_shifts_into_1() {
+    let mut nor = nor("l1\nl2\n").at(0, 0);
+    nor.press("xd");
+    assert_eq!(nor.text(), "l2\n");
+    nor.press("\"1p");
+    assert_eq!(nor.text(), "l2\nl1\n");
 }

@@ -41,6 +41,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
+use rho_gui_editor::{Register, Registers, use_registers};
 use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
 
 /// The selection, and every `/` match: `design.search match`, under the
@@ -134,6 +135,8 @@ enum Pending {
     Object { around: bool },
     /// `z`: where the point's line goes in the window.
     View,
+    /// `"`: the key naming the register `y` keeps the letters in.
+    Register,
 }
 
 /// How far a scroll key moves the window over the page.
@@ -206,7 +209,8 @@ enum Act {
     },
     /// `*`: search for the selection.
     SearchSelection,
-    Yank,
+    /// `y`, into the register named before it or the clipboard.
+    Yank(Register),
     Quote,
     /// `escape`: the matches unlit, the selection back to the point.
     Clear,
@@ -280,6 +284,8 @@ struct State {
     /// A key waiting for the key after it.
     pending: Option<Pending>,
     count: Option<usize>,
+    /// The register `"` named for the next `y`; any other act drops it.
+    register: Option<Register>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
@@ -322,6 +328,8 @@ pub struct Reader {
     /// are acted on, where the point will be is not known
     /// ([`Reader::busy`]).
     moving: Signal<usize>,
+    /// The window's registers, which `y` keeps the letters in.
+    registers: CopyValue<Registers>,
     frame: Frame,
 }
 
@@ -329,6 +337,7 @@ pub struct Reader {
 /// quotes; without it `>` is not the reader's.
 pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
+    let registers = use_registers();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();
@@ -340,6 +349,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 column: None,
                 pending: None,
                 count: None,
+                register: None,
                 search: None,
                 before_search: None,
                 link: None,
@@ -358,6 +368,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             extending: Signal::new(false),
             at_top: Signal::new(true),
             moving: Signal::new(0),
+            registers: CopyValue::new(registers),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
@@ -651,6 +662,12 @@ impl Reader {
                 (Pending::View, Some("t")) => Act::Align(Align::Top),
                 (Pending::View, Some("z")) => Act::Align(Align::Center),
                 (Pending::View, Some("b")) => Act::Align(Align::Bottom),
+                (Pending::Register, _) => {
+                    state.register = letter.and_then(Register::named);
+                    // The count goes on to the key after the register.
+                    state.count = pending;
+                    return Keyed::Handled;
+                }
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -732,7 +749,12 @@ impl Reader {
                     count,
                 },
                 "*" => Act::SearchSelection,
-                "y" => Act::Yank,
+                "y" => Act::Yank(state.register.take().unwrap_or(Register::Clipboard)),
+                "\"" if inside => {
+                    state.pending = Some(Pending::Register);
+                    state.count = pending;
+                    return Keyed::Handled;
+                }
                 ">" => Act::Quote,
                 "/" | "?" => {
                     drop(state);
@@ -743,6 +765,7 @@ impl Reader {
             },
             _ => return Keyed::Passed,
         };
+        state.register = None;
         drop(state);
         self.send(act, inside)
     }
@@ -1177,10 +1200,16 @@ impl Reader {
                 state.search = Some((query, false));
                 Some(selection)
             }
-            Act::Yank => {
-                if let (Some(selection), Some(clipboard)) = (selection, clipboard) {
-                    let _ =
-                        clipboard.set_clipboard_text(page.text(selection.start(), selection.end()));
+            Act::Yank(register) => {
+                if let Some(selection) = selection
+                    && let Some(text) = self.registers.peek().write(
+                        register,
+                        vec![page.text(selection.start(), selection.end())],
+                        true,
+                    )
+                    && let Some(clipboard) = clipboard
+                {
+                    let _ = clipboard.set_clipboard_text(text);
                 }
                 selection
             }

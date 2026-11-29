@@ -28,6 +28,7 @@
 mod keys;
 mod line;
 mod look;
+mod registers;
 mod search;
 mod widget;
 
@@ -45,6 +46,7 @@ pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
     Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
+pub use registers::{Kept, Register, Registers, use_registers};
 use rho_gui_frame::{Frame, Prompt};
 use widget::{Core, EditorWidget};
 
@@ -158,8 +160,11 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
         let options = options();
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let fonts = try_consume_context::<Fonts>();
+        let registers = use_registers();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
-        let core = Rc::new(RefCell::new(Core::new(&options, shell, fonts, changes)));
+        let core = Rc::new(RefCell::new(Core::new(
+            &options, shell, fonts, registers, changes,
+        )));
         let mut version = Signal::new(0u64);
         // Before the first paint knows the width: a row per line.
         let first = core.borrow_mut().settle().unwrap_or_default();
