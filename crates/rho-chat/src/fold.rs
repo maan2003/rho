@@ -363,6 +363,14 @@ impl HostChat {
         self.messages.values()
     }
 
+    /// Every message with mail under it.
+    pub(crate) fn parents(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.children
+            .iter()
+            .filter(|(_, children)| !children.is_empty())
+            .filter_map(|(parent, _)| *parent)
+    }
+
     /// The messages under `parent` in log order; the roots for `None`.
     pub fn children(&self, parent: Option<MessageId>) -> &[MessageId] {
         self.children
