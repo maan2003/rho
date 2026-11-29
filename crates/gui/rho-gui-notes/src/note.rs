@@ -338,17 +338,21 @@ mod tests {
     /// A window with the note's editor kept in step with the model as the
     /// `Note` screen keeps it.
     fn window() -> Element {
-        let frame = use_frame_root(NoLine, || Start {
-            db: rho_db::RhoDb::in_memory(),
-            runtime: tokio::runtime::Handle::current(),
-            systems: vec![crate::make],
-            hosts: Vec::new(),
-            first: notes_address(),
-            font: Font {
-                family: "Rho Font".to_owned(),
-                weight: 400,
-            },
-            theme: Theme::OkSolarP3,
+        let frame = use_frame_root(NoLine, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![crate::make],
+                hosts: Vec::new(),
+                first: notes_address(),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
         });
         let notes: Notes =
             use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));

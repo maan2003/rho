@@ -201,6 +201,7 @@ fn main() -> anyhow::Result<()> {
     let db = rho_db::client::open_shared(&state)?;
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
+            attention: rho_ledger::attention::Attention::open(db.clone()),
             db,
             runtime: runtime.handle().clone(),
             systems: vec![|_| Rc::new(Harness)],

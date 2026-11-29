@@ -729,23 +729,27 @@ mod tests {
 
     fn window() -> Element {
         let line = use_context_provider(|| TypedLine(Signal::new(String::new())));
-        use_frame_root(line, || Start {
-            db: rho_db::RhoDb::in_memory(),
-            runtime: tokio::runtime::Handle::current(),
-            systems: vec![|frame| {
-                // A hand to deal from, as the desk publishes it.
-                let hand = Signal::new(rho_dealer::Hand::default());
-                HAND.set(Some(hand));
-                frame.publish(crate::Dealt(hand));
-                Rc::new(Blank)
-            }],
-            hosts: Vec::new(),
-            first: Address::new("blank", "a"),
-            font: Font {
-                family: "Rho Font".to_owned(),
-                weight: 400,
-            },
-            theme: Theme::OkSolarP3,
+        use_frame_root(line, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![|frame| {
+                    // A hand to deal from, as the desk publishes it.
+                    let hand = Signal::new(rho_dealer::Hand::default());
+                    HAND.set(Some(hand));
+                    frame.publish(crate::Dealt(hand));
+                    Rc::new(Blank)
+                }],
+                hosts: Vec::new(),
+                first: Address::new("blank", "a"),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
         });
         use_context_provider(|| Busy(Signal::new(false)));
         use_context_provider(|| Source(Signal::new(0)));

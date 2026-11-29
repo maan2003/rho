@@ -63,6 +63,7 @@ rho-gui-notes.workspace = true
 rho-gui-raw.workspace = true
 rho-iroh-auth.workspace = true
 rho-journal.workspace = true
+rho-ledger = { workspace = true, features = ["client"] }
 rho-profiling.workspace = true
 # The chime: PulseAudio before ALSA, what drv apps and PipeWire desktops
 # offer.
