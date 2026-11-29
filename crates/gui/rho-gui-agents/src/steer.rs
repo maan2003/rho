@@ -10,9 +10,7 @@ use std::rc::Rc;
 use dioxus_native::prelude::*;
 use rho_agent_types::{AgentId, Rewind};
 use rho_agents_client::address::{Scope, ScopeAddress as _};
-use rho_agents_client::protocol::worksets::{
-    Cancel, CancelResult, Eval, RewindAgent, StopAgent,
-};
+use rho_agents_client::protocol::worksets::{Cancel, CancelResult, Eval, RewindAgent, StopAgent};
 use rho_agents_client::snippets;
 use rho_agents_client::steering::{self, NOT_ATTACHED};
 use rho_agents_client::work_name::distinct;
@@ -161,7 +159,9 @@ pub(crate) fn here(frame: Frame, model: Model) -> rho_chat::work::Here {
         .here()
         .unwrap_or_else(|| rho_gui_frame::Address::new(rho_gui_frame::DESK, ""));
     let point = frame.point();
-    with_names(frame, model, |names| names.work().here(&shown, point.as_ref()))
+    with_names(frame, model, |names| {
+        names.work().here(&shown, point.as_ref())
+    })
 }
 
 /// What a steering command's row shows: the agent with what it does and
@@ -341,7 +341,14 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         let here = here.clone();
         Command::new(spelling, move |frame, _, named| {
             let act: Then = Rc::new(move |frame, agent| act(frame, model, agent));
-            choose(frame, model, &here.steer, Ask::Agent, named, reached(model, act));
+            choose(
+                frame,
+                model,
+                &here.steer,
+                Ask::Agent,
+                named,
+                reached(model, act),
+            );
         })
         .target(steer_row.clone())
     };
@@ -366,24 +373,52 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
                 };
                 let act: Then =
                     Rc::new(move |frame, agent| rewind(frame, model, agent, Rewind::Turns(turns)));
-                choose(frame, model, &here.steer, Ask::Agent, None, reached(model, act));
+                choose(
+                    frame,
+                    model,
+                    &here.steer,
+                    Ask::Agent,
+                    None,
+                    reached(model, act),
+                );
             })
             .target(steer_row.clone())
         },
         steering(&COMPACT_AGENT, |frame, model, agent| {
             let label = label(frame, model, agent);
-            eval(frame, model, agent, "compact agent", snippets::compact(agent), Some(format!("compacted: {label}")));
+            eval(
+                frame,
+                model,
+                agent,
+                "compact agent",
+                snippets::compact(agent),
+                Some(format!("compacted: {label}")),
+            );
         }),
         steering(&RESET_AGENT_CACHE, |frame, model, agent| {
             let label = label(frame, model, agent);
-            eval(frame, model, agent, "reset agent cache", snippets::new_cache_key(agent), Some(format!("reset cache: {label}")));
+            eval(
+                frame,
+                model,
+                agent,
+                "reset agent cache",
+                snippets::new_cache_key(agent),
+                Some(format!("reset cache: {label}")),
+            );
         }),
         {
             let here = here.clone();
             Command::new(&SET_AGENT_RUNTIME, move |frame, _, typed| {
                 let act: Then =
                     Rc::new(move |frame, agent| set_runtime(frame, model, agent, typed.clone()));
-                choose(frame, model, &here.steer, Ask::Agent, None, reached(model, act));
+                choose(
+                    frame,
+                    model,
+                    &here.steer,
+                    Ask::Agent,
+                    None,
+                    reached(model, act),
+                );
             })
             .target(steer_row.clone())
         },
@@ -423,10 +458,12 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         }
         None => working(
             &OPEN_TRANSCRIPT,
-            Rc::new(move |frame, agent| match model.map.peek().agent_workset(agent) {
-                Some(workset) => frame.open(Scope::Workset(workset).address()),
-                None => frame.echo("the agent is unavailable"),
-            }),
+            Rc::new(
+                move |frame, agent| match model.map.peek().agent_workset(agent) {
+                    Some(workset) => frame.open(Scope::Workset(workset).address()),
+                    None => frame.echo("the agent is unavailable"),
+                },
+            ),
         ),
     });
     commands
@@ -434,7 +471,12 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
 
 /// Opens the workset transcript of the agent that wrote `mail`, landing on
 /// the step that wrote it once the agent's log holds it.
-pub(crate) fn open_at(frame: Frame, model: Model, agent: AgentId, mail: rho_agent_types::MessageId) {
+pub(crate) fn open_at(
+    frame: Frame,
+    model: Model,
+    agent: AgentId,
+    mail: rho_agent_types::MessageId,
+) {
     let (workset, endpoint) = with_names(frame, model, |names| {
         (names.map.agent_workset(agent), names.endpoint(agent))
     });
@@ -460,10 +502,14 @@ pub(crate) fn rewind(frame: Frame, model: Model, agent: AgentId, back: Rewind) {
         return;
     };
     let label = label(frame, model, agent);
-    answered(frame, link.call(RewindAgent { agent, back }), move |result| match result {
-        Ok(undone) => frame.echo(steering::rewound(&label, back, &undone.taken_back)),
-        Err(error) => frame.echo(format!("rewind agent: {error:#}")),
-    });
+    answered(
+        frame,
+        link.call(RewindAgent { agent, back }),
+        move |result| match result {
+            Ok(undone) => frame.echo(steering::rewound(&label, back, &undone.taken_back)),
+            Err(error) => frame.echo(format!("rewind agent: {error:#}")),
+        },
+    );
 }
 
 /// Ends the agent's work; its transcript stays.
@@ -473,10 +519,14 @@ fn stop(frame: Frame, model: Model, agent: AgentId) {
         return;
     };
     let label = label(frame, model, agent);
-    answered(frame, link.call(StopAgent { agent }), move |reply| match reply {
-        Ok(()) => frame.echo(format!("stopped by you: {label}")),
-        Err(error) => frame.echo(format!("did not stop {label}: {error:#}")),
-    });
+    answered(
+        frame,
+        link.call(StopAgent { agent }),
+        move |reply| match reply {
+            Ok(()) => frame.echo(format!("stopped by you: {label}")),
+            Err(error) => frame.echo(format!("did not stop {label}: {error:#}")),
+        },
+    );
 }
 
 /// Stops what the agent is asking its model now.
@@ -486,13 +536,17 @@ fn cancel(frame: Frame, model: Model, agent: AgentId) {
         return;
     };
     let label = label(frame, model, agent);
-    answered(frame, link.call(Cancel { agent }), move |result| match result {
-        Ok(CancelResult::WasAsking) => frame.echo(format!("cancelled: {label}")),
-        Ok(CancelResult::NoRequest) => {
-            frame.echo(format!("not cancelled: {label} · it was not asking its model"))
-        }
-        Err(error) => frame.echo(format!("cancel agent request: {error:#}")),
-    });
+    answered(
+        frame,
+        link.call(Cancel { agent }),
+        move |result| match result {
+            Ok(CancelResult::WasAsking) => frame.echo(format!("cancelled: {label}")),
+            Ok(CancelResult::NoRequest) => frame.echo(format!(
+                "not cancelled: {label} · it was not asking its model"
+            )),
+            Err(error) => frame.echo(format!("cancel agent request: {error:#}")),
+        },
+    );
 }
 
 /// Runs `code` in the agent's workset on its host; the echo says `done`,
@@ -510,17 +564,21 @@ fn eval(
         frame.echo(NOT_ATTACHED);
         return;
     };
-    answered(frame, link.call(Eval { workset, code }), move |reply| match reply {
-        Ok(result) => match result.raised() {
-            Some(raised) => frame.echo(format!("{action}: {raised}")),
-            None => {
-                if let Some(done) = done {
-                    frame.echo(done);
+    answered(
+        frame,
+        link.call(Eval { workset, code }),
+        move |reply| match reply {
+            Ok(result) => match result.raised() {
+                Some(raised) => frame.echo(format!("{action}: {raised}")),
+                None => {
+                    if let Some(done) = done {
+                        frame.echo(done);
+                    }
                 }
-            }
+            },
+            Err(error) => frame.echo(format!("{action}: {error:#}")),
         },
-        Err(error) => frame.echo(format!("{action}: {error:#}")),
-    });
+    );
 }
 
 /// Changes the agent's runtime to the one typed after the command's name,
@@ -536,7 +594,12 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
             .agent_facts(agent)
             .runtime
             .is_some_and(|heard| heard.state.may_change_runtime_kind);
-        Some((spec.runtime_label(), spec.runtime, catalogue, can_change_kind))
+        Some((
+            spec.runtime_label(),
+            spec.runtime,
+            catalogue,
+            can_change_kind,
+        ))
     });
     let Some((current, kind, catalogue, can_change_kind)) = found else {
         frame.echo("the agent is unavailable");
