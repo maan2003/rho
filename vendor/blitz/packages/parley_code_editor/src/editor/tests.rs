@@ -1203,3 +1203,22 @@ fn undo_brings_back_the_primary_selection_it_held() {
     assert_eq!(editor.selections(), vec![(0, 0), (2, 2), (4, 4)]);
     assert_eq!(editor.primary(), 0);
 }
+
+#[test]
+fn marks_move_with_the_text_around_them() {
+    let (mut editor, mut cx) = editor("one two\nthree");
+    editor.set_marks(vec![0, 4, 5, 8, 99]);
+    assert_eq!(editor.marks(), &[0, 4, 5, 8, 13], "past the end: clamped");
+    // Written at a mark: after it. Taken away round one: to where it was.
+    editor.replace(&mut cx, &[(4..4, "2 "), (5..7, ""), (8..9, "T")]);
+    assert_eq!(editor.text(), "one 2 t\nThree");
+    assert_eq!(editor.marks(), &[0, 4, 7, 8, 13]);
+    // Typing and undo move them too.
+    editor.select(&mut cx, 0, 0);
+    type_text(&mut editor, &mut cx, "ab");
+    assert_eq!(editor.marks(), &[0, 6, 9, 10, 15]);
+    editor.run(&mut cx, crate::Command::Edit(crate::EditCommand::Undo));
+    assert_eq!(editor.marks(), &[0, 4, 7, 8, 13]);
+    editor.set_text("x");
+    assert_eq!(editor.marks(), &[0, 1, 1, 1, 1]);
+}
