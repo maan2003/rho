@@ -45,6 +45,8 @@ class Templates(unittest.TestCase):
                 "Back a result with the evidence that fits the work",
                 "last output lines verbatim in a code block",
                 "a screenshot if the change is visible",
+                "An image in a message is `![alt](path)`, with a path you can read",
+                "An SVG file is drawn as a diagram, with its text in Rho Font",
                 "Another agent is reached with `agents.message`, never through chat.",
             ]:
                 self.assertIn(rule, acting, family)

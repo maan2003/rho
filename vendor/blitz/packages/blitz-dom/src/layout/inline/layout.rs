@@ -193,6 +193,7 @@ impl LayoutPassState<'_> {
         layout.size = output.size;
         layout.location = location;
         layout.margin = margin;
+        self.nodes.mark_layout_written(node_id);
 
         // Translate anchors from item-relative to container-relative
         // coordinates and collect candidates bubbled from the float's subtree
@@ -1249,6 +1250,7 @@ impl LayoutPassState<'_> {
                         layout.padding = padding; //.map(|p| p / scale);
                         layout.border = border; //.map(|p| p / scale);
                         layout.margin = margin;
+                        self.nodes.mark_layout_written(NodeId::from_u64(ibox.id));
                     } else {
                         line_has_in_flow_content = true;
                         // Re-measure the box to get its border-box size (this hits the layout
@@ -1293,6 +1295,7 @@ impl LayoutPassState<'_> {
                             output.oof_candidates.translate(location);
                             oof_candidates.append(&mut output.oof_candidates);
                         }
+                        self.nodes.mark_layout_written(NodeId::from_u64(ibox.id));
                     }
                 }
             }

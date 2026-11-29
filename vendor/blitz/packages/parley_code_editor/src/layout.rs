@@ -508,6 +508,27 @@ impl LineCache {
         (self.lines[line].as_deref().unwrap(), self.spans(line))
     }
 
+    /// `text` laid out alone in the editor's font at `scale` times its size, in `color` or the
+    /// text's: a label drawn over the text, or a width to measure
+    pub(crate) fn text_layout(
+        &self,
+        cx: &mut TextContext,
+        text: &str,
+        scale: f32,
+        color: Option<Color>,
+    ) -> TextLayout {
+        let mut config = self
+            .config
+            .clone()
+            .expect("LineCache used before configure");
+        config.style.font_size *= scale;
+        config.wrap_width = None;
+        if let Some(color) = color {
+            config.color = color;
+        }
+        build_layout(cx, &config, text, &[])
+    }
+
     pub(crate) fn number(&mut self, cx: &mut TextContext, number: usize) -> &TextLayout {
         let config = self
             .config

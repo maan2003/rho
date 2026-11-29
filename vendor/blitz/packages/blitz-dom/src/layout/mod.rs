@@ -31,6 +31,7 @@ pub(crate) mod list;
 pub mod multicol;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
+pub(crate) mod round;
 pub(crate) mod table;
 pub(crate) mod text_transform;
 #[cfg(feature = "writing-mode")]
@@ -727,6 +728,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
         *self.node_from_id_mut(node_id).unrounded_layout_mut() = *layout;
+        self.nodes.mark_layout_written(dom_node_id(node_id));
     }
 
     fn resolve_calc_value(&self, calc: CalcHandle, parent_size: f32) -> f32 {
@@ -906,8 +908,12 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
-        self.clamp_node_scroll_offset(dom_node_id(node_id));
+        let dom_id = dom_node_id(node_id);
+        *self.nodes[dom_id].final_layout_mut() = *layout;
+        self.clamp_node_scroll_offset(dom_id);
+        if self.resize_observers.contains_key(&dom_id) {
+            self.resize_checks.push(dom_id);
+        }
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {

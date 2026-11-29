@@ -35,7 +35,7 @@ use rho_agent_types::UnixMs;
 use rho_agents_client::address::{AgentAddress, Part, Scope, ScopeAddress as _};
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
-use rho_gui_frame::{Address, Command, Found, Frame, ScreenProps, System};
+use rho_gui_frame::{Address, Command, Finds, Found, Frame, ScreenProps, System};
 
 /// Every command this system spells, for ranking against the others'.
 pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
@@ -184,15 +184,15 @@ impl System for Agents {
     /// The list of worksets is a place by name; a transcript or a shell
     /// is reached from its work and kept among the recent places, never
     /// listed by name.
-    fn find(&self) -> Vec<Found> {
-        vec![Found {
+    fn find(&self) -> Finds {
+        Finds::Every(vec![Rc::new(Found {
             address: worksets::address(),
             title: worksets::TITLE.to_owned(),
             description: String::new(),
             thread: None,
             recency: 0,
             also: vec!["agents".to_owned()],
-        }]
+        })])
     }
 
     fn inset(&self, address: &Address) -> Option<Component<ScreenProps>> {

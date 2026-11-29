@@ -39,6 +39,11 @@ impl Notes {
         self.typing.peek().text(marks, note)
     }
 
+    /// Counts what was typed into every note ([`Typing::edits`]).
+    pub(crate) fn edits(&self) -> u64 {
+        self.typing.peek().edits()
+    }
+
     /// What `note` is called: its first line as the user is typing it,
     /// else as written.
     pub fn title(&self, marks: &Marks, note: NoteId) -> String {

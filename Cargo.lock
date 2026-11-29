@@ -10851,6 +10851,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "resvg"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
+dependencies = [
+ "bytemuck",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes",
+ "tiny-skia",
+ "usvg",
+]
+
+[[package]]
+name = "rgb"
+version = "0.8.53"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "rho-agent"
 version = "0.1.0"
 dependencies = [
@@ -10873,6 +10897,7 @@ dependencies = [
  "redb-derive",
  "rho-agent-types",
  "rho-agents-client",
+ "rho-chat",
  "rho-claude",
  "rho-context-config",
  "rho-db",
@@ -10944,7 +10969,6 @@ dependencies = [
  "rho-desktop-proto",
  "rho-fake-model",
  "rho-fs-view",
- "rho-image",
  "rho-inference",
  "rho-iroh-auth",
  "rho-ledger",
@@ -11082,6 +11106,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "comrak 0.56.0",
  "futures",
  "jiff",
  "rand 0.10.3",
@@ -11476,6 +11501,7 @@ dependencies = [
  "futures",
  "keyboard-types",
  "parley",
+ "rho-chat",
  "url",
 ]
 
@@ -11525,6 +11551,7 @@ dependencies = [
 name = "rho-gui-frame"
 version = "0.1.0"
 dependencies = [
+ "blitz-dom",
  "blitz-traits",
  "bytes",
  "dioxus-native",
@@ -11631,6 +11658,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "image",
+ "resvg",
  "rho-agent-types",
  "tokio",
 ]
@@ -13916,6 +13944,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png",
  "tiny-skia-path",
 ]
 

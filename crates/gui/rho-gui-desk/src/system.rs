@@ -32,8 +32,8 @@ use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, Dealt, FocusNote, Found, Frame, Lamp, Project, ScreenProps,
-    System, Target, Via,
+    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Lamp, Project,
+    ScreenProps, System, Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Taken, Verdict, Write};
 
@@ -714,16 +714,19 @@ impl System for DeskSystem {
 
     /// The eight charts, each found by `usage` too, as rho-gui listed
     /// them: in order, so typing `usage` puts `rate limit · 7d` first.
-    fn find(&self) -> Vec<Found> {
-        UsageChart::all()
-            .map(|chart| Found {
-                address: chart.address(),
-                title: chart.title(),
-                description: String::new(),
-                thread: None,
-                recency: 0,
-                also: vec!["usage".to_owned()],
-            })
-            .collect()
+    fn find(&self) -> Finds {
+        Finds::Every(
+            UsageChart::all()
+                .map(|chart| Found {
+                    address: chart.address(),
+                    title: chart.title(),
+                    description: String::new(),
+                    thread: None,
+                    recency: 0,
+                    also: vec!["usage".to_owned()],
+                })
+                .map(Rc::new)
+                .collect(),
+        )
     }
 }

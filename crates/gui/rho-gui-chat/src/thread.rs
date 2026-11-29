@@ -56,7 +56,9 @@ use rho_dealer::Addressed as _;
 use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
 use rho_dealer::when::until_said;
-use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
+use rho_gui_content::{
+    Attached, HtmlBlock, Images, Island, Part, render_message, use_island, use_island_picker,
+};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
@@ -198,9 +200,19 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let local: Vec<Outgoing> = mailbox.local_in(id).into_iter().cloned().collect();
         (touched, local)
     });
+    // The window serves the images messages attach; a window without
+    // them shows each image as the link it is.
+    let images = use_hook(try_consume_context::<Images>);
     let opened = use_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
+        if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
+            for mail in chat.reading_order(id.message) {
+                for (image, data) in view::attached(id.host, mail) {
+                    images.offer(&image, data);
+                }
+            }
+        }
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
@@ -1297,7 +1309,7 @@ fn MessageView(
                     class: "columns",
                     onmounted: move |event: MountedEvent| columns.set(event.data().downcast::<NodeHandle>().cloned()),
                     onresize: move |_| measure_strip(),
-                    Words { text: shown.text.clone(), region: shown.key.clone() }
+                    Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
                 }
             }
             if let Some(place) = place().filter(|_| strip()) {
@@ -1372,8 +1384,8 @@ fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
 /// and each `html` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
-fn Words(text: String, region: String) -> Element {
-    let parts = render_message(&text).parts;
+fn Words(text: String, images: Vec<Attached>, region: String) -> Element {
+    let parts = render_message(&text, &images).parts;
     let OpenQuotes(open) = use_context::<OpenQuotes>();
     let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
     // Each part opens its quotes by their place in the whole message.

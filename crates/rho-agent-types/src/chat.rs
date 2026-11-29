@@ -526,6 +526,7 @@ mod tests {
             ContentPart::Image {
                 media_type: "image/png".into(),
                 data: vec![1],
+                name: None,
             },
             ContentPart::Text {
                 text: "\n\n  Fix   the test \nmore".into(),

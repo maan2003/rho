@@ -2419,7 +2419,9 @@ fn mcp_item(part: &ContentPart) -> serde_json::Value {
     use base64::Engine as _;
     match part {
         ContentPart::Text { text } => rho_claude::mcp::text_item(text),
-        ContentPart::Image { media_type, data } => serde_json::json!({
+        ContentPart::Image {
+            media_type, data, ..
+        } => serde_json::json!({
             "type": "image",
             "data": base64::engine::general_purpose::STANDARD.encode(data),
             "mimeType": media_type,
