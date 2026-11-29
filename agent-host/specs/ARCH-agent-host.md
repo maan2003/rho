@@ -242,7 +242,8 @@ own may act on them.
 ## GUI sync
 
 The GUI syncs each host's mail log from the newest event it holds and receives the
-directory of worksets and agents as whole entries. It reads the rows of each
+directory of worksets and agents as whole entries. It keeps each message as it
+stands, not the events, so it starts without reading the log again. It reads the rows of each
 agent it opens, from the newest it holds, through that agent's index; the read
 ends with where the workset's log ends. It then names the worksets it follows,
 each from where a read ended, and the host pushes their later rows in order,
