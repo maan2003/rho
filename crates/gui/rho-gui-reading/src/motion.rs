@@ -197,6 +197,14 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     found
 }
 
+/// How many times `query` is in `text`, as [`find`] looks for it.
+pub(crate) fn count(text: &str, query: &str, exact: bool) -> usize {
+    match query.is_empty() {
+        true => 0,
+        false => starts(text, query, exact).count(),
+    }
+}
+
 /// Whether `query` is in `text`, as [`find`] looks for it.
 pub(crate) fn contains(text: &str, query: &str, exact: bool) -> bool {
     !query.is_empty() && starts(text, query, exact).next().is_some()

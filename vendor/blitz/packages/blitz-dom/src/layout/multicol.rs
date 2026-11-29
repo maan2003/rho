@@ -11,7 +11,9 @@
 //!
 //! Supported: `column-width`, `column-count`, `column-gap`, a definite block
 //! size (columns then overflow in the inline direction, as in continuous media)
-//! and balancing when the block size is `auto`. Content that overflows a
+//! and balancing when the block size is `auto`, up to a `max-height`, past
+//! which the columns are as tall as it and overflow as with a definite size.
+//! Content that overflows a
 //! column's inline edges stays visible; only the block direction is clipped
 //! per column box. Without a definite width, columns are as wide as the
 //! content's intrinsic width (at least `column-width`).
@@ -27,6 +29,30 @@
 //! columns, which start below it. (In continuous media with inline overflow,
 //! css-multicol-2 does not define spanners well; this follows what a reader of
 //! a horizontal strip expects.)
+//!
+//! # rho's strip
+//!
+//! A rho extension, `--rho-column-strip: <floor>` (a number from 0 to 1) on a
+//! multicol container with `column-width`, a `max-height` and an `auto` height,
+//! lays out a long text as a strip of columns read sideways, and a short one
+//! as it would be without columns. The engine decides per container, from its
+//! content, so the page's CSS declares the box once:
+//!
+//! - Content that fits the max height laid out as an ordinary block, at the
+//!   box's own width, is that block: no columns.
+//! - Otherwise the columns are `column-width` wide, not stretched to fill the
+//!   box, so that a column past the box shows at its edge; as few as hold the
+//!   content at the max height, in the inline direction past the box.
+//! - Two columns are balanced as tall as the content needs, as with
+//!   `column-fill: balance`.
+//! - Three or more are as tall as a height from `floor` times the max height up
+//!   to it, chosen to weigh the height lost against how empty the last column
+//!   is, keeping as many columns ([`balance_overflow`]).
+//!
+//! Standard CSS has none of the three: `column-fill: balance` balances across
+//! the columns that fit the box, which a strip that goes on past the box does
+//! not want, and `column-width` columns stretch to fill it. It is a custom
+//! property because Stylo parses only standard ones.
 //!
 //! Everything that maps a box to the screen goes through [`MulticolLayout`]:
 //! paint, hit testing, `absolute_position` and client rects, and so focus and
@@ -232,6 +258,8 @@ pub(crate) struct MulticolParams {
     count: Option<u32>,
     gap: Option<f32>,
     font_size: f32,
+    /// The floor of `--rho-column-strip`, when the container is a rho strip.
+    strip_floor: Option<f32>,
 }
 
 /// A place where a column may end (`end`) and the next one begin (`next`).
@@ -302,11 +330,20 @@ impl LayoutPassState<'_> {
                 Some(lp.0.resolve(CSSPixelLength::new(0.0)).px())
             }
         };
+        // rho's strip (see the module docs), a custom property as Stylo has no
+        // property of its own for it.
+        let strip_floor = styles
+            .custom_properties()
+            .get_for_cssom(&style::Atom::from("rho-column-strip"))
+            .and_then(|value| value.as_universal())
+            .and_then(|value| value.css.trim().parse::<f32>().ok())
+            .filter(|floor| (0.0..=1.0).contains(floor));
         Some(MulticolParams {
             width,
             count,
             gap,
             font_size,
+            strip_floor,
         })
     }
 
@@ -328,6 +365,10 @@ impl LayoutPassState<'_> {
         let style_size = style
             .size()
             .maybe_resolve(inputs.parent_size, crate::layout::resolve_calc_value);
+        let style_max_height = style
+            .max_size()
+            .maybe_resolve(inputs.parent_size, crate::layout::resolve_calc_value)
+            .height;
         drop(style);
 
         let gap = params.gap.unwrap_or(params.font_size);
@@ -382,6 +423,12 @@ impl LayoutPassState<'_> {
             // content's intrinsic size, and at least `column-width`.
             (None, _, _) => intrinsic_columns(self, inputs.available_space.width),
         };
+        // A rho strip's columns are `column-width` wide, not stretched to fill the
+        // box, so that the next column past the box shows at its edge.
+        let column_width = match (params.strip_floor, params.width, inner_width) {
+            (Some(_), Some(w), Some(u)) => w.min(u),
+            _ => column_width,
+        };
         let column_width = column_width.max(0.0);
         let page_columns = count as usize;
         let page_width = page_columns as f32 * column_width + (page_columns as f32 - 1.0) * gap;
@@ -400,6 +447,40 @@ impl LayoutPassState<'_> {
                 width,
                 height: height + pb_h,
             });
+        }
+
+        let max_height = style_max_height.map(|h| (h - pb_h).max(0.0));
+        // A rho strip whose content fits its max height laid out as an ordinary
+        // block, at the box's own width, is that block.
+        let strip = params
+            .strip_floor
+            .zip(max_height)
+            .filter(|_| definite_height.is_none());
+        if let Some((_, max)) = strip {
+            // Laid out in full whatever the run mode, as only a laid-out block
+            // knows how far its content reaches past its max height.
+            let mut block_inputs = inputs;
+            block_inputs.run_mode = RunMode::PerformLayout;
+            block_inputs.known_dimensions.width = outer_width;
+            let output = compute_block_layout(self, node_id, block_inputs, None);
+            let content = output
+                .scrollable_overflow_rect
+                .rect()
+                .bottom
+                .max(output.size.height);
+            if content - pb_h <= max + EPS {
+                if std::env::var_os("BLITZ_MULTICOL_DEBUG").is_some()
+                    && inputs.run_mode == RunMode::PerformLayout
+                {
+                    eprintln!("multicol {node_id:?}: one column, height {content}");
+                }
+                if inputs.run_mode == RunMode::PerformLayout
+                    && let Some(el) = self.nodes[dom_id].element_data_mut()
+                {
+                    el.multicol = None;
+                }
+                return output;
+            }
         }
 
         let spanner_ids = self.spanning_children(dom_id);
@@ -452,7 +533,38 @@ impl LayoutPassState<'_> {
                 let (segments, placements) = fragment_pages(&flow, h, page_columns, &spanners, gap);
                 (h, segments, placements)
             }
-            None => balance_rows(&breaks, &atoms, pb.top, flow_end, page_columns, &spanners),
+            None => match strip {
+                Some((floor, max)) => {
+                    let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
+                    let (at_max, _) = fragment_pages(&flow, max, page_columns, &spanners, gap);
+                    let columns = at_max.last().map_or(1, |s| s.column + 1);
+                    // Two columns are balanced, as tall as the content needs.
+                    let balanced = (columns <= 2)
+                        .then(|| {
+                            balance_rows(&breaks, &atoms, pb.top, flow_end, columns, &spanners)
+                        })
+                        .filter(|balanced| balanced.0 <= max + EPS);
+                    balanced.unwrap_or_else(|| {
+                        balance_overflow(&flow, max, floor, page_columns, &spanners, gap)
+                    })
+                }
+                None => {
+                    let balanced =
+                        balance_rows(&breaks, &atoms, pb.top, flow_end, page_columns, &spanners);
+                    match max_height {
+                        // Balanced columns taller than the max height are as tall as it,
+                        // and the rest of the content overflows into more columns, as
+                        // with a definite height.
+                        Some(max) if balanced.0 > max => {
+                            let flow = Flow::new(&breaks, &atoms, pb.top, flow_end);
+                            let (segments, placements) =
+                                fragment_pages(&flow, max, page_columns, &spanners, gap);
+                            (max, segments, placements)
+                        }
+                        _ => balanced,
+                    }
+                }
+            },
         };
         // A page that holds a spanner is as wide as the page, whatever its
         // columns show.
@@ -836,7 +948,11 @@ fn balance(flow: &Flow, count: usize) -> f32 {
             lo = mid;
         }
     }
-    hi.ceil()
+    // As tall as the content the columns end up holding, not the half pixel
+    // above it that the bisection stopped at.
+    (fragment(flow, hi).iter())
+        .map(|(start, end)| end - start)
+        .fold(0.0, f32::max)
 }
 
 /// Lays out a multicol container whose height comes from its content: the
@@ -878,6 +994,67 @@ fn balance_rows(
         }
     }
     (top, segments, placements)
+}
+
+/// How many heights between the floor and the max height [`balance_overflow`] tries.
+const BALANCE_STEPS: usize = 16;
+
+/// How much an empty last column costs against height lost, each as a share of
+/// the column's height.
+const EMPTY_WEIGHT: f32 = 0.5;
+
+/// The height of a rho strip's three or more columns (see the module docs):
+/// heights from the max down to `floor` times it are tried, as long as the
+/// content keeps the column count it has at the max, and the one taken costs
+/// least in height lost below the max and in the share of the last column left
+/// empty. Only the breaks are searched again; the flow is laid out once.
+fn balance_overflow(
+    flow: &Flow,
+    max: f32,
+    floor: f32,
+    per_page: usize,
+    spanners: &[SpannerInFlow],
+    gap: f32,
+) -> (f32, Vec<Segment>, Vec<(usize, usize, f32)>) {
+    let columns = |segments: &[Segment]| segments.last().map_or(1, |s| s.column + 1);
+    // How far down a column its content reaches.
+    let used = |segments: &[Segment], column: usize| {
+        (segments.iter())
+            .filter(|s| s.column == column)
+            .map(|s| s.top + s.end - s.start)
+            .fold(0.0_f32, f32::max)
+    };
+    // The columns' height, as far as the longest reaches, and what that costs:
+    // the height lost below the max, and the share of the last column that
+    // nothing fills.
+    let cost = |segments: &[Segment]| {
+        let count = columns(segments);
+        let height = (0..count)
+            .map(|column| used(segments, column))
+            .fold(0.0_f32, f32::max)
+            .max(1.0);
+        let empty = 1.0 - used(segments, count - 1) / height;
+        let cost = (max - height) / max + EMPTY_WEIGHT * empty.clamp(0.0, 1.0);
+        (cost, height)
+    };
+    let (segments, placements) = fragment_pages(flow, max, per_page, spanners, gap);
+    let count = columns(&segments);
+    let (at_max, height) = cost(&segments);
+    let mut best = (at_max, height, segments, placements);
+    let lowest = floor * max;
+    for step in 1..=BALANCE_STEPS {
+        let try_height = max - (max - lowest) * step as f32 / BALANCE_STEPS as f32;
+        let (segments, placements) = fragment_pages(flow, try_height, per_page, spanners, gap);
+        // Lower still, the content takes another column.
+        if columns(&segments) != count {
+            break;
+        }
+        let (cost, height) = cost(&segments);
+        if cost < best.0 {
+            best = (cost, height, segments, placements);
+        }
+    }
+    (best.1, best.2, best.3)
 }
 
 /// Fills columns of `height`, grouped in pages of `per_page` columns, skipping

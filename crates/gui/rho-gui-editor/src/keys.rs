@@ -182,8 +182,8 @@ enum Motion {
     LineEnd,
     /// `gs`, `^`.
     FirstLetter,
-    /// `gg`.
-    Top,
+    /// `gg`: line `count` (the first without one), at the same column.
+    Top(Option<usize>),
     /// `G`: the first letter that is not a space of a line counted from
     /// 1, or of the last, as rho-gui's `G` (vim's) went.
     Line(Option<usize>),
@@ -476,7 +476,7 @@ fn act_with(
     if let Some(waiting) = waiting {
         let letter = character.and_then(|c| c.chars().next());
         return Some(match (waiting, character, letter) {
-            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Top, 1),
+            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Top(counted), 1),
             (Pending::Goto, Some("e"), _) => Act::Move(Motion::Bottom, 1),
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
@@ -2084,7 +2084,7 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::LineStart => point(m::text_line(text, head).0),
         Motion::LineEnd => point(m::line_end(text, head)),
         Motion::FirstLetter => point(m::first_letter(text, head)),
-        Motion::Top => point(0),
+        Motion::Top(line) => point(m::line_at_column(text, head, line.unwrap_or(1))),
         Motion::Line(line) => {
             // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);

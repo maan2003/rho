@@ -102,6 +102,7 @@ mod text_line_culling;
 mod text_overflow;
 mod text_selection_anonymous_block;
 mod text_transform;
+mod text_wrap_pretty;
 mod textarea_initial_value;
 mod touch_action;
 mod touch_events;

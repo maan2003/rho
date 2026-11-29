@@ -36,7 +36,7 @@ impl Notes {
 
     /// The text of `note`: as the user is typing it, else as written.
     pub fn text(&self, marks: &Marks, note: NoteId) -> String {
-        self.typing.peek().text(marks, note)
+        self.typing.peek().text(marks, note).to_owned()
     }
 
     /// Counts what was typed into every note ([`Typing::edits`]).
@@ -61,9 +61,9 @@ impl Notes {
         index.retain(|note| notes.contains_key(note));
         for (note, held) in notes {
             let text = typing.text(marks, note);
-            if index.body(&note) != Some(text.as_str()) {
+            if index.body(&note) != Some(text) {
                 let time = held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64;
-                index.update(note, text, time);
+                index.update(note, text.to_owned(), time);
             }
         }
     }

@@ -1362,14 +1362,27 @@ impl Reader {
             }
             Act::Commit => {
                 reveal = false;
-                let from = state
-                    .before_search
-                    .take()
-                    .flatten()
-                    .and_then(|kept| find(&page, &kept.head));
+                let began = state.before_search.take().flatten();
+                let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
                 if let Some((query, backward)) = &state.search {
-                    self.frame
-                        .echo(search_said(query, &found, selection, from, *backward));
+                    let landed = match &listed {
+                        Some(listed) => {
+                            let began = began
+                                .as_ref()
+                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
+                            landed_in_list(
+                                &page,
+                                listed.as_ref(),
+                                &found,
+                                query,
+                                selection,
+                                began,
+                                *backward,
+                            )
+                        }
+                        None => landed(&found, selection, from, *backward),
+                    };
+                    self.frame.echo(search_said(query, landed));
                 }
                 selection
             }
@@ -1434,11 +1447,19 @@ impl Reader {
                         }
                     }
                 }
-                let backward = back;
                 if let Some((query, _)) = &state.search {
                     let from = selection.map(|selection| selection.start());
-                    self.frame
-                        .echo(search_said(query, &found, next, from, backward));
+                    let landed = match &listed {
+                        Some(listed) => {
+                            let began = state
+                                .selection
+                                .as_ref()
+                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
+                            landed_in_list(&page, listed.as_ref(), &found, query, next, began, back)
+                        }
+                        None => landed(&found, next, from, back),
+                    };
+                    self.frame.echo(search_said(query, landed));
                 }
                 next
             }
@@ -1999,28 +2020,94 @@ fn displayed(doc: &BaseDocument, node: &Node) -> bool {
     true
 }
 
-/// What a search says as it lands, as rho-gui's did: which match of how
-/// many the point is on, and whether it went round the end from `from`
-/// to get there.
-fn search_said(
-    query: &str,
+/// Which match of how many a search landed on, from the first, and
+/// whether it went round the end to get there.
+#[derive(Debug, PartialEq)]
+struct Landed {
+    at: usize,
+    of: usize,
+    round: bool,
+}
+
+/// Where `on` is among the page's matches, `found`, gone to from `from`.
+fn landed(
     found: &[Selection],
     on: Option<Selection>,
     from: Option<At>,
     backward: bool,
-) -> String {
-    let Some(at) = on.and_then(|on| found.iter().position(|found| found.anchor == on.anchor))
-    else {
-        return format!("search: no {query}");
-    };
+) -> Option<Landed> {
+    let on = on?;
+    let at = found.iter().position(|found| found.anchor == on.anchor)?;
     let anchor = found[at].anchor;
-    let wrapped = from.is_some_and(|from| match backward {
-        false => anchor <= from,
-        true => anchor >= from,
+    Some(Landed {
+        at,
+        of: found.len(),
+        round: from.is_some_and(|from| match backward {
+            false => anchor <= from,
+            true => anchor >= from,
+        }),
+    })
+}
+
+/// Where `on` is among every [`Listed`] region's matches, gone to from
+/// `began`, a region's index and where in it when it is on the page. The
+/// regions but `on`'s are counted in their model text, which the page
+/// may not hold; `on`'s, on the page.
+fn landed_in_list(
+    page: &Page,
+    listed: &dyn Listed,
+    found: &[Selection],
+    query: &str,
+    on: Option<Selection>,
+    began: Option<(usize, Option<At>)>,
+    backward: bool,
+) -> Option<Landed> {
+    let on = on?;
+    if !found.iter().any(|found| found.anchor == on.anchor) {
+        return None;
+    }
+    let placed = page.root(on.anchor).region;
+    let region = listed.index(&page.regions[placed].key)?;
+    let exact = query.chars().any(char::is_uppercase);
+    let count = |index: usize| motion::count(&listed.text(index), query, exact);
+    let before: usize = (0..region).map(count).sum();
+    let within = found
+        .iter()
+        .filter(|found| page.root(found.anchor).region == placed && found.anchor < on.anchor)
+        .count();
+    let after: usize = (region + 1..listed.len()).map(count).sum();
+    let here = found
+        .iter()
+        .filter(|found| page.root(found.anchor).region == placed)
+        .count();
+    let round = began.is_some_and(|(from, at)| match backward {
+        false => region < from || (region == from && at.is_some_and(|at| on.anchor <= at)),
+        true => region > from || (region == from && at.is_some_and(|at| on.anchor >= at)),
     });
-    match wrapped {
-        true => format!("search: {} of {}, from the other end", at + 1, found.len()),
-        false => format!("search: {} of {}", at + 1, found.len()),
+    Some(Landed {
+        at: before + within,
+        of: before + here + after,
+        round,
+    })
+}
+
+/// What a search says as it lands, as rho-gui's did: which match of how
+/// many the point is on, and whether it went round the end to get there.
+fn search_said(query: &str, landed: Option<Landed>) -> String {
+    match landed {
+        None => format!("search: no {query}"),
+        Some(Landed {
+            at,
+            of,
+            round: true,
+        }) => {
+            format!("search: {} of {of}, from the other end", at + 1)
+        }
+        Some(Landed {
+            at,
+            of,
+            round: false,
+        }) => format!("search: {} of {of}", at + 1),
     }
 }
 
@@ -2216,8 +2303,8 @@ mod tests {
 
     use super::page::Page;
     use super::{
-        AnchorOff, At, Listed, Selection, Sought, Spot, hold, letter_colour, motion, reveal_across,
-        search_said, seek, top_region, yanked,
+        AnchorOff, At, Listed, Selection, Sought, Spot, hold, landed, landed_in_list,
+        letter_colour, motion, reveal_across, search_said, seek, top_region, yanked,
     };
 
     /// Regions `r0`, `r1`, … whose model text is `texts`.
@@ -2299,6 +2386,49 @@ mod tests {
             Some(Ok(("r2".to_owned(), 2)))
         );
         assert_eq!(sought(&page, &listed, "zzz", on_x, false), None);
+    }
+
+    /// In a list, a search counts every region's matches: those off the
+    /// page in their model text, and those of the region it landed in on
+    /// the page, which may hold more than the model text does.
+    #[test]
+    fn a_search_in_a_list_counts_the_matches_off_the_page() {
+        let listed = regions_of(&TEXTS);
+        let page = mounted(&["x b x", "a", "a"], 2);
+        let found = motion::find(&page, "x");
+        let second = found[1];
+        assert_eq!(second.anchor.offset, 4);
+        let said = |began, backward| {
+            search_said(
+                "x",
+                landed_in_list(&page, &listed, &found, "x", Some(second), began, backward),
+            )
+        };
+        // r0's x, then the page's two in r2, then r5's and r7's.
+        assert_eq!(
+            said(Some((2, Some(found[0].anchor))), false),
+            "search: 3 of 5"
+        );
+        assert_eq!(
+            said(Some((5, None)), false),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(
+            said(Some((2, Some(found[0].anchor))), true),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(
+            said(Some((1, None)), true),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(said(Some((0, None)), false), "search: 3 of 5");
+        assert_eq!(
+            search_said(
+                "x",
+                landed_in_list(&page, &listed, &found, "x", None, None, false)
+            ),
+            "search: no x"
+        );
     }
 
     /// From the last region, a search goes round to the first; from the
@@ -2436,25 +2566,28 @@ mod tests {
             .collect();
         // Forward from between the first two: the second, not round.
         assert_eq!(
-            search_said("x", &found, Some(found[1]), Some(at(0, 1)), false),
+            search_said("x", landed(&found, Some(found[1]), Some(at(0, 1)), false)),
             "search: 2 of 3"
         );
         // Forward from past the last: round to the first.
         assert_eq!(
-            search_said("x", &found, Some(found[0]), Some(at(1, 4)), false),
+            search_said("x", landed(&found, Some(found[0]), Some(at(1, 4)), false)),
             "search: 1 of 3, from the other end"
         );
         // Backward from before the first: round to the last.
         assert_eq!(
-            search_said("x", &found, Some(found[2]), Some(at(0, 0)), true),
+            search_said("x", landed(&found, Some(found[2]), Some(at(0, 0)), true)),
             "search: 3 of 3, from the other end"
         );
         // Backward from the last: the second, not round.
         assert_eq!(
-            search_said("x", &found, Some(found[1]), Some(at(1, 2)), true),
+            search_said("x", landed(&found, Some(found[1]), Some(at(1, 2)), true)),
             "search: 2 of 3"
         );
-        assert_eq!(search_said("x", &[], None, None, false), "search: no x");
+        assert_eq!(
+            search_said("x", landed(&[], None, None, false)),
+            "search: no x"
+        );
     }
 
     /// A line in red with `cd` in green.
