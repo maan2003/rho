@@ -60,7 +60,7 @@ pub use frame::{
 };
 pub use heading::Heading;
 pub use keys::{Keyed, Mode};
-pub use prompt::{Answer, Prompt, Shape};
+pub use prompt::{Answer, Prompt, Shape, Takes};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;

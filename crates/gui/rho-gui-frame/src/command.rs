@@ -98,6 +98,13 @@ impl Command {
         self
     }
 
+    /// Whether words typed after its name name a place to act from, as
+    /// they do for a command that acts on what is here and takes no
+    /// value.
+    pub(crate) fn takes_place(&self) -> bool {
+        matches!(self.target, Some(Target::Here(_))) && self.spelling.argument.is_none()
+    }
+
     /// The letter after `space` that runs it, when it has one.
     pub(crate) fn chord(&self) -> Option<&'static str> {
         self.keys?.strip_prefix("space ")

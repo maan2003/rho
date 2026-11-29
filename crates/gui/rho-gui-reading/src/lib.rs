@@ -130,6 +130,19 @@ enum Pending {
     Object { around: bool },
 }
 
+/// How a [`Reader::search`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchEnd {
+    /// The point stays on the match.
+    OnMatch,
+    /// The point goes back to where it began, and `n` and `N` go on
+    /// from there: the screen found the first match outside the reader,
+    /// as a thread finds it in its draft.
+    Aside,
+    /// The point goes back to where it began, nothing lit.
+    Dropped,
+}
+
 /// What a key asks of the reader.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
@@ -150,8 +163,11 @@ enum Act {
     },
     /// The search was answered: it stays where it is.
     Commit,
-    /// The search was asked no more: back to where it started.
-    Restore,
+    /// The search was asked no more: back to where it started. `kept`
+    /// keeps the query, lit, for `n` and `N`.
+    Restore {
+        kept: bool,
+    },
     Next {
         backward: bool,
         count: usize,
@@ -622,6 +638,34 @@ impl Reader {
         Keyed::Handled
     }
 
+    /// A search, as `/` (or `?`, `backward`) types it, for a screen that
+    /// asks for it itself: the matches of `query` lit and the point on
+    /// the one nearest after where the point was as the search began.
+    /// [`Reader::end_search`] ends it.
+    pub fn search(&self, query: &str, backward: bool) {
+        {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            if state.before_search.is_none() {
+                let selection = state.selection.clone();
+                state.before_search = Some(selection);
+            }
+        }
+        self.queue(Act::Search {
+            query: query.to_owned(),
+            backward,
+        });
+    }
+
+    /// Ends a [`Reader::search`].
+    pub fn end_search(&self, end: SearchEnd) {
+        self.queue(match end {
+            SearchEnd::OnMatch => Act::Commit,
+            SearchEnd::Aside => Act::Restore { kept: true },
+            SearchEnd::Dropped => Act::Restore { kept: false },
+        });
+    }
+
     /// `/` or `?`: asks what to find, lighting the matches as it is typed.
     fn ask_search(&self, backward: bool) {
         {
@@ -650,7 +694,7 @@ impl Reader {
                     reader.queue(Act::Commit);
                 },
             )
-            .on_cancel(move |_| reader.queue(Act::Restore)),
+            .on_cancel(move |_| reader.queue(Act::Restore { kept: false })),
         );
     }
 
@@ -859,9 +903,11 @@ impl Reader {
                 state.before_search = None;
                 selection
             }
-            Act::Restore => {
-                state.search = None;
-                found.clear();
+            Act::Restore { kept } => {
+                if !kept {
+                    state.search = None;
+                    found.clear();
+                }
                 state
                     .before_search
                     .take()
@@ -1166,14 +1212,18 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
     };
     let offset = node.scroll_offset().y;
     let (top, bottom) = (top as f64, bottom as f64);
-    let by = if top < view.y {
-        top - view.y
+    let to = if top < view.y {
+        offset + top - view.y
     } else if bottom > view.y + view.height {
-        (bottom - (view.y + view.height)).min(top - view.y)
+        // Down by whole lines, as an editor scrolls: the window's top
+        // stays on a line's top, and the part line is at its foot.
+        let row = bottom - top;
+        let lines = ((bottom - (view.y + view.height)) / row).ceil();
+        (offset + lines * row).min(offset + top - view.y)
     } else {
         return;
     };
-    doc.scroll_to(scroller, 0.0, offset + by, ScrollBehavior::Instant);
+    doc.scroll_to(scroller, 0.0, to, ScrollBehavior::Instant);
 }
 
 /// The `href` of the `a` the letter `at` is in.
