@@ -12,6 +12,10 @@ use style_traits::ToCss as _;
 /// match`, under the text's own colour.
 const SELECTION: [f32; 3] = [0.35, 0.085, 85.0];
 
+/// The letters of `gw`'s labels: `design.keys in motion` (rho-gui took
+/// Zed's theme's).
+const JUMP_LABEL: [f32; 3] = [0.82, 0.125, 185.0];
+
 /// How strongly the text's colour shades the caret's row, when it is
 /// shaded: as faint as rho-gui's active line.
 const CURRENT_LINE_ALPHA: f32 = 0.02;
@@ -105,6 +109,11 @@ fn srgb(color: &style::color::AbsoluteColor) -> Color {
             .to_color_space(style::color::ColorSpace::Srgb)
             .raw_components(),
     )
+}
+
+/// The colour of `gw`'s labels.
+pub(crate) fn jump_label() -> Color {
+    oklch(JUMP_LABEL)
 }
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {
