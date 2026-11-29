@@ -17,6 +17,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "prelude",
 ] }
 futures.workspace = true
+memchr = "2"
 parley = { version = "0.13", default-features = false, features = ["std"] }
 peniko = "0.6"
 rho-gui-editor.workspace = true
