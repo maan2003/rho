@@ -140,21 +140,13 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         retry.into_iter().chain(expiry).min()
     }
 
-    /// Redraws the windows whose documents' time to wake has come: when the next is due.
-    fn wake_documents(&mut self) -> Option<Instant> {
+    /// Redraws the windows whose time to wake has come: when the next is due.
+    fn wake_windows(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        let mut next = None;
-        for view in self.windows.values_mut() {
-            match view.wakes_at {
-                Some(at) if at <= now => {
-                    view.wakes_at = None;
-                    view.request_redraw();
-                }
-                Some(at) => next = Some(next.map_or(at, |next: Instant| next.min(at))),
-                None => {}
-            }
-        }
-        next
+        self.windows
+            .values_mut()
+            .filter_map(|view| view.wake(now))
+            .min()
     }
 
     /// Answers `read` with the clipboard's `text`, or with none when it could not be read.
@@ -369,8 +361,8 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let clipboard = self.tend_clipboard_reads(event_loop);
-        let documents = self.wake_documents();
-        event_loop.set_control_flow(match clipboard.into_iter().chain(documents).min() {
+        let windows = self.wake_windows();
+        event_loop.set_control_flow(match clipboard.into_iter().chain(windows).min() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
