@@ -4,43 +4,20 @@
 //! editor screen. It is made as the user escapes, from where they were
 //! looking, and holds still while the terminal goes on.
 
-use std::rc::Rc;
-
-use rho_gui_editor::{SpanStyle, StyledSpan, SyntaxHighlighter};
+use rho_gui_editor::{Rope, SpanStyle, StyledSpan};
 use rho_terminal::protocol::{TermCellFlags, WireScreen};
 use rho_terminal::reading::{CellPaint, Reading};
 
 use crate::theme::TerminalColors;
 
-/// The terminal's colours over the copy, line by line.
-#[derive(Clone)]
-pub(crate) struct Painted {
-    lines: Rc<Vec<Vec<StyledSpan>>>,
-}
-
-impl SyntaxHighlighter for Painted {
-    /// The line the editor is on.
-    type State = usize;
-
-    fn initial_state(&self) -> usize {
-        0
-    }
-
-    fn highlight_line(&mut self, _line: &str, line: &mut usize, spans: &mut Vec<StyledSpan>) {
-        if let Some(painted) = self.lines.get(*line) {
-            spans.extend(painted.iter().cloned());
-        }
-        *line += 1;
-    }
-}
-
 /// The copy of a screen, made away from the window's thread: it is the
 /// whole scrollback.
 pub(crate) struct ReaderCopy {
-    pub text: String,
+    pub text: Rope,
     /// Where the caret starts: the line that was at the top of the view.
     pub at: usize,
-    lines: Vec<Vec<StyledSpan>>,
+    /// The terminal's colours over the copy, line by line.
+    pub lines: Vec<Vec<StyledSpan>>,
 }
 
 impl ReaderCopy {
@@ -50,28 +27,14 @@ impl ReaderCopy {
         let lines = painted_lines(&reading, colors);
         Self {
             at: line_start(&reading.text, reading.row),
-            text: reading.text,
+            text: Rope::from(reading.text),
             lines,
-        }
-    }
-
-    /// Its colours, for the editor.
-    pub(crate) fn painted(&mut self) -> Painted {
-        Painted {
-            lines: Rc::new(std::mem::take(&mut self.lines)),
         }
     }
 }
 
 /// Where each paint of `reading` runs, as spans within its lines. Runs
 /// in the default colours are left to the editor's own.
-#[cfg(test)]
-fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
-    Painted {
-        lines: Rc::new(painted_lines(reading, colors)),
-    }
-}
-
 fn painted_lines(reading: &Reading, colors: &TerminalColors) -> Vec<Vec<StyledSpan>> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(reading.text.match_indices('\n').map(|(at, _)| at + 1))
@@ -171,9 +134,9 @@ mod tests {
             ]),
         };
         let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
-        let painted = painted(&reading, colors);
+        let lines = painted_lines(&reading, colors);
         let ranges = |line: usize| -> Vec<_> {
-            painted.lines[line]
+            lines[line]
                 .iter()
                 .map(|span| span.range.clone())
                 .collect()
@@ -183,10 +146,10 @@ mod tests {
         assert_eq!(ranges(1), vec![2..4]);
         assert_eq!(ranges(2), vec![0..1]);
         assert_eq!(
-            painted.lines[0][0].style.foreground,
+            lines[0][0].style.foreground,
             Some(colors.fg(TermColor::Indexed(1)))
         );
-        assert!(painted.lines[2][0].style.bold && painted.lines[2][0].style.foreground.is_none());
+        assert!(lines[2][0].style.bold && lines[2][0].style.foreground.is_none());
     }
 
     #[test]

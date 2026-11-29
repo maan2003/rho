@@ -18,7 +18,7 @@ use kurbo::{Affine, Point, Size, Vec2};
 use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
-    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
+    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, StyledSpan, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -124,9 +124,9 @@ impl Core {
         self.look = Some(look);
     }
 
-    pub(crate) fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+    pub(crate) fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
         self.own_highlighter = true;
-        self.editor.set_highlighter(highlighter);
+        self.editor.set_line_spans(spans);
     }
 
     /// Whether the element holds the DOM focus.
