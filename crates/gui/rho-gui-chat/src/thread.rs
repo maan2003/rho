@@ -684,8 +684,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         // With the point on the draft, the draft is a text in `NOR` as
         // rho-gui's one editor was: its Helix keys are the editor's. Only
         // the keys that leave it are the reader's: `j` down off its last
-        // line or `k` up off its first, `gg` and `G`, and what the editor does not take, such as
-        // `ctrl-d` and the window's keys.
+        // line or `k` up off its first, `gg` and `G`, and what the editor does
+        // not take, such as `ctrl-d` and the window's keys.
         if reader.point().is_none() && !reader.goto_pending() && !ctrl && !alt {
             let on_first_line = || !editor.text()[..editor.caret()].contains('\n');
             let on_last_line = || !editor.text()[editor.caret()..].contains('\n');
@@ -1101,8 +1101,16 @@ fn MessageView(
             class,
             onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
             // Its words drawn again, such as a quote opened: the point
-            // and the matches go on the text as it is now.
-            onresize: move |_| reader.redraw(),
+            // and the matches go on the text as it is now. Grown above a
+            // scrolled window, as an island reporting its height, it
+            // leaves the window on what it showed (`chat.new messages
+            // land below the draft`).
+            onresize: move |_| {
+                reader.redraw();
+                if !reader.at_top() {
+                    reader.hold();
+                }
+            },
             if let Some(voice) = &shown.voice {
                 div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
