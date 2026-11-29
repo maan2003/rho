@@ -450,7 +450,34 @@ impl Model {
                 crate::cache::write_rows(agent, heard);
                 read_ended(host, agent, inspection, true)
             }
+            AgentFrame::Closed => self.closed(host),
         }
+    }
+
+    /// A host's stream ended: each read on it ends where it stood, so its
+    /// transcript is what the copy holds, and is read again when the
+    /// stream opens again.
+    fn closed(&mut self, host: HostId) -> Vec<ModelEvent> {
+        let slot = self.hosts.get_mut(&host).expect("the host is here");
+        slot.open = false;
+        let reading = slot
+            .agents
+            .iter()
+            .filter(|(_, rows)| matches!(rows, AgentRows::Reading { .. }))
+            .map(|(agent, _)| *agent)
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        for agent in reading {
+            let Some(AgentRows::Reading {
+                heard, inspection, ..
+            }) = slot.agents.insert(agent, AgentRows::Unread)
+            else {
+                unreachable!("the agent is being read");
+            };
+            crate::cache::write_rows(agent, heard);
+            out.extend(read_ended(host, agent, inspection, true));
+        }
+        out
     }
 
     /// A page of a followed agent's log, to disk. The read's end hands the
@@ -1159,6 +1186,62 @@ mod tests {
             opened(&out),
             [agent(1), agent(2)],
             "the window let go of them when the copy started over"
+        );
+    }
+
+    /// A host that drops in the middle of a read ends it: the transcript
+    /// is read through as far as the copy goes, so its screen lands, and
+    /// the agent is read again when the host is back.
+    #[test]
+    fn a_dropped_host_ends_its_reads_so_the_view_lands() {
+        let mut model = model();
+        let (stream, commands) = AgentStream::new(HOST, futures_mpsc::unbounded().0);
+        model.command(ModelCommand::HostCommands {
+            host: HOST,
+            commands,
+        });
+        model.ingest(HOST, hello());
+        model.ingest(HOST, directory(&[(agent(1), workset(1))]));
+        let mut transcripts = crate::transcripts::Transcripts::default();
+        let scope = crate::transcripts::Scope::Agent(agent(1));
+        transcripts.show(scope, agent(1), vec![agent(1)]);
+        let hand_up = |transcripts: &mut crate::transcripts::Transcripts, out: Vec<ModelEvent>| {
+            for event in out {
+                match event.msg {
+                    ModelMsg::Opened {
+                        agent_id,
+                        fold,
+                        reading,
+                    } => {
+                        transcripts.seed(agent_id, fold, reading);
+                    }
+                    ModelMsg::Read {
+                        agent_id,
+                        fold: Some(fold),
+                        ..
+                    } => {
+                        transcripts.reread(agent_id, fold);
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let out = model.command(ModelCommand::Follow(BTreeSet::from([agent(1)])));
+        hand_up(&mut transcripts, out);
+        assert!(!transcripts.read_through(&scope), "its log is being read");
+
+        let out = model.ingest(HOST, AgentFrame::Closed);
+        hand_up(&mut transcripts, out);
+        assert!(
+            transcripts.read_through(&scope),
+            "the read ended with the stream"
+        );
+
+        said(&stream);
+        model.ingest(HOST, hello());
+        assert!(
+            said(&stream).contains(&format!("ReadLog {} 0 #1", agent(1).encoded())),
+            "read again once the host is back"
         );
     }
 
