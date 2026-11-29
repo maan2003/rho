@@ -87,9 +87,6 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
     frame.publish(Dealt(desk.hand));
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
-    // The whole ranked hand, the focus not applied: `Places` lists what
-    // waits with its card words.
-    frame.publish(desk.hand);
     spawn(desk.rank());
     Rc::new(DeskSystem { desk })
 }

@@ -18,13 +18,13 @@ use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::ThreadWork;
 use rho_dealer::Card;
-use rho_dealer::rank::{CardKind, Hand};
+use rho_dealer::rank::CardKind;
 use rho_places::places::{Choice, LISTED, Listing, Matched, Place, PlaceState};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
 use crate::system::{Found, FoundText, Project, SearchPoint};
-use crate::{Address, Answer, DESK, Frame, Prompt};
+use crate::{Address, Answer, DESK, Dealt, Frame, Prompt};
 
 /// What `Places` holds while it is open.
 struct Open {
@@ -312,8 +312,8 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         }
     }
     let hand = frame
-        .published::<Signal<Hand>>()
-        .map(|hand| hand.read().clone())
+        .published::<Dealt>()
+        .map(|Dealt(hand)| hand.read().clone())
         .unwrap_or_default();
     for card in &hand.cards {
         if in_scope(&card.address) && known.insert(card.address.clone()) {
