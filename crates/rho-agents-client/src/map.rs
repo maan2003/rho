@@ -33,9 +33,8 @@
 //! walks every agent asking what it is called. It answers what the user
 //! typed in the minibuffer, once per completion, and it is honest to say
 //! so here rather than to index it before anything is slow.
-//! `workset_agents` (and `workset_lead`, `scope_agents`, which read it)
-//! walks the map too: a workset's agents are asked for by the screens that
-//! show that workset, once per change, and an index waits until it is slow.
+//! - `workset_agents`, `workset_lead` — the workset's agents, in the order they
+//!   started; a transcript asks on every step it heads.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +172,10 @@ pub struct AgentMap {
     /// than walking every agent asking where it came from.
     by_host: BTreeMap<HostId, BTreeSet<AgentId>>,
     agent_hosts: BTreeMap<AgentId, HostId>,
+    /// Workset → its agents, the one it started with first. A transcript
+    /// names an agent by its workset on every step it heads.
+    by_workset: BTreeMap<rho_agent_types::WorksetId, BTreeSet<(rho_agent_types::UnixMs, AgentId)>>,
+    agent_worksets: BTreeMap<AgentId, (rho_agent_types::WorksetId, rho_agent_types::UnixMs)>,
     /// Parent → children, in agent-id order. `agent_subtree` runs on every
     /// dashboard row every frame, so it must not scan the map per call.
     children: BTreeMap<AgentId, Vec<AgentId>>,
@@ -433,6 +436,17 @@ impl AgentMap {
             .or_insert(rho_agent_types::UnixMs(0));
         *active = (*active).max(last_active);
 
+        let workset = (identity.entry.workset, identity.entry.created_at);
+        if let Some(was) = self.agent_worksets.insert(agent_id, workset)
+            && was != workset
+        {
+            self.unindex_workset(agent_id, was);
+        }
+        self.by_workset
+            .entry(workset.0)
+            .or_default()
+            .insert((workset.1, agent_id));
+
         let was = self.indexed_as.get(&agent_id).copied();
         let moved_host = self.agent_hosts.insert(agent_id, host) != Some(host);
         if moved_host {
@@ -489,6 +503,9 @@ impl AgentMap {
 
     /// Everything an agent is in, dropped: for one that has departed.
     fn unindex_agent(&mut self, agent_id: AgentId) {
+        if let Some(was) = self.agent_worksets.remove(&agent_id) {
+            self.unindex_workset(agent_id, was);
+        }
         if let Some(host) = self.agent_hosts.remove(&agent_id)
             && let Some(agents) = self.by_host.get_mut(&host)
         {
@@ -507,6 +524,19 @@ impl AgentMap {
         if let Some(key) = self.order_keys.remove(&agent_id) {
             self.order.remove(&key);
             self.visible.remove(&(key, agent_id));
+        }
+    }
+
+    fn unindex_workset(
+        &mut self,
+        agent_id: AgentId,
+        (workset, created_at): (rho_agent_types::WorksetId, rho_agent_types::UnixMs),
+    ) {
+        if let Some(agents) = self.by_workset.get_mut(&workset) {
+            agents.remove(&(created_at, agent_id));
+            if agents.is_empty() {
+                self.by_workset.remove(&workset);
+            }
         }
     }
 
@@ -627,22 +657,18 @@ impl AgentMap {
     }
     /// The agents of a workset, the one it started with first.
     pub fn workset_agents(&self, workset: rho_agent_types::WorksetId) -> Vec<AgentId> {
-        let mut agents: Vec<_> = self
-            .agents
-            .keys()
-            .filter_map(|agent| Some((self.mirror.get(agent)?, *agent)))
-            .filter(|(mirrored, _)| mirrored.identity.entry.workset == workset)
-            .map(|(mirrored, agent)| (mirrored.identity.entry.created_at, agent))
-            .collect();
-        agents.sort();
-        agents.into_iter().map(|(_, agent)| agent).collect()
+        self.by_workset
+            .get(&workset)
+            .map(|agents| agents.iter().map(|(_, agent)| *agent).collect())
+            .unwrap_or_default()
     }
 
     /// The agent the agent's workset is named after: the one it started
     /// with.
     pub fn workset_lead(&self, agent_id: AgentId) -> Option<AgentId> {
-        let workset = self.agent_workset(agent_id)?;
-        self.workset_agents(workset).first().copied()
+        let (workset, _) = self.agent_worksets.get(&agent_id)?;
+        let (_, lead) = self.by_workset.get(workset)?.first()?;
+        Some(*lead)
     }
 
     /// The agent a scope's transcript is headed by, and every agent it
@@ -928,6 +954,32 @@ mod tests {
     }
 
     type Props = rho_agent_types::Props;
+
+    /// A workset's agents are in the order they started, not by id; its
+    /// lead is the first; an agent forgotten or in another workset is not
+    /// among them.
+    #[test]
+    fn a_workset_lists_its_agents_in_the_order_they_started() {
+        let mut map = AgentMap::default();
+        let mut elsewhere = named(4, None, 1);
+        elsewhere.identity.entry.workset = "ba9876543210".parse().unwrap();
+        map.told(vec![
+            named(1, None, 30),
+            named(2, None, 10),
+            named(3, None, 20),
+            elsewhere,
+        ]);
+        let workset = "0123456789ab".parse().unwrap();
+        assert_eq!(map.workset_agents(workset), [agent(2), agent(3), agent(1)]);
+        assert_eq!(map.workset_lead(agent(1)), Some(agent(2)));
+        assert_eq!(map.workset_lead(agent(4)), Some(agent(4)));
+
+        // Told again as it stands, an agent is not listed twice.
+        map.told(vec![named(3, None, 20)]);
+        map.forget_agents(&BTreeSet::from([agent(2)]));
+        assert_eq!(map.workset_agents(workset), [agent(3), agent(1)]);
+        assert_eq!(map.workset_lead(agent(1)), Some(agent(3)));
+    }
 
     #[test]
     fn runtime_status_is_live_and_disconnect_clears_it() {

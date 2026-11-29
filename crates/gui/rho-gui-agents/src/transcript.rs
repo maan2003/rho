@@ -53,6 +53,9 @@ struct Shown {
     marker: Option<(String, Tone)>,
     brief: Option<String>,
     steps: Vec<Step>,
+    /// The steps in runs of [`RUN`], from the first: a run is drawn as
+    /// one, and one whose steps did not move is the one drawn before.
+    runs: Vec<Rc<[Step]>>,
     /// Some call still runs, so its time counts up.
     running: bool,
     /// The work is in trouble: it opens on its last error.
@@ -77,11 +80,18 @@ struct Said<'a> {
     names: &'a Names<'a>,
     lead: rho_agent_types::AgentId,
     written: HashMap<(MessageId, Option<ChatSeq>), String>,
+    /// Each agent named once a pass: a workset heads hundreds of steps
+    /// with a handful of agents.
+    agents: std::cell::RefCell<HashMap<rho_agent_types::AgentId, String>>,
 }
 
 impl Captions for Said<'_> {
     fn agent(&self, agent: rho_agent_types::AgentId) -> String {
-        self.names.work_name(agent).agent()
+        self.agents
+            .borrow_mut()
+            .entry(agent)
+            .or_insert_with(|| self.names.work_name(agent).agent())
+            .clone()
     }
 
     fn delivery(&self, message: MessageId) -> Option<String> {
@@ -100,6 +110,7 @@ fn shown(
     scope: Scope,
     now_ms: u64,
     read: &mut lines::Read,
+    was: Option<&Shown>,
 ) -> Shown {
     let map = names.map;
     let agents = model.agents.read();
@@ -115,6 +126,7 @@ fn shown(
             marker: None,
             brief: None,
             steps: Vec::new(),
+            runs: Vec::new(),
             running: false,
             trouble: false,
             read: false,
@@ -174,6 +186,7 @@ fn shown(
         names,
         lead,
         written,
+        agents: Default::default(),
     };
     let steps = read.steps(blocks, now_ms, &said);
     let running = steps.iter().any(|step| {
@@ -205,6 +218,7 @@ fn shown(
         context: heading.context,
         marker,
         brief: names.brief(lead),
+        runs: runs(&steps, was.map_or(&[], |was| &was.runs)),
         steps,
         running,
         trouble,
@@ -214,6 +228,23 @@ fn shown(
         lead: Some(lead),
         blocks: blocks.to_vec(),
     }
+}
+
+/// How many steps are drawn as one: a step that comes or changes draws its
+/// run again, not every step.
+const RUN: usize = 32;
+
+/// `steps` in runs of [`RUN`], each the run drawn before (`was`) where it
+/// holds the same steps.
+fn runs(steps: &[Step], was: &[Rc<[Step]>]) -> Vec<Rc<[Step]>> {
+    steps
+        .chunks(RUN)
+        .enumerate()
+        .map(|(at, run)| match was.get(at) {
+            Some(drawn) if **drawn == *run => drawn.clone(),
+            _ => Rc::from(run),
+        })
+        .collect()
 }
 
 /// `lab away` while the work's host is not online.
@@ -356,6 +387,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
+        let was = last.peek().clone();
         let shown = Rc::new(shown(
             model,
             &names,
@@ -363,6 +395,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             scope,
             rho_agents_client::now_ms(),
             &mut read.write(),
+            was.as_deref(),
         ));
         last.set(Some(shown.clone()));
         shown
@@ -524,6 +557,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     });
 
     let shown = shown.read().clone();
+    let first = mounting.first();
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
@@ -555,11 +589,12 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     if let Some(words) = &shown.waiting {
                         div { class: "agents-quiet", "{words}" }
                     }
-                    for (index, step) in shown.steps.iter().enumerate().skip(mounting.first()) {
-                        StepView {
-                            key: "{step.block}",
-                            step: step.clone(),
-                            after: index.checked_sub(1).map(|before| shown.steps[before].kind.clone()),
+                    for (at, run) in shown.runs.iter().enumerate().skip(first / RUN) {
+                        StepRun {
+                            key: "{at}",
+                            steps: Run(run.clone()),
+                            from: if at == first / RUN { first % RUN } else { 0 },
+                            before: (at * RUN).checked_sub(1).map(|before| shown.steps[before].kind.clone()),
                             reader: Reading(reader),
                             lead: shown.lead,
                         }
@@ -578,6 +613,43 @@ struct Reading(Reader);
 impl PartialEq for Reading {
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+/// A run of steps as a prop: the same run while it is the same `Rc`, as
+/// [`runs`] keeps one whose steps did not move.
+#[derive(Clone)]
+struct Run(Rc<[Step]>);
+
+impl PartialEq for Run {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A run of steps, from `from` on; `before` is the step before the run.
+#[component]
+fn StepRun(
+    steps: Run,
+    from: usize,
+    before: Option<Kind>,
+    reader: Reading,
+    lead: Option<AgentId>,
+) -> Element {
+    let steps = &steps.0;
+    rsx! {
+        for (at, step) in steps.iter().enumerate().skip(from) {
+            StepView {
+                key: "{step.block}",
+                step: step.clone(),
+                after: match at {
+                    0 => before.clone(),
+                    _ => Some(steps[at - 1].kind.clone()),
+                },
+                reader,
+                lead,
+            }
+        }
     }
 }
 
@@ -781,4 +853,35 @@ fn here_commands(
         .target(Target::Here(label))
         .here(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(block: usize, text: &str) -> Step {
+        Step {
+            block,
+            kind: Kind::Said,
+            head: "".into(),
+            body: lines::Body::Text(text.into()),
+        }
+    }
+
+    /// A run whose steps did not move is the same run, so it is not drawn
+    /// again; the run a step changed in, and a run that grew, are new.
+    #[test]
+    fn only_the_runs_that_moved_are_new() {
+        let mut steps: Vec<Step> = (0..2 * RUN + 3).map(|at| said(at, "x")).collect();
+        let first = runs(&steps, &[]);
+        assert_eq!(first.len(), 3);
+        steps[RUN + 1] = said(RUN + 1, "changed");
+        steps.push(said(2 * RUN + 3, "new"));
+        let again = runs(&steps, &first);
+        assert!(Rc::ptr_eq(&first[0], &again[0]), "untouched");
+        assert!(!Rc::ptr_eq(&first[1], &again[1]), "a step changed in it");
+        assert!(!Rc::ptr_eq(&first[2], &again[2]), "it grew");
+        assert_eq!(again[2].len(), 4);
+        assert_eq!(again.concat(), steps);
+    }
 }
