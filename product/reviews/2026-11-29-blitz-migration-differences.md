@@ -37,7 +37,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end; rho-gui moved to the draft's start and ran the key there. With the point on the draft, every Normal key is the draft editor's own Helix key, as in rho-gui's one editor. Only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`/`ctrl-d` and the window's keys act on the thread. — deliberate design (the from-a-message half)
 - `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
 - A long thread mounts its newest 24 messages first, then 48 a frame. `G`, `g`, `/`, `?`, `n`, `N`, `*` and jumps from Places or back mount the rest first. — deliberate design (open-time speed)
-- Long messages are not laid out as a strip of columns (the strip is off). — deliberate design
+- A message taller than twenty rows reads as a strip of columns that scrolls sideways with the point; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
 - `ctrl-e`/`ctrl-y`, `ctrl-f`/`ctrl-b` and `zt`/`zz`/`zb` keep the point flush with the window's edge, as the reader's `j`/`k` already did; rho-gui kept Zed's 3-line scroll margin. — deliberate design
 
 ### Message body and links (Thread, Transcript)
@@ -63,6 +63,18 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Editor (notes, composer, shell line, terminal NOR)
 - `ctrl-d`/`ctrl-u` move the caret half the editor's height and the view follows, rather than scrolling the view by half a page. Only editors that scroll take them. — deliberate design
+- `j`/`k` and `gj`/`gk` both move by display rows, as `j`/`k` already did. — deliberate design
+- `+`, `enter` and `ctrl-m` don't land on an empty last line after a trailing newline. — deliberate design
+- `|` past the line's end goes to the line's last letter. — deliberate design
+- In editors as tall as their text, which don't scroll themselves, `H`, `M`, `L` and `gt`, `gc`, `gb` pass through, like `zz`/`zt`/`zb`. — deliberate design
+- `gq` rewraps only at whitespace, keeps no comment or list prefix, and takes only an object; a motion after `gq` cancels it. — deliberate design
+- These keys are not bound, because gui1 bound them but they did nothing there (checked in vendor/zed). — deliberate design
+  - `ctrl-o`, `ctrl-i`, `ctrl-s`: pane and workspace actions, and gui1 had no pane.
+  - `z enter`, `z .`, `z -`: `workspace::SendKeystrokes`, which only a workspace handles.
+  - `g .`, `g v`: vim marks, which return none without a workspace.
+  - `g f`: `OpenSelectedFilename` returns early without a workspace.
+  - `Z Z`, `Z Q`: `pane::CloseActiveItem`.
+  - `ctrl-g`: `vim::ShowLocation`, whose status label gui1 never drew.
 
 ## Open gaps
 
@@ -98,7 +110,6 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - Deal: should `undo` open the card it brings back, or leave the user where they are? (deal.md)
 - Usage: should a host's failed answer go to the echo line, or into the chart's words? (usage.md)
 - Thread, Mock: the pick key is `g f`, because `f` already finds a letter when reading, and labels go only on mock controls, not the thread's links. Keep `f` and the links in the rule, or take the built behaviour? (chat.md `concept Mock`)
-- Thread: should long messages be laid out as a strip of columns? (chat.md)
 - Notes: `unsnooze note` exists only in code. Keep it beside `space d`, or drop it? `space s` on a note with no text yet is refused (`the note is empty`), where gpui set a reminder no card could carry; is that right? (notes.md `concept Note`)
 - Agents: window.md lists Terminal and Desktop as screens that are not cards, but rho-gui let them take the verdicts of the card the user stepped down from, as a Transcript does. Which holds? (agents.md)
 - Browser: a tab the site closes also closes its page, as in rho-gui. Should the page stay instead and say its tab went? (browser.md)

@@ -9,11 +9,11 @@ use floem_editor_core::{
     register::{Clipboard, Register, RegisterData},
     selection::{SelRegion, Selection},
     word::WordCursor,
-    xi_rope::{Rope, RopeDelta},
+    xi_rope::{Rope, RopeDelta, Transformer},
 };
 use kurbo::{Point, Rect, Size, Vec2};
 
-use crate::highlight::{HighlightCache, SyntaxHighlighter};
+use crate::highlight::{HighlightCache, LineSpans, StyledSpan, SyntaxHighlighter};
 use crate::layout::{LayoutConfig, LineCache, Metrics, caret_point, col_at_point};
 use crate::{
     CaretShape, EditorInput, EditorStyle, ImeInput, Key, KeyInput, Modifiers, PointerButton,
@@ -155,6 +155,8 @@ pub struct CodeEditor {
     /// The caret was to be brought into view before the editor had a size:
     /// the first use with one does it, unless a scroll came first.
     reveal_caret: bool,
+    /// The host's byte offsets ([`CodeEditor::set_marks`]), moved with every edit
+    marks: Vec<usize>,
 }
 
 impl CodeEditor {
@@ -181,6 +183,7 @@ impl CodeEditor {
             caret_shape: CaretShape::Bar,
             caret_visible: true,
             reveal_caret: false,
+            marks: Vec::new(),
         }
     }
 
@@ -194,12 +197,36 @@ impl CodeEditor {
 
     /// Replaces the whole text, clearing the undo history and selection
     pub fn set_text(&mut self, text: &str) {
+        self.set_rope(Rope::from(text));
+    }
+
+    /// [`Self::set_text`] with a text already in a rope, which can be built on another thread
+    pub fn set_rope(&mut self, text: Rope) {
         self.buffer = Buffer::new(text);
         self.cursor = Cursor::origin(false);
         self.cache.reset(self.buffer.num_lines());
         self.scroll = Vec2::ZERO;
         self.preedit = None;
         self.drag = None;
+        let len = self.buffer.len();
+        for mark in &mut self.marks {
+            *mark = (*mark).min(len);
+        }
+    }
+
+    /// The offsets [`CodeEditor::set_marks`] kept, each moved by the edits since
+    pub fn marks(&self) -> &[usize] {
+        &self.marks
+    }
+
+    /// Keeps byte offsets in the text for the host, as editors keep positions that outlive
+    /// a selection (a list of where edits were, say). Each edit moves them with the text
+    /// around them: text written at a mark goes after it, and a mark in text taken away goes
+    /// to where that text was. Replacing the whole text clamps them to its end. Offsets past
+    /// the end are clamped to it.
+    pub fn set_marks(&mut self, marks: Vec<usize>) {
+        let len = self.buffer.len();
+        self.marks = marks.into_iter().map(|mark| mark.min(len)).collect();
     }
 
     pub fn style(&self) -> &EditorStyle {
@@ -216,6 +243,15 @@ impl CodeEditor {
         let highlights = HighlightCache::new(highlighter, num_lines);
         self.cache
             .set_highlights(Some(Box::new(highlights)), num_lines);
+    }
+
+    /// Styles each line with the spans given for it, `spans[n]` being line `n`'s, in place of a
+    /// highlighter: for text whose look comes with it, such as a terminal's colours. An edit drops
+    /// the spans of the lines it touches, and [`Self::set_text`] drops them all.
+    pub fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
+        let num_lines = self.buffer.num_lines();
+        self.cache
+            .set_highlights(Some(Box::new(LineSpans::new(spans, num_lines))), num_lines);
     }
 
     /// Stops highlighting the text
@@ -677,8 +713,12 @@ impl CodeEditor {
         resp: &mut EditorResponse,
     ) {
         let num_lines = self.buffer.num_lines();
-        for (_, _, inval) in deltas {
+        for (_, delta, inval) in deltas {
             self.cache.invalidate(inval, num_lines);
+            let mut moved = Transformer::new(delta);
+            for mark in &mut self.marks {
+                *mark = moved.transform(*mark, false);
+            }
         }
         if !deltas.is_empty() {
             // Earlier selections refer to offsets in the old text

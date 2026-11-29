@@ -604,6 +604,38 @@ fn highlighting_restyles_cached_lines_after_an_edit_above() {
     assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![plain]);
 }
 
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn line_spans_style_their_lines_and_outlast_a_new_layout() {
+    use crate::highlight::tests::COMMENT;
+    let (mut editor, mut cx) = editor("a\nb\nc");
+    let comment = COMMENT.foreground.unwrap();
+    editor.set_line_spans(vec![
+        vec![],
+        vec![],
+        vec![StyledSpan {
+            range: 0..1,
+            style: COMMENT,
+        }],
+    ]);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    let plain = editor.theme().foreground;
+    assert_eq!(line_colors(&mut editor, &mut cx, 1), vec![plain]);
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![comment]);
+
+    // A new font size lays every line out again; the spans stay
+    editor.set_style(crate::EditorStyle {
+        font_size: editor.style().font_size * 2.0,
+        ..editor.style().clone()
+    });
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![comment]);
+
+    editor.set_text("a\nb\nc");
+    assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![plain]);
+}
+
 /// An editor with soft wrapping, sized so a line wraps after about `columns` characters
 fn wrapping_editor(text: &str, columns: f64) -> (CodeEditor, TextContext) {
     let (mut editor, mut cx) = editor(text);
@@ -1202,4 +1234,42 @@ fn undo_brings_back_the_primary_selection_it_held() {
     assert_eq!(editor.text(), "a\nb\nc");
     assert_eq!(editor.selections(), vec![(0, 0), (2, 2), (4, 4)]);
     assert_eq!(editor.primary(), 0);
+}
+
+#[test]
+fn marks_move_with_the_text_around_them() {
+    let (mut editor, mut cx) = editor("one two\nthree");
+    editor.set_marks(vec![0, 4, 5, 8, 99]);
+    assert_eq!(editor.marks(), &[0, 4, 5, 8, 13], "past the end: clamped");
+    // Written at a mark: after it. Taken away round one: to where it was.
+    editor.replace(&mut cx, &[(4..4, "2 "), (5..7, ""), (8..9, "T")]);
+    assert_eq!(editor.text(), "one 2 t\nThree");
+    assert_eq!(editor.marks(), &[0, 4, 7, 8, 13]);
+    // Typing and undo move them too.
+    editor.select(&mut cx, 0, 0);
+    type_text(&mut editor, &mut cx, "ab");
+    assert_eq!(editor.marks(), &[0, 6, 9, 10, 15]);
+    editor.run(&mut cx, crate::Command::Edit(crate::EditCommand::Undo));
+    assert_eq!(editor.marks(), &[0, 4, 7, 8, 13]);
+    editor.set_text("x");
+    assert_eq!(editor.marks(), &[0, 1, 1, 1, 1]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts")]
+fn an_italic_style_slants_every_line() {
+    let mut cx = TextContext::new();
+    let mut slant = |italic: bool| {
+        let (mut editor, _) = editor("abc\ndef");
+        editor.set_style(crate::EditorStyle {
+            italic,
+            ..Default::default()
+        });
+        editor.caret_rect(&mut cx);
+        let layout = editor.cache.line(&mut cx, &editor.buffer, 1);
+        let run = layout.lines().next().unwrap().runs().next().unwrap();
+        (run.font().data.id(), run.font().index, run.synthesis().skew())
+    };
+    // An italic face, or the upright one skewed.
+    assert_ne!(slant(true), slant(false));
 }

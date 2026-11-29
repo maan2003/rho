@@ -288,15 +288,15 @@ pub fn TerminalPlace(
         copies.set(copy);
         let copies = copies.clone();
         spawn(async move {
-            let Ok(mut made) = made.await else {
+            let Ok(made) = made.await else {
                 return;
             };
             if copies.get() != copy {
                 return;
             }
             let mut editor = editor;
-            editor.set_text(&made.text);
-            editor.set_highlighter(made.painted());
+            editor.set_rope(made.text);
+            editor.set_line_spans(made.lines);
             editor.select(made.at, made.at);
         });
     });

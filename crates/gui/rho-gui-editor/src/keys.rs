@@ -10,7 +10,7 @@ use blitz_traits::events::BlitzPasteEvent;
 use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
 use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Movement};
-use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
+use rho_gui_motion::{Find, Indent, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::registers::{Kept, Register};
@@ -87,6 +87,8 @@ pub(crate) struct Keys {
     register: Option<Register>,
     /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
     found: Option<(Find, char)>,
+    /// Where the edits were, for `g;` and `g,`.
+    changes: changes::ChangeList,
 }
 
 /// A request for the clipboard the editor waits on: `ctrl-v` typing it at
@@ -228,6 +230,13 @@ enum Motion {
     WordEndBack {
         big: bool,
     },
+    /// `]-`, `]+`, `]=` (`forward`) and `[`'s: the next line indented
+    /// less, more or as much as the point's, a count of times.
+    Indent {
+        indent: Indent,
+        forward: bool,
+        count: usize,
+    },
 }
 
 /// What a key asks of the editor.
@@ -254,6 +263,9 @@ enum Act {
     Collapse,
     /// `alt-;`: the anchor and the head change places.
     Flip,
+    /// `g;` (`older`) and `g,`: a point at each head an edit a count
+    /// older or newer in the change list left.
+    GoToChange { older: bool, count: usize },
     /// `v`.
     Extend,
     /// `escape` while extending.
@@ -375,6 +387,7 @@ impl Act {
             | Act::Line(_)
             | Act::Collapse
             | Act::Flip
+            | Act::GoToChange { .. }
             | Act::Extend
             | Act::Yank(_)
             | Act::StopExtending
@@ -465,6 +478,10 @@ fn act_with(
             (Pending::Goto, Some("t"), _) if scrolls => Act::Window(View::Top, count),
             (Pending::Goto, Some("c"), _) if scrolls => Act::Window(View::Center, count),
             (Pending::Goto, Some("b"), _) if scrolls => Act::Window(View::Bottom, count),
+            (Pending::Goto, Some(c @ (";" | ",")), _) => Act::GoToChange {
+                older: c == ";",
+                count,
+            },
             (Pending::Goto, Some("j"), _) => Act::Move(Motion::Down, count),
             (Pending::Goto, Some("k"), _) => Act::Move(Motion::Up, count),
             (Pending::Goto, Some("q"), _) if !read_only => {
@@ -511,6 +528,21 @@ fn act_with(
                 below: forward,
                 count,
             },
+            (Pending::Next { forward }, Some(c @ ("-" | "+" | "=")), _) => {
+                let indent = match c {
+                    "-" => Indent::Lesser,
+                    "+" => Indent::Greater,
+                    _ => Indent::Same,
+                };
+                Act::Move(
+                    Motion::Indent {
+                        indent,
+                        forward,
+                        count,
+                    },
+                    1,
+                )
+            }
             (Pending::Next { forward }, Some(c), _) => match Object::of(c) {
                 Some(object) => Act::Move(Motion::NextObject { object, forward }, 1),
                 None => Act::Wait,
@@ -870,11 +902,39 @@ impl Core {
             }
             act => self.act(act, extending),
         };
+        if changed {
+            self.edited(false);
+        }
         let answer = match insert {
             true => NormalKey::Insert,
             false => NormalKey::Handled,
         };
         (answer, changed)
+    }
+
+    /// After an edit, the heads to the change list: in `NOR` each
+    /// selection's head, and `writing` the letter before each caret (or
+    /// the caret at a line's start), as Zed's vim noted them. It reads the
+    /// rope alone: writing in a long text stays cheap.
+    pub(crate) fn edited(&mut self, writing: bool) {
+        let rope = self.editor.rope();
+        let heads = self
+            .editor
+            .selections()
+            .into_iter()
+            .map(|(anchor, caret)| {
+                // As `from_region`: a selection's head is its last letter.
+                let head = match anchor < caret {
+                    true => rope.prev_codepoint_offset(caret).unwrap_or(anchor),
+                    false => caret,
+                };
+                match rope.prev_codepoint_offset(head) {
+                    Some(before) if writing && rope.byte_at(before) != b'\n' => before,
+                    _ => head,
+                }
+            })
+            .collect();
+        self.keys.changes.push(&mut self.editor, heads);
     }
 
     /// Keeps the letters each selection takes in `register`, a piece
@@ -968,6 +1028,9 @@ impl Core {
                 .editor
                 .handle_input(&mut self.cx, EditorInput::Paste(text.clone())),
         };
+        if response.text_changed {
+            self.edited(put.is_none());
+        }
         self.answered(&response);
     }
 
@@ -1452,6 +1515,18 @@ impl Core {
                     View::Bottom => top + line_height - self.size.height,
                 };
                 self.editor.set_scroll_offset(offset);
+                (false, false)
+            }
+            Act::GoToChange { older, count } => {
+                if let Some(heads) = self.keys.changes.go(&self.editor, older, count) {
+                    let last = text.previous(text.len()).unwrap_or(0);
+                    let points: Vec<_> = heads
+                        .iter()
+                        .map(|&head| Selection::point(head.min(last)))
+                        .collect();
+                    let primary = points.len() - 1;
+                    self.set_selections(&text, &points, primary);
+                }
                 (false, false)
             }
             Act::Window(view, count) => {
@@ -2006,9 +2081,15 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::LastLetter(count) => point(m::last_letter(text, head, count)),
         Motion::Percent(percent) => point(m::percent(text, head, percent)),
         Motion::WordEndBack { big } => point(m::previous_word_end(text, head, big)),
+        Motion::Indent {
+            indent,
+            forward,
+            count,
+        } => point(m::indent_line(text, head, count, forward, indent)),
     }
 }
 
+mod changes;
 mod number;
 mod rewrap;
 #[cfg(test)]

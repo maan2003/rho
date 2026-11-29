@@ -4,7 +4,11 @@
 
 use std::sync::Arc;
 
-use blitz_dom::{DocumentConfig, ScrollBehavior, ScrollLogicalPosition};
+use anyrender::Scene;
+use anyrender::recording::RenderCommand;
+use blitz_paint::paint_scene;
+
+use blitz_dom::{BoundingRect, DocumentConfig, ScrollBehavior, ScrollLogicalPosition};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -299,4 +303,106 @@ fn a_shrink_to_fit_multicol_is_as_wide_as_its_columns_of_content() {
     let doc = doc_with("", body, false);
     let (_, _, width, height) = rect(&doc, "#mc");
     assert_eq!((width, height), (220.0, 40.0));
+}
+
+#[test]
+fn a_rect_in_a_paragraph_shows_in_the_column_box_of_its_line() {
+    // Five 20px lines in one paragraph, in columns 50px high: lines 1-2 |
+    // 3 | 4-5, as in `text_directly_in_a_multicol_is_laid_out_in_columns`.
+    let line = "<span style='display: inline-block; vertical-align: top; width: 190px; height: 20px'></span>";
+    let html = format!(
+        "<!DOCTYPE html><html><head><style>body {{ margin: 0 }}</style></head><body>\
+         <div style='width: 420px; height: 50px; column-width: 200px; column-gap: 20px; \
+         line-height: 20px; font-size: 10px'><p id=p style='margin: 0; padding-left: 3px'>{}</p>\
+         </div></body></html>",
+        line.repeat(5)
+    );
+    let mut doc = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(600, 400, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    let p = id(&doc, "#p");
+    let at = |top: f64| {
+        let r = doc
+            .get_client_rect_in(
+                p,
+                BoundingRect {
+                    x: 3.0,
+                    y: top,
+                    width: 10.0,
+                    height: 20.0,
+                },
+            )
+            .unwrap();
+        (r.x, r.y, r.width, r.height)
+    };
+    assert_eq!(at(0.0), (3.0, 0.0, 10.0, 20.0));
+    assert_eq!(at(20.0), (3.0, 20.0, 10.0, 20.0));
+    // Line 3 is at the top of the second column, lines 4 and 5 of the third.
+    assert_eq!(at(40.0), (223.0, 0.0, 10.0, 20.0));
+    assert_eq!(at(80.0), (443.0, 20.0, 10.0, 20.0));
+}
+
+#[test]
+fn later_columns_scrolled_into_view_are_painted() {
+    // One 200px column a page: the container's own box is the first column
+    // only, and with the strip scrolled to the third column it is out of
+    // view while its third and fourth columns show.
+    let mut doc = doc_with(
+        "",
+        &format!("<div class=mc style='width: 200px'>{}</div>", blocks(8)),
+        false,
+    );
+    let strip = id(&doc, "#strip");
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_to(strip, 440.0, 0.0, ScrollBehavior::Instant);
+    doc.resolve(0.0);
+    let mut scene = Scene::default();
+    paint_scene(&mut scene, &mut doc, 1.0, 600, 400, 0, 0);
+    let drawn: Vec<f64> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) => {
+                let x = run.glyphs.first()?.x as f64;
+                let [a, _, _, _, e, _] = run.transform.as_coeffs();
+                Some(a * x + e)
+            }
+            _ => None,
+        })
+        .filter(|x| (0.0..420.0).contains(x))
+        .collect();
+    // The third column's blocks at 0, the fourth's at 220. (A line at a
+    // column's edge may be drawn for both column boxes, clipped by each.)
+    assert!(drawn.iter().any(|x| *x < 200.0), "{drawn:?}");
+    assert!(drawn.iter().any(|x| *x >= 220.0), "{drawn:?}");
+}
+
+#[test]
+fn a_spanner_lifted_to_the_page_top_leaves_a_margin_between_its_neighbours() {
+    // 20px blocks 10px apart, and a spanner between b1 and b2: it goes to
+    // the top of the page, across both columns, and the first column shows
+    // b0, b1 and then b2 a margin below b1, as without the spanner, not
+    // touching it (nor the spanner's two margins apart).
+    let mut doc = doc_with(
+        "",
+        "<div class=mc style='height: 200px'>\
+         <div id=b0 style='height: 20px; margin: 10px 0'></div>\
+         <div id=b1 style='height: 20px; margin: 10px 0'></div>\
+         <div id=spanner style='column-span: all; height: 30px; margin: 10px 0'></div>\
+         <div id=b2 style='height: 20px; margin: 10px 0'></div>\
+         </div>",
+        false,
+    );
+    doc.resolve(0.0);
+    let (b1_x, b1_y, _, b1_h) = rect(&doc, "#b1");
+    let (b2_x, b2_y, _, _) = rect(&doc, "#b2");
+    let (_, spanner_y, _, _) = rect(&doc, "#spanner");
+    assert!(spanner_y < b1_y, "the spanner is at the page top");
+    assert_eq!(b2_x, b1_x, "b2 is in b1's column");
+    assert_eq!(b2_y - (b1_y + b1_h), 10.0);
 }
