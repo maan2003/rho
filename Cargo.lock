@@ -11474,6 +11474,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -11483,6 +11484,7 @@ version = "0.1.0"
 dependencies = [
  "anyrender",
  "blitz-dom",
+ "blitz-html",
  "blitz-paint",
  "blitz-traits",
  "blitz-vibey-script",
