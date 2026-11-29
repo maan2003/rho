@@ -1,0 +1,108 @@
+# Review: Blitz migration — differences from rho-gui
+
+- **Date:** 2026-11-29
+- **Commit:** `367b3a7a9` (gui2)
+- **Compared against:** gpui rho-gui at `6041bc727^` (build `d08fbdfb0`), heavy-workday rig at 1280×832
+- **Sources:** the engineers who ported each screen (rla2, 893fq, jwff, ijzb, wu0, c7o1, gft5, 4sr5)
+
+Each item is one line: what differs, then why. The why is one of: bug fix, Blitz limit, safety, or deliberate design. Open gaps (gpui behaviour still missing) and items waiting on the user are in their own sections.
+
+## Deliberate differences
+
+### All screens
+- Text uses linear-light glyph blending, so its weight matches gpui's on Linux; macOS gets Safari's embolden. Before this, Blitz text was lighter and thinner. — bug fix
+- One-line text that overflows ends in `…` through CSS `text-overflow`, cut at the visible edge when the box scrolls. — bug fix
+- A title cut before the notch reads `checks on …` where rho-gui gave `checks on…`, because Blitz cuts after the space. — Blitz limit
+- The CPU renderer redraws the whole window each frame, on up to 8 threads. Key-to-frame is about 10–15 ms for j/k, typing and prompts, and 50–70 ms to open a 320-message thread (8 cores, 2560×1664). The GPU renderer is unmeasured. — Blitz limit
+
+### Window: title row, prompts, `:`
+- In `:`, words after any command that acts on what is here and takes no value name a place: the desk's mute, unmute, unsnooze and done, raw page and desktop, open transcript, and the agent commands. In gpui only the agent commands did this. — deliberate design (`Target::Here` in gui2)
+- A command run at a place it was typed with sees that place as its own card, with no screen point. — deliberate design (gpui's `Subject::Own`)
+- While a Terminal is in view, the whole window (title row, status bar, prompt) is set in the terminal's monospace face. — deliberate design (window.md "A terminal's face")
+
+### Desk and Usage
+- A project's stops share one row keyed by the project's name, not its address, because a screen sees only the card's context. Two projects with the same name on one host would share a row. — deliberate design
+- A project's hidden `also` alias (`tide@lab`) comes from the host's name, because gui2 lists threads, not projects, in Places. — deliberate design
+- Usage day labels sit up to 1px off gpui's (801–809 px against 801–808 px). — Blitz limit
+
+### Hosts and projects
+- Approving or removing a device waits for the host and echoes `asking lab…` first. An answer that arrives while another prompt is open says to run it again. gpui echoed at once. — deliberate design
+- `set project mode` has no inline validator: an answer that is not a mode echoes `choose one or per idea` rather than blocking enter. — deliberate design
+
+### Thread
+- `r` and `enter` (where nothing opens) start writing at the end of the draft. In rho-gui, `r` was Helix replace and `enter` on plain text did nothing. — deliberate design
+- `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end. rho-gui moved to the draft's start and ran the key there. With the point on the draft, these keys and `u`/`U` run the draft editor's own Helix keys, as in rho-gui. — deliberate design (the draft keys were a bug fix, 73b14b3fa)
+- `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. There is no `search: n of m` echo. — deliberate design (gui2's reader)
+- A long thread mounts its newest 24 messages first, then 48 a frame. `G`, `g`, `/`, `?`, `n`, `N`, `*` and jumps from Places or back mount the rest first. — deliberate design (open-time speed)
+- Long messages are not laid out as a strip of columns (the strip is off). — deliberate design
+
+### Message body and links (Thread, Transcript)
+- Markdown is drawn as HTML with CSS. gpui showed the source in an editor buffer with the markup hidden. — Blitz limit
+- Raw HTML in a message shows as typed text. Links to `javascript:`, `vbscript:`, `file:` or `data:text` are dropped. — safety
+- An image shows as a link to its address, worded with its alt text, and is never loaded. — safety
+- A top-level ```` ```html ```` block runs in place as a sandboxed mock: no network, files, clipboard or links, and it is stopped after 2 s busy. gpui showed it as code. — deliberate design (chat.Mock)
+- Text wraps at an 80ch measure, a few letters wider than gpui's. — Blitz limit
+- Ordered-list numbers sit at a slightly different offset. — Blitz limit
+- A code fence keeps a blank row before and after it. — Blitz limit
+- Clicking a link opens it as a rho page through `open page`, as `enter` does. Nothing goes to the system browser or mail client. — safety
+- `enter` or a click on a link that is not http or https (`mailto:`, `tel:`, a bare `github.com/x`, `#fn-1`) echoes `nothing opens <link>`. gpui read `mailto:a@b.c` as `https://b.c`. — bug fix
+
+### Transcript
+- A step's wrapped rows hang at N·ch under a line with N leading spaces. Rho Font's space is narrower than `0`, so they sit about 1px per space right of gpui's. — Blitz limit (CSS has no unit for a space's width)
+
+### Raw places (Page, Terminal, Desktop)
+- A place restored at start opens in NOR, so keys typed after a restart reach no shell, desktop or site. Opening one by a command, a link or Places still opens INS. gpui restored them live in INS. — safety
+- A guest surface sits under a title row like any screen, not full-bleed from the top. — deliberate design (window.md, design.md)
+
+### Editor (notes, composer, shell line, terminal NOR)
+- `ctrl-d`/`ctrl-u` move the caret half the editor's height and the view follows, rather than scrolling the view by half a page. Only editors that scroll take them. — deliberate design
+
+## Open gaps
+
+### All screens
+- Right-to-left lines are clipped without `…`.
+
+### Window: title row, prompts, `:`
+- On a narrow window, a heading's context and marker run flush against the notch, not 12px before it. The shared Heading clips into its right padding.
+- `tab` in `:` always adds a space after the name. gpui added one only for a command that takes a value or a place.
+- If a command run at a typed place opens a prompt, that prompt's answer runs at the place in view. For the agent commands the result is the same, because the prompt holds its agents.
+
+### Desk and Usage
+- The desk's phone layout (two-line rows that keep their order) is not built; gui2 has no phone layout yet.
+- Opening the chart while a host is away echoes nothing. gpui echoed `gpu-box: not connected to an agent host`. (See usage.md under clarification needed.)
+
+### Thread
+- There is no `↳ N tangents` line under a message, so nothing opens a tangent from the thread. `fork thread` still starts one.
+- A message whose html island reports its height after a quick `G` can push the oldest message below the window.
+- `/` pressed right after `j`, before the reader has moved, searches the draft.
+- `enter` on a link whose target was dropped echoes `nothing opens this link`, but a click on it does nothing and says nothing.
+
+### Idea composer
+- The `in:` value `one` reads as bright as a chosen place. rho-gui showed `one` and the model as quiet hints.
+
+### Shell
+- With an empty prompt in NOR, the block point is 8px wide; gpui's is 14px.
+- A refused or failed shell shows its error above an empty input line. gpui replaced the editor with one muted note, `shell of <agent>: <error>`.
+
+### Editor
+- `h`/`l`, `r` and `~` step by character, not by grapheme cluster.
+- Only one selection. Multi-cursor (`C`, `alt-C`, `s`, `alt-s`…), registers (`"`), macros (`q`/`Q`) and marks are missing.
+- `.` repeat, `s`, `ctrl-a`/`ctrl-x`, `=`, the case keys (backtick and alt-backtick) and `R` are missing.
+
+## Clarification needed
+- Window: `?` asks `rsearch:`, and a search on a screen the user reads wraps round the end without saying so. The lists (Notes, Usage) take other keys. Keep the rule for every screen, or narrow it to screens that read and write text? (window.md `concept Screen`)
+- Window, Thread, Deal: a snoozed thread shows no `snoozed until …` marker in its title row; a note shows its reminder time there. Show the marker on threads, or drop it? (window.md `concept Status line`, chat.md `screen Thread`, deal.md `concept Verdict`)
+- Places and `:` prompts: gui2 draws a still text caret after the query. rho-gui's caret blinks, but the sweep's captures show none. Which is it?
+- Deal: should `undo` open the card it brings back, or leave the user where they are? (deal.md)
+- Usage: should a host's failed answer go to the echo line, or into the chart's words? (usage.md)
+- Thread, Mock: the pick key is `g f`, because `f` already finds a letter when reading, and labels go only on mock controls, not the thread's links. Keep `f` and the links in the rule, or take the built behaviour? (chat.md `concept Mock`)
+- Thread: the tangents line above is missing. Bring it back, or drop it from the record? (chat.md `screen Thread`)
+- Thread: should long messages be laid out as a strip of columns? (chat.md)
+- Notes: the Notes list opens on its last row, as rho-gui's did. Should it open on the first?
+- Notes: `unsnooze note` exists only in code. Keep it beside `space d`, or drop it? `space s` on a note with no text yet is refused (`the note is empty`), where gpui set a reminder no card could carry; is that right? (notes.md `concept Note`)
+- Agents: window.md lists Terminal and Desktop as screens that are not cards, but rho-gui let them take the verdicts of the card the user stepped down from, as a Transcript does. Which holds? (agents.md)
+- Browser: a tab the site closes also closes its page, as in rho-gui. Should the page stay instead and say its tab went? (browser.md)
+- Browser: a bookmark reuses the tab already at its address, as in rho-gui. Should it always open a fresh one? (browser.md)
+
+## Record mismatches (not migration differences)
+- chat.md's Thread `loading` state says `connecting to <host>…`. gui2 says `reading the mail…`, and neither string is in rho-gui's thread.
