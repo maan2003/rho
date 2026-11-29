@@ -17,7 +17,7 @@ use crate::Notes;
 #[allow(non_snake_case)]
 pub fn NotesScreen(_: ScreenProps) -> Element {
     let frame = use_frame();
-    let minute = crate::clock::use_minute(frame);
+    let minute = rho_gui_frame::use_minute(frame);
     let notes: Notes = use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
     let query = use_editor(|| Options::new("", Height::Line));
     let rows = use_memo(move || {
