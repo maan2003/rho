@@ -47,6 +47,8 @@ pub enum Target {
     /// name another target instead.
     Here(String),
     /// Nothing here: the row reads `pick <noun>…` and running it asks.
+    /// Words typed after its name name a place to act from, as for
+    /// [`Target::Here`].
     Pick(&'static str),
 }
 
@@ -99,14 +101,53 @@ impl Command {
     }
 
     /// Whether words typed after its name name a place to act from, as
-    /// they do for a command that acts on what is here and takes no
-    /// value.
+    /// they do for a command that acts on what is here, or would if one
+    /// were, and takes no value.
     pub(crate) fn takes_place(&self) -> bool {
-        matches!(self.target, Some(Target::Here(_))) && self.spelling.argument.is_none()
+        matches!(self.target, Some(Target::Here(_) | Target::Pick(_)))
+            && self.spelling.argument.is_none()
     }
 
     /// The letter after `space` that runs it, when it has one.
     pub(crate) fn chord(&self) -> Option<&'static str> {
         self.keys?.strip_prefix("space ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static BARE: Spelling = Spelling {
+        name: "stop agent",
+        aliases: &[],
+        argument: None,
+    };
+
+    static VALUED: Spelling = Spelling {
+        name: "detach host",
+        aliases: &[],
+        argument: Some("host"),
+    };
+
+    /// Words after a command name a place when it acts on what is here,
+    /// or asks which for want of one, and takes no value; a value is the
+    /// words' own, and a target shown is no target to move.
+    #[test]
+    fn a_command_on_what_is_here_takes_a_place() {
+        let takes = |spelling: &'static Spelling, target: Option<Target>| {
+            let command = Command::new(spelling, |_, _, _| {});
+            match target {
+                Some(target) => command.target(target),
+                None => command,
+            }
+            .takes_place()
+        };
+        assert!(takes(&BARE, Some(Target::Here("tide".into()))));
+        assert!(takes(&BARE, Some(Target::Pick("agent"))));
+        assert!(!takes(&BARE, Some(Target::Shown("lab · online".into()))));
+        assert!(!takes(&BARE, None));
+        assert!(!takes(&VALUED, Some(Target::Here("lab".into()))));
+        assert!(!takes(&VALUED, Some(Target::Pick("host"))));
     }
 }
