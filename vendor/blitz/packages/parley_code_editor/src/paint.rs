@@ -69,9 +69,9 @@ impl CodeEditor {
                 .regions()
                 .iter()
                 .filter(|r| r.min() <= range.end && r.max() >= range.start);
-            // The carets on this line (in layout coordinates): where each starts and, for a block,
-            // how wide it is
-            let carets: Vec<(Point, f64)> = regions_on_line
+            // The carets on this line (in layout coordinates): where each starts, for a block how
+            // wide it is, and its colour: a coloured letter's own, as in Zed, else the theme's
+            let carets: Vec<(Point, f64, Color)> = regions_on_line
                 .clone()
                 .map(|region| (region, drawn_caret(&self.buffer, self.caret_shape, region)))
                 .filter(|&(_, at)| at >= range.start && at <= range.end)
@@ -95,7 +95,14 @@ impl CodeEditor {
                                 .unwrap_or(self.metrics.em_width)
                         }
                     };
-                    (origin, width)
+                    let colour = spans
+                        .iter()
+                        .rev()
+                        .filter(|_| !composing)
+                        .find(|span| span.range.contains(&col))
+                        .and_then(|span| span.style.foreground)
+                        .unwrap_or(theme.caret);
+                    (origin, width, colour)
                 })
                 .collect();
 
@@ -181,12 +188,12 @@ impl CodeEditor {
             }
 
             if self.focused && self.caret_visible {
-                for (origin, width) in carets {
+                for (origin, width, colour) in carets {
                     let rect = Rect::from_origin_size(origin, Size::new(width, lh));
                     scene.fill(
                         Fill::NonZero,
                         line_transform,
-                        theme.caret,
+                        colour,
                         None,
                         &rect,
                         AntiAliasing::Enabled,
