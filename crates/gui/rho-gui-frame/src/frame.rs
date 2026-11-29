@@ -1260,26 +1260,30 @@ impl Frame {
         let ran = self.shared.read().borrow().ran.clone();
         // Words after a command that acts on the place in view find
         // another place, as `Places` would rank it first.
-        let find_place = crate::places::find_place(*self);
-        let rank = move |commands: &[Command], line: &str| {
-            let ranked: Vec<_> = commands
-                .iter()
-                .map(|command| ranking::Ranked {
-                    spelling: command.spelling,
-                    here: command.here,
-                    recent: ran.iter().position(|name| name == command.spelling.name),
-                    takes_place: command.takes_place(),
-                })
-                .collect();
-            ranking::rank(&ranked, line, Some(&find_place))
-        };
+        let finder = crate::places::PlaceFinder::new(*self);
+        let rank =
+            move |commands: &[Command],
+                  line: &str,
+                  find_place: &dyn Fn(&str) -> Option<ranking::Resolved>| {
+                let ranked: Vec<_> = commands
+                    .iter()
+                    .map(|command| ranking::Ranked {
+                        spelling: command.spelling,
+                        here: command.here,
+                        recent: ran.iter().position(|name| name == command.spelling.name),
+                        takes_place: command.takes_place(),
+                    })
+                    .collect();
+                ranking::rank(&ranked, line, Some(find_place))
+            };
         let rank = Rc::new(rank);
         let ranks = rank.clone();
         // The rows for the line last asked: the prompt asks again on every
         // draw of the window and on every key.
-        let answered = RefCell::new(None::<(String, Vec<Answer>)>);
+        let answered = Rc::new(RefCell::new(None::<(String, Vec<Answer>)>));
+        let finding = finder.clone();
         let fresh = move |line: &str| -> Vec<Answer> {
-            ranks(&listed, line)
+            ranks(&listed, line, &|words| finding.find(words))
                 .into_iter()
                 .map(|pick| {
                     let command = &listed[pick.index];
@@ -1309,6 +1313,8 @@ impl Frame {
                 })
                 .collect()
         };
+        let looking = finder.clone();
+        let frame = *self;
         let answers = move |line: &str| -> Vec<Answer> {
             if let Some((asked, answers)) = &*answered.borrow()
                 && asked == line
@@ -1317,19 +1323,31 @@ impl Frame {
             }
             let answers = fresh(line);
             *answered.borrow_mut() = Some((line.to_owned(), answers.clone()));
+            // The places the line's words find, looked for apart: the rows
+            // are asked again once they are found.
+            let found = answered.clone();
+            looking.look(move || {
+                found.borrow_mut().take();
+                frame.answers_moved();
+            });
             answers
         };
         self.ask(
             Prompt::new(":", answers, move |frame, line, answer| {
-                let Some(command) = answer
-                    .and_then(|answer| answer.key.parse::<usize>().ok())
-                    .and_then(|index| commands.get(index))
-                else {
+                // The places the words find, found now if they were typed
+                // faster than they were: `enter` takes the first row the
+                // line has once they are.
+                let typed_ahead = finder.finding();
+                let picks = rank(&commands, &line, &|words| finder.find_now(words));
+                let index = match typed_ahead {
+                    true => picks.first().map(|pick| pick.index),
+                    false => answer.and_then(|answer| answer.key.parse::<usize>().ok()),
+                };
+                let Some(command) = index.and_then(|index| commands.get(index)) else {
                     frame.echo("no match");
                     return;
                 };
-                let index = commands.iter().position(|held| std::ptr::eq(held, command));
-                let inline = rank(&commands, &line)
+                let inline = picks
                     .into_iter()
                     .find(|pick| Some(pick.index) == index)
                     .and_then(|pick| pick.inline);
