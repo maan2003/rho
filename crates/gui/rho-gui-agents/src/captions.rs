@@ -7,11 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use rho_agent_types::{Address, AgentId, ChatSeq, EndpointId, MessageId, Revision, UnixMs};
 use rho_agents_client::address::Scope;
-use rho_agents_client::state::UiBlock;
+use rho_agents_client::transcripts::Mentions;
 
 use crate::lines::Captions;
 use crate::naming::Names;
@@ -20,34 +19,21 @@ use crate::naming::Names;
 type Write = (MessageId, Option<ChatSeq>);
 
 /// What the blocks name from the directory and the mail: the agents
-/// they head steps with, and the messages handed over or written.
-#[derive(Debug, Default, PartialEq)]
+/// they head steps with, and the messages handed over or written, as the
+/// view counts them ([`Mentions`]).
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Named {
     agents: HashSet<AgentId>,
     delivered: HashSet<MessageId>,
     writes: HashSet<Write>,
 }
 
-pub(crate) fn named(blocks: &[Arc<UiBlock>]) -> Named {
-    let mut named = Named::default();
-    for block in blocks {
-        match &**block {
-            UiBlock::AgentHeading { agent } => {
-                named.agents.insert(*agent);
-            }
-            UiBlock::MessageDraft { from, .. } => {
-                named.agents.insert(*from);
-            }
-            UiBlock::Delivered { message, .. } => {
-                named.delivered.insert(*message);
-            }
-            UiBlock::MailWritten { message, version } => {
-                named.writes.insert((*message, *version));
-            }
-            _ => {}
-        }
+pub(crate) fn named(mentions: &Mentions) -> Named {
+    Named {
+        agents: mentions.agents().collect(),
+        delivered: mentions.delivered().collect(),
+        writes: mentions.writes().collect(),
     }
-    named
 }
 
 /// The captions for what the blocks name ([`Named`]): mail that changes
@@ -254,8 +240,10 @@ impl Captions for Said {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Arc;
 
     use rho_agent_types::AgentIdDomain;
+    use rho_agents_client::state::UiBlock;
 
     use super::*;
     use crate::lines;
@@ -310,7 +298,7 @@ mod tests {
         .map(Arc::new);
         let asked = Asked::default();
         lines::steps(&blocks, 0, &asked);
-        let named = named(&blocks);
+        let named = named(&Mentions::of(&blocks));
         assert_eq!(*asked.agents.borrow(), named.agents);
         assert_eq!(*asked.delivered.borrow(), named.delivered);
         assert_eq!(*asked.writes.borrow(), named.writes);

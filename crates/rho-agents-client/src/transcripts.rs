@@ -11,9 +11,11 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::hash::Hash;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use rho_agent_types::{AgentId, WorksetId, Wpos};
+use rho_agent_types::{AgentId, ChatSeq, MessageId, WorksetId, Wpos};
 
 use crate::TranscriptFold;
 use crate::protocol::transcript::Draft;
@@ -94,6 +96,91 @@ pub struct Merged<'a> {
     pub state: &'a UiAgentState,
     /// Each of `state.blocks`'s.
     pub ids: &'a [BlockId],
+    pub mentions: &'a Mentions,
+}
+
+/// What a screen's blocks mention from the directory and the mail: the
+/// agents they head or draft for, the messages handed over, and the mail
+/// written. Each is counted by the blocks that mention it, so a merge
+/// counts only the blocks it moved.
+#[derive(Debug, Default)]
+pub struct Mentions {
+    agents: HashMap<AgentId, usize>,
+    delivered: HashMap<MessageId, usize>,
+    writes: HashMap<(MessageId, Option<ChatSeq>), usize>,
+    /// Which change this is: it moves, to a number no other has, each
+    /// time something is mentioned first or no longer.
+    changed: u64,
+}
+
+/// The changes of every screen's mentions, numbered apart.
+static MENTIONS_CHANGED: AtomicU64 = AtomicU64::new(1);
+
+impl Mentions {
+    /// What `blocks` mention.
+    pub fn of(blocks: &[Arc<UiBlock>]) -> Self {
+        let mut mentions = Self::default();
+        for block in blocks {
+            mentions.count(block, true);
+        }
+        mentions
+    }
+
+    pub fn agents(&self) -> impl Iterator<Item = AgentId> + '_ {
+        self.agents.keys().copied()
+    }
+
+    pub fn delivered(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.delivered.keys().copied()
+    }
+
+    pub fn writes(&self) -> impl Iterator<Item = (MessageId, Option<ChatSeq>)> + '_ {
+        self.writes.keys().copied()
+    }
+
+    /// Which change this is: the same number, the same mentions.
+    pub fn changed(&self) -> u64 {
+        self.changed
+    }
+
+    /// Counts what `block` mentions in, or out.
+    fn count(&mut self, block: &UiBlock, mentioned: bool) {
+        let moved = match block {
+            UiBlock::AgentHeading { agent } | UiBlock::MessageDraft { from: agent, .. } => {
+                tally(&mut self.agents, *agent, mentioned)
+            }
+            UiBlock::Delivered { message, .. } => tally(&mut self.delivered, *message, mentioned),
+            UiBlock::MailWritten { message, version } => {
+                tally(&mut self.writes, (*message, *version), mentioned)
+            }
+            _ => false,
+        };
+        if moved {
+            self.changed = MENTIONS_CHANGED.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+    }
+}
+
+/// Counts `key` in or out of `counts`; answers whether it was mentioned
+/// first or no longer.
+fn tally<K: Hash + Eq>(counts: &mut HashMap<K, usize>, key: K, mentioned: bool) -> bool {
+    if mentioned {
+        let count = counts.entry(key).or_default();
+        *count += 1;
+        *count == 1
+    } else {
+        match counts.get_mut(&key) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                counts.remove(&key);
+                true
+            }
+            None => unreachable!("a block counted out was counted in"),
+        }
+    }
 }
 
 /// A screen's blocks: its agents' transcripts, merged.
@@ -110,6 +197,8 @@ struct View {
     placed: HashMap<AgentId, Vec<usize>>,
     /// Where each heading stands in `state.blocks`, and whose it is.
     headings: Vec<(usize, AgentId)>,
+    /// What `state.blocks` mention.
+    mentions: Mentions,
     /// It was drawn whole before an agent joined it: it stays drawn while
     /// the one joining opens, rather than blanking the screen.
     drawn: bool,
@@ -130,6 +219,7 @@ impl View {
             },
             ids: Vec::new(),
             headings: Vec::new(),
+            mentions: Mentions::default(),
             drawn: false,
         }
     }
@@ -188,6 +278,9 @@ impl View {
         let from = from.min(self.state.blocks.len());
         let old_status = self.state.status;
         let old_tail = self.state.blocks.split_off(from);
+        for block in &old_tail {
+            self.mentions.count(block, false);
+        }
         self.ids.truncate(from);
         let kept = self.headings.partition_point(|(at, _)| *at < from);
         self.headings.truncate(kept);
@@ -264,6 +357,9 @@ impl View {
         } else {
             self.state.status = UiAgentStatus::Idle;
             self.state.runtime = None;
+        }
+        for block in &self.state.blocks[from..] {
+            self.mentions.count(block, true);
         }
         let mut summary = summarize(&old_tail, &self.state.blocks[from..]);
         if let Some(index) = &mut summary.first_changed_block {
@@ -351,6 +447,7 @@ impl Transcripts {
         (view.drawn || self.whole(view)).then_some(Merged {
             state: &view.state,
             ids: &view.ids,
+            mentions: &view.mentions,
         })
     }
 
@@ -1007,6 +1104,44 @@ mod tests {
             assert_eq!(view.state.blocks, fresh.state.blocks);
             assert_eq!(view.headings, fresh.headings);
             assert_eq!(view.placed, fresh.placed);
+            assert_eq!(view.mentions.agents, fresh.mentions.agents);
         }
+    }
+
+    /// A mention is counted by the blocks that make it: it goes when the
+    /// last of them does, and the change number moves only when what is
+    /// mentioned does.
+    #[test]
+    fn mentions_go_with_the_last_block_that_makes_them() {
+        let delivered = UiBlock::Delivered {
+            message: MessageId(ChatSeq(3)),
+            text: "handed over".to_owned(),
+        };
+        let written = UiBlock::MailWritten {
+            message: MessageId(ChatSeq(4)),
+            version: None,
+        };
+        let mut mentions = Mentions::default();
+        mentions.count(&delivered, true);
+        let first = mentions.changed();
+        mentions.count(&delivered, true);
+        mentions.count(&UiBlock::Responded, true);
+        assert_eq!(mentions.changed(), first, "mentioned again, not anew");
+        mentions.count(&written, true);
+        let second = mentions.changed();
+        assert_ne!(second, first);
+        mentions.count(&delivered, false);
+        assert_eq!(
+            mentions.delivered().collect::<Vec<_>>(),
+            [MessageId(ChatSeq(3))]
+        );
+        assert_eq!(mentions.changed(), second);
+        mentions.count(&delivered, false);
+        assert_eq!(mentions.delivered().count(), 0);
+        assert_ne!(mentions.changed(), second);
+        assert_eq!(
+            mentions.writes().collect::<Vec<_>>(),
+            [(MessageId(ChatSeq(4)), None)]
+        );
     }
 }

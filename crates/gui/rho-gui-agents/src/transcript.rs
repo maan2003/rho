@@ -27,7 +27,7 @@ use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
-use rho_agents_client::transcripts::BlockId;
+use rho_agents_client::transcripts::{BlockId, Mentions};
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
@@ -36,7 +36,7 @@ use rho_gui_frame::{
 };
 use rho_gui_reading::{Left, Listed, Reader, use_reader};
 
-use crate::captions::{Said, SaidFrom, named, said};
+use crate::captions::{Named, Said, SaidFrom, named, said};
 use crate::lines::{self, Kind, Step, Steps};
 use crate::model::{Model, Reread};
 use crate::naming::Names;
@@ -351,15 +351,18 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // What the blocks name, and the words the directory and the mail have
     // for it: mail that changes none of them reads no step again. Like
     // the steps, they are not read out of view.
-    let named_last = use_hook(|| CopyValue::new(None));
+    let named_last = use_hook(|| CopyValue::new(None::<(Option<u64>, Rc<Named>)>));
     let named = use_memo(move || {
         in_view(here.shown(), named_last, || {
             let agents = model.agents.read();
-            let blocks = agents
-                .view(&scope)
-                .map_or(&[][..], |view| &view.state.blocks[..]);
-            Rc::new(named(blocks))
+            let mentions = agents.view(&scope).map(|view| view.mentions);
+            let changed = mentions.map(Mentions::changed);
+            match &*named_last.peek() {
+                Some((was, named)) if *was == changed => (changed, named.clone()),
+                _ => (changed, Rc::new(mentions.map(named).unwrap_or_default())),
+            }
         })
+        .1
     });
     let said_last = use_hook(|| CopyValue::new(None::<Rc<Said>>));
     let mut said_from = use_hook(|| CopyValue::new(SaidFrom::default()));
