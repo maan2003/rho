@@ -4,6 +4,7 @@
 //! through the model ([`Listed`]).
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use dioxus_native::prelude::*;
@@ -56,8 +57,9 @@ impl Region {
 
 #[derive(Debug, PartialEq)]
 enum Words {
-    /// A message's: the item's own, read off the thread when asked.
-    Message,
+    /// A message's: the item's own, read off the thread when asked, with
+    /// the stamp of its words and its voice's ([`Listed::stamp`]).
+    Message { stamp: u64 },
     /// A line under it, said whole.
     Line(String),
 }
@@ -74,7 +76,9 @@ impl Regions {
             regions.push(Region {
                 key: message.key.clone(),
                 item,
-                words: Words::Message,
+                words: Words::Message {
+                    stamp: message_stamp(message),
+                },
             });
             let mut height = message_height(message);
             if let Some(flashes::Flash {
@@ -120,6 +124,14 @@ impl Regions {
     pub(super) fn estimate(&self, item: usize) -> f64 {
         self.estimates.get(item).copied().unwrap_or(ROW)
     }
+}
+
+/// The stamp of a message region's words: which message, at which
+/// version, and the voice read above it.
+fn message_stamp(message: &Shown) -> u64 {
+    let mut stamp = DefaultHasher::new();
+    (&message.key, message.version, &message.voice).hash(&mut stamp);
+    stamp.finish()
 }
 
 /// What an agent's fold line of earlier flashes reads.
@@ -173,7 +185,7 @@ impl Listed for Listing {
         let region = &regions.regions[index];
         match &region.words {
             Words::Line(words) => words.clone(),
-            Words::Message => {
+            Words::Message { .. } => {
                 let opened = self.opened.peek();
                 let (_, shown, _) = opened
                     .as_ref()
@@ -184,6 +196,18 @@ impl Listed for Listing {
                     None => message.text.clone(),
                 }
             }
+        }
+    }
+
+    fn stamp(&self, index: usize) -> u64 {
+        match &self.regions.peek().regions[index].words {
+            // A line's words are short: they are their own stamp.
+            Words::Line(words) => {
+                let mut stamp = DefaultHasher::new();
+                words.hash(&mut stamp);
+                stamp.finish()
+            }
+            Words::Message { stamp } => *stamp,
         }
     }
 
@@ -209,6 +233,7 @@ mod tests {
             from: Address::User,
             at: UnixMs(0),
             text: text.to_owned(),
+            version: 0,
             rows: text_rows(text),
             images: Vec::new(),
             standing: Standing::Logged,

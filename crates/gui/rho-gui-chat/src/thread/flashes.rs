@@ -128,6 +128,7 @@ mod tests {
             },
             at: UnixMs(0),
             text: key.to_owned(),
+            version: 0,
             rows: 1,
             images: Vec::new(),
             standing: Standing::Logged,

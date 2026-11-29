@@ -1,6 +1,6 @@
 //! Event dispatch, window listeners, and uncaught exception reporting.
 
-use blitz_dom::NodeId;
+use blitz_dom::{BaseDocument, LocalName, NodeId};
 use blitz_traits::events::{DomEvent, DomEventData, EventState};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsError, JsResult, JsString, JsValue, js_string};
@@ -96,6 +96,40 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     }
 }
 
+/// The handler in `node_id`'s `on<name>` content attribute, compiled as the
+/// HTML spec's event handler content attributes are: the attribute's text
+/// is the body of a function of `event`, called with the element as `this`.
+/// A handler a script assigned to the `on<name>` property replaces it.
+fn attribute_handler(
+    ctx: &DomCtx,
+    node_id: NodeId,
+    on_name: &str,
+    context: &mut Context,
+) -> Option<JsObject> {
+    let code = {
+        let doc = ctx.doc.borrow();
+        doc.get_node(node_id)?
+            .element_data()?
+            .attr(LocalName::from(on_name))?
+            .to_owned()
+    };
+    let function = context.intrinsics().constructors().function().constructor();
+    match function.construct(&[js_str("event"), js_str(&code)], None, context) {
+        Ok(handler) => Some(handler),
+        Err(error) => {
+            report_js_error(ctx, context, "event handler attribute", &error);
+            None
+        }
+    }
+}
+
+/// Whether `node_id` is an element with an `on<name>` content attribute.
+fn has_handler_attribute(doc: &BaseDocument, node_id: NodeId, on_name: &str) -> bool {
+    doc.get_node(node_id)
+        .and_then(|node| node.element_data())
+        .is_some_and(|element| element.attr(LocalName::from(on_name)).is_some())
+}
+
 impl ScriptRuntime {
     /// Install the `<body onload="...">` attribute (if any) as the window's
     /// `load` event handler, per the HTML spec (event handler attributes on
@@ -141,7 +175,8 @@ impl ScriptRuntime {
     }
 
     /// The nodes with a listener for any of `event_types`, in node id order:
-    /// one added with `addEventListener`, or a callable `on<type>` property.
+    /// one added with `addEventListener`, a callable `on<type>` property, or
+    /// an `on<type>` content attribute.
     pub fn nodes_listening_for(&mut self, event_types: &[&str]) -> Vec<NodeId> {
         let ctx = self.ctx.clone();
         let state = ctx.state.borrow();
@@ -178,6 +213,22 @@ impl ScriptRuntime {
                 nodes.push(node_id);
             }
         }
+        let doc = self.ctx.doc.borrow();
+        let mut stack = vec![doc.root_node().id];
+        while let Some(node_id) = stack.pop() {
+            let Some(node) = doc.get_node(node_id) else {
+                continue;
+            };
+            stack.extend(node.children.iter().copied());
+            if !nodes.contains(&node_id)
+                && event_types.iter().any(|event_type| {
+                    has_handler_attribute(&doc, node_id, &format!("on{event_type}"))
+                })
+            {
+                nodes.push(node_id);
+            }
+        }
+        drop(doc);
         nodes.sort_unstable();
         nodes
     }
@@ -262,7 +313,8 @@ impl ScriptRuntime {
     ) -> bool {
         let ctx = self.ctx.clone();
         let context = &mut self.context;
-        let on_name = JsString::from(format!("on{name}"));
+        let on_attribute = format!("on{name}");
+        let on_name = JsString::from(on_attribute.as_str());
 
         // Fast path: bail if no listener of this type could possibly be registered
         let may_have_listeners = {
@@ -282,7 +334,11 @@ impl ScriptRuntime {
             let wrapper_hit = chain
                 .iter()
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
+            let doc = ctx.doc.borrow();
+            let attribute_hit = chain
+                .iter()
+                .any(|node_id| has_handler_attribute(&doc, *node_id, &on_attribute));
+            registry_hit || wrapper_hit || attribute_hit
         };
         if !may_have_listeners {
             return false;
@@ -325,14 +381,14 @@ impl ScriptRuntime {
                 }
             }
             let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
-            if let Some(wrapper) = wrapper {
-                if let Ok(handler) = wrapper.get(on_name.clone(), context) {
-                    if let Some(handler) = handler.as_object() {
-                        if handler.is_callable() {
-                            callbacks.push(handler);
-                        }
-                    }
-                }
+            let property = wrapper
+                .and_then(|wrapper| wrapper.get(on_name.clone(), context).ok())
+                .and_then(|handler| handler.as_object())
+                .filter(|handler| handler.is_callable());
+            if let Some(handler) = property.or_else(|| {
+                attribute_handler(&ctx, node_id, &on_attribute, context)
+            }) {
+                callbacks.push(handler);
             }
 
             if callbacks.is_empty() {
@@ -467,7 +523,8 @@ impl ScriptRuntime {
         }
 
         // `window.onload = ...` style handler
-        let on_name = JsString::from(format!("on{name}"));
+        let on_attribute = format!("on{name}");
+        let on_name = JsString::from(on_attribute.as_str());
         if let Ok(handler) = context.global_object().get(on_name, context) {
             if let Some(handler) = handler.as_object() {
                 if handler.is_callable() {

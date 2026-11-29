@@ -30,6 +30,8 @@ mod motion;
 mod page;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,6 +111,11 @@ pub trait Listed {
     /// yank to reach regions not in the page. They may differ from the
     /// page's, such as Markdown's `**` around a bold word.
     fn text(&self, index: usize) -> String;
+    /// A stamp of the region's words at `index`: regions with the same
+    /// stamp have the same words, and a region's stamp changes whenever
+    /// [`Listed::text`] would answer otherwise. A search counts its
+    /// matches once for each stamp.
+    fn stamp(&self, index: usize) -> u64;
     /// Puts the region at `index` and those around it in the page.
     /// Answers how far down the scroller it is thought to start, to
     /// scroll there before it is laid out; `None` leaves the scroll.
@@ -234,6 +241,9 @@ enum Act {
     },
     /// The search was answered: it stays where it is.
     Commit,
+    /// The regions a search has not counted yet are counted, a frame's
+    /// share at a time, and the echo says the count once it is whole.
+    Tally,
     /// The search was asked no more: back to where it started. `kept`
     /// keeps the query, lit, for `n` and `N`.
     Restore {
@@ -283,7 +293,7 @@ impl Act {
     /// Whether it can move the point. Those that follow the page as it is
     /// laid out or scrolled do not.
     fn moves(&self) -> bool {
-        !matches!(self, Self::Redraw | Self::Note | Self::Hold)
+        !matches!(self, Self::Redraw | Self::Note | Self::Hold | Self::Tally)
     }
 }
 
@@ -360,6 +370,8 @@ struct State {
     /// A search went on past the page and mounted the region at this
     /// index: the act done again goes on from there, not from the point.
     sought: Option<usize>,
+    /// The last search's count, region by region.
+    tally: Tally,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -418,6 +430,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 held: None,
                 listed: None,
                 sought: None,
+                tally: Tally::default(),
             }))),
             acts: CopyValue::new(acts),
             mounts: CopyValue::new(mounts),
@@ -886,8 +899,44 @@ impl Reader {
             _ => {}
         }
         // A hidden scroller noted nothing a hold needs.
-        if *act != Act::Note {
+        if !matches!(act, Act::Note | Act::Tally) {
             state.behind = true;
+        }
+    }
+
+    /// Echoes which match of how many a search in a list `landing` is on,
+    /// once every region is counted: a count longer than a frame's share
+    /// goes on in the frames after, and is said when it is whole.
+    fn say_count(
+        &self,
+        state: &mut State,
+        listed: &dyn Listed,
+        query: &str,
+        landing: Option<Landing>,
+    ) {
+        state.tally.landing = None;
+        let Some(landing) = landing else {
+            self.frame.echo(search_said(query, None));
+            return;
+        };
+        let until = std::time::Instant::now() + COUNT_FOR;
+        match state.tally.counts(listed, query, until) {
+            Some(counts) => self
+                .frame
+                .echo(search_said(query, landing.landed(listed, &counts))),
+            None => {
+                state.tally.landing = Some(landing);
+                let (reader, frame) = (*self, self.frame);
+                spawn(async move {
+                    let _ = frame
+                        .runtime()
+                        .spawn(async {
+                            tokio::time::sleep(std::time::Duration::from_millis(1)).await
+                        })
+                        .await;
+                    reader.queue(Act::Tally);
+                });
+            }
         }
     }
 
@@ -1045,6 +1094,18 @@ impl Reader {
         quote: Option<Callback<Quote>>,
         clipboard: Option<&dyn ShellProvider>,
     ) -> Option<Act> {
+        if act == Act::Tally {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            if let (Some(listed), Some((query, _)), Some(landing)) = (
+                state.listed.clone(),
+                state.search.clone(),
+                state.tally.landing.take(),
+            ) {
+                self.say_count(&mut state, listed.as_ref(), &query, Some(landing));
+            }
+            return None;
+        }
         let Some(handle) = self.handle() else {
             return None;
         };
@@ -1214,7 +1275,7 @@ impl Reader {
                 selection
             }
             // Acted on before the page is read.
-            Act::Redraw | Act::Note | Act::Hold => {
+            Act::Redraw | Act::Note | Act::Hold | Act::Tally => {
                 reveal = false;
                 selection
             }
@@ -1364,25 +1425,21 @@ impl Reader {
                 reveal = false;
                 let began = state.before_search.take().flatten();
                 let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
-                if let Some((query, backward)) = &state.search {
-                    let landed = match &listed {
+                if let Some((query, backward)) = state.search.clone() {
+                    match &listed {
                         Some(listed) => {
                             let began = began
                                 .as_ref()
                                 .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
-                            landed_in_list(
-                                &page,
-                                listed.as_ref(),
-                                &found,
-                                query,
-                                selection,
-                                began,
-                                *backward,
-                            )
+                            let landing =
+                                landing(&page, listed.as_ref(), &found, selection, began, backward);
+                            self.say_count(&mut state, listed.as_ref(), &query, landing);
                         }
-                        None => landed(&found, selection, from, *backward),
-                    };
-                    self.frame.echo(search_said(query, landed));
+                        None => self.frame.echo(search_said(
+                            &query,
+                            landed(&found, selection, from, backward),
+                        )),
+                    }
                 }
                 selection
             }
@@ -1447,19 +1504,22 @@ impl Reader {
                         }
                     }
                 }
-                if let Some((query, _)) = &state.search {
+                if let Some((query, _)) = state.search.clone() {
                     let from = selection.map(|selection| selection.start());
-                    let landed = match &listed {
+                    match &listed {
                         Some(listed) => {
                             let began = state
                                 .selection
                                 .as_ref()
                                 .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
-                            landed_in_list(&page, listed.as_ref(), &found, query, next, began, back)
+                            let landing =
+                                landing(&page, listed.as_ref(), &found, next, began, back);
+                            self.say_count(&mut state, listed.as_ref(), &query, landing);
                         }
-                        None => landed(&found, next, from, back),
-                    };
-                    self.frame.echo(search_said(query, landed));
+                        None => self
+                            .frame
+                            .echo(search_said(&query, landed(&found, next, from, back))),
+                    }
                 }
                 next
             }
@@ -1549,7 +1609,7 @@ impl Reader {
         let head_across = next.map(|selection| {
             let head = selection.head;
             let root = page.root(head);
-            let line = &root.lines()[page.place(head).0];
+            let line = &root.line(page.place(head).0);
             (root.node, (line.left, line.left + root.width()))
         });
         // The page is borrowed from the document until here.
@@ -1615,7 +1675,7 @@ impl Reader {
         };
         let last_line = || {
             let root = page.roots.len().checked_sub(1)?;
-            Some(page.at_x((root, page.roots[root].lines().len() - 1), 0.0))
+            Some(page.at_x((root, page.roots[root].line_count() - 1), 0.0))
         };
         let Some(selection) = selection else {
             // Above the regions: only coming down into them.
@@ -1696,8 +1756,9 @@ impl Reader {
         // on the window's top edge still do.
         let row = page
             .roots
-            .iter()
-            .find_map(|root| root.lines().first().map(|line| line.bottom - line.top))
+            .first()
+            .map(|root| root.line(0))
+            .map(|line| line.bottom - line.top)
             .map_or(1.0, |row| f64::from(row).max(1.0));
         drop(page);
         let rows = (view.height / row).floor();
@@ -1766,7 +1827,8 @@ fn reaches(act: &Act, state: &State, listed: &dyn Listed) -> Option<usize> {
         | Act::Show(_)
         | Act::Redraw
         | Act::Note
-        | Act::Hold => None,
+        | Act::Hold
+        | Act::Tally => None,
         _ => listed.index(&head?.region),
     }
 }
@@ -1906,7 +1968,7 @@ fn find(page: &Page, spot: &Spot) -> Option<At> {
     let (line, letter) = text.place(offset);
     Some(At {
         root,
-        offset: text.lines()[line].letters[letter].range.start,
+        offset: text.line(line).letters[letter].range.start,
     })
 }
 
@@ -2049,46 +2111,149 @@ fn landed(
     })
 }
 
-/// Where `on` is among every [`Listed`] region's matches, gone to from
-/// `began`, a region's index and where in it when it is on the page. The
-/// regions but `on`'s are counted in their model text, which the page
-/// may not hold; `on`'s, on the page.
-fn landed_in_list(
+/// Where a search landed among a list's regions, before they are
+/// counted: its region, and the page's matches in it, before the one it
+/// is on and in all.
+#[derive(Clone, Debug, PartialEq)]
+struct Landing {
+    region: String,
+    within: usize,
+    here: usize,
+    /// It went round the end to get there.
+    round: bool,
+}
+
+/// Where `on` is among the page's matches of a list, gone to from
+/// `began`, a region's index and where in it when it is on the page.
+fn landing(
     page: &Page,
     listed: &dyn Listed,
     found: &[Selection],
-    query: &str,
     on: Option<Selection>,
     began: Option<(usize, Option<At>)>,
     backward: bool,
-) -> Option<Landed> {
+) -> Option<Landing> {
     let on = on?;
     if !found.iter().any(|found| found.anchor == on.anchor) {
         return None;
     }
     let placed = page.root(on.anchor).region;
-    let region = listed.index(&page.regions[placed].key)?;
-    let exact = query.chars().any(char::is_uppercase);
-    let count = |index: usize| motion::count(&listed.text(index), query, exact);
-    let before: usize = (0..region).map(count).sum();
-    let within = found
-        .iter()
-        .filter(|found| page.root(found.anchor).region == placed && found.anchor < on.anchor)
-        .count();
-    let after: usize = (region + 1..listed.len()).map(count).sum();
-    let here = found
-        .iter()
-        .filter(|found| page.root(found.anchor).region == placed)
-        .count();
-    let round = began.is_some_and(|(from, at)| match backward {
-        false => region < from || (region == from && at.is_some_and(|at| on.anchor <= at)),
-        true => region > from || (region == from && at.is_some_and(|at| on.anchor >= at)),
-    });
-    Some(Landed {
-        at: before + within,
-        of: before + here + after,
-        round,
+    let key = &page.regions[placed].key;
+    let region = listed.index(key)?;
+    let in_region = || {
+        found
+            .iter()
+            .filter(|found| page.root(found.anchor).region == placed)
+    };
+    Some(Landing {
+        region: key.clone(),
+        within: in_region().filter(|found| found.anchor < on.anchor).count(),
+        here: in_region().count(),
+        round: began.is_some_and(|(from, at)| match backward {
+            false => region < from || (region == from && at.is_some_and(|at| on.anchor <= at)),
+            true => region > from || (region == from && at.is_some_and(|at| on.anchor >= at)),
+        }),
     })
+}
+
+impl Landing {
+    /// Which match of how many it is among every region's: the others'
+    /// `counts`, off their model text, which the page may not hold, and
+    /// its own region's on the page.
+    fn landed(&self, listed: &dyn Listed, counts: &[usize]) -> Option<Landed> {
+        let region = listed.index(&self.region)?;
+        let before: usize = counts.get(..region)?.iter().sum();
+        let after: usize = counts.get(region + 1..)?.iter().sum();
+        Some(Landed {
+            at: before + self.within,
+            of: before + self.here + after,
+            round: self.round,
+        })
+    }
+}
+
+/// How long a frame counts a search's matches for.
+const COUNT_FOR: std::time::Duration = std::time::Duration::from_micros(200);
+
+/// A search's matches in each region of a list, by the stamp of the
+/// region's words, counted off its model text: a region is counted again
+/// only when its stamp changes, so `n` counts what changed, not every
+/// region.
+#[derive(Default)]
+struct Tally {
+    query: String,
+    exact: bool,
+    /// Each stamp's count, and the last whole count that met it.
+    counts: HashMap<u64, (usize, u64), BuildHasherDefault<StampHasher>>,
+    /// How many whole counts there were.
+    round: u64,
+    /// A landing whose count was left for later frames.
+    landing: Option<Landing>,
+}
+
+impl Tally {
+    /// Each region's count of `query`, counting those not counted yet
+    /// until `until`; `None` when time ran out first, the regions counted
+    /// kept for the next time.
+    fn counts(
+        &mut self,
+        listed: &dyn Listed,
+        query: &str,
+        until: std::time::Instant,
+    ) -> Option<Vec<usize>> {
+        let exact = query.chars().any(char::is_uppercase);
+        if self.query != query || self.exact != exact {
+            *self = Tally {
+                query: query.to_owned(),
+                exact,
+                ..Tally::default()
+            };
+        }
+        let round = self.round + 1;
+        let mut counts = Vec::with_capacity(listed.len());
+        let mut whole = true;
+        for index in 0..listed.len() {
+            let stamp = listed.stamp(index);
+            match self.counts.get_mut(&stamp) {
+                Some((count, met)) => {
+                    *met = round;
+                    counts.push(*count);
+                }
+                None if whole && std::time::Instant::now() < until => {
+                    let count = motion::count(&listed.text(index), query, exact);
+                    self.counts.insert(stamp, (count, round));
+                    counts.push(count);
+                }
+                None => whole = false,
+            }
+        }
+        if !whole {
+            return None;
+        }
+        // Words no region has now.
+        self.counts.retain(|_, (_, met)| *met == round);
+        self.round = round;
+        Some(counts)
+    }
+}
+
+/// Hashes a stamp as itself: a stamp is a hash already, and `n` looks
+/// up every region's.
+#[derive(Default)]
+struct StampHasher(u64);
+
+impl Hasher for StampHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only stamps are hashed")
+    }
+
+    fn write_u64(&mut self, stamp: u64) {
+        self.0 = stamp;
+    }
 }
 
 /// What a search says as it lands, as rho-gui's did: which match of how
@@ -2308,7 +2473,7 @@ mod tests {
 
     use super::page::Page;
     use super::{
-        AnchorOff, At, Listed, Selection, Sought, Spot, hold, landed, landed_in_list,
+        AnchorOff, At, Listed, Selection, Sought, Spot, Tally, hold, landed, landing,
         letter_colour, motion, reveal_across, search_said, seek, top_region, yanked,
     };
 
@@ -2333,6 +2498,9 @@ mod tests {
         }
         fn text(&self, index: usize) -> String {
             self.texts[index].to_owned()
+        }
+        fn stamp(&self, index: usize) -> u64 {
+            index as u64
         }
         fn mount(&self, index: usize) -> Option<f64> {
             self.mounted.borrow_mut().push(index);
@@ -2403,10 +2571,13 @@ mod tests {
         let found = motion::find(&page, "x");
         let second = found[1];
         assert_eq!(second.anchor.offset, 4);
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let counts = Tally::default().counts(&listed, "x", far).unwrap();
         let said = |began, backward| {
             search_said(
                 "x",
-                landed_in_list(&page, &listed, &found, "x", Some(second), began, backward),
+                landing(&page, &listed, &found, Some(second), began, backward)
+                    .and_then(|landing| landing.landed(&listed, &counts)),
             )
         };
         // r0's x, then the page's two in r2, then r5's and r7's.
@@ -2427,13 +2598,71 @@ mod tests {
             "search: 3 of 5, from the other end"
         );
         assert_eq!(said(Some((0, None)), false), "search: 3 of 5");
+        assert_eq!(landing(&page, &listed, &found, None, None, false), None);
+    }
+
+    /// Regions whose words have stamps, counting how often each is read.
+    struct Stamped {
+        texts: Vec<String>,
+        stamps: RefCell<Vec<u64>>,
+        read: RefCell<Vec<usize>>,
+    }
+
+    impl Listed for Stamped {
+        fn len(&self) -> usize {
+            self.texts.len()
+        }
+        fn key(&self, index: usize) -> String {
+            format!("r{index}")
+        }
+        fn index(&self, key: &str) -> Option<usize> {
+            key.strip_prefix('r')?.parse().ok()
+        }
+        fn text(&self, index: usize) -> String {
+            self.read.borrow_mut().push(index);
+            self.texts[index].clone()
+        }
+        fn stamp(&self, index: usize) -> u64 {
+            self.stamps.borrow()[index]
+        }
+        fn mount(&self, _: usize) -> Option<f64> {
+            None
+        }
+    }
+
+    /// A search counts a region again only when its stamp changes, or the
+    /// query does; words with one stamp are counted once; out of time, it
+    /// says nothing and keeps on later.
+    #[test]
+    fn a_count_reads_a_region_again_only_when_its_stamp_changes() {
+        let mut listed = Stamped {
+            texts: vec!["x x".into(), "a".into(), "xx".into(), "x x".into()],
+            stamps: RefCell::new(vec![10, 11, 12, 10]),
+            read: RefCell::new(Vec::new()),
+        };
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut tally = Tally::default();
+        assert_eq!(tally.counts(&listed, "x", std::time::Instant::now()), None);
+        assert!(listed.read.borrow().is_empty(), "no time, nothing read");
+        assert_eq!(tally.counts(&listed, "x", far), Some(vec![2, 0, 2, 2]));
+        assert_eq!(tally.counts(&listed, "x", far), Some(vec![2, 0, 2, 2]));
+        assert_eq!(*listed.read.borrow(), [0, 1, 2], "each stamp read once");
+        listed.texts[1] = "x".into();
+        listed.stamps.borrow_mut()[1] = 13;
+        assert_eq!(tally.counts(&listed, "x", far), Some(vec![2, 1, 2, 2]));
         assert_eq!(
-            search_said(
-                "x",
-                landed_in_list(&page, &listed, &found, "x", None, None, false)
-            ),
-            "search: no x"
+            *listed.read.borrow(),
+            [0, 1, 2, 1],
+            "the region whose stamp changed"
         );
+        // A stamp no region has any more is forgotten: its words coming
+        // back are read again.
+        listed.texts[1] = "a".into();
+        listed.stamps.borrow_mut()[1] = 11;
+        assert_eq!(tally.counts(&listed, "x", far), Some(vec![2, 0, 2, 2]));
+        assert_eq!(listed.read.borrow().len(), 5, "the forgotten stamp");
+        assert_eq!(tally.counts(&listed, "X", far), Some(vec![0, 0, 0, 0]));
+        assert_eq!(listed.read.borrow().len(), 8, "another query: all again");
     }
 
     /// From the last region, a search goes round to the first; from the

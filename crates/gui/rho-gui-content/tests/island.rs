@@ -245,6 +245,41 @@ fn activating_targets_clicks_listeners_and_focuses_fields() {
     assert_eq!(text_of(&document, "#card"), "card 11");
 }
 
+#[test]
+fn a_picked_button_runs_its_onclick_attribute_and_a_hidden_one_is_no_target() {
+    let mut document = run(r#"
+        <button id="minus" onclick="add(-1)">-</button>
+        <span id="n">0</span>
+        <button id="plus" onclick="add(1)">+</button>
+        <button id="hide" onclick="document.getElementById('more').style.display = 'none'">hide</button>
+        <div id="more"><p>text <button id="inner">inner</button></p></div>
+        <script>
+          let n = 0;
+          function add(d) { n += d; document.getElementById("n").textContent = String(n); }
+        </script>
+    "#);
+    let pick = |document: &mut ScriptDocument, selector: &str| {
+        let id = document.inner().query_selector(selector).unwrap().unwrap();
+        island_targets(document)
+            .into_iter()
+            .find(|target| target.node == id)
+    };
+
+    let plus = pick(&mut document, "#plus").expect("+ is a target");
+    activate_target(&mut document, &plus);
+    activate_target(&mut document, &plus);
+    let minus = pick(&mut document, "#minus").expect("- is a target");
+    activate_target(&mut document, &minus);
+    assert_eq!(text_of(&document, "#n"), "1");
+
+    assert!(pick(&mut document, "#inner").is_some());
+    let hide = pick(&mut document, "#hide").expect("hide is a target");
+    activate_target(&mut document, &hide);
+    document.inner_mut().resolve(0.0);
+    assert!(pick(&mut document, "#inner").is_none());
+    assert!(document.take_js_errors().is_empty());
+}
+
 /// A shell that would open dialogs and hand out the clipboard, and counts
 /// every time something asks it to.
 #[derive(Default)]
