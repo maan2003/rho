@@ -78,11 +78,14 @@ pub(crate) struct Joins {
     pub joined: Vec<MessageId>,
 }
 
-/// The threads a long history is read on: one a core. Asked once: the
+/// The threads a long history is read on: one a core, but one left for
+/// the window, which draws its first frames meanwhile. Asked once: the
 /// asking reads the process's CPU limits.
 pub(crate) fn cores() -> usize {
     static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+    *CORES.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1, |cores| cores.get().saturating_sub(1).max(1))
+    })
 }
 
 /// `make` of each run of `items`, in order, a run on each core: how much
@@ -445,6 +448,49 @@ impl HostChat {
         .collect()
     }
 
+    /// What every thread's mail says of it and asks of the user
+    /// ([`Self::count_activity`] of every message), made on every core:
+    /// each counts the threads of its own share, so a thread's mail is
+    /// counted in the order it is posted, as the log folds it.
+    fn activity_of_all(&self) -> (HashMap<MessageId, Activity>, HashMap<MessageId, Asks>) {
+        let mail: Vec<&Message> = self.messages.values().collect();
+        let parts: Vec<(MessageId, Option<MessageId>, Part)> = on_cores(&mail, 1, |mail| {
+            mail.iter()
+                .map(|mail| (mail.id, mail.parent, Part::of(mail)))
+                .filter(|(.., part)| *part != Part::default())
+                .collect::<Vec<_>>()
+        })
+        .concat();
+        let shares: Vec<usize> = (0..cores()).collect();
+        let share_of = |thread: MessageId| thread.0.0 as usize % shares.len();
+        let counted = on_cores(&shares, 1, |share| {
+            let mut activity: HashMap<MessageId, Activity> = HashMap::new();
+            let mut asks: HashMap<MessageId, Asks> = HashMap::new();
+            for &(id, parent, part) in &parts {
+                if share_of(id) == share[0] {
+                    activity.entry(id).or_default().count(id, false, part, true);
+                }
+                if let Some(parent) = parent.filter(|parent| share_of(*parent) == share[0]) {
+                    activity
+                        .entry(parent)
+                        .or_default()
+                        .count(id, true, part, true);
+                    asks.entry(parent).or_default().count(id, part, true);
+                }
+            }
+            activity.retain(|_, activity| *activity != Activity::default());
+            asks.retain(|_, asks| *asks != Asks::default());
+            (activity, asks)
+        });
+        let mut activity = HashMap::with_capacity(counted.iter().map(|(a, _)| a.len()).sum());
+        let mut asks = HashMap::with_capacity(counted.iter().map(|(_, a)| a.len()).sum());
+        for (counted_activity, counted_asks) in counted {
+            activity.extend(counted_activity);
+            asks.extend(counted_asks);
+        }
+        (activity, asks)
+    }
+
     /// The newest record that changed `id`, anything under it, or where
     /// it hangs (a move touches all it carries), as the log stands: what a view
     /// of its thread is drawn from moves only when this does. Zero for one
@@ -532,10 +578,8 @@ impl HostChat {
             chat.joins.insert(agent, joined);
         }
         chat.text = chat.text_of_all();
+        (chat.activity, chat.asks) = chat.activity_of_all();
         let ids: Vec<MessageId> = chat.messages.keys().copied().collect();
-        for &id in &ids {
-            chat.count_activity(id, true);
-        }
         chat.touched = ids.iter().map(|&id| (id, head)).collect();
         chat.by_touch = ids.iter().map(|&id| (head, id)).collect();
         chat
