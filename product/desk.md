@@ -51,7 +51,7 @@ keys:
 - `tab`: `window.Screen` (return to the previous place)
 - `:`: `window.Commands`
 starts: `Glance at what waits`, `deal.Clear what waits`, `chat.Start a thread`, `window.Go to something by name`
-captures: [the desk on the laptop](design/laptop-desk.png) and [on the phone](design/phone-desk.png).
+captures: [the desk](design/laptop-desk.png).
 rejected:
 - a 7-row scannable waiting table (`subject · tag · project · age`) · 2026-11-28 · replaced by ambient visual size + live blank-canvas draft
 - an unread mark on what changed since the last glance · 2026-11-20 · the Desk is ambient; the deal orders what matters
