@@ -23,7 +23,7 @@
 mod motion;
 mod page;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,6 +211,14 @@ enum Act {
     Hold,
 }
 
+impl Act {
+    /// Whether it can move the point. Those that follow the page as it is
+    /// laid out or scrolled do not.
+    fn moves(&self) -> bool {
+        !matches!(self, Self::Redraw | Self::Note | Self::Hold)
+    }
+}
+
 /// A letter as kept between keys: by its region's key, so it stays put
 /// as the page is drawn again.
 #[derive(Clone, Debug, PartialEq)]
@@ -279,9 +287,10 @@ pub struct Reader {
     extending: Signal<bool>,
     /// The regions are scrolled to their top ([`Reader::at_top`]).
     at_top: Signal<bool>,
-    /// How many acts wait in `acts`: until they are acted on, where the
-    /// point will be is not known.
-    queued: CopyValue<Rc<Cell<usize>>>,
+    /// How many acts that can move the point wait in `acts`: until they
+    /// are acted on, where the point will be is not known
+    /// ([`Reader::busy`]).
+    moving: Signal<usize>,
     frame: Frame,
 }
 
@@ -315,7 +324,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             point: Signal::new(None),
             extending: Signal::new(false),
             at_top: Signal::new(true),
-            queued: CopyValue::new(Rc::default()),
+            moving: Signal::new(0),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
@@ -335,9 +344,12 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 }
                 // Waited for, or waited on long enough.
                 reader.state.read().borrow_mut().awaited = None;
+                let moves = act.moves();
                 reader.act(act, quote, clipboard.as_deref());
-                let queued = reader.queued.read().clone();
-                queued.set(queued.get().saturating_sub(1));
+                if moves {
+                    let mut moving = reader.moving;
+                    moving -= 1;
+                }
             }
         });
         reader
@@ -380,6 +392,13 @@ impl Reader {
             return;
         }
         self.queue(Act::Hold);
+    }
+
+    /// Whether acts it was asked for, such as a key's, wait to be done:
+    /// until they are, where the point will be is not known. Reading it
+    /// subscribes to its changes.
+    pub fn busy(&self) -> bool {
+        (self.moving)() > 0
     }
 
     /// Whether the regions are scrolled to their top. Reading it
@@ -545,7 +564,7 @@ impl Reader {
         let alt = key.modifiers().contains(Modifiers::ALT);
         // A key typed before the ones ahead of it were acted on may find
         // the point inside by then.
-        let inside = self.point.peek().is_some() || self.queued.read().get() > 0;
+        let inside = self.point.peek().is_some() || *self.moving.peek() > 0;
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         let pending = state.count.take();
@@ -668,8 +687,10 @@ impl Reader {
 
     /// Queues `act`, to be acted on once the window is done with the key.
     fn queue(&self, act: Act) {
-        let queued = self.queued.read().clone();
-        queued.set(queued.get() + 1);
+        if act.moves() {
+            let mut moving = self.moving;
+            moving += 1;
+        }
         let _ = self.acts.read().unbounded_send(act);
     }
 
@@ -1384,7 +1405,7 @@ fn top_region(
         .iter()
         .filter_map(|(key, node)| {
             let rect = doc.get_client_bounding_rect(*node)?;
-            (rect.height > 0.0 && rect.y + rect.height > view.y).then(|| (key, rect.y - view.y))
+            (rect.height > 0.0 && rect.y + rect.height > view.y).then_some((key, rect.y - view.y))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(key, below)| (key.clone(), below))
