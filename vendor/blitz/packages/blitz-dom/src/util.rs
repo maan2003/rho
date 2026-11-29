@@ -47,8 +47,61 @@ use usvg::fontdb;
 pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
+    name_generic_families(&mut db);
     Arc::new(db)
 });
+
+/// fontdb names Microsoft's fonts for the generic families (Times New Roman,
+/// Arial, ...), which most systems lack. usvg then draws no text set in a
+/// generic family, nor any whose family is missing, which falls back to
+/// `serif`. Each generic family that finds no face is named as the system's
+/// font configuration names it, as the document's own text finds it.
+#[cfg(feature = "svg")]
+fn name_generic_families(db: &mut fontdb::Database) {
+    use parley::fontique::{Collection, CollectionOptions, GenericFamily};
+    let mut system = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    type Name = fn(&mut fontdb::Database, String);
+    let generics: [(GenericFamily, fontdb::Family<'_>, Name); 5] = [
+        (GenericFamily::Serif, fontdb::Family::Serif, |db, name| {
+            db.set_serif_family(name)
+        }),
+        (GenericFamily::SansSerif, fontdb::Family::SansSerif, |db, name| {
+            db.set_sans_serif_family(name)
+        }),
+        (GenericFamily::Monospace, fontdb::Family::Monospace, |db, name| {
+            db.set_monospace_family(name)
+        }),
+        (GenericFamily::Cursive, fontdb::Family::Cursive, |db, name| {
+            db.set_cursive_family(name)
+        }),
+        (GenericFamily::Fantasy, fontdb::Family::Fantasy, |db, name| {
+            db.set_fantasy_family(name)
+        }),
+    ];
+    let found = |db: &fontdb::Database, family: fontdb::Family<'_>| {
+        db.query(&fontdb::Query {
+            families: &[family],
+            ..Default::default()
+        })
+        .is_some()
+    };
+    for (generic, family, name_it) in generics {
+        if found(db, family) {
+            continue;
+        }
+        let ids: Vec<_> = system.generic_families(generic).collect();
+        if let Some(name) = ids
+            .into_iter()
+            .filter_map(|id| system.family_name(id).map(str::to_owned))
+            .find(|name| found(db, fontdb::Family::Name(name)))
+        {
+            name_it(db, name);
+        }
+    }
+}
 
 /// Which kind of CSS image layer list (`background-image` or `mask-image`) to
 /// flush from style to dedicated storage on the node.
@@ -232,6 +285,37 @@ impl ToColorColor for AbsoluteColor {
 #[cfg(all(test, feature = "svg"))]
 mod svg_tests {
     use super::parse_svg;
+
+    /// The words of an SVG drawn as text, as paths.
+    fn text_paths(svg: &crate::node::SvgImageData) -> usize {
+        fn count(group: &usvg::Group) -> usize {
+            group
+                .children()
+                .iter()
+                .map(|node| match node {
+                    usvg::Node::Group(group) => count(group),
+                    usvg::Node::Text(text) => count(text.flattened()),
+                    usvg::Node::Path(_) => 1,
+                    usvg::Node::Image(_) => 0,
+                })
+                .sum()
+        }
+        count(svg.tree.root())
+    }
+
+    /// Text set in a generic family, or in a family the system lacks
+    /// (which falls back to `serif`), is drawn in the family the system
+    /// names for it, not dropped for want of Arial or Times New Roman.
+    #[test]
+    fn text_in_a_generic_or_missing_family_is_drawn() {
+        for family in ["sans-serif", "serif", "monospace", "New Computer Modern"] {
+            let src = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text x="5" y="30" font-family="{family}" font-size="20">hello</text></svg>"#
+            );
+            let svg = parse_svg(src.as_bytes(), None).unwrap();
+            assert!(text_paths(&svg) > 0, "{family} drew nothing");
+        }
+    }
 
     #[test]
     fn svg_without_xmlns_parses() {
