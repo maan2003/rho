@@ -89,6 +89,7 @@ mod resize_restyle;
 mod rotate_z_axis;
 mod scale_change_overflow;
 mod scoped_query_selector;
+mod scroll_marks;
 mod scrollbar_drag;
 mod scrollbars;
 mod scrolled_bounding_rect;
