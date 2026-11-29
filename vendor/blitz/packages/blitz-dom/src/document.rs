@@ -75,6 +75,8 @@ use thin_vec::ThinVec;
 use url::Url;
 use web_time::Instant;
 
+use crate::ResolveTiming;
+
 #[cfg(feature = "parallel-construct")]
 use thread_local::ThreadLocal;
 
@@ -345,6 +347,8 @@ pub struct BaseDocument {
     /// When each scroll container's overlay scrollbars were last shown
     /// (scrolled, or the pointer left the thumb); drives their fade-out
     pub(crate) scrollbar_activity: HashMap<NodeId, Instant>,
+    /// What resolving took since it was last taken ([`BaseDocument::take_resolve_timing`]).
+    pub(crate) resolve_timing: ResolveTiming,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
     /// Events which have been generated but not yet dispatched. Drained by the
@@ -599,6 +603,7 @@ impl BaseDocument {
             pointer_captures: SmallVec::new(),
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
+            resolve_timing: ResolveTiming::default(),
             scroll_animation: ScrollAnimationState::None,
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),

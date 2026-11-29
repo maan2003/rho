@@ -17,6 +17,7 @@ thread_local! {
 }
 
 use taffy::AvailableSpace;
+use web_time::{Duration, Instant};
 
 use crate::{
     BaseDocument,
@@ -34,7 +35,22 @@ use crate::{
     node::TextBrush,
 };
 
+/// What resolving the document took, by stage, summed over every resolve
+/// since it was last taken: a frame that settles resolves more than once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResolveTiming {
+    /// Restyling: device changes and the style traversal.
+    pub style: Duration,
+    /// Laying out: damage propagation, box construction and layout.
+    pub layout: Duration,
+}
+
 impl BaseDocument {
+    /// What resolving took since this was last called.
+    pub fn take_resolve_timing(&mut self) -> ResolveTiming {
+        core::mem::take(&mut self.resolve_timing)
+    }
+
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
         if self.root_node().first_element_child().is_none() {
@@ -72,6 +88,7 @@ impl BaseDocument {
         let root_node_id = self.root_element().id;
         debug_timer!(timer, feature = "log-phase-times");
 
+        let style_start = Instant::now();
         // Apply any device changes (viewport resize, zoom, color-scheme, etc)
         // accumulated since the last resolve as a single device rebuild.
         self.flush_pending_device_changes();
@@ -79,6 +96,8 @@ impl BaseDocument {
         // we need to resolve stylist first since it will need to drive our layout bits
         self.resolve_stylist(current_time_for_animations);
         timer.record_time("style");
+        let layout_start = Instant::now();
+        self.resolve_timing.style += layout_start - style_start;
 
         // Non-incremental mode is "every node is damaged every frame": mark the
         // whole tree and let the same damage pipeline reconstruct and relayout
@@ -111,6 +130,7 @@ impl BaseDocument {
         self.clamp_scroll_animation();
         self.check_resize_observers();
         timer.record_time("layout");
+        self.resolve_timing.layout += layout_start.elapsed();
         self.nodes.bump_geometry_generation();
 
         // Resolve transforms
