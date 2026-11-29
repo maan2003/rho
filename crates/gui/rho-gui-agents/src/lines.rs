@@ -59,15 +59,6 @@ impl Step {
                 }
         )
     }
-
-    /// Everything it says, for search.
-    pub fn text(&self) -> String {
-        match (self.head.is_empty(), self.body.is_empty()) {
-            (false, false) => format!("{}\n{}", self.head, self.body),
-            (false, true) => self.head.clone(),
-            _ => self.body.clone(),
-        }
-    }
 }
 
 /// What the steps need from the directory and the mail.
@@ -232,11 +223,6 @@ pub fn seek(steps: &[Step], from: usize, back: bool, wanted: impl Fn(&Step) -> b
     }
 }
 
-/// Whether `step` holds `query`, ignoring case.
-pub fn finds(step: &Step, query: &str) -> bool {
-    !query.is_empty() && step.text().to_lowercase().contains(&query.to_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use rho_agent_types::UnixMs;
@@ -368,8 +354,28 @@ mod tests {
         assert_eq!(seek(&shown, 3, false, Step::is_error), None, "none after the last");
         assert_eq!(seek(&shown, 3, true, Step::is_error), Some(1));
         assert_eq!(seek(&shown, 1, true, Step::is_error), None);
-        assert!(finds(&shown[0], "FAILED: CLOCK"), "search reads the output, any case");
-        assert!(!finds(&shown[2], "clock"));
-        assert!(!finds(&shown[2], ""), "nothing typed finds nothing");
+    }
+
+    /// A call the runtime timed reads in its phases, not its whole run;
+    /// one still running counts up its open phase from that phase's start.
+    #[test]
+    fn a_timed_call_reads_in_phases() {
+        let mut done = tool(UiToolStatus::Success, 0, Some(999_999));
+        done.timing = rho_agent_types::ExecTiming {
+            first_block_at: Some(UnixMs(100)),
+            arguments_finished_at: Some(UnixMs(2_100)),
+            response_finished_at: Some(UnixMs(2_600)),
+            boundary_at: Some(UnixMs(5_600)),
+            handed_off_at: Some(UnixMs(5_620)),
+        };
+        assert_eq!(took(&done, 999_999), "args 2s response 500ms wait 3s handoff 20ms");
+        let mut running = tool(UiToolStatus::Running, 0, None);
+        running.timing = rho_agent_types::ExecTiming {
+            first_block_at: Some(UnixMs(1_000)),
+            arguments_finished_at: Some(UnixMs(3_000)),
+            ..Default::default()
+        };
+        assert_eq!(took(&running, 8_000), "args 2s response 5s");
+        assert_eq!(took(&running, 3_400), "args 2s response", "under a second, no count yet");
     }
 }

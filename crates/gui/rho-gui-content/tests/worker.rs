@@ -152,3 +152,22 @@ fn a_live_island_draws_frames_and_takes_picked_targets() {
     control.resize(1200, 2.0);
     assert_eq!(next_frame(&mut updates).targets[0].rect.width, 600.0);
 }
+
+#[test]
+fn an_island_whose_element_loses_the_focus_holds_none_inside() {
+    let (control, mut updates) = start(
+        r#"<input id="field" style="display: block; height: 20px"><div id="grow"></div>
+        <script>
+          document.getElementById("field").addEventListener("blur", () => {
+            document.getElementById("grow").style.height = "100px";
+          });
+        </script>"#,
+    );
+    let first = next_frame(&mut updates);
+    control.activate(first.generation, 0);
+    let focused = next_frame(&mut updates);
+    assert_eq!(focused.height, first.height);
+    control.blur();
+    let blurred = next_frame(&mut updates);
+    assert_eq!(blurred.height, first.height + 100.0);
+}

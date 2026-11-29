@@ -10,7 +10,7 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
@@ -274,6 +274,16 @@ impl Frame {
         self.keep_place();
     }
 
+    /// The user is back after `away` without input anywhere on the device:
+    /// after a cold return the desk is on screen (`desk.a cold return
+    /// opens the desk`), as after a cold start.
+    pub fn returned(&self, away: std::time::Duration) {
+        let away = SignedDuration::try_from(away).unwrap_or(SignedDuration::MAX);
+        if place::is_cold(away) && self.here().is_none_or(|here| here.kind() != DESK) {
+            self.open(Address::new(DESK, ""));
+        }
+    }
+
     /// Closes the screen in view, back to the place before it, or the desk.
     pub fn close(&self) {
         let mut recent = self.recent;
@@ -457,6 +467,13 @@ impl Frame {
     /// What `address` is called, by the system that holds it.
     pub fn title(&self, address: &Address) -> Option<String> {
         self.system_of(address)?.title(address)
+    }
+
+    /// What the window calls `agent`, by the system that holds it.
+    pub fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
+        self.systems()
+            .iter()
+            .find_map(|system| system.agent_name(agent))
     }
 
     /// The screen that shows `address` as one of its lines, if one does
@@ -714,6 +731,7 @@ impl Frame {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
         commands.extend(crate::devices::commands());
+        commands.extend(crate::gccp::commands());
         commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
@@ -1137,6 +1155,9 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::hosts::LIST_HOSTS,
     &crate::devices::LIST_DEVICES,
     &crate::devices::REVOKE_DEVICE,
+    &crate::gccp::LIST_GCCP,
+    &crate::gccp::APPROVE_GCCP,
+    &crate::gccp::REMOVE_GCCP,
     &crate::pairing::PAIR_DEVICE,
     &crate::pairing::SHOW_SECRET_PHRASE,
 ];

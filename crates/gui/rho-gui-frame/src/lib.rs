@@ -40,6 +40,7 @@
 mod command;
 mod devices;
 mod frame;
+mod gccp;
 mod hosts;
 pub mod keys;
 mod pairing;
@@ -70,6 +71,12 @@ pub use view::{CSS, FrameView, Insets};
 /// bar shows it as `●`.
 #[derive(Clone, Copy)]
 pub struct Lamp(pub dioxus_native::prelude::Signal<bool>);
+
+/// The hand as last ranked: every card that waits, the one dealt next
+/// first. The system that deals publishes it; a screen reads its own
+/// card there, such as a thread's `approve push` marker.
+#[derive(Clone, Copy)]
+pub struct Dealt(pub dioxus_native::prelude::Signal<rho_dealer::Hand>);
 
 /// What the deal answers to while it is narrowed, such as `focus tide` or
 /// `quiet 45m`; `None` while every card counts. The system that deals

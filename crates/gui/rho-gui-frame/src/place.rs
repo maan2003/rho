@@ -31,6 +31,11 @@ pub(crate) const RAN_KEPT: usize = 20;
 /// `desk.a cold return opens the desk`: exactly ten minutes is still warm.
 const COLD_RETURN: SignedDuration = SignedDuration::from_mins(10);
 
+/// Whether coming back after `away` is a cold return.
+pub(crate) fn is_cold(away: SignedDuration) -> bool {
+    away > COLD_RETURN
+}
+
 /// How the window before this one called the desk.
 const OLD_DESK: &str = "frame:desk";
 
@@ -112,7 +117,7 @@ pub(crate) fn load(
             places.push(address);
         }
     }
-    let cold = last_input.is_none_or(|last| last.duration_until(now) > COLD_RETURN);
+    let cold = last_input.is_none_or(|last| is_cold(last.duration_until(now)));
     if cold || places.is_empty() {
         places.retain(|held| *held != desk());
         places.insert(0, desk());
@@ -271,6 +276,15 @@ mod tests {
             places,
             vec![desk(), address("thread:a/2"), address("thread:a/1")]
         );
+    }
+
+    /// Exactly ten minutes away is warm; a moment past it is cold.
+    #[test]
+    fn ten_minutes_away_is_still_warm() {
+        let ten = SignedDuration::from_mins(10);
+        assert!(!is_cold(ten - SignedDuration::from_millis(1)));
+        assert!(!is_cold(ten));
+        assert!(is_cold(ten + SignedDuration::from_millis(1)));
     }
 
     /// A device with nothing kept opens on `first`.
