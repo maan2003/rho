@@ -470,6 +470,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             Some(_) => {}
         }
     });
+    // Mail that lands or grows above the window, scrolled, leaves the
+    // window on what it showed (`chat.new messages land below the
+    // draft`).
+    use_effect(move || {
+        opened.read();
+        let shown = viewed.peek().is_some_and(|viewed| viewed.shown);
+        if shown && !reader.at_top() {
+            reader.hold();
+        }
+    });
     use_drop(move || {
         if let (Some(mut lefts), Some(viewed)) = (lefts, *viewed.peek()) {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
