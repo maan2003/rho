@@ -14849,52 +14849,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-agents-view"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assets",
- "bytes",
- "camino",
- "chrono",
- "collections",
- "editor",
- "futures",
- "gpui",
- "gpui_tokio",
- "jiff",
- "json-stream",
- "language",
- "multi_buffer",
- "redb",
- "release_channel",
- "rho-agent-hosts",
- "rho-agent-types",
- "rho-agents-client",
- "rho-chat",
- "rho-db",
- "rho-dealer",
- "rho-desktop-client",
- "rho-frame",
- "rho-rpc",
- "rho-shell-view",
- "rho-terminal",
- "rho-window",
- "rustc-hash 2.1.3",
- "semver",
- "senax-encoder",
- "serde_json",
- "settings",
- "text",
- "theme",
- "theme_settings",
- "tracing",
- "tree-sitter",
- "tree-sitter-md 0.3.2 (git+https://github.com/tree-sitter-grammars/tree-sitter-markdown?rev=9a23c1a96c0513d8fc6520972beedd419a973539)",
- "ui",
-]
-
-[[package]]
 name = "rho-browser"
 version = "0.1.0"
 dependencies = [
@@ -15104,18 +15058,14 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures",
- "gpui",
- "image",
  "iroh",
  "moq-net",
  "rho-agent-hosts",
  "rho-desktop-client",
  "rho-desktop-media",
  "rho-desktop-proto",
- "rho-frame",
  "rho-rpc",
  "senax-encoder",
- "theme",
  "tokio",
  "tracing",
 ]
@@ -15346,6 +15296,7 @@ dependencies = [
  "rho-chat",
  "rho-dealer",
  "rho-desktop-client",
+ "rho-gui-content",
  "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-reading",
@@ -15526,6 +15477,7 @@ dependencies = [
  "parley",
  "peniko",
  "rho-gui-frame",
+ "tokio",
 ]
 
 [[package]]
@@ -15799,21 +15751,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "editor",
  "futures",
- "gpui",
- "language",
- "multi_buffer",
  "rho-agent-hosts",
  "rho-agent-types",
- "rho-frame",
  "rho-rpc",
  "rho-shell-view",
- "rho-terminal",
- "rho-window",
  "senax-encoder",
- "text",
- "theme",
  "tokio",
 ]
 
@@ -15823,20 +15766,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "editor",
  "futures",
- "gpui",
- "language",
- "multi_buffer",
  "rho-agent-hosts",
- "rho-frame",
  "rho-rpc",
  "rho-terminal",
- "rho-window",
  "senax-encoder",
- "settings",
- "theme",
- "theme_settings",
 ]
 
 [[package]]

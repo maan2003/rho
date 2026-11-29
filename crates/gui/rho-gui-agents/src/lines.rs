@@ -166,6 +166,41 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
     }
 }
 
+/// Where a point on block `at` of `old` belongs once the blocks are
+/// `new`: where that block moved, or, when a rewind took it away, the
+/// nearest block before it that survived and is a step (`shows`). A block
+/// keeps its `Arc` through a rewind, so that is how it is known. `None`
+/// keeps the point where it is: its block is still there, or was only
+/// replaced in place, as a block still being written is.
+pub fn moved_point(
+    old: &[Arc<UiBlock>],
+    new: &[Arc<UiBlock>],
+    at: usize,
+    shows: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let block = old.get(at)?;
+    if new.get(at).is_some_and(|now| Arc::ptr_eq(now, block)) {
+        return None;
+    }
+    let found = |block: &Arc<UiBlock>| new.iter().position(|now| Arc::ptr_eq(now, block));
+    if let Some(moved) = found(block) {
+        return Some(moved);
+    }
+    let unchanged_before = at < new.len()
+        && old[..at]
+            .iter()
+            .zip(&new[..at])
+            .all(|(was, now)| Arc::ptr_eq(was, now));
+    if unchanged_before {
+        return None;
+    }
+    old[..at]
+        .iter()
+        .rev()
+        .filter_map(found)
+        .find(|&survivor| shows(survivor))
+}
+
 /// How long a call took, after its status: the phases of a call the
 /// runtime timed (`args 1s response 2s`, the running one counting up),
 /// else its whole run.
@@ -409,6 +444,61 @@ mod tests {
             took(&running, 3_400),
             "args 2s response",
             "under a second, no count yet"
+        );
+    }
+
+    /// An agent still writing shows its words under its name.
+    #[test]
+    fn a_draft_shows_its_words_under_who_writes_them() {
+        let writer = AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let shown = steps(
+            &blocks(vec![UiBlock::MessageDraft {
+                from: writer,
+                text: "Hello\n".into(),
+            }]),
+            0,
+            &Fixed,
+        );
+        assert_eq!(shown[0].kind, Kind::Writing);
+        assert_eq!(
+            shown[0].head,
+            format!("agent {} · writing…", writer.encoded())
+        );
+        assert_eq!(shown[0].body, "Hello");
+    }
+
+    /// A rewind keeps the point on the step it was on, wherever that step
+    /// now is, or on the nearest one before it that survived; a block
+    /// replaced where it stands keeps the point.
+    #[test]
+    fn a_rewind_keeps_the_point_on_the_surviving_step_not_the_old_index() {
+        let row = |text: &str| Arc::new(UiBlock::UserMessage { text: text.into() });
+        let old = [
+            row("origin"),
+            row("removed"),
+            row("delivered"),
+            row("removed"),
+        ];
+        let new = [old[0].clone(), old[2].clone()];
+        let every = |_| true;
+        assert_eq!(moved_point(&old, &new, 2, every), Some(1), "it moved up");
+        assert_eq!(
+            moved_point(&old, &new, 3, every),
+            Some(1),
+            "gone: the nearest survivor before it"
+        );
+        assert_eq!(moved_point(&old, &new, 0, every), None, "it stays");
+        assert_eq!(
+            moved_point(&old, &new, 1, |at| at != 0),
+            None,
+            "no survivor before it is a step"
+        );
+
+        let streamed = [old[0].clone(), old[1].clone(), row("delivered, longer")];
+        assert_eq!(
+            moved_point(&old[..3], &streamed, 2, every),
+            None,
+            "replaced in place: the point stays"
         );
     }
 }

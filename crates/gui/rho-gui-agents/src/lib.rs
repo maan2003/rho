@@ -235,3 +235,23 @@ pub(crate) fn clock(at: UnixMs) -> String {
 
 /// The screens' look, on the frame's design tokens.
 pub(crate) const CSS: &str = include_str!("agents.css");
+
+#[cfg(test)]
+mod tests {
+    use rho_chat::AgentRef;
+    use rho_dealer::Addressed as _;
+
+    use super::AgentAddress;
+
+    /// An agent's plain address is the one a thread names its
+    /// participants by, so a participant opens on its transcript.
+    #[test]
+    fn the_plain_form_is_the_participants_one() {
+        let agent =
+            rho_agent_types::AgentId::from_counter(7, &rho_agent_types::AgentIdDomain(7)).unwrap();
+        assert_eq!(
+            AgentAddress::transcript(agent).address(),
+            AgentRef(agent).address()
+        );
+    }
+}

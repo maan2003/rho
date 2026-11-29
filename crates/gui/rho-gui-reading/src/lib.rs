@@ -23,9 +23,10 @@
 mod motion;
 mod page;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
 use blitz_traits::shell::ShellProvider;
@@ -34,7 +35,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use motion::Selection;
+use motion::{Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
 use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
@@ -47,9 +48,30 @@ const MATCH: [f32; 3] = [0.35, 0.085, 85.0];
 const POINT: [f32; 3] = [0.78, 0.012, 95.0];
 const POINT_TEXT: [f32; 3] = [0.23, 0.018, 150.0];
 
+/// How long the reader waits for a page to be laid out before it acts
+/// on a key, a frame at a time.
+const LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
+const LAYOUT_WAITS: usize = 60;
+
 /// The highlight sets the reader paints, matches under the selection.
-const FOUND: &str = "reader found";
-const SELECTED: &str = "reader selected";
+/// Each reader's highlight sets: the page holds the sets of every
+/// screen kept mounted, and one reader must not clear another's.
+#[derive(Clone, Debug)]
+struct Sets {
+    found: String,
+    selected: String,
+}
+
+impl Sets {
+    fn new() -> Self {
+        static READERS: AtomicU64 = AtomicU64::new(0);
+        let reader = READERS.fetch_add(1, Ordering::Relaxed);
+        Sets {
+            found: format!("reader {reader} found"),
+            selected: format!("reader {reader} selected"),
+        }
+    }
+}
 
 /// `>` on a selection in one region: its lines, each with `> ` in front.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +105,29 @@ enum Motion {
     LastRegion,
     /// `ge`: the last line.
     LastLine,
+    /// `f`, `t`, `F`, `T` and their letter.
+    Find {
+        find: Find,
+        target: char,
+    },
+    /// `mi`, `ma` and their object.
+    Object {
+        object: Object,
+        around: bool,
+    },
+}
+
+/// A key that waits for the key after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// `g`.
+    Goto,
+    /// `f`, `t`, `F`, `T`: the letter to find.
+    Find(Find),
+    /// `m`: `i` or `a`.
+    Match,
+    /// `mi`, `ma`: the object.
+    Object { around: bool },
 }
 
 /// What a key asks of the reader.
@@ -121,6 +166,24 @@ enum Act {
     To(String),
     /// [`Reader::show`].
     Show(bool),
+    /// [`Reader::back`].
+    Back(Left),
+    /// `v`: motions extend the selection, or no longer do.
+    Extend,
+    /// [`Reader::redraw`].
+    Redraw,
+    /// [`Reader::to_enclosed`].
+    ToEnclosed {
+        region: String,
+        class: &'static str,
+        index: usize,
+    },
+    /// [`Reader::click`].
+    Click {
+        region: String,
+        x: f32,
+        y: f32,
+    },
 }
 
 /// A letter as kept between keys: by its region's key, so it stays put
@@ -139,17 +202,22 @@ struct Kept {
     head: Spot,
 }
 
-#[derive(Default)]
+/// Where the reader was left ([`Reader::left`]): the selection, by the
+/// keys of its regions, and how far the regions were scrolled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    selection: Option<Kept>,
+    scrolled: f64,
+}
+
 struct State {
     regions: Vec<(String, Rc<MountedData>)>,
     scroller: Option<Rc<MountedData>>,
     selection: Option<Kept>,
     /// Where `j` and `k` keep the point across the lines.
     column: Option<f32>,
-    /// `v`: motions move the point and keep the anchor.
-    extending: bool,
-    /// A `g` waiting for its second key.
-    goto: bool,
+    /// A key waiting for the key after it.
+    pending: Option<Pending>,
     count: Option<usize>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
@@ -158,6 +226,12 @@ struct State {
     link: Option<String>,
     /// The point and selection are not drawn ([`Reader::show`]).
     hidden: bool,
+    /// How far the scroller is scrolled ([`Reader::scrolled`]).
+    scrolled: f64,
+    /// The classes [`Reader::enclosing`] answers for, and, for each, the
+    /// element of it the point is in: its place among the region's.
+    enclosed: Vec<(&'static str, Option<usize>)>,
+    sets: Sets,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -167,6 +241,11 @@ pub struct Reader {
     acts: CopyValue<UnboundedSender<Act>>,
     /// The key of the region the point is in.
     point: Signal<Option<String>>,
+    /// `v`: motions move the point and keep the anchor.
+    extending: Signal<bool>,
+    /// How many acts wait in `acts`: until they are acted on, where the
+    /// point will be is not known.
+    queued: CopyValue<Rc<Cell<usize>>>,
     frame: Frame,
 }
 
@@ -177,15 +256,45 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let reader = Reader {
-            state: CopyValue::new(Rc::default()),
+            state: CopyValue::new(Rc::new(RefCell::new(State {
+                regions: Vec::new(),
+                scroller: None,
+                selection: None,
+                column: None,
+                pending: None,
+                count: None,
+                search: None,
+                before_search: None,
+                link: None,
+                hidden: false,
+                scrolled: 0.0,
+                enclosed: Vec::new(),
+                sets: Sets::new(),
+            }))),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
+            extending: Signal::new(false),
+            queued: CopyValue::new(Rc::default()),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
         spawn(async move {
             while let Some(act) = queue.next().await {
+                // A screen just made or brought back into view is laid out
+                // on the next frame: its regions have no text until then.
+                for _ in 0..LAYOUT_WAITS {
+                    if reader.laid_out() {
+                        break;
+                    }
+                    // Made on the runtime: the window's thread has no reactor.
+                    let wait = frame
+                        .runtime()
+                        .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
+                    let _ = wait.await;
+                }
                 reader.act(act, quote, clipboard.as_deref());
+                let queued = reader.queued.read().clone();
+                queued.set(queued.get().saturating_sub(1));
             }
         });
         reader
@@ -193,10 +302,11 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     // The page keeps no highlight of a reader that is gone.
     use_drop(move || {
         if let Some(handle) = reader.handle() {
+            let sets = reader.state.read().borrow().sets.clone();
             dioxus_vdom::spawn_forever(async move {
                 let mut doc = handle.doc_mut();
-                doc.set_text_highlights(SELECTED, Vec::new());
-                doc.set_text_highlights(FOUND, Vec::new());
+                doc.set_text_highlights(&sets.selected, Vec::new());
+                doc.set_text_highlights(&sets.found, Vec::new());
             });
         }
     });
@@ -207,6 +317,30 @@ impl Reader {
     /// The element that scrolls the regions, from its `onmounted`.
     pub fn scroller(&self, element: Rc<MountedData>) {
         self.state.read().borrow_mut().scroller = Some(element);
+    }
+
+    /// How far the scroller is scrolled, from its `onscroll`, for
+    /// [`Reader::left`].
+    pub fn scrolled(&self, top: f64) {
+        self.state.read().borrow_mut().scrolled = top;
+    }
+
+    /// Where the reader is now, for [`Reader::back`] on a later reader of
+    /// the same regions.
+    pub fn left(&self) -> Left {
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        Left {
+            selection: state.selection.clone(),
+            scrolled: state.scrolled,
+        }
+    }
+
+    /// Puts the point, the selection and the scroll back where `left`
+    /// says, when the region the point was in is still here; otherwise
+    /// the point stays above the regions.
+    pub fn back(&self, left: Left) {
+        self.queue(Act::Back(left));
     }
 
     /// A region the point moves through, from its `onmounted`; its key
@@ -224,21 +358,85 @@ impl Reader {
         (self.point)()
     }
 
+    /// A click at `(x, y)`, in viewport pixels, in the region `key`: the
+    /// point goes to the letter there.
+    pub fn click(&self, key: String, x: f32, y: f32) {
+        self.queue(Act::Click { region: key, x, y });
+    }
+
     /// Puts the point at the start of the region `key`.
     pub fn to(&self, key: String) {
-        let _ = self.acts.read().unbounded_send(Act::To(key));
+        self.queue(Act::To(key));
     }
 
     /// Puts the point above the regions, as on a thread's draft, and
     /// scrolls to the top.
     pub fn leave(&self) {
-        let _ = self.acts.read().unbounded_send(Act::Top);
+        self.queue(Act::Top);
     }
 
     /// Draws the point and the selection, or keeps them but draws neither,
     /// as while the user writes elsewhere on the screen.
     pub fn show(&self, shown: bool) {
-        let _ = self.acts.read().unbounded_send(Act::Show(shown));
+        self.queue(Act::Show(shown));
+    }
+
+    /// Whether a `g` waits for its second key: the screen takes `gf`
+    /// itself, before it hands the `f` here.
+    pub fn goto_pending(&self) -> bool {
+        self.state.read().borrow().pending == Some(Pending::Goto)
+    }
+
+    /// Whether motions extend the selection (`v`), as the mode word says
+    /// with `SEL`. Reading it subscribes to its changes.
+    pub fn extending(&self) -> bool {
+        (self.extending)()
+    }
+
+    fn extend(&self, on: bool) {
+        if *self.extending.peek() != on {
+            let mut extending = self.extending;
+            extending.set(on);
+        }
+    }
+
+    /// A region was laid out again, as its `onresize` says: the point and
+    /// the matches are drawn on its text as it is now.
+    pub fn redraw(&self) {
+        self.queue(Act::Redraw);
+    }
+
+    /// Follows the elements of `class` around the point, for
+    /// [`Reader::enclosing`].
+    pub fn enclose(&self, class: &'static str) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        if !state.enclosed.iter().any(|(kept, _)| *kept == class) {
+            state.enclosed.push((class, None));
+        }
+    }
+
+    /// The element of `class` (see [`Reader::enclose`]) the point is in,
+    /// as its place among the elements of that class in the point's
+    /// region, in document order: which of a message's quotes.
+    pub fn enclosing(&self, class: &str) -> Option<usize> {
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        state
+            .enclosed
+            .iter()
+            .find(|(kept, _)| *kept == class)
+            .and_then(|(_, index)| *index)
+    }
+
+    /// Puts the point on the first letter in the `index`th element of
+    /// `class` in the region `key`, once it is drawn.
+    pub fn to_enclosed(&self, key: String, class: &'static str, index: usize) {
+        self.queue(Act::ToEnclosed {
+            region: key,
+            class,
+            index,
+        });
     }
 
     /// The web link the point is on: the `href` of the `a` it is in.
@@ -248,25 +446,62 @@ impl Reader {
 
     /// A key in `NOR` the screen does not take itself.
     pub fn key(&self, key: &KeyboardData) -> Keyed {
+        // A modifier pressed on its way to a letter, such as the shift of
+        // `f(`, leaves a key that waits waiting.
+        if let Key::Named(
+            NamedKey::Shift
+            | NamedKey::Control
+            | NamedKey::Alt
+            | NamedKey::AltGraph
+            | NamedKey::Meta
+            | NamedKey::CapsLock,
+        ) = key.key()
+        {
+            return Keyed::Passed;
+        }
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        let inside = self.point.peek().is_some();
+        // A key typed before the ones ahead of it were acted on may find
+        // the point inside by then.
+        let inside = self.point.peek().is_some() || self.queued.read().get() > 0;
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         let pending = state.count.take();
         let count = pending.unwrap_or(1);
-        let goto = std::mem::take(&mut state.goto);
+        let waiting = state.pending.take();
         let character = match key.key() {
             Key::Character(c) if !ctrl => Some(c),
             _ => None,
         };
-        if goto {
-            let act = match character.as_deref() {
-                Some("g") => Act::Top,
-                Some("e") => Act::Move(Motion::LastLine, 1),
-                Some("h") => Act::Move(Motion::LineStart, 1),
-                Some("l") => Act::Move(Motion::LineEnd, 1),
-                Some("s") => Act::Move(Motion::FirstLetter, 1),
+        if let Some(waiting) = waiting {
+            let letter = character.as_deref().and_then(|c| c.chars().next());
+            let act = match (waiting, character.as_deref()) {
+                (Pending::Goto, Some("g")) => Act::Top,
+                (Pending::Goto, Some("e")) => Act::Move(Motion::LastLine, 1),
+                (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
+                (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
+                (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
+                // `gf` is the screen's, after [`Reader::goto_pending`].
+                (Pending::Goto, Some("f")) => return Keyed::Passed,
+                (Pending::Find(find), Some(_)) => Act::Move(
+                    Motion::Find {
+                        find,
+                        target: letter.expect("a character has a letter"),
+                    },
+                    count,
+                ),
+                (Pending::Match, Some("i")) => {
+                    state.pending = Some(Pending::Object { around: false });
+                    return Keyed::Handled;
+                }
+                (Pending::Match, Some("a")) => {
+                    state.pending = Some(Pending::Object { around: true });
+                    return Keyed::Handled;
+                }
+                (Pending::Object { around }, Some(c)) => match Object::of(c) {
+                    Some(object) => Act::Move(Motion::Object { object, around }, 1),
+                    None => return Keyed::Handled,
+                },
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -287,7 +522,7 @@ impl Reader {
             (Key::Named(NamedKey::Home), _, _) => Act::Move(Motion::LineStart, 1),
             (Key::Named(NamedKey::End), _, _) => Act::Move(Motion::LineEnd, 1),
             (Key::Named(NamedKey::Escape), _, _) => {
-                state.extending = false;
+                self.extend(false);
                 Act::Clear
             }
             (Key::Character(c), true, false) if c == "d" => Act::HalfPage { down: true },
@@ -308,13 +543,22 @@ impl Reader {
                 "%" => Act::Move(Motion::All, 1),
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
-                    state.goto = true;
+                    state.pending = Some(Pending::Goto);
                     return Keyed::Handled;
                 }
-                "v" if inside => {
-                    state.extending = !state.extending;
+                "f" | "t" | "F" | "T" | "m" if inside => {
+                    state.pending = Some(match c.as_str() {
+                        "f" => Pending::Find(Find::To),
+                        "t" => Pending::Find(Find::Till),
+                        "F" => Pending::Find(Find::BackTo),
+                        "T" => Pending::Find(Find::BackTill),
+                        _ => Pending::Match,
+                    });
+                    // The count is for the key that ends it.
+                    state.count = pending;
                     return Keyed::Handled;
                 }
+                "v" => Act::Extend,
                 ";" => Act::Collapse,
                 "n" => Act::Next {
                     backward: false,
@@ -340,6 +584,13 @@ impl Reader {
         self.send(act, inside)
     }
 
+    /// Queues `act`, to be acted on once the window is done with the key.
+    fn queue(&self, act: Act) {
+        let queued = self.queued.read().clone();
+        queued.set(queued.get() + 1);
+        let _ = self.acts.read().unbounded_send(act);
+    }
+
     /// Queues `act`, if it means anything where the point is.
     fn send(&self, act: Act, inside: bool) -> Keyed {
         let outside = matches!(
@@ -353,7 +604,7 @@ impl Reader {
         if !inside && !outside {
             return Keyed::Passed;
         }
-        let _ = self.acts.read().unbounded_send(act);
+        self.queue(act);
         Keyed::Handled
     }
 
@@ -365,32 +616,45 @@ impl Reader {
             let selection = state.selection.clone();
             state.before_search = Some(selection);
         }
-        let acts = self.acts.read().clone();
-        let typed = acts.clone();
-        let cancel = acts.clone();
+        let reader = *self;
         let question = if backward { "rsearch:" } else { "search:" };
         self.frame.ask(
             Prompt::new(
                 question,
                 move |line| {
-                    let _ = typed.unbounded_send(Act::Search {
+                    reader.queue(Act::Search {
                         query: line.to_owned(),
                         backward,
                     });
                     Vec::new()
                 },
                 move |_, line, _| {
-                    let _ = acts.unbounded_send(Act::Search {
+                    reader.queue(Act::Search {
                         query: line,
                         backward,
                     });
-                    let _ = acts.unbounded_send(Act::Commit);
+                    reader.queue(Act::Commit);
                 },
             )
-            .on_cancel(move |_| {
-                let _ = cancel.unbounded_send(Act::Restore);
-            }),
+            .on_cancel(move |_| reader.queue(Act::Restore)),
         );
+    }
+
+    /// Whether the regions are laid out, or there are none.
+    fn laid_out(&self) -> bool {
+        let Some(handle) = self.handle() else {
+            return true;
+        };
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        let doc = handle.doc();
+        state.regions.is_empty()
+            || state.regions.iter().any(|(_, element)| {
+                element
+                    .downcast::<NodeHandle>()
+                    .and_then(|node| doc.get_node(node.node_id()))
+                    .is_some_and(|node| node.final_layout().size.height > 0.0)
+            })
     }
 
     /// The document, through any element the reader holds.
@@ -440,7 +704,7 @@ impl Reader {
             .as_ref()
             .map(|(query, _)| motion::find(&page, query))
             .unwrap_or_default();
-        let extending = state.extending;
+        let extending = *self.extending.peek();
         let moved = |to: Selection| match extending {
             true => Selection {
                 anchor: selection.map_or(to.anchor, |selection| selection.anchor),
@@ -452,6 +716,7 @@ impl Reader {
         let mut reveal = true;
         let mut quoted = None;
         let mut to_top = false;
+        let mut scroll = None;
         let next = match act {
             Act::Move(motion, count) => {
                 let mut next = selection;
@@ -467,6 +732,12 @@ impl Reader {
                         None => break,
                     }
                 }
+                // A count of finds selects from where the first started.
+                if let (Motion::Find { .. }, Some(next), Some(from), false) =
+                    (motion, next.as_mut(), selection, extending)
+                {
+                    next.anchor = from.head;
+                }
                 next
             }
             Act::Top => {
@@ -474,6 +745,51 @@ impl Reader {
                 None
             }
             Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
+            Act::Extend => {
+                reveal = false;
+                self.extend(selection.is_some() && !extending);
+                selection
+            }
+            Act::Redraw => {
+                reveal = false;
+                selection
+            }
+            Act::ToEnclosed {
+                region,
+                class,
+                index,
+            } => regions
+                .iter()
+                .find(|(key, _)| *key == region)
+                .and_then(|&(_, node)| nth_of_class(&doc, node, class, index))
+                .and_then(|element| {
+                    let root = page
+                        .roots
+                        .iter()
+                        .position(|root| is_within(&doc, root.node, element))?;
+                    Some(Selection::point(page.root_start(root)))
+                })
+                .or(selection),
+            Act::Click { region, x, y } => {
+                reveal = false;
+                page.hit(&region, x, y).map(Selection::point).or(selection)
+            }
+            Act::Back(left) => {
+                reveal = false;
+                let back = match &left.selection {
+                    None => Some(None),
+                    Some(kept) => find(&page, &kept.anchor)
+                        .zip(find(&page, &kept.head))
+                        .map(|(anchor, head)| Some(Selection { anchor, head })),
+                };
+                match back {
+                    Some(back) => {
+                        scroll = Some(left.scrolled);
+                        back
+                    }
+                    None => selection,
+                }
+            }
             Act::Show(shown) => {
                 reveal = false;
                 state.hidden = !shown;
@@ -574,17 +890,29 @@ impl Reader {
             head: spot(&page, selection.head),
         });
         if next.is_none() {
-            state.extending = false;
+            self.extend(false);
         }
         state.link = next.and_then(|selection| link(&doc, &page, selection.head));
+        let around = next.and_then(|selection| {
+            let key = &page.region(selection.head).key;
+            let &(_, region) = regions.iter().find(|(kept, _)| kept == key)?;
+            Some((region, page.root(selection.head).node))
+        });
+        for (class, index) in &mut state.enclosed {
+            *index = around.and_then(|(region, root)| enclosing(&doc, region, root, class));
+        }
         let shown = next.filter(|_| !state.hidden);
+        let sets = state.sets.clone();
         drop(state);
         let point = next.map(|selection| page.region(selection.head).key.clone());
         if *self.point.peek() != point {
             let mut signal = self.point;
             signal.set(point);
         }
-        paint(&mut doc, &page, shown, &found);
+        paint(&mut doc, &sets, &page, shown, &found);
+        if let (Some(scroller), Some(top)) = (scroller, scroll) {
+            doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
+        }
         if let Some(scroller) = scroller
             && reveal
         {
@@ -599,6 +927,11 @@ impl Reader {
                 }
                 None => {}
             }
+        }
+        // Programmatic scrolls are kept too, should the page not say so.
+        if let Some(node) = scroller.and_then(|scroller| doc.get_node(scroller)) {
+            let state = self.state.read().clone();
+            state.borrow_mut().scrolled = node.scroll_offset().y;
         }
         drop(doc);
         if let Some((quote, text)) = quoted {
@@ -657,6 +990,8 @@ impl Reader {
             },
             Motion::LastRegion => (point(last_region()), None),
             Motion::LastLine => (point(last_line()), None),
+            Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
+            Motion::Object { object, around } => (motion::object(page, head, object, around), None),
         }
     }
 
@@ -719,7 +1054,13 @@ fn spot(page: &Page, at: At) -> Spot {
 }
 
 /// Lights `found`, the selection and the point on it.
-fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, found: &[Selection]) {
+fn paint(
+    doc: &mut BaseDocument,
+    sets: &Sets,
+    page: &Page,
+    selection: Option<Selection>,
+    found: &[Selection],
+) {
     let background = oklch(MATCH);
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
@@ -732,7 +1073,7 @@ fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, foun
             })
             .collect::<Vec<_>>()
     };
-    doc.set_text_highlights(FOUND, found.iter().flat_map(lit).collect());
+    doc.set_text_highlights(&sets.found, found.iter().flat_map(lit).collect());
     let mut selected = Vec::new();
     if let Some(selection) = selection {
         if selection.anchor != selection.head {
@@ -746,7 +1087,7 @@ fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, foun
             color: Some(oklch(POINT_TEXT)),
         });
     }
-    doc.set_text_highlights(SELECTED, selected);
+    doc.set_text_highlights(&sets.selected, selected);
 }
 
 /// Scrolls `scroller` the least that shows the line from `top` to
@@ -793,6 +1134,51 @@ fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
         node = element.parent.and_then(|parent| doc.get_node(parent));
     }
     None
+}
+
+/// Whether `node` has the class `class`.
+fn has_class(doc: &BaseDocument, node: NodeId, class: &str) -> bool {
+    doc.get_node(node)
+        .and_then(|node| node.attr(local_name!("class")))
+        .is_some_and(|classes| classes.split_whitespace().any(|word| word == class))
+}
+
+/// Whether `node` is `element` or inside it.
+fn is_within(doc: &BaseDocument, node: NodeId, element: NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if id == element {
+            return true;
+        }
+        at = doc.get_node(id).and_then(|node| node.parent);
+    }
+    false
+}
+
+/// The elements of `class` in `region`, in document order.
+fn of_class(doc: &BaseDocument, region: NodeId, class: &str) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut stack = vec![region];
+    while let Some(id) = stack.pop() {
+        if has_class(doc, id, class) {
+            found.push(id);
+        }
+        if let Some(node) = doc.get_node(id) {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    found
+}
+
+fn nth_of_class(doc: &BaseDocument, region: NodeId, class: &str, index: usize) -> Option<NodeId> {
+    of_class(doc, region, class).get(index).copied()
+}
+
+/// Which of `region`'s elements of `class` holds `root`.
+fn enclosing(doc: &BaseDocument, region: NodeId, root: NodeId, class: &str) -> Option<usize> {
+    of_class(doc, region, class)
+        .iter()
+        .position(|&element| is_within(doc, root, element))
 }
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {

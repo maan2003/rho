@@ -7,7 +7,7 @@
 //! agents as they now stand; nothing above needs to know there is a fold
 //! underneath. Mail is not here: it is `rho-chat`'s, and a transcript names
 //! the messages it was handed by id. Nothing here draws: the screens are
-//! `rho-agents-view`'s.
+//! `rho-gui-agents`'s.
 //!
 //! [`protocol`] is what a client and a host say about agents; the host uses
 //! it alone, without the `client` feature.
