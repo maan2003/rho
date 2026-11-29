@@ -4,6 +4,7 @@
 
 use std::sync::OnceLock;
 
+pub use anyrender::{PaintTiming, ShownTiming};
 pub use blitz_dom::ResolveTiming;
 use web_time::Instant;
 
@@ -26,6 +27,9 @@ pub struct FrameTiming {
     /// Whether it was painted: a hidden window, or a document waiting on a
     /// stylesheet or font, only resolves.
     pub painted: bool,
+    /// What painting took by stage, between `resolved` and `end`, from a
+    /// renderer that measures it.
+    pub paint: Option<PaintTiming>,
 }
 
 /// Work the shell does on its thread between frames.
