@@ -167,14 +167,10 @@ pub(crate) fn here(frame: Frame, model: Model) -> rho_chat::work::Here {
 
 /// What a steering command's row shows: the agent with what it does and
 /// its runtime, `tide · Flaky clock test · working (opus-high)`.
-fn agent_state(names: &Names, agent: AgentId) -> String {
+fn agent_state(names: &Names, model: Model, agent: AgentId) -> String {
     let label = names.work_name(agent).agent();
     let runtime = names.map.agent_spec(agent).map(|spec| spec.runtime_label());
-    let activity = names
-        .map
-        .agent_facts(agent)
-        .runtime
-        .map(|heard| heard.state.activity().word().to_owned());
+    let activity = activity(model, agent);
     match (activity, runtime) {
         (Some(activity), Some(runtime)) => format!("{label} · {activity} ({runtime})"),
         (Some(word), None) | (None, Some(word)) => format!("{label} · {word}"),
@@ -182,9 +178,29 @@ fn agent_state(names: &Names, agent: AgentId) -> String {
     }
 }
 
-fn row(target: &Target, names: &Names, ask: Ask) -> rho_gui_frame::Target {
+/// What the agent's runtime was last heard doing, as a word.
+fn activity(model: Model, agent: AgentId) -> Option<String> {
+    model
+        .runtimes
+        .peek()
+        .get(agent)
+        .map(|heard| heard.state.activity().word().to_owned())
+}
+
+/// An agent as a prompt offers it, with what its runtime is doing.
+fn agent_choice(names: &Names, model: Model, agent: AgentId) -> rho_chat::work::Choice {
+    let mut choice = names.work().agent_choice(agent);
+    if let Some(word) = activity(model, agent) {
+        choice.about = format!("{} · {word}", choice.about);
+    }
+    choice
+}
+
+fn row(target: &Target, names: &Names, model: Model, ask: Ask) -> rho_gui_frame::Target {
     match (target, ask) {
-        (Target::One(agent), Ask::Agent) => rho_gui_frame::Target::Here(agent_state(names, *agent)),
+        (Target::One(agent), Ask::Agent) => {
+            rho_gui_frame::Target::Here(agent_state(names, model, *agent))
+        }
         (Target::One(lead), Ask::Workset) => {
             rho_gui_frame::Target::Here(names.work_name(*lead).work())
         }
@@ -207,7 +223,7 @@ pub(crate) fn choose(frame: Frame, model: Model, target: &Target, ask: Ask, then
         let mut offered: Vec<_> = agents
             .iter()
             .map(|agent| match ask {
-                Ask::Agent => work.agent_choice(*agent),
+                Ask::Agent => agent_choice(names, model, *agent),
                 Ask::Workset => work.workset_choice(*agent),
             })
             .collect();
@@ -316,8 +332,8 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     let here = Rc::new(here(frame, model));
     let (steer_row, work_row) = with_names(frame, model, |names| {
         (
-            row(&here.steer, names, Ask::Agent),
-            row(&here.work, names, Ask::Workset),
+            row(&here.steer, names, model, Ask::Agent),
+            row(&here.work, names, model, Ask::Workset),
         )
     });
     let steering = |spelling: &'static Spelling, act: fn(Frame, Model, AgentId)| {
@@ -551,10 +567,10 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
         let catalogue = names
             .endpoint(agent)
             .and_then(|endpoint| names.mail?.runtime_catalogue(endpoint).cloned());
-        let can_change_kind = names
-            .map
-            .agent_facts(agent)
-            .runtime
+        let can_change_kind = model
+            .runtimes
+            .peek()
+            .get(agent)
             .is_some_and(|heard| heard.state.may_change_runtime_kind);
         Some((
             spec.runtime_label(),
@@ -651,7 +667,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId, typed: Option<String>) {
             },
         )];
         choices.extend(agents.into_iter().map(|agent| {
-            let choice = names.work().agent_choice(agent);
+            let choice = agent_choice(names, model, agent);
             (
                 Scope::Agent(agent),
                 Answer {

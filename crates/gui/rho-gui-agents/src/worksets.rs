@@ -6,6 +6,7 @@
 use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
 use rho_agents_client::address::{Scope, ScopeAddress as _};
+use rho_agents_client::runtimes::Runtimes;
 use rho_gui_frame::{
     Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_here, use_screen,
 };
@@ -49,7 +50,7 @@ struct Row {
     failing: bool,
 }
 
-fn rows(names: &Names) -> Vec<Row> {
+fn rows(names: &Names, runtimes: &Runtimes) -> Vec<Row> {
     let work = names.work();
     work.every_workset()
         .into_iter()
@@ -62,7 +63,7 @@ fn rows(names: &Names) -> Vec<Row> {
                 .unwrap_or_else(|| vec![lead]);
             let activities: Vec<_> = agents
                 .iter()
-                .filter_map(|agent| names.map.agent_facts(*agent).runtime)
+                .filter_map(|agent| runtimes.get(*agent))
                 .map(|heard| heard.state.activity())
                 .collect();
             let failing = activities.iter().any(|activity| {
@@ -108,10 +109,13 @@ pub fn WorksetsScreen(_: ScreenProps) -> Element {
         let map = model.map.read();
         let mail = crate::mailbox(frame);
         let mail = mail.as_ref().map(|mail| mail.read());
-        let rows = rows(&Names {
-            map: &map,
-            mail: mail.as_deref(),
-        });
+        let rows = rows(
+            &Names {
+                map: &map,
+                mail: mail.as_deref(),
+            },
+            &model.runtimes.read(),
+        );
         last.set(Some(rows.clone()));
         rows
     });

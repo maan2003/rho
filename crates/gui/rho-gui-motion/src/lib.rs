@@ -339,6 +339,198 @@ pub fn line_end<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     }
 }
 
+/// `)`: the start of the sentence after `at`, as vim's goes: after a `.`,
+/// `?` or `!`, the brackets and quotes that close on it and a space, or
+/// the first letter after an empty line; or the text's end.
+pub fn next_sentence(text: &str, at: usize) -> usize {
+    let mut chars = text[at..]
+        .char_indices()
+        .map(|(i, c)| (at + i, c))
+        .peekable();
+    let mut was_empty_line = text[..at].ends_with('\n') && text[at..].starts_with('\n');
+    while let Some((offset, c)) = chars.next() {
+        if was_empty_line && c == '\n' {
+            continue;
+        }
+        let next_is_break = chars.peek().is_some_and(|&(_, next)| next == '\n');
+        let start = if was_empty_line {
+            Some(next_non_blank(text, offset))
+        } else if c == '\n' && next_is_break {
+            Some(next_non_blank(text, offset + 1))
+        } else if matches!(c, '.' | '?' | '!') {
+            sentence_start_after(text, offset + 1)
+        } else {
+            None
+        };
+        if let Some(start) = start {
+            return start;
+        }
+        was_empty_line = c == '\n' && next_is_break;
+    }
+    text.len()
+}
+
+/// `(`: the start of the sentence `at` is in, or of the one before when
+/// `at` starts one; or the text's start.
+pub fn previous_sentence(text: &str, at: usize) -> usize {
+    let mut start = at;
+    let mut was_break = text[at..].starts_with('\n');
+    let mut chars = text[..at].char_indices().rev().peekable();
+    while let Some((offset, c)) = chars.next() {
+        let sentence = if was_break && c == '\n' {
+            Some(offset + 1)
+        } else if c == '\n' && chars.peek().is_some_and(|&(_, before)| before == '\n') {
+            Some(next_non_blank(text, offset + 1))
+        } else if matches!(c, '.' | '?' | '!') {
+            sentence_start_after(text, offset + 1)
+        } else {
+            None
+        };
+        if let Some(sentence) = sentence
+            && (sentence < start || offset == 0)
+        {
+            return sentence;
+        }
+        if was_break {
+            start = offset;
+        }
+        was_break = c == '\n';
+    }
+    0
+}
+
+/// The first letter from `start` on that is a break or no space.
+fn next_non_blank(text: &str, start: usize) -> usize {
+    text[start..]
+        .char_indices()
+        .find(|&(_, c)| c == '\n' || !c.is_whitespace())
+        .map_or(text.len(), |(i, _)| start + i)
+}
+
+/// Where the next sentence starts after a `.`, `?` or `!` that ends
+/// before `end`, if one does: after the brackets and quotes that close on
+/// it, a space, then the next letter that is not one.
+fn sentence_start_after(text: &str, end: usize) -> Option<usize> {
+    let mut spaced = false;
+    for (i, c) in text[end..].char_indices() {
+        if !spaced && matches!(c, ')' | ']' | '"' | '\'') {
+            continue;
+        }
+        if c == '\n' && spaced {
+            return Some(end + i);
+        } else if c.is_whitespace() {
+            spaced = true;
+        } else if spaced {
+            return Some(end + i);
+        } else {
+            return None;
+        }
+    }
+    Some(text.len())
+}
+
+/// `gE`: the last letter of the WORD before the one `at` is in, as vim's
+/// `gE` goes (`ge` without `big`); an empty line is a word of its own.
+pub fn previous_word_end(text: &str, at: usize, big: bool) -> usize {
+    #[derive(PartialEq)]
+    enum Kind {
+        Word,
+        Punctuation,
+        Space,
+    }
+    let kind = |c: char| {
+        if c.is_whitespace() {
+            Kind::Space
+        } else if big || c.is_alphanumeric() || c == '_' {
+            Kind::Word
+        } else {
+            Kind::Punctuation
+        }
+    };
+    let from = match text[at..].chars().next() {
+        Some(c) if c != '\n' => at + c.len_utf8(),
+        _ => at,
+    };
+    let mut boundary = from;
+    let mut right: Option<char> = None;
+    for (i, left) in text[..from].char_indices().rev() {
+        if let Some(right) = right {
+            let ends = match (kind(left), kind(right)) {
+                (Kind::Space, Kind::Space) => left == '\n' && right == '\n',
+                (Kind::Space, _) => false,
+                (_, Kind::Space) => true,
+                (left, right) => left != right,
+            };
+            if ends {
+                break;
+            }
+        }
+        boundary = i;
+        right = Some(left);
+    }
+    // On the letter before, unless the boundary starts a line.
+    match text[..boundary].chars().next_back() {
+        Some(c) if c != '\n' => boundary - c.len_utf8(),
+        _ => boundary,
+    }
+}
+
+/// `+` (`rows` below) and `-` (above): the first letter that is not a
+/// space of the line that many lines from `at`'s, the first or last line
+/// when there are fewer.
+pub fn line_start(text: &str, at: usize, rows: isize) -> usize {
+    let lines = lines(text);
+    let Some(last) = lines.len().checked_sub(1) else {
+        return 0;
+    };
+    let here = line_index(&lines, at);
+    let line = here.saturating_add_signed(rows).min(last);
+    first_letter(text, lines[line].start)
+}
+
+/// `|`: the letter `column` letters into `at`'s line, counted from 1, or
+/// the line's last.
+pub fn column(text: &str, at: usize, column: usize) -> usize {
+    let (first, _) = text_line(text, at);
+    let last = line_end(text, at);
+    text[first..last]
+        .char_indices()
+        .nth(column.saturating_sub(1))
+        .map_or(last, |(i, _)| first + i)
+}
+
+/// `g_`: the last letter that is not a space of the line `count - 1`
+/// lines below `at`'s, or the line's start when it is all spaces.
+pub fn last_letter(text: &str, at: usize, count: usize) -> usize {
+    let lines = lines(text);
+    let Some(last) = lines.len().checked_sub(1) else {
+        return 0;
+    };
+    let line = (line_index(&lines, at) + count.saturating_sub(1)).min(last);
+    let range = lines[line].clone();
+    text[range.clone()]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map_or(range.start, |(i, _)| range.start + i)
+}
+
+/// A count then `%`: the line that far through the text, in hundredths
+/// rounded up, at `at`'s column or its last letter.
+pub fn percent(text: &str, at: usize, percent: usize) -> usize {
+    let lines = lines(text);
+    let Some(last) = lines.len().checked_sub(1) else {
+        return 0;
+    };
+    let (first, _) = text_line(text, at);
+    let column = text[first..at].chars().count();
+    let line = (percent * lines.len())
+        .div_ceil(100)
+        .saturating_sub(1)
+        .min(last);
+    self::column(text, lines[line].start, column + 1)
+}
+
 /// Which of `f`, `t`, `F` and `T`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Find {
