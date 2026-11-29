@@ -7,7 +7,7 @@ use jiff::Zoned;
 use rho_dealer::facts::{Fact, Seen};
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
-use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
+use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling,
     Target, use_frame, use_here, use_screen,
@@ -61,11 +61,6 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         None => notes.text(&frame.attention().peek().marks, note).into(),
     });
     let editor = use_editor(|| Options::new(first.to_string(), Height::Fill));
-    // The version of the editor's text the ledger or the model last agreed
-    // with; none for a note started from the user's words, which are
-    // written as typed. A version, not the text, so a key copies the
-    // text once, to hand the model.
-    let mut synced = use_signal(|| started.is_none().then(|| editor.version()));
     let here = use_here();
     let mut mode = here.mode;
     use_screen(move || {
@@ -104,6 +99,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             .selecting(move || editor.extending())
             .card(|| CardHere::Reminder)
     });
+    use_synced(frame, notes, note, editor, started.is_some());
     // A note opens with the point after its last word, as rho-gui's
     // did; only one just started opens in `INS`.
     use_hook(move || {
@@ -126,27 +122,6 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             let mut editor = editor;
             editor.select(start, start);
         }
-    });
-    // The user typed: the model holds it until it is written.
-    use_effect(move || {
-        let version = editor.version();
-        if *synced.peek() != Some(version) {
-            synced.set(Some(version));
-            notes.edited(note, editor.text());
-        }
-    });
-    // Another device wrote: its text shows unless the user is typing, or
-    // typed what the effect above has not handed the model yet.
-    let held = address.clone();
-    use_effect(move || {
-        let attention = frame.attention();
-        let attention = attention.read();
-        if notes.typing(note) || *synced.peek() != Some(editor.version()) {
-            return;
-        }
-        let mut editor = editor;
-        editor.set_text(revision_of(&attention.marks, &held));
-        synced.set(Some(editor.version()));
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
     // Shown, it is the note `Notes` picks next: a note made in the
@@ -194,6 +169,39 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         }
         }
     }
+}
+
+/// Keeps `editor` and the model agreeing on `note`: what the user types
+/// goes to the model, which writes it once they stop, and another
+/// device's text shows unless the user is typing. The newest text wins
+/// (`product/notes.md`): what is typed over another device's text is
+/// written after it. `started`: the text is the user's words, not yet
+/// written, so they are written as typed.
+fn use_synced(frame: Frame, notes: Notes, note: NoteId, editor: TextEditor, started: bool) {
+    // The version of the editor's text the ledger or the model last
+    // agreed with. A version, not the text, so a key copies the text
+    // once, to hand the model.
+    let mut synced = use_signal(|| (!started).then(|| editor.version()));
+    // The user typed: the model holds it until it is written.
+    use_effect(move || {
+        let version = editor.version();
+        if *synced.peek() != Some(version) {
+            synced.set(Some(version));
+            notes.edited(note, editor.text());
+        }
+    });
+    // Another device wrote: its text shows unless the user is typing, or
+    // typed what the effect above has not handed the model yet.
+    use_effect(move || {
+        let attention = frame.attention();
+        let attention = attention.read();
+        if notes.typing(note) || *synced.peek() != Some(editor.version()) {
+            return;
+        }
+        let mut editor = editor;
+        editor.set_text(revision_of(&attention.marks, &note.address()));
+        synced.set(Some(editor.version()));
+    });
 }
 
 /// `snooze note` and `unsnooze note` on the note in view.
@@ -297,7 +305,214 @@ fn remember(frame: Frame, spelling: &Spelling, address: Address, fact: Fact) {
 
 #[cfg(test)]
 mod tests {
-    use super::line_start;
+    use dioxus_native::prelude::*;
+    use rho_dealer::Addressed as _;
+    use rho_gui_editor::{Height, Options, TextEditor, use_editor};
+    use rho_gui_frame::{Font, Frame, Line, Start, Theme, use_frame_root};
+    use rho_notes::note::{NoteId, notes_address, revision_of, write_for};
+
+    use super::{line_start, use_synced};
+    use crate::Notes;
+
+    struct NoLine;
+
+    impl Line for NoLine {
+        fn text(&self) -> String {
+            String::new()
+        }
+
+        fn start(&self, _text: &str) {}
+
+        fn key(&self, _key: &KeyboardData) -> bool {
+            false
+        }
+
+        fn view(&self) -> Element {
+            rsx! {}
+        }
+    }
+
+    /// The note in view: it says `one` when it opens.
+    const NOTE: NoteId = NoteId(uuid::Uuid::from_u128(7));
+
+    /// A window with the note's editor kept in step with the model as the
+    /// `Note` screen keeps it.
+    fn window() -> Element {
+        let frame = use_frame_root(NoLine, || Start {
+            db: rho_db::RhoDb::in_memory(),
+            runtime: tokio::runtime::Handle::current(),
+            systems: vec![crate::make],
+            hosts: Vec::new(),
+            first: notes_address(),
+            font: Font {
+                family: "Rho Font".to_owned(),
+                weight: 400,
+            },
+            theme: Theme::OkSolarP3,
+        });
+        let notes: Notes =
+            use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
+        use_hook(|| write(frame, "one"));
+        let editor = use_editor(|| {
+            Options::new(
+                notes.text(&frame.attention().peek().marks, NOTE),
+                Height::Fill,
+            )
+        });
+        use_synced(frame, notes, NOTE, editor, false);
+        use_context_provider(|| editor);
+        rsx! {}
+    }
+
+    /// `text` written into the note, as from another device.
+    fn write(frame: Frame, text: &str) {
+        let write = write_for(&frame.attention().peek().marks, NOTE, text.to_owned());
+        frame.say(write.into_iter().collect());
+    }
+
+    /// The window, its effects run; in the runtime entered.
+    struct Window {
+        dom: VirtualDom,
+        frame: Frame,
+        notes: Notes,
+        editor: TextEditor,
+    }
+
+    impl Window {
+        fn open() -> Self {
+            let mut dom = VirtualDom::new(window);
+            dom.rebuild_in_place();
+            let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+            let editor: TextEditor = dom.in_scope(ScopeId::APP, consume_context);
+            let notes = dom.in_runtime(|| frame.published().expect("published"));
+            let mut window = Self {
+                dom,
+                frame,
+                notes,
+                editor,
+            };
+            window.settle();
+            window
+        }
+
+        /// Every effect the changes woke, then the render.
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.dom.process_events();
+                self.dom.render_immediate_to_vec();
+            }
+        }
+
+        /// The user types `text` at the end.
+        fn key(&self, text: &str) {
+            let mut editor = self.editor;
+            self.dom
+                .in_runtime(|| editor.insert(editor.text().len(), text));
+        }
+
+        fn another_device_writes(&self, text: &str) {
+            self.dom.in_runtime(|| write(self.frame, text));
+        }
+
+        /// What the editor shows.
+        fn shown(&self) -> String {
+            self.dom.in_runtime(|| self.editor.text())
+        }
+
+        /// Whether the model holds typed text to write.
+        fn typing(&self) -> bool {
+            self.dom.in_runtime(|| self.notes.typing(NOTE))
+        }
+
+        /// What the ledger says the note is.
+        fn written(&self) -> String {
+            self.dom.in_runtime(|| {
+                revision_of(&self.frame.attention().peek().marks, &NOTE.address()).to_owned()
+            })
+        }
+
+        /// The user leaves the note, which writes what they typed.
+        fn leave(&self) {
+            self.dom.in_runtime(|| self.notes.save(NOTE));
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+    }
+
+    /// Another device's text shows in the open note, and the change it
+    /// makes in the editor is not taken for the user's typing and
+    /// written back.
+    #[test]
+    fn another_devices_text_shows_and_is_not_written_back() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut window = Window::open();
+        assert_eq!(window.shown(), "one");
+        assert!(!window.typing());
+        window.another_device_writes("two");
+        window.settle();
+        assert_eq!(window.shown(), "two");
+        assert!(!window.typing(), "not handed to the model to write back");
+        assert_eq!(window.written(), "two");
+    }
+
+    /// Another device's text while the user is typing, not yet written,
+    /// does not replace what they typed; theirs, newest, is written over
+    /// it once they leave.
+    #[test]
+    fn another_devices_text_does_not_replace_what_is_being_typed() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut window = Window::open();
+        window.key("x");
+        window.settle();
+        assert!(window.typing());
+        window.another_device_writes("two");
+        window.settle();
+        assert_eq!(window.shown(), "onex");
+        window.leave();
+        assert_eq!(window.written(), "onex");
+    }
+
+    /// A key and another device's text in one tick, the key first: the
+    /// key stays, the other text does not replace it, and the typed text,
+    /// newest, is written over it once the user leaves.
+    #[test]
+    fn a_key_then_another_devices_text_keeps_the_key() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut window = Window::open();
+        window.key("x");
+        window.another_device_writes("two");
+        window.settle();
+        assert_eq!(window.shown(), "onex");
+        assert!(window.typing());
+        assert_eq!(window.written(), "two", "the other device's, until left");
+        window.leave();
+        assert_eq!(window.written(), "onex", "the newest text wins");
+    }
+
+    /// The other order in one tick: the other device's text lands first,
+    /// while the key is not yet the model's, so the model is not typing;
+    /// the key stays all the same.
+    #[test]
+    fn another_devices_text_then_a_key_keeps_the_key() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut window = Window::open();
+        window.another_device_writes("two");
+        window.key("x");
+        window.settle();
+        assert_eq!(window.shown(), "onex");
+        assert!(window.typing());
+        window.leave();
+        assert_eq!(window.written(), "onex");
+    }
 
     #[test]
     fn a_row_starts_after_the_newlines_before_it() {
