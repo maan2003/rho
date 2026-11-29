@@ -112,12 +112,16 @@ pub(crate) enum Backdrop {
     Over(Color),
 }
 
+/// Draws `lines` through `transform`. With `visible`, a rect in the space
+/// `transform` maps into, a line that cannot reach it is skipped.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stroke_text<'a>(
     scene: &mut impl PaintScene,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
     transform: Affine,
     options: TextPaintOptions,
+    visible: Option<Rect>,
     inline_root_id: NodeId,
     context: &mut DrawTextContext,
 ) {
@@ -279,6 +283,16 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
+        // A line out of view draws nothing that shows, unless a shadow or a
+        // decoration, which can be offset any distance, reaches in.
+        if !line_has_shadows
+            && deco_boxes.is_empty()
+            && composing.is_none()
+            && visible.is_some_and(|visible| !line_may_show(&line, transform, visible))
+        {
+            continue;
+        }
+
         // Pass 2: text shadows, beneath all of the line's text and decorations.
         if line_has_shadows {
             draw_line_text_shadows(
@@ -323,6 +337,23 @@ pub(crate) fn stroke_text<'a>(
             );
         }
     }
+}
+
+/// Whether the ink of `line`'s glyphs can reach `visible`. Glyphs ink past
+/// their line box (tall accents, a large ascent in a tight line height), so
+/// the box is taken a line height larger on each side.
+fn line_may_show(line: &Line<'_, TextBrush>, transform: Affine, visible: Rect) -> bool {
+    let metrics = line.metrics();
+    let height = (metrics.block_max_coord - metrics.block_min_coord) as f64;
+    let ink = Rect::new(
+        metrics.offset as f64,
+        metrics.block_min_coord as f64,
+        (metrics.offset + metrics.advance) as f64,
+        metrics.block_max_coord as f64,
+    )
+    .inflate(height, height);
+    let ink = transform.transform_rect_bbox(ink);
+    ink.x1 >= visible.x0 && ink.x0 <= visible.x1 && ink.y1 >= visible.y0 && ink.y0 <= visible.y1
 }
 
 /// The glyph runs of a line, in order (matching the order of the recorded `RunRecord`s).
