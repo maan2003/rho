@@ -45,6 +45,7 @@ mod gccp;
 mod heading;
 mod hosts;
 pub mod keys;
+mod macros;
 mod pairing;
 mod place;
 mod places;

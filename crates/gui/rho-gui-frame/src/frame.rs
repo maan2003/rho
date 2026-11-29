@@ -18,6 +18,7 @@ use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
+use crate::macros::{self, Macros, Named};
 use crate::prompt::{Answer, Line, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, SearchPoint, System};
@@ -119,6 +120,8 @@ pub struct Frame {
     line: CopyValue<Rc<dyn Line>>,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
+    /// `Q` and `@`; the status bar says while one records.
+    macros: Signal<Macros>,
     /// Whether the black mask over the notch is drawn (`toggle notch
     /// mask`); on a display without a notch the screen can have the room.
     notch_mask: Signal<bool>,
@@ -163,6 +166,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             line: CopyValue::new_in_scope(Rc::new(line) as Rc<dyn Line>, window),
             hosts: Signal::new_in_scope(Vec::new(), window),
             armed: Signal::new_in_scope(false, window),
+            macros: Signal::new_in_scope(Macros::default(), window),
             notch_mask: Signal::new_in_scope(true, window),
             heres: Signal::new_in_scope(HashMap::new(), window),
             attention: Signal::new_in_scope(attention, window),
@@ -612,6 +616,11 @@ impl Frame {
 
     /// The mode word of the screen in view: `SEL` for `NOR` keys that
     /// extend the selection.
+    /// The register a macro is being recorded into (`Q`).
+    pub(crate) fn recording(&self) -> Option<char> {
+        self.macros.read().recording()
+    }
+
     pub(crate) fn mode_word(&self) -> &'static str {
         match self.mode() {
             Mode::Normal
@@ -983,6 +992,10 @@ impl Frame {
             .borrow()
             .place
             .write(place::Write::Input(Timestamp::now()));
+        let mut macros = self.macros;
+        if macros.peek().recording().is_some() {
+            macros.write().typed(&event.data());
+        }
         if self.take(&event.data()) {
             event.prevent_default();
             event.stop_propagation();
@@ -1038,6 +1051,10 @@ impl Frame {
             self.prompt_key(key);
             return true;
         }
+        if self.macros.peek().waiting() {
+            self.name_macro(&key.key());
+            return true;
+        }
         let mode = self.mode();
         let mut armed = self.armed;
         let live = mode == Mode::Insert && self.behaviour().live;
@@ -1059,7 +1076,12 @@ impl Frame {
                         None => false,
                     };
                 };
-                return keys(key, mode) == crate::Keyed::Handled;
+                if keys(key, mode) == crate::Keyed::Handled {
+                    return true;
+                }
+                // `Q` and `@` are the window's only where the screen has
+                // no use for them, so `f@` still finds an `@`.
+                return mode == Mode::Normal && self.macro_key(key);
             }
             Route::Arm => armed.set(true),
             Route::Pending | Route::Disarm => {}
@@ -1110,6 +1132,55 @@ impl Frame {
             }
         }
         true
+    }
+
+    /// `Q` (record, or stop recording) or `@` (replay), the screen in
+    /// view having passed it; whether it was one.
+    fn macro_key(&self, key: &KeyboardData) -> bool {
+        let modifiers = key.modifiers() - Modifiers::SHIFT;
+        let Key::Character(c) = key.key() else {
+            return false;
+        };
+        if !modifiers.is_empty() {
+            return false;
+        }
+        let mut macros = self.macros;
+        match c.as_str() {
+            "Q" => {
+                let stopped = macros.write().toggle();
+                if let Some(register) = stopped {
+                    self.echo(format!("recorded @{register}"));
+                }
+            }
+            "@" => macros.write().replay(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The key after `Q` or `@`, naming the register.
+    fn name_macro(&self, key: &Key) {
+        let mut macros = self.macros;
+        let named = macros.write().named(key);
+        match named {
+            Named::Recording => {}
+            Named::Replay(keys) => {
+                let (root, runtime) = {
+                    let shared = self.shared.read();
+                    let shared = shared.borrow();
+                    (shared.root.clone(), shared.runtime.clone())
+                };
+                let Some(root) = root else {
+                    return;
+                };
+                macros::replay(&root, &runtime, keys, move |replaying| {
+                    macros.write().set_replaying(replaying);
+                });
+            }
+            Named::Empty(register) => self.echo(format!("nothing recorded in @{register}")),
+            Named::Nested => self.echo("a macro does not replay a macro"),
+            Named::Still | Named::Nothing => {}
+        }
     }
 
     /// Runs `command`, and keeps it among the commands run last, which an
