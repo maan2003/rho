@@ -1,18 +1,9 @@
 /* The agents' screens, on the frame's design tokens (frame.css). */
 .agents-page { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-.agents-title {
-  position: absolute; top: 0; height: var(--top-row); line-height: var(--top-row);
-  left: max(24px, calc(50% - 64ch)); right: calc(50% + 117px);
-  display: flex; gap: 12px;
-  overflow: hidden; white-space: nowrap; font-size: 15.5px;
-}
-/* The title gives way first; what it is about and its marker stay whole
-   (rho-notes' sheet.rs top_line). */
-.agents-title .title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--title); }
-.agents-title .context { flex: none; color: var(--quiet); }
-.agents-title .marker { flex: none; color: var(--quiet); }
-.agents-title .marker.failed { color: var(--failed); }
-.agents-title .marker.attention { color: var(--attention, oklch(79.5% 0.145 78)); }
+.frame-heading .context { color: var(--quiet); }
+.frame-heading .marker { color: var(--quiet); }
+.frame-heading .marker.failed { color: var(--failed); }
+.frame-heading .marker.attention { color: var(--attention, oklch(79.5% 0.145 78)); }
 .agents-scroll {
   position: absolute; top: calc(var(--top-row) + 14px); bottom: 0; left: 0; right: 0;
   overflow-y: auto;

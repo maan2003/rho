@@ -25,7 +25,7 @@ use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
     use_screen,
 };
 use rho_gui_reading::{Left, Reader, use_reader};
@@ -399,8 +399,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
-            div { class: "agents-title",
-                span { class: "title", "{shown.title}" }
+            Heading { title: shown.title.clone(),
                 for words in shown.context.iter() {
                     span { class: "context", "{words}" }
                 }
