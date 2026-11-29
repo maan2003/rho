@@ -127,11 +127,12 @@ enum Motion {
     LineStart,
     /// `gl`, `$`: the last letter before the line's break.
     LineEnd,
-    /// `gs`.
+    /// `gs`, `^`.
     FirstLetter,
     /// `gg`.
     Top,
-    /// `G`: the start of a line counted from 1, or of the last.
+    /// `G`: the first letter that is not a space of a line counted from
+    /// 1, or of the last, as rho-gui's `G` (vim's) went.
     Line(Option<usize>),
     /// `ge`: the last letter.
     Bottom,
@@ -352,6 +353,7 @@ fn act(
         Key::Character(c) if ctrl && !alt => match c.as_str() {
             "d" if scrolls => Some(Act::HalfPage { down: true }),
             "u" if scrolls => Some(Act::HalfPage { down: false }),
+            "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
             _ => None,
@@ -381,6 +383,7 @@ fn act(
             "B" => Some(Act::Move(Motion::WordBack { big: true }, count)),
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
+            "^" => Some(Act::Move(Motion::FirstLetter, 1)),
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
@@ -1294,10 +1297,11 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);
             let starts = std::iter::once(0).chain(lines.match_indices('\n').map(|(i, _)| i + 1));
-            match line {
-                Some(line) => starts.take(line.max(1)).last().and_then(point),
-                None => starts.last().and_then(point),
-            }
+            let start = match line {
+                Some(line) => starts.take(line.max(1)).last(),
+                None => starts.last(),
+            };
+            start.and_then(|start| point(m::first_letter(text, start)))
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),

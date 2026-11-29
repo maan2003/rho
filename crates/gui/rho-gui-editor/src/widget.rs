@@ -17,8 +17,8 @@ use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
 use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
-    CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
-    KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
+    CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
+    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
 
 use crate::look::{Italic, Look};
@@ -223,8 +223,11 @@ impl Core {
         self.shell.as_ref()?.request_clipboard_text().ok()
     }
 
-    fn input(&mut self, input: EditorInput) {
-        let response = self.editor.handle_input(&mut self.cx, input);
+    pub(crate) fn input(&mut self, input: EditorInput) {
+        let response = match writing_key(&input) {
+            Some(command) => self.editor.run(&mut self.cx, command),
+            None => self.editor.handle_input(&mut self.cx, input),
+        };
         self.answered(&response);
     }
 
@@ -382,6 +385,28 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
         },
         _ => return None,
     })
+}
+
+/// The command a key that writes asks for in rho's editors rather than
+/// the editor's own, as rho-gui's had them: `ctrl-w` deletes the word
+/// before the caret and `ctrl-u` the line before it.
+fn writing_key(input: &EditorInput) -> Option<Command> {
+    let EditorInput::Key(KeyInput {
+        key: Key::Character(c),
+        mods,
+        ..
+    }) = input
+    else {
+        return None;
+    };
+    if !mods.ctrl || mods.alt || mods.shift || mods.meta {
+        return None;
+    }
+    Some(Command::Edit(match c.as_str() {
+        "w" => EditCommand::DeleteWordBackward,
+        "u" => EditCommand::DeleteToBeginningOfLine,
+        _ => return None,
+    }))
 }
 
 /// Whether `input` would write into the text: typing, a paste, what the
