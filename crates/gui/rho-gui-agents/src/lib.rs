@@ -22,20 +22,20 @@ mod shell;
 mod steer;
 mod tools;
 mod transcript;
+mod visualization;
 mod worksets;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dioxus_native::prelude::*;
+pub use model::Model;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::UnixMs;
 use rho_agents_client::address::{AgentAddress, Part, Scope, ScopeAddress as _};
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
-use rho_gui_frame::{Address, Command, Frame, Found, ScreenProps, System};
-
-pub use model::Model;
+use rho_gui_frame::{Address, Command, Found, Frame, ScreenProps, System};
 
 /// Every command this system spells, for ranking against the others'.
 pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
@@ -188,7 +188,8 @@ impl System for Agents {
     }
 
     fn inset(&self, address: &Address) -> Option<Component<ScreenProps>> {
-        (address.kind() == rho_chat::ThreadId::KIND).then_some(asks::Waiting as Component<ScreenProps>)
+        (address.kind() == rho_chat::ThreadId::KIND)
+            .then_some(asks::Waiting as Component<ScreenProps>)
     }
 
     fn claims(&self, _: &rho_dealer::Marks, _: jiff::Timestamp) -> Vec<rho_dealer::Claim> {

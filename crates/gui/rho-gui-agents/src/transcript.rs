@@ -15,23 +15,24 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::*;
-use rho_agent_types::{Activity, ChatSeq, MessageId, Rewind};
+use rho_agent_hosts::hosts::HostStatus;
+use rho_agent_types::{Activity, AgentId, ChatSeq, MessageId, Rewind};
 use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
-use rho_gui_reading::{Reader, use_reader};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target,
-    use_frame, use_screen,
+    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
+    use_screen,
 };
-use rho_agent_hosts::hosts::HostStatus;
+use rho_gui_reading::{Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
 use crate::model::Model;
 use crate::naming::Names;
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
+use crate::visualization::{self, Piece, Visualization};
 
 /// How the heading's marker reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ struct Shown {
     /// Where a transcript opened at a message lands: the step, or `None`
     /// once the host has read the log again and it holds no such step.
     landing: Option<Option<usize>>,
+    /// Whose host the pictures in what is said come from.
+    lead: Option<AgentId>,
 }
 
 /// The words the steps need from the directory and the mail.
@@ -101,6 +104,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
             trouble: false,
             waiting: Some(waiting.to_owned()),
             landing: None,
+            lead: None,
         };
     };
     let runtime = map.agent_spec(lead).map(|spec| spec.runtime_label());
@@ -173,7 +177,9 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         }
     });
     let waiting = match view {
-        None => Some(away(names, hosts, lead).unwrap_or_else(|| "loading the transcript…".to_owned())),
+        None => {
+            Some(away(names, hosts, lead).unwrap_or_else(|| "loading the transcript…".to_owned()))
+        }
         Some(_) if steps.is_empty() => Some("nothing has run yet".to_owned()),
         Some(_) => None,
     };
@@ -187,6 +193,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         trouble,
         waiting,
         landing,
+        lead: Some(lead),
     }
 }
 
@@ -240,7 +247,11 @@ fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
 #[allow(non_snake_case)]
 pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
-    let model = use_hook(|| frame.published::<Model>().expect("the agents model is published"));
+    let model = use_hook(|| {
+        frame
+            .published::<Model>()
+            .expect("the agents model is published")
+    });
     let scope = use_hook(|| Scope::from_address(&address));
     let Some(scope) = scope else {
         return rsx! { div { class: "gone", "nothing is at {address}" } };
@@ -257,7 +268,13 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
-        shown(model, &names, &frame.hosts(), scope, rho_agents_client::now_ms())
+        shown(
+            model,
+            &names,
+            &frame.hosts(),
+            scope,
+            rho_agents_client::now_ms(),
+        )
     });
     let reader = use_reader(None);
     let bracket = use_signal(|| None::<char>);
@@ -315,7 +332,10 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         };
         if !*landed.peek() {
             landed.set(true);
-            let error = shown.trouble.then(|| steps.iter().rposition(Step::is_error)).flatten();
+            let error = shown
+                .trouble
+                .then(|| steps.iter().rposition(Step::is_error))
+                .flatten();
             land(frame, reader, steps, error.unwrap_or(steps.len() - 1));
         } else if newest.peek().as_ref() != Some(&last)
             && newest.peek().is_some()
@@ -363,6 +383,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                             step: step.clone(),
                             after: index.checked_sub(1).map(|before| shown.steps[before].kind.clone()),
                             reader: Reading(reader),
+                            lead: shown.lead,
                         }
                     }
                 }
@@ -383,7 +404,7 @@ impl PartialEq for Reading {
 }
 
 #[component]
-fn StepView(step: Step, after: Option<Kind>, reader: Reading) -> Element {
+fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<AgentId>) -> Element {
     let kind = match &step.kind {
         Kind::You => "you",
         Kind::Mail => "mail",
@@ -448,7 +469,17 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading) -> Element {
             if !step.head.is_empty() {
                 div { class: "head", {head_view} }
             }
-            if !step.body.is_empty() {
+            if step.kind == Kind::Said {
+                for piece in visualization::pieces(&step.body) {
+                    match (piece, lead) {
+                        (Piece::Visualization { id, rows }, Some(agent)) => rsx! {
+                            Visualization { key: "{id}", agent, id, rows }
+                        },
+                        (Piece::Visualization { .. }, None) => rsx! {},
+                        (Piece::Text(text), _) => rsx! { div { class: "body", "{text}" } },
+                    }
+                }
+            } else if !step.body.is_empty() {
                 div { class: "body", "{step.body}" }
             }
         }
@@ -512,8 +543,9 @@ fn here_commands(
     let label = steer::label(frame, model, agent);
     vec![
         Command::new(&REWIND_AGENT_TO_HERE, move |frame, _, _| {
-            let rewind: steer::Then =
-                Rc::new(move |frame, agent| steer::rewind(frame, model, agent, Rewind::After(wpos)));
+            let rewind: steer::Then = Rc::new(move |frame, agent| {
+                steer::rewind(frame, model, agent, Rewind::After(wpos))
+            });
             steer::choose(
                 frame,
                 model,
