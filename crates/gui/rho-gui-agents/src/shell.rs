@@ -259,6 +259,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let here = use_screen(move || {
         Behaviour::new()
             .keys(move |key, mode| keys(key, mode, held.mode, session, editor, cursor, scroller))
+            .selecting(move || editor.extending())
     });
     use_hook(move || {
         spawn(async move {

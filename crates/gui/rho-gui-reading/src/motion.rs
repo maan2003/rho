@@ -1,416 +1,46 @@
 //! Where each key moves the point and what it selects, over the text of
-//! a [`Page`], as Helix moves over a buffer.
+//! a [`Page`], as Helix moves over a buffer: the motions the editor
+//! shares ([`rho_gui_motion`]) over the page's letters, and those only a
+//! page has, by drawn line and by search.
+
+use rho_gui_motion::Letters;
+pub(crate) use rho_gui_motion::{
+    Find, Object, find_letter, first_letter, line_end, next_word_end, next_word_start, object,
+    previous_word_start, select_line, text_line,
+};
 
 use crate::page::{At, Page};
 
 /// The selection: from `anchor` through `head`, both letters included.
-/// The point is `head`; a selection of one letter is the point alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Selection {
-    pub anchor: At,
-    pub head: At,
-}
+pub(crate) type Selection = rho_gui_motion::Selection<At>;
 
-impl Selection {
-    pub fn point(at: At) -> Self {
-        Self {
-            anchor: at,
-            head: at,
-        }
+/// A block is an inline root, and a letter a drawn grapheme.
+impl Letters for Page<'_> {
+    type At = At;
+
+    fn next(&self, at: At) -> Option<At> {
+        Page::next(self, at)
     }
 
-    pub fn start(self) -> At {
-        self.anchor.min(self.head)
+    fn previous(&self, at: At) -> Option<At> {
+        Page::previous(self, at)
     }
 
-    pub fn end(self) -> At {
-        self.anchor.max(self.head)
+    fn block(&self, at: At) -> (&str, usize) {
+        (self.root(at).text, at.offset)
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Class {
-    Word,
-    Punctuation,
-    Space,
-}
-
-fn class(page: &Page, at: At, big: bool) -> Class {
-    let c = page.root(at).text[at.offset..]
-        .chars()
-        .next()
-        .unwrap_or(' ');
-    if c.is_whitespace() {
-        Class::Space
-    } else if big || c.is_alphanumeric() || c == '_' {
-        Class::Word
-    } else {
-        Class::Punctuation
+    fn same_block(&self, a: At, b: At) -> bool {
+        a.root == b.root
     }
-}
 
-/// Whether a word ends between `a` and the letter `b` next to it: a new
-/// root starts a new line.
-fn boundary(page: &Page, a: At, b: At, big: bool) -> bool {
-    a.root != b.root || class(page, a, big) != class(page, b, big)
-}
-
-/// `w`: from the start of the next word through the space after it.
-pub(crate) fn next_word_start(page: &Page, at: At, big: bool) -> Option<Selection> {
-    let next = page.next(at)?;
-    let start = if boundary(page, at, next, big) {
-        next
-    } else {
-        at
-    };
-    let mut end = start;
-    while let Some(next) = page
-        .next(end)
-        .filter(|&next| !boundary(page, end, next, big))
-    {
-        end = next;
-    }
-    if class(page, start, big) != Class::Space {
-        while let Some(next) = page
-            .next(end)
-            .filter(|&next| next.root == end.root && class(page, next, big) == Class::Space)
-        {
-            end = next;
-        }
-    }
-    Some(Selection {
-        anchor: start,
-        head: end,
-    })
-}
-
-/// `e`: through the end of the word, skipping the space before it.
-pub(crate) fn next_word_end(page: &Page, at: At, big: bool) -> Option<Selection> {
-    let next = page.next(at)?;
-    let start = if boundary(page, at, next, big) {
-        next
-    } else {
-        at
-    };
-    let mut end = start;
-    while class(page, end, big) == Class::Space {
-        end = page.next(end)?;
-    }
-    while let Some(next) = page
-        .next(end)
-        .filter(|&next| !boundary(page, end, next, big))
-    {
-        end = next;
-    }
-    Some(Selection {
-        anchor: start,
-        head: end,
-    })
-}
-
-/// `b`: back to the start of the word, skipping the space after it.
-pub(crate) fn previous_word_start(page: &Page, at: At, big: bool) -> Option<Selection> {
-    let previous = page.previous(at)?;
-    let start = if boundary(page, previous, at, big) {
-        previous
-    } else {
-        at
-    };
-    let mut end = start;
-    while class(page, end, big) == Class::Space {
-        end = page.previous(end)?;
-    }
-    while let Some(previous) = page
-        .previous(end)
-        .filter(|&previous| !boundary(page, previous, end, big))
-    {
-        end = previous;
-    }
-    Some(Selection {
-        anchor: start,
-        head: end,
-    })
-}
-
-/// The line of text `at` is on, as its first and last letters: a
-/// paragraph, or the part of one between hard breaks. Its break is its
-/// last letter.
-pub(crate) fn text_line(page: &Page, at: At) -> (At, At) {
-    let root = page.root(at);
-    let text = &root.text;
-    let start = text[..at.offset].rfind('\n').map_or(0, |i| i + 1);
-    let end = text[at.offset..]
-        .find('\n')
-        .map_or(text.len(), |i| at.offset + i + 1);
-    let first = At {
-        root: at.root,
-        offset: root.letter_at(start).unwrap_or(at.offset),
-    };
-    let (line, letter) = root.place(end.saturating_sub(1));
-    let last = At {
-        root: at.root,
-        offset: root.lines()[line].letters[letter].range.start,
-    };
-    (first.min(last), last)
-}
-
-/// `x`: the line of text the selection is on, or, when it already is
-/// whole lines, those and the next.
-pub(crate) fn select_line(page: &Page, selection: Selection) -> Selection {
-    let (first, _) = text_line(page, selection.start());
-    let (_, last) = text_line(page, selection.end());
-    let whole = selection.start() == first && selection.end() == last;
-    let last = match whole {
-        true => match page.next(last) {
-            Some(next) => text_line(page, next).1,
-            None => last,
-        },
-        false => last,
-    };
-    Selection {
-        anchor: first,
-        head: last,
-    }
-}
-
-/// `gs`: the first letter of the line of text that is not a space.
-pub(crate) fn first_letter(page: &Page, at: At) -> At {
-    let (mut first, last) = text_line(page, at);
-    while first < last && class(page, first, false) == Class::Space {
-        match page.next(first) {
-            Some(next) => first = next,
-            None => break,
-        }
-    }
-    first
-}
-
-/// `gl`: the last letter of the line of text before its break.
-pub(crate) fn line_end(page: &Page, at: At) -> At {
-    let (first, last) = text_line(page, at);
-    let is_break = page.root(last).text[last.offset..].starts_with('\n');
-    match is_break && last > first {
-        true => page.previous(last).unwrap_or(last),
-        false => last,
-    }
-}
-
-/// Which of `f`, `t`, `F` and `T`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Find {
-    /// `f`: through the letter.
-    To,
-    /// `t`: up to the letter before it.
-    Till,
-    /// `F`: back to the letter.
-    BackTo,
-    /// `T`: back to the letter after it.
-    BackTill,
-}
-
-/// `f`, `t`, `F`, `T`: from `at` to the next `target` letter (or the one
-/// before), across lines as Helix finds; `None` if there is none. `t` next
-/// to its letter goes on to the next one.
-pub(crate) fn find_letter(page: &Page, at: At, find: Find, target: char) -> Option<Selection> {
-    let is_target = |at: At| page.root(at).text[at.offset..].starts_with(target);
-    let step = |at: At| match find {
-        Find::To | Find::Till => page.next(at),
-        Find::BackTo | Find::BackTill => page.previous(at),
-    };
-    let mut from = step(at)?;
-    if matches!(find, Find::Till | Find::BackTill) && is_target(from) {
-        from = step(from)?;
-    }
-    while !is_target(from) {
-        from = step(from)?;
-    }
-    let head = match find {
-        Find::To | Find::BackTo => from,
-        Find::Till => page.previous(from)?,
-        Find::BackTill => page.next(from)?,
-    };
-    Some(Selection { anchor: at, head })
-}
-
-/// What `mi` and `ma` select around the point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Object {
-    /// `w`, `W`.
-    Word { big: bool },
-    /// `p`: the block the point is in.
-    Paragraph,
-    /// A pair of brackets, or of quotes when both are the same.
-    Pair { open: char, close: char },
-    /// `m`: the nearest pair of any kind around the point.
-    AnyPair,
-}
-
-impl Object {
-    /// The object a key after `mi` or `ma` names.
-    pub fn of(key: &str) -> Option<Self> {
-        let pair = |open, close| Some(Self::Pair { open, close });
-        match key {
-            "w" => Some(Self::Word { big: false }),
-            "W" => Some(Self::Word { big: true }),
-            "p" => Some(Self::Paragraph),
-            "m" => Some(Self::AnyPair),
-            "(" | ")" | "b" => pair('(', ')'),
-            "[" | "]" | "r" => pair('[', ']'),
-            "{" | "}" | "B" => pair('{', '}'),
-            "<" | ">" => pair('<', '>'),
-            "'" => pair('\'', '\''),
-            "\"" => pair('"', '"'),
-            "`" => pair('`', '`'),
-            _ => None,
-        }
-    }
-}
-
-/// The pairs `mim` and `mam` look for.
-const PAIRS: [(char, char); 7] = [
-    ('(', ')'),
-    ('[', ']'),
-    ('{', '}'),
-    ('<', '>'),
-    ('"', '"'),
-    ('\'', '\''),
-    ('`', '`'),
-];
-
-/// `mi` (inside) or `ma` (`around`): the object around `at`, within its
-/// block of text.
-pub(crate) fn object(page: &Page, at: At, object: Object, around: bool) -> Option<Selection> {
-    match object {
-        Object::Word { big } => Some(word(page, at, big, around)),
-        Object::Paragraph => Some(Selection {
-            anchor: page.root_start(at.root),
-            head: page.root_end(at.root),
-        }),
-        Object::Pair { open, close } => {
-            let (start, end) = pair(&page.root(at).text, at.offset, open, close)?;
-            span(page, at.root, start, end, open.len_utf8(), around)
-        }
-        Object::AnyPair => {
-            let text = &page.root(at).text;
-            let (open, (start, end)) = PAIRS
-                .iter()
-                .filter_map(|&(open, close)| Some((open, pair(text, at.offset, open, close)?)))
-                .min_by_key(|(_, (start, end))| end - start)?;
-            span(page, at.root, start, end, open.len_utf8(), around)
-        }
-    }
-}
-
-/// The letters from the opening byte `start` through the closing byte
-/// `end`, or those between them.
-fn span(
-    page: &Page,
-    root: usize,
-    start: usize,
-    end: usize,
-    open: usize,
-    around: bool,
-) -> Option<Selection> {
-    let (first, last) = match around {
-        true => (start, end),
-        false if start + open < end => {
-            let last = page.roots[root].text[..end].char_indices().next_back()?.0;
-            (start + open, last)
-        }
-        false => return None,
-    };
-    let letter = |offset| {
-        let (line, letter) = page.roots[root].place(offset);
+    fn letter(&self, at: At, offset: usize) -> At {
+        let root = self.root(at);
+        let (line, letter) = root.place(offset);
         At {
-            root,
-            offset: page.roots[root].lines()[line].letters[letter].range.start,
+            root: at.root,
+            offset: root.lines()[line].letters[letter].range.start,
         }
-    };
-    Some(Selection {
-        anchor: letter(first),
-        head: letter(last),
-    })
-}
-
-/// Where the pair of `open` and `close` around byte `at` of `text` opens
-/// and closes. Quotes (`open == close`) pair up in order from the start;
-/// brackets nest.
-fn pair(text: &str, at: usize, open: char, close: char) -> Option<(usize, usize)> {
-    if open == close {
-        let quotes: Vec<usize> = text.match_indices(open).map(|(i, _)| i).collect();
-        return quotes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[start, end]| (start, end))
-            .find(|&(start, end)| start <= at && at <= end);
-    }
-    let mut depth = 0usize;
-    let mut start = None;
-    for (i, c) in text[..at].char_indices().rev().chain(
-        // The point on the opening bracket is inside its pair.
-        text[at..]
-            .chars()
-            .next()
-            .filter(|&c| c == open)
-            .map(|c| (at, c)),
-    ) {
-        if c == close {
-            depth += 1;
-        } else if c == open {
-            if depth == 0 {
-                start = Some(i);
-                break;
-            }
-            depth -= 1;
-        }
-    }
-    let start = start?;
-    let mut depth = 0usize;
-    for (i, c) in text[start + open.len_utf8()..].char_indices() {
-        let i = start + open.len_utf8() + i;
-        if c == open {
-            depth += 1;
-        } else if c == close {
-            if depth == 0 {
-                return (i >= at).then_some((start, i));
-            }
-            depth -= 1;
-        }
-    }
-    None
-}
-
-/// `miw`, `maw`: the run of letters of one kind the point is in, and for
-/// `around` the space after it, or else before it.
-fn word(page: &Page, at: At, big: bool, around: bool) -> Selection {
-    let kind = class(page, at, big);
-    let same = |a: At| a.root == at.root && class(page, a, big) == kind;
-    let mut start = at;
-    while let Some(previous) = page.previous(start).filter(|&p| same(p)) {
-        start = previous;
-    }
-    let mut end = at;
-    while let Some(next) = page.next(end).filter(|&n| same(n)) {
-        end = next;
-    }
-    if around && kind != Class::Space {
-        let space = |a: At| a.root == at.root && class(page, a, big) == Class::Space;
-        let mut after = end;
-        while let Some(next) = page.next(after).filter(|&n| space(n)) {
-            after = next;
-        }
-        if after != end {
-            end = after;
-        } else {
-            while let Some(previous) = page.previous(start).filter(|&p| space(p)) {
-                start = previous;
-            }
-        }
-    }
-    Selection {
-        anchor: start,
-        head: end,
     }
 }
 
