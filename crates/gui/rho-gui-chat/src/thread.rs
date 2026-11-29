@@ -910,7 +910,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         };
     };
     let at = selected();
-    let reply_at = on_reply();
     // Under a prompt the keys are the prompt's, and the draft shows no
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
@@ -1003,7 +1002,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 shown: message.clone(),
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
-                                reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
                                 earlier_at: !typing
                                     && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 tangent_at: !typing && tangent_at == Some(index),
@@ -1128,8 +1126,6 @@ fn MessageView(
     shown: Shown,
     selected: bool,
     replies: Vec<Reply>,
-    /// The reply the point is on.
-    reply_at: Option<NoteId>,
     /// The point is on the fold line of earlier flashes under it.
     earlier_at: bool,
     /// The point is on the line of the tangent under it.
@@ -1224,7 +1220,7 @@ fn MessageView(
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
                 key: "{reply.note.0}",
-                class: if reply_at == Some(reply.note) { "private selected" } else { "private" },
+                class: "private",
                 onmounted: {
                     let region = reply_region(reply.note);
                     move |event: MountedEvent| reader.region(region.clone(), event.data())
