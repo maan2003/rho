@@ -321,6 +321,20 @@ impl HostChat {
             .filter_map(|id| self.message(id))
     }
 
+    /// Every message with mail under it.
+    pub(crate) fn parents(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.children
+            .iter()
+            .filter(|(_, children)| !children.is_empty())
+            .filter_map(|(parent, _)| *parent)
+    }
+
+    /// Whether `id` is a root: the roots are kept in log order, which is
+    /// the order of their ids.
+    pub fn is_root(&self, id: MessageId) -> bool {
+        self.children(None).binary_search(&id).is_ok()
+    }
+
     pub fn work(&self, thread: MessageId) -> Option<ThreadWork> {
         self.work.get(&thread).copied()
     }
