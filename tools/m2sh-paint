@@ -7,6 +7,7 @@ print what painting cost.
   tools/m2sh-paint run REV [-n RUNS]   the table for one rev
   tools/m2sh-paint compare A B [-n N]  A and B interleaved (A B A B ...)
   tools/m2sh-paint report DIR...       the table again, from pulled runs
+  tools/m2sh-paint run --local BIN     the same run here, of a rho-gui binary
 
 REV is any commit of this repository, pushed or not, or a worktree's
 directory, built as it is on disk: the builder clones the local
@@ -36,15 +37,26 @@ not using the GUI; a run takes about a minute.
 Scenarios, each a phase of every run: `prompt open` (`:`), `prompt type`,
 `places open` (space f), `places type`, `thread open` (enter on
 "flaky clock test"), `thread j/k` (30 j then 30 k in its long messages,
-read as a column strip), `draft enter` (i), `draft type`. Keys are typed
-with wtype, 120 ms apart (100 for j/k).
+read as a column strip), `strip swipe` (trackpad swipes sideways over the
+first message's strip, each left to settle on columns' edges), `strip j`
+(120 j then 120 k, the point crossing the strip's column breaks),
+`draft enter` (i), `draft type`. Keys are typed with wtype, 120 ms apart
+(100 for j/k); swipes are a virtual pointer's finger scrolls (POINTER),
+fed through a FIFO to one pointer for the whole run.
 
 Frames are matched to phases by aligning the clocks: the script marks
 each key on m2sh's clock, and the one shift that lines most marks up with
 the frames' requests (end minus latency) on the GUI's clock wins.
 Per phase: paint p50/p90/p99/max over painted frames, latency p50/p99
-(event to frame end), layout p99, frames whose paint is over 2 ms, and
-frames whose resolve plus paint is over 16.7 ms.
+(event to frame end), layout p99 and max, frames whose paint is over 2 ms,
+frames whose layout is over 2 ms, and frames whose resolve plus paint is
+over 16.7 ms.
+
+--local runs the same script on this machine instead of m2sh, for a rig:
+REV is then a rho-gui binary, built here; the tools come from the same
+nixpkgs for this machine's system, Sway renders with pixman (no render
+node here, so the GUI paints on the CPU), and nothing waits for the
+machine to be quiet. Its layout numbers are this machine's, not m2sh's.
 
 Needs: ssh to m2sh (host key and agent as for the deployer), nix with the
 nixos flake at ~/src/nixos, the deployer's ~/src/rho-deployer/rho-gui.nix,
@@ -77,6 +89,7 @@ REPO = Path(__file__).resolve().parent.parent
 SWAY = f"{REMOTE}/sway-unwrapped/bin"
 WTYPE = f"{REMOTE}/wtype/bin/wtype"
 GRIM = f"{REMOTE}/grim/bin/grim"
+PYTHON = f"{REMOTE}/python3Minimal/bin/python3"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
        "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", HOST]
 NICE = 10
@@ -94,10 +107,14 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, shell=isinstance(cmd, str), check=True, text=True, **kw)
 
 
+# Whether runs are on this machine (--local) rather than on m2sh.
+LOCAL = False
+
+
 def remote(script, *, binary=False, shell="bash -se"):
-    """Runs bash `script` on m2sh, its stdout captured."""
+    """Runs bash `script` on m2sh (here with --local), its stdout captured."""
     return subprocess.run(
-        SSH + [shell],
+        ["sh", "-c", shell] if LOCAL else SSH + [shell],
         input=script.encode() if binary else script,
         check=True,
         stdout=subprocess.PIPE,
@@ -225,14 +242,31 @@ def stage(rev):
     return full, out
 
 
+def stage_local(binary):
+    """A rho-gui binary built here, as a package directory for --local:
+    labelled by its path, size and time, as builds are not cached."""
+    binary = Path(binary).resolve()
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(f"{binary} is not a rho-gui binary")
+    stat = binary.stat()
+    label = hashlib.sha256(f"{binary} {stat.st_size} {stat.st_mtime_ns}".encode()).hexdigest()
+    gui = Path(REMOTE, f"local-{label[:12]}")
+    (gui / "bin").mkdir(parents=True, exist_ok=True)
+    (gui / "bin" / "rho-gui").unlink(missing_ok=True)
+    (gui / "bin" / "rho-gui").symlink_to(binary)
+    return label, str(gui)
+
+
 def tools():
-    """Sway, wtype and grim on m2sh, from the nixpkgs rho-gui.nix pins: an
+    """Sway, wtype, grim and Python (for POINTER) on m2sh, from the nixpkgs
+    rho-gui.nix pins: an
     older Sway's glibc cannot load the system's Mesa, and Sway needs it to
     offer the dmabufs the GUI's Vulkan surface needs (with pixman, wgpu
     loses the surface and the GUI paints on the CPU)."""
     nixpkgs = re.search(r"builtins\.fetchTarball \{.*?\}", PIN.read_text(), re.S)[0]
-    for name in ("sway-unwrapped", "wtype", "grim"):
-        expr = f'(import ({nixpkgs}) {{ system = "aarch64-linux"; }}).{name}'
+    system = "x86_64-linux" if LOCAL else "aarch64-linux"
+    for name in ("sway-unwrapped", "wtype", "grim", "python3Minimal"):
+        expr = f'(import ({nixpkgs}) {{ system = "{system}"; }}).{name}'
         remote(f"test -e {REMOTE}/{name} || nice -n 10 nix build --out-link {REMOTE}/{name} "
                f"--expr {shlex.quote(expr)}")
 
@@ -250,6 +284,8 @@ def fixture_id(fixture):
 
 
 def send_fixture(fixture):
+    if LOCAL:
+        return str(Path(fixture).resolve())
     name = f"{REMOTE}/fixture-{fixture_id(fixture)}"
     if remote(f"test -d {name} && echo yes || true").stdout.strip() == "yes":
         return name
@@ -266,7 +302,8 @@ def send_fixture(fixture):
 
 
 def scenario():
-    """(phase or None, step) pairs: ("text", s), ("key", name), ("sleep", s)."""
+    """(phase or None, step) pairs: ("text", s), ("key", name), ("pointer",
+    command) (see POINTER), ("sleep", s)."""
     steps = []
 
     def phase(name, keys, gap=0.12, settle=1.5):
@@ -292,6 +329,13 @@ def scenario():
     phase(None, letters("flaky clock test"), settle=1.5)
     phase(None, [("key", "Return")], settle=2.5)
     phase("thread j/k", [("text", "j")] * 30 + [("text", "k")] * 30, gap=0.1, settle=1.5)
+    # Over the first message's strip, swipes that leave it most of a column
+    # on, settling on the next columns' edges, and back; then a short one
+    # that settles back where it started.
+    swipes = ["swipe 480", "swipe 480", "swipe -480", "swipe -480", "swipe 150"]
+    phase("strip swipe", [("pointer", "move 0.5 0.5")] + [("pointer", s) for s in swipes],
+          gap=1.0, settle=1.0)
+    phase("strip j", [("text", "j")] * 120 + [("text", "k")] * 120, gap=0.1, settle=1.5)
     phase("draft enter", [("text", "i")], settle=1.0)
     phase("draft type", letters("the quick brown fox jumps over the lazy dog"), settle=1.5)
     phase(None, [("key", "Escape")], settle=1.0)
@@ -299,7 +343,86 @@ def scenario():
 
 
 PHASES = ["prompt open", "prompt type", "places open", "places type", "thread open",
-          "thread j/k", "draft enter", "draft type"]
+          "thread j/k", "strip swipe", "strip j", "draft enter", "draft type"]
+
+
+POINTER = r"""
+# A virtual pointer (zwlr_virtual_pointer_v1) for the whole run, as `wtype -s`
+# is a keyboard: it reads commands from the FIFO in argv[1], one a line.
+#   move X Y   the pointer to (X, Y), as fractions of the output
+#   swipe DX   a two-finger swipe of DX px sideways (positive scrolls
+#              right), as 20 finger axis events 12 ms apart, then axis_stop
+import os, socket, struct, sys, time
+
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+ids = iter(range(2, 1 << 20))
+
+
+def send(obj, op, payload=b""):
+    sock.sendall(struct.pack("<II", obj, (8 + len(payload)) << 16 | op) + payload)
+
+
+def string(text):
+    data = text.encode() + b"\0"
+    return struct.pack("<I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+
+def fixed(value):
+    return struct.pack("<i", round(value * 256))
+
+
+registry, done = next(ids), next(ids)
+send(1, 1, struct.pack("<I", registry))
+send(1, 0, struct.pack("<I", done))
+globals_, buffer = {}, b""
+while done is not None:
+    buffer += sock.recv(65536)
+    while len(buffer) >= 8:
+        obj, word = struct.unpack("<II", buffer[:8])
+        size, op = word >> 16, word & 0xFFFF
+        if len(buffer) < size:
+            break
+        body, buffer = buffer[8:size], buffer[size:]
+        if obj == registry and op == 0:
+            name, length = struct.unpack("<II", body[:8])
+            interface = body[8:8 + length - 1].decode()
+            globals_[interface] = name
+        elif obj == done:
+            done = None
+manager, pointer = next(ids), next(ids)
+interface = "zwlr_virtual_pointer_manager_v1"
+send(registry, 0, struct.pack("<I", globals_[interface]) + string(interface) + struct.pack("<II", 1, manager))
+send(manager, 0, struct.pack("<II", 0, pointer))
+
+
+def now():
+    return int(time.monotonic() * 1000) & 0xFFFFFFFF
+
+
+def swipe(dx, steps=20, gap=0.012):
+    for _ in range(steps):
+        send(pointer, 5, struct.pack("<I", 1))  # axis_source: finger
+        send(pointer, 3, struct.pack("<II", now(), 1) + fixed(dx / steps))  # horizontal
+        send(pointer, 4)  # frame
+        time.sleep(gap)
+    send(pointer, 5, struct.pack("<I", 1))
+    send(pointer, 6, struct.pack("<II", now(), 1))  # axis_stop
+    send(pointer, 4)
+
+
+while True:
+    with open(sys.argv[1]) as commands:
+        for line in commands:
+            match line.split():
+                case ["move", x, y]:
+                    extent = 1 << 16
+                    send(pointer, 1, struct.pack("<IIIII", now(), round(float(x) * extent),
+                                                 round(float(y) * extent), extent, extent))
+                    send(pointer, 4)
+                case ["swipe", dx]:
+                    swipe(float(dx))
+"""
 
 
 def run_script(gui, fixture, shots, output, cpus, env):
@@ -322,12 +445,14 @@ def run_script(gui, fixture, shots, output, cpus, env):
             lines.append(f"sleep {value}")
         elif kind == "key":
             lines.append(f"mark key -; $wtype -k {value}")
+        elif kind == "pointer":
+            lines.append(f'mark key -; echo {shlex.quote(value)} > "$tmp/pointer.fifo"')
         else:
             lines.append(f"mark key -; $wtype {shlex.quote(value)}")
     steps = "\n".join(lines)
     return f"""set -euo pipefail
 gui={shlex.quote(gui)}; fixture={shlex.quote(fixture)}
-sway={SWAY}; wtype={WTYPE}; grim={GRIM}
+sway={SWAY}; wtype={WTYPE}; grim={GRIM}; python={PYTHON}
 mkdir -p {REMOTE}
 # One run at a time on m2sh; under the lock, any other run is a dead one's
 # leftovers (its ssh dropped before it could clean up), so they go first.
@@ -349,7 +474,7 @@ export XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" XDG_CONFIG_HOME="$
 mkdir -m 700 "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$tmp/out"
 cp -a "$fixture/state" "$fixture/config" "$tmp/"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK DISPLAY RHO_GUI_RENDERER
-export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 WLR_HEADLESS_OUTPUTS=1
+export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER={'pixman' if LOCAL else 'gles2'} WLR_HEADLESS_OUTPUTS=1
 printf '%s\\n' {shlex.quote(f"output HEADLESS-1 {output}")} > "$tmp/sway.conf"
 setsid nice -n {NICE} "$sway/sway" -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
 echo $! >> "$tmp/groups"
@@ -371,6 +496,13 @@ done
 # and without another the seat loses its keyboard in between, so the
 # window would miss the first keys of each.
 setsid "$wtype" -s 3600000 &
+echo $! >> "$tmp/groups"
+# And a pointer, fed through a FIFO (see POINTER).
+cat > "$tmp/pointer.py" <<'POINTER'
+{POINTER}
+POINTER
+mkfifo "$tmp/pointer.fifo"
+setsid "$python" "$tmp/pointer.py" "$tmp/pointer.fifo" &
 echo $! >> "$tmp/groups"
 sleep 1
 mark() {{ printf '%s\\t%s\\t%s\\n' "$1" "$2" "$EPOCHREALTIME" >> "$tmp/out/marks.tsv"; }}
@@ -398,6 +530,8 @@ echo $(( (b - a) * 100 / hz / 5 )) $(( (d - c) * 100 / hz / 5 ))
 def wait_until_idle(limit=600):
     """Waits until m2sh is quiet for 5 seconds: the user's rho-gui under
     10% of a core and the whole machine under two of its eight cores."""
+    if LOCAL:
+        return
     deadline = time.monotonic() + limit
     while True:
         gui, machine = map(int, remote(IDLE).stdout.split())
@@ -503,14 +637,15 @@ def stats(frames):
         "paint p50": pct(paint, 0.5), "p90": pct(paint, 0.9), "p99": pct(paint, 0.99),
         "max": max(paint, default=float("nan")),
         "lat p50": pct(latency, 0.5), "lat p99": pct(latency, 0.99),
-        "layout p99": pct(layout, 0.99),
-        ">2ms": sum(p > 2 for p in paint),
+        "layout p99": pct(layout, 0.99), "layout max": max(layout, default=float("nan")),
+        ">2ms": sum(p > 2 for p in paint), "layout>2ms": sum(l > 2 for l in layout),
         ">16.7": sum(f["resolve_ms"] + f["paint_ms"] > 16.7 for f in painted),
     }
 
 
-COUNTS = {"n", ">2ms", ">16.7"}
-COLUMNS = ["n", "paint p50", "p90", "p99", "max", "lat p50", "lat p99", "layout p99", ">2ms", ">16.7"]
+COUNTS = {"n", ">2ms", "layout>2ms", ">16.7"}
+COLUMNS = ["n", "paint p50", "p90", "p99", "max", "lat p50", "lat p99", "layout p99", "layout max",
+           ">2ms", "layout>2ms", ">16.7"]
 
 
 def table(label, runs):
@@ -562,6 +697,8 @@ def main():
                        "cores; 0-7 measures what the scheduler does)")
         p.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
                        help="an environment variable for rho-gui (repeatable)")
+        p.add_argument("--local", action="store_true",
+                       help="run here, for a rig: each REV is a rho-gui binary built here")
         p.add_argument("--output", default="mode 2560x1664 scale 2",
                        help="Sway's output: m2sh's panel at the scale its compositor picks "
                        "for it (default: %(default)s)")
@@ -576,7 +713,9 @@ def main():
     if args.command == "report":
         print(table(" ".join(map(str, args.dirs)), args.dirs))
         return
-    staged = [stage(rev) for rev in args.revs]
+    global LOCAL
+    LOCAL = args.local
+    staged = [stage_local(rev) if LOCAL else stage(rev) for rev in args.revs]
     tools()
     fixture = send_fixture(args.fixture)
     stamp = time.strftime("%Y%m%d-%H%M%S")
