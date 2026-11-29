@@ -201,7 +201,11 @@ pub enum IslandKey {
 
 /// What `key` does to an island whose focus is on `focused`; `None` when
 /// it is the thread's.
-pub fn island_key(focused: Option<TargetAction>, key: &Key, modifiers: Modifiers) -> Option<IslandKey> {
+pub fn island_key(
+    focused: Option<TargetAction>,
+    key: &Key,
+    modifiers: Modifiers,
+) -> Option<IslandKey> {
     let focused = focused?;
     if !modifiers.is_empty() {
         return None;

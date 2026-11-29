@@ -363,7 +363,6 @@ fn paste_key() -> blitz_traits::events::BlitzKeyEvent {
     }
 }
 
-
 #[test]
 fn in_nor_an_island_takes_only_the_keys_that_act_on_its_focus() {
     use keyboard_types::{Key, Modifiers, NamedKey};

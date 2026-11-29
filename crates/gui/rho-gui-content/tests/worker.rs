@@ -262,7 +262,6 @@ fn a_tab_that_hides_a_pane_takes_a_click_and_a_pick_and_the_island_lives_on() {
     assert_eq!(again.targets[2].rect, counter.targets[2].rect);
 }
 
-
 /// A key typed on the keyboard, as the window forwards it.
 fn type_text(control: &rho_gui_content::island::IslandControl, text: &str) {
     use blitz_traits::events::{BlitzKeyEvent, KeyState};
@@ -344,7 +343,6 @@ fn a_field_clicked_into_takes_typing_until_it_loses_the_focus() {
     let left = next_frame(&mut updates);
     assert_eq!(left.focused, None);
 }
-
 
 #[test]
 fn tab_in_a_field_moves_the_focus_to_the_next_control() {
