@@ -65,6 +65,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Window: title row, prompts, `:`
 - On a narrow window, a heading's context and marker run flush against the notch, not 12px before it. The shared Heading clips into its right padding.
+- The status bar is a fixed 14.5px everywhere. gpui drew it in the text style of the editor in view: 15.5px over most editors, 14px in terminal INS and screens without an editor.
 - A trailing space on the prompt's line (after `tab` completes `stop agent `) is not drawn, so the caret sits against the last letter.
 - If a command run at a typed place opens a prompt, that prompt's answer runs at the place in view. For the agent commands the result is the same, because the prompt holds its agents.
 
