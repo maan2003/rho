@@ -25,7 +25,7 @@ use rho_places::{TextHit, TextQuery, TextSearch};
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
 use crate::system::{Found, FoundText, Project};
-use crate::{Address, Answer, DESK, Dealt, Frame, Prompt};
+use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt};
 
 /// What `Places` holds while it is open.
 struct Open {
@@ -333,7 +333,36 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         .flat_map(|system| system.find())
         .collect();
     found.retain(|place| in_scope(&place.address));
-    let mut known: HashSet<Address> = found.iter().map(|place| place.address.clone()).collect();
+    // A visited place stays reachable by name, whether or not its system
+    // lists it: a transcript, a terminal or a sent idea; so does a place a
+    // card waits in.
+    let recent = frame.recent();
+    let hand = frame
+        .published::<Dealt>()
+        .map(|Dealt(hand)| hand.read().clone())
+        .unwrap_or_default();
+    let mut more = Vec::new();
+    {
+        let mut known: HashSet<&Address> = found.iter().map(|place| &place.address).collect();
+        for address in &recent {
+            if in_scope(address)
+                && !known.contains(address)
+                && let Some(title) = frame.title(address)
+            {
+                known.insert(address);
+                more.push(named(address.clone(), title, String::new()));
+            }
+        }
+        for card in &hand.cards {
+            if in_scope(&card.address) && known.insert(&card.address) {
+                more.push(named(
+                    card.address.clone(),
+                    card.title.clone(),
+                    card.context.clone(),
+                ));
+            }
+        }
+    }
     if scope.is_none() {
         found.push(named(
             desk.clone(),
@@ -341,31 +370,7 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
             String::new(),
         ));
     }
-    // A visited place stays reachable by name, whether or not its system
-    // lists it: a transcript, a terminal or a sent idea.
-    let recent = frame.recent();
-    for address in &recent {
-        if in_scope(address)
-            && !known.contains(address)
-            && let Some(title) = frame.title(address)
-        {
-            known.insert(address.clone());
-            found.push(named(address.clone(), title, String::new()));
-        }
-    }
-    let hand = frame
-        .published::<Dealt>()
-        .map(|Dealt(hand)| hand.read().clone())
-        .unwrap_or_default();
-    for card in &hand.cards {
-        if in_scope(&card.address) && known.insert(card.address.clone()) {
-            found.push(named(
-                card.address.clone(),
-                card.title.clone(),
-                card.context.clone(),
-            ));
-        }
-    }
+    found.extend(more);
     let cards: HashMap<&Address, (usize, &Card)> = hand
         .cards
         .iter()
@@ -373,7 +378,7 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         .map(|(rank, card)| (&card.address, (rank, card)))
         .collect();
     // With nothing typed, waiting places keep the deal's own order.
-    found.sort_by_key(|place| {
+    found.sort_by_cached_key(|place| {
         cards
             .get(&place.address)
             .map_or(usize::MAX, |(rank, _)| *rank)
@@ -383,7 +388,12 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         .enumerate()
         .map(|(rank, address)| (address, rank))
         .collect();
-    let hosts = frame.hosts();
+    // Which host a place is on is asked only while one is away.
+    let away_hosts: Vec<HostView> = frame
+        .hosts()
+        .into_iter()
+        .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
+        .collect();
     let here = frame.here();
     let attention = frame.attention();
     let attention = attention.peek();
@@ -392,11 +402,10 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         .into_iter()
         .map(|found| {
             let card = cards.get(&found.address).map(|(_, card)| (*card).clone());
-            let away = frame
-                .system_of(&found.address)
-                .and_then(|system| system.host(&found.address))
-                .and_then(|host| hosts.iter().find(|view| view.id == host))
-                .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
+            let away = (!away_hosts.is_empty())
+                .then(|| frame.system_of(&found.address)?.host(&found.address))
+                .flatten()
+                .and_then(|host| away_hosts.iter().find(|view| view.id == host))
                 .map(|host| format!("{} away", host.name));
             let facts = attention.marks.get(&found.address).facts();
             let work = found.thread.as_ref().and_then(|thread| thread.work);

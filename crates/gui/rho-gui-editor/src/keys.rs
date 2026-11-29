@@ -13,6 +13,7 @@ use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Move
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::registers::{Kept, Register};
 use crate::widget::{Ask, Core};
 use crate::{Height, search};
 
@@ -55,6 +56,8 @@ enum Pending {
     Unsurround,
     /// `]` (`forward`) and `[`: the object to go to, or `space`.
     Next { forward: bool },
+    /// `"`: the key naming the register for the next key.
+    Register,
     /// `gq`: `i` or `a`, then the object whose lines to rewrap.
     Rewrap { around: Option<bool> },
 }
@@ -79,6 +82,8 @@ pub(crate) struct Keys {
     writing: Option<String>,
     /// The editor asked for the clipboard, which comes back later.
     pasting: Option<Pasting>,
+    /// The register `"` named for the next key that keeps or puts letters.
+    register: Option<Register>,
     /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
     found: Option<(Find, char)>,
 }
@@ -237,11 +242,11 @@ enum Act {
     Write { after: bool },
     /// `I`: before the line's first letter that is not a space.
     WriteFirst,
-    /// `d`, or `c` to write in its place; `yank`: the letters go to the
-    /// clipboard first (not with `alt`).
-    Delete { write: bool, yank: bool },
-    /// `y`: the letters to the clipboard.
-    Yank,
+    /// `d`, or `c` to write in its place; the letters go to `to` (with
+    /// `alt`, nowhere).
+    Delete { write: bool, to: Register },
+    /// `y`: the letters to the register.
+    Yank(Register),
     /// `x`: the line, or the next as well, a count of times.
     Line(usize),
     /// `;`: the selection back to its head.
@@ -260,8 +265,8 @@ enum Act {
     Increment(i64),
     /// `.`: the last change again, a count of times.
     Repeat(usize),
-    /// `p`, `P`, `R`: the clipboard's text, a count of times.
-    Put(Put, usize),
+    /// `p`, `P`, `R`: the register's letters, a count of times.
+    Put(Put, usize, Register),
     /// `J`: the lines the selection is on, or this and the next, made one.
     Join,
     /// `ctrl-d`, `ctrl-u`: half the editor's height down or up;
@@ -293,14 +298,14 @@ enum Act {
     /// above each selection's line, the selections where they were.
     EmptyLines { below: bool, count: usize },
     /// `D`: from each selection's start to the end of its line, or of the
-    /// line a count less one below, to the clipboard and away.
-    DeleteToLineEnd(usize),
+    /// line a count less one below, to the register and away.
+    DeleteToLineEnd(usize, Register),
     /// `Y`: the lines each selection is on, and a count less one below,
-    /// with their breaks to the clipboard.
-    YankLines(usize),
+    /// with their breaks to the register.
+    YankLines(usize, Register),
     /// `S`: the lines each selection is on, after their indent, to the
-    /// clipboard and away, then writing there.
-    SubstituteLines,
+    /// register and away, then writing there.
+    SubstituteLines(Register),
     /// `s`: the screen is to ask what to select within the selections.
     Select,
     /// `alt-.`: the last `f`, `t`, `F` or `T` again from each head, a
@@ -357,8 +362,8 @@ impl Act {
             | Act::Resurround { .. }
             | Act::Unsurround(_)
             | Act::EmptyLines { .. }
-            | Act::DeleteToLineEnd(_)
-            | Act::SubstituteLines
+            | Act::DeleteToLineEnd(..)
+            | Act::SubstituteLines(_)
             | Act::Rewrap { .. } => true,
             Act::Wait
             | Act::Move(..)
@@ -366,7 +371,7 @@ impl Act {
             | Act::Collapse
             | Act::Flip
             | Act::Extend
-            | Act::Yank
+            | Act::Yank(_)
             | Act::StopExtending
             | Act::Repeat(_)
             | Act::Page { .. }
@@ -375,7 +380,7 @@ impl Act {
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
-            | Act::YankLines(_)
+            | Act::YankLines(..)
             | Act::SplitLines
             | Act::Select
             | Act::FindAgain { .. } => false,
@@ -394,7 +399,6 @@ fn act(
     read_only: bool,
     scrolls: bool,
 ) -> Option<Act> {
-    use Command::{Edit, Extend, Move};
     // A modifier pressed on its way to a letter, such as the shift of
     // `f(`, leaves a key that waits waiting.
     if let Key::Named(
@@ -408,6 +412,28 @@ fn act(
     {
         return None;
     }
+    // A register named goes to the next key that keeps or puts letters,
+    // past a count; any other key drops it.
+    let named = keys.register.take();
+    let register = named.unwrap_or(Register::Clipboard);
+    let act = act_with(keys, key, mods, extending, read_only, scrolls, register);
+    if act == Some(Act::Wait) && keys.register.is_none() {
+        keys.register = named;
+    }
+    act
+}
+
+/// [`act`], `register` the one named for it or the clipboard.
+fn act_with(
+    keys: &mut Keys,
+    key: &Key,
+    mods: Modifiers,
+    extending: bool,
+    read_only: bool,
+    scrolls: bool,
+    register: Register,
+) -> Option<Act> {
+    use Command::{Edit, Extend, Move};
     let counted = keys.count.take();
     let count = counted.unwrap_or(1);
     let waiting = keys.pending.take();
@@ -497,6 +523,11 @@ fn act(
             (Pending::Replace, None, None) if *key == Key::Named(NamedKey::Enter) => {
                 Act::Replace('\n')
             }
+            (Pending::Register, _, Some(name)) => {
+                keys.register = Register::named(name);
+                keys.count = counted;
+                Act::Wait
+            }
             // Any other key ends the wait and is spent on it.
             _ => Act::Wait,
         });
@@ -574,7 +605,7 @@ fn act(
         Key::Character(c) if alt && !ctrl && c == "s" => Some(Act::SplitLines),
         Key::Character(c) if alt && !ctrl && (c == "d" || c == "c") => writes(Act::Delete {
             write: c == "c",
-            yank: false,
+            to: Register::Discard,
         }),
         Key::Character(c) if alt && !ctrl && c == "`" => writes(Act::Case(Case::Upper)),
         Key::Character(_) if ctrl || alt => None,
@@ -628,9 +659,9 @@ fn act(
             // As rho-gui's `X` selected: the line, then the next, a line
             // a press.
             "X" => Some(Act::Line(1)),
-            "D" => writes(Act::DeleteToLineEnd(count)),
-            "Y" => Some(Act::YankLines(count)),
-            "S" => writes(Act::SubstituteLines),
+            "D" => writes(Act::DeleteToLineEnd(count, register)),
+            "Y" => Some(Act::YankLines(count, register)),
+            "S" => writes(Act::SubstituteLines(register)),
             "," => Some(Act::KeepPrimary),
             "C" => Some(Act::Copy { below: true, count }),
             "_" => Some(Act::Trim),
@@ -641,7 +672,7 @@ fn act(
             }),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
-            "y" => Some(Act::Yank),
+            "y" => Some(Act::Yank(register)),
             // Back to writing where the text comes from, not into it.
             "i" | "a" | "I" | "A" if read_only => Some(Act::Run(Vec::new(), true)),
             _ if read_only => None,
@@ -657,15 +688,21 @@ fn act(
             "<" => writes(Act::Run(vec![Edit(EditCommand::OutdentLine)], false)),
             "d" => writes(Act::Delete {
                 write: false,
-                yank: true,
+                to: register,
             }),
             "c" => writes(Act::Delete {
                 write: true,
-                yank: true,
+                to: register,
             }),
-            "p" => writes(Act::Put(Put::After, count)),
-            "P" => writes(Act::Put(Put::Before, count)),
-            "R" => writes(Act::Put(Put::Replace, 1)),
+            "p" => writes(Act::Put(Put::After, count, register)),
+            "P" => writes(Act::Put(Put::Before, count, register)),
+            "R" => writes(Act::Put(Put::Replace, 1, register)),
+            "\"" => {
+                keys.pending = Some(Pending::Register);
+                // The count goes on to the key after the register.
+                keys.count = counted;
+                Some(Act::Wait)
+            }
             "u" => writes(Act::Run(vec![Edit(EditCommand::Undo); count], false)),
             "U" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "i" => Some(Act::Write { after: false }),
@@ -828,29 +865,34 @@ impl Core {
         (answer, changed)
     }
 
-    /// Puts the letters each selection takes on the clipboard, a line
-    /// each when there are several.
-    fn yank(&mut self, text: &str, selections: &Selections) {
-        let letters: Vec<&str> = selections
+    /// Keeps the letters each selection takes in `register`, a piece
+    /// each; the clipboard gets them a line each. `yank`: kept by `y`,
+    /// not taken by a delete.
+    fn keep(&mut self, text: &str, selections: &Selections, register: Register, yank: bool) {
+        let pieces: Vec<String> = selections
             .all
             .iter()
-            .map(|selection| &text[selection.start()..after(text, selection.end())])
+            .map(|selection| text[selection.start()..after(text, selection.end())].to_owned())
             .collect();
-        let letters = letters.join("\n");
-        if !letters.is_empty() {
+        if pieces.iter().all(String::is_empty) {
+            return;
+        }
+        if let Some(text) = self.registers.write(register, pieces, yank) {
             self.respond(&EditorResponse {
-                set_clipboard: Some(letters),
+                set_clipboard: Some(text),
                 ..EditorResponse::default()
             });
         }
     }
 
-    /// Copies what `range` makes of each selection, as `y` copies the
-    /// selections.
-    fn yank_ranges(
+    /// Keeps what `range` makes of each selection in `register`, as `y`
+    /// (`yank`) or `d` keep the selections.
+    fn keep_ranges(
         &mut self,
         text: &str,
         selections: &Selections,
+        register: Register,
+        yank: bool,
         range: impl Fn(Selection<usize>) -> Range<usize>,
     ) {
         let all = selections
@@ -866,12 +908,14 @@ impl Core {
                     .max(range.start),
             })
             .collect();
-        self.yank(
+        self.keep(
             text,
             &Selections {
                 all,
                 primary: selections.primary,
             },
+            register,
+            yank,
         );
     }
 
@@ -903,7 +947,10 @@ impl Core {
             return;
         };
         let response = match put {
-            Some((put, count)) => self.put(put, count, text),
+            Some((put, count)) => {
+                let pieces = self.registers.pasted(text);
+                self.put(put, count, &pieces)
+            }
             None if self.read_only => return,
             None => self
                 .editor
@@ -912,16 +959,20 @@ impl Core {
         self.answered(&response);
     }
 
-    /// The clipboard's text, come back for `p`, `P` or `R`: put where it
-    /// asked at each selection, and selected.
-    fn put(&mut self, put: Put, count: usize, pasted: &str) -> EditorResponse {
+    /// A register's pieces for `p`, `P` or `R`: put where it asked at
+    /// each selection, and selected. As Helix pairs them: the first piece
+    /// at the first selection and so on, the last at every selection
+    /// past the pieces; whole lines when any piece ends a line.
+    fn put(&mut self, put: Put, count: usize, pieces: &[String]) -> EditorResponse {
         let text = self.editor.text();
-        let lines = pasted.ends_with('\n');
-        let written = pasted.repeat(count);
+        let lines = pieces.iter().any(|piece| piece.ends_with('\n'));
         let changed = self.edit_each(
             &text,
-            |selection| {
-                let mut written = written.clone();
+            |index, selection| {
+                let Some(piece) = pieces.get(index).or(pieces.last()) else {
+                    return Vec::new();
+                };
+                let mut written = piece.repeat(count);
                 let range = match put {
                     Put::Replace => selection.start()..after(&text, selection.end()),
                     Put::Before if lines => {
@@ -1082,7 +1133,7 @@ impl Core {
     fn edit_each(
         &mut self,
         text: &str,
-        edits: impl Fn(Selection<usize>) -> Vec<(Range<usize>, String)>,
+        edits: impl Fn(usize, Selection<usize>) -> Vec<(Range<usize>, String)>,
         then: impl Fn(&str, Selection<usize>, &[Range<usize>]) -> Selection<usize>,
     ) -> bool {
         let Selections { all, primary } = self.selections(text);
@@ -1090,7 +1141,7 @@ impl Core {
             .iter()
             .enumerate()
             .flat_map(|(index, &selection)| {
-                edits(selection)
+                edits(index, selection)
                     .into_iter()
                     .filter(|(range, with)| !(range.is_empty() && with.is_empty()))
                     .map(move |(range, with)| (index, range, with))
@@ -1153,7 +1204,7 @@ impl Core {
     fn resurround(&mut self, text: &str, key: char, with: Option<(char, char)>) -> bool {
         self.edit_each(
             text,
-            |selection| {
+            |_, selection| {
                 let head = text.letter(selection.head, selection.head);
                 let Some((open, close)) = rho_gui_motion::surrounding(text, head, key) else {
                     return Vec::new();
@@ -1233,17 +1284,15 @@ impl Core {
                 });
                 (true, false)
             }
-            Act::Yank => {
-                self.yank(&text, &selections);
+            Act::Yank(register) => {
+                self.keep(&text, &selections, register, true);
                 (false, false)
             }
-            Act::Delete { write, yank } => {
-                if yank {
-                    self.yank(&text, &selections);
-                }
+            Act::Delete { write, to } => {
+                self.keep(&text, &selections, to, false);
                 let changed = self.edit_each(
                     &text,
-                    |selection| {
+                    |_, selection| {
                         vec![(
                             selection.start()..after(&text, selection.end()),
                             String::new(),
@@ -1309,7 +1358,7 @@ impl Core {
                 };
                 let changed = self.edit_each(
                     &text,
-                    |selection| {
+                    |_, selection| {
                         let head = text.letter(selection.head, selection.head);
                         number::increments(&text, head, selected(selection), delta)
                     },
@@ -1325,10 +1374,14 @@ impl Core {
                 (false, changed)
             }
             Act::Repeat(count) => (false, self.repeat(count)),
-            Act::Put(put, count) => {
-                self.ask_clipboard(Some((put, count)));
-                (false, false)
-            }
+            Act::Put(put, count, register) => match self.registers.read(register) {
+                Kept::Clipboard => {
+                    self.ask_clipboard(Some((put, count)));
+                    (false, false)
+                }
+                Kept::Pieces(pieces) => (false, self.put(put, count, &pieces).text_changed),
+                Kept::Nothing => (false, false),
+            },
             Act::Join => {
                 let mut edits: Vec<_> = selections
                     .all
@@ -1393,7 +1446,7 @@ impl Core {
                 let (open, close) = rho_gui_motion::surround_pair(letter);
                 let changed = self.edit_each(
                     &text,
-                    |selection| {
+                    |_, selection| {
                         let (start, end) = (selection.start(), after(&text, selection.end()));
                         vec![(start..end, format!("{open}{}{close}", &text[start..end]))]
                     },
@@ -1426,7 +1479,7 @@ impl Core {
             Act::Rewrap { object, around } => {
                 let changed = self.edit_each(
                     &text,
-                    |selection| {
+                    |_, selection| {
                         let head = text.letter(selection.head, selection.head);
                         rho_gui_motion::object(text.as_str(), head, object, around).map_or_else(
                             Vec::new,
@@ -1446,15 +1499,15 @@ impl Core {
                 );
                 (false, changed)
             }
-            Act::DeleteToLineEnd(count) => {
+            Act::DeleteToLineEnd(count, register) => {
                 let taken = |selection: Selection<usize>| {
                     selection.start()
                         ..lines_of(&text, selection.start(), selection.start(), count).end
                 };
-                self.yank_ranges(&text, &selections, taken);
+                self.keep_ranges(&text, &selections, register, false, taken);
                 let changed = self.edit_each(
                     &text,
-                    |selection| vec![(taken(selection), String::new())],
+                    |_, selection| vec![(taken(selection), String::new())],
                     // On the letter before the break it would sit on, as
                     // the point does in `NOR`.
                     |text, selection, _| {
@@ -1468,24 +1521,24 @@ impl Core {
                 );
                 (false, changed)
             }
-            Act::YankLines(count) => {
-                self.yank_ranges(&text, &selections, |selection| {
+            Act::YankLines(count, register) => {
+                self.keep_ranges(&text, &selections, register, true, |selection| {
                     let lines = lines_of(&text, selection.start(), selection.end(), count);
                     // With the last line's break.
                     lines.start..(lines.end + usize::from(text[lines.end..].starts_with('\n')))
                 });
                 (false, false)
             }
-            Act::SubstituteLines => {
+            Act::SubstituteLines(register) => {
                 let taken = |selection: Selection<usize>| {
                     let lines = lines_of(&text, selection.start(), selection.end(), 1);
                     let indent = text[lines.clone()].len() - text[lines.clone()].trim_start().len();
                     (lines.start + indent).min(lines.end)..lines.end
                 };
-                self.yank_ranges(&text, &selections, taken);
+                self.keep_ranges(&text, &selections, register, false, taken);
                 let changed = self.edit_each(
                     &text,
-                    |selection| vec![(taken(selection), String::new())],
+                    |_, selection| vec![(taken(selection), String::new())],
                     |_, selection, written| {
                         Selection::point(written.first().map_or(selection.start(), |w| w.start))
                     },
@@ -1495,7 +1548,7 @@ impl Core {
             Act::EmptyLines { below, count } => {
                 let changed = self.edit_each(
                     &text,
-                    |selection| {
+                    |_, selection| {
                         let head = text.letter(selection.head, selection.head);
                         let at = match below {
                             true => text[head..].find('\n').map_or(text.len(), |end| head + end),
@@ -1536,7 +1589,7 @@ impl Core {
     fn rewrite(&mut self, text: &str, with: impl Fn(&str) -> String) -> bool {
         self.edit_each(
             text,
-            |selection| {
+            |_, selection| {
                 let (start, end) = (selection.start(), after(text, selection.end()));
                 match start == end {
                     true => Vec::new(),
