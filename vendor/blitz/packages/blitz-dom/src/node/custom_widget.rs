@@ -2,6 +2,7 @@ use std::any::Any;
 
 use anyrender::ResourceId;
 use blitz_traits::events::UiEvent;
+use kurbo::{Affine, Vec2};
 pub use style::properties::ComputedValues as ComputedStyles;
 // use accesskit::Node as AccessKitNode;
 // use taffy::{LayoutInput, LayoutOutput};
@@ -10,6 +11,7 @@ pub use anyrender::{RenderContext, Scene};
 
 use crate::BaseDocument;
 use crate::layout::replaced::IntrinsicSizes;
+use crate::util::Color;
 
 impl BaseDocument {
     pub fn can_create_surfaces(&mut self, render_context: &mut dyn RenderContext) {
@@ -70,6 +72,19 @@ impl anyrender::RenderContext for ProxyRenderContext<'_, '_> {
     fn renderer_specific_context(&self) -> Option<Box<dyn std::any::Any>> {
         self.inner.renderer_specific_context()
     }
+}
+
+/// How the document adjusts glyph outlines before filling them, to imitate a
+/// platform's text rendering. The painter passes it to [`Widget::paint`] for
+/// the widget's node, so text a widget draws weighs as the document's does.
+pub trait TextInk {
+    /// Whether outlines are hinted vertically.
+    fn hint(&self) -> bool;
+
+    /// How far glyphs of `font_size`, filled with `color` and drawn through
+    /// `transform`, are emboldened, in the glyphs' own units (`draw_glyphs`'s
+    /// `embolden`).
+    fn embolden(&self, font_size: f64, color: Color, transform: Affine) -> Vec2;
 }
 
 pub trait Widget {
@@ -154,15 +169,19 @@ pub trait Widget {
     ///   - Get a handle to the Device and Queue in `can_create_surfaces`
     ///   - Create it's own texture
     ///   - Pass the `ResourceId` of the paint for an Image in the AnyRender `Scene`
+    ///
+    /// Glyphs the widget draws take `ink`'s hinting and embolden, so that its
+    /// text weighs as the document's own text does.
     fn paint(
         &mut self,
         render_ctx: &mut dyn RenderContext,
         styles: &ComputedStyles,
+        ink: &dyn TextInk,
         width: u32,
         height: u32,
         scale: f64,
     ) -> Scene {
-        let _ = (render_ctx, styles, width, height, scale);
+        let _ = (render_ctx, styles, ink, width, height, scale);
         Scene::new()
     }
 

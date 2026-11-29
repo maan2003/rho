@@ -8,7 +8,9 @@ use std::io::BufWriter;
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use kurbo::{Affine, Point, Size};
-use parley_code_editor::{EditorInput, Key, KeyInput, Modifiers, PointerButton, TextContext};
+use parley_code_editor::{
+    EditorInput, Key, KeyInput, Modifiers, PlainInk, PointerButton, TextContext,
+};
 
 mod common;
 
@@ -72,7 +74,7 @@ fn main() {
     let width = (WIDTH * SCALE) as u32;
     let height = (HEIGHT * SCALE) as u32;
     let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| editor.paint(&mut cx, scene, Affine::scale(SCALE)),
+        |scene| editor.paint(&mut cx, scene, Affine::scale(SCALE), &PlainInk),
         width,
         height,
     );
