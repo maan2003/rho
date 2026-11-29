@@ -71,9 +71,6 @@ const KINDS: &[&str] = &[AgentAddress::KIND, "workset", worksets::KIND];
 
 /// The agents system, made once at the window's root.
 pub fn make(frame: Frame) -> Rc<dyn System> {
-    if let Err(error) = rho_agents_client::cache::init(frame.db()) {
-        tracing::warn!(%error, "the agents' copy did not open; transcripts read from the hosts");
-    }
     let model = Model::start(frame);
     frame.publish(model);
     frame.publish(model.map);
@@ -229,7 +226,7 @@ pub(crate) fn clock(at: UnixMs) -> String {
     let Ok(at) = jiff::Timestamp::from_millisecond(at.0 as i64) else {
         return String::new();
     };
-    let zone = jiff::tz::TimeZone::system();
+    let zone = zone();
     let at = at.to_zoned(zone.clone());
     let today = jiff::Timestamp::now().to_zoned(zone).date();
     if at.date() == today {
@@ -237,6 +234,27 @@ pub(crate) fn clock(at: UnixMs) -> String {
     } else {
         at.strftime("%b %-d %H:%M").to_string()
     }
+}
+
+/// How long the user's time zone is taken as read: asking the system
+/// costs a microsecond, and a transcript asks once a step. A zone the user
+/// changes shows within it.
+const ZONE_READ_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The user's time zone, read from the system at most once a minute.
+fn zone() -> jiff::tz::TimeZone {
+    thread_local! {
+        static ZONE: std::cell::RefCell<Option<(std::time::Instant, jiff::tz::TimeZone)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    ZONE.with_borrow_mut(|zone| match zone {
+        Some((read, zone)) if read.elapsed() < ZONE_READ_FOR => zone.clone(),
+        _ => {
+            let read = jiff::tz::TimeZone::system();
+            *zone = Some((std::time::Instant::now(), read.clone()));
+            read
+        }
+    })
 }
 
 /// The screens' look, on the frame's design tokens.

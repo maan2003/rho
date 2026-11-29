@@ -57,6 +57,9 @@ struct Shown {
     running: bool,
     /// The work is in trouble: it opens on its last error.
     trouble: bool,
+    /// Every agent's log is read to its end, so the newest step and the
+    /// last error are known: until then what shows is the copy.
+    read: bool,
     /// Why there are no steps to show yet.
     waiting: Option<String>,
     /// Where a transcript opened at a message lands: the step, or `None`
@@ -114,6 +117,7 @@ fn shown(
             steps: Vec::new(),
             running: false,
             trouble: false,
+            read: false,
             waiting: Some(waiting.to_owned()),
             landing: None,
             lead: None,
@@ -204,6 +208,7 @@ fn shown(
         steps,
         running,
         trouble,
+        read: agents.read_through(&scope),
         waiting,
         landing,
         lead: Some(lead),
@@ -496,6 +501,11 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             return;
         };
         if !*landed.peek() {
+            // Until every log is read, what shows is the copy: where the
+            // work ends is not known yet.
+            if !shown.read {
+                return;
+            }
             landed.set(true);
             let error = shown
                 .trouble

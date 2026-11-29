@@ -28,6 +28,7 @@ use style::{
 };
 
 use super::dom::BlitzNode;
+use crate::layout::damage::{style_damage, visibility_change_damage};
 
 /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
 /// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
@@ -282,7 +283,23 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =
                 data.styles.get_primary().is_some() && !data.styles.is_display_none();
+            let old_style = data.styles.get_primary().cloned();
+            let old_damage = data.damage;
             recalc_style_at(self, context, el, &mut data, note_child);
+            // Stylo damaged the restyle with its own difference of the two
+            // styles; a change of `visibility` damages less than it says.
+            if let Some(old_style) = old_style
+                && let Some(new_style) = data.styles.get_primary()
+                && let Some(damage) = visibility_change_damage(&old_style, new_style)
+                && data.damage
+                    == old_damage
+                        | RestyleDamage::compute_style_difference::<BlitzNode>(
+                            &old_style, new_style,
+                        )
+                        .damage
+            {
+                data.damage = old_damage | damage;
+            }
 
             if was_displayed && data.styles.is_display_none() {
                 self.newly_hidden_nodes.lock().unwrap().push(el.id);
@@ -399,14 +416,14 @@ fn sync_pseudo_element_styles(
             continue;
         }
 
-        let diff = RestyleDamage::compute_style_difference::<BlitzNode>(&old_style, &pe_style);
+        let damage = style_damage(&old_style, &pe_style);
         if !old_style.get_box().get_display().is_none()
             && pe_style.get_box().get_display().is_none()
         {
             newly_hidden_nodes.lock().unwrap().push(pe_node_id);
         }
-        if !diff.damage.is_empty() {
-            pe_data.damage.insert(diff.damage);
+        if !damage.is_empty() {
+            pe_data.damage.insert(damage);
             pe_node.mark_damaged();
 
             if needs_style_image_flush(pe_node, &pe_style) {

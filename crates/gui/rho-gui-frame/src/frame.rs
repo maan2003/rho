@@ -17,7 +17,7 @@ use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
 use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Target, Via};
-use crate::keys::{self, Route};
+use crate::keys::{self, Next, Route};
 use crate::prompt::{Answer, Line, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, SearchPoint, System};
@@ -84,6 +84,8 @@ struct Shared {
     /// Keys typed while the screen in view still acted on the ones before
     /// them ([`Behaviour::busy`](crate::Behaviour::busy)), oldest first.
     held: VecDeque<Rc<KeyboardData>>,
+    /// Whether an editor asked for the next key whole.
+    next_key: crate::NextKey,
 }
 
 /// How many echoes `show messages` keeps.
@@ -182,6 +184,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
                     place,
                     said: VecDeque::new(),
                     held: VecDeque::new(),
+                    next_key: crate::NextKey::of_window(),
                 }),
                 window,
             ),
@@ -1041,7 +1044,21 @@ impl Frame {
         let mode = self.mode();
         let mut armed = self.armed;
         let live = mode == Mode::Insert && self.behaviour().live;
-        let route = keys::route(mode, live, armed(), &key.key(), key.modifiers());
+        let next_key = self.shared.read().borrow().next_key.clone();
+        let screens = match (next_key.get(), mode) {
+            (Next::Literal, Mode::Insert) | (Next::Awaited, Mode::Normal) => true,
+            (Next::Any, _) => false,
+            // Out of the mode it was asked in some other way than by a
+            // key: no longer.
+            _ => {
+                next_key.take();
+                false
+            }
+        };
+        let route = match screens {
+            true => Route::Screen,
+            false => keys::route(mode, live, armed(), &key.key(), key.modifiers()),
+        };
         if route != Route::Arm && route != Route::Pending && armed() {
             armed.set(false);
         }
@@ -1103,13 +1120,19 @@ impl Frame {
                 if keyed == crate::Keyed::Handled {
                     return true;
                 }
-                if let Some(here) = self.current() {
-                    let mut mode = here.mode;
-                    mode.set(Mode::Normal);
-                }
+                self.normal();
             }
         }
         true
+    }
+
+    /// The screen in view goes to `NOR`, as `escape` in `INS` takes it
+    /// there; an editor's `ctrl-c` does too.
+    pub fn normal(&self) {
+        if let Some(here) = self.current() {
+            let mut mode = here.mode;
+            mode.set(Mode::Normal);
+        }
     }
 
     /// Runs `command`, and keeps it among the commands run last, which an
@@ -1258,6 +1281,12 @@ impl Frame {
         let plain_ctrl = ctrl && !modifiers.intersects(Modifiers::ALT | Modifiers::SHIFT);
         let line = self.line.read().clone();
         let text = line.text();
+        if self.shared.read().borrow().next_key.get() == Next::Literal {
+            // The key after the line's `ctrl-v`, to be typed as itself.
+            line.key(event);
+            self.line_moved();
+            return;
+        }
         let answers = (open.prompt.answers)(&text);
         let count = answers.len();
         match event.key() {

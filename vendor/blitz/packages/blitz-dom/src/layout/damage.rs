@@ -13,6 +13,7 @@ use crate::{
 use style::matching::StyleChange;
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::position::computed_value::T as Position;
+use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
 use style::selector_parser::{PseudoElement, RestyleDamage};
 use style::shared_lock::StylesheetGuards;
 use style::url::ComputedUrl;
@@ -237,11 +238,12 @@ impl BaseDocument {
                 // Compute precise damage, retaining the old style allocation if unchanged.
                 let diff = RestyleDamage::compute_style_difference::<BlitzNode>(old_style, &style);
                 let changed = matches!(diff.change, StyleChange::Changed { .. });
+                let damage = visibility_change_damage(old_style, &style).unwrap_or(diff.damage);
                 if changed {
                     data.styles.primary = Some(style.clone());
                     data.set_restyled();
                 }
-                (data.damage | diff.damage, changed)
+                (data.damage | damage, changed)
             };
 
             // Refresh nested owned boxes unless reconstruction will replace them.
@@ -359,6 +361,65 @@ impl BaseDocument {
 //         DisplayInside::TableRow => false,
 //     }
 // }
+
+/// What restyling `old` to `new` damages: Stylo's difference, but for a change
+/// of `visibility` (see [`visibility_change_damage`]).
+pub(crate) fn style_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
+    visibility_change_damage(old, new)
+        .unwrap_or_else(|| RestyleDamage::compute_style_difference::<BlitzNode>(old, new).damage)
+}
+
+/// The damage of a restyle that changes `visibility` between `visible` and
+/// `hidden` and nothing else, or `None` for any other restyle.
+///
+/// Stylo damages every `visibility` change as box reconstruction, its default
+/// for a longhand, and [`compute_layout_damage`] rebuilds the box for it too,
+/// yet layout reads `visibility` nowhere: it changes only what is painted and
+/// hit. So such a restyle only repaints. A screen hidden with
+/// `visibility: hidden` then keeps its layout, where every node under it used
+/// to be rebuilt and laid out again when it was shown. `collapse` keeps the
+/// full damage, as it takes table tracks and flex lines away.
+///
+/// The check compares the style structs rather than diffing a copy of `new`
+/// with the old `visibility`: hiding a large subtree restyles every node in
+/// it, and building and dropping a copy for each doubled the restyle.
+pub(crate) fn visibility_change_damage(
+    old: &ComputedValues,
+    new: &ComputedValues,
+) -> Option<RestyleDamage> {
+    let (was, is) = (old.clone_visibility(), new.clone_visibility());
+    if was == is || was == Visibility::Collapse || is == Visibility::Collapse {
+        return None;
+    }
+    fn same<T: PartialEq>(old: &T, new: &T) -> bool {
+        std::ptr::eq(old, new) || old == new
+    }
+    let mut inherited_box = old.get_inherited_box().clone();
+    inherited_box.visibility = is;
+    // Every style struct of Stylo's `ComputedValues` (see `StyleBuilder::build`).
+    let only_visibility = inherited_box == *new.get_inherited_box()
+        && same(old.get_background(), new.get_background())
+        && same(old.get_border(), new.get_border())
+        && same(old.get_box(), new.get_box())
+        && same(old.get_column(), new.get_column())
+        && same(old.get_counters(), new.get_counters())
+        && same(old.get_effects(), new.get_effects())
+        && same(old.get_font(), new.get_font())
+        && same(old.get_inherited_svg(), new.get_inherited_svg())
+        && same(old.get_inherited_table(), new.get_inherited_table())
+        && same(old.get_inherited_text(), new.get_inherited_text())
+        && same(old.get_inherited_ui(), new.get_inherited_ui())
+        && same(old.get_list(), new.get_list())
+        && same(old.get_margin(), new.get_margin())
+        && same(old.get_outline(), new.get_outline())
+        && same(old.get_padding(), new.get_padding())
+        && same(old.get_position(), new.get_position())
+        && same(old.get_svg(), new.get_svg())
+        && same(old.get_table(), new.get_table())
+        && same(old.get_text(), new.get_text())
+        && same(old.get_ui(), new.get_ui());
+    only_visibility.then_some(RestyleDamage::REPAINT)
+}
 
 pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
     let box_tree_needs_rebuild = || {

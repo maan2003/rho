@@ -170,9 +170,25 @@ impl Model {
                         .apply(agent_id, TranscriptFrame::Folded(delta));
                 }
             }
+            ModelMsg::Opened {
+                agent_id,
+                fold,
+                reading,
+            } => {
+                let mut agents = agents.write();
+                if agents.transcripts.seed(agent_id, fold, reading).is_none() {
+                    return;
+                }
+                if let Some(heard) = map.peek().agent_facts(agent_id).runtime {
+                    agents
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Runtime(heard.state));
+                }
+            }
             ModelMsg::Read {
                 agent_id,
                 inspection,
+                fold,
             } => {
                 let mut agents = agents.write();
                 if let Some(mail) = inspection {
@@ -182,11 +198,9 @@ impl Model {
                         }
                     }
                 }
-                if !agents.transcripts.is_open(&agent_id) {
-                    return;
-                }
-                let rows = agents.client.read_transcript(agent_id);
-                if let Some(state) = agents.transcripts.reread(agent_id, &rows) {
+                if let Some(fold) = fold
+                    && let Some(state) = agents.transcripts.reread(agent_id, fold)
+                {
                     agents
                         .transcripts
                         .apply(agent_id, TranscriptFrame::Fold(state));
@@ -317,10 +331,7 @@ impl Agents {
             let Some((lead, agents)) = map.scope_agents(scope) else {
                 continue;
             };
-            for agent in &agents {
-                self.seed(*agent, map);
-                open.insert(*agent);
-            }
+            open.extend(agents.iter().copied());
             self.transcripts.show(scope, lead, agents);
         }
         self.client.follow(open.clone());
@@ -357,24 +368,13 @@ impl Agents {
         }
     }
 
-    /// An agent's transcript from the copy, with what its runtime was
-    /// last heard doing. One already open is left as it is.
-    fn seed(&mut self, agent: AgentId, map: &AgentMap) {
-        if self.transcripts.is_open(&agent) || map.agent_workset(agent).is_none() {
-            return;
-        }
-        let rows = self.client.read_transcript(agent);
-        if self.transcripts.seed(agent, &rows).is_none() {
-            return;
-        }
-        if let Some(heard) = map.agent_facts(agent).runtime {
-            self.transcripts
-                .apply(agent, TranscriptFrame::Runtime(heard.state));
-        }
-    }
-
     /// What the screen of `scope` draws, once a screen shows it.
     pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
         self.transcripts.view(scope)
+    }
+
+    /// Whether the agents of `scope` are read to their logs' ends.
+    pub fn read_through(&self, scope: &Scope) -> bool {
+        self.transcripts.read_through(scope)
     }
 }
