@@ -8,3 +8,6 @@ name = "rho-gui-motion"
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true

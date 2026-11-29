@@ -813,7 +813,7 @@ impl Frame {
     /// window's ([`System::face`]).
     pub(crate) fn face(&self) -> Option<&'static str> {
         let here = self.here()?;
-        self.system_of(&here)?.face(&here)
+        self.system_of(&here)?.face(&here, self.mode())
     }
 
     /// The kept places and their holds, which the window mounts a screen
@@ -1094,6 +1094,7 @@ impl Frame {
                     };
                     Answer {
                         text: command.spelling.name.to_owned(),
+                        more: command.spelling.argument.is_some() || command.takes_place(),
                         marks: pick.marks,
                         word,
                         keys: command.keys.unwrap_or_default().to_owned(),
@@ -1169,12 +1170,7 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = if open.prompt.takes == Takes::LastWord {
-                        let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
-                        format!("{}{} ", &open.line[..kept], answer.text)
-                    } else {
-                        format!("{} ", answer.text)
-                    };
+                    open.line = completed(open.prompt.takes, &open.line, answer);
                     open.chosen = 0;
                 }
             }
@@ -1207,6 +1203,20 @@ fn views(hosts: &Hosts) -> Vec<HostView> {
             status: host.status.clone(),
         })
         .collect()
+}
+
+/// The line `tab` leaves with `answer` chosen: the answer's text, in
+/// place of the last word for a prompt that completes words, and a space
+/// after it only where more may follow, as rho-gui completed.
+fn completed(takes: Takes, line: &str, answer: &Answer) -> String {
+    match takes {
+        Takes::LastWord => {
+            let kept = line.rfind(' ').map_or(0, |at| at + 1);
+            format!("{}{} ", &line[..kept], answer.text)
+        }
+        Takes::Line | Takes::Row if answer.more => format!("{} ", answer.text),
+        Takes::Line | Takes::Row => answer.text.clone(),
+    }
 }
 
 fn next(at: usize, count: usize, by: isize) -> usize {
@@ -1424,5 +1434,30 @@ mod tests {
         assert_eq!(next(0, 3, -1), 2);
         assert_eq!(next(2, 3, 1), 0);
         assert_eq!(next(0, 0, 1), 0);
+    }
+
+    /// `tab` leaves room after a command that takes more words, and none
+    /// after one that does not or after any other answer; a prompt of
+    /// words keeps the ones before the last.
+    #[test]
+    fn tab_leaves_room_only_where_more_may_follow() {
+        let answer = |text: &str, more: bool| Answer {
+            text: text.to_owned(),
+            more,
+            ..Default::default()
+        };
+        assert_eq!(
+            completed(Takes::Row, "sto", &answer("stop agent", true)),
+            "stop agent "
+        );
+        assert_eq!(completed(Takes::Row, "qu", &answer("quit", false)), "quit");
+        assert_eq!(
+            completed(Takes::Line, "fl", &answer("Flaky clock", false)),
+            "Flaky clock"
+        );
+        assert_eq!(
+            completed(Takes::LastWord, "abandon ab", &answer("ability", false)),
+            "abandon ability "
+        );
     }
 }

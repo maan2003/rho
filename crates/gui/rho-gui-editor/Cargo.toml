@@ -31,6 +31,7 @@ rho-gui-motion.workspace = true
 # height are the page's CSS, read as Blitz reads them.
 style = { version = "0.24.0", package = "stylo" }
 style_traits = { version = "0.24.0", package = "stylo_traits" }
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
