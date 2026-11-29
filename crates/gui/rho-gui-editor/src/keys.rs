@@ -62,7 +62,8 @@ enum Pending {
     Rewrap { around: Option<bool> },
 }
 
-/// Where `zz`, `zt` and `zb` put the caret's row in the editor.
+/// Where `zz`, `zt` and `zb` put the caret's row in the editor, and
+/// the row of it `M`, `H` and `L` go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
     Center,
@@ -277,6 +278,10 @@ enum Act {
     Scroll { down: bool },
     /// `zz`, `zt`, `zb`: the text scrolled to put the caret's row there.
     View(View),
+    /// `H`, `M`, `L`: the row at the top, middle or bottom of the editor,
+    /// the column kept; a count of rows less one in from the top or
+    /// bottom.
+    Window(View, usize),
     /// `,`: the primary selection alone.
     KeepPrimary,
     /// `C` below, `alt-C` above: each selection copied onto the next line
@@ -377,6 +382,7 @@ impl Act {
             | Act::Page { .. }
             | Act::Scroll { .. }
             | Act::View(_)
+            | Act::Window(..)
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
@@ -456,6 +462,9 @@ fn act_with(
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
             (Pending::Goto, Some("_"), _) => Act::Move(Motion::LastLetter(count), 1),
             (Pending::Goto, Some("E"), _) => Act::Move(Motion::WordEndBack { big: true }, count),
+            (Pending::Goto, Some("t"), _) if scrolls => Act::Window(View::Top, count),
+            (Pending::Goto, Some("c"), _) if scrolls => Act::Window(View::Center, count),
+            (Pending::Goto, Some("b"), _) if scrolls => Act::Window(View::Bottom, count),
             (Pending::Goto, Some("j"), _) => Act::Move(Motion::Down, count),
             (Pending::Goto, Some("k"), _) => Act::Move(Motion::Up, count),
             (Pending::Goto, Some("q"), _) if !read_only => {
@@ -517,7 +526,7 @@ fn act_with(
                 None => Act::Wait,
             },
             (Pending::Replace, _, Some(letter)) => Act::Replace(letter),
-            (Pending::View, Some("z"), _) => Act::View(View::Center),
+            (Pending::View, Some("z" | "c"), _) => Act::View(View::Center),
             (Pending::View, Some("t"), _) => Act::View(View::Top),
             (Pending::View, Some("b"), _) => Act::View(View::Bottom),
             (Pending::Replace, None, None) if *key == Key::Named(NamedKey::Enter) => {
@@ -630,6 +639,9 @@ fn act_with(
             "|" => Some(Act::Move(Motion::Column(count), 1)),
             "}" => Some(Act::Move(Motion::Paragraph { forward: true }, count)),
             "{" => Some(Act::Move(Motion::Paragraph { forward: false }, count)),
+            "H" if scrolls => Some(Act::Window(View::Top, count)),
+            "M" if scrolls => Some(Act::Window(View::Center, count)),
+            "L" if scrolls => Some(Act::Window(View::Bottom, count)),
             "z" if scrolls => {
                 keys.pending = Some(Pending::View);
                 Some(Act::Wait)
@@ -1440,6 +1452,35 @@ impl Core {
                     View::Bottom => top + line_height - self.size.height,
                 };
                 self.editor.set_scroll_offset(offset);
+                (false, false)
+            }
+            Act::Window(view, count) => {
+                let line_height = self.editor.line_height(&mut self.cx);
+                let caret = self.editor.caret_rect(&mut self.cx);
+                let scroll = self.editor.scroll_offset().y;
+                let last = self.editor.rows(&mut self.cx).saturating_sub(1) as isize;
+                // In rows, as Zed's `window_top`, `window_middle` and
+                // `window_bottom` count them, with its scroll margin of 3.
+                let row = |y: f64| (y / line_height + 1e-6).floor() as isize;
+                let (top, caret) = (row(scroll), row(caret.y0 + scroll));
+                let visible = self.size.height / line_height;
+                let times = count as isize - 1;
+                let to = match view {
+                    View::Top => {
+                        let times = if top != 0 { times.max(3) } else { times };
+                        (top + times).min(top + visible as isize).min(last)
+                    }
+                    View::Center => top + (visible as isize).min(last - top) / 2,
+                    View::Bottom => {
+                        let into = scroll / line_height - top as f64;
+                        let bottom = top + (visible + into - 1.0).floor() as isize;
+                        let times = if bottom < last { times.max(3) } else { times };
+                        (bottom.min(last) - times).max(top)
+                    }
+                };
+                let motion = if to < caret { Motion::Up } else { Motion::Down };
+                let rows = to.abs_diff(caret);
+                self.move_lines(&text, &selections, motion, rows, *extending);
                 (false, false)
             }
             Act::Surround(letter) => {
