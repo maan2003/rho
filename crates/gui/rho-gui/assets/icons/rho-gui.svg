@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Launcher icon: the desk-header rho glyph (vendor/zed/assets/icons/rho.svg)
-     on a rounded square in the Rho OKSolar P3 palette. Installed as
+<!-- Launcher icon: the desk-header rho glyph on a rounded square in the
+     Rho OKSolar P3 palette. Installed as
      share/icons/hicolor/scalable/apps/rho-gui.svg, matching the rho-gui
      desktop entry and Wayland app_id. -->
 <svg width="512" height="512" viewBox="0 0 512 512" version="1.1" xmlns="http://www.w3.org/2000/svg">
