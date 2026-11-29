@@ -1418,7 +1418,7 @@ impl Tail {
         let text = {
             let attention = frame.attention();
             let attention = attention.peek();
-            typing.peek().text(&attention.marks, note)
+            typing.peek().text(&attention.marks, note).to_owned()
         };
         synced.set(text.clone());
         editor.set_text(&text);
