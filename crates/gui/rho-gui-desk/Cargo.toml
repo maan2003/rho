@@ -31,3 +31,6 @@ rho-gui-frame.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }

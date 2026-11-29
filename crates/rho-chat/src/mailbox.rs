@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
-use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{
     ChatSeq, ContentPart, EndpointId, MessageId, ProjectConfig, ProjectId, ProjectMode,
@@ -549,7 +548,7 @@ impl Mailbox {
     /// Every thread on every host that wants the user, as a claim each
     /// (`cards::claims`). A reply still in the outbox settles its thread
     /// as a logged one does.
-    pub fn claims(&self, marks: &Marks, now: Timestamp) -> Vec<Claim> {
+    pub fn claims(&self, marks: &Marks) -> Vec<Claim> {
         let hosts = self.hosts();
         let names = ProjectNames::new(
             hosts
@@ -590,7 +589,7 @@ impl Mailbox {
                             && was.facts == *facts
                         {
                             if let Some(made) = &was.made {
-                                claims.push(made.claim(contexts.of(&host, thread), now));
+                                claims.push(made.claim(contexts.of(&host, thread)));
                             }
                             kept.insert(id, was);
                             continue;
@@ -603,7 +602,7 @@ impl Mailbox {
                 let thread_made =
                     cards::thread_claim(chat, thread, address.clone(), node.facts(), replied, None);
                 if let Some(made) = &thread_made {
-                    claims.push(made.claim(contexts.of(&host, thread), now));
+                    claims.push(made.claim(contexts.of(&host, thread)));
                 }
                 kept.insert(
                     id,
@@ -1330,7 +1329,7 @@ mod tests {
         );
         let cards = |mailbox: &Mailbox| -> Vec<(String, String, String)> {
             mailbox
-                .claims(&Marks::default(), Timestamp::now())
+                .claims(&Marks::default())
                 .into_iter()
                 .filter(|claim| claim.address.kind() == PendingIdeaId::KIND)
                 .map(|claim| (claim.address.to_string(), claim.title, claim.context))
@@ -1556,22 +1555,21 @@ mod tests {
                 ),
             ],
         });
-        let now = jiff::Timestamp::from_second(10).unwrap();
         let marks = Marks::default();
-        let claims = mailbox.claims(&marks, now);
+        let claims = mailbox.claims(&marks);
         assert_eq!(claims.len(), 1, "{claims:?}");
         assert_eq!(claims[0].title, "Flaky clock test");
         assert_eq!(claims[0].context, "reef");
         let seen = claims[0].seen;
 
         mailbox.reply(clock, "without reading".into(), None);
-        assert_eq!(mailbox.claims(&marks, now).len(), 1, "it saw nothing");
+        assert_eq!(mailbox.claims(&marks).len(), 1, "it saw nothing");
         mailbox.reply(clock, "yes".into(), Some(seen));
-        assert_eq!(mailbox.claims(&marks, now), [], "the reply answers the ask");
+        assert_eq!(mailbox.claims(&marks), [], "the reply answers the ask");
     }
 
     /// Claims as [`Mailbox::claims`] makes them, made afresh every time.
-    fn claimed_afresh(mailbox: &Mailbox, marks: &Marks, now: Timestamp) -> Vec<Claim> {
+    fn claimed_afresh(mailbox: &Mailbox, marks: &Marks) -> Vec<Claim> {
         let hosts = mailbox.hosts();
         let names = ProjectNames::new(
             hosts
@@ -1592,7 +1590,6 @@ mod tests {
             claims.extend(cards::claims(
                 &host,
                 marks,
-                now,
                 None,
                 mailbox.outbox.settlements(*endpoint),
             ));
@@ -1602,10 +1599,10 @@ mod tests {
     }
 
     /// A claim kept from the last rank is made again once its thread's
-    /// mail, the user's marks on it, its project's name or the time move:
-    /// each claim after each move is the one made afresh.
+    /// mail, the user's marks on it or its project's name move: each
+    /// claim after each move is the one made afresh.
     #[test]
-    fn a_kept_claim_follows_its_mail_its_marks_its_project_and_the_time() {
+    fn a_kept_claim_follows_its_mail_its_marks_and_its_project() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         let agent =
@@ -1633,13 +1630,12 @@ mod tests {
             ],
         );
         let mut marks = Marks::default();
-        let mut now = jiff::Timestamp::from_second(10).unwrap();
-        let check = |mailbox: &Mailbox, marks: &Marks, now, what: &str| {
-            let claims = mailbox.claims(marks, now);
-            assert_eq!(claims, claimed_afresh(mailbox, marks, now), "{what}");
+        let check = |mailbox: &Mailbox, marks: &Marks, what: &str| {
+            let claims = mailbox.claims(marks);
+            assert_eq!(claims, claimed_afresh(mailbox, marks), "{what}");
             claims
         };
-        let first = check(&mailbox, &marks, now, "first");
+        let first = check(&mailbox, &marks, "first");
         assert_eq!(first.len(), 2, "{first:?}");
 
         // A newer ask in one thread: its card moves on, the other stays.
@@ -1647,7 +1643,7 @@ mod tests {
             &mut mailbox,
             vec![posted(8, Some(4), Address::Agent(agent), "or a third?")],
         );
-        let asked = check(&mailbox, &marks, now, "a newer ask");
+        let asked = check(&mailbox, &marks, "a newer ask");
         assert_ne!(asked[0].cursor, first[0].cursor);
         assert_eq!(asked[1], first[1]);
 
@@ -1665,7 +1661,7 @@ mod tests {
                 seen: asked[0].seen,
             },
         }]);
-        let done = check(&mailbox, &marks, now, "done");
+        let done = check(&mailbox, &marks, "done");
         assert_eq!(done.len(), 1, "{done:?}");
 
         // The project is named anew: where the card is says so.
@@ -1679,15 +1675,14 @@ mod tests {
                 },
             )],
         );
-        let named = check(&mailbox, &marks, now, "renamed");
+        let named = check(&mailbox, &marks, "renamed");
         assert_ne!(named[0].context, done[0].context, "{named:?}");
 
-        // Later, the user's last word in it counts for less.
-        now = jiff::Timestamp::from_second(100_000).unwrap();
-        let later = check(&mailbox, &marks, now, "later");
-        assert_ne!(later[0].bonus, named[0].bonus);
+        // The claim says when the user last wrote; the ranking weighs it
+        // at its own time.
+        assert!(named[0].spoke.is_some(), "{named:?}");
         assert_eq!(
-            later[0].address,
+            named[0].address,
             ThreadId {
                 host: ENDPOINT,
                 message: other

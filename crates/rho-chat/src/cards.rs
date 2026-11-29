@@ -75,7 +75,6 @@ pub(crate) fn unix(ms: u64) -> Timestamp {
 pub fn claims(
     host: &Host<'_>,
     marks: &Marks,
-    now: Timestamp,
     mut trace: Option<&mut Trace>,
     local_answers: impl IntoIterator<Item = MessageVersion>,
 ) -> Vec<Claim> {
@@ -95,7 +94,7 @@ pub fn claims(
         else {
             continue;
         };
-        claims.push(made.claim(contexts.of(host, thread), now));
+        claims.push(made.claim(contexts.of(host, thread)));
     }
     claims
 }
@@ -144,23 +143,18 @@ impl Contexts {
     }
 }
 
-/// A thread's claim as its mail and marks make it, before the time and
-/// where it is say the rest ([`Made::claim`]).
+/// A thread's claim as its mail and marks make it, before where it is
+/// says the rest ([`Made::claim`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Made {
     claim: Claim,
-    /// When the user last wrote in the thread.
-    spoke: Option<Timestamp>,
 }
 
 impl Made {
-    /// The claim in `context`, at `now`.
-    pub(crate) fn claim(&self, context: String, now: Timestamp) -> Claim {
+    /// The claim in `context`.
+    pub(crate) fn claim(&self, context: String) -> Claim {
         let mut claim = self.claim.clone();
         claim.context = context;
-        if let Some(spoke) = self.spoke {
-            claim.bonus = curve::recency_bonus(spoke, now);
-        }
         claim
     }
 }
@@ -247,13 +241,13 @@ pub(crate) fn thread_claim(
             .expect("the thread has unread mail"),
     );
     claim.title = chat.name(thread).unwrap_or_default();
-    let spoke = user_wrote.map(|wrote| unix(wrote.at.0));
-    if let Some(spoke) = spoke
+    claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
+    if let Some(spoke) = claim.spoke
         && since.duration_since(spoke) <= curve::REPLY_BREAKTHROUGH
     {
         claim.breaks_snooze_set_by = Some(spoke);
     }
-    Some(Made { claim, spoke })
+    Some(Made { claim })
 }
 
 /// The mail of `thread`: itself, when it is a thread of its own, and
@@ -658,13 +652,7 @@ mod tests {
                 name: "lab",
                 names: &names,
             };
-            let claims = claims(
-                &host,
-                &self.marks,
-                self.now.timestamp(),
-                None,
-                local_answers,
-            );
+            let claims = claims(&host, &self.marks, None, local_answers);
             rank(
                 &Sources {
                     claims: &claims,

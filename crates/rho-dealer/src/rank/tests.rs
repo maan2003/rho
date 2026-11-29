@@ -192,10 +192,9 @@ impl World {
 
     // The deal
 
-    /// What the stand-in sources claim right now, the way the real ones
-    /// do for these cases.
+    /// What the stand-in sources claim, the way the real ones do for
+    /// these cases.
     fn claims(&self, trace: Option<&mut Trace>) -> Vec<Claim> {
-        let at = self.at();
         let mut claims = Vec::new();
         let mut trace = trace;
         for (address, Thread { posts }) in &self.things {
@@ -251,7 +250,7 @@ impl World {
                 .map(|post| post.at)
                 .max()
             {
-                claim.bonus = recency_bonus(spoke, at);
+                claim.spoke = Some(spoke);
                 if mention.at.duration_since(spoke) <= REPLY_BREAKTHROUGH {
                     claim.breaks_snooze_set_by = Some(spoke);
                 }
@@ -365,6 +364,31 @@ fn a7_a_thread_the_user_just_wrote_in_deals_ahead_until_its_bonus_fades() {
     assert!(close(w.priority(&recent).unwrap(), 1.5));
     assert!(close(w.priority(&old).unwrap(), 1.0 + 0.5 * 125.0 / 60.0));
     assert_eq!(w.hand(), "old · waits · 2.1h\nrecent · waits · 1.0h");
+}
+
+/// A claim says when the user wrote and the rank weighs the bonus at its
+/// own time, so claims kept from before rank as fresh ones do.
+#[test]
+fn a7_kept_claims_fade_their_bonus_as_fresh_ones_do() {
+    let mut w = world();
+    let recent = w.agent("recent");
+    w.writes_to(&recent);
+    w.pass(mins(5));
+    w.asks(&recent);
+    let kept = w.claims(None);
+    w.pass(mins(30));
+    let hand = rank(
+        &Sources {
+            claims: &kept,
+            marks: &w.marks,
+            skips: &w.skips,
+        },
+        &w.now,
+    );
+    // 1 + 0.5/h × 30 minutes, and 1.5 × (25/60)² left of the bonus.
+    let expected = 1.0 + 0.5 * 30.0 / 60.0 + 1.5 * (25.0f64 / 60.0).powi(2);
+    assert!(close(hand.cards[0].priority, expected), "{hand:?}");
+    assert!(close(w.priority(&recent).unwrap(), expected));
 }
 
 /// Without a bonus, a wait rises half a unit an hour, so the older card
