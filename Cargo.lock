@@ -15614,26 +15614,12 @@ dependencies = [
 name = "rho-notes"
 version = "0.1.0"
 dependencies = [
- "assets",
- "editor",
  "futures-lite",
- "gpui",
  "jiff",
- "language",
- "multi_buffer",
- "release_channel",
  "rho-db",
  "rho-dealer",
- "rho-frame",
  "rho-ledger",
- "rho-notes",
- "rho-transcript",
- "rho-window",
- "semver",
- "settings",
  "tempfile",
- "theme",
- "theme_settings",
  "uuid",
 ]
 
