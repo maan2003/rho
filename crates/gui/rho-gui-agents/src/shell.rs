@@ -244,12 +244,12 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let cursor = use_signal(|| None::<usize>);
     let mut tick = use_signal(|| 0u64);
     let scroller = Scroller::use_new();
-    // The shell is dialled once the agent's host is attached: a window
-    // that opens on it attaches its hosts after.
-    let attached = use_memo(move || model.attached(agent));
+    // The shell is dialled once the agent's host is online: a window that
+    // opens on it attaches its hosts after, and they connect later still.
+    let online = use_memo(move || model.online(frame, agent));
     let mut dialled = use_signal(|| false);
     use_effect(move || {
-        if attached() && !*dialled.peek() {
+        if online() && !*dialled.peek() {
             dialled.set(true);
             attach(frame, model, agent, session, scroller);
         }

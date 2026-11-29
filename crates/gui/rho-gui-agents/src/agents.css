@@ -20,6 +20,7 @@
 /* rho-gui's transcript: one column of text, the steps packed, a blank
    line before each turn; gutter bars hang in the margin left of it. */
 .agents-step .head, .agents-step .body { white-space: pre-wrap; }
+.agents-step .body > .line { min-height: var(--row); }
 .agents-step.turn { margin-top: var(--row); }
 .agents-step.you, .agents-step.mail, .agents-step.doing { margin-bottom: var(--row); }
 .agents-step.you .body {
