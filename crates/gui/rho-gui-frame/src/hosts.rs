@@ -5,8 +5,10 @@
 use std::sync::Arc;
 
 use blitz_traits::shell::ShellProvider;
+use dioxus_native::prelude::*;
 use rho_agent_hosts::HostSpec;
 use rho_agent_hosts::hosts::{HostStatus, status_words};
+use rho_rpc::protocol::Call;
 
 use crate::command::{Command, Spelling, Target};
 use crate::{Answer, Frame, HostView, Prompt};
@@ -184,3 +186,50 @@ fn pick(frame: Frame, host: &HostView) {
 
 /// The window's shell, for the clipboard.
 pub(crate) type Shell = Arc<dyn ShellProvider>;
+/// Runs `then` on the one host attached, or on the one the user names.
+pub(crate) fn choose_host(frame: Frame, command: &'static str, then: fn(Frame, HostView)) {
+    match frame.hosts().as_slice() {
+        [] => frame.echo(format!("{command}: no agent host is attached")),
+        [host] => then(frame, host.clone()),
+        _ => frame.ask(Prompt::new(
+            "host:",
+            move |line| answers(frame, line),
+            move |frame, line, answer| {
+                let name = answer.map_or(line, |answer| answer.key);
+                let name = name.trim();
+                match frame.hosts().into_iter().find(|host| host.name == name) {
+                    Some(host) => then(frame, host),
+                    None => frame.echo(format!("{command}: no host called {name}")),
+                }
+            },
+        )),
+    }
+}
+
+/// Asks `host` `call` and hands the answer to `then`, saying meanwhile
+/// that it asks, and after, why the host did not answer. An answer that
+/// comes while another prompt is open is not put over it.
+pub(crate) fn when_host_answers<C: Call>(
+    frame: Frame,
+    command: &'static str,
+    host: HostView,
+    call: C,
+    then: impl FnOnce(Frame, C::Reply) + 'static,
+) {
+    let name = host.name;
+    let Some(link) = frame.link(host.id) else {
+        return frame.echo(format!("{command}: {name} is not attached"));
+    };
+    frame.echo(format!("{command}: asking {name}…"));
+    let answer = frame.runtime().spawn(link.call(call));
+    spawn(async move {
+        match answer.await {
+            Err(error) => frame.echo(format!("{command}: {name}: {error}")),
+            Ok(Err(error)) => frame.echo(format!("{command}: {name}: {error:#}")),
+            Ok(Ok(_)) if frame.is_asking() => frame.echo(format!(
+                "{command}: {name} answered while another prompt was open · run it again"
+            )),
+            Ok(Ok(answer)) => then(frame, answer),
+        }
+    });
+}

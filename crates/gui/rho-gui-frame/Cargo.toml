@@ -21,6 +21,8 @@ futures.workspace = true
 jiff.workspace = true
 redb.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
+# The agents a host names by id, for the gccp commands; a thread's work,
+# for `Places`.
 rho-agent-types.workspace = true
 rho-db.workspace = true
 rho-dealer.workspace = true

@@ -40,6 +40,7 @@
 mod command;
 mod devices;
 mod frame;
+mod gccp;
 mod hosts;
 pub mod keys;
 mod pairing;

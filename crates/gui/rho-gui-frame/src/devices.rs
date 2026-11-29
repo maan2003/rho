@@ -4,11 +4,11 @@
 //! From `Commands` on any screen, asking for a host when more than one is
 //! attached.
 
-use dioxus_native::prelude::*;
 use rho_agent_hosts::protocol::{IrohDevice, IrohDevices, IrohRevoke};
-use rho_rpc::protocol::Call;
 
 use crate::command::{Command, Spelling};
+use crate::hosts::{choose_host, when_host_answers};
+use crate::prompt::matching;
 use crate::{Answer, Frame, HostView, Prompt};
 
 const LIST: &str = "list devices";
@@ -40,26 +40,6 @@ pub(crate) fn commands() -> Vec<Command> {
             choose_host(frame, REVOKE, revoke)
         }),
     ]
-}
-
-/// Runs `then` on the one host attached, or on the one the user names.
-fn choose_host(frame: Frame, command: &'static str, then: fn(Frame, HostView)) {
-    match frame.hosts().as_slice() {
-        [] => frame.echo(format!("{command}: no agent host is attached")),
-        [host] => then(frame, host.clone()),
-        _ => frame.ask(Prompt::new(
-            "host:",
-            move |line| crate::hosts::answers(frame, line),
-            move |frame, line, answer| {
-                let name = answer.map_or(line, |answer| answer.key);
-                let name = name.trim();
-                match frame.hosts().into_iter().find(|host| host.name == name) {
-                    Some(host) => then(frame, host),
-                    None => frame.echo(format!("{command}: no host called {name}")),
-                }
-            },
-        )),
-    }
 }
 
 /// Every device the host trusts, one row each by its key; enter copies
@@ -130,34 +110,6 @@ fn revoke(frame: Frame, host: HostView) {
     });
 }
 
-/// Asks `host` `call` and hands the answer to `then`, saying meanwhile
-/// that it asks, and after, why the host did not answer. An answer that
-/// comes while another prompt is open is not put over it.
-fn when_host_answers<C: Call>(
-    frame: Frame,
-    command: &'static str,
-    host: HostView,
-    call: C,
-    then: impl FnOnce(Frame, C::Reply) + 'static,
-) {
-    let name = host.name;
-    let Some(link) = frame.link(host.id) else {
-        return frame.echo(format!("{command}: {name} is not attached"));
-    };
-    frame.echo(format!("{command}: asking {name}…"));
-    let answer = frame.runtime().spawn(link.call(call));
-    spawn(async move {
-        match answer.await {
-            Err(error) => frame.echo(format!("{command}: {name}: {error}")),
-            Ok(Err(error)) => frame.echo(format!("{command}: {name}: {error:#}")),
-            Ok(Ok(_)) if frame.is_asking() => frame.echo(format!(
-                "{command}: {name} answered while another prompt was open · run it again"
-            )),
-            Ok(Ok(answer)) => then(frame, answer),
-        }
-    });
-}
-
 /// A device as a row: its key, and when the host came to trust it.
 fn row(device: &IrohDevice) -> Answer {
     let since = i64::try_from(device.trusted_at_unix_secs)
@@ -177,17 +129,6 @@ fn row(device: &IrohDevice) -> Answer {
         key: device.endpoint_id.clone(),
         ..Default::default()
     }
-}
-
-/// The rows that hold the typed words, in their key or what they are.
-fn matching(rows: &[Answer], line: &str) -> Vec<Answer> {
-    let needle = line.trim().to_lowercase();
-    rows.iter()
-        .filter(|row| {
-            row.text.to_lowercase().contains(&needle) || row.word.to_lowercase().contains(&needle)
-        })
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]
