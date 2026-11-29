@@ -1166,14 +1166,18 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
     };
     let offset = node.scroll_offset().y;
     let (top, bottom) = (top as f64, bottom as f64);
-    let by = if top < view.y {
-        top - view.y
+    let to = if top < view.y {
+        offset + top - view.y
     } else if bottom > view.y + view.height {
-        (bottom - (view.y + view.height)).min(top - view.y)
+        // Down by whole lines, as an editor scrolls: the window's top
+        // stays on a line's top, and the part line is at its foot.
+        let row = bottom - top;
+        let lines = ((bottom - (view.y + view.height)) / row).ceil();
+        (offset + lines * row).min(offset + top - view.y)
     } else {
         return;
     };
-    doc.scroll_to(scroller, 0.0, offset + by, ScrollBehavior::Instant);
+    doc.scroll_to(scroller, 0.0, to, ScrollBehavior::Instant);
 }
 
 /// The `href` of the `a` the letter `at` is in.
