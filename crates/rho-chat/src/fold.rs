@@ -78,6 +78,11 @@ pub(crate) struct Joins {
     pub joined: Vec<MessageId>,
 }
 
+/// The threads a long history is read on: one a core.
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
 /// One host's forest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostChat {
@@ -374,20 +379,52 @@ impl HostChat {
     }
 
     fn refresh_text(&mut self, id: MessageId, changed: bool) {
-        let visible = self.messages.get(&id).filter(|mail| {
+        let Some(mail) = self.searchable(id) else {
+            self.text.remove(&id);
+            return;
+        };
+        if changed || !self.text.contains(&id) {
+            let (words, time) = (crate::reading::body(&mail.content), mail.version().1.0);
+            self.text.update(id, words, time);
+        }
+    }
+
+    /// `id`, when a search finds it: what shows to the user.
+    fn searchable(&self, id: MessageId) -> Option<&Message> {
+        self.messages.get(&id).filter(|mail| {
             mail.revision != Revision::Deleted
                 && !self.is_project(id)
                 && !self.agent_only(id)
                 && !self.agent_only(self.root_of(id))
-        });
-        match visible {
-            Some(mail) if changed || !self.text.contains(&id) => {
-                self.text
-                    .update(id, crate::reading::body(&mail.content), mail.version().1.0)
-            }
-            None => self.text.remove(&id),
-            _ => {}
-        }
+        })
+    }
+
+    /// The words of every message a search finds, made on every core:
+    /// on a long history, much of reading it in.
+    fn text_of_all(&self) -> rho_places::TextIndex<MessageId> {
+        let ids: Vec<MessageId> = self.messages.keys().copied().collect();
+        let run = ids.len().div_ceil(cores()).max(1);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = ids
+                .chunks(run)
+                .map(|ids| {
+                    scope.spawn(move || {
+                        let mut text = rho_places::TextIndex::default();
+                        for &id in ids {
+                            if let Some(mail) = self.searchable(id) {
+                                let words = crate::reading::body(&mail.content);
+                                text.update(id, words, mail.version().1.0);
+                            }
+                        }
+                        text
+                    })
+                })
+                .collect();
+            parts
+                .into_iter()
+                .map(|part| part.join().expect("a part of the text index"))
+                .collect()
+        })
     }
 
     /// The newest record that changed `id`, anything under it, or where
@@ -435,13 +472,13 @@ impl HostChat {
     /// made from them, so it is the forest the log they came from folds to.
     pub(crate) fn from_heads(
         head: ChatSeq,
-        mail: impl IntoIterator<Item = Message>,
+        mail: impl IntoIterator<Item = (MessageId, Message)>,
         facts: impl IntoIterator<Item = (MessageId, Facts)>,
         joins: impl IntoIterator<Item = (AgentId, Joins)>,
     ) -> Self {
         let mut chat = HostChat {
             head,
-            messages: mail.into_iter().map(|mail| (mail.id, mail)).collect(),
+            messages: mail.into_iter().collect(),
             ..HostChat::default()
         };
         // In order of their ids, which is the order each parent keeps.
@@ -476,13 +513,13 @@ impl HostChat {
             chat.first_joined.insert(agent, first);
             chat.joins.insert(agent, joined);
         }
+        chat.text = chat.text_of_all();
         let ids: Vec<MessageId> = chat.messages.keys().copied().collect();
-        for id in ids {
-            chat.refresh_text(id, false);
+        for &id in &ids {
             chat.count_activity(id, true);
-            chat.touched.insert(id, head);
-            chat.by_touch.insert((head, id));
         }
+        chat.touched = ids.iter().map(|&id| (id, head)).collect();
+        chat.by_touch = ids.iter().map(|&id| (head, id)).collect();
         chat
     }
 

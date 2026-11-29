@@ -207,6 +207,22 @@ impl<K: Clone + Ord> Default for TextIndex<K> {
     }
 }
 
+/// One index of parts made apart, each with keys of its own: a long
+/// history's words are made on every core at once.
+impl<K: Clone + Ord> FromIterator<TextIndex<K>> for TextIndex<K> {
+    fn from_iter<I: IntoIterator<Item = TextIndex<K>>>(parts: I) -> Self {
+        Self {
+            docs: Arc::new(
+                parts
+                    .into_iter()
+                    .flat_map(|part| Arc::unwrap_or_clone(part.docs))
+                    .collect(),
+            ),
+            ..Self::default()
+        }
+    }
+}
+
 impl<K: Clone + Ord> PartialEq for TextIndex<K> {
     fn eq(&self, other: &Self) -> bool {
         self.docs == other.docs
