@@ -71,7 +71,9 @@ impl Body {
         match self {
             Self::Text(text) => Cow::Borrowed(text),
             Self::Call { tool, source } => match &**tool {
-                UiBlock::Tool(tool) => Cow::Owned(steps::tool_detail(tool, source).unwrap_or_default()),
+                UiBlock::Tool(tool) => {
+                    Cow::Owned(steps::tool_detail(tool, source).unwrap_or_default())
+                }
                 _ => Cow::Borrowed(""),
             },
         }
@@ -263,7 +265,12 @@ fn step(block: usize, value: &Arc<UiBlock>, now_ms: u64, captions: &impl Caption
         } => step(
             Kind::Failure,
             String::new(),
-            Body::text(steps::failure_summary(kind, text, *times, &crate::clock(*since))),
+            Body::text(steps::failure_summary(
+                kind,
+                text,
+                *times,
+                &crate::clock(*since),
+            )),
         ),
         UiBlock::MailWritten { message, version } => step(
             Kind::Wrote,
@@ -471,7 +478,8 @@ mod tests {
         assert_eq!(shown[1].body.words(), "Looking.");
         assert_eq!(shown[2].body.words(), "wrote to you: \"done\"");
         assert_eq!(
-            shown[3].body.words(), "wrote a message",
+            shown[3].body.words(),
+            "wrote a message",
             "a write mail does not know"
         );
         assert_eq!(at_block(&shown, 2), Some(1), "lands on the next step");
@@ -518,7 +526,12 @@ mod tests {
         assert!(matches!(&shown[1].kind, Kind::Call { took, .. } if took == "200ms"));
         assert!(matches!(&shown[4].kind, Kind::Call { took, .. } if took == "1m2s"));
         assert_eq!(shown[2].body.words(), "retrying ×3");
-        assert!(shown[3].body.words().starts_with("failed: bad request · since "));
+        assert!(
+            shown[3]
+                .body
+                .words()
+                .starts_with("failed: bad request · since ")
+        );
         let errors: Vec<_> = shown.iter().map(Step::is_error).collect();
         assert_eq!(errors, [false, true, false, true, false]);
         assert_eq!(seek(&shown, 0, false, Step::is_error), Some(1));
@@ -544,7 +557,11 @@ mod tests {
         let done = Arc::new(UiBlock::Tool(tool(UiToolStatus::Success, 0, Some(1_000))));
         let running = Arc::new(UiBlock::Tool(tool(UiToolStatus::Running, 0, None)));
         let mut read = Read::default();
-        let first = read.steps(&[said.clone(), done.clone(), running.clone()], 2_000, &Fixed);
+        let first = read.steps(
+            &[said.clone(), done.clone(), running.clone()],
+            2_000,
+            &Fixed,
+        );
         assert_eq!(first[0].body.words(), "one");
         assert!(matches!(&first[2].kind, Kind::Call { took, .. } if took == "2s"));
 
@@ -562,7 +579,11 @@ mod tests {
         );
         assert_eq!(again[1].block, 1, "a kept step is where its block now is");
         assert_eq!(again[1].body.words(), "one");
-        assert_eq!(again[2].body.words(), "  changed", "a replaced block is read anew");
+        assert_eq!(
+            again[2].body.words(),
+            "  changed",
+            "a replaced block is read anew"
+        );
         assert!(matches!(&again[3].kind, Kind::Call { took, .. } if took == "5s"));
     }
 

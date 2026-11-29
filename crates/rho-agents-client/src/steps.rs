@@ -250,7 +250,8 @@ pub fn tool_detail(tool: &UiTool, source: &str) -> Option<String> {
 
 /// Each line of `text` two spaces in.
 fn indented(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count() + 2);
+    let mut out =
+        String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count() + 2);
     for (at, line) in text.lines().enumerate() {
         if at != 0 {
             out.push('\n');
