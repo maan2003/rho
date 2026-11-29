@@ -11,7 +11,7 @@ use rho_gui_frame::ListWindow;
 use rho_gui_reading::Listed;
 
 use super::flashes::{self, Earlier};
-use super::{Reply, STRIP_FROM, reply_region, tangent_line, tangent_region};
+use super::{Reply, reply_region, tangent_line, tangent_region};
 use crate::view::{Shown, Standing};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
@@ -20,8 +20,10 @@ const ROW: f64 = 24.0;
 /// About how many letters a row of a message holds: its measure is 80ch.
 const ROW_LETTERS: usize = 80;
 
-/// A strip's height (`chat.css`), and the quiet line under it.
-const STRIP: f64 = 624.0 + ROW;
+/// About the tallest a message's words are drawn: one taller in a column
+/// reads in columns no taller than the thread's visible height
+/// (`chat.css`), about this in a laptop's window.
+const COLUMNS_AT_MOST: f64 = 26.0 * ROW;
 
 /// Every region of a thread in reading order, top to bottom: each
 /// message, newest first, then the lines under it.
@@ -130,13 +132,9 @@ pub(super) fn earlier_line(earlier: Earlier) -> String {
 }
 
 /// About how tall a message is drawn, with the row under it: its words
-/// wrapped at its measure, or a strip when they are taller than
-/// [`STRIP_FROM`].
+/// wrapped at its measure, up to [`COLUMNS_AT_MOST`].
 fn message_height(message: &Shown) -> f64 {
-    let words = match text_rows(&message.text) as f64 * ROW {
-        tall if tall > STRIP_FROM => STRIP,
-        words => words,
-    };
+    let words = (text_rows(&message.text) as f64 * ROW).min(COLUMNS_AT_MOST);
     let voice = message.voice.as_ref().map_or(0.0, |_| ROW);
     let standing = match message.standing {
         Standing::Logged | Standing::Sending => 0.0,
@@ -291,8 +289,8 @@ mod tests {
         );
     }
 
-    /// A message taller than a strip is estimated as one; the lines under
-    /// a message add to its item.
+    /// A message taller than its columns can be is estimated as tall as
+    /// they are at most; the lines under a message add to its item.
     #[test]
     fn a_message_is_estimated_by_its_wrapped_rows() {
         let long = "word ".repeat(40);
@@ -314,7 +312,12 @@ mod tests {
         // 200 letters wrap to 3 rows of 80.
         assert_eq!(
             rows,
-            [1.0 + 1.0 + 2.0, STRIP / ROW + 1.0, 3.0 + 1.0, 2.0 + 1.0]
+            [
+                1.0 + 1.0 + 2.0,
+                COLUMNS_AT_MOST / ROW + 1.0,
+                3.0 + 1.0,
+                2.0 + 1.0
+            ]
         );
     }
 }

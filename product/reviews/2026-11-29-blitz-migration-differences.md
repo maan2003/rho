@@ -37,7 +37,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end; rho-gui moved to the draft's start and ran the key there. With the point on the draft, every Normal key is the draft editor's own Helix key, as in rho-gui's one editor. Only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`/`ctrl-d` and the window's keys act on the thread. — deliberate design (the from-a-message half)
 - `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
 - A long thread draws only the messages near the view. A key that reaches a message not drawn yet (`G`, `gg`, `/`, `n`, a Places jump, back) draws it first, then acts on it. Nothing draws the whole thread. — deliberate design (open-time speed)
-- A message taller than twenty rows reads as a strip of columns that scrolls sideways with the point; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
+- A message too tall for the thread's visible height reads in columns, which Blitz lays out from the thread's CSS: two balanced columns when it fits in two, else a strip of columns up to the thread's view high, lowered to even out its last column, that scrolls sideways with the point; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
 - `ctrl-e`/`ctrl-y`, `ctrl-f`/`ctrl-b` and `zt`/`zz`/`zb` keep the point flush with the window's edge, as the reader's `j`/`k` already did; rho-gui kept Zed's 3-line scroll margin. — deliberate design
 
 ### Message body and links (Thread, Transcript)
