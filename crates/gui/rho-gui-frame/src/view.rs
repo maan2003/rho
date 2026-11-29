@@ -28,10 +28,10 @@ pub fn FrameView() -> Element {
     };
     // A prompt types what it is given, so the mode says INS while one is
     // open, as rho-gui's did.
-    let mode = if asking.is_some() {
-        Mode::Insert
+    let (mode, word) = if asking.is_some() {
+        (Mode::Insert, Mode::Insert.word())
     } else {
-        frame.mode()
+        (frame.mode(), frame.mode_word())
     };
     let status = match frame.echo_line() {
         Some(echo) => rsx! { span { class: "frame-echo", "{echo}" } },
@@ -99,7 +99,7 @@ pub fn FrameView() -> Element {
                 if lit {
                     span { class: "frame-lamp", "●" }
                 }
-                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{mode.word()}" }
+                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
             if let Some(open) = asking {
                 div { class: "frame-dim" }

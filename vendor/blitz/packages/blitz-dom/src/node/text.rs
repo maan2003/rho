@@ -4,7 +4,7 @@ use blitz_traits::{
     shell::ShellProvider,
 };
 use keyboard_types::{Key, Modifiers, NamedKey};
-use parley::{ContentWidths, FontContext, InlineBoxKind, LayoutContext};
+use parley::{BreakReason, ContentWidths, FontContext, InlineBoxKind, LayoutContext};
 
 use crate::util::ACTION_MOD;
 
@@ -42,6 +42,24 @@ pub struct TextLayout {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// How many of Parley's lines are line boxes. A forced line break (`<br>` or a preserved
+    /// newline) at the end of the content ends the last line box without starting another, but
+    /// Parley still adds an empty line after it, for an editor's cursor.
+    pub fn line_box_count(&self) -> usize {
+        let count = self.layout.len();
+        if count >= 2
+            && let (Some(prev_line), Some(last_line)) =
+                (self.layout.get(count - 2), self.layout.get(count - 1))
+            && prev_line.break_reason() == BreakReason::Explicit
+            && last_line.text_range().is_empty()
+            && last_line.items().next().is_none()
+        {
+            count - 1
+        } else {
+            count
+        }
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {
