@@ -70,8 +70,8 @@ pub struct HostChat {
     /// The threads each agent joined, the latest join last: a standing
     /// agent joins each idea's thread as it takes it up.
     joins: BTreeMap<AgentId, Vec<MessageId>>,
-    /// The newest record that changed each message or anything under it
-    /// ([`Self::touched`]).
+    /// The newest record that changed each message, anything under it,
+    /// or where it hangs ([`Self::touched`]).
     touched: HashMap<MessageId, ChatSeq>,
     /// The same, oldest first ([`Self::touched_since`]).
     by_touch: BTreeSet<(ChatSeq, MessageId)>,
@@ -116,7 +116,12 @@ impl HostChat {
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
                 self.refresh_text_tree(*message, false);
-                self.touch(*message, record.seq);
+                // Each message under it is somewhere else now too.
+                let mut moved = vec![*message];
+                while let Some(id) = moved.pop() {
+                    self.touch(id, record.seq);
+                    moved.extend_from_slice(self.children(Some(id)));
+                }
                 Told::Moved {
                     message: *message,
                     from,
@@ -225,9 +230,10 @@ impl HostChat {
         }
     }
 
-    /// The newest record that changed `id` or anything under it, as the
-    /// log stands: what a view of its thread is drawn from moves only
-    /// when this does. Zero for one nothing touched.
+    /// The newest record that changed `id`, anything under it, or where
+    /// it hangs (a move touches all it carries), as the log stands: what a view
+    /// of its thread is drawn from moves only when this does. Zero for one
+    /// nothing touched.
     pub fn touched(&self, id: MessageId) -> ChatSeq {
         self.touched.get(&id).copied().unwrap_or_default()
     }
@@ -319,6 +325,13 @@ impl HostChat {
         self.work.get(&thread).copied()
     }
 
+    /// Every thread with work, as the host last said ([`Self::set_work`]
+    /// says it whole and touches nothing): a reader keeps the last it saw
+    /// to find what moved.
+    pub fn works(&self) -> impl Iterator<Item = (MessageId, ThreadWork)> + '_ {
+        self.work.iter().map(|(&thread, &work)| (thread, work))
+    }
+
     /// A project by its anchor, with the name used in its address.
     pub fn project(&self, root: MessageId) -> Option<crate::protocol::Project> {
         if !self.is_project(root) {
@@ -378,14 +391,6 @@ impl HostChat {
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
         self.messages.values()
-    }
-
-    /// Every message with mail under it.
-    pub(crate) fn parents(&self) -> impl Iterator<Item = MessageId> + '_ {
-        self.children
-            .iter()
-            .filter(|(_, children)| !children.is_empty())
-            .filter_map(|(parent, _)| *parent)
     }
 
     /// The messages under `parent` in log order; the roots for `None`.
@@ -817,6 +822,16 @@ mod tests {
         // Each message once, at the record that touched it last.
         assert_eq!(since(&log, 0), [1, 2, 3, 4]);
         assert_eq!(since(&log, 7), [] as [u64; 0]);
+        // 4 moves under 1 with 3 under it: 3 is somewhere else too, though
+        // the record names only 4. 2 is not.
+        log.tell(&record(
+            9,
+            ChatEvent::Reparented {
+                message: id(4),
+                parent: Some(id(1)),
+            },
+        ));
+        assert_eq!(touched(&log), [9, 7, 9, 9]);
     }
 
     #[test]
