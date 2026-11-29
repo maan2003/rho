@@ -327,7 +327,7 @@ impl Frame {
     /// Makes the screen of every kept place that has none, and gives back
     /// those of places no longer kept: their screens start afresh.
     fn keep_heres(&self) {
-        let kept = self.kept();
+        let kept = self.kept_addresses();
         let mut heres = self.heres;
         let (missing, gone): (Vec<_>, Vec<_>) = {
             let held = heres.peek();
@@ -346,10 +346,9 @@ impl Frame {
             return;
         }
         let mut heres = heres.write();
+        // The screen's component gives the hold back as it leaves.
         for address in gone {
-            if let Some(here) = heres.remove(&address) {
-                here.drop_all();
-            }
+            heres.remove(&address);
         }
         for address in missing {
             heres.insert(address.clone(), Here::new(address, self.recent));
@@ -662,7 +661,19 @@ impl Frame {
             .unwrap_or_default()
     }
 
-    pub(crate) fn kept(&self) -> Vec<Address> {
+    /// The kept places and their holds, which the window mounts a screen
+    /// for each of.
+    pub(crate) fn kept(&self) -> Vec<(Address, Here)> {
+        let heres = self.heres.read();
+        self.recent
+            .read()
+            .iter()
+            .take(KEPT)
+            .filter_map(|place| Some((place.address.clone(), *heres.get(&place.address)?)))
+            .collect()
+    }
+
+    fn kept_addresses(&self) -> Vec<Address> {
         self.recent
             .read()
             .iter()

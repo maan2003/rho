@@ -88,8 +88,8 @@ pub fn FrameView() -> Element {
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
-            for address in kept {
-                ScreenSlot { key: "{address}", address }
+            for (address, here) in kept {
+                ScreenSlot { key: "{address}/{here.serial}", address, serial: here.serial }
             }
             div { class: "frame-notch" }
             div { class: "frame-status",
@@ -267,8 +267,10 @@ fn marked(text: &str, marks: &[Range<usize>]) -> Element {
 }
 
 /// One kept screen: its hold on the frame, and the system's component.
+/// It gives the hold back when it leaves the document. `serial` is the
+/// hold's: a new hold for the same place is a new slot.
 #[component]
-fn ScreenSlot(address: Address) -> Element {
+fn ScreenSlot(address: Address, serial: u64) -> Element {
     let frame = use_frame();
     let held = address.clone();
     let here = use_context_provider(move || {
@@ -276,6 +278,7 @@ fn ScreenSlot(address: Address) -> Element {
             .here_of(&held)
             .expect("the frame makes a screen's hold when it opens the place")
     });
+    use_drop(move || here.drop_all());
     // In `NOR` the keys are the window's: whenever the screen in view
     // leaves `INS` (`escape`, or the screen itself after a send), the
     // focus goes back from what typed to the frame.
@@ -304,5 +307,75 @@ pub fn Insets(address: Address) -> Element {
         for Inset in frame.insets(&address) {
             Inset { address: address.clone() }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use dioxus_native::prelude::*;
+
+    use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
+
+    /// A system whose places are empty screens.
+    struct Blank;
+
+    impl System for Blank {
+        fn kinds(&self) -> &'static [&'static str] {
+            &["blank"]
+        }
+
+        fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
+            Some(BlankScreen)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn BlankScreen(_: ScreenProps) -> Element {
+        rsx! { div {} }
+    }
+
+    fn window() -> Element {
+        use_frame_root(|| Start {
+            db: rho_db::RhoDb::in_memory(),
+            runtime: tokio::runtime::Handle::current(),
+            systems: vec![|_| Rc::new(Blank)],
+            hosts: Vec::new(),
+            first: Address::new("blank", "a"),
+            font: Font {
+                family: "Rho Font".to_owned(),
+                weight: 400,
+            },
+            theme: Theme::OkSolarP3,
+        });
+        rsx! { super::FrameView {} }
+    }
+
+    /// `close and deal` on a place the deal brings straight back: the
+    /// place closes and opens again in one tick, and its screen is drawn
+    /// with a hold on the frame that is still there.
+    #[test]
+    fn a_place_closed_and_opened_in_one_tick_draws_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        let thread = Address::new("blank", "b");
+        dom.in_runtime(|| frame.open(thread.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            frame.close();
+            frame.open(thread.clone());
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            let here = frame.here_of(&thread).expect("the place is kept");
+            assert!(here.shown());
+        });
     }
 }
