@@ -124,7 +124,7 @@ impl Frame {
     }
 
     /// The project `address` is in, by the system that holds it.
-    pub(crate) fn project_of(&self, address: &Address) -> Option<Project> {
+    pub fn project_of(&self, address: &Address) -> Option<Project> {
         self.system_of(address)?.project(address)
     }
 }

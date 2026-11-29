@@ -5,10 +5,12 @@
 //! await on any executor, and its answer comes back through
 //! [`Mailbox::delivered`].
 //!
-//! This is the delivery `ui::ChatSystem` does for rho-gui, without gpui and
-//! for plain replies only: no ideas or retries of failed starts. Project
-//! commands ask the host through [`Mailbox::call`].
-//! What the mail claims of the user's attention is [`Mailbox::claims`].
+//! This is the delivery `ui::ChatSystem` does for rho-gui, without gpui:
+//! replies, the idea being written and the ideas sent
+//! ([`Mailbox::send_idea`]). Project commands ask the host through
+//! [`Mailbox::call`]. What the mail claims of the user's attention is
+//! [`Mailbox::claims`]; what came of what the user sent, for the window
+//! to say, is [`Mailbox::take_said`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,19 +20,22 @@ use futures::future::BoxFuture;
 use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{
-    ContentPart, EndpointId, MessageId, ProjectConfig, RuntimeCatalogue, UnixMs,
+    ContentPart, EndpointId, MessageId, ProjectConfig, ProjectId, ProjectMode, RuntimeCatalogue,
+    RuntimeLabel, UnixMs,
 };
+use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
 use rho_dealer::facts::Seen;
-use rho_dealer::{Claim, Marks};
+use rho_dealer::rank::CardKind;
+use rho_dealer::{Addressed as _, Claim, Marks};
 use rho_rpc::protocol::Answer;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, IdeaDraft};
 use crate::fold::HostChat;
 use crate::names::ProjectNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingState};
-use crate::protocol::Post;
+use crate::protocol::{Post, PostIdea, PostIdeaReply, RetryIdea};
 use crate::stream::{Cursors, MailEvent, MailStream};
-use crate::{ThreadId, cards};
+use crate::{PendingIdeaId, ThreadId, cards};
 
 /// One attached host: what the user calls it, how to reach it, and whose
 /// log it carries once its session has said.
@@ -52,7 +57,50 @@ pub struct Mailbox {
     /// are read in.
     unsent: Option<Vec<(EndpointId, u64, Outgoing)>>,
     drafts: HashMap<(EndpointId, Option<MessageId>), String>,
+    /// The idea being written on this device.
+    idea: IdeaDraft,
+    /// The project the user last wrote in, which an idea goes to when
+    /// nothing else says where.
+    last_project: Option<ThreadId>,
+    /// What came of what the user sent, until the window says it.
+    said: Vec<Said>,
     events: UnboundedSender<MailEvent>,
+}
+
+/// An idea for its project's host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IdeaMail {
+    pub project: ThreadId,
+    pub text: String,
+    /// The `on:` line, when it overrides the project's runtime.
+    pub runtime: Option<RuntimeLabel>,
+    /// The `in:` line, when it overrides the project's mode.
+    pub mode: Option<ProjectMode>,
+}
+
+/// What came of something the user sent, for the window to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// The host took the idea and its log holds it: the idea is a thread
+    /// now, under its project.
+    IdeaPosted {
+        idea: PendingIdeaId,
+        thread: ThreadId,
+        project: ThreadId,
+        text: String,
+    },
+    /// The host would not take a reply, or start an idea. It stays in the
+    /// outbox, marked, and is not sent again.
+    Refused { idea: bool, reason: String },
+}
+
+/// An idea as a place names it: its first written line.
+pub fn idea_title(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// The logs on disk, not yet folded.
@@ -130,6 +178,9 @@ impl Mailbox {
             outbox: Outbox::load(Vec::new()),
             unsent: Some(loaded.outbox),
             drafts,
+            idea: loaded.idea.unwrap_or_default(),
+            last_project: loaded.last_project,
+            said: Vec::new(),
             events,
         };
         Ok((mailbox, unread, incoming))
@@ -363,7 +414,8 @@ impl Mailbox {
         projects
     }
 
-    fn project_names(&self) -> ProjectNames {
+    /// Which project names two held hosts share, as their logs say now.
+    pub fn project_names(&self) -> ProjectNames {
         ProjectNames::new(
             self.hosts()
                 .iter()
@@ -456,7 +508,31 @@ impl Mailbox {
                 self.outbox.settlements(*endpoint),
             ));
         }
+        claims.extend(self.refused_idea_claims());
         claims
+    }
+
+    /// An idea its host refused before it had a thread is a `not sent`
+    /// card of this device's own, until the user writes it again.
+    fn refused_idea_claims(&self) -> Vec<Claim> {
+        self.pending_ideas()
+            .filter(|(.., outgoing)| matches!(outgoing.state, OutgoingState::Refused { .. }))
+            .map(|(id, project, outgoing)| {
+                let curve = Curve::Waiting {
+                    head_start: AGENT_BLOCKED_HEAD_START,
+                    since: cards::unix(outgoing.at.0),
+                };
+                let mut claim = Claim::new(
+                    id.address(),
+                    curve,
+                    CardKind::Stop("not sent"),
+                    format!("idea/{}", id.0),
+                );
+                claim.title = idea_title(&rho_agent_types::content_text(&outgoing.content));
+                claim.context = self.project_address(project).unwrap_or_default();
+                claim
+            })
+            .collect()
     }
 
     /// Writes `text` in `thread`: it goes in the outbox, onto disk, and to
@@ -496,6 +572,12 @@ impl Mailbox {
                     .is_some_and(|chat| chat.is_project(*root))
             });
         self.cache.write_outbox(thread.host, kept, project);
+        if let Some(project) = project {
+            self.last_project = Some(ThreadId {
+                host: thread.host,
+                message: project,
+            });
+        }
         self.set_draft(thread, String::new());
         self.next_delivery(thread.host)
     }
@@ -513,8 +595,10 @@ impl Mailbox {
                 self.finish_posted(endpoint)
             }
             Ok(Answer::Failed { reason }) => {
-                let (_, kept) = self.outbox.refuse(endpoint, reason);
+                let (id, kept) = self.outbox.refuse(endpoint, reason.clone());
+                let idea = self.outbox.ideas().any(|(_, client_id, _)| client_id == id);
                 self.cache.write_outbox(endpoint, kept, None);
+                self.said.push(Said::Refused { idea, reason });
                 self.next_delivery(endpoint)
             }
             Err(error) => {
@@ -532,37 +616,194 @@ impl Mailbox {
     fn finish_posted(&mut self, endpoint: EndpointId) -> Option<Delivery> {
         let message = self.outbox.receipt(endpoint)?;
         self.chat(endpoint)?.message(message)?;
-        let (_, _, kept) = self.outbox.answered(endpoint)?;
+        let (client_id, outgoing, kept) = self.outbox.answered(endpoint)?;
         self.cache.write_outbox(endpoint, kept, None);
+        if outgoing.delivery == outbox::Delivery::Idea
+            && let Some(project) = outgoing.parent
+        {
+            self.said.push(Said::IdeaPosted {
+                idea: PendingIdeaId(client_id),
+                thread: ThreadId {
+                    host: endpoint,
+                    message,
+                },
+                project: ThreadId {
+                    host: endpoint,
+                    message: project,
+                },
+                text: rho_agent_types::content_text(&outgoing.content),
+            });
+        }
         self.next_delivery(endpoint)
     }
 
-    /// The host's oldest unsent reply, unless one is on its way.
+    /// The host's oldest unsent message, unless one is on its way.
     fn next_delivery(&mut self, endpoint: EndpointId) -> Option<Delivery> {
-        let link = self
+        let slot = self
             .hosts
             .values()
-            .find(|slot| slot.endpoint == Some(endpoint))?
-            .link
-            .clone();
+            .find(|slot| slot.endpoint == Some(endpoint))?;
+        let (link, host_label) = (slot.link.clone(), slot.name.clone());
         let (client_id, outgoing) = self.outbox.next(endpoint)?;
-        assert_eq!(
-            outgoing.delivery,
-            outbox::Delivery::Mail,
-            "a mailbox queues only replies"
+        let answer: BoxFuture<'static, anyhow::Result<Answer<MessageId>>> =
+            match outgoing.delivery {
+                outbox::Delivery::Mail => {
+                    let post = Post {
+                        client_id,
+                        parent: outgoing.parent,
+                        settles: outgoing.settles,
+                        content: outgoing.content,
+                    };
+                    Box::pin(link.run(move |dialer| async move {
+                        crate::stream::query(&dialer, post).await
+                    }))
+                }
+                outbox::Delivery::Idea => {
+                    let post = PostIdea {
+                        client_id,
+                        project: ProjectId(outgoing.parent.expect("an idea is under a project")),
+                        runtime: outgoing.runtime,
+                        mode: outgoing.mode,
+                        content: outgoing.content,
+                        host_label,
+                    };
+                    Box::pin(link.run(move |dialer| async move {
+                        match crate::stream::query(&dialer, post).await? {
+                            Answer::Done(PostIdeaReply::Posted(message)) => {
+                                Ok(Answer::Done(message))
+                            }
+                            Answer::Done(PostIdeaReply::RuntimeRefused(reason)) => {
+                                Ok(Answer::Failed { reason })
+                            }
+                            // Not the host's word on the idea, as a refused
+                            // runtime is: it goes again, as rho-gui sent it.
+                            Answer::Failed { reason } => Err(anyhow::anyhow!(reason)),
+                        }
+                    }))
+                }
+                outbox::Delivery::Retry => {
+                    let post = RetryIdea {
+                        client_id,
+                        failed_start: outgoing
+                            .failed_start
+                            .expect("a retry names its failed start"),
+                        content: outgoing.content,
+                        host_label,
+                    };
+                    Box::pin(link.run(move |dialer| async move {
+                        crate::stream::query(&dialer, post).await
+                    }))
+                }
+            };
+        Some(Delivery { endpoint, answer })
+    }
+
+    /// What came of what the user sent since this was last asked, oldest
+    /// first.
+    pub fn take_said(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Whether something came of what the user sent that the window has
+    /// not said yet.
+    pub fn has_said(&self) -> bool {
+        !self.said.is_empty()
+    }
+
+    /// The idea being written on this device.
+    pub fn idea(&self) -> &IdeaDraft {
+        &self.idea
+    }
+
+    /// The idea as it stands now; one with no words and no `to:` line is
+    /// none.
+    pub fn set_idea(&mut self, idea: IdeaDraft) {
+        if self.idea == idea {
+            return;
+        }
+        let kept = (!idea.text.is_empty() || !idea.recipient.is_empty()).then(|| idea.clone());
+        self.cache.write_idea(kept);
+        self.idea = idea;
+    }
+
+    /// The project the user last wrote in.
+    pub fn last_project(&self) -> Option<ThreadId> {
+        self.last_project
+    }
+
+    /// Hands an idea to the outbox, onto disk, and to its project's host
+    /// as soon as nothing else of the host's is on its way; it is sent
+    /// again after a lost receipt under the same client id, so the host
+    /// posts it once. The idea being written is spent, so the next can be
+    /// written while this one waits. Returns the idea as the outbox holds
+    /// it, with the post to deliver.
+    pub fn send_idea(&mut self, mail: IdeaMail) -> (PendingIdeaId, Option<Delivery>) {
+        let project = mail.project;
+        let (id, kept) = self.outbox.keep(
+            project.host,
+            rand::random(),
+            Outgoing {
+                at: UnixMs::now(),
+                parent: Some(project.message),
+                failed_start: None,
+                settles: None,
+                content: vec![ContentPart::Text {
+                    text: mail.text.trim().to_owned(),
+                }],
+                delivery: outbox::Delivery::Idea,
+                runtime: mail.runtime,
+                mode: mail.mode,
+                state: OutgoingState::Queued,
+            },
         );
-        let post = Post {
-            client_id,
-            parent: outgoing.parent,
-            settles: outgoing.settles,
-            content: outgoing.content,
-        };
-        Some(Delivery {
-            endpoint,
-            answer: Box::pin(
-                link.run(move |dialer| async move { crate::stream::query(&dialer, post).await }),
-            ),
+        self.cache
+            .write_outbox(project.host, kept, Some(project.message));
+        self.last_project = Some(project);
+        self.set_idea(IdeaDraft::default());
+        (PendingIdeaId(id), self.next_delivery(project.host))
+    }
+
+    /// Every idea the outbox holds, oldest first: its project, and the
+    /// idea as it waits.
+    pub fn pending_ideas(&self) -> impl Iterator<Item = (PendingIdeaId, ThreadId, &Outgoing)> {
+        self.outbox.ideas().filter_map(|(host, id, outgoing)| {
+            Some((
+                PendingIdeaId(id),
+                ThreadId {
+                    host,
+                    message: outgoing.parent?,
+                },
+                outgoing,
+            ))
         })
+    }
+
+    /// One idea the outbox holds.
+    pub fn pending_idea(&self, id: PendingIdeaId) -> Option<(ThreadId, &Outgoing)> {
+        self.pending_ideas()
+            .find(|(held, ..)| *held == id)
+            .map(|(_, project, outgoing)| (project, outgoing))
+    }
+
+    /// An idea its host refused, as the idea being written takes it back.
+    pub fn refused_idea(&self, id: PendingIdeaId) -> Option<IdeaMail> {
+        let (project, outgoing) = self.pending_idea(id)?;
+        matches!(outgoing.state, OutgoingState::Refused { .. }).then(|| IdeaMail {
+            project,
+            text: rho_agent_types::content_text(&outgoing.content),
+            runtime: outgoing.runtime.clone(),
+            mode: outgoing.mode,
+        })
+    }
+
+    /// The idea being written took a refused idea back: it leaves the
+    /// outbox. Whether there was one to take.
+    pub fn withdraw_refused_idea(&mut self, id: PendingIdeaId) -> bool {
+        let Some((endpoint, kept)) = self.outbox.withdraw_refused(id.0) else {
+            return false;
+        };
+        self.cache.write_outbox(endpoint, kept, None);
+        true
     }
 }
 
@@ -855,6 +1096,149 @@ mod tests {
                 ("yes".to_owned(), OutgoingState::Queued)
             ]
         );
+    }
+
+    const PROJECT: ThreadId = ThreadId {
+        host: ENDPOINT,
+        message: MessageId(ChatSeq(1)),
+    };
+
+    fn idea(text: &str) -> IdeaMail {
+        IdeaMail {
+            project: PROJECT,
+            text: text.into(),
+            runtime: None,
+            mode: Some(ProjectMode::PerIdea),
+        }
+    }
+
+    /// An idea becomes its thread once the host's log holds it, not on
+    /// the receipt alone: only then does the window hear it was sent, of
+    /// the thread the host gave it, and the idea leaves the outbox.
+    #[test]
+    fn a_sent_idea_is_its_thread_once_the_log_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox.set_idea(IdeaDraft {
+            recipient: "reef".into(),
+            text: "  fix the tide\nand more  ".into(),
+            ..IdeaDraft::default()
+        });
+        let (sent, delivery) = mailbox.send_idea(idea("  fix the tide\nand more  "));
+        assert!(delivery.is_some(), "sent at once");
+        assert_eq!(mailbox.idea(), &IdeaDraft::default(), "sending spends it");
+        assert_eq!(mailbox.last_project(), Some(PROJECT));
+        let held: Vec<_> = mailbox.pending_ideas().map(|(id, ..)| id).collect();
+        assert_eq!(held, [sent]);
+        mailbox.delivered(ENDPOINT, Ok(Answer::Done(MessageId(ChatSeq(9)))));
+        assert!(!mailbox.has_said(), "the log has not caught up yet");
+        assert_eq!(mailbox.pending_ideas().count(), 1);
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(9, Some(1), Address::User, "fix the tide\nand more")],
+        });
+        assert_eq!(
+            mailbox.take_said(),
+            [Said::IdeaPosted {
+                idea: sent,
+                thread: ThreadId {
+                    host: ENDPOINT,
+                    message: MessageId(ChatSeq(9)),
+                },
+                project: PROJECT,
+                text: "fix the tide\nand more".into(),
+            }]
+        );
+        assert!(mailbox.take_said().is_empty(), "said once");
+        assert_eq!(mailbox.pending_ideas().count(), 0);
+    }
+
+    /// A refused idea stays, marked, as a `not sent` card of its own, to
+    /// be taken back word for word with its `in:` line; a refused reply
+    /// is said as a reply, not as an idea.
+    #[test]
+    fn a_refused_idea_is_a_card_until_it_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox
+            .reply(THREAD, "first".into(), None)
+            .expect("sent at once");
+        let (sent, _) = mailbox.send_idea(idea("try sol"));
+        let next = mailbox.delivered(
+            ENDPOINT,
+            Ok(Answer::Failed {
+                reason: "thread is closed".into(),
+            }),
+        );
+        assert!(next.is_some(), "the idea goes next");
+        mailbox.delivered(
+            ENDPOINT,
+            Ok(Answer::Failed {
+                reason: "no such runtime".into(),
+            }),
+        );
+        assert_eq!(
+            mailbox.take_said(),
+            [
+                Said::Refused {
+                    idea: false,
+                    reason: "thread is closed".into()
+                },
+                Said::Refused {
+                    idea: true,
+                    reason: "no such runtime".into()
+                },
+            ]
+        );
+        let cards = |mailbox: &Mailbox| -> Vec<(String, String, String)> {
+            mailbox
+                .claims(&Marks::default(), Timestamp::now())
+                .into_iter()
+                .filter(|claim| claim.address.kind() == PendingIdeaId::KIND)
+                .map(|claim| (claim.address.to_string(), claim.title, claim.context))
+                .collect()
+        };
+        assert_eq!(
+            cards(&mailbox),
+            [(
+                format!("pending-idea:{}", sent.0),
+                "try sol".to_owned(),
+                "reef".to_owned()
+            )]
+        );
+        assert_eq!(mailbox.refused_idea(sent), Some(idea("try sol")));
+        assert!(mailbox.withdraw_refused_idea(sent));
+        assert!(!mailbox.withdraw_refused_idea(sent));
+        assert!(cards(&mailbox).is_empty());
+        assert_eq!(mailbox.pending_ideas().count(), 0);
+    }
+
+    /// The idea being written and the ideas waiting outlive the window.
+    #[test]
+    fn the_idea_and_the_ideas_waiting_outlive_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = IdeaDraft {
+            recipient: "reef".into(),
+            text: "half an idea".into(),
+            mode: Some("new".into()),
+            ..IdeaDraft::default()
+        };
+        let sent = {
+            let mut mailbox = attached(dir.path());
+            let (sent, _) = mailbox.send_idea(idea("waits"));
+            mailbox.set_idea(written.clone());
+            mailbox.cache.flush();
+            sent
+        };
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mailbox, _events) = Mailbox::open(db).unwrap();
+        assert_eq!(mailbox.idea(), &written);
+        assert_eq!(mailbox.last_project(), Some(PROJECT));
+        let held: Vec<_> = mailbox
+            .pending_ideas()
+            .map(|(id, project, outgoing)| (id, project, outgoing.mode))
+            .collect();
+        assert_eq!(held, [(sent, PROJECT, Some(ProjectMode::PerIdea))]);
     }
 
     /// What is unsent and what is drafted survive a restart: the copy

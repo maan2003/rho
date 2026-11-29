@@ -11,11 +11,12 @@ use blitz_dom::node::ComputedStyles;
 use blitz_traits::events::UiEvent;
 use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
 use dioxus_native::CustomWidgetAttr;
+use dioxus_native::prelude::dioxus_html::geometry::PixelsRect;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
-use super::{HtmlBlock, IslandLook, IslandTarget, TargetAction};
+use super::{HtmlBlock, IslandLook, IslandPicker, IslandTarget, TargetAction};
 
 /// The width an island is laid out at before its element is first
 /// painted, and the height `vh` units refer to: the user's screen, in
@@ -126,6 +127,12 @@ impl IslandHandle {
         }
     }
 
+    /// Where the island's element is in the window, once it is mounted.
+    pub(super) async fn client_rect(&self) -> Option<PixelsRect> {
+        let element = self.mounted.peek().clone()?;
+        element.get_client_rect().await.ok()
+    }
+
     /// Why the island was dropped, once it was.
     pub fn stopped(&self) -> Option<String> {
         (self.stopped)()
@@ -161,24 +168,47 @@ pub fn Island(props: IslandProps) -> Element {
             shared: island.shared.read().clone(),
         })
     });
+    // Its targets can be picked by keys where the screen has a picker.
+    let picker = use_hook(|| {
+        let picker = try_consume_context::<IslandPicker>();
+        if let Some(picker) = picker {
+            picker.add(island);
+        }
+        picker
+    });
+    use_drop(move || {
+        if let Some(picker) = picker {
+            picker.remove(island);
+        }
+    });
     if let Some(reason) = (island.stopped)() {
         return rsx! {
             div { class: "rho-island-stopped", "{reason}" }
         };
     }
     let height = (island.height)();
+    let labels = picker.map_or_else(Vec::new, |picker| picker.labels_on(island));
     rsx! {
-        object {
-            class: "rho-island",
-            style: "display: block; width: 100%; height: {height}px;",
-            tabindex: "0",
-            "data": widget,
-            onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
-            onfocus: move |event| onfocus.call(event),
-            onblur: move |event| {
-                island.shared.read().borrow().control.blur();
-                onblur.call(event);
-            },
+        div { class: "rho-island",
+            object {
+                style: "display: block; width: 100%; height: {height}px;",
+                tabindex: "0",
+                "data": widget,
+                onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
+                onfocus: move |event| onfocus.call(event),
+                onblur: move |event| {
+                    island.shared.read().borrow().control.blur();
+                    onblur.call(event);
+                },
+            }
+            for label in labels {
+                span {
+                    class: "rho-island-label",
+                    style: "left: {label.rect.x}px; top: {label.rect.y}px;",
+                    b { "{label.typed}" }
+                    "{label.rest}"
+                }
+            }
         }
     }
 }
