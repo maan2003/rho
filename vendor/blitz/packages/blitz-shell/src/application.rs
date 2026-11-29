@@ -1,6 +1,8 @@
 use crate::event::{BlitzShellEvent, BlitzShellProxy};
 
 use crate::ShellRenderer;
+use blitz_traits::events::BlitzPasteEvent;
+use blitz_traits::shell::ClipboardRequest;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use winit::application::ApplicationHandler;
@@ -23,7 +25,7 @@ pub struct BlitzApplication<Rend: ShellRenderer> {
     pub pending_windows: Vec<WindowConfig<Rend>>,
     pub proxy: BlitzShellProxy,
     pub event_queue: Receiver<BlitzShellEvent>,
-    pending_clipboard: HashMap<AsyncRequestSerial, WindowId>,
+    pending_clipboard: HashMap<AsyncRequestSerial, (WindowId, ClipboardRequest)>,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
 }
@@ -94,11 +96,11 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
                     tracing::error!("Failed to set clipboard: {_error}");
                 }
             }
-            BlitzShellEvent::RequestClipboardText { window_id } => {
+            BlitzShellEvent::RequestClipboardText { window_id, request } => {
                 if let Ok(Some(id)) = event_loop.clipboard()
                     && let Ok(serial) = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext)
                 {
-                    self.pending_clipboard.insert(serial, window_id);
+                    self.pending_clipboard.insert(serial, (window_id, request));
                 }
             }
             BlitzShellEvent::Poll { window_id } => {
@@ -209,7 +211,7 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
         event: WindowEvent,
     ) {
         if let WindowEvent::DataTransferReceived { serial, value, .. } = &event
-            && let Some(&requesting_window) = self.pending_clipboard.get(serial)
+            && let Some(&(requesting_window, request)) = self.pending_clipboard.get(serial)
         {
             let result = value.try_as_string();
             if result
@@ -224,7 +226,10 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
             {
                 window
                     .doc
-                    .handle_ui_event(blitz_traits::events::UiEvent::Paste(text));
+                    .handle_ui_event(blitz_traits::events::UiEvent::Paste(BlitzPasteEvent {
+                        text,
+                        request: Some(request),
+                    }));
                 window.request_redraw();
                 self.proxy.send_event(BlitzShellEvent::Poll {
                     window_id: requesting_window,

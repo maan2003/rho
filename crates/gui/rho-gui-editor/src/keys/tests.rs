@@ -18,7 +18,8 @@ fn nor(text: &str) -> Nor {
 
 fn nor_of(text: &str, height: Height) -> Nor {
     let (changes, _) = futures::channel::mpsc::unbounded();
-    let mut core = Core::new(&Options::new(text, height), None, None, changes);
+    let shell = std::sync::Arc::new(Clipboard::default());
+    let mut core = Core::new(&Options::new(text, height), Some(shell), None, changes);
     core.editor.set_size(Size::new(400.0, 400.0));
     core.select_letters(0, 0);
     Nor {
@@ -500,13 +501,17 @@ fn typed_is_the_text_added_in_one_place() {
 /// `pasted` as the shell would.
 fn put(nor: &mut Nor, keys: &str, pasted: &str) {
     nor.press(keys);
-    assert!(
-        nor.core.keys.awaits_paste(),
-        "{keys} asks for the clipboard"
-    );
-    nor.core
-        .input(parley_code_editor::EditorInput::Paste(pasted.into()));
-    assert!(!nor.core.keys.awaits_paste());
+    let request = nor.core.keys.awaits_paste();
+    assert!(request.is_some(), "{keys} asks for the clipboard");
+    nor.core.paste(&pasted_text(pasted, request));
+    assert_eq!(nor.core.keys.awaits_paste(), None);
+}
+
+fn pasted_text(text: &str, request: Option<ClipboardRequest>) -> BlitzPasteEvent {
+    BlitzPasteEvent {
+        text: text.into(),
+        request,
+    }
 }
 
 #[test]
@@ -524,7 +529,7 @@ fn p_and_shift_p_put_the_clipboard_after_and_before_and_select_it() {
     assert_eq!(nor.text(), "axxb");
     // `.` asks again.
     nor.press(".");
-    assert!(nor.core.keys.awaits_paste());
+    assert!(nor.core.keys.awaits_paste().is_some());
 }
 
 #[test]
@@ -556,9 +561,35 @@ fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
 #[test]
 fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
     let mut nor = nor("ab").at(1, 1);
-    nor.core
-        .input(parley_code_editor::EditorInput::Paste("X".into()));
+    nor.core.paste(&pasted_text("X", None));
     assert_eq!(nor.text(), "aXb");
+}
+
+#[test]
+fn a_paste_answering_another_request_is_dropped_and_p_still_waits() {
+    let mut nor = nor("ab").at(0, 0);
+    nor.press("p");
+    let request = nor.core.keys.awaits_paste();
+    nor.core
+        .paste(&pasted_text("X", Some(ClipboardRequest::next())));
+    assert_eq!(nor.text(), "ab", "an answer to someone else's ask");
+    assert_eq!(nor.core.keys.awaits_paste(), request);
+    nor.core.paste(&pasted_text("Y", request));
+    assert_eq!(nor.text(), "aYb");
+}
+
+#[test]
+fn an_earlier_unanswered_p_does_not_take_a_later_ones_paste() {
+    let mut nor = nor("ab").at(0, 0);
+    nor.press("p");
+    let stale = nor.core.keys.awaits_paste();
+    nor.press("P");
+    let fresh = nor.core.keys.awaits_paste();
+    assert_ne!(stale, fresh);
+    nor.core.paste(&pasted_text("X", stale));
+    assert_eq!(nor.text(), "ab");
+    nor.core.paste(&pasted_text("Y", fresh));
+    assert_eq!(nor.text(), "Yab", "before, as P asked");
 }
 
 /// The shell's clipboard, as an editor's keys set it.
@@ -569,6 +600,12 @@ impl blitz_traits::shell::ShellProvider for Clipboard {
     fn set_clipboard_text(&self, text: String) -> Result<(), blitz_traits::shell::ClipboardError> {
         self.0.lock().unwrap().push(text);
         Ok(())
+    }
+
+    fn request_clipboard_text(
+        &self,
+    ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
+        Ok(ClipboardRequest::next())
     }
 }
 
@@ -694,8 +731,7 @@ fn v_then_j_moves_every_head_and_keeps_every_anchor() {
 #[test]
 fn p_puts_at_every_selection() {
     let mut nor = nor("ab").many(&[(0, 0), (1, 1)], 1);
-    nor.press("p");
-    nor.core.put("Z");
+    put(&mut nor, "p", "Z");
     assert_eq!(nor.text(), "aZbZ");
     assert_eq!(nor.all_selected(), (vec![(1, 1), (3, 3)], 1));
 }
@@ -705,4 +741,11 @@ fn j_with_two_selections_on_a_line_joins_it_once() {
     let mut nor = nor("ab\nc\nd").many(&[(0, 0), (1, 1)], 0);
     nor.press("J");
     assert_eq!(nor.text(), "ab c\nd");
+}
+
+#[test]
+fn percent_then_d_deletes_everything() {
+    let mut nor = nor("one\ntwo").at(5, 5);
+    nor.press("%d");
+    assert_eq!(nor.text(), "");
 }
