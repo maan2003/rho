@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use blitz_traits::node_id::NodeId;
+use dioxus_native::NodeHandle;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
 use rho_ledger::Pairing;
@@ -345,12 +347,31 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
             .expect("the frame makes a screen's hold when it opens the place")
     });
     use_drop(move || here.drop_all());
+    // The screen's element, and the element in it that last took the
+    // keys (an editor, a guest), which loses them when another screen
+    // comes into view.
+    let mut element = use_hook(|| CopyValue::new(None::<NodeHandle>));
+    let mut typing = use_hook(|| CopyValue::new(None::<NodeId>));
+    let mut was_shown = use_hook(|| CopyValue::new(false));
     // In `NOR` the keys are the window's: whenever the screen in view
     // leaves `INS` (`escape`, or the screen itself after a send), the
-    // focus goes back from what typed to the frame.
+    // focus goes back from what typed to the frame. A screen shown again
+    // in `INS` gets the keys back where it was writing, so `backspace`
+    // and the arrows reach its editor, not only letters.
     use_effect(move || {
-        if here.shown() && (here.mode)() == Mode::Normal {
-            frame.refocus();
+        let shown = here.shown();
+        let again = !was_shown.replace(shown) && shown;
+        if !shown {
+            return;
+        }
+        match (here.mode)() {
+            Mode::Normal => frame.refocus(),
+            Mode::Insert if again => {
+                if let (Some(element), Some(typing)) = (element.peek().clone(), *typing.peek()) {
+                    spawn(async move { give_keys_back(&element, typing) });
+                }
+            }
+            Mode::Insert => {}
         }
     });
     let screen = frame.screen_of(&address);
@@ -361,12 +382,45 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
         .map(|face| format!("font-family: {face};"))
         .unwrap_or_default();
     rsx! {
-        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" }, style: face,
+        div {
+            class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" },
+            style: face,
+            onmounted: move |event: MountedEvent| element.set(event.data().downcast::<NodeHandle>().cloned()),
+            // Read once the event is dispatched: the document is busy
+            // until then.
+            onfocusin: move |_| {
+                spawn(async move {
+                    let focused = element
+                        .peek()
+                        .as_ref()
+                        .and_then(|element| element.try_doc().map(|doc| doc.get_focussed_node_id()));
+                    if let Some(focused) = focused {
+                        typing.set(focused);
+                    }
+                });
+            },
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
                 None => rsx! { div { class: "frame-gone", "nothing is at {address}" } },
             }
         }
+    }
+}
+
+/// Focuses `typing` again, if it is still in the screen at `element` and
+/// does not hold the keys already.
+fn give_keys_back(element: &NodeHandle, typing: NodeId) {
+    let mut doc = element.doc_mut();
+    if doc.get_focussed_node_id() == Some(typing) {
+        return;
+    }
+    let mut node = Some(typing);
+    while let Some(id) = node {
+        if id == element.node_id() {
+            doc.set_focus_to(typing);
+            return;
+        }
+        node = doc.get_node(id).and_then(|node| node.parent);
     }
 }
 

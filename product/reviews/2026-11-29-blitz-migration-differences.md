@@ -87,7 +87,6 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - On a narrow window, a heading's context and marker run flush against the notch, not 12px before it. The shared Heading clips into its right padding.
 - The status bar is a fixed 14.5px everywhere. gpui drew it in the text style of the editor in view: 15.5px over most editors, 14px in terminal INS and screens without an editor.
 - If a command run at a typed place opens a prompt, that prompt's answer runs at the place in view. For the agent commands the result is the same, because the prompt holds its agents.
-- A screen left while writing (`ctrl-j`, a prompt's place) and shown again when the one over it closes is still `INS`, but its editor no longer holds the keyboard: letters are typed, while `backspace`, the arrows and `enter` do nothing until `escape` then `i`. gpui gave the editor the keyboard back.
 
 ### Thread
 - A message whose html island reports its height after a quick `G` can push the oldest message below the window.
