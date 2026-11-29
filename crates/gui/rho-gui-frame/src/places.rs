@@ -18,8 +18,9 @@ use dioxus_native::prelude::*;
 use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::ThreadWork;
+use rho_dealer::Card;
 use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
-use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Waits};
+use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
@@ -359,10 +360,9 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     let own = systems.len();
     let desk = Address::new(DESK, "");
     let recent = frame.recent();
-    let hand = frame
-        .published::<Dealt>()
-        .map(|Dealt(hand)| hand.read().clone())
-        .unwrap_or_default();
+    let dealt = frame.published::<Dealt>();
+    let hand = dealt.as_ref().map(|Dealt(hand)| hand.peek());
+    let cards: &[Card] = hand.as_ref().map_or(&[], |hand| &hand.cards);
     let mut more = vec![named(
         desk.clone(),
         frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
@@ -377,7 +377,7 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
             more.push(named(address.clone(), title, String::new()));
         }
     }
-    for card in &hand.cards {
+    for card in cards {
         if !listing.lists(&card.address, own) && known.insert(&card.address) {
             more.push(named(
                 card.address.clone(),
@@ -392,12 +392,6 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     said.entry(desk).or_default().key = Some("tab");
     for (visit, address) in recent.into_iter().enumerate() {
         said.entry(address).or_default().visit = Some(visit);
-    }
-    for (rank, card) in hand.cards.iter().enumerate() {
-        said.entry(card.address.clone()).or_default().waits = Some(Waits {
-            rank,
-            card: card.clone(),
-        });
     }
     let here = frame.here();
     if let Some(here) = &here {
@@ -444,7 +438,7 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         }
     }
     listing.desk = here.is_some_and(|here| here.kind() == DESK);
-    listing.say(said);
+    listing.say(said, cards);
     drop(listing);
     kept.listing.clone()
 }
