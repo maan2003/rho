@@ -116,13 +116,6 @@ impl Outbox {
         (id, Kept::Put(id, outgoing))
     }
 
-    /// Whether the pending idea still belongs to the outbox.
-    pub(crate) fn contains(&self, id: u64) -> bool {
-        self.waiting
-            .iter()
-            .any(|(_, client_id, _)| *client_id == id)
-    }
-
     /// The host's oldest unsent message, to post now, unless a post is
     /// already on its way.
     pub(crate) fn next(&mut self, endpoint: EndpointId) -> Option<(u64, Outgoing)> {

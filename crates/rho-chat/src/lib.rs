@@ -29,8 +29,6 @@ pub mod outbox;
 mod reading;
 #[cfg(feature = "client")]
 pub mod stream;
-#[cfg(feature = "ui")]
-pub mod ui;
 #[cfg(feature = "client")]
 pub mod voices;
 #[cfg(feature = "client")]
@@ -45,6 +43,13 @@ pub use fold::{HostChat, Thread, Told};
 #[cfg(feature = "client")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AgentRef(pub rho_agent_types::AgentId);
+
+/// An idea the outbox holds before its host gives it a thread: one queued,
+/// or one its host refused, until the user writes it again. Its text form
+/// is `pending-idea:<client id>`; the client id is the outbox's.
+#[cfg(feature = "client")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PendingIdeaId(pub u64);
 
 /// A thread wherever it is: the log of the host that keeps it, named by
 /// that host's iroh identity, which is the same on every device, and the

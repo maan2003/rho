@@ -2,8 +2,10 @@
 //! top to bottom with its draft at the bottom, and replies sent through
 //! the outbox (`product/chat.md`).
 //!
-//! The system owns two kinds of place: `threads:`, the list of every
-//! thread, newest first, and `thread:<endpoint>/<message>`, one thread.
+//! The system owns four kinds of place: `threads:`, the list of every
+//! thread, newest first; `thread:<endpoint>/<message>`, one thread;
+//! `chat:idea`, the idea being written ([`idea`]); and
+//! `pending-idea:<id>`, an idea sent that has no thread yet ([`pending`]).
 //! It makes the one [`Mailbox`] and publishes it at the root as a
 //! `Signal<Mailbox>`, for the systems that read the mail (the desk's
 //! cards, the agents' asks).
@@ -14,7 +16,9 @@
 //! thread of their own, and the screens say `reading the mail…` until
 //! they are in.
 
+mod idea;
 mod list;
+mod pending;
 mod projects;
 mod thread;
 mod view;
@@ -24,19 +28,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{EndpointId, MessageId, ProjectConfig, ProjectMode, Revision};
-use rho_chat::ThreadId;
 use rho_chat::fold::HostChat;
-use rho_chat::mailbox::{Delivery, Mailbox};
+use rho_chat::mailbox::{Delivery, Mailbox, Said, idea_title};
 use rho_chat::names::ProjectNames;
 use rho_chat::stream::MailEvent;
+use rho_chat::{PendingIdeaId, ThreadId};
 use rho_dealer::{Addressed as _, Claim, Marks};
 use rho_gui_frame::{
     Address, Command, Found, FoundText, FoundThread, Frame, Project, ScreenProps, SearchPoint,
-    Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget,
+    Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget, WRITE_IDEA,
 };
 
 /// The list of every thread.
@@ -53,6 +58,8 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         Mailbox::start(frame.db()).expect("the mail copy opens: the database is the window's");
     let mailbox = Signal::new(mailbox);
     frame.publish(mailbox);
+    let wanted = idea::Wanted(Signal::new(None));
+    frame.publish(wanted);
     frame.publish(thread::Lefts::default());
     let (folded, logs) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
@@ -72,12 +79,57 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         held.write().read_in(logs);
         pump(mailbox, events).await;
     });
-    Rc::new(Chat { mailbox, frame })
+    spawn(tell(frame, mailbox));
+    Rc::new(Chat {
+        mailbox,
+        wanted,
+        frame,
+    })
 }
 
 struct Chat {
     mailbox: Signal<Mailbox>,
+    wanted: idea::Wanted,
     frame: Frame,
+}
+
+/// Says what came of what the user sent, whichever system sent it: an
+/// idea that is a thread now takes the place of the idea among the
+/// places.
+async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
+    let (watch, mut moved) = ReactiveContext::new();
+    loop {
+        if watch.reset_and_run_in(|| mailbox.read().has_said()) {
+            let said = mailbox.write().take_said();
+            for said in said {
+                match said {
+                    Said::IdeaPosted {
+                        idea,
+                        thread,
+                        project,
+                        text,
+                    } => {
+                        frame.replace(&idea.address(), thread.address());
+                        let idea = idea_title(&text);
+                        frame.echo(match mailbox.peek().project_address(project) {
+                            Some(project) => format!("sent to {project}: {idea}"),
+                            None => format!("sent: {idea}"),
+                        });
+                    }
+                    Said::Refused { idea, reason } => {
+                        let what = if idea { "idea" } else { "reply" };
+                        frame.echo(format!(
+                            "{what} not sent: {}",
+                            rho_agent_types::one_line(&reason)
+                        ));
+                    }
+                }
+            }
+        }
+        if moved.next().await.is_none() {
+            return;
+        }
+    }
 }
 
 pub static OPEN_THREADS: Spelling = Spelling {
@@ -91,6 +143,12 @@ pub static OPEN_THREADS: Spelling = Spelling {
 pub static SPELLINGS: &[&Spelling] = &[
     &OPEN_THREADS,
     &thread::REPLY_PRIVATELY,
+    &pending::WRITE_IDEA_AGAIN,
+    &thread::commands::QUOTE_MESSAGE,
+    &thread::commands::WRITE_REPLY_AGAIN,
+    &thread::commands::SEND_MESSAGE,
+    &thread::commands::FORK_THREAD,
+    &thread::commands::OPEN_UNDER_CURSOR,
     &projects::NEW_PROJECT,
     &projects::RENAME_PROJECT,
     &projects::RETIRE_PROJECT,
@@ -101,12 +159,18 @@ pub static SPELLINGS: &[&Spelling] = &[
 
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
-        &[THREADS, ThreadId::KIND]
+        &[THREADS, ThreadId::KIND, idea::KIND, PendingIdeaId::KIND]
     }
 
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
         if address.kind() == THREADS {
             return Some(list::Threads);
+        }
+        if *address == idea::address() {
+            return Some(idea::Idea);
+        }
+        if PendingIdeaId::from_address(address).is_some() {
+            return Some(pending::Pending);
         }
         ThreadId::from_address(address)?;
         Some(thread::Thread)
@@ -119,6 +183,12 @@ impl System for Chat {
     fn title(&self, address: &Address) -> Option<String> {
         if address.kind() == THREADS {
             return Some("threads".to_owned());
+        }
+        if *address == idea::address() {
+            return Some("idea".to_owned());
+        }
+        if let Some(id) = PendingIdeaId::from_address(address) {
+            return pending::title(&self.mailbox.peek(), id);
         }
         let id = ThreadId::from_address(address)?;
         self.mailbox.peek().chat(id.host)?.name(id.message)
@@ -165,18 +235,38 @@ impl System for Chat {
     /// A thread is in the project at its root, by the name the window
     /// calls it; a project's own thread is in itself.
     fn project(&self, address: &Address) -> Option<Project> {
-        view::project(&self.mailbox.peek(), address)
+        let mailbox = self.mailbox.peek();
+        let Some(id) = PendingIdeaId::from_address(address) else {
+            return view::project(&mailbox, address);
+        };
+        let (project, _) = mailbox.pending_idea(id)?;
+        let project = idea::project_at(&mailbox, project)?;
+        Some(Project {
+            address: project.thread.address(),
+            name: project.name,
+        })
     }
 
+    /// A thread lives on the host whose log holds it; an idea not yet a
+    /// thread, on its project's.
     fn host(&self, address: &Address) -> Option<HostId> {
-        let id = ThreadId::from_address(address)?;
-        self.mailbox.peek().host_of(id.host)
+        let mailbox = self.mailbox.peek();
+        let endpoint = match PendingIdeaId::from_address(address) {
+            Some(id) => mailbox.pending_idea(id)?.0.host,
+            None => ThreadId::from_address(address)?.host,
+        };
+        mailbox.host_of(endpoint)
     }
 
     fn commands(&self, frame: Frame) -> Vec<Command> {
-        let mut commands = vec![Command::new(&OPEN_THREADS, |frame, _, _| {
-            frame.open(threads())
-        })];
+        let (mailbox, wanted) = (self.mailbox, self.wanted);
+        let mut commands = vec![
+            Command::new(&OPEN_THREADS, |frame, _, _| frame.open(threads())),
+            Command::new(&WRITE_IDEA, move |frame, _, _| {
+                idea::write(frame, mailbox, wanted)
+            })
+            .keys("ctrl-alt-m"),
+        ];
         commands.extend(projects::commands(self.mailbox, frame));
         commands
     }
@@ -289,7 +379,21 @@ fn find(mailbox: &Mailbox) -> Vec<Found> {
             .iter()
             .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
     );
-    let mut found = Vec::new();
+    // An idea the outbox holds, under the project it goes to.
+    let mut found: Vec<Found> = mailbox
+        .pending_ideas()
+        .map(|(id, project, outgoing)| Found {
+            address: id.address(),
+            title: idea_title(&rho_agent_types::content_text(&outgoing.content)),
+            description: mailbox.project_address(project).unwrap_or_default(),
+            thread: Some(FoundThread {
+                status: Some(pending::status(&outgoing.state).to_owned()),
+                work: None,
+            }),
+            recency: outgoing.at.0,
+            also: Vec::new(),
+        })
+        .collect();
     for (host, alias) in &hosts {
         let Some(chat) = mailbox.chat(*host) else {
             continue;

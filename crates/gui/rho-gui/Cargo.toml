@@ -13,7 +13,11 @@ version.workspace = true
 anyhow.workspace = true
 # A performance report's CPU profile segments, in its JSON.
 base64.workspace = true
-blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+# Text is shaped on all cores when a screen's worth of it is new, as when a
+# long thread opens.
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "parallel-construct",
+] }
 # What the shell measures of each frame, for a performance report.
 blitz-shell = { path = "../../../vendor/blitz/packages/blitz-shell", default-features = false }
 # The window's shell: a termination signal closes the window.
@@ -28,6 +32,8 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "prelude",
   "system-fonts",
   "vello-cpu-softbuffer",
+  # On the CPU, a frame is rasterized on up to 8 threads.
+  "vello-cpu-multithreading",
   "vello-gpu",
   # Text as heavy as rho's GPUI window drew it: macOS font smoothing on Apple
   # targets (the feature does nothing elsewhere, and wins over the other
