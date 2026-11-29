@@ -6,7 +6,8 @@
 //! [`Mailbox::delivered`].
 //!
 //! This is the delivery `ui::ChatSystem` does for rho-gui, without gpui and
-//! for plain replies only: no ideas, retries of failed starts, or projects.
+//! for plain replies only: no ideas or retries of failed starts. Project
+//! commands ask the host through [`Mailbox::call`].
 //! What the mail claims of the user's attention is [`Mailbox::claims`].
 
 use std::collections::HashMap;
@@ -16,7 +17,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
-use rho_agent_types::{ContentPart, EndpointId, MessageId, RuntimeCatalogue, UnixMs};
+use rho_agent_types::{
+    ContentPart, EndpointId, MessageId, ProjectConfig, RuntimeCatalogue, UnixMs,
+};
 use rho_dealer::facts::Seen;
 use rho_dealer::{Claim, Marks};
 use rho_rpc::protocol::Answer;
@@ -288,14 +291,105 @@ impl Mailbox {
     /// A project's address as the window shows it: its name, with the
     /// host's when another host has a project of that name.
     pub fn project_address(&self, root: ThreadId) -> Option<String> {
-        let hosts = self.hosts();
-        let names = ProjectNames::new(
-            hosts
+        let project = self.chat(root.host)?.project(root.message)?;
+        Some(
+            self.project_names()
+                .address(&project.name, &self.host_name(root.host)),
+        )
+    }
+
+    /// The project `thread` is in: the project at its root, when the
+    /// root is one. A project's own thread is in itself.
+    pub fn project_of(&self, thread: ThreadId) -> Option<ThreadId> {
+        let chat = self.chat(thread.host)?;
+        chat.message(thread.message)?;
+        let root = chat.root_of(thread.message);
+        chat.project(root)?;
+        Some(ThreadId {
+            host: thread.host,
+            message: root,
+        })
+    }
+
+    /// A project's settings, as its host's log says them.
+    pub fn project_config(&self, root: ThreadId) -> Option<ProjectConfig> {
+        Some(self.chat(root.host)?.project(root.message)?.config)
+    }
+
+    /// The project an address names, on an attached host: `tide@lab` on
+    /// the host this window calls `lab`, or a bare `tide` while one host
+    /// alone has a project of that name.
+    pub fn project_named(&self, address: &str) -> Option<ThreadId> {
+        let (name, alias) = crate::names::split(address.trim());
+        if alias.is_none() && self.project_names().is_shared(name) {
+            return None;
+        }
+        let mut found = self.hosts.values().filter_map(|slot| {
+            if alias.is_some_and(|alias| !slot.name.eq_ignore_ascii_case(alias)) {
+                return None;
+            }
+            let host = slot.endpoint?;
+            let message = self.chat(host)?.root_named(name)?;
+            Some(ThreadId { host, message })
+        });
+        let project = found.next()?;
+        found.next().is_none().then_some(project)
+    }
+
+    /// Every live project on an attached host, by its address, which
+    /// names it: of roots with the same name on a host, only the newest.
+    pub fn projects(&self) -> Vec<(ThreadId, String)> {
+        let names = self.project_names();
+        let mut projects: Vec<(ThreadId, String)> = self
+            .hosts
+            .values()
+            .filter_map(|slot| Some((slot.endpoint?, slot.name.as_str())))
+            .filter_map(|(host, alias)| Some((host, alias, self.chat(host)?)))
+            .flat_map(|(host, alias, chat)| {
+                let names = &names;
+                chat.roots().iter().filter_map(move |&message| {
+                    if chat.is_retired(message) {
+                        return None;
+                    }
+                    let project = chat.project(message)?;
+                    let thread = ThreadId { host, message };
+                    let qualified = crate::names::qualified(&project.name, alias);
+                    (self.project_named(&qualified) == Some(thread))
+                        .then(|| (thread, names.address(&project.name, alias)))
+                })
+            })
+            .collect();
+        projects.sort_by(|a, b| a.1.cmp(&b.1));
+        projects
+    }
+
+    fn project_names(&self) -> ProjectNames {
+        ProjectNames::new(
+            self.hosts()
                 .iter()
                 .filter_map(|(endpoint, _)| self.chat(*endpoint)),
-        );
-        let project = self.chat(root.host)?.project(root.message)?;
-        Some(names.address(&project.name, &self.host_name(root.host)))
+        )
+    }
+
+    /// One call to the mail service of the host that carries
+    /// `endpoint`'s log; `None` while no attached host does.
+    pub fn call<C>(
+        &self,
+        endpoint: EndpointId,
+        call: C,
+    ) -> Option<impl Future<Output = anyhow::Result<C::Reply>> + Send + 'static + use<C>>
+    where
+        C: rho_rpc::protocol::Call + Send + 'static,
+        C::Reply: Send + 'static,
+    {
+        let slot = self
+            .hosts
+            .values()
+            .find(|slot| slot.endpoint == Some(endpoint))?;
+        Some(
+            slot.link
+                .run(move |dialer| async move { crate::stream::call(&dialer, call).await }),
+        )
     }
 
     /// What each write an agent's transcript names said, and to whom
@@ -565,6 +659,96 @@ mod tests {
             ],
         });
         mailbox
+    }
+
+    /// A second host, `box`, with projects `reef` (1), `kelp` (3) and a
+    /// newer `kelp` (5) with a thread (10, 11) in it, and `old` (7),
+    /// which the user retired.
+    fn attach_box(mailbox: &mut Mailbox) -> EndpointId {
+        let host = HostId(1);
+        let endpoint = EndpointId([5; 32]);
+        mailbox.streams(host, "box", &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host,
+            endpoint,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let project = |seq: u64| {
+            record(
+                seq + 1,
+                ChatEvent::Project {
+                    project: ProjectId(MessageId(ChatSeq(seq))),
+                    config: ProjectConfig {
+                        place: ProjectPlace::parse("/srv").unwrap(),
+                        mode: ProjectMode::PerIdea,
+                        runtime: RuntimeLabel::default(),
+                    },
+                },
+            )
+        };
+        mailbox.heard(MailEvent::Records {
+            host,
+            records: vec![
+                posted(1, None, Address::User, "reef"),
+                project(1),
+                posted(3, None, Address::User, "kelp"),
+                project(3),
+                posted(5, None, Address::User, "kelp"),
+                project(5),
+                posted(7, None, Address::User, "old"),
+                project(7),
+                record(
+                    9,
+                    ChatEvent::Retired {
+                        project: ProjectId(MessageId(ChatSeq(7))),
+                    },
+                ),
+                posted(10, Some(5), Address::User, "an idea"),
+                posted(11, Some(10), Address::User, "a reply to it"),
+            ],
+        });
+        endpoint
+    }
+
+    /// A name two hosts share answers only with its host; a name one
+    /// host has twice answers with its newest; a retired project is not
+    /// offered.
+    #[test]
+    fn projects_are_named_as_the_window_shows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let lab_reef = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(1)),
+        };
+        assert_eq!(mailbox.project_named("reef"), Some(lab_reef));
+        let boxed = attach_box(&mut mailbox);
+        let on_box = |seq| ThreadId {
+            host: boxed,
+            message: MessageId(ChatSeq(seq)),
+        };
+        assert_eq!(mailbox.project_named("reef"), None, "two hosts have it");
+        assert_eq!(mailbox.project_named("reef@LAB"), Some(lab_reef));
+        assert_eq!(mailbox.project_named(" reef @ box "), Some(on_box(1)));
+        assert_eq!(mailbox.project_named("kelp"), Some(on_box(5)));
+        assert_eq!(mailbox.project_named("kelp@lab"), None);
+        assert_eq!(
+            mailbox.projects(),
+            [
+                (on_box(5), "kelp".to_owned()),
+                (on_box(1), "reef@box".to_owned()),
+                (lab_reef, "reef@lab".to_owned()),
+            ]
+        );
+        assert_eq!(mailbox.project_of(on_box(11)), Some(on_box(5)));
+        assert_eq!(mailbox.project_of(on_box(5)), Some(on_box(5)));
+        assert_eq!(mailbox.project_of(on_box(4)), None, "no message 4");
+        assert_eq!(
+            mailbox.project_config(on_box(5)).map(|config| config.mode),
+            Some(ProjectMode::PerIdea)
+        );
     }
 
     fn local(mailbox: &Mailbox) -> Vec<(String, OutgoingState)> {

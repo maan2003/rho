@@ -115,6 +115,7 @@ impl Prompt {
         self
     }
 }
+
 /// The rows that hold the typed words, in their key or what they are.
 pub(crate) fn matching(rows: &[Answer], line: &str) -> Vec<Answer> {
     let needle = line.trim().to_lowercase();
