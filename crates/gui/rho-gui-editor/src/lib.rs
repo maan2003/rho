@@ -47,7 +47,7 @@ use futures::StreamExt as _;
 pub use keys::NormalKey;
 pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
-    Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
+    Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
 pub use registers::{Kept, Register, Registers, use_registers};
 use rho_gui_frame::{Frame, Next, Prompt};
@@ -239,6 +239,15 @@ impl TextEditor {
         self.after_change(&core, true);
     }
 
+    /// Replaces the whole text with one built off the window's thread,
+    /// as [`Self::set_text`] does but without comparing: a reader's copy
+    /// of a long scrollback.
+    pub fn set_rope(&mut self, text: Rope) {
+        let core = self.core.read().clone();
+        core.borrow_mut().editor.set_rope(text);
+        self.after_change(&core, true);
+    }
+
     /// The caret, as a byte offset into [`TextEditor::text`].
     pub fn caret(&self) -> usize {
         self.core.read().borrow().editor.caret()
@@ -313,10 +322,11 @@ impl TextEditor {
     }
 
     /// Colours the text, line by line, in place of the look's own: a
-    /// terminal's colours over its scrollback.
-    pub fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+    /// terminal's colours over its scrollback, `spans[n]` being line `n`'s.
+    /// Set it after [`Self::set_text`], which drops it.
+    pub fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
         let core = self.core.read().clone();
-        core.borrow_mut().set_highlighter(highlighter);
+        core.borrow_mut().set_line_spans(spans);
         self.after_change(&core, false);
     }
 
