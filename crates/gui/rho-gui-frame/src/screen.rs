@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus_native::prelude::*;
 
 use crate::frame::Place;
-use crate::{Address, Command, Keyed, Mode};
+use crate::{Address, Command, Keyed, Mode, SearchPoint};
 
 /// What every screen component takes: the place it shows. The frame
 /// mounts one component per open place and keeps it mounted while the
@@ -151,9 +151,9 @@ pub struct Here {
     /// how it takes them; [`use_screen`] hands them over, in order.
     pub(crate) early: CopyValue<Vec<Rc<KeyboardData>>>,
     /// The line to land on, which the frame sets when it opens the screen
-    /// for a place it shows (`System::shown_in`), open already or not.
-    /// The screen takes it: `here.at.take()`.
-    pub at: Signal<Option<Address>>,
+    /// for a place it shows (`System::shown_in`) or a line `Places` found
+    /// in it, open already or not. The screen takes it: `here.at.take()`.
+    pub at: Signal<Option<SearchPoint>>,
 }
 
 impl Here {
