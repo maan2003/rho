@@ -481,6 +481,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                         .map(|(steps, rows)| Item {
                             key: region(&run.steps[steps.start]).into(),
                             estimate: *rows as f64 * ROW,
+                            stamp: 0,
                         })
                         .collect()
                 });

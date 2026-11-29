@@ -54,13 +54,24 @@ pub struct Item {
     pub key: Rc<str>,
     /// About how tall it is, until it is drawn and measured.
     pub estimate: f64,
+    /// What it draws, as its list stamps it: a drawn item is drawn again
+    /// when its stamp changes, or when what its drawing reads does. A list
+    /// whose drawing reads all it draws stamps every item 0.
+    pub stamp: u64,
 }
 
-/// Items are the same when their keys and estimates are, to the bit: so
-/// a run is its `Rc` and compares as one without looking at its items.
+impl Item {
+    /// Whether `other` lays out as this one: the same item, as tall.
+    fn lays_out_as(&self, other: &Self) -> bool {
+        self.key == other.key && self.estimate.to_bits() == other.estimate.to_bits()
+    }
+}
+
+/// Items are the same when they lay out the same and their stamps are:
+/// so a run is its `Rc` and compares as one without looking at its items.
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.estimate.to_bits() == other.estimate.to_bits()
+        self.lays_out_as(other) && self.stamp == other.stamp
     }
 }
 
@@ -219,7 +230,7 @@ impl Sums {
                 let equal = was
                     .iter()
                     .zip(now.iter())
-                    .take_while(|(was, now)| was == now)
+                    .take_while(|(was, now)| was.lays_out_as(now))
                     .count();
                 same += equal;
                 if equal != was.len() || equal != now.len() {
@@ -313,33 +324,58 @@ pub fn Windowed(
     let starts = &sums.starts;
     let height = starts[starts.len() - 1];
     let (before, after) = (starts[mounted.start], height - starts[mounted.end]);
-    let key = |at: usize| {
+    let drawn = |at: usize| {
         let item = sums.item(at).expect("a mounted item is among the items");
-        (at, item.key.clone())
+        (at, item.key.clone(), item.stamp)
     };
-    let (above, below, drawn): (f64, f64, Vec<(usize, Rc<str>)>) = match window.newest {
-        Newest::Bottom => (before, after, mounted.map(key).collect()),
-        Newest::Top => (after, before, mounted.rev().map(key).collect()),
+    let (above, below, drawn): (f64, f64, Vec<(usize, Rc<str>, u64)>) = match window.newest {
+        Newest::Bottom => (before, after, mounted.map(drawn).collect()),
+        Newest::Top => (after, before, mounted.rev().map(drawn).collect()),
     };
     rsx! {
         div { style: "height: {above}px" }
-        for (at, key) in drawn {
-            div {
-                key: "{key}",
-                onresize: {
-                    move |event: Event<ResizeData>| {
-                        if let Ok(size) = event.get_border_box_size() {
-                            window.measure(at, &key, size.height);
-                            if let Some(resized) = resized {
-                                resized(());
-                            }
-                        }
-                    }
-                },
-                {item(at)}
+        for (at, id, stamp) in drawn {
+            Row {
+                key: "{id}",
+                window,
+                at,
+                id,
+                stamp,
+                item,
+                resized,
             }
         }
         div { style: "height: {below}px" }
+    }
+}
+
+/// The item `id`, at `at`, as `item` draws it: its own component, so a
+/// list that changes draws again only the items that moved or whose
+/// stamps or reads changed, not every one in the window.
+#[component]
+fn Row(
+    window: ListWindow,
+    at: usize,
+    id: Rc<str>,
+    /// Drawn again when it changes ([`Item::stamp`]).
+    stamp: u64,
+    item: Callback<usize, Element>,
+    resized: Option<Callback<()>>,
+) -> Element {
+    let _ = stamp;
+    let key = id;
+    rsx! {
+        div {
+            onresize: move |event: Event<ResizeData>| {
+                if let Ok(size) = event.get_border_box_size() {
+                    window.measure(at, &key, size.height);
+                    if let Some(resized) = resized {
+                        resized(());
+                    }
+                }
+            },
+            {item(at)}
+        }
     }
 }
 
@@ -364,11 +400,83 @@ mod tests {
                         Item {
                             key: (at - 1).to_string().into(),
                             estimate: *estimate,
+                            stamp: 0,
                         }
                     })
                     .collect()
             })
             .collect()
+    }
+
+    /// What the listed items say and their stamps, and how often each was
+    /// drawn.
+    #[derive(Clone)]
+    struct Listed {
+        said: Signal<Vec<(String, f64, u64)>>,
+        drawn: Rc<RefCell<Vec<usize>>>,
+    }
+
+    #[allow(non_snake_case)]
+    fn List() -> Element {
+        let listed = use_context_provider(|| Listed {
+            said: Signal::new(Vec::new()),
+            drawn: Rc::default(),
+        });
+        let said = listed.said;
+        let items = use_memo(move || -> Items {
+            let said = said.read();
+            Rc::from([said
+                .iter()
+                .enumerate()
+                .map(|(at, (_, estimate, stamp))| Item {
+                    key: at.to_string().into(),
+                    estimate: *estimate,
+                    stamp: *stamp,
+                })
+                .collect::<Rc<[Item]>>()])
+        });
+        let window = use_list_window(items, Newest::Bottom);
+        rsx! {
+            Windowed {
+                window,
+                // Peeked, as a list that stamps its items draws.
+                item: move |at: usize| {
+                    let mut drawn = listed.drawn.borrow_mut();
+                    let len = drawn.len().max(at + 1);
+                    drawn.resize(len, 0);
+                    drawn[at] += 1;
+                    let words = said.peek()[at].0.clone();
+                    rsx! { "{words}" }
+                },
+            }
+        }
+    }
+
+    /// A list that changes draws again only the items whose stamps
+    /// changed, and the ones that came; one only taller is laid out
+    /// again, not drawn.
+    #[test]
+    fn a_window_draws_again_only_the_items_whose_stamps_changed() {
+        let mut dom = VirtualDom::new(List);
+        dom.rebuild_in_place();
+        let listed: Listed = dom.in_scope(ScopeId::APP, consume_context);
+        let mut said = listed.said;
+        let mut settle = |dom: &mut VirtualDom, change: &dyn Fn(&mut Vec<(String, f64, u64)>)| {
+            dom.in_runtime(|| change(&mut said.write()));
+            dom.render_immediate_to_vec();
+            listed.drawn.borrow().clone()
+        };
+        let words = |words: &str, stamp| (words.to_owned(), 20.0, stamp);
+        let drawn = settle(&mut dom, &|said| {
+            *said = vec![words("one", 1), words("two", 2), words("three", 3)];
+        });
+        assert_eq!(drawn, [1, 1, 1]);
+        let drawn = settle(&mut dom, &|said| said[1] = words("two, edited", 4));
+        assert_eq!(drawn, [1, 2, 1], "the one whose stamp changed");
+        let drawn = settle(&mut dom, &|said| said.push(words("four", 5)));
+        assert_eq!(drawn, [1, 2, 1, 1], "the one that came");
+        let drawn = settle(&mut dom, &|said| said[0].1 = 40.0);
+        assert_eq!(drawn, [1, 2, 1, 1], "a taller one is not drawn again");
     }
 
     fn summed(heights: &[f64]) -> Vec<f64> {

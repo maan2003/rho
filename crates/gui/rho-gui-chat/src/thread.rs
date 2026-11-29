@@ -1085,14 +1085,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     div { class: "messages",
                         Windowed {
                             window,
+                            // Peeked: a row is drawn again as its item's
+                            // stamp says, so mail draws only the rows it
+                            // changed.
                             item: move |at: usize| {
-                                let opened = opened.read();
+                                let opened = opened.peek();
                                 let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
                                 let message = shown.get(at).expect("an item is a message");
                                 rsx! {
                                     MessageView {
                                         shown: message.clone(),
-                                        replies: replies_of(&all_replies.read(), message),
+                                        replies: replies_of(&all_replies.peek(), message),
                                         writing: writing(message),
                                         edit,
                                     }

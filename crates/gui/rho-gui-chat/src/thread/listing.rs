@@ -66,7 +66,7 @@ pub(super) struct Regions {
 }
 
 /// A line under a message, said whole.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 struct Line {
     key: String,
     words: String,
@@ -307,8 +307,26 @@ fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> (Vec<Line>
     let item = Item {
         key: message.key.as_str().into(),
         estimate: height,
+        stamp: drawn_stamp(message, &lines),
     };
     (lines, item)
+}
+
+/// The stamp of what a message's row draws: its words, the name line
+/// above them, how it stands, and the lines under it; the window draws
+/// the row again when it changes.
+fn drawn_stamp(message: &Shown, lines: &[Line]) -> u64 {
+    let mut stamp = DefaultHasher::new();
+    (
+        &message.key,
+        message.version,
+        &message.text,
+        &message.voice,
+        &message.standing,
+        lines,
+    )
+        .hash(&mut stamp);
+    stamp.finish()
 }
 
 /// What an agent's fold line of earlier flashes reads.
@@ -602,6 +620,63 @@ mod tests {
             }
             assert_eq!(kept.index.len(), fresh.index.len(), "step {step}");
         }
+    }
+
+    /// A message's item is stamped with what its row draws: the same
+    /// message made again keeps its stamp, and its words, its name line,
+    /// how it stands, its fold line and a reply under it each move it.
+    #[test]
+    fn a_messages_item_is_stamped_with_what_its_row_draws() {
+        let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+        let stamp = |message: Shown, replies: Vec<Reply>| {
+            made(&Rc::new(message), replies.into_iter()).1.stamp
+        };
+        let base = || {
+            let mut flash = message("a", "one");
+            flash.flash = Some(flashes::Flash {
+                agent,
+                earlier: Some(Earlier {
+                    count: 1,
+                    open: false,
+                }),
+            });
+            flash
+        };
+        let reply = Reply {
+            note: NoteId(uuid::Uuid::from_u128(7)),
+            when: "now".to_owned(),
+            body: "mine".to_owned(),
+        };
+        let was = stamp(base(), Vec::new());
+        assert_eq!(stamp(base(), Vec::new()), was, "made again");
+        let changed = [
+            Shown {
+                text: "one, edited".to_owned(),
+                ..base()
+            },
+            Shown {
+                voice: Some("eng-pip".to_owned()),
+                ..base()
+            },
+            Shown {
+                standing: Standing::TakenBack,
+                ..base()
+            },
+            Shown {
+                flash: Some(flashes::Flash {
+                    agent,
+                    earlier: Some(Earlier {
+                        count: 2,
+                        open: false,
+                    }),
+                }),
+                ..base()
+            },
+        ];
+        for message in changed {
+            assert_ne!(stamp(message.clone(), Vec::new()), was, "{message:?}");
+        }
+        assert_ne!(stamp(base(), vec![reply]), was, "a reply under it");
     }
 
     /// A message taller than its columns can be is estimated as tall as
