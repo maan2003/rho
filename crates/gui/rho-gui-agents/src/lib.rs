@@ -155,6 +155,10 @@ impl System for Agents {
         })
     }
 
+    fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
+        self.title(&Scope::Agent(agent).address())
+    }
+
     fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
         self.model.streams(host, name, link)
     }

@@ -135,13 +135,24 @@ impl IslandHandle {
 #[derive(Props, Clone, PartialEq)]
 pub struct IslandProps {
     pub island: IslandHandle,
+    /// The island took the DOM focus: the keys reach it now, past the
+    /// screen's own.
+    #[props(default)]
+    pub onfocus: EventHandler<FocusEvent>,
+    /// The island gave the focus up.
+    #[props(default)]
+    pub onblur: EventHandler<FocusEvent>,
 }
 
 /// The island in the page; once dropped, the reason as text in its place
 /// (class `rho-island-stopped`).
 #[component]
 pub fn Island(props: IslandProps) -> Element {
-    let island = props.island;
+    let IslandProps {
+        island,
+        onfocus,
+        onblur,
+    } = props;
     let mut mounted = island.mounted;
     // Blitz takes the widget out of the attribute once, as the element
     // mounts.
@@ -163,6 +174,11 @@ pub fn Island(props: IslandProps) -> Element {
             tabindex: "0",
             "data": widget,
             onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
+            onfocus: move |event| onfocus.call(event),
+            onblur: move |event| {
+                island.shared.read().borrow().control.blur();
+                onblur.call(event);
+            },
         }
     }
 }
