@@ -78,9 +78,37 @@ pub(crate) struct Joins {
     pub joined: Vec<MessageId>,
 }
 
-/// The threads a long history is read on: one a core.
+/// The threads a long history is read on: one a core. Asked once: the
+/// asking reads the process's CPU limits.
 pub(crate) fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+}
+
+/// `make` of each run of `items`, in order, a run on each core: how much
+/// mail is read and claimed at once. A run is at least `least` long, as
+/// a thread is not worth starting for less; a single run is made here.
+pub(crate) fn on_cores<I: Sync, T: Send>(
+    items: &[I],
+    least: usize,
+    make: impl Fn(&[I]) -> T + Sync,
+) -> Vec<T> {
+    if items.len() <= least {
+        return vec![make(items)];
+    }
+    let run = items.len().div_ceil(cores()).max(least).max(1);
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = items
+            .chunks(run)
+            .map(|items| scope.spawn(|| make(items)))
+            .collect();
+        runs.into_iter()
+            .map(|run| {
+                run.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 /// One host's forest.
@@ -403,28 +431,18 @@ impl HostChat {
     /// on a long history, much of reading it in.
     fn text_of_all(&self) -> rho_places::TextIndex<MessageId> {
         let ids: Vec<MessageId> = self.messages.keys().copied().collect();
-        let run = ids.len().div_ceil(cores()).max(1);
-        std::thread::scope(|scope| {
-            let parts: Vec<_> = ids
-                .chunks(run)
-                .map(|ids| {
-                    scope.spawn(move || {
-                        let mut text = rho_places::TextIndex::default();
-                        for &id in ids {
-                            if let Some(mail) = self.searchable(id) {
-                                let words = crate::reading::body(&mail.content);
-                                text.update(id, words, mail.version().1.0);
-                            }
-                        }
-                        text
-                    })
-                })
-                .collect();
-            parts
-                .into_iter()
-                .map(|part| part.join().expect("a part of the text index"))
-                .collect()
+        on_cores(&ids, 1, |ids| {
+            let mut text = rho_places::TextIndex::default();
+            for &id in ids {
+                if let Some(mail) = self.searchable(id) {
+                    let words = crate::reading::body(&mail.content);
+                    text.update(id, words, mail.version().1.0);
+                }
+            }
+            text
         })
+        .into_iter()
+        .collect()
     }
 
     /// The newest record that changed `id`, anything under it, or where

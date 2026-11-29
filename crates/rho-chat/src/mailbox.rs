@@ -156,6 +156,10 @@ pub fn idea_title(text: &str) -> String {
         .to_owned()
 }
 
+/// The threads a core makes claims for at the least: a thread is not
+/// worth starting for fewer, a few microseconds each.
+const CLAIMS_RUN: usize = 256;
+
 /// The mail on disk, not yet read, and what the sessions say meanwhile.
 pub struct Unread {
     db: rho_db::RhoDb,
@@ -760,27 +764,29 @@ impl Mailbox {
                 }
             }
             dirty.extend(under);
-            for thread in dirty {
-                let claim = cards::is_head(chat, thread)
-                    .then(|| {
-                        let id = ThreadId {
-                            host: *endpoint,
-                            message: thread,
-                        };
-                        let address = id.address();
-                        let facts = marks.get(&address).facts();
-                        let mut claim = cards::thread_claim(
-                            chat,
-                            thread,
-                            address,
-                            facts,
-                            kept.replied.get(&thread).copied(),
-                            None,
-                        )?;
-                        claim.context = kept.roots[&chat.root_of(thread)].0.clone();
-                        Some(claim)
-                    })
-                    .flatten();
+            let (replied, roots) = (&kept.replied, &kept.roots);
+            let claim = |thread: MessageId| {
+                if !cards::is_head(chat, thread) {
+                    return None;
+                }
+                let address = ThreadId {
+                    host: *endpoint,
+                    message: thread,
+                }
+                .address();
+                let facts = marks.get(&address).facts();
+                let replied = replied.get(&thread).copied();
+                let mut claim = cards::thread_claim(chat, thread, address, facts, replied, None)?;
+                claim.context = roots[&chat.root_of(thread)].0.clone();
+                Some(claim)
+            };
+            // Every thread, on the first call: on a long history, more
+            // than a frame's worth.
+            let made = crate::fold::on_cores(&dirty, CLAIMS_RUN, |threads| {
+                let made: Vec<_> = threads.iter().map(|&thread| claim(thread)).collect();
+                made
+            });
+            for (thread, claim) in dirty.into_iter().zip(made.into_iter().flatten()) {
                 match claim {
                     Some(claim) => kept.threads.insert(thread, Rc::new(claim)),
                     None => kept.threads.remove(&thread),
@@ -1787,6 +1793,58 @@ mod tests {
         let (mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
         assert_eq!(text(&mailbox, 1).as_deref(), Some("another log"));
         assert_eq!(text(&mailbox, 9), None);
+    }
+
+    /// A first call on a long history makes its threads' claims on
+    /// several cores: each thread's claim is the one it makes afresh, its
+    /// own marks read, whichever core made it.
+    #[test]
+    fn a_long_history_is_claimed_on_every_core_as_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let threads = 3 * CLAIMS_RUN as u64;
+        let records = (0..threads)
+            .flat_map(|n| {
+                let thread = 10 + 2 * n;
+                [
+                    posted(thread, Some(1), Address::User, &format!("thread {n}")),
+                    posted(thread + 1, Some(thread), Address::Agent(agent), "may I?"),
+                ]
+            })
+            .collect();
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records,
+        });
+        // Every third thread is done, so the claims differ thread by thread.
+        let mut marks = Marks::default();
+        for claim in claimed_afresh(&mailbox, &Marks::default())
+            .into_iter()
+            .step_by(3)
+        {
+            let at = marks.next_at(&jiff::Zoned::now());
+            marks.apply([rho_dealer::facts::Entry {
+                device: rho_dealer::facts::Device([0; 16]),
+                at,
+                fact: rho_dealer::facts::Fact::Settled {
+                    node: claim.address,
+                    seen: claim.seen,
+                },
+            }]);
+        }
+        let claims = mailbox.claims(&marks);
+        let afresh: Vec<Rc<Claim>> = claimed_afresh(&mailbox, &marks)
+            .into_iter()
+            .map(Rc::new)
+            .collect();
+        assert_eq!(
+            claims.len(),
+            2 * CLAIMS_RUN,
+            "a claim for each thread not done"
+        );
+        assert_eq!(claims, afresh);
     }
 
     /// An agent's ask in the thread is a claim; the user's reply, still
