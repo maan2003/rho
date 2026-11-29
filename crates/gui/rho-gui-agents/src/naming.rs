@@ -3,7 +3,7 @@
 //! owns the mail and publishes it; until it has, nothing is named but by
 //! its code.
 
-use rho_agent_types::{AgentId, EndpointId, MessageId};
+use rho_agent_types::{AgentId, EndpointId};
 use rho_agents_client::AgentMap;
 use rho_agents_client::work_name::WorkName;
 use rho_chat::mailbox::Mailbox;
@@ -59,18 +59,5 @@ impl Names<'_> {
     /// The lead's brief: the message it was made from.
     pub fn brief(&self, lead: AgentId) -> Option<String> {
         self.work().brief(lead)
-    }
-
-    /// Who wrote a message the agent was handed, and when: `you · 12:22`.
-    pub fn delivery(&self, agent: AgentId, message: MessageId) -> Option<String> {
-        let mail = self.mail?.chat(self.endpoint(agent)?)?.message(message)?;
-        let who = match mail.from {
-            rho_agent_types::Address::User => "you".to_owned(),
-            rho_agent_types::Address::Agent(from) => self.map.agent_display_label(from),
-            rho_agent_types::Address::System { .. } | rho_agent_types::Address::StartFailed => {
-                "the project".to_owned()
-            }
-        };
-        Some(format!("{who} · {}", crate::clock(mail.at)))
     }
 }

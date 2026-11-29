@@ -139,7 +139,7 @@ pkgs.writeShellApplication {
 
     # None of the `rho` package's store paths, and nothing of a dev shell's
     # Python, whose sysconfig names would send PyO3 looking for the wrong one.
-    unset RHO_AGENT_BASE RHO_PYTHON_SITE_PACKAGES RHO_FIND_BIN RHO_SHARED_CARGO_BIN \
+    unset RHO_AGENT_BASE RHO_PYTHON_SITE_PACKAGES RHO_FIND_BIN RHO_SHARED_CARGO_BIN RHO_TYPST \
       RHO_BUNDLED_SKILLS_DIR OCTO_REMOTE_HTTP CARGO_BUILD_TARGET RUSTFLAGS \
       PYO3_PYTHON PYTHONPATH _PYTHON_SYSCONFIGDATA_NAME _PYTHON_HOST_PLATFORM
     export CARGO_TARGET_DIR="$state/target"

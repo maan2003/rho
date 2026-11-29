@@ -620,6 +620,37 @@ async fn run_projects(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Strin
             break (worksets, agents);
         }
     };
+    // A focus as large as a big workset's keeps the session: it goes on
+    // to stream what it follows. A host that capped it at 64 closed the
+    // connection, and the window asked again forever.
+    let focused = agents
+        .iter()
+        .map(|agent| agent.agent)
+        .cycle()
+        .take(agents.len().max(1) * 70)
+        .collect::<Vec<_>>();
+    anyhow::ensure!(focused.len() > 64, "the focus outgrows the old cap");
+    write_frame(
+        &mut directory,
+        &worksets::ClientFrame::Focus { agent_ids: focused },
+    )
+    .await?;
+    write_frame(
+        &mut directory,
+        &worksets::ClientFrame::FollowWorksets {
+            from: vec![(worksets[0].workset, Wpos::ZERO)],
+        },
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let worksets::ServerFrame::Rows { .. } = read_frame(&mut directory).await? {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await
+    .context("the session streams after a large focus")??;
     let runtime = |id| {
         agents
             .iter()

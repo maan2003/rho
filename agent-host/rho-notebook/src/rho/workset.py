@@ -11,6 +11,9 @@ kind: str = _rho.workset_kind()
 #: The directory the workset is: /src for an isolated workset, and the
 #: directory a host workset's process starts in.
 root: str = "/src" if kind == "isolated" else os.getcwd()
+#: rho's state directory for the workset, outside its files: what rho
+#: writes for its agents, such as `render_typst`'s drawings, goes here.
+state: str = _rho.workset_state()
 
 
 

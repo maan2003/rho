@@ -156,6 +156,10 @@ pub struct FakeModelConfig {
     /// The scenario still decides when the answer comes;
     /// `ClarifyingQuestion` gives it at once.
     pub reply: Option<String>,
+    /// Python the final exec call runs in place of `chat.send` of the
+    /// answer, for QA of a tool through the real stack; `{thread}` in it
+    /// is the thread's number.
+    pub code: Option<String>,
     pub timing: StreamTiming,
     pub distribution: PersonaDistribution,
 }
@@ -169,6 +173,7 @@ impl FakeModelConfig {
             real_tool_rounds: REAL_TOOL_ROUNDS,
             report_allowance: false,
             reply: None,
+            code: None,
             timing: StreamTiming::default(),
             distribution: PersonaDistribution::default(),
         }
@@ -892,8 +897,13 @@ fn append_finish(
     output_index: usize,
 ) {
     if let Some(tool) = tools.iter().find(|tool| tool.name == "exec") {
-        let text = scenario_text(state, request_number, request);
-        let source = format!("chat.send({text:?}, \"message\", thread={topic})\nend_turn()");
+        let source = match &state.config.code {
+            Some(code) => code.replace("{thread}", &topic.to_string()),
+            None => {
+                let text = scenario_text(state, request_number, request);
+                format!("chat.send({text:?}, \"message\", thread={topic})\nend_turn()")
+            }
+        };
         append_tool_call(
             events,
             state,

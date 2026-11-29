@@ -357,6 +357,11 @@ impl<Rend: ShellRenderer> View<Rend> {
             .resume(Arc::new(self.window.clone()), width, height, move || {
                 proxy.send_event(BlitzShellEvent::ResumeReady { window_id });
             });
+        // Redraws wait for the compositor to take the frame presented last, rather than the
+        // renderer waiting for it inside a paint
+        let window = self.window.clone();
+        self.renderer
+            .on_present(Box::new(move || window.pre_present_notify()));
 
         // Polled renderers finish their setup in `complete_resume`, which `redraw` calls.
         if self.renderer.is_pending() {

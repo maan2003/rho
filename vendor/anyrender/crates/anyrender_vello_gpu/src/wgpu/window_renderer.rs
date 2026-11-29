@@ -67,6 +67,8 @@ pub struct VelloGpuWindowRenderer {
     scene: VelloGpuScene,
     config: VelloGpuRendererOptions,
     cached_images: ImageCache,
+    /// Told right before each frame is presented
+    on_present: Option<Box<dyn Fn()>>,
 }
 impl VelloGpuWindowRenderer {
     #[allow(clippy::new_without_default)]
@@ -85,6 +87,7 @@ impl VelloGpuWindowRenderer {
             window_handle: None,
             scene: VelloGpuScene::new_with(0, 0, render_settings.level()),
             cached_images: ImageCache::default(),
+            on_present: None,
         }
     }
 
@@ -477,6 +480,15 @@ impl WindowRenderer for VelloGpuWindowRenderer {
 
         drop(texture_view);
 
+        // A frame is presented only to a surface texture, and is told of only once it has one
+        if render_surface.ensure_current_surface_texture().is_err() {
+            render_surface.clear_surface_texture();
+            self.scene.reset();
+            return;
+        }
+        if let Some(notify) = &self.on_present {
+            notify();
+        }
         if render_surface.maybe_blit_and_present().is_err() {
             self.scene.reset();
             return;
@@ -489,5 +501,9 @@ impl WindowRenderer for VelloGpuWindowRenderer {
 
         // Empty the Vello scene (memory optimisation)
         self.scene.reset();
+    }
+
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        self.on_present = Some(notify);
     }
 }

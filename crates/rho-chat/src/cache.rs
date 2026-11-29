@@ -738,6 +738,7 @@ mod tests {
     use rho_agent_types::{Address, ChatEvent, ContentPart, UnixMs};
 
     use super::*;
+    use crate::random_log::{Dice, random_log};
 
     fn record(seq: u64) -> ChatRecord {
         ChatRecord {
@@ -1119,125 +1120,6 @@ mod tests {
         let _cache = Cache::open_on(db.clone()).unwrap();
         assert_eq!(ids(read_mail(&db, H2, ChatSeq(1))), [1]);
     }
-    /// A small random source, the same on every run.
-    struct Dice(u64);
-
-    impl Dice {
-        fn roll(&mut self, sides: u64) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0 % sides
-        }
-    }
-
-    /// A log of every kind of record, on messages that are there and
-    /// some that are not: posts in every voice, moves, edits, revisions,
-    /// take-backs, recoveries, deletions, names, projects and members.
-    fn random_log(dice: &mut Dice, length: u64) -> Vec<ChatRecord> {
-        let mut log = Vec::new();
-        for seq in 1..=length {
-            // Mostly one of the messages before, sometimes one that is not.
-            let some = |dice: &mut Dice| MessageId(ChatSeq(1 + dice.roll(seq + 1)));
-            let party = |dice: &mut Dice| agent(1 + dice.roll(3));
-            let event = match dice.roll(16) {
-                0..=4 => {
-                    // Under something before it: a log has no loops.
-                    let parent = match dice.roll(4) {
-                        _ if seq == 1 => None,
-                        0 => None,
-                        _ => Some(MessageId(ChatSeq(1 + dice.roll(seq - 1)))),
-                    };
-                    let from = match dice.roll(4) {
-                        0 => Address::User,
-                        1 => Address::System {
-                            agent: party(dice),
-                            stop: rho_agent_types::Stop::Stuck,
-                            since: UnixMs(seq),
-                        },
-                        _ => Address::Agent(party(dice)),
-                    };
-                    let voice = match dice.roll(4) {
-                        0 => Voice::Flash,
-                        1 => Voice::ToAgent(party(dice)),
-                        _ => Voice::Message,
-                    };
-                    ChatEvent::Posted {
-                        parent,
-                        retry_of: None,
-                        thread_reply: None,
-                        from,
-                        voice,
-                        content: text(&format!("words {seq}\nmore")),
-                    }
-                }
-                5 => ChatEvent::Reparented {
-                    message: some(dice),
-                    parent: (dice.roll(3) != 0).then(|| some(dice)),
-                },
-                6 => ChatEvent::Edited {
-                    message: some(dice),
-                    content: text(&format!("edited at {seq}")),
-                },
-                7 => ChatEvent::Revised {
-                    message: some(dice),
-                    author: party(dice),
-                    content: text(&format!("revised at {seq}")),
-                },
-                8 => ChatEvent::TakenBack {
-                    message: some(dice),
-                    version: ChatSeq(dice.roll(seq)),
-                    author: party(dice),
-                },
-                9 => ChatEvent::Recovered {
-                    message: some(dice),
-                    content: text(&format!("back at {seq}")),
-                },
-                10 => ChatEvent::Deleted {
-                    message: some(dice),
-                },
-                11 => ChatEvent::Named {
-                    thread: some(dice),
-                    name: match dice.roll(3) {
-                        0 => String::new(),
-                        _ => format!("name {seq}\nsecond line"),
-                    },
-                },
-                12 => ChatEvent::Project {
-                    project: rho_agent_types::ProjectId(some(dice)),
-                    config: rho_agent_types::ProjectConfig {
-                        place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                        mode: rho_agent_types::ProjectMode::One,
-                        runtime: rho_agent_types::RuntimeLabel::default(),
-                    },
-                },
-                13 => match dice.roll(3) {
-                    0 => ChatEvent::Retired {
-                        project: rho_agent_types::ProjectId(some(dice)),
-                    },
-                    _ => ChatEvent::Standing {
-                        project: rho_agent_types::ProjectId(some(dice)),
-                        agent: (dice.roll(3) != 0).then(|| party(dice)),
-                    },
-                },
-                14 => ChatEvent::Joined {
-                    thread: some(dice),
-                    agent: party(dice),
-                },
-                _ => ChatEvent::Left {
-                    thread: some(dice),
-                    agent: party(dice),
-                },
-            };
-            log.push(ChatRecord {
-                seq: ChatSeq(seq),
-                at: UnixMs(1000 + seq),
-                event,
-            });
-        }
-        log
-    }
-
     /// The mail the copy kept, read back without the log, is the forest
     /// the log folds to, however the log came in runs and whatever was in
     /// it; and a writing step finds the words of every version it could
