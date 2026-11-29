@@ -15237,6 +15237,7 @@ dependencies = [
  "rho-chat",
  "rho-dealer",
  "rho-desktop-client",
+ "rho-gui-content",
  "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-reading",
