@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
-use parley::LayoutContext;
+use parley::{FontContext, LayoutContext};
 
 #[cfg(feature = "parallel-construct")]
 use rayon::prelude::*;
@@ -19,13 +19,18 @@ thread_local! {
 use taffy::AvailableSpace;
 use web_time::{Duration, Instant};
 
+/// The fewest inline contexts built in one resolve that are built on all cores; fewer are built
+/// on the resolving thread.
+#[cfg(feature = "parallel-construct")]
+const PARALLEL_CONSTRUCTION_MIN_TASKS: usize = 64;
+
 use crate::{
     BaseDocument,
     document::DocumentFlags,
     layout::{
         LayoutPassState,
         construct::{
-            ConstructionTaskData, ConstructionTaskResult, ConstructionTaskResultData,
+            ConstructionTask, ConstructionTaskData, ConstructionTaskResult, ConstructionTaskResultData,
             LayoutChildren, collect_layout_children,
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
@@ -416,65 +421,66 @@ impl BaseDocument {
             .map(|task| inside_marker_owner(&self.nodes, task.node_id))
             .collect();
 
-        #[cfg(feature = "parallel-construct")]
-        let iter = deferred_construction_nodes
-            .into_par_iter()
-            .zip(marker_owners);
-        #[cfg(not(feature = "parallel-construct"))]
-        let iter = deferred_construction_nodes.into_iter().zip(marker_owners);
+        let nodes = &self.nodes;
+        let scale = self.viewport.scale();
+        let build = |task: ConstructionTask,
+                     marker_owner_id: NodeId,
+                     layout_ctx: &mut LayoutContext<TextBrush>,
+                     font_ctx: &mut FontContext| match task.data {
+            ConstructionTaskData::InlineLayout(mut layout) => {
+                layout.content_widths = None;
+                build_inline_layout_into(
+                    nodes,
+                    layout_ctx,
+                    font_ctx,
+                    &mut layout,
+                    scale,
+                    task.node_id,
+                    marker_owner_id,
+                );
+                ConstructionTaskResult {
+                    node_id: task.node_id,
+                    data: ConstructionTaskResultData::InlineLayout(layout),
+                }
+            }
+        };
 
-        let results: Vec<ConstructionTaskResult> = iter
-            .map(|(task, marker_owner_id)| match task.data {
-                ConstructionTaskData::InlineLayout(mut layout) => {
-                    #[cfg(feature = "parallel-construct")]
+        let mut build_here = |tasks: Vec<ConstructionTask>, marker_owners: Vec<NodeId>| {
+            let font_ctx = &mut *self.font_ctx.lock().unwrap();
+            let layout_ctx = &mut self.layout_ctx;
+            tasks
+                .into_iter()
+                .zip(marker_owners)
+                .map(|(task, marker_owner_id)| build(task, marker_owner_id, layout_ctx, font_ctx))
+                .collect::<Vec<ConstructionTaskResult>>()
+        };
+
+        // A few inline contexts are built here, with this document's contexts: on other threads
+        // each would wait for a worker to wake and shape with that worker's colder caches, which
+        // costs more than building them all.
+        #[cfg(feature = "parallel-construct")]
+        let results = if deferred_construction_nodes.len() >= PARALLEL_CONSTRUCTION_MIN_TASKS {
+            deferred_construction_nodes
+                .into_par_iter()
+                .zip(marker_owners)
+                .map(|(task, marker_owner_id)| {
                     let mut layout_ctx = LAYOUT_CTX
                         .take()
                         .unwrap_or_else(|| Box::new(LayoutContext::new()));
-                    #[cfg(feature = "parallel-construct")]
-                    let layout_ctx_mut = &mut layout_ctx;
-
-                    #[cfg(feature = "parallel-construct")]
                     let mut font_ctx = self
                         .thread_font_contexts
                         .get_or(|| RefCell::new(Box::new(self.font_ctx.lock().unwrap().clone())))
                         .borrow_mut();
-                    #[cfg(feature = "parallel-construct")]
-                    let font_ctx_mut = &mut *font_ctx;
-
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let layout_ctx_mut = &mut self.layout_ctx;
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let font_ctx_mut = &mut *self.font_ctx.lock().unwrap();
-
-                    layout.content_widths = None;
-                    build_inline_layout_into(
-                        &self.nodes,
-                        layout_ctx_mut,
-                        font_ctx_mut,
-                        &mut layout,
-                        self.viewport.scale(),
-                        task.node_id,
-                        marker_owner_id,
-                    );
-
-                    #[cfg(feature = "parallel-construct")]
-                    {
-                        LAYOUT_CTX.set(Some(layout_ctx));
-                    }
-
-                    // If layout doesn't contain any inline boxes, then it is safe to populate the content_widths
-                    // cache during this parallelized stage.
-                    // if layout.layout.inline_boxes().is_empty() {
-                    //     layout.content_widths();
-                    // }
-
-                    ConstructionTaskResult {
-                        node_id: task.node_id,
-                        data: ConstructionTaskResultData::InlineLayout(layout),
-                    }
-                }
-            })
-            .collect();
+                    let result = build(task, marker_owner_id, &mut layout_ctx, &mut font_ctx);
+                    LAYOUT_CTX.set(Some(layout_ctx));
+                    result
+                })
+                .collect()
+        } else {
+            build_here(deferred_construction_nodes, marker_owners)
+        };
+        #[cfg(not(feature = "parallel-construct"))]
+        let results = build_here(deferred_construction_nodes, marker_owners);
 
         for result in results {
             match result.data {
