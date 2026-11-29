@@ -298,10 +298,26 @@ pub enum StyleProperty<'a, B: Brush> {
     OverflowWrap(OverflowWrap),
     /// Control over non-"emergency" line-breaking.
     TextWrapMode(TextWrapMode),
+    /// Whether words may be hyphenated at line ends.
+    Hyphens(Hyphens),
     /// Whitespace collapsing and hanging behavior.
     WhiteSpaceCollapse(WhiteSpaceCollapse),
     /// The character that collapsible whitespace collapses to.
     CollapsedSpace(CollapsedSpace),
+}
+
+/// Whether words may be hyphenated at line ends, like CSS `hyphens`.
+///
+/// See [CSS Text 3 § 6.1](https://www.w3.org/TR/css-text-3/#hyphens-property).
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub enum Hyphens {
+    /// Words are not hyphenated.
+    #[default]
+    Manual,
+    /// Words may be hyphenated where the hyphenation patterns of their
+    /// [locale](StyleProperty::Locale) allow. Text with no locale, or one without patterns, is not
+    /// hyphenated.
+    Auto,
 }
 
 /// Unresolved styles.
@@ -357,6 +373,8 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub overflow_wrap: OverflowWrap,
     /// Control over non-"emergency" line-breaking.
     pub text_wrap_mode: TextWrapMode,
+    /// Whether words may be hyphenated at line ends.
+    pub hyphens: Hyphens,
     /// Whitespace collapsing and hanging behavior.
     pub white_space_collapse: WhiteSpaceCollapse,
     /// The character that collapsible whitespace collapses to.
@@ -391,6 +409,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             line_break: LineBreak::default(),
             overflow_wrap: OverflowWrap::default(),
             text_wrap_mode: TextWrapMode::default(),
+            hyphens: Hyphens::default(),
             white_space_collapse: WhiteSpaceCollapse::default(),
             collapsed_space: CollapsedSpace::default(),
         }
@@ -484,5 +503,11 @@ impl<B: Brush> From<OverflowWrap> for StyleProperty<'_, B> {
 impl<B: Brush> From<TextWrapMode> for StyleProperty<'_, B> {
     fn from(value: TextWrapMode) -> Self {
         StyleProperty::TextWrapMode(value)
+    }
+}
+
+impl<B: Brush> From<Hyphens> for StyleProperty<'_, B> {
+    fn from(value: Hyphens) -> Self {
+        StyleProperty::Hyphens(value)
     }
 }

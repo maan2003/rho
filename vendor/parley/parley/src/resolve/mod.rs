@@ -17,7 +17,7 @@ use super::style::{
 use crate::font::FontContext;
 use crate::style::TextStyle;
 use crate::util::nearly_eq;
-use crate::{CollapsedSpace, TextWrapMode, WhiteSpaceCollapse, WordBreak};
+use crate::{CollapsedSpace, Hyphens, TextWrapMode, WhiteSpaceCollapse, WordBreak};
 use crate::{LineBreak, LineHeight, OverflowWrap, VerticalAlign, layout};
 use core::borrow::Borrow;
 use core::ops::Range;
@@ -168,6 +168,7 @@ impl ResolveContext {
             StyleProperty::LineBreak(value) => LineBreak(*value),
             StyleProperty::OverflowWrap(value) => OverflowWrap(*value),
             StyleProperty::TextWrapMode(value) => TextWrapMode(*value),
+            StyleProperty::Hyphens(value) => Hyphens(*value),
             StyleProperty::WhiteSpaceCollapse(value) => WhiteSpaceCollapse(*value),
             StyleProperty::CollapsedSpace(value) => CollapsedSpace(*value),
         }
@@ -210,6 +211,7 @@ impl ResolveContext {
             line_break: raw_style.line_break,
             overflow_wrap: raw_style.overflow_wrap,
             text_wrap_mode: raw_style.text_wrap_mode,
+            hyphens: raw_style.hyphens,
             white_space_collapse: raw_style.white_space_collapse,
             collapsed_space: raw_style.collapsed_space,
         }
@@ -400,6 +402,8 @@ pub(crate) enum ResolvedProperty<B: Brush> {
     OverflowWrap(OverflowWrap),
     /// Control over non-"emergency" line-breaking.
     TextWrapMode(TextWrapMode),
+    /// Whether words may be hyphenated at line ends.
+    Hyphens(Hyphens),
     /// Whitespace collapsing and hanging behavior.
     WhiteSpaceCollapse(WhiteSpaceCollapse),
     /// The character that collapsible whitespace collapses to.
@@ -450,6 +454,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) overflow_wrap: OverflowWrap,
     /// Control over non-"emergency" line-breaking.
     pub(crate) text_wrap_mode: TextWrapMode,
+    /// Whether words may be hyphenated at line ends.
+    pub(crate) hyphens: Hyphens,
     /// Whitespace collapsing and hanging behavior.
     pub(crate) white_space_collapse: WhiteSpaceCollapse,
     /// The character that collapsible whitespace collapses to.
@@ -486,6 +492,7 @@ impl<B: Brush> ResolvedStyle<B> {
             LineBreak(value) => self.line_break = value,
             OverflowWrap(value) => self.overflow_wrap = value,
             TextWrapMode(value) => self.text_wrap_mode = value,
+            Hyphens(value) => self.hyphens = value,
             WhiteSpaceCollapse(value) => self.white_space_collapse = value,
             CollapsedSpace(value) => self.collapsed_space = value,
         }
@@ -519,6 +526,7 @@ impl<B: Brush> ResolvedStyle<B> {
             LineBreak(value) => self.line_break == *value,
             OverflowWrap(value) => self.overflow_wrap == *value,
             TextWrapMode(value) => self.text_wrap_mode == *value,
+            Hyphens(value) => self.hyphens == *value,
             WhiteSpaceCollapse(value) => self.white_space_collapse == *value,
             CollapsedSpace(value) => self.collapsed_space == *value,
         }

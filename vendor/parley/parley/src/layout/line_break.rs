@@ -12,6 +12,8 @@ use parlance::BidiLevel;
 
 use crate::inline_box::{LayoutInlineBox, inline_object_box_index};
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
+use crate::layout::hyphenation::{Hyphen, LineHyphen};
+use crate::layout::pretty::{BreakKind, Plan, PlanStart, PlannedBreak};
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::atom_hanging_advance;
@@ -21,7 +23,8 @@ use crate::layout::{
 };
 use crate::style::Brush;
 use crate::{
-    BaselineShift, InlineBoxKind, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
+    BaselineShift, InlineBoxKind, OverflowWrap, TextWrapMode, TextWrapStyle, VerticalAlign,
+    WhiteSpaceCollapse,
 };
 
 use core::ops::Range;
@@ -81,6 +84,9 @@ struct LineState {
     /// These are the line's justification opportunities, before subtracting those that end up in
     /// the line's hanging whitespace.
     num_word_separators: u32,
+
+    /// The hyphen ending the line, if it ends inside a word. Its advance is part of [`Self::x`].
+    hyphen: Option<Hyphen>,
 }
 
 impl LineState {
@@ -89,6 +95,7 @@ impl LineState {
         self.x = 0.0;
         self.box_metrics.reset();
         self.num_word_separators = 0;
+        self.hyphen = None;
     }
 }
 
@@ -908,6 +915,22 @@ impl BreakerState {
     }
 }
 
+/// How far past its planned width a line may reach and still follow the plan, in layout units.
+/// The plan sums advances in a different order to the line breaker, so a planned line that just
+/// fits can be a few ulps too wide.
+const PLAN_TOLERANCE: f32 = 0.05;
+
+/// How the line being broken ends.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum LineEnd {
+    /// Not decided yet: the line hasn't started.
+    Undecided,
+    /// At the last opportunity that fits (greedy breaking).
+    Greedy,
+    /// At a planned break, or at the end of the text or a forced break if `None`.
+    Planned(Option<PlannedBreak>),
+}
+
 /// Line breaking support for a paragraph.
 pub struct BreakLines<'a, B: Brush> {
     layout: &'a mut Layout<B>,
@@ -915,6 +938,10 @@ pub struct BreakLines<'a, B: Brush> {
     state: BreakerState,
     prev_state: Option<BreakerState>,
     done: bool,
+    /// The lines planned for [`TextWrapStyle::Pretty`], if any.
+    plan: Option<Plan>,
+    /// How the current line ends.
+    line_end: LineEnd,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -932,6 +959,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             state: BreakerState::default(),
             prev_state: None,
             done: false,
+            plan: None,
+            line_end: LineEnd::Undecided,
         };
         this.reset_line();
         this
@@ -982,6 +1011,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         };
         let line_y_start = self.state.line_y;
 
+        self.line_end = LineEnd::Undecided;
         self.state.items = self.lines.line_items.len();
         self.state.lines = self.lines.lines.len();
         self.state.prev_boundary = None;
@@ -1050,6 +1080,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     /// Reverts the to an externally saved state.
     pub fn revert_to(&mut self, state: BreakerState) {
         self.state = state;
+        self.line_end = LineEnd::Undecided;
         self.lines.truncate(self.state.lines);
         self.lines.line_items.truncate(self.state.items);
         self.done = false;
@@ -1098,6 +1129,19 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let line_indent = self.resolve_indent();
 
         let max_advance = self.state.line_max_advance - line_indent;
+
+        if self.line_end == LineEnd::Undecided {
+            self.line_end = self.decide_line_end(line_indent);
+        }
+        let planned_break = match self.line_end {
+            LineEnd::Planned(planned) => planned,
+            _ => None,
+        };
+        // A planned line fits by construction, give or take rounding.
+        let fit_advance = match self.line_end {
+            LineEnd::Planned(_) => max_advance + PLAN_TOLERANCE,
+            _ => max_advance,
+        };
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
@@ -1179,6 +1223,31 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let text_wrap_mode = self.state.line.text_wrap_mode;
                         self.state.line.text_wrap_mode = style.text_wrap_mode;
 
+                        // Take a planned break where the plan has one.
+                        if let Some(planned) = planned_break
+                            && planned.cluster == atom.shaped_clusters_range().start
+                        {
+                            match planned.kind {
+                                BreakKind::Soft => {
+                                    return self.start_new_line(
+                                        BreakReason::Regular,
+                                        max_advance,
+                                        line_indent,
+                                    );
+                                }
+                                BreakKind::Hyphen(hyphen) => {
+                                    self.state.line.x += hyphen.advance;
+                                    self.state.line.hyphen = Some(hyphen);
+                                    return self.start_new_line(
+                                        BreakReason::Regular,
+                                        max_advance,
+                                        line_indent,
+                                    );
+                                }
+                                BreakKind::Forced => {}
+                            }
+                        }
+
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
                             if max_height_exceeded {
@@ -1225,7 +1294,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // If the content fits (the x position does NOT exceed max_advance)
                         //
                         // We simply append the atom to the current line
-                        if next_x <= max_advance {
+                        if next_x <= fit_advance {
                             if max_height_exceeded {
                                 return self.max_height_break_data(line_height);
                             }
@@ -1253,7 +1322,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 spacing,
                                 item.bidi_level.is_rtl(),
                             );
-                            if all_hang || next_x - hanging <= max_advance {
+                            if all_hang || next_x - hanging <= fit_advance {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }
@@ -1319,6 +1388,37 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
         self.done = true;
         self.start_new_line(BreakReason::None, max_advance, line_indent)
+    }
+
+    /// Decides how the line starting now ends: at the break planned for it, planning the lines
+    /// from here on if there is no plan, or greedily.
+    ///
+    /// Lines are planned only for [`TextWrapStyle::Pretty`], and only at the layout's full width:
+    /// a line narrowed by the caller (beside a float, say) is broken greedily, and the lines after
+    /// it are planned again.
+    fn decide_line_end(&mut self, line_indent: f32) -> LineEnd {
+        let width = self.state.layout_max_advance;
+        if self.layout.data.text_wrap_style != TextWrapStyle::Pretty || width >= f32::MAX {
+            return LineEnd::Greedy;
+        }
+        if (self.state.line_max_advance - width).abs() > PLAN_TOLERANCE {
+            self.plan = None;
+            return LineEnd::Greedy;
+        }
+        let cluster = self.state.cluster_idx;
+        let plan = match &mut self.plan {
+            Some(plan) if plan.width == width => plan,
+            plan => {
+                let start = PlanStart {
+                    item_idx: self.state.item_idx,
+                    cluster_idx: cluster,
+                    text_wrap_mode: self.state.line.text_wrap_mode,
+                    indent: line_indent,
+                };
+                plan.insert(Plan::new(self.layout, start, width))
+            }
+        };
+        LineEnd::Planned(plan.next_break(cluster))
     }
 
     /// Computes the next line in the paragraph by character count.
@@ -1813,6 +1913,10 @@ fn commit_line<B: Brush>(
             hanging_advance,
             ..Default::default()
         },
+        hyphen: state.hyphen.map(|hyphen| LineHyphen {
+            hyphen,
+            after_cluster: state.clusters.end,
+        }),
         aligned_subtree_offsets: 0..0,
     });
 

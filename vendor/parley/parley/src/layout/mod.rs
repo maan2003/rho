@@ -5,8 +5,10 @@
 
 mod alignment;
 mod cluster;
+pub(crate) mod hyphenation;
 mod line;
 mod line_break;
+pub(crate) mod pretty;
 mod run;
 mod spacing;
 pub(crate) mod style_metrics;
@@ -96,6 +98,20 @@ pub struct ContentWidths {
     /// The maximum content width. This is the width of the layout if _no_ soft line-breaking
     /// opportunities are taken.
     pub max: f32,
+}
+
+/// How a layout's lines are chosen among its wrap opportunities, like CSS `text-wrap-style`.
+///
+/// See [CSS Text 4 § 6.2](https://drafts.csswg.org/css-text-4/#text-wrap-style).
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub enum TextWrapStyle {
+    /// Each line takes as much content as fits (greedy breaking).
+    #[default]
+    Auto,
+    /// Each paragraph's breaks are chosen together, so that its lines are as even as they can be,
+    /// its last line is not a short word alone, and few lines end in a hyphen. This is Knuth and
+    /// Plass's optimal fit with ragged-right costs; see [`Layout::set_text_wrap_style`].
+    Pretty,
 }
 
 /// Options controlling text-indent behavior, corresponding to CSS `text-indent` keywords.

@@ -6,8 +6,8 @@ use crate::InlineBox;
 use crate::layout::data::LayoutData;
 use crate::layout::style_metrics::StyleMetrics;
 use crate::layout::{
-    ContentWidths, SpanMetrics, Style, alignment::Alignment, alignment::AlignmentOptions,
-    line::Line, line_break::BreakLines,
+    ContentWidths, SpanMetrics, Style, TextWrapStyle, alignment::Alignment,
+    alignment::AlignmentOptions, line::Line, line_break::BreakLines,
 };
 use crate::style::Brush;
 
@@ -272,6 +272,22 @@ impl<B: Brush> Layout<B> {
     pub fn set_text_indent(&mut self, amount: f32, options: IndentOptions) {
         self.data.indent_amount = amount;
         self.data.indent_options = options;
+    }
+
+    /// Sets how the layout's lines are chosen among its wrap opportunities.
+    ///
+    /// With [`TextWrapStyle::Pretty`], the line breaker chooses each paragraph's breaks together
+    /// (Knuth and Plass's optimal fit): it minimizes the squared room left at the end of every line
+    /// but a paragraph's last, and it avoids a last line holding a short word alone, a hyphen
+    /// (see [`Hyphens`](crate::Hyphens)) at the end of the line before a paragraph's last, and
+    /// hyphens on consecutive lines. Lines narrowed by the caller (through
+    /// [`BreakerState::set_line_max_advance`](crate::BreakerState::set_line_max_advance), e.g. beside
+    /// a float) are broken greedily.
+    ///
+    /// This must be called before [`Layout::break_all_lines`] or [`Layout::break_lines`].
+    /// It is reset to [`TextWrapStyle::Auto`] when the layout is [cleared](Self::clear) or built into.
+    pub fn set_text_wrap_style(&mut self, style: TextWrapStyle) {
+        self.data.text_wrap_style = style;
     }
 
     /// Set the alignment for the layout.

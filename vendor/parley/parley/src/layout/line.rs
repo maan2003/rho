@@ -289,7 +289,10 @@ pub struct GlyphRun<'a, B: Brush> {
     shaped_clusters: Range<u32>,
     offset: f32,
     baseline: f32,
+    /// The advance of the glyphs, including [`Self::hyphen`].
     advance: f32,
+    /// The hyphen after the run's glyphs, if the run ends a line inside a word.
+    hyphen: Option<Glyph>,
 }
 
 impl<'a, B: Brush> GlyphRun<'a, B> {
@@ -337,8 +340,13 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
     }
 
     /// Returns an iterator over the glyphs in the run.
+    ///
+    /// If the run ends a line inside a hyphenated word, the last glyph is the hyphen. It belongs to
+    /// no cluster.
     pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + 'a + Clone + use<'a, B> {
-        self.run.glyphs_in(self.shaped_clusters.clone())
+        self.run
+            .glyphs_in(self.shaped_clusters.clone())
+            .chain(self.hyphen)
     }
 
     /// Returns an iterator over the fully positioned glyphs in the run.
@@ -518,6 +526,18 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                             glyph_count,
                             "The calculated shaped cluster range of this glyph run must hold exactly the number of glyphs we counted above."
                         );
+                        let hyphen = self
+                            .line
+                            .data
+                            .hyphen
+                            .filter(|hyphen| hyphen.after_cluster == shaped_clusters.end)
+                            .map(|hyphen| Glyph {
+                                id: hyphen.hyphen.glyph_id,
+                                x: 0.,
+                                y: 0.,
+                                advance: hyphen.hyphen.advance,
+                            });
+                        let advance = advance + hyphen.map_or(0., |hyphen| hyphen.advance);
                         let offset = self.offset;
                         self.offset += advance;
                         return Some(PositionedLayoutItem::GlyphRun(GlyphRun {
@@ -529,6 +549,7 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                                 + self.line.data.metrics.offset,
                             baseline: self.line.style_baseline(style_index),
                             advance,
+                            hyphen,
                         }));
                     }
                     // Any atoms left have no glyphs and thus nothing to yield.

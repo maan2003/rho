@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::inline_box::LayoutInlineBox;
+use crate::layout::hyphenation::{HyphenationPoint, LineHyphen};
 use crate::layout::spacing::{Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::whitespace_hangs;
-use crate::layout::{ContentWidths, LineMetrics, Style};
+use crate::layout::{ContentWidths, LineMetrics, Style, TextWrapStyle};
 use crate::resolve::ResolvedStyle;
 use crate::style::Brush;
 use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
@@ -92,6 +93,8 @@ pub(crate) struct LineData {
     /// The number of justification opportunities on the line.
     pub(crate) num_justification_opportunities: u32,
     pub(crate) justification: Justification,
+    /// The hyphen drawn after the line's last glyph, if the line ends inside a word.
+    pub(crate) hyphen: Option<LineHyphen>,
     /// This line's entries in [`LayoutData::aligned_subtree_offsets`].
     ///
     /// Empty for lines with only baseline-relative content because the root aligned subtree
@@ -215,6 +218,10 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) indent_amount: f32,
     /// Options controlling text-indent behavior.
     pub(crate) indent_options: IndentOptions,
+    /// How lines are chosen among the wrap opportunities.
+    pub(crate) text_wrap_style: TextWrapStyle,
+    /// Where words may be hyphenated, in text order.
+    pub(crate) hyphenation_points: Vec<HyphenationPoint>,
 
     // Output of line breaking
     /// The lines in the
@@ -265,6 +272,8 @@ impl<B: Brush> Default for LayoutData<B> {
             layout_max_advance: 0.0,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
+            text_wrap_style: TextWrapStyle::default(),
+            hyphenation_points: Vec::new(),
         }
     }
 }
@@ -281,6 +290,8 @@ impl<B: Brush> LayoutData<B> {
         self.layout_max_advance = 0.0;
         self.indent_amount = 0.0;
         self.indent_options = IndentOptions::default();
+        self.text_wrap_style = TextWrapStyle::default();
+        self.hyphenation_points.clear();
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();

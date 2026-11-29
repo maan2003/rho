@@ -17,11 +17,17 @@ all-features = true
 default = ["system"]
 # Get floating point functions from the standard library
 # (likely using your target's libc).
-std = ["fontique/std", "parley_engine/std", "peniko/std", "parlance/std"]
+std = ["fontique/std", "parley_engine/std", "peniko/std", "parlance/std", "skrifa/std"]
 # Use floating point implementations from libm.
 # This is useful for `no_std` environments.
 # However, note that the `libm` crate is not as efficient as the standard library.
-libm = ["fontique/libm", "parley_engine/libm", "peniko/libm", "dep:core_maths"]
+libm = [
+    "fontique/libm",
+    "parley_engine/libm",
+    "peniko/libm",
+    "skrifa/libm",
+    "dep:core_maths",
+]
 # Forwarded to `parlance`, which then implements traits from `bytemuck` on its types.
 bytemuck = ["fontique/bytemuck", "parlance/bytemuck", "parley_engine/bytemuck"]
 # Enable support for system font backends.
@@ -39,6 +45,8 @@ parlance = { workspace = true }
 parley_engine = { workspace = true }
 core_maths = { version = "0.1.1", optional = true }
 hashbrown = { workspace = true }
+hypher = { workspace = true }
+skrifa = { workspace = true }
 
 [dev-dependencies]
 parlance = { workspace = true, features = ["bytemuck"] }

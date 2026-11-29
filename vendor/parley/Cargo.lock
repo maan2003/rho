@@ -1606,6 +1606,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2745,6 +2751,7 @@ dependencies = [
  "core_maths",
  "fontique",
  "hashbrown",
+ "hypher",
  "icu_properties",
  "icu_segmenter",
  "linebender_resource_handle",
@@ -2753,6 +2760,7 @@ dependencies = [
  "parley_dev",
  "parley_engine",
  "peniko",
+ "skrifa 0.49.0",
  "smallvec",
 ]
 

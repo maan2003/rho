@@ -508,6 +508,15 @@ fn build_into_layout<B: Brush>(
         );
     }
 
+    // After shaping, so that each hyphen is in the font of the letter before it.
+    crate::layout::hyphenation::hyphenation_points(
+        text,
+        &lcx.style_table,
+        &lcx.char_style_indices,
+        &layout.data.shaped_text,
+        &mut layout.data.hyphenation_points,
+    );
+
     // After shaping, so that the metrics of fonts used for shaping can be reused.
     crate::layout::style_metrics::resolve_style_metrics(
         &lcx.rcx,
