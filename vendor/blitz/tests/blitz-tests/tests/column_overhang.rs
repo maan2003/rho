@@ -329,3 +329,75 @@ fn the_image_hangs_where_it_moves_to_as_the_words_change() {
     let starts = line_starts(&word_rects(&doc), 1);
     assert!(starts.iter().all(|&(_, x)| x == C + GAP), "{starts:?}");
 }
+
+/// Where every word, the image and the container show, and the container's
+/// column boxes.
+fn columns_shown(doc: &HtmlDocument) -> (Vec<Rect>, Rect, Rect, String) {
+    let mc = id(doc, "#mc");
+    let segments = doc
+        .get_node(mc)
+        .unwrap()
+        .element_data()
+        .unwrap()
+        .multicol
+        .as_deref();
+    (
+        word_rects(doc),
+        rect_of(doc, id(doc, "#img")),
+        rect_of(doc, mc),
+        format!("{:?}", segments.map(|columns| &columns.segments)),
+    )
+}
+
+#[test]
+fn laid_out_again_after_a_change_the_columns_are_those_of_a_new_layout() {
+    // A rho strip with an image hanging from its first column, laid out
+    // again after changes that leave most of the flow as it was: the image
+    // narrowed into its column and widened back, words streamed into the
+    // last paragraph, and the paragraph before the image edited. Each time,
+    // everything shows where a new document of the same content shows it.
+    let style = "max-height: 300px; --rho-column-strip: 0.5";
+    let body = |before: usize, width: u32, last: usize| {
+        format!(
+            "{}{}{}{}",
+            words(before),
+            image(width),
+            words(150),
+            words(last)
+        )
+    };
+    let mut doc = doc_laid_out(style, &body(14, 240, 40), true);
+    assert_hangs(&doc);
+    let span = |count: usize| "<span class=w></span> ".repeat(count);
+    let set_image = |doc: &mut HtmlDocument, width: u32| {
+        let img = id(doc, "#img");
+        let style = format!("width: {width}px; aspect-ratio: {width} / 100");
+        doc.mutate()
+            .set_attribute(img, blitz_dom::qual_name!("style"), &style);
+    };
+    let paragraph = |doc: &HtmlDocument, index: usize| doc.query_selector_all("p").unwrap()[index];
+    let check = |doc: &mut HtmlDocument, step: &str, expected: String| {
+        doc.resolve(0.0);
+        let new = doc_laid_out(style, &expected, false);
+        assert_eq!(columns_shown(doc), columns_shown(&new), "after {step}");
+    };
+
+    set_image(&mut doc, 180);
+    check(&mut doc, "narrowing the image", body(14, 180, 40));
+    set_image(&mut doc, 240);
+    check(&mut doc, "widening the image", body(14, 240, 40));
+    assert_hangs(&doc);
+    for last in 41..=46 {
+        let p = paragraph(&doc, 3);
+        doc.mutate().set_inner_html(p, &span(last));
+        check(
+            &mut doc,
+            &format!("streaming word {last}"),
+            body(14, 240, last),
+        );
+    }
+    let p = paragraph(&doc, 0);
+    doc.mutate().set_inner_html(p, &span(20));
+    check(&mut doc, "editing before the image", body(20, 240, 46));
+    assert_hangs(&doc);
+}

@@ -34,6 +34,9 @@ bitflags! {
         const IS_BUTTON = 1 << 3;
         /// Whether the node is a button-type input whose label always uses block layout
         const IS_BUTTON_INPUT = 1 << 4;
+        /// Whether the box's max block size is ignored, for a layout that measures how far
+        /// its content reaches past it
+        const IGNORES_MAX_BLOCK_SIZE = 1 << 5;
     }
 }
 
@@ -268,10 +271,14 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        self.size(taffy::Size {
+        let mut max_size = self.size(taffy::Size {
             width: convert::max_size(&position_styles.max_width),
             height: convert::max_size(&position_styles.max_height),
-        })
+        });
+        if self.flags.contains(StyleFlags::IGNORES_MAX_BLOCK_SIZE) {
+            max_size.height = taffy::style_helpers::TaffyAuto::AUTO;
+        }
+        max_size
     }
 
     #[inline]

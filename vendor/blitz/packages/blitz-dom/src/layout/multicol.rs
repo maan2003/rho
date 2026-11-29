@@ -100,7 +100,12 @@
 //!
 //! Relayout after a change inside the container lays out the single flow again
 //! (Taffy's caches keep unchanged children) and walks its boxes and line boxes
-//! once to find the breaks; spanners are laid out once, across a page.
+//! once to find the breaks; spanners are laid out once, across a page. A rho
+//! strip measures its content at its own width rather than laying it out
+//! there, so that the children keep their layouts at the column width, and
+//! their measures at the box's, from one relayout to the next. Where images
+//! hang, a further round lays out again only the boxes beside the floats; the
+//! rest of the flow keeps its layouts as it moves.
 //!
 //! Not supported: `column-rule`; `break-before/after/inside`, `orphans`,
 //! `widows` and `column-fill` from style (Stylo only has them for Gecko; the
@@ -446,18 +451,6 @@ fn same_exclusions(a: &[Exclusion], b: &[Exclusion]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.matches(b))
 }
 
-/// The top of the first exclusion in one of `a` and `b` and not the other:
-/// the flow is the same above it.
-fn first_moved(a: &[Exclusion], b: &[Exclusion]) -> f32 {
-    let unmatched = |of: &[Exclusion], in_: &[Exclusion]| {
-        (of.iter())
-            .filter(|e| !in_.iter().any(|o| o.matches(e)))
-            .map(|e| e.top)
-            .fold(f32::INFINITY, f32::min)
-    };
-    unmatched(a, b).min(unmatched(b, a))
-}
-
 impl LayoutPassState<'_> {
     pub(crate) fn multicol_params(&self, node_id: NodeId) -> Option<MulticolParams> {
         let node = &self.nodes[dom_node_id(node_id)];
@@ -628,32 +621,38 @@ impl LayoutPassState<'_> {
             .zip(max_height)
             .filter(|_| definite_height.is_none());
         if let Some((_, max)) = strip {
-            // Laid out in full whatever the run mode, as only a laid-out block
-            // knows how far its content reaches past its max height.
-            let mut block_inputs = inputs;
-            block_inputs.run_mode = RunMode::PerformLayout;
-            block_inputs.known_dimensions.width = outer_width;
-            let output = compute_block_layout(self, node_id, block_inputs, None);
-            let content = output
-                .scrollable_overflow_rect
-                .rect()
-                .bottom
-                .max(output.size.height);
+            // Measured rather than laid out: a layout at the box's width would
+            // replace the children's layouts at the column width, and every
+            // relayout would then lay all of them out again at both widths.
+            // The max height is ignored while measuring, as it would clamp the
+            // very height measured.
+            let mut measure_inputs = inputs;
+            measure_inputs.run_mode = RunMode::ComputeSize;
+            measure_inputs.axis = taffy::RequestedAxis::Both;
+            measure_inputs.known_dimensions.width = outer_width;
+            let outer_strip = self.measured_strip.replace(node_id);
+            let measured = compute_block_layout(self, node_id, measure_inputs, None);
+            self.measured_strip = outer_strip;
+            let content = measured.size.height;
             if content - pb_h <= max + EPS {
                 if std::env::var_os("BLITZ_MULTICOL_DEBUG").is_some()
                     && inputs.run_mode == RunMode::PerformLayout
                 {
                     eprintln!("multicol {node_id:?}: one column, height {content}");
                 }
-                if inputs.run_mode == RunMode::PerformLayout
-                    && let Some(el) = self.nodes[dom_id].element_data_mut()
-                {
+                if inputs.run_mode != RunMode::PerformLayout {
+                    let mut output = measured;
+                    output.size.height = content.min(max + pb_h);
+                    return output;
+                }
+                if let Some(el) = self.nodes[dom_id].element_data_mut() {
                     el.multicol = None;
                 }
-                return output;
+                let mut block_inputs = inputs;
+                block_inputs.known_dimensions.width = outer_width;
+                return compute_block_layout(self, node_id, block_inputs, None);
             }
         }
-
         let mut spanner_ids = self.spanning_children(dom_id);
         let overhang = params.overhang.filter(|_| cfg!(feature = "floats"));
         let widest = overhang.map(|ratio| ratio * column_width);
@@ -774,20 +773,29 @@ impl LayoutPassState<'_> {
             } else {
                 (Vec::new(), keep)
             };
+            // The boxes laid out beside the exclusions, whose layouts hold
+            // where they were, are laid out again in any further round. The
+            // rest of the flow keeps its cached layouts where it moves.
+            let beside = self.boxes_beside(dom_id, &exclusions);
             if !cannot_hang.is_empty() {
-                // The images kept in their column are narrower: the flow
-                // below the first of them moves.
-                let top = (cannot_hang.iter())
-                    .map(|&image| self.flow_rect(image, dom_id).top)
-                    .fold(f32::INFINITY, f32::min);
-                self.clear_flow_caches_below(dom_id, top);
+                // The images kept in their column are narrower. With floats
+                // of its own, the content below the first of them moves
+                // beside those floats.
+                if content_floats {
+                    let top = (cannot_hang.iter())
+                        .map(|&image| self.flow_rect(image, dom_id).top)
+                        .fold(f32::INFINITY, f32::min);
+                    self.clear_flow_caches_below(dom_id, top);
+                }
+                for &id in beside.iter().chain(&cannot_hang) {
+                    self.clear_caches_up_to(id, dom_id);
+                }
                 kept.extend(cannot_hang);
                 continue;
             }
             if same_exclusions(&wanted, &exclusions) {
                 // A box beside an exclusion is laid out beside it in this
                 // container's layout, not taken from a cache from before it.
-                let beside = self.boxes_beside(dom_id, &exclusions);
                 let laid_out_now: std::collections::HashSet<DomNodeId> =
                     laid_out.iter().copied().collect();
                 let stale: Vec<DomNodeId> = (beside.iter().copied())
@@ -810,12 +818,17 @@ impl LayoutPassState<'_> {
                         overhangs,
                     );
                 }
-                for id in stale {
+                for &id in &beside {
                     self.clear_caches_up_to(id, dom_id);
                 }
                 continue;
             }
-            self.clear_flow_caches_below(dom_id, first_moved(&wanted, &exclusions));
+            // So are the boxes beside where the exclusions move to, as far as
+            // this round tells.
+            let moved_beside = self.boxes_beside(dom_id, &wanted);
+            for &id in beside.iter().chain(&moved_beside) {
+                self.clear_caches_up_to(id, dom_id);
+            }
             exclusions = wanted;
         };
         if let Some(el) = self.nodes[dom_id].element_data_mut() {
