@@ -112,7 +112,10 @@ pub(crate) fn in_window(page: &Page, window: (f32, f32), last: bool, x: f32) -> 
 }
 
 /// Where `query` is in the page, smart-case: a query with a capital
-/// letter matches case, one without does not. A match is within a root.
+/// letter matches case, one without does not. A match is within a root,
+/// from the letter it starts in to the one its last letter starts, read
+/// off the text alone: a page's matches are counted and stepped through
+/// without laying out the roots they are in.
 pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     if query.is_empty() {
         return Vec::new();
@@ -120,28 +123,45 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     let exact = query.chars().any(char::is_uppercase);
     let mut found = Vec::new();
     for (root, text) in page.roots.iter().enumerate() {
-        for (start, _) in text.text.char_indices() {
-            let Some(length) = matches(&text.text[start..], query, exact) else {
-                continue;
-            };
+        for (start, length) in starts(text.text, query, exact) {
             let last = text.text[..start + length]
                 .char_indices()
                 .next_back()
                 .map_or(start, |(i, _)| i);
-            let (line, letter) = text.place(last);
-            let head = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start.max(start),
-            };
-            let (line, letter) = text.place(start);
-            let anchor = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start,
-            };
-            found.push(Selection { anchor, head });
+            found.push(Selection {
+                anchor: At {
+                    root,
+                    offset: start,
+                },
+                head: At { root, offset: last },
+            });
         }
     }
     found
+}
+
+/// Where `query` starts in `text`, and its length there in bytes, at
+/// every letter, so matches may overlap. A query that starts with an
+/// ASCII letter is looked for only where that byte is, which a long page
+/// needs (so `k` does not find the Kelvin sign, which lowers to it).
+fn starts<'t>(
+    text: &'t str,
+    query: &'t str,
+    exact: bool,
+) -> Box<dyn Iterator<Item = (usize, usize)> + 't> {
+    let at = move |start: usize| Some((start, matches(&text[start..], query, exact)?));
+    match query.as_bytes().first() {
+        Some(&first) if first.is_ascii() => Box::new(
+            text.bytes()
+                .enumerate()
+                .filter(move |&(_, byte)| match exact {
+                    true => byte == first,
+                    false => byte.eq_ignore_ascii_case(&first),
+                })
+                .filter_map(move |(start, _)| at(start)),
+        ),
+        _ => Box::new(text.char_indices().filter_map(move |(start, _)| at(start))),
+    }
 }
 
 /// The length in bytes of `query` at the start of `text`, if it is there.
@@ -399,6 +419,19 @@ mod tests {
         // Letters that change length in lower case.
         let page = Page::of(&[&[&["STRAßE straße"]]]);
         assert_eq!(find(&page, "straße").len(), 2);
+    }
+
+    #[test]
+    fn search_finds_overlapping_matches_in_ascii_and_other_text_alike() {
+        // An ASCII root is compared by bytes, one with `·` by letters.
+        let page = Page::of(&[&[&["aAa"], &["·aaa"]]]);
+        let found = find(&page, "aa");
+        let anchors: Vec<At> = found.iter().map(|found| found.anchor).collect();
+        assert_eq!(anchors, [at(0, 0), at(0, 1), at(1, 2), at(1, 3)]);
+        assert_eq!(found[1].head, at(0, 2));
+        assert_eq!(found[3].head, at(1, 4));
+        assert_eq!(find(&page, "aA").len(), 1);
+        assert_eq!(find(&page, "·a").len(), 1);
     }
 
     #[test]

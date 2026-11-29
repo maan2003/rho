@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use rho_gui_editor::{SpanStyle, StyledSpan, SyntaxHighlighter};
-use rho_terminal::protocol::TermCellFlags;
+use rho_terminal::protocol::{TermCellFlags, WireScreen};
 use rho_terminal::reading::{CellPaint, Reading};
 
 use crate::theme::TerminalColors;
@@ -34,9 +34,45 @@ impl SyntaxHighlighter for Painted {
     }
 }
 
+/// The copy of a screen, made away from the window's thread: it is the
+/// whole scrollback.
+pub(crate) struct ReaderCopy {
+    pub text: String,
+    /// Where the caret starts: the line that was at the top of the view.
+    pub at: usize,
+    lines: Vec<Vec<StyledSpan>>,
+}
+
+impl ReaderCopy {
+    /// Of `screen` as seen scrolled `offset` lines up.
+    pub(crate) fn of(screen: &WireScreen, offset: usize, colors: &TerminalColors) -> Self {
+        let reading = rho_terminal::reading::reading(screen, offset);
+        let lines = painted_lines(&reading, colors);
+        Self {
+            at: line_start(&reading.text, reading.row),
+            text: reading.text,
+            lines,
+        }
+    }
+
+    /// Its colours, for the editor.
+    pub(crate) fn painted(&mut self) -> Painted {
+        Painted {
+            lines: Rc::new(std::mem::take(&mut self.lines)),
+        }
+    }
+}
+
 /// Where each paint of `reading` runs, as spans within its lines. Runs
 /// in the default colours are left to the editor's own.
-pub(crate) fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
+#[cfg(test)]
+fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
+    Painted {
+        lines: Rc::new(painted_lines(reading, colors)),
+    }
+}
+
+fn painted_lines(reading: &Reading, colors: &TerminalColors) -> Vec<Vec<StyledSpan>> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(reading.text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
@@ -59,9 +95,7 @@ pub(crate) fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
     for line in &mut lines {
         line.sort_by_key(|span| span.range.start);
     }
-    Painted {
-        lines: Rc::new(lines),
-    }
+    lines
 }
 
 /// How a run paints in the editor, as the grid paints it: its colours
@@ -94,7 +128,7 @@ fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
 }
 
 /// Where the caret starts: at the start of line `row`.
-pub(crate) fn line_start(text: &str, row: usize) -> usize {
+fn line_start(text: &str, row: usize) -> usize {
     match row {
         0 => 0,
         row => text

@@ -315,16 +315,15 @@ impl<'a> Root<'a> {
     /// The line and letter `offset` is in: the letter that starts at or
     /// before it.
     pub fn place(&self, offset: usize) -> (usize, usize) {
+        // Both in text order: a search finds where each match is.
         let lines = self.lines();
         let line = lines
-            .iter()
-            .rposition(|line| line.letters[0].range.start <= offset)
-            .unwrap_or(0);
+            .partition_point(|line| line.letters[0].range.start <= offset)
+            .saturating_sub(1);
         let letters = &lines[line].letters;
         let letter = letters
-            .iter()
-            .rposition(|letter| letter.range.start <= offset)
-            .unwrap_or(0);
+            .partition_point(|letter| letter.range.start <= offset)
+            .saturating_sub(1);
         (line, letter)
     }
 

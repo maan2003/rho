@@ -68,4 +68,4 @@
 .agents-shell .note { color: var(--quiet); }
 .agents-shell .input { display: flex; }
 .agents-shell .shell-prompt { color: oklch(74.0% 0.130 145); white-space: pre; }
-.agents-shell .line-editor { flex: 1; color: var(--marked); caret-color: var(--title); }
+.agents-shell .line-editor { flex: 1; color: var(--reading-text); caret-color: var(--title); }
