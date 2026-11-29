@@ -340,8 +340,8 @@ pub struct Reader {
 /// quotes; without it `>` is not the reader's.
 pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
-    let registers = use_registers();
     let here = use_here();
+    let registers = use_registers();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();

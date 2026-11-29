@@ -18,7 +18,7 @@ use kurbo::{Affine, Point, Size, Vec2};
 use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
-    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
+    ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, StyledSpan, TextContext,
 };
 use rho_gui_frame::{Next, NextKey};
 
@@ -74,8 +74,8 @@ pub(crate) struct Core {
     /// The window's: whether `ctrl-v` asked for the next key to be typed
     /// as it is, or a key in `NOR` waits for the next.
     pub next_key: NextKey,
-    /// The screen colours the text itself (`TextEditor::set_highlighter`):
-    /// the look's slant leaves the highlighter alone.
+    /// The screen colours the text itself (`TextEditor::set_line_spans`):
+    /// the look's slant leaves its colours alone.
     own_highlighter: bool,
 }
 
@@ -146,9 +146,9 @@ impl Core {
         self.look = Some(look);
     }
 
-    pub(crate) fn set_highlighter(&mut self, highlighter: impl SyntaxHighlighter + 'static) {
+    pub(crate) fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
         self.own_highlighter = true;
-        self.editor.set_highlighter(highlighter);
+        self.editor.set_line_spans(spans);
     }
 
     /// Whether the element holds the DOM focus.
