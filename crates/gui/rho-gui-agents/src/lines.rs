@@ -120,7 +120,9 @@ pub trait Captions {
 /// The steps of `blocks`, at `now_ms` for what still runs.
 #[cfg(test)]
 pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> Vec<Step> {
-    Read::default().steps(blocks, now_ms, captions, Duration::MAX).0
+    Read::default()
+        .steps(blocks, now_ms, captions, Duration::MAX)
+        .0
 }
 
 /// The steps of the blocks read before, by the block: a block keeps its
@@ -624,7 +626,10 @@ mod tests {
         let blocks = [said("old"), said("middle"), said("new")];
         let mut read = Read::default();
         let words = |steps: &[Step]| -> Vec<String> {
-            steps.iter().map(|step| step.body.words().into_owned()).collect()
+            steps
+                .iter()
+                .map(|step| step.body.words().into_owned())
+                .collect()
         };
         let (steps, more) = read.steps(&blocks, 0, &Fixed, Duration::ZERO);
         assert_eq!((words(&steps), more), (vec!["new".to_owned()], true));

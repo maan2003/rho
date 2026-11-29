@@ -209,14 +209,17 @@ fn shown(
         )
     });
     // A mail's step may be among those not read yet.
-    let landing = (!partial).then(|| model.landing(scope)).flatten().and_then(|landing| {
-        let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
-        match steps::mail_block(blocks, mail) {
-            Some(block) => Some(lines::at_block(&steps, block)),
-            None if landing.reread == Reread::Read => Some(None),
-            None => None,
-        }
-    });
+    let landing = (!partial)
+        .then(|| model.landing(scope))
+        .flatten()
+        .and_then(|landing| {
+            let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
+            match steps::mail_block(blocks, mail) {
+                Some(block) => Some(lines::at_block(&steps, block)),
+                None if landing.reread == Reread::Read => Some(None),
+                None => None,
+            }
+        });
     let waiting = match view {
         None => {
             Some(away(names, hosts, lead).unwrap_or_else(|| "loading the transcript…".to_owned()))
@@ -289,7 +292,11 @@ fn rows(step: &Step) -> usize {
     let body = match &step.body {
         lines::Body::Text(text) => lines(text),
         lines::Body::Call { tool, .. } => match &**tool {
-            UiBlock::Tool(tool) => tool.output.as_deref().or(tool.error.as_deref()).map_or(0, lines),
+            UiBlock::Tool(tool) => tool
+                .output
+                .as_deref()
+                .or(tool.error.as_deref())
+                .map_or(0, lines),
             _ => 0,
         },
     };
@@ -702,12 +709,7 @@ impl PartialEq for Run {
 
 /// A run of steps; `before` is the step before the run.
 #[component]
-fn StepRun(
-    steps: Run,
-    before: Option<Kind>,
-    reader: Reading,
-    lead: Option<AgentId>,
-) -> Element {
+fn StepRun(steps: Run, before: Option<Kind>, reader: Reading, lead: Option<AgentId>) -> Element {
     let steps = &steps.0;
     rsx! {
         for (at, step) in steps.iter().enumerate() {
@@ -943,7 +945,10 @@ mod tests {
         let again = runs(&steps, &first);
         assert_eq!(again.len(), 3);
         assert_eq!(again[0].key, 0, "the oldest, read in before the rest");
-        assert!(!Rc::ptr_eq(&first[0].steps, &again[1].steps), "a step changed in it");
+        assert!(
+            !Rc::ptr_eq(&first[0].steps, &again[1].steps),
+            "a step changed in it"
+        );
         assert!(!Rc::ptr_eq(&first[1].steps, &again[2].steps), "it grew");
         assert_eq!(again[2].steps.len(), 4);
         let unchanged = runs(&steps, &again);
@@ -963,7 +968,10 @@ mod tests {
             "older steps came before it"
         );
         assert_eq!(
-            filled.iter().flat_map(|run| run.steps.iter().cloned()).collect::<Vec<_>>(),
+            filled
+                .iter()
+                .flat_map(|run| run.steps.iter().cloned())
+                .collect::<Vec<_>>(),
             all
         );
     }

@@ -66,7 +66,10 @@ impl Places {
 }
 
 /// The regions still in the document.
-fn in_document<'r>(doc: &BaseDocument, regions: &'r [(String, NodeId)]) -> Vec<&'r (String, NodeId)> {
+fn in_document<'r>(
+    doc: &BaseDocument,
+    regions: &'r [(String, NodeId)],
+) -> Vec<&'r (String, NodeId)> {
     regions
         .iter()
         .filter(|(_, node)| {

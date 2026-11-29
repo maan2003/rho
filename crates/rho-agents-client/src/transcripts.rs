@@ -308,9 +308,7 @@ impl Transcripts {
             return FrameSummary::nothing();
         }
         let old = self.views.remove(&scope);
-        let drawn = old
-            .as_ref()
-            .is_some_and(|old| old.drawn || self.whole(old));
+        let drawn = old.as_ref().is_some_and(|old| old.drawn || self.whole(old));
         let old = old.map(|view| view.state.blocks).unwrap_or_default();
         let mut view = View::new(lead, agents);
         view.drawn = drawn;
@@ -745,7 +743,10 @@ mod tests {
         transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
         transcripts.show(workset(), lead, vec![lead, helper]);
         assert_eq!(lines(&transcripts, &workset()), ["plan", "review"]);
-        assert!(!transcripts.read_through(&workset()), "the helper is not open");
+        assert!(
+            !transcripts.read_through(&workset()),
+            "the helper is not open"
+        );
         transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
         assert_eq!(
             lines(&transcripts, &workset()),

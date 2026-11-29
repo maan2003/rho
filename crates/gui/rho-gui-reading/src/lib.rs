@@ -1307,9 +1307,9 @@ impl Reader {
                     Some(listed) if !query.is_empty() => {
                         let cursor = match state.sought {
                             Some(index) => Some((index, None, true)),
-                            None => began
-                                .as_ref()
-                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from, false))),
+                            None => began.as_ref().and_then(|kept| {
+                                Some((listed.index(&kept.head.region)?, from, false))
+                            }),
                         };
                         seek(&page, listed.as_ref(), &found, &query, cursor, backward)
                     }
@@ -1377,7 +1377,11 @@ impl Reader {
                 let mut next = selection;
                 match &listed {
                     Some(listed) => {
-                        let query = state.search.clone().map(|(query, _)| query).unwrap_or_default();
+                        let query = state
+                            .search
+                            .clone()
+                            .map(|(query, _)| query)
+                            .unwrap_or_default();
                         let mut cursor = match state.sought {
                             Some(index) => Some((index, None, true)),
                             None => state.selection.as_ref().and_then(|kept| {
@@ -1410,8 +1414,8 @@ impl Reader {
                     }
                     None => {
                         for _ in 0..count {
-                            next = motion::next_match(&found, next.map(|s| s.start()), back)
-                                .or(next);
+                            next =
+                                motion::next_match(&found, next.map(|s| s.start()), back).or(next);
                         }
                     }
                 }
@@ -1436,7 +1440,12 @@ impl Reader {
                 if let Some(selection) = selection
                     && let Some(text) = self.registers.peek().write(
                         register,
-                        vec![yanked(&page, listed.as_deref(), selection, anchor_off.as_ref())],
+                        vec![yanked(
+                            &page,
+                            listed.as_deref(),
+                            selection,
+                            anchor_off.as_ref(),
+                        )],
                         true,
                     )
                     && let Some(clipboard) = clipboard
@@ -1710,9 +1719,7 @@ fn reaches(act: &Act, state: &State, listed: &dyn Listed) -> Option<usize> {
             listed.index(key)
         }
         Act::Back(left) => listed.index(&left.selection.as_ref()?.head.region),
-        Act::Restore { .. } => {
-            listed.index(&state.before_search.clone().flatten()?.head.region)
-        }
+        Act::Restore { .. } => listed.index(&state.before_search.clone().flatten()?.head.region),
         Act::Search { .. }
         | Act::Commit
         | Act::Next { .. }
@@ -1756,7 +1763,10 @@ fn yanked(
         return text;
     };
     let between = |range: std::ops::Range<usize>| {
-        range.map(|at| listed.text(at)).collect::<Vec<_>>().join("\n")
+        range
+            .map(|at| listed.text(at))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     match off.before {
         true => format!("{}\n{text}", between(anchor..first)),
@@ -2179,12 +2189,12 @@ fn oklch([l, c, h]: [f32; 3]) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use blitz_dom::Document as _;
     use blitz_traits::shell::{ColorScheme, Viewport};
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
-
-    use std::cell::RefCell;
 
     use super::page::Page;
     use super::{
@@ -2301,7 +2311,10 @@ mod tests {
     fn a_region_whose_page_lacks_the_match_is_passed() {
         let listed = regions_of(&TEXTS);
         let page = mounted(&["b", "a", "a"], 2);
-        assert_eq!(sought(&page, &listed, "x", Some((2, None, true)), false), Some(Err(5)));
+        assert_eq!(
+            sought(&page, &listed, "x", Some((2, None, true)), false),
+            Some(Err(5))
+        );
     }
 
     /// `y` of a selection whose anchor's region left the page: the model's
