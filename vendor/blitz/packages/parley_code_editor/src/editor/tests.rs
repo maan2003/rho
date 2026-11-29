@@ -946,6 +946,58 @@ fn a_caret_before_a_coloured_letter_is_in_its_colour() {
     assert_eq!(caret(0), RED);
 }
 
+/// The blend modes of the layers a block caret on `ab` pushes, each with
+/// whether a glyph run is drawn in it, with `caret_text` as given
+fn caret_layers(caret_text: Color) -> Vec<(Option<peniko::BlendMode>, bool)> {
+    let (mut editor, mut cx) = editor("ab");
+    editor.set_caret_shape(crate::CaretShape::Block);
+    editor.set_theme(crate::Theme {
+        caret_text,
+        ..editor.theme().clone()
+    });
+    editor.handle_input(&mut cx, EditorInput::Focus(true));
+    editor.select(&mut cx, 0, 0);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    // Each layer pushed, `None` for a clip, and whether glyphs were drawn
+    // in it before it was popped
+    let mut layers = Vec::new();
+    let mut open = Vec::new();
+    for command in &scene.commands {
+        match command {
+            RenderCommand::PushLayer(layer) => open.push((Some(layer.blend), false)),
+            RenderCommand::PushClipLayer(_) => open.push((None, false)),
+            RenderCommand::GlyphRun(_) => {
+                if let Some(layer) = open.last_mut() {
+                    layer.1 = true;
+                }
+            }
+            RenderCommand::PopLayer => layers.extend(open.pop()),
+            _ => {}
+        }
+    }
+    layers
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn a_transparent_caret_text_cuts_the_letter_out_of_the_block() {
+    let dest_out = Some(peniko::BlendMode::from(peniko::Compose::DestOut));
+    let cut = caret_layers(Color::TRANSPARENT);
+    assert!(
+        cut.contains(&(dest_out, true)),
+        "the letter drawn in a cut: {cut:?}"
+    );
+    // An opaque one draws the letter in it, clipped to the block, and cuts
+    // nothing
+    let drawn = caret_layers(Color::WHITE);
+    assert!(drawn.contains(&(None, true)), "the letter drawn: {drawn:?}");
+    assert!(
+        !drawn.iter().any(|(blend, _)| *blend == dest_out),
+        "nothing cut: {drawn:?}"
+    );
+}
+
 #[test]
 fn replace_edits_every_range_in_one_undo_step() {
     let (mut editor, mut cx) = editor("one two\nthree");
