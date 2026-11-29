@@ -182,13 +182,12 @@ enum Motion {
     LineEnd,
     /// `gs`, `^`.
     FirstLetter,
-    /// `gg`: line `count` (the first without one), at the same column.
-    Top(Option<usize>),
+    /// `gg` and `ge`: a line counted from 1, the last when there are
+    /// fewer, at the same column.
+    Row(usize),
     /// `G`: the first letter that is not a space of a line counted from
     /// 1, or of the last, as rho-gui's `G` (vim's) went.
     Line(Option<usize>),
-    /// `ge`: the last letter.
-    Bottom,
     /// `}` (`forward`) and `{`: the blank line after or before the
     /// paragraph, as vim's go.
     Paragraph {
@@ -476,8 +475,10 @@ fn act_with(
     if let Some(waiting) = waiting {
         let letter = character.and_then(|c| c.chars().next());
         return Some(match (waiting, character, letter) {
-            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Top(counted), 1),
-            (Pending::Goto, Some("e"), _) => Act::Move(Motion::Bottom, 1),
+            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Row(counted.unwrap_or(1)), 1),
+            (Pending::Goto, Some("e"), _) => {
+                Act::Move(Motion::Row(counted.unwrap_or(usize::MAX)), 1)
+            }
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
@@ -2084,7 +2085,7 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::LineStart => point(m::text_line(text, head).0),
         Motion::LineEnd => point(m::line_end(text, head)),
         Motion::FirstLetter => point(m::first_letter(text, head)),
-        Motion::Top(line) => point(m::line_at_column(text, head, line.unwrap_or(1))),
+        Motion::Row(line) => point(m::line_at_column(text, head, line)),
         Motion::Line(line) => {
             // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);
@@ -2095,7 +2096,6 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             };
             start.and_then(|start| point(m::first_letter(text, start)))
         }
-        Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Matching => point(m::matching_bracket(text, head)?),
         Motion::NextObject { object, forward } => m::next_object(text, selection, object, forward),
         Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),
