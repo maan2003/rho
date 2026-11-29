@@ -12,6 +12,7 @@
 //! mail is the chat system's: this one reads the `Signal<Mailbox>` it
 //! publishes, for what the work is called and what its mail said.
 
+mod accounts;
 mod asks;
 mod lines;
 mod model;
@@ -167,6 +168,7 @@ impl System for Agents {
         let mut commands = worksets::commands();
         commands.extend(shell::commands(frame, self.model));
         commands.extend(tools::commands(frame, self.model));
+        commands.push(accounts::command(frame, self.model));
         commands.extend(steer::commands(frame, self.model));
         commands.extend(asks::commands(frame, self.model));
         commands

@@ -15351,6 +15351,7 @@ dependencies = [
  "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-reading",
+ "rho-rpc",
  "rho-shell-view",
  "rho-terminal",
  "tokio",

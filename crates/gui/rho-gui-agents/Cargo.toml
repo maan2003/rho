@@ -29,3 +29,6 @@ rho-shell-view = { workspace = true, features = ["client"] }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
+
+[dev-dependencies]
+rho-rpc.workspace = true
