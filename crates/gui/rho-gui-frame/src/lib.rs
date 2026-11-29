@@ -58,7 +58,7 @@ pub use frame::{
     DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,
 };
 pub use keys::{Keyed, Mode};
-pub use prompt::{Answer, Prompt, Shape};
+pub use prompt::{Answer, Prompt, Shape, Takes};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;

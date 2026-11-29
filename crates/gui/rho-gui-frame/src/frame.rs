@@ -18,7 +18,7 @@ use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
-use crate::prompt::{Answer, Prompt, Shape};
+use crate::prompt::{Answer, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, SearchPoint, System};
 use crate::{Address, Mode, Theme, place, ranking};
@@ -1052,6 +1052,7 @@ impl Frame {
                     .and_then(|pick| pick.argument);
                 frame.run(command, Via::Commands, argument);
             })
+            .chooses_row()
             .line(line),
         );
     }
@@ -1094,7 +1095,7 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = if open.prompt.completes_last_word {
+                    open.line = if open.prompt.takes == Takes::LastWord {
                         let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
                         format!("{}{} ", &open.line[..kept], answer.text)
                     } else {

@@ -64,6 +64,7 @@ impl Frame {
         let answers = open.clone();
         let typed = open.clone();
         let chosen = open.clone();
+        let searched = open.clone();
         let cancelled = open;
         self.ask(
             Prompt::new(
@@ -91,6 +92,8 @@ impl Frame {
                     }
                 },
             )
+            .chooses_row()
+            .searching(move || searched.borrow().searching.is_some())
             .on_typed(move |frame, line| search(frame, &typed, line))
             .on_cancel(move |_| {
                 if let Some(searching) = cancelled.borrow_mut().searching.take() {
