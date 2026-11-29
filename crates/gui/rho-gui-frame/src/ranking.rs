@@ -470,4 +470,232 @@ mod tests {
         let recent = ranked(&["open terminal"], &[]);
         assert_eq!(first(&recent, "terminal").0, "open terminal");
     }
+
+    /// `kill` stops the agent before it cancels a request, even when the
+    /// cancel was run last: the weight is the intent.
+    #[test]
+    fn kill_means_stop_before_cancel() {
+        let commands = ranked(&["cancel agent request"], &[]);
+        assert_eq!(
+            names(&commands, "kill"),
+            ["stop agent", "cancel agent request"]
+        );
+    }
+
+    #[test]
+    fn interrupting_words_mean_cancel() {
+        let commands = ranked(&[], &[]);
+        for word in ["abort", "interrupt", "abo", "inter"] {
+            assert_eq!(first(&commands, word).0, "cancel agent request", "{word}");
+        }
+    }
+
+    /// A name begun beats an alias that is a whole word: `stop` is the
+    /// agent's stop, not the alias on cancel.
+    #[test]
+    fn a_name_begun_beats_an_alias_said_outright() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(
+            names(&commands, "stop"),
+            ["stop agent", "cancel agent request"]
+        );
+        assert_eq!(names(&commands, "sto")[0], "stop agent");
+        assert_eq!(first(&commands, "qu").0, "quit");
+        assert_eq!(first(&commands, "q").0, "quit");
+    }
+
+    #[test]
+    fn model_means_the_agents_runtime_then_the_projects() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(
+            names(&commands, "model"),
+            ["set agent runtime", "set project runtime"]
+        );
+        assert_eq!(
+            names(&commands, "runtime")[..2],
+            ["set agent runtime", "set project runtime"]
+        );
+        // The name, begun, is still the name.
+        assert_eq!(
+            names(&commands, "set proj"),
+            ["set project place", "set project runtime"]
+        );
+        assert_eq!(names(&commands, "set ag")[0], "set agent runtime");
+    }
+
+    #[test]
+    fn clearing_words_mean_reset_agent_cache() {
+        let commands = ranked(&[], &[]);
+        for word in ["clear", "flush", "clear cache", "cache"] {
+            assert_eq!(first(&commands, word).0, "reset agent cache", "{word}");
+        }
+    }
+
+    #[test]
+    fn short_and_web_words_find_their_commands() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(
+            names(&commands, "term")[..2],
+            ["open terminal", "new terminal"]
+        );
+        for word in ["url", "web", "go"] {
+            assert_eq!(first(&commands, word).0, "open page", "{word}");
+        }
+        for word in ["title", "subject", "rename"] {
+            assert_eq!(first(&commands, word).0, "rename thread", "{word}");
+        }
+    }
+
+    /// The starts of a name's words, in order, find it before a name the
+    /// words only touch inside.
+    #[test]
+    fn word_starts_in_order_beat_words_inside() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(first(&commands, "ag run").0, "set agent runtime");
+        assert_eq!(first(&commands, "re ca").0, "reset agent cache");
+        // Abbreviated, `ren` still names `rename` before its argument when
+        // nothing else fits the line.
+        assert_eq!(
+            first(&commands, "ren Fix clock"),
+            ("rename thread", Some("Fix clock".into()))
+        );
+        assert!(names(&commands, "zzz").is_empty());
+    }
+
+    #[test]
+    fn an_argument_follows_the_words_that_name_the_command() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(
+            names(&commands, "model sol-medium"),
+            ["set agent runtime", "set project runtime"],
+            "both runtimes take it, the agent's first"
+        );
+        assert_eq!(first(&commands, "snooze 3h"), ("snooze", Some("3h".into())));
+        assert_eq!(
+            names(&commands, "open https://example.com/a?b=C"),
+            ["open page"],
+            "only a command that takes an address takes it"
+        );
+        assert_eq!(
+            first(&commands, "open https://example.com/a?b=C")
+                .1
+                .as_deref(),
+            Some("https://example.com/a?b=C")
+        );
+        assert_eq!(
+            names(&commands, "set project runtime sol-high"),
+            ["set project runtime"]
+        );
+        assert_eq!(
+            first(&commands, "bookmark Slack"),
+            ("bookmark page", Some("Slack".into()))
+        );
+        // A word that would name a place is a value to a command that
+        // takes one.
+        assert_eq!(
+            first(&commands, "rename clock"),
+            ("rename thread", Some("clock".into()))
+        );
+    }
+
+    /// Words that do not name a command outright are a search, never the
+    /// start of an argument; a command that takes nothing takes nothing.
+    #[test]
+    fn no_argument_without_a_command_that_takes_one() {
+        let commands = ranked(&[], &[]);
+        assert!(names(&commands, "stop agent now").is_empty());
+        assert!(names(&commands, "quit please").is_empty());
+        // `set` alone names none of the `set` commands.
+        assert!(
+            rank(&commands, "set sol-high")
+                .iter()
+                .all(|pick| pick.argument.is_none())
+        );
+        // The whole line naming the command is no argument.
+        assert_eq!(
+            first(&commands, "set project runtime"),
+            ("set project runtime", None)
+        );
+    }
+
+    /// The more of the line that names a command, the better it fits:
+    /// `remove bookmark Slack` is the removal, though `bookmark` alone
+    /// would be the page's.
+    #[test]
+    fn the_longest_naming_wins() {
+        let commands = ranked(&[], &[]);
+        assert_eq!(
+            first(&commands, "remove bookmark Slack"),
+            ("remove bookmark", Some("Slack".into()))
+        );
+    }
+
+    /// Nothing typed lists every command once: the ones run last, then
+    /// the rest by name.
+    #[test]
+    fn nothing_typed_lists_every_command_once_the_rest_by_name() {
+        let commands = ranked(&["stop agent", "quit"], &[]);
+        let all = names(&commands, "  ");
+        assert_eq!(all[..3], ["stop agent", "quit", "bookmark page"]);
+        assert_eq!(all.len(), catalogue().len(), "each once");
+        let mut rest = all[2..].to_vec();
+        rest.sort();
+        assert_eq!(rest, all[2..], "the rest by name");
+    }
+
+    /// Among equal reach and weight, what was run last comes first.
+    #[test]
+    fn recent_use_breaks_a_tie() {
+        assert_eq!(
+            names(&ranked(&[], &[]), "open"),
+            ["open page", "open shell", "open terminal"]
+        );
+        assert_eq!(
+            names(&ranked(&["open terminal"], &[]), "open")[..2],
+            ["open terminal", "open page"]
+        );
+    }
+
+    /// A whole-line command match (`rewind agent to here`) ranks strictly
+    /// ahead of a shorter command prefix with a leftover argument
+    /// (`rewind agent` + `to here`), while `rewind agent 3` still passes
+    /// `3` as its argument.
+    #[test]
+    fn whole_line_command_beats_shorter_prefix_with_argument() {
+        let commands: Vec<Ranked<'static>> = [
+            spelled!("rewind agent", "rewind" = 9, "undo turn" = 7; "turns"),
+            spelled!(
+                "rewind agent to here",
+                "rewind to here" = 9,
+                "rewind here" = 8,
+                "rewind to step" = 7
+            ),
+        ]
+        .into_iter()
+        .map(|spelling| Ranked {
+            spelling,
+            here: false,
+            recent: None,
+        })
+        .collect();
+        assert_eq!(
+            names(&commands, "rewind agent to here"),
+            ["rewind agent to here", "rewind agent"]
+        );
+        for line in ["rewind agent to here", "rewind to here", "rewind here"] {
+            assert_eq!(
+                first(&commands, line),
+                ("rewind agent to here", None),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            first(&commands, "rewind agent 3"),
+            ("rewind agent", Some("3".into()))
+        );
+        assert_eq!(
+            names(&commands, "rewind agent"),
+            ["rewind agent", "rewind agent to here"]
+        );
+    }
 }

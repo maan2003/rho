@@ -287,6 +287,55 @@ mod tests {
         assert!(is_cold(ten + SignedDuration::from_millis(1)));
     }
 
+    /// A record without the desk, or with an address this build cannot
+    /// read, still has the desk, at the oldest end; with no input ever
+    /// recorded, the return is cold.
+    #[test]
+    fn the_desk_is_always_among_the_places() {
+        let db = RhoDb::in_memory();
+        let now = Timestamp::now();
+        write(
+            &db,
+            &["note:n", "not an address", "thread:a/1"],
+            Some(now - SignedDuration::from_mins(1)),
+        );
+        assert_eq!(
+            load(&db, desk(), now, |_| true),
+            vec![address("note:n"), address("thread:a/1"), desk()]
+        );
+        let db = RhoDb::in_memory();
+        write(&db, &["note:n", "thread:a/1"], None);
+        assert_eq!(
+            load(&db, desk(), now, |_| true),
+            vec![desk(), address("note:n"), address("thread:a/1")]
+        );
+    }
+
+    /// Typing and running commands are written apart from the places:
+    /// neither moves the order.
+    #[test]
+    fn input_and_commands_are_written_independently_of_the_places() {
+        let db = RhoDb::in_memory();
+        let at: Timestamp = "2026-11-20T12:09:59.999Z".parse().unwrap();
+        let writer = Writer::spawn(db.clone());
+        writer.write(Write::Input(at));
+        writer.write(Write::Commands(vec!["stop agent".into(), "quit".into()]));
+        drop(writer);
+        // The thread finishes the queue once the sender is gone, perhaps
+        // in two commits.
+        let (input, commands) = loop {
+            if let Some(input) = last_input(&db)
+                && !ran(&db).is_empty()
+            {
+                break (input, ran(&db));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(input, at);
+        assert_eq!(commands, ["stop agent", "quit"]);
+        assert!(saved(&db).is_none(), "typing did not move the order");
+    }
+
     /// A device with nothing kept opens on `first`.
     #[test]
     fn nothing_kept_opens_first() {
