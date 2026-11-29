@@ -185,12 +185,6 @@ async fn agents_terminal_and_shell_share_workset_process() {
 /// A native runtime the fake endpoint answers, for `new_agent`.
 const RUNTIME: &str = r#"{"kind": "native", "model": "sol", "effort": "medium"}"#;
 
-/// A fresh name for each message the user posts.
-fn client_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 /// A new isolated workset whose creation code is `code`, with `RUNTIME`
 /// defined: its id, its directory, and the agents the code made.
 async fn create(
@@ -209,17 +203,10 @@ async fn create(
     let agents = pool.db().read().workset(id).unwrap().agents;
     assert_eq!(evaluated.agent, agents.first().copied());
     if let Some(text) = message {
-        pool.post_user(
-            client_id(),
-            None,
-            None,
-            agents.clone(),
-            vec![rho_agent_types::ContentPart::Text {
-                text: text.to_owned(),
-            }],
-        )
-        .await
-        .unwrap();
+        let [agent] = agents[..] else {
+            panic!("a message for one agent, not {agents:?}")
+        };
+        pool.tell_agent(agent, None, text.to_owned()).await.unwrap();
     }
     let workset = pool.worksets().open_workset(id).await.unwrap();
     (id, workset, agents)
@@ -456,17 +443,9 @@ async fn streaming_crash() {
         1,
         "load replayed interrupted execution"
     );
-    pool.post_user(
-        client_id(),
-        None,
-        None,
-        vec![id],
-        vec![rho_agent_types::ContentPart::Text {
-            text: "inspect fresh globals".into(),
-        }],
-    )
-    .await
-    .unwrap();
+    pool.tell_agent(id, None, "inspect fresh globals".into())
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         while !workset.root().join("recovered").exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
