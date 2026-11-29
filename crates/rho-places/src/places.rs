@@ -53,6 +53,8 @@ pub struct Said {
 pub struct Waits {
     pub rank: usize,
     pub card: Card,
+    /// The card's words, as of its rank ([`Card::label`]).
+    pub label: String,
 }
 
 impl Place {
@@ -69,7 +71,7 @@ impl Place {
                         .said
                         .waits
                         .as_ref()
-                        .is_some_and(|waits| matches!(waits.card.kind, CardKind::Stop(_)))
+                        .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
             }
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
@@ -175,7 +177,7 @@ impl<'a> Choice<'a> {
 /// waits in it, that its host is away while it works, or its status.
 fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
     match (&said.waits, &said.away, &found.thread) {
-        (Some(waits), _, _) => waits.card.label.as_str(),
+        (Some(waits), _, _) => waits.label.as_str(),
         (
             None,
             Some(away),
@@ -555,7 +557,7 @@ impl Listing {
         self.said = now;
         let mut dealt = HashSet::with_capacity(cards.len());
         for (rank, card) in cards.iter().enumerate() {
-            let Some(&index) = self.at.get(&card.address) else {
+            let Some(&index) = self.at.get(card.address()) else {
                 continue;
             };
             // A place's first card is the one that waits in it.
@@ -563,17 +565,18 @@ impl Listing {
                 continue;
             }
             let row = &mut self.rows[index];
-            let same = row
-                .place
-                .said
-                .waits
-                .as_ref()
-                .is_some_and(|waits| waits.rank == rank && waits.card == *card);
+            // A row says the card's words and kind at its rank; the
+            // card's priority and time of rank move every rank.
+            let label = card.label();
+            let same = row.place.said.waits.as_ref().is_some_and(|waits| {
+                waits.rank == rank && waits.label == label && waits.card.kind() == card.kind()
+            });
             if !same {
                 row.tell(|was| {
                     was.waits = Some(Waits {
                         rank,
                         card: card.clone(),
+                        label,
                     })
                 });
             }
@@ -803,8 +806,38 @@ impl Strength {
 
 #[cfg(test)]
 mod tests {
+    use rho_dealer::Claim;
+    use rho_dealer::curve::Curve;
+
     use super::*;
     use crate::SearchPoint;
+
+    /// A card at `address` whose words are `words`, as `asks · 1h` or
+    /// `asks`: `waits` is a card that waits, any other word one that stops.
+    fn saying(address: &Address, title: &str, project: &str, words: &str) -> Card {
+        let ranked_at = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
+        let (word, age) = words.split_once(" · ").unwrap_or((words, "0h"));
+        let (count, unit) = age.split_at(age.len() - 1);
+        let hours: i64 = count.parse().unwrap();
+        let hours = if unit == "d" { hours * 24 } else { hours };
+        let kind = match word {
+            "waits" => CardKind::Waits,
+            word => CardKind::Stop(Box::leak(word.to_owned().into_boxed_str())),
+        };
+        let since = ranked_at - jiff::SignedDuration::from_hours(hours);
+        let mut claim = Claim::new(
+            address.clone(),
+            Curve::Waiting {
+                head_start: 1.0,
+                since,
+            },
+            kind,
+            "",
+        );
+        claim.title = title.into();
+        claim.context = project.into();
+        Card::new(Rc::new(claim), 1., ranked_at)
+    }
 
     fn thread(
         title: &str,
@@ -829,17 +862,8 @@ mod tests {
             said: Said {
                 waits: card.map(|words| Waits {
                     rank: 0,
-                    card: Card {
-                        address,
-                        title: title.into(),
-                        context: project.into(),
-                        label: words.into(),
-                        kind: CardKind::Other,
-                        priority: 1.,
-                        cursor: "".into(),
-                        seen: Default::default(),
-                        skipped: false,
-                    },
+                    label: words.into(),
+                    card: saying(&address, title, project, words),
                 }),
                 visit,
                 visited_ms: visit.map(|rank| 100 - rank as u64),
@@ -861,9 +885,14 @@ mod tests {
             .map(|(index, mut place)| {
                 let address = Address::new("thread", format!("{index:03}"));
                 Rc::make_mut(&mut place.found).address = address.clone();
-                if let Some(mut waits) = place.said.waits.take() {
-                    waits.card.address = address.clone();
-                    cards.push(waits.card);
+                if let Some(waits) = place.said.waits.take() {
+                    let found = &place.found;
+                    cards.push(saying(
+                        &address,
+                        &found.title,
+                        &found.description,
+                        &waits.label,
+                    ));
                 }
                 said.insert(address, place.said);
                 place.found
@@ -893,9 +922,8 @@ mod tests {
         })
     }
 
-    fn card(address: &str, label: &str) -> Card {
-        let place = thread("", address, None, false, Some(label));
-        place.said.waits.unwrap().card
+    fn card(address: &str, words: &str) -> Card {
+        saying(&Address::new("thread", address), "", address, words)
     }
 
     /// A place listed again at its address is found by the words it says
@@ -1086,6 +1114,45 @@ mod tests {
         );
     }
 
+    /// A card ranked again with the same words leaves its row as it was;
+    /// one whose age reads on is said anew.
+    #[test]
+    fn a_card_ranked_again_touches_its_row_only_when_its_words_move() {
+        let mut listing = listed(vec![thread("Clock", "wave@lab", None, false, None)]);
+        let base = jiff::Timestamp::UNIX_EPOCH;
+        let claim = Rc::new(Claim::new(
+            Address::new("thread", "000"),
+            Curve::Waiting {
+                head_start: 1.0,
+                since: base - jiff::SignedDuration::from_hours(1),
+            },
+            CardKind::Stop("asks"),
+            "",
+        ));
+        let ranked = |minutes: i64, priority: f64| {
+            let at = base + jiff::SignedDuration::from_mins(minutes);
+            Card::new(Rc::clone(&claim), priority, at)
+        };
+        let first = ranked(0, 1.);
+        let again = |minutes: i64| ranked(minutes, 2.);
+        listing.say(HashMap::new(), &[first.clone()]);
+        let named = Rc::clone(&listing.rows[0].named);
+        listing.say(HashMap::new(), &[again(1)]);
+        assert!(
+            Rc::ptr_eq(&named, &listing.rows[0].named),
+            "the words did not move"
+        );
+        listing.say(HashMap::new(), &[again(120)]);
+        assert_eq!(
+            listing.rows[0].place.said.waits.as_ref().unwrap().label,
+            "asks · 3.0h"
+        );
+        assert!(
+            !Rc::ptr_eq(&named, &listing.rows[0].named),
+            "the age read on"
+        );
+    }
+
     #[test]
     fn matching_marks_the_display_bytes_in_all_fields() {
         let listing = listed(vec![thread(
@@ -1095,9 +1162,9 @@ mod tests {
             false,
             Some("asks · 2h"),
         )]);
-        let rows = listing.rank("la 2h I clo lock");
+        let rows = listing.rank("la 2.0h I clo lock");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..10], vec![5..7]]);
+        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..12], vec![5..7]]);
     }
 
     #[test]
@@ -1411,7 +1478,7 @@ mod tests {
         let details: Vec<&str> = (0..3)
             .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
-        assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
+        assert_eq!(details, ["lab away", "Docs pass", "waits · 2.0h"]);
     }
 
     #[test]

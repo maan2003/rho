@@ -594,8 +594,8 @@ mod tests {
                 .deal()
                 .cards
                 .iter()
-                .find(|card| card.address == self.address(thread))
-                .map_or(Seen::Whole, |card| card.seen);
+                .find(|card| *card.address() == self.address(thread))
+                .map_or(Seen::Whole, |card| card.seen());
             self.done_through(thread, seen)
         }
 
@@ -655,7 +655,10 @@ mod tests {
                 name: "lab",
                 names: &names,
             };
-            let claims = claims(&host, &self.marks, None, local_answers);
+            let claims: Vec<_> = claims(&host, &self.marks, None, local_answers)
+                .into_iter()
+                .map(std::rc::Rc::new)
+                .collect();
             rank(
                 &Sources {
                     claims: &claims,
@@ -671,7 +674,7 @@ mod tests {
             self.deal()
                 .cards
                 .iter()
-                .map(|card| format!("{} · {}", card.heading(), card.label))
+                .map(|card| format!("{} · {}", card.heading(), card.label()))
                 .collect::<Vec<_>>()
                 .join("\n")
         }
@@ -683,8 +686,8 @@ mod tests {
                 .deal()
                 .cards
                 .into_iter()
-                .find(|card| card.address == address)?;
-            Some(answered(&self.chat, thread, card.seen)?.message)
+                .find(|card| *card.address() == address)?;
+            Some(answered(&self.chat, thread, card.seen())?.message)
         }
 
         fn priority(&self, thread: MessageId) -> Option<f64> {
@@ -692,14 +695,14 @@ mod tests {
             self.deal()
                 .cards
                 .into_iter()
-                .find(|card| card.address == address)
+                .find(|card| *card.address() == address)
                 .map(|card| card.priority)
         }
     }
 
     /// The oldest unread mail, which the card waits from.
     fn unread_from(card: &Card) -> MessageId {
-        let (mail, _) = card.cursor.split_once('/').expect("a thread cursor");
+        let (mail, _) = card.cursor().split_once('/').expect("a thread cursor");
         MessageId(ChatSeq(mail.parse().unwrap()))
     }
 
@@ -827,7 +830,7 @@ mod tests {
         };
         assert_eq!(w.deal_with([saw(first, second)]).cards, []);
         assert_eq!(
-            w.deal_with([saw(first, first)]).cards[0].kind,
+            w.deal_with([saw(first, first)]).cards[0].kind(),
             CardKind::Stop("failed"),
             "the stop came after what the reply saw"
         );
@@ -879,9 +882,9 @@ mod tests {
         let card = hand
             .cards
             .iter()
-            .find(|card| card.address == w.address(a))
+            .find(|card| *card.address() == w.address(a))
             .unwrap();
-        assert_eq!(card.label, "waits · 6.0d");
+        assert_eq!(card.label(), "waits · 6.0d");
         assert_eq!(unread_from(card), result);
         w.writes_to(a);
         assert_eq!(w.hand(), "rho › b · waits · 6.0d");
@@ -936,7 +939,7 @@ mod tests {
         assert_eq!(
             hand.cards
                 .iter()
-                .map(|card| card.address.clone())
+                .map(|card| card.address().clone())
                 .collect::<Vec<_>>(),
             [new_ask, old_result, new_result, old_ask, stop].map(|thread| w.address(thread)),
         );
@@ -1000,7 +1003,7 @@ mod tests {
         let mut w = world();
         let a = w.agent("a");
         let ask = w.asks(a);
-        let original = w.deal().cards[0].cursor.clone();
+        let original = w.deal().cards[0].cursor().to_owned();
         w.pass(mins(7));
         w.record(ChatEvent::Revised {
             message: ask,
@@ -1010,8 +1013,8 @@ mod tests {
             }],
         });
         let hand = w.deal();
-        assert_eq!(hand.cards[0].cursor, original);
-        assert_eq!(hand.cards[0].label, "waits · 7m");
+        assert_eq!(hand.cards[0].cursor(), original);
+        assert_eq!(hand.cards[0].label(), "waits · 7m");
         assert_eq!(unread_from(&hand.cards[0]), ask);
     }
 
@@ -1038,7 +1041,7 @@ mod tests {
         };
         assert_eq!(unread_from(card), ask);
         assert_ne!(unread_from(card), older);
-        assert_eq!(card.label, "waits · now", "age is the revision's");
+        assert_eq!(card.label(), "waits · now", "age is the revision's");
         w.done(a);
         assert_eq!(w.hand(), "");
         w.answers(a, ask);
@@ -1084,8 +1087,8 @@ mod tests {
         let [card] = hand.cards.as_slice() else {
             panic!("{:?}", hand.cards)
         };
-        assert_eq!(card.kind, CardKind::Stop("failed"));
-        assert_eq!(card.label, "failed · now");
+        assert_eq!(card.kind(), CardKind::Stop("failed"));
+        assert_eq!(card.label(), "failed · now");
         assert_eq!(unread_from(card), failure);
     }
 
@@ -1152,7 +1155,7 @@ mod tests {
         let reply = w.sends(a, false);
         let trigger = w.sends_under(a, Some(reply), true);
         let hand = w.deal();
-        assert_eq!(hand.cards[0].address, w.address(reply));
+        assert_eq!(*hand.cards[0].address(), w.address(reply));
         assert_eq!(unread_from(&hand.cards[0]), trigger);
         w.done(a);
         assert_eq!(w.deal().cards.len(), 1);
@@ -1187,7 +1190,7 @@ mod tests {
         assert_eq!(w.hand(), "");
         w.asks(child);
         let hand = w.deal();
-        assert_eq!(hand.cards[0].address, w.address(child));
+        assert_eq!(*hand.cards[0].address(), w.address(child));
         assert_eq!(w.hand(), "rho › child · waits · now");
     }
 
@@ -1223,7 +1226,7 @@ mod tests {
         let second = w.stop(thread, Stop::Failed);
         let dealt = w.deal().cards.remove(0);
         assert_eq!(unread_from(&dealt), first);
-        assert_eq!(dealt.seen, Seen::Topic(second.0.0));
+        assert_eq!(dealt.seen(), Seen::Topic(second.0.0));
 
         w.done(thread);
         assert_eq!(w.hand(), "", "the stop was in view too");
@@ -1242,7 +1245,7 @@ mod tests {
         let third = w.asks(thread);
         let next = w.deal().cards.remove(0);
         assert_eq!(
-            (unread_from(&next), next.label.as_str()),
+            (unread_from(&next), next.label().as_str()),
             (third, "waits · now")
         );
     }
@@ -1284,14 +1287,14 @@ mod tests {
         });
         let edited = w.deal().cards.remove(0);
         assert_eq!(unread_from(&edited), first);
-        assert_eq!(edited.seen, Seen::Topic(edit.0.0));
-        assert_eq!(edited.cursor, format!("{}/{}", first.0.0, second.0.0));
+        assert_eq!(edited.seen(), Seen::Topic(edit.0.0));
+        assert_eq!(edited.cursor(), format!("{}/{}", first.0.0, second.0.0));
 
-        w.done_through(thread, dealt.seen);
+        w.done_through(thread, dealt.seen());
         let next = w.deal().cards.remove(0);
         assert_eq!(unread_from(&next), second);
-        assert_eq!(next.label, "waits · 7m");
-        w.done_through(thread, next.seen);
+        assert_eq!(next.label(), "waits · 7m");
+        w.done_through(thread, next.seen());
         assert_eq!(w.hand(), "", "the live card saw the edit");
     }
 
@@ -1311,7 +1314,7 @@ mod tests {
 
         let card = &w.deal().cards[0];
         assert_eq!(unread_from(card), next);
-        assert_eq!(card.label, "waits · 3m");
+        assert_eq!(card.label(), "waits · 3m");
         w.answers(a, next);
         assert_eq!(w.hand(), "", "the reply came after the newest ask too");
     }
@@ -1325,7 +1328,7 @@ mod tests {
         w.stop(a, Stop::Failed);
         let deal = w.deal();
         let card = &deal.cards[0];
-        assert_eq!(card.label, "waits · 2m");
+        assert_eq!(card.label(), "waits · 2m");
         assert_eq!(unread_from(card), ask);
         w.mute(a);
         assert_eq!(w.hand(), "");

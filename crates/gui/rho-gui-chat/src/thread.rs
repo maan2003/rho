@@ -1107,8 +1107,8 @@ fn markers(
         let hand = dealt.0.read();
         hand.cards
             .iter()
-            .find(|card| card.address == address)
-            .map(|card| card.kind)
+            .find(|card| *card.address() == address)
+            .map(|card| card.kind())
     });
     match kind {
         Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
