@@ -15,7 +15,7 @@ use pointer::{
     handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };
 pub(crate) use queue::EventQueue;
-pub(crate) use wheel::WheelGesture;
+pub(crate) use wheel::{ColumnSnap, WheelGesture};
 
 use wheel::handle_wheel;
 

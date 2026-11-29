@@ -1001,7 +1001,13 @@ impl<Rend: ShellRenderer> View<Rend> {
             WindowEvent::MouseWheel { delta, phase, source, .. } => {
                 let blitz_delta = match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => BlitzWheelDelta::Lines(x as f64, y as f64),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => BlitzWheelDelta::Pixels(pos.x, pos.y),
+                    // winit gives pixel deltas in physical pixels; the document
+                    // scrolls in CSS pixels, so a swipe moves the page as far
+                    // as the fingers moved on any scale.
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        let scale = self.doc.inner().viewport().scale_f64();
+                        BlitzWheelDelta::Pixels(pos.x / scale, pos.y / scale)
+                    }
                     _ =>  {
                         #[cfg(feature = "tracing")]
                         tracing::error!("unsupported MouseScrollDelta variant: {delta:?}");

@@ -18,11 +18,16 @@ const MARK: Color = Color::from_rgb8(1, 2, 3);
 /// A box from x = 100 to 300, 50px high, scrolling sideways over 600px of
 /// content, with marks 12px outside its edges.
 fn doc(marks: &str) -> HtmlDocument {
+    doc_holding(marks, "<div style='width: 600px; height: 50px'></div>")
+}
+
+/// The box of [`doc`], holding `content`.
+fn doc_holding(marks: &str, content: &str) -> HtmlDocument {
     let html = format!(
         "<!DOCTYPE html><html><body style='margin: 0'>\
          <div id=s style='margin-left: 100px; width: 200px; height: 50px; overflow-x: auto; \
          overflow-y: hidden; scrollbar-color: rgb(1, 2, 3) transparent; {marks}'>\
-         <div style='width: 600px; height: 50px'></div></div></body></html>"
+         {content}</div></body></html>"
     );
     let mut doc = HtmlDocument::from_html(
         &html,
@@ -76,6 +81,18 @@ fn a_mark_shows_on_each_side_that_the_content_goes_on_past() {
     assert_eq!(marks(&mut doc, 200.0), [(84.0, 88.0), (312.0, 316.0)]);
     // At the end (600 - 200): the left only.
     assert_eq!(marks(&mut doc, 400.0), [(84.0, 88.0)]);
+}
+
+/// The property is inherited, but only a scroll container scrolls: a box
+/// inside it whose content goes past its own edge, as an image hanging
+/// into the next column of rho's strip does, shows no mark.
+#[test]
+fn a_box_overflowing_inside_the_container_shows_no_mark() {
+    let mut doc = doc_holding(
+        "--rho-scroll-marks: 12px",
+        "<div style='width: 100px'><div style='width: 180px; height: 50px'></div></div>",
+    );
+    assert_eq!(marks(&mut doc, 0.0), []);
 }
 
 #[test]

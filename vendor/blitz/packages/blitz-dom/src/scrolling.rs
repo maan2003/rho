@@ -277,7 +277,7 @@ impl BaseDocument {
         };
 
         if self.should_scroll_smoothly(target, request.behavior) {
-            self.start_scroll_animation(target, end);
+            self.start_scroll_animation(target, end, Self::SMOOTH_SCROLL_DURATION_MS);
             return end != current;
         }
 
@@ -525,8 +525,9 @@ impl BaseDocument {
             source: ScrollSource::User,
             behavior: ScrollBehavior::Instant,
             // A user-initiated scroll aborts any smooth scroll in progress, so that the
-            // two do not fight over the scroll offset for the rest of the animation.
-            interrupt_animation: true,
+            // two do not fight over the scroll offset for the rest of the animation. A wheel
+            // event that moves nothing, such as the one that ends a trackpad gesture, does not.
+            interrupt_animation: scroll_x != 0.0 || scroll_y != 0.0,
         })
     }
 
@@ -578,9 +579,15 @@ impl BaseDocument {
         }
     }
 
-    /// Start a smooth (animated) scroll towards the given absolute scroll offset. The
-    /// animation is advanced each frame in [`BaseDocument::resolve_scroll_animation`].
-    fn start_scroll_animation(&mut self, target: ScrollTarget, end: Point<f64>) {
+    /// Start a smooth (animated) scroll towards the given absolute scroll offset, taking
+    /// `duration` milliseconds. The animation is advanced each frame in
+    /// [`BaseDocument::resolve_scroll_animation`].
+    pub(crate) fn start_scroll_animation(
+        &mut self,
+        target: ScrollTarget,
+        end: Point<f64>,
+        duration: f64,
+    ) {
         let start = self.scroll_state(target, true).0;
 
         let start_time = SystemTime::now()
@@ -593,7 +600,7 @@ impl BaseDocument {
             start,
             end,
             start_time,
-            duration: Self::SMOOTH_SCROLL_DURATION_MS,
+            duration,
         });
 
         // Ensure the frame loop runs so the animation is driven to completion.

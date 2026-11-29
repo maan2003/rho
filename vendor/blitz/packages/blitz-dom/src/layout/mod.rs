@@ -91,10 +91,9 @@ pub(crate) fn resolve_calc_value(calc: CalcHandle, parent_size: f32) -> f32 {
 /// paginated layout — and delegates everything else to Blitz).
 pub struct LayoutPassState<'doc> {
     doc: &'doc mut BaseDocument,
-    /// While the flow of a multicol container with spanners is laid out: the
-    /// container and the width of a page of its columns, across which its
-    /// spanners are laid out (see `layout::multicol`).
-    pub(crate) multicol_spanners: Option<(DomNodeId, f32)>,
+    /// While the flow of a multicol container is laid out: the container, its
+    /// spanners and its hanging images (see `layout::multicol`).
+    pub(crate) multicol_flow: Option<multicol::FlowInLayout>,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -142,7 +141,7 @@ impl<'doc> LayoutPassState<'doc> {
                 doc.root_layout_wm(id)
             }),
             doc,
-            multicol_spanners: None,
+            multicol_flow: None,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -225,6 +224,7 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        self.note_laid_out(node_id, &inputs);
         #[cfg(feature = "writing-mode")]
         {
             self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
@@ -741,6 +741,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        let inputs = self.hanging_image_inputs(node_id, inputs);
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })
@@ -843,7 +844,7 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         // §6.1), so the column's floats do not reach it.
         let (inputs, block_ctx) = match self.spanner_inputs(node_id, inputs) {
             Some(inputs) => (inputs, None),
-            None => (inputs, block_ctx),
+            None => (self.hanging_image_inputs(node_id, inputs), block_ctx),
         };
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)

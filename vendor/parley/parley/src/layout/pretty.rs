@@ -13,8 +13,10 @@
 //! The line breaker follows the plan (see `BreakLines::break_next`): it ends a line at the plan's
 //! break instead of at the last opportunity that fits. Where a word is wider than the line, the line
 //! breaker breaks it as it would without a plan, and ends the line holding its end at the plan's
-//! next break. A line the caller narrows (beside a float) is broken greedily, and the lines after
-//! it are planned again.
+//! next break. Lines can each have their own width, as TeX's `\parshape` gives them: the caller
+//! says how wide the lines it knows of will be (beside a float, say; see
+//! `BreakLines::set_next_line_max_advances`), and the plan is made again from the line where the
+//! widths differ from those it was made for.
 //!
 //! The work is linear in the text: a line can only start at an opportunity less than a line's width
 //! back, so each opportunity is weighed against the few that fit on a line before it.
@@ -31,7 +33,7 @@ use crate::layout::{Layout, LayoutItemKind, Run};
 use crate::style::Brush;
 
 /// A line's cost is `(SLACK_SCALE × room left / width)²`: a line 10% short costs 100.
-const SLACK_SCALE: f64 = 100.0;
+pub(crate) const SLACK_SCALE: f64 = 100.0;
 /// The cost of ending a line with a hyphen.
 const HYPHEN_COST: f64 = 150.0;
 /// The extra cost of a hyphen on the line after a hyphen.
@@ -43,9 +45,9 @@ const LAST_LINE_HYPHEN_COST: f64 = 1.0e7;
 /// A paragraph's last line is short if it fills less than this part of its width.
 pub(crate) const SHORT_LAST_LINE: f64 = 0.25;
 /// The cost of an empty last line, falling to nothing as it fills up to [`SHORT_LAST_LINE`].
-const SHORT_LAST_LINE_COST: f64 = 600.0;
+pub(crate) const SHORT_LAST_LINE_COST: f64 = 600.0;
 /// The extra cost of a short last line holding one word (or the end of one) alone.
-const LAST_WORD_ALONE_COST: f64 = 600.0;
+pub(crate) const LAST_WORD_ALONE_COST: f64 = 600.0;
 /// The cost of a line wider than its width, which the plan only holds where a word is wider than
 /// the line.
 const OVERFULL_COST: f64 = 1.0e9;
@@ -68,11 +70,49 @@ pub(crate) struct PlannedBreak {
     pub(crate) kind: BreakKind,
 }
 
+/// How far apart two line widths can be and still be the same width, in layout units.
+pub(crate) const WIDTH_TOLERANCE: f32 = 0.05;
+
+/// The max advances of lines, from a line on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LineWidths {
+    /// The first lines' max advances, ending with one unlike `rest`.
+    lines: Vec<f32>,
+    /// The max advance of every line after them.
+    rest: f32,
+}
+
+impl LineWidths {
+    /// Lines `lines` wide at first and `rest` wide after them.
+    pub(crate) fn new(lines: impl IntoIterator<Item = f32>, rest: f32) -> Self {
+        let mut lines: Vec<f32> = lines.into_iter().collect();
+        while lines
+            .last()
+            .is_some_and(|&last| (last - rest).abs() <= WIDTH_TOLERANCE)
+        {
+            lines.pop();
+        }
+        Self { lines, rest }
+    }
+
+    /// The max advance of line `line`.
+    fn get(&self, line: usize) -> f32 {
+        self.lines.get(line).copied().unwrap_or(self.rest)
+    }
+
+    /// Whether the lines from `line` on are as wide as `other`'s.
+    fn agree_from(&self, line: usize, other: &Self) -> bool {
+        let count = self.lines.len().saturating_sub(line).max(other.lines.len());
+        (self.rest - other.rest).abs() <= WIDTH_TOLERANCE
+            && (0..count).all(|i| (self.get(line + i) - other.get(i)).abs() <= WIDTH_TOLERANCE)
+    }
+}
+
 /// The breaks chosen for a layout's lines, from a line start on.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
-    /// The line width the lines were planned for (the layout's max advance).
-    pub(crate) width: f32,
+    /// The max advances the lines were planned in.
+    widths: LineWidths,
     /// The breaks, in order. Each starts a line.
     breaks: Vec<PlannedBreak>,
 }
@@ -96,17 +136,25 @@ impl Plan {
     ///
     /// Where the line breaker has left the plan (to break a word wider than the line), its line
     /// ends at the next planned break, which puts it back on the plan.
-    pub(crate) fn next_break(&self, cluster: u32) -> Option<PlannedBreak> {
-        let next = self.breaks.partition_point(|b| b.cluster <= cluster);
-        self.breaks.get(next).copied()
+    ///
+    /// `None` too if the line starting at `cluster` is to be as wide as `widths` say and the plan
+    /// made it another width: the plan no longer holds.
+    pub(crate) fn next_break(
+        &self,
+        cluster: u32,
+        widths: &LineWidths,
+    ) -> Option<Option<PlannedBreak>> {
+        let line = self.breaks.partition_point(|b| b.cluster <= cluster);
+        self.widths
+            .agree_from(line, widths)
+            .then(|| self.breaks.get(line).copied())
     }
 
-    /// Plans the lines of `layout` from `start` on, in lines `width` wide.
-    pub(crate) fn new<B: Brush>(layout: &Layout<B>, start: PlanStart, width: f32) -> Self {
+    /// Plans the lines of `layout` from `start` on, in lines `widths` wide.
+    pub(crate) fn new<B: Brush>(layout: &Layout<B>, start: PlanStart, widths: LineWidths) -> Self {
         let candidates = candidates(layout, start);
         let data = &layout.data;
         let indents = Indents {
-            width: f64::from(width),
             first: f64::from(start.indent),
             soft: f64::from(
                 data.indent_options
@@ -120,13 +168,20 @@ impl Plan {
         let mut breaks = Vec::new();
         let mut nodes = Vec::new();
         let mut segment_start = 0;
-        let mut first_width = indents.width - indents.first;
+        let mut first_indent = indents.first;
         for (index, candidate) in candidates.iter().enumerate() {
             if matches!(candidate.kind, Kind::Forced | Kind::End) {
+                // Lines are counted only as far as their widths differ.
+                let first_line = breaks.len().min(widths.lines.len());
+                let width = |line: usize, first: bool| {
+                    let indent = if first { first_indent } else { indents.soft };
+                    f64::from(widths.get(line)) - indent
+                };
                 choose(
                     &candidates[segment_start..=index],
-                    first_width,
-                    indents.width - indents.soft,
+                    first_line,
+                    widths.lines.len(),
+                    width,
                     &mut nodes,
                     &mut breaks,
                 );
@@ -137,16 +192,15 @@ impl Plan {
                     });
                 }
                 segment_start = index;
-                first_width = indents.width - indents.forced;
+                first_indent = indents.forced;
             }
         }
-        Self { width, breaks }
+        Self { widths, breaks }
     }
 }
 
-/// The widths lines are planned in, less their indents.
+/// The indents of lines: the first planned, those after a soft break and those after a forced one.
 struct Indents {
-    width: f64,
     first: f64,
     soft: f64,
     forced: f64,
@@ -236,7 +290,11 @@ fn candidates<B: Brush>(layout: &Layout<B>, start: PlanStart) -> Vec<Candidate> 
                 while points.get(point).is_some_and(|p| p.char_index < char_start) {
                     point += 1;
                 }
-                if first_cluster.is_soft_wrap_opportunity_before() {
+                // A line never starts with a space: where a space can be broken before (after an
+                // inline box), a line starting there would only be a space wider than one
+                // starting after it.
+                if first_cluster.is_soft_wrap_opportunity_before() && whitespace == Whitespace::None
+                {
                     candidates.push(Candidate {
                         kind: Kind::Soft,
                         cluster: atom_cluster,
@@ -278,7 +336,8 @@ fn candidates<B: Brush>(layout: &Layout<B>, start: PlanStart) -> Vec<Candidate> 
     candidates
 }
 
-/// A way to start a line at a candidate: the best way found to break the text before it.
+/// A way to start a line at a candidate: the best way found to break the text before it into a
+/// number of lines.
 #[derive(Copy, Clone, Debug)]
 struct Node {
     /// The candidate, as an index into the segment.
@@ -287,35 +346,44 @@ struct Node {
     cost: f64,
     /// The node starting the line before, as an index into the nodes.
     prev: usize,
+    /// The line starting here, counted only up to the first line of the widths' rest: lines past
+    /// it are all as wide, so the way to break the text before does not matter to the lines after.
+    line: usize,
     /// The width of the line starting here.
     width: f64,
 }
 
 /// Chooses the breaks of `segment`, which starts with a start or forced break and ends with the
-/// next forced break or the end, and pushes them onto `breaks`. Its first line is `first_width`
-/// wide and the others `width`.
+/// next forced break or the end, and pushes them onto `breaks`. Its first line is line
+/// `first_line`, and line `line` is `width(line, first)` wide, the same for every line from
+/// `last_counted` on.
 fn choose(
     segment: &[Candidate],
-    first_width: f64,
-    width: f64,
+    first_line: usize,
+    last_counted: usize,
+    width: impl Fn(usize, bool) -> f64,
     nodes: &mut Vec<Node>,
     breaks: &mut Vec<PlannedBreak>,
 ) {
+    let next_line = |line: usize| (line + 1).min(last_counted);
     nodes.clear();
     nodes.push(Node {
         candidate: 0,
         cost: 0.0,
         prev: usize::MAX,
-        width: first_width,
+        line: first_line,
+        width: width(first_line, true),
     });
     // Nodes before `active` start lines that are too wide to end at the candidates still to come,
     // as lines only get wider.
     let mut active = 0;
+    // The best way to end a line at the candidate for each line after it: (line, cost, node).
+    let mut best: Vec<(usize, f64, usize)> = Vec::new();
     let (last, inner) = segment[1..].split_last().expect("a segment ends");
     for (index, candidate) in inner.iter().enumerate() {
         let index = index + 1;
         let hyphen = matches!(candidate.kind, Kind::Hyphen(_));
-        let mut best: Option<(f64, usize)> = None;
+        best.clear();
         let mut dropped = None;
         for (node_index, node) in nodes.iter().enumerate().skip(active) {
             let from = &segment[node.candidate];
@@ -340,27 +408,34 @@ fn choose(
                     cost += CONSECUTIVE_HYPHEN_COST;
                 }
             }
-            if best.is_none_or(|(best, _)| cost < best) {
-                best = Some((cost, node_index));
+            let line = next_line(node.line);
+            match best.iter_mut().find(|(l, _, _)| *l == line) {
+                Some(entry) if cost < entry.1 => *entry = (line, cost, node_index),
+                Some(_) => {}
+                None => best.push((line, cost, node_index)),
             }
         }
-        if best.is_none() && active == nodes.len() {
+        if best.is_empty() && active == nodes.len() {
             // Nothing fits: a word is wider than the line. It overflows from the latest start.
-            best = dropped.map(|node| (nodes[node].cost + OVERFULL_COST, node));
+            if let Some(node) = dropped {
+                let line = next_line(nodes[node].line);
+                best.push((line, nodes[node].cost + OVERFULL_COST, node));
+            }
         }
-        if let Some((cost, prev)) = best {
+        for &(line, cost, prev) in &best {
             nodes.push(Node {
                 candidate: index,
                 cost,
                 prev,
-                width,
+                line,
+                width: width(line, false),
             });
         }
     }
 
     // The last line.
     let end = segment.len() - 1;
-    let mut best: Option<(f64, usize)> = None;
+    let mut chosen: Option<(f64, usize)> = None;
     for (node_index, node) in nodes.iter().enumerate().skip(active) {
         let from = &segment[node.candidate];
         let advance = last.end_x - from.x;
@@ -380,11 +455,11 @@ fn choose(
                 cost += LAST_WORD_ALONE_COST;
             }
         }
-        if best.is_none_or(|(best, _)| cost < best) {
-            best = Some((cost, node_index));
+        if chosen.is_none_or(|(best, _)| cost < best) {
+            chosen = Some((cost, node_index));
         }
     }
-    let Some((_, mut node)) = best else {
+    let Some((_, mut node)) = chosen else {
         debug_assert!(end == 0, "the start node is always there");
         return;
     };

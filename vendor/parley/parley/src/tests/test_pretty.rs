@@ -4,6 +4,7 @@
 //! Tests for optimal line breaking (`TextWrapStyle::Pretty`) and hyphenation.
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::utils::{
@@ -13,7 +14,7 @@ use super::utils::{
 use crate::layout::hyphenation::{MIN_LETTERS_AFTER, MIN_LETTERS_BEFORE};
 use crate::{
     FontContext, FontFamily, Hyphens, Layout, LayoutContext, OverflowWrap, StyleProperty,
-    TextWrapStyle,
+    TextWrapStyle, YieldData,
 };
 
 struct Env {
@@ -46,6 +47,17 @@ impl Env {
         style: TextWrapStyle,
         properties: &[StyleProperty<'static, ColorBrush>],
     ) -> Layout<ColorBrush> {
+        let mut layout = self.build(text, style, properties);
+        layout.break_all_lines(Some(width));
+        layout
+    }
+
+    fn build(
+        &mut self,
+        text: &str,
+        style: TextWrapStyle,
+        properties: &[StyleProperty<'static, ColorBrush>],
+    ) -> Layout<ColorBrush> {
         let mut builder = self.lcx.ranged_builder(&mut self.fcx, text, 1., false);
         builder.push_default(FontFamily::from(FONT_FAMILY_LIST));
         builder.push_default(StyleProperty::FontSize(16.));
@@ -55,9 +67,34 @@ impl Env {
         }
         let mut layout = builder.build(text);
         layout.set_text_wrap_style(style);
-        layout.break_all_lines(Some(width));
         layout
     }
+}
+
+/// Breaks `layout` into lines `widths` wide at first and `rest` wide after, as a caller narrowing
+/// lines beside a float does, telling the breaker the widths ahead if `ahead`.
+fn break_shaped(layout: &mut Layout<ColorBrush>, widths: &[f32], rest: f32, ahead: bool) {
+    let mut breaker = layout.break_lines();
+    let mut line = 0;
+    loop {
+        let state = breaker.state_mut();
+        state.set_layout_max_advance(rest);
+        state.set_line_max_advance(widths.get(line).copied().unwrap_or(rest));
+        if ahead {
+            breaker.set_next_line_max_advances(widths.get(line + 1..).unwrap_or_default());
+        }
+        match breaker.break_next() {
+            Some(YieldData::LineBreak(_)) => line += 1,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    breaker.finish();
+}
+
+/// The width of line `line` of lines `widths` wide at first and `rest` after.
+fn width_of(widths: &[f32], rest: f32, line: usize) -> f32 {
+    widths.get(line).copied().unwrap_or(rest)
 }
 
 /// The lines of `layout` as text, each hyphenated one ending in `-`.
@@ -360,5 +397,201 @@ fn a_word_wider_than_the_line_is_broken_and_the_lines_around_it_still_fit() {
             ],
         );
         assert_lines_hold(&layout, text, width);
+    }
+}
+
+#[test]
+fn the_widths_ahead_are_planned_for_without_being_told_again() {
+    // Told the widths once, at the paragraph's start, the breaker keeps to them line after line:
+    // the same lines as when told on every line.
+    let mut env = Env::new();
+    let rest = 400.;
+    let widths = [rest, rest - 120., rest - 120., rest - 120.];
+    let mut every_line = env.build(LONG, TextWrapStyle::Pretty, &[]);
+    break_shaped(&mut every_line, &widths, rest, true);
+
+    let mut once = env.build(LONG, TextWrapStyle::Pretty, &[]);
+    let mut breaker = once.break_lines();
+    breaker.set_next_line_max_advances(&widths[1..]);
+    let mut line = 0;
+    loop {
+        let state = breaker.state_mut();
+        state.set_layout_max_advance(rest);
+        state.set_line_max_advance(width_of(&widths, rest, line));
+        match breaker.break_next() {
+            Some(YieldData::LineBreak(_)) => line += 1,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    breaker.finish();
+    assert_eq!(lines(&once, LONG), lines(&every_line, LONG));
+}
+
+/// The advance of `text[start..end]` laid out alone on one line, less trailing whitespace.
+fn advance_of(env: &mut Env, text: &str, start: usize, end: usize) -> f64 {
+    let line = env.layout(
+        text[start..end].trim_end(),
+        f32::MAX,
+        TextWrapStyle::Auto,
+        Hyphens::Manual,
+    );
+    f64::from(line.lines().next().unwrap().metrics().advance)
+}
+
+/// The least cost the planner's costs give any breaking of `text` at its spaces into lines whose
+/// line `n` is `width(n)` wide, found by trying every breaking (dynamic programming over a line's
+/// end and the number of lines before it), measuring each line's text laid out alone. Without
+/// hyphens.
+fn least_shaped_cost(env: &mut Env, text: &str, width: impl Fn(usize) -> f32) -> f64 {
+    use crate::layout::pretty::{
+        LAST_WORD_ALONE_COST, SHORT_LAST_LINE, SHORT_LAST_LINE_COST, SLACK_SCALE,
+    };
+    let mut bounds: Vec<usize> = vec![0];
+    bounds.extend(text.match_indices(' ').map(|(i, _)| i + 1));
+    bounds.push(text.len());
+    let widest = (0..bounds.len()).map(&width).fold(0.0_f32, f32::max) as f64;
+    // best[end][lines]: the least cost of `lines` inner lines ending at bound `end`.
+    let mut best = vec![vec![f64::INFINITY; bounds.len()]; bounds.len()];
+    best[0][0] = 0.0;
+    let mut least = f64::INFINITY;
+    for start in 0..bounds.len() - 1 {
+        for end in start + 1..bounds.len() {
+            let advance = advance_of(env, text, bounds[start], bounds[end]);
+            if advance > widest + 0.1 {
+                break;
+            }
+            for lines in 0..bounds.len() - 1 {
+                let before = best[start][lines];
+                if before.is_infinite() {
+                    continue;
+                }
+                let line_width = f64::from(width(lines));
+                if advance > line_width + 0.1 {
+                    continue;
+                }
+                if end == bounds.len() - 1 {
+                    let mut cost = before;
+                    let fill = advance / line_width;
+                    if fill < SHORT_LAST_LINE {
+                        let short = (SHORT_LAST_LINE - fill) / SHORT_LAST_LINE;
+                        cost += SHORT_LAST_LINE_COST * short * short;
+                        if start > 0 && end == start + 1 {
+                            cost += LAST_WORD_ALONE_COST;
+                        }
+                    }
+                    least = least.min(cost);
+                } else {
+                    let slack = SLACK_SCALE * (line_width - advance) / line_width;
+                    let cost = before + slack * slack;
+                    let entry = &mut best[end][lines + 1];
+                    *entry = entry.min(cost);
+                }
+            }
+        }
+    }
+    least
+}
+
+/// The cost the planner's costs give the lines of `layout`, measured as [`least_shaped_cost`]
+/// measures them.
+fn shaped_cost(
+    env: &mut Env,
+    layout: &Layout<ColorBrush>,
+    text: &str,
+    width: impl Fn(usize) -> f32,
+) -> f64 {
+    let ranges: Vec<_> = layout.lines().map(|line| line.text_range()).collect();
+    let mut cost = 0.0;
+    for (index, range) in ranges.iter().enumerate() {
+        let advance = advance_of(env, text, range.start, range.end);
+        let line_width = f64::from(width(index));
+        if index + 1 < ranges.len() {
+            let slack = crate::layout::pretty::SLACK_SCALE * (line_width - advance) / line_width;
+            cost += slack * slack;
+        } else {
+            use crate::layout::pretty::{
+                LAST_WORD_ALONE_COST, SHORT_LAST_LINE, SHORT_LAST_LINE_COST,
+            };
+            let fill = advance / line_width;
+            if fill < SHORT_LAST_LINE {
+                let short = (SHORT_LAST_LINE - fill) / SHORT_LAST_LINE;
+                cost += SHORT_LAST_LINE_COST * short * short;
+                if index > 0 && !text[range.clone()].trim().contains(' ') {
+                    cost += LAST_WORD_ALONE_COST;
+                }
+            }
+        }
+    }
+    cost
+}
+
+#[test]
+fn lines_of_their_own_widths_are_broken_at_least_cost() {
+    // Measured independently of the planner, the lines it chooses cost the least any breaking
+    // does, where some lines are narrowed (as beside a float): lines planned in other widths, or
+    // planned again greedily, cost more.
+    let mut env = Env::new();
+    let mut differ = 0;
+    for rest in (300..480).step_by(29) {
+        let rest = rest as f32;
+        for narrowed in [0..4, 3..7] {
+            let width = |line: usize| {
+                if narrowed.contains(&line) {
+                    rest - 110.
+                } else {
+                    rest
+                }
+            };
+            let widths: Vec<f32> = (0..narrowed.end).map(width).collect();
+            let mut pretty = env.build(LONG, TextWrapStyle::Pretty, &[]);
+            break_shaped(&mut pretty, &widths, rest, true);
+            let got = shaped_cost(&mut env, &pretty, LONG, width);
+            let least = least_shaped_cost(&mut env, LONG, width);
+            assert!(
+                got <= least * 1.001 + 0.5,
+                "at {rest} narrowed in {narrowed:?}, the lines cost {got} and the least is {least}"
+            );
+            let mut uniform = env.build(LONG, TextWrapStyle::Pretty, &[]);
+            break_shaped(&mut uniform, &widths, rest, false);
+            if lines(&uniform, LONG) != lines(&pretty, LONG) {
+                differ += 1;
+            }
+        }
+    }
+    assert!(differ > 0, "telling the widths ahead never mattered");
+}
+
+#[test]
+fn lines_of_inline_boxes_start_at_a_box_not_at_the_space_before_it() {
+    // A box and a space can each be broken before, but a line starting with the space would be a
+    // space wider: a plan must not start lines there to fill them.
+    let mut env = Env::new();
+    let text = "\u{FFFC} ".repeat(40);
+    let text = text.trim_end();
+    let mut builder = env.lcx.ranged_builder(&mut env.fcx, text, 1., false);
+    builder.push_default(FontFamily::from(FONT_FAMILY_LIST));
+    builder.push_default(StyleProperty::FontSize(16.));
+    for (id, (index, _)) in text.match_indices('\u{FFFC}').enumerate() {
+        builder.push_inline_box(crate::InlineBox {
+            id: id as u64,
+            kind: crate::InlineBoxKind::InFlow,
+            index,
+            width: 30.,
+            height: 20.,
+            baseline: None,
+            vertical_align: crate::VerticalAlign::BASELINE,
+        });
+    }
+    let mut layout = builder.build(text);
+    layout.set_text_wrap_style(TextWrapStyle::Pretty);
+    layout.break_all_lines(Some(200.));
+    assert!(layout.len() > 3);
+    for line in layout.lines() {
+        assert!(
+            text[line.text_range()].starts_with('\u{FFFC}'),
+            "{:?}",
+            &text[line.text_range()]
+        );
     }
 }

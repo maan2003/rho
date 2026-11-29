@@ -13,7 +13,9 @@ use parlance::BidiLevel;
 use crate::inline_box::{LayoutInlineBox, inline_object_box_index};
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::hyphenation::{Hyphen, LineHyphen};
-use crate::layout::pretty::{BreakKind, Plan, PlanStart, PlannedBreak};
+use crate::layout::pretty::{
+    BreakKind, LineWidths, Plan, PlanStart, PlannedBreak, WIDTH_TOLERANCE,
+};
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::atom_hanging_advance;
@@ -918,7 +920,7 @@ impl BreakerState {
 /// How far past its planned width a line may reach and still follow the plan, in layout units.
 /// The plan sums advances in a different order to the line breaker, so a planned line that just
 /// fits can be a few ulps too wide.
-const PLAN_TOLERANCE: f32 = 0.05;
+const PLAN_TOLERANCE: f32 = WIDTH_TOLERANCE;
 
 /// How the line being broken ends.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -942,6 +944,9 @@ pub struct BreakLines<'a, B: Brush> {
     plan: Option<Plan>,
     /// How the current line ends.
     line_end: LineEnd,
+    /// The max advances of the lines after line `.1`, as the caller last gave them (see
+    /// [`Self::set_next_line_max_advances`]).
+    next_line_max_advances: (Vec<f32>, usize),
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -961,6 +966,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             done: false,
             plan: None,
             line_end: LineEnd::Undecided,
+            next_line_max_advances: (Vec::new(), 0),
         };
         this.reset_line();
         this
@@ -1075,6 +1081,31 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         if let Some(line) = self.lines.lines.last_mut() {
             line.metrics.inline_max_coord = line.metrics.inline_min_coord + advance;
         }
+    }
+
+    /// Sets the max advances of the lines after the current one, as far as the caller knows them;
+    /// the lines after those are [`layout_max_advance`](BreakerState::layout_max_advance) wide.
+    ///
+    /// A caller that narrows lines (beside floats) says here how wide the next ones will be, so
+    /// that [`TextWrapStyle::Pretty`] plans them in their own widths. The current line is
+    /// [`line_max_advance`](BreakerState::line_max_advance) wide whatever this says, and widths
+    /// that turn out otherwise are planned for again from the line where they differ.
+    pub fn set_next_line_max_advances(&mut self, advances: &[f32]) {
+        let (next, line) = &mut self.next_line_max_advances;
+        next.clear();
+        next.extend_from_slice(advances);
+        *line = self.lines.lines.len();
+    }
+
+    /// The max advances of the lines from the current one on.
+    fn line_widths(&self) -> LineWidths {
+        let (next, line) = &self.next_line_max_advances;
+        let after = self.lines.lines.len().saturating_sub(*line);
+        let next = next.get(after..).unwrap_or_default();
+        LineWidths::new(
+            core::iter::once(self.state.line_max_advance).chain(next.iter().copied()),
+            self.state.layout_max_advance,
+        )
     }
 
     /// Reverts the to an externally saved state.
@@ -1391,34 +1422,37 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     }
 
     /// Decides how the line starting now ends: at the break planned for it, planning the lines
-    /// from here on if there is no plan, or greedily.
+    /// from here on if there is no plan or the lines from here on are to be other widths than it
+    /// was made for, or greedily.
     ///
-    /// Lines are planned only for [`TextWrapStyle::Pretty`], and only at the layout's full width:
-    /// a line narrowed by the caller (beside a float, say) is broken greedily, and the lines after
-    /// it are planned again.
+    /// Lines are planned only for [`TextWrapStyle::Pretty`] in a layout of finite width.
     fn decide_line_end(&mut self, line_indent: f32) -> LineEnd {
         let width = self.state.layout_max_advance;
         if self.layout.data.text_wrap_style != TextWrapStyle::Pretty || width >= f32::MAX {
             return LineEnd::Greedy;
         }
-        if (self.state.line_max_advance - width).abs() > PLAN_TOLERANCE {
-            self.plan = None;
-            return LineEnd::Greedy;
-        }
+        let widths = self.line_widths();
         let cluster = self.state.cluster_idx;
-        let plan = match &mut self.plan {
-            Some(plan) if plan.width == width => plan,
-            plan => {
-                let start = PlanStart {
-                    item_idx: self.state.item_idx,
-                    cluster_idx: cluster,
-                    text_wrap_mode: self.state.line.text_wrap_mode,
-                    indent: line_indent,
-                };
-                plan.insert(Plan::new(self.layout, start, width))
-            }
+        if let Some(planned) = self
+            .plan
+            .as_ref()
+            .and_then(|p| p.next_break(cluster, &widths))
+        {
+            return LineEnd::Planned(planned);
+        }
+        let start = PlanStart {
+            item_idx: self.state.item_idx,
+            cluster_idx: cluster,
+            text_wrap_mode: self.state.line.text_wrap_mode,
+            indent: line_indent,
         };
-        LineEnd::Planned(plan.next_break(cluster))
+        let plan = self
+            .plan
+            .insert(Plan::new(self.layout, start, widths.clone()));
+        LineEnd::Planned(
+            plan.next_break(cluster, &widths)
+                .expect("a new plan holds for the widths it was made for"),
+        )
     }
 
     /// Computes the next line in the paragraph by character count.
