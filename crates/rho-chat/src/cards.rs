@@ -4,7 +4,7 @@
 //! A stop remains after its agent moves on, and no addressed result fades
 //! unread. Marks still belong to the user.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use rho_agent_types::{
@@ -102,6 +102,21 @@ pub fn claims(
         claims.push(claim);
     }
     claims
+}
+
+/// Every thread that can hold a card ([`is_head`]), found without
+/// looking at every message: each root, each project's threads, and each
+/// message with mail under it that is not a project.
+pub(crate) fn heads(chat: &HostChat) -> BTreeSet<MessageId> {
+    let mut heads = BTreeSet::new();
+    for &root in chat.children(None) {
+        heads.insert(root);
+        if chat.is_project(root) {
+            heads.extend(chat.children(Some(root)));
+        }
+    }
+    heads.extend(chat.parents().filter(|parent| !chat.is_project(*parent)));
+    heads
 }
 
 /// Whether `id` is a thread that can hold a card: a root, a project's

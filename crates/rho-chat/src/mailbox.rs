@@ -630,7 +630,11 @@ impl Mailbox {
                 names: &claimed.names,
             };
             // Each thread that may have moved; one named twice is made twice.
-            let mut dirty: Vec<MessageId> = chat.touched_since(kept.through).collect();
+            // Read from the start, that is every thread.
+            let mut dirty: Vec<MessageId> = match kept.through {
+                ChatSeq(0) => cards::heads(chat).into_iter().collect(),
+                through => chat.touched_since(through).collect(),
+            };
             dirty.extend(moved.remove(endpoint).into_iter().flatten());
             let replied = cards::local_replied(chat, self.outbox.settlements(*endpoint));
             dirty.extend(
@@ -647,15 +651,11 @@ impl Mailbox {
             kept.replied = replied;
             // A root's context, or whether it is a project, says where
             // every thread under it is and which are threads of their own.
-            let roots: Vec<MessageId> = match renamed {
-                true => kept
-                    .roots
-                    .keys()
-                    .copied()
-                    .chain(dirty.iter().copied())
-                    .collect(),
-                false => dirty.clone(),
-            };
+            let was_or_is_root = |id: &MessageId| chat.is_root(*id) || kept.roots.contains_key(id);
+            let mut roots: Vec<MessageId> = dirty.iter().copied().filter(was_or_is_root).collect();
+            if renamed {
+                roots.extend(kept.roots.keys());
+            }
             let mut under = Vec::new();
             for root in roots {
                 let now = chat
