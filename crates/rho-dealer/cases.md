@@ -87,6 +87,6 @@ the dealer makes of a source shaped like it.
 | X1 | One card per node |
 | X6 | Cards not skipped deal highest priority first, equal ones by address |
 | X2 | A skip sends the card behind every card not skipped, for 30 minutes, in memory only; skipped cards come round longest-skipped first, so each is dealt once before any repeats. The node's source moving voids the skip. Every deal takes the top card at that moment |
-| X3 | The hand changes by itself only at `next_change`: a snooze ending, a skip running out, a card's words saying another age |
+| X3 | The hand changes by itself only at `next_change`: a snooze ending, a skip running out. A card's words say its age as of the clock of the view that shows them (`Card::label_at`), so an age moving on is no change to the hand |
 | X4 | "In 1h" is an hour on any clock; "tomorrow" starts at the user's own midnight |
 | X5 | Ranking with a warm cache is ranking from scratch |

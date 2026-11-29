@@ -284,10 +284,11 @@ impl VelloCpuScenePainter {
         Some((pixmap, pixel_transform))
     }
 
-    /// Advance the image and pattern caches' frame counter and evict stale entries.
+    /// Advance the image, pattern and glyph caches' frame counter and evict stale entries.
     ///
     /// Should be called once per frame, after rendering.
     pub fn maintain(&mut self) {
+        self.resources.maintain();
         self.image_cache.maintain();
         self.frame += 1;
         let frame = self.frame;

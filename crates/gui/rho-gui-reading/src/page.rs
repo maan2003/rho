@@ -114,12 +114,19 @@ pub(crate) struct Root<'a> {
     doc: Option<&'a BaseDocument>,
 }
 
-/// Where a root is drawn.
+/// Where a root is drawn. Its lines are placed, and their letters read
+/// off the layout, only when asked for: a root may be 8 KB of text in
+/// hundreds of lines, and a key or a match reads one or two of them.
 struct Drawn {
     /// How wide its content box is: the column's width, in a strip.
     width: f32,
-    /// Never empty.
-    lines: Vec<Line>,
+    /// Where its text's layout starts in its border box, in CSS pixels.
+    origin: (f32, f32),
+    /// Each line with a letter: where its first letter starts in the
+    /// text, and which line of the layout it is. Never empty.
+    starts: Vec<(usize, usize)>,
+    /// Those lines, each placed when first asked for.
+    lines: Vec<OnceCell<Line>>,
 }
 
 /// One drawn line of a root, where it shows in the viewport. A root in
@@ -215,7 +222,7 @@ impl<'a> Page<'a> {
 
     pub fn letter(&self, at: At) -> &Letter {
         let (line, letter) = self.place(at);
-        &self.roots[at.root].lines()[line].letters[letter]
+        &self.roots[at.root].line(line).letters[letter]
     }
 
     /// The first letter of the page.
@@ -230,12 +237,13 @@ impl<'a> Page<'a> {
     }
 
     pub fn root_start(&self, root: usize) -> At {
-        let offset = self.roots[root].lines()[0].letters[0].range.start;
+        let offset = self.roots[root].line(0).letters[0].range.start;
         At { root, offset }
     }
 
     pub fn root_end(&self, root: usize) -> At {
-        let line = self.roots[root].lines().last().expect("a root has a line");
+        let drawn = &self.roots[root];
+        let line = drawn.line(drawn.line_count() - 1);
         let offset = line
             .letters
             .last()
@@ -266,8 +274,8 @@ impl<'a> Page<'a> {
         let (line, letter) = root.place(at.offset);
         let before = match letter {
             0 if line == 0 => None,
-            0 => root.lines()[line - 1].letters.last(),
-            _ => root.lines()[line].letters.get(letter - 1),
+            0 => root.line(line - 1).letters.last(),
+            _ => root.line(line).letters.get(letter - 1),
         };
         match before {
             Some(letter) => Some(At {
@@ -280,7 +288,7 @@ impl<'a> Page<'a> {
 
     /// The letter on `line` of `root` nearest `x`.
     pub fn at_x(&self, (root, line): (usize, usize), x: f32) -> At {
-        let letters = &self.roots[root].lines()[line].letters;
+        let letters = &self.roots[root].line(line).letters;
         let letter = letters
             .iter()
             .rev()
@@ -304,7 +312,7 @@ impl<'a> Page<'a> {
         // Nearest by height, then, for blocks side by side such as a
         // quote's mark and its words, by width.
         let distance = |(root, line): (usize, usize)| {
-            let line = &self.roots[root].lines()[line];
+            let line = &self.roots[root].line(line);
             let across = (
                 line.left,
                 line.left + line.letters[line.letters.len() - 1].x,
@@ -314,17 +322,17 @@ impl<'a> Page<'a> {
         let line = region
             .roots
             .clone()
-            .flat_map(|root| (0..self.roots[root].lines().len()).map(move |line| (root, line)))
+            .flat_map(|root| (0..self.roots[root].line_count()).map(move |line| (root, line)))
             .min_by(|&a, &b| {
                 let (a, b) = (distance(a), distance(b));
                 a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
             })?;
-        Some(self.at_x(line, x - self.roots[line.0].lines()[line.1].left))
+        Some(self.at_x(line, x - self.roots[line.0].line(line.1).left))
     }
 
     /// The top and bottom of `line` of `root`, in viewport pixels.
     pub fn line_box(&self, (root, line): (usize, usize)) -> (f32, f32) {
-        let line = &self.roots[root].lines()[line];
+        let line = &self.roots[root].line(line);
         (line.top, line.bottom)
     }
 
@@ -412,14 +420,23 @@ impl<'a> Root<'a> {
         })
     }
 
-    /// Its drawn lines, in order; never empty.
-    pub fn lines(&self) -> &[Line] {
-        &self.drawn().lines
+    /// How many lines it is drawn in; never none.
+    pub fn line_count(&self) -> usize {
+        self.drawn().starts.len()
+    }
+
+    /// Its drawn line `line`, in order.
+    pub fn line(&self, line: usize) -> &Line {
+        let drawn = self.drawn();
+        drawn.lines[line].get_or_init(|| {
+            let doc = self.doc.expect("a line not placed is read off a document");
+            placed(doc, self.node, drawn, drawn.starts[line].1).expect("a drawn line is placed")
+        })
     }
 
     /// Where its first line is drawn, in viewport pixels.
     pub fn top(&self) -> f32 {
-        self.lines()[0].top
+        self.line(0).top
     }
 
     /// How wide its content box is, in CSS pixels: a strip's column.
@@ -431,11 +448,12 @@ impl<'a> Root<'a> {
     /// before it.
     pub fn place(&self, offset: usize) -> (usize, usize) {
         // Both in text order: a search finds where each match is.
-        let lines = self.lines();
-        let line = lines
-            .partition_point(|line| line.letters[0].range.start <= offset)
+        let line = self
+            .drawn()
+            .starts
+            .partition_point(|(start, _)| *start <= offset)
             .saturating_sub(1);
-        let letters = &lines[line].letters;
+        let letters = &self.line(line).letters;
         let letter = letters
             .partition_point(|letter| letter.range.start <= offset)
             .saturating_sub(1);
@@ -443,11 +461,10 @@ impl<'a> Root<'a> {
     }
 
     /// The start of the letter at `offset`, if a letter starts there or
-    /// after it.
+    /// after it: on the line `offset` is in, or one below.
     pub fn letter_at(&self, offset: usize) -> Option<usize> {
-        self.lines()
-            .iter()
-            .flat_map(|line| &line.letters)
+        (self.place(offset).0..self.line_count())
+            .flat_map(|line| &self.line(line).letters)
             .find(|letter| letter.range.start >= offset)
             .map(|letter| letter.range.start)
     }
@@ -455,7 +472,7 @@ impl<'a> Root<'a> {
     /// Where the letter at `offset` ends.
     pub fn letter_end(&self, offset: usize) -> usize {
         let (line, letter) = self.place(offset);
-        self.lines()[line].letters[letter].range.end
+        self.line(line).letters[letter].range.end
     }
 }
 
@@ -499,8 +516,13 @@ fn box_copies(doc: &BaseDocument, node: NodeId) -> impl Iterator<Item = (usize, 
 fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
     let element = doc.get_node(node)?;
     let text = element.element_data()?.inline_layout_data.as_ref()?;
-    let mut lines = lines(&text.layout, doc.viewport().scale());
-    if lines.is_empty() {
+    let starts: Vec<(usize, usize)> = text
+        .layout
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| Some((first_letter(&line)?, index)))
+        .collect();
+    if starts.is_empty() {
         return None;
     }
     // Where the text's layout starts in the root's border box.
@@ -510,22 +532,37 @@ fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
         + text.block_offset
         + text.content_box_subpixel_offset.y;
     let left = layout.border.left + layout.padding.left + text.content_box_subpixel_offset.x;
-    let width = layout.content_box_width();
-    for line in &mut lines {
-        let shown = doc.get_client_rect_in(
-            node,
-            BoundingRect {
-                x: f64::from(left),
-                y: f64::from(top + line.top),
-                width: f64::from(width),
-                height: f64::from(line.bottom - line.top),
-            },
-        )?;
-        line.top = shown.y as f32;
-        line.bottom = (shown.y + shown.height) as f32;
-        line.left = shown.x as f32;
-    }
-    Some(Drawn { width, lines })
+    Some(Drawn {
+        width: layout.content_box_width(),
+        origin: (left, top),
+        lines: starts.iter().map(|_| OnceCell::new()).collect(),
+        starts,
+    })
+}
+
+/// Line `index` of the root `node`'s layout, where it shows in the
+/// viewport.
+fn placed(doc: &BaseDocument, node: NodeId, drawn: &Drawn, index: usize) -> Option<Line> {
+    let text = doc
+        .get_node(node)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?;
+    let mut line = line(&text.layout.get(index)?, doc.viewport().scale())?;
+    let (left, top) = drawn.origin;
+    let shown = doc.get_client_rect_in(
+        node,
+        BoundingRect {
+            x: f64::from(left),
+            y: f64::from(top + line.top),
+            width: f64::from(drawn.width),
+            height: f64::from(line.bottom - line.top),
+        },
+    )?;
+    line.top = shown.y as f32;
+    line.bottom = (shown.y + shown.height) as f32;
+    line.left = shown.x as f32;
+    Some(line)
 }
 
 /// Whether `layout` draws a letter, as [`lines`] finds one: a cluster
@@ -543,41 +580,55 @@ fn has_letter(layout: &Layout<TextBrush>) -> bool {
     })
 }
 
-/// The lines of `layout` that have a letter, each letter where it is
-/// drawn, in CSS pixels: the layout is in device pixels, `scale` to one.
-fn lines(layout: &Layout<TextBrush>, scale: f32) -> Vec<Line> {
-    let mut lines = Vec::new();
-    for line in layout.lines() {
-        let mut letters = Vec::new();
-        for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(run) = item else {
-                continue;
-            };
-            let mut x = run.offset();
-            for cluster in run.run().visual_clusters() {
-                let range = cluster.text_range();
-                if !range.is_empty() {
-                    letters.push(Letter {
-                        range,
-                        x: x / scale,
-                    });
-                }
-                x += cluster.advance();
-            }
-        }
-        if letters.is_empty() {
+/// Where the first letter of `line` starts in the text, if it has one,
+/// as [`line`] finds its letters: their clusters are each in text order
+/// within a glyph run.
+fn first_letter(line: &parley::Line<'_, TextBrush>) -> Option<usize> {
+    line.items()
+        .filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => run
+                .run()
+                .clusters()
+                .map(|cluster| cluster.text_range())
+                .find(|range| !range.is_empty())
+                .map(|range| range.start),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+        .min()
+}
+
+/// `line` if it has a letter, each letter where it is drawn, in CSS
+/// pixels, its top and bottom in its layout's: the layout is in device
+/// pixels, `scale` to one.
+fn line(line: &parley::Line<'_, TextBrush>, scale: f32) -> Option<Line> {
+    let mut letters = Vec::new();
+    for item in line.items() {
+        let PositionedLayoutItem::GlyphRun(run) = item else {
             continue;
+        };
+        let mut x = run.offset();
+        for cluster in run.run().visual_clusters() {
+            let range = cluster.text_range();
+            if !range.is_empty() {
+                letters.push(Letter {
+                    range,
+                    x: x / scale,
+                });
+            }
+            x += cluster.advance();
         }
-        letters.sort_by_key(|letter| letter.range.start);
-        let metrics = line.metrics();
-        lines.push(Line {
-            top: metrics.block_min_coord / scale,
-            bottom: metrics.block_max_coord / scale,
-            left: 0.0,
-            letters,
-        });
     }
-    lines
+    if letters.is_empty() {
+        return None;
+    }
+    letters.sort_by_key(|letter| letter.range.start);
+    let metrics = line.metrics();
+    Some(Line {
+        top: metrics.block_min_coord / scale,
+        bottom: metrics.block_max_coord / scale,
+        left: 0.0,
+        letters,
+    })
 }
 
 #[cfg(test)]
@@ -617,7 +668,13 @@ impl Page<'static> {
                     before: Vec::new(),
                     drawn: OnceCell::from(Drawn {
                         width: 100.0,
-                        lines,
+                        origin: (0.0, 0.0),
+                        starts: lines
+                            .iter()
+                            .enumerate()
+                            .map(|(index, line)| (line.letters[0].range.start, index))
+                            .collect(),
+                        lines: lines.into_iter().map(OnceCell::from).collect(),
                     }),
                     doc: None,
                 });
@@ -637,8 +694,10 @@ impl Root<'_> {
     /// Draws it at `top` and `left` instead.
     pub fn move_to(&mut self, top: f32, left: f32) {
         let drawn = self.drawn.get_mut().expect("a test root is drawn");
-        let (down, across) = (top - drawn.lines[0].top, left - drawn.lines[0].left);
+        let first = drawn.lines[0].get().expect("a test line is placed");
+        let (down, across) = (top - first.top, left - first.left);
         for line in &mut drawn.lines {
+            let line = line.get_mut().expect("a test line is placed");
             line.top += down;
             line.bottom += down;
             line.left += across;
@@ -735,7 +794,7 @@ mod tests {
         for root in roots {
             let text = doc.get_node(root).unwrap().element_data().unwrap();
             let layout = &text.inline_layout_data.as_ref().unwrap().layout;
-            let lettered = !super::lines(layout, 1.0).is_empty();
+            let lettered = layout.lines().any(|line| super::line(&line, 1.0).is_some());
             assert_eq!(super::has_letter(layout), lettered, "{root:?}");
             letters.push(lettered);
         }
@@ -785,13 +844,67 @@ mod tests {
         let rect = doc.get_client_bounding_rect(p).unwrap();
         let page = Page::read(&doc, &[("p".to_owned(), p)]);
         let root = &page.roots[0];
-        assert!(root.lines().len() >= 2, "{:?}", root.lines());
+        assert!(root.line_count() >= 2, "{:?}", root.line(0));
         // The second line is a line-height below the padding, not two.
         let (top, bottom) = page.line_box((0, 1));
         assert_eq!((top, bottom), (rect.y as f32 + 27.0, rect.y as f32 + 47.0));
         // Every letter is inside the 60 pixels the paragraph is wide.
-        let right = root.lines()[0].letters.last().unwrap().x;
+        let right = root.line(0).letters.last().unwrap().x;
         assert!(right > 0.0 && right < 60.0, "{right}");
+    }
+
+    /// A root places a line only when it is asked for, and answers where
+    /// an offset is as though it had placed them all.
+    #[test]
+    fn a_root_places_only_the_lines_asked_for() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(wrapped), DocumentConfig::default());
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let page = Page::read(&doc, &[("p".to_owned(), p)]);
+        let root = &page.roots[0];
+        let count = root.line_count();
+        assert!(count >= 3, "{count}");
+        let end = root.text.len();
+        assert_eq!(root.letter_end(end - 1), end);
+        let placed: Vec<bool> = root
+            .drawn()
+            .lines
+            .iter()
+            .map(|line| line.get().is_some())
+            .collect();
+        assert_eq!(
+            placed.iter().filter(|placed| **placed).count(),
+            1,
+            "{placed:?}"
+        );
+        assert!(placed[count - 1], "{placed:?}");
+        // All placed, each line starts where it was said to.
+        let letters: Vec<(usize, usize, usize)> = (0..count)
+            .flat_map(|line| {
+                let letters = &root.line(line).letters;
+                assert_eq!(letters[0].range.start, root.drawn().starts[line].0);
+                (0..letters.len()).map(move |letter| (line, letter, letters[letter].range.start))
+            })
+            .collect();
+        for offset in 0..=end {
+            let before = letters
+                .iter()
+                .rev()
+                .find(|(_, _, start)| *start <= offset)
+                .map_or((0, 0), |(line, letter, _)| (*line, *letter));
+            assert_eq!(
+                Page::place(&page, super::At { root: 0, offset }),
+                before,
+                "{offset}"
+            );
+            let after = letters
+                .iter()
+                .map(|(_, _, start)| *start)
+                .find(|start| *start >= offset);
+            assert_eq!(root.letter_at(offset), after, "{offset}");
+        }
     }
 
     /// A paragraph in a strip of columns 100 px wide and two 20 px lines
@@ -824,7 +937,8 @@ mod tests {
         let doc = doc.inner();
         let p = doc.query_selector("#p").unwrap().unwrap();
         let page = Page::read(&doc, &[("p".to_owned(), p)]);
-        let lines = page.roots[0].lines();
+        let root = &page.roots[0];
+        let lines: Vec<_> = (0..root.line_count()).map(|line| root.line(line)).collect();
         assert!(lines.len() >= 5, "{lines:?}");
         // Two lines a column: lines 2 and 4 start the second and third.
         let first = &lines[0];

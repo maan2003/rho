@@ -1098,37 +1098,35 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// rho's scroll marks, `--rho-scroll-marks: <length>` on a scroll container: while its
-    /// content goes on past its right edge, a small chevron pointing right sits that far
-    /// outside the edge, at the box's middle, and a matching one on the left while content is
-    /// scrolled out past the left edge. They are in the thumb colour of `scrollbar-color`, or
-    /// else in `color`. A rho extension, as CSS can show what a box is scrolled to only with
-    /// scroll-state container queries, which Stylo does not have. A custom property, as Stylo
-    /// parses only standard ones. Inside an opacity or filter layer, the box's border box
-    /// clips them.
+    /// rho's scroll marks, `--rho-scroll-marks: <gap> [<height>]` on a scroll container: while
+    /// its content goes on past its right edge, a chevron pointing right, `<height>` tall
+    /// (8px if omitted) and half that deep, sits `<gap>` outside the edge at the box's middle,
+    /// with a bar the box's height halfway between the edge and the chevron; and a matching
+    /// pair on the left while content is scrolled out past the left edge. They are in the
+    /// thumb colour of `scrollbar-color`, or else in `color`, the bar at half its alpha. A rho extension, as CSS can show
+    /// what a box is scrolled to only with scroll-state container queries, which Stylo does
+    /// not have. A custom property, as Stylo parses only standard ones. Inside an opacity or
+    /// filter layer, the box's border box clips them.
     fn draw_scroll_marks(&self, scene: &mut impl PaintScene) {
-        /// The chevron's height and depth, and its line's width, in CSS px.
-        const HEIGHT: f64 = 8.0;
-        const DEPTH: f64 = 4.0;
-        const LINE: f64 = 1.5;
         let Some(styles) = self.node.primary_styles() else {
             return;
         };
-        let Some(gap) = styles
+        let Some(value) = styles
             .custom_properties()
             .get_for_cssom(&style::Atom::from("rho-scroll-marks"))
             .and_then(|value| value.as_universal())
-            .and_then(|value| {
-                value
-                    .css
-                    .trim()
-                    .strip_suffix("px")?
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-            })
         else {
             return;
+        };
+        let px = |length: &str| length.strip_suffix("px")?.parse::<f64>().ok();
+        let mut lengths = value.css.split_whitespace().map(px);
+        let (Some(Some(gap)), height) = (lengths.next(), lengths.next()) else {
+            return;
+        };
+        let height = match height {
+            None => 8.0,
+            Some(Some(height)) => height,
+            Some(None) => return,
         };
         let node = self.node;
         let offset = node.scroll_offset().x;
@@ -1145,30 +1143,49 @@ impl ElementCx<'_, '_> {
         let scale = self.scale;
         let border_box = self.frame.border_box;
         let middle = (border_box.y0 + border_box.y1) / 2.0;
-        let (half, depth, gap) = (HEIGHT * scale / 2.0, DEPTH * scale, gap * scale);
-        let chevron = |tip: f64, back: f64| {
-            let mut path = kurbo::BezPath::new();
-            path.move_to((back, middle - half));
-            path.line_to((tip, middle));
-            path.line_to((back, middle + half));
-            path
-        };
-        let stroke = Stroke::new(LINE * scale)
+        // The line is thicker as the chevron is taller, and 1.5px at least
+        let line = (height / 10.0).max(1.5) * scale;
+        let (half, depth, gap) = (height * scale / 2.0, height * scale / 2.0, gap * scale);
+        let stroke = Stroke::new(line)
             .with_caps(kurbo::Cap::Round)
             .with_join(kurbo::Join::Round);
-        let marks = [
-            past_right.then(|| chevron(border_box.x1 + gap + depth, border_box.x1 + gap)),
-            past_left.then(|| chevron(border_box.x0 - gap - depth, border_box.x0 - gap)),
-        ];
-        for mark in marks.iter().flatten() {
+        // `side` is 1 for the right edge and -1 for the left
+        let mut draw = |edge: f64, side: f64| {
+            let back = edge + side * gap;
+            let mut chevron = kurbo::BezPath::new();
+            chevron.move_to((back, middle - half));
+            chevron.line_to((back + side * depth, middle));
+            chevron.line_to((back, middle + half));
             scene.stroke(
                 &stroke,
                 self.transform,
                 color,
                 None,
-                mark,
+                &chevron,
                 AntiAliasing::Enabled,
             );
+            let bar_x = edge + side * gap / 2.0;
+            let bar = Rect::new(
+                bar_x - line / 2.0,
+                border_box.y0,
+                bar_x + line / 2.0,
+                border_box.y1,
+            );
+            let bar_color = color.multiply_alpha(0.5);
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                bar_color,
+                None,
+                &bar,
+                AntiAliasing::Enabled,
+            );
+        };
+        if past_right {
+            draw(border_box.x1, 1.0);
+        }
+        if past_left {
+            draw(border_box.x0, -1.0);
         }
     }
 

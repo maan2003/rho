@@ -36,13 +36,19 @@ fn doc(marks: &str) -> HtmlDocument {
     doc
 }
 
-/// The left and right edges of each mark drawn, left to right.
-fn marks(doc: &mut HtmlDocument, scroll_x: f64) -> Vec<(f64, f64)> {
+/// The scene drawn with the box scrolled to `scroll_x`.
+fn scrolled(doc: &mut HtmlDocument, scroll_x: f64) -> Scene {
     let s = doc.query_selector("#s").unwrap().unwrap();
     std::ops::DerefMut::deref_mut(doc).scroll_to(s, scroll_x, 0.0, ScrollBehavior::Instant);
     doc.resolve(0.0);
     let mut scene = Scene::default();
     paint_scene(&mut scene, doc, 1.0, 600, 400, 0, 0);
+    scene
+}
+
+/// The left and right edges of each chevron drawn, left to right.
+fn marks(doc: &mut HtmlDocument, scroll_x: f64) -> Vec<(f64, f64)> {
+    let scene = scrolled(doc, scroll_x);
     let mut marks: Vec<(f64, f64)> = scene
         .commands
         .iter()
@@ -76,4 +82,39 @@ fn a_mark_shows_on_each_side_that_the_content_goes_on_past() {
 fn without_the_property_no_mark_shows() {
     let mut doc = doc("");
     assert_eq!(marks(&mut doc, 200.0), []);
+}
+
+/// The bounds of each bar drawn, in the mark's colour at half its alpha, left to right.
+fn bars(doc: &mut HtmlDocument, scroll_x: f64) -> Vec<(f64, f64, f64, f64)> {
+    let scene = scrolled(doc, scroll_x);
+    let mut bars: Vec<(f64, f64, f64, f64)> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::Fill(fill)
+                if matches!(fill.brush, Paint::Solid(color) if color.to_rgba8() == MARK.multiply_alpha(0.5).to_rgba8()) =>
+            {
+                let bounds = (fill.transform * fill.shape.clone()).bounding_box();
+                Some((bounds.x0, bounds.x1, bounds.y0, bounds.y1))
+            }
+            _ => None,
+        })
+        .collect();
+    bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+    bars
+}
+
+#[test]
+fn a_taller_mark_is_as_deep_as_half_its_height_with_a_bar_the_boxs_height() {
+    let mut doc = doc("--rho-scroll-marks: 8px 20px");
+    // The chevrons' backs 8px out from x = 100 and 300, each 10px deep.
+    assert_eq!(marks(&mut doc, 200.0), [(82.0, 92.0), (308.0, 318.0)]);
+    // Each bar halfway to its chevron, 2px wide (a tenth of the height), as tall as the box.
+    assert_eq!(
+        bars(&mut doc, 200.0),
+        [(95.0, 97.0, 0.0, 50.0), (303.0, 305.0, 0.0, 50.0)]
+    );
+    // At the start, the right pair only.
+    assert_eq!(marks(&mut doc, 0.0), [(308.0, 318.0)]);
+    assert_eq!(bars(&mut doc, 0.0), [(303.0, 305.0, 0.0, 50.0)]);
 }

@@ -4,6 +4,7 @@
 
 use std::sync::OnceLock;
 
+pub use blitz_dom::ResolveTiming;
 use web_time::Instant;
 
 /// One frame: from what asked for it, through resolving the document
@@ -17,6 +18,8 @@ pub struct FrameTiming {
     pub requested: Option<Instant>,
     pub start: Instant,
     pub resolved: Instant,
+    /// What resolving took by stage, between `start` and `resolved`.
+    pub resolve: ResolveTiming,
     /// When painting returned: the scene is built and handed to the
     /// renderer, which for a GPU is submitted, not yet on screen.
     pub end: Instant,
