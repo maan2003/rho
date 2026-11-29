@@ -19,7 +19,13 @@ fn nor(text: &str) -> Nor {
 fn nor_of(text: &str, height: Height) -> Nor {
     let (changes, _) = futures::channel::mpsc::unbounded();
     let shell = std::sync::Arc::new(Clipboard::default());
-    let mut core = Core::new(&Options::new(text, height), Some(shell), None, changes);
+    let mut core = Core::new(
+        &Options::new(text, height),
+        Some(shell),
+        None,
+        rho_gui_frame::Literal::default(),
+        changes,
+    );
     core.editor.set_size(Size::new(400.0, 400.0));
     core.select_letters(0, 0);
     Nor {
@@ -261,14 +267,7 @@ fn g_keys_go_along_the_line_and_to_its_ends() {
 /// `ctrl-<letter>` typed while writing.
 fn ctrl(nor: &mut Nor, letter: &str) {
     nor.core
-        .input(EditorInput::Key(parley_code_editor::KeyInput {
-            key: parley_code_editor::Key::Character(letter.into()),
-            mods: parley_code_editor::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
-            text: Some(letter.into()),
-        }));
+        .write_key(&Key::Character(letter.into()), Modifiers::CONTROL);
 }
 
 #[test]
@@ -484,6 +483,7 @@ fn read_only_text_moves_and_copies_but_takes_no_edit() {
         &Options::new("ab\ncd", Height::Content).read_only(),
         None,
         None,
+        rho_gui_frame::Literal::default(),
         changes,
     );
     let mut nor = Nor {
@@ -680,6 +680,50 @@ fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
 }
 
 #[test]
+fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
+    let (changes, mut changed) = futures::channel::mpsc::unbounded();
+    let shell = std::sync::Arc::new(Clipboard::default());
+    let core = Core::new(
+        &Options::new("ab", Height::Content),
+        Some(shell),
+        None,
+        rho_gui_frame::Literal::default(),
+        changes,
+    );
+    let mut nor = Nor {
+        core,
+        extending: false,
+    };
+    let said = |changed: &mut futures::channel::mpsc::UnboundedReceiver<crate::widget::Change>| {
+        std::iter::from_fn(|| changed.try_recv().ok())
+            .filter_map(|change| change.asks)
+            .collect::<Vec<_>>()
+    };
+    nor.press("p");
+    let request = nor.core.keys.awaits_paste();
+    let empty = |request| BlitzPasteEvent {
+        text: None,
+        request,
+    };
+    said(&mut changed);
+    nor.core.paste(&empty(Some(ClipboardRequest::next())));
+    assert_eq!(
+        said(&mut changed),
+        [],
+        "an answer to another key says nothing"
+    );
+    nor.core.paste(&empty(request));
+    assert_eq!(
+        said(&mut changed),
+        [Ask::Echo("paste: the clipboard holds no text")]
+    );
+    assert_eq!(nor.text(), "ab");
+    assert_eq!(nor.core.keys.awaits_paste(), None, "nothing waits on it");
+    nor.core.paste(&pasted_text("X", None));
+    assert_eq!(said(&mut changed), [], "text says nothing");
+}
+
+#[test]
 fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
     let mut nor = nor("ab").at(1, 1);
     nor.core.paste(&pasted_text("X", None));
@@ -737,6 +781,7 @@ fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
         &Options::new(text, Height::Content),
         Some(clipboard.clone()),
         None,
+        rho_gui_frame::Literal::default(),
         changes,
     );
     let nor = Nor {
