@@ -46,6 +46,9 @@
 .agents-step.writing .head, .agents-step.agent .head { color: var(--quiet); }
 .agents-step.notice .body, .agents-step.doing .body, .agents-step.wrote .body { color: var(--quiet); }
 .agents-step.failure .body { color: var(--failed); }
+.agents-step .visualization { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.agents-step .visualization .picture { width: 100%; height: 100%; }
+.agents-step .visualization .note { color: var(--quiet); }
 .agents-step .point { background: var(--quiet); color: var(--reading-surface); }
 .agents-step .match { background: oklch(35.0% 0.085 85); }
 .agents-row { display: flex; gap: 2ch; padding-left: 12px; border-left: 2px solid transparent; }

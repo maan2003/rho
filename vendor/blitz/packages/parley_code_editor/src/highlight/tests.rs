@@ -12,6 +12,7 @@ use super::{HighlightCache, LineHighlights, SpanStyle, StyledSpan, SyntaxHighlig
 
 pub(crate) const COMMENT: SpanStyle = SpanStyle {
     foreground: Some(Color::from_rgb8(0, 128, 0)),
+    background: None,
     bold: false,
     italic: true,
     underline: false,

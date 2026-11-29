@@ -21,6 +21,8 @@ pub use syntaxmate::SyntaxmateHighlighter;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpanStyle {
     pub foreground: Option<Color>,
+    /// Painted under the text, and under the selection
+    pub background: Option<Color>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,

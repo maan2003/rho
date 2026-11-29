@@ -11,11 +11,19 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The versions Blitz paints with (vendor/blitz/Cargo.toml): a
+# visualization is a widget that paints its SVG.
+anyrender = "0.15.1"
+anyrender_svg = "0.16.0"
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
+  "custom-widget",
+] }
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
 futures.workspace = true
 jiff.workspace = true
+kurbo = "0.13.1"
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }
@@ -29,3 +37,6 @@ rho-shell-view = { workspace = true, features = ["client"] }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
+
+[dev-dependencies]
+rho-rpc.workspace = true
