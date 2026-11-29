@@ -524,30 +524,33 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let mut follow_queued = use_hook(|| CopyValue::new(false));
     // Only the pieces near the view are in the page; the reader reaches
     // the rest through the model.
-    // A run drawn as before has the items it had, by its drawing.
+    // A run drawn as before has the items it had, by its drawing, so the
+    // window passes over it.
     let mut run_items = use_hook(|| CopyValue::new(HashMap::<u64, Rc<[Item]>>::new()));
     let pieces = use_memo(move || {
         let shown = shown.read();
-        let steps = &shown.steps;
         let was = std::mem::take(&mut *run_items.write());
-        let mut now = HashMap::with_capacity(steps.runs().len());
-        let mut items = Vec::with_capacity(steps.pieces().len());
-        for pieces in steps.pieces().chunk_by(|a, b| a.run == b.run) {
-            let run = &steps.runs()[pieces[0].run];
-            let of_run = was.get(&run.drawn()).cloned().unwrap_or_else(|| {
-                pieces
-                    .iter()
-                    .map(|piece| Item {
-                        key: region(&run.steps[piece.steps.start]).into(),
-                        estimate: piece.rows as f64 * ROW,
-                    })
-                    .collect()
-            });
-            items.extend(of_run.iter().cloned());
-            now.insert(run.drawn(), of_run);
-        }
+        let mut now = HashMap::with_capacity(shown.steps.runs().len());
+        let items: Items = shown
+            .steps
+            .runs()
+            .iter()
+            .map(|run| {
+                let items = was.get(&run.drawn()).cloned().unwrap_or_else(|| {
+                    run.pieces()
+                        .iter()
+                        .map(|(steps, rows)| Item {
+                            key: region(&run.steps[steps.start]).into(),
+                            estimate: *rows as f64 * ROW,
+                        })
+                        .collect()
+                });
+                now.insert(run.drawn(), items.clone());
+                items
+            })
+            .collect();
         run_items.set(now);
-        Items::from([Rc::<[Item]>::from(items)])
+        items
     });
     let window = use_list_window(pieces, Newest::Bottom);
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));
@@ -734,7 +737,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                         window,
                         item: move |at: usize| {
                             let shown = steps.read();
-                            let piece = &shown.steps.pieces()[at];
+                            let piece = shown.steps.piece(at).expect("a drawn piece is among the pieces");
                             rsx! {
                                 StepRun {
                                     steps: Run(shown.steps.runs()[piece.run].steps.clone()),
@@ -742,7 +745,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                                     to: piece.steps.end,
                                     before: shown
                                         .steps
-                                        .piece_start(piece)
+                                        .piece_start(&piece)
                                         .checked_sub(1)
                                         .map(|before| shown.steps[before].kind.clone()),
                                     reader: Reading(reader),
