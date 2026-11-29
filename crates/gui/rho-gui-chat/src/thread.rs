@@ -10,6 +10,11 @@
 //! `escape` gives the keys back. On a link, `enter` opens it as a page
 //! instead.
 //!
+//! An `html` block runs as an island. `gf` labels the targets of the
+//! islands in view, as rho-browser's hints do; typing a label clicks its
+//! target, or focuses a field, which then takes the keys in `INS` until
+//! `escape`, as a click into the island does.
+//!
 //! The user's private replies hang under the message they are about,
 //! quiet and slanted: notes only their devices hold. `alt-r` (`reply
 //! privately`) writes the one under the message at the cursor, the
@@ -25,6 +30,7 @@
 //! changes and no other.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
@@ -37,11 +43,11 @@ use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
-use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
+use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling,
-    Target, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
+    use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -182,6 +188,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let mode = here.mode;
     // An island holds the focus: in `INS` the keys are its own.
     let in_island = use_context_provider(|| InIsland(Signal::new(false))).0;
+    // `gf` labels the targets of the islands in view, to pick by keys.
+    let picker = use_island_picker();
+    let mut scroller = use_signal(|| None::<Rc<MountedData>>);
     // `>`: the lines go in above the line the draft's caret is on, which
     // stays where it was in its text, beneath them.
     let reader = use_reader(Some(Callback::new(move |quote: Quote| {
@@ -415,6 +424,21 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             return Keyed::Passed;
         }
+        if picker.key(key) {
+            return Keyed::Handled;
+        }
+        if reader.goto_pending()
+            && key.key() == Key::Character("f".into())
+            && !ctrl
+            && !alt
+            && picker.any()
+            && let Some(view) = scroller.peek().clone()
+        {
+            // The reader drops its waiting `g`.
+            let _ = reader.key(key);
+            picker.start(view);
+            return Keyed::Handled;
+        }
         if alt && !ctrl && key.code() == Code::KeyR {
             return match reply_privately() {
                 true => Keyed::Handled,
@@ -541,7 +565,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             div {
                 class: "scroll",
-                onmounted: move |event: MountedEvent| reader.scroller(event.data()),
+                onmounted: move |event: MountedEvent| {
+                    reader.scroller(event.data());
+                    scroller.set(Some(event.data()));
+                },
                 onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
                     // The draft above the mail, newest first, as rho-gui
