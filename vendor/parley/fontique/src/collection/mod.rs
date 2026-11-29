@@ -447,7 +447,15 @@ impl Inner {
                 self.fallback_cache.set(script, lang_key, families);
             } else if let Some(system) = self.system.as_ref() {
                 let family = system.fonts.lock().unwrap().fallback(selector);
-                self.data.fallbacks.set(selector, family.into_iter());
+                // An untracked locale is looked up as the script's default,
+                // so remember the system's answer there; otherwise every
+                // lookup with that locale asks the system again.
+                let remembered = if selector.is_tracked() {
+                    selector
+                } else {
+                    FallbackKey::new(script, None)
+                };
+                self.data.fallbacks.set(remembered, family.into_iter());
                 self.fallback_cache.set(script, lang_key, family.as_slice());
             }
             #[cfg(not(feature = "system"))]
@@ -962,4 +970,36 @@ fn load_fonts_from_paths_registers_each_face_once() {
             );
         }
     }
+}
+
+// Text in a locale that fontique does not track for its script, such as
+// Latin text tagged `en`, used to ask the system for fallbacks on every
+// lookup, because the answer was only stored for tracked keys.
+#[test]
+#[cfg(feature = "system")]
+fn an_untracked_locale_remembers_the_system_fallback() {
+    use crate::{Collection, CollectionOptions};
+
+    let mut collection = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    if collection.inner.system.is_none() {
+        return;
+    }
+    let latin = Script::from_bytes(*b"Latn");
+    let english = FallbackKey::from((latin, "en"));
+    assert!(!english.is_tracked());
+    assert!(collection.inner.data.fallbacks.get(english).is_none());
+
+    let families: Vec<_> = collection.fallback_families(english).collect();
+
+    assert_eq!(
+        collection.inner.data.fallbacks.get(english),
+        Some(families.as_slice())
+    );
+    let default: Vec<_> = collection
+        .fallback_families(FallbackKey::new(latin, None))
+        .collect();
+    assert_eq!(default, families);
 }
