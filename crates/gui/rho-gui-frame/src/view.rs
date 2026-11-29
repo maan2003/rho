@@ -120,7 +120,7 @@ pub fn FrameView() -> Element {
                         rsx! {
                             div { class: "frame-line",
                                 span { class: "frame-question", "{open.prompt.question}" }
-                                span { "{open.line}" }
+                                span { class: "frame-typed", "{open.line}" }
                                 span { class: "frame-caret" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
