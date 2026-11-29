@@ -20,8 +20,8 @@ use rho_agents_client::steering::NOT_ATTACHED;
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
-    use_screen,
+    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
+    use_here, use_screen,
 };
 use rho_shell_view::channel::{ShellChannel, ShellSubmission};
 use rho_shell_view::protocol::{
@@ -36,13 +36,13 @@ use crate::steer::{self, Ask, Then, answered};
 pub static OPEN_SHELL: Spelling = Spelling {
     name: "open shell",
     aliases: &[("shell", 9), ("command line", 6), ("run command", 5)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 pub static CLOSE_SHELL: Spelling = Spelling {
     name: "close shell",
     aliases: &[("end shell", 8), ("exit shell", 8)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 /// `open shell` and `close shell`, on the workset in context.
@@ -75,8 +75,8 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     );
     let command = |spelling: &'static Spelling, then: Then| {
         let here = here.clone();
-        Command::new(spelling, move |frame, _, named| {
-            steer::choose(frame, model, &here.work, Ask::Workset, named, then.clone())
+        Command::new(spelling, move |frame, _, _| {
+            steer::choose(frame, model, &here.work, Ask::Workset, then.clone())
         })
         .target(row.clone())
     };
@@ -244,12 +244,12 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let cursor = use_signal(|| None::<usize>);
     let mut tick = use_signal(|| 0u64);
     let scroller = Scroller::use_new();
-    // The shell is dialled once the agent's host is attached: a window
-    // that opens on it attaches its hosts after.
-    let attached = use_memo(move || model.attached(agent));
+    // The shell is dialled once the agent's host is online: a window that
+    // opens on it attaches its hosts after, and they connect later still.
+    let online = use_memo(move || model.online(frame, agent));
     let mut dialled = use_signal(|| false);
     use_effect(move || {
-        if attached() && !*dialled.peek() {
+        if online() && !*dialled.peek() {
             dialled.set(true);
             attach(frame, model, agent, session, scroller);
         }

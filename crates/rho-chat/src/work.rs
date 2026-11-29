@@ -103,7 +103,12 @@ pub fn read_here(
         };
     }
     let steer = match (draft, &written) {
-        (Some(Draft { worker: Some(agent) }), _) => Target::One(agent),
+        (
+            Some(Draft {
+                worker: Some(agent),
+            }),
+            _,
+        ) => Target::One(agent),
         (Some(Draft { worker: None }), _) => Target::of(members),
         (_, Some(written)) if written.under_point => Target::One(written.agent),
         _ => Target::of(members),
@@ -231,7 +236,11 @@ impl<M: Mail + ?Sized> Work<'_, M> {
     /// The agent's brief: the message it was made from.
     pub fn brief(&self, agent: AgentId) -> Option<String> {
         let origin = self.agents.mirrored(agent)?.identity.origin()?;
-        let brief = self.mail.chat(self.endpoint(agent)?)?.message(origin)?.text();
+        let brief = self
+            .mail
+            .chat(self.endpoint(agent)?)?
+            .message(origin)?
+            .text();
         (!brief.trim().is_empty()).then_some(brief)
     }
 
@@ -438,11 +447,7 @@ mod tests {
         let thread = |draft: Option<Draft>, written, members| {
             read_here(None, None, draft, written, members, leads)
         };
-        let point_on_helper = thread(
-            None,
-            Some(written(helper, true)),
-            vec![lead, helper],
-        );
+        let point_on_helper = thread(None, Some(written(helper, true)), vec![lead, helper]);
         assert_eq!(point_on_helper.steer, Target::One(helper));
         assert_eq!(
             point_on_helper.work,
@@ -463,7 +468,9 @@ mod tests {
         );
 
         let worker = thread(
-            Some(Draft { worker: Some(other) }),
+            Some(Draft {
+                worker: Some(other),
+            }),
             Some(written(helper, false)),
             vec![lead, other],
         );
@@ -471,11 +478,7 @@ mod tests {
 
         // The desk names a card's newest writer for `open transcript`
         // without pinning a steering target on it.
-        let desk = thread(
-            None,
-            Some(written(helper, false)),
-            vec![lead, other],
-        );
+        let desk = thread(None, Some(written(helper, false)), vec![lead, other]);
         assert_eq!(desk.steer, Target::Among(vec![lead, other]));
 
         let nowhere = read_here(None, None, None, None, Vec::new(), leads);

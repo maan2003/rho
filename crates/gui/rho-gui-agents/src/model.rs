@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_hosts::git::GitStreams;
+use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId};
 use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
@@ -286,13 +287,17 @@ impl Model {
         self.agents.peek().links.get(&host).cloned()
     }
 
-    /// Whether the agent's host is attached, read so that the caller
-    /// hears when that changes.
-    pub fn attached(&self, agent: AgentId) -> bool {
+    /// Whether the agent's host is online, read so that the caller hears
+    /// when that changes. A host is attached, and its link known, before
+    /// it connects: a call made then fails as not connected.
+    pub fn online(&self, frame: rho_gui_frame::Frame, agent: AgentId) -> bool {
         let Some(host) = self.map.read().host_of_agent(agent) else {
             return false;
         };
-        self.agents.read().links.contains_key(&host)
+        frame
+            .hosts()
+            .iter()
+            .any(|view| view.id == host && view.status == HostStatus::Online)
     }
 
     /// The way to call the agent's host, while it is attached.

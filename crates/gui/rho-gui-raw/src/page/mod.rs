@@ -2,15 +2,18 @@
 //! window runs ([`rho_browser::browser`]), showing the tab of the page in
 //! view, with the user's keys, clicks and wheel sent to the site.
 //!
-//! A page opens live (`INS`): every key the frame passes goes to the site
+//! Opened by the user a page is live (`INS`); restored at start it is not
+//! ([`crate::place::use_live_when_opened`]). Live, every key the frame
+//! passes goes to the site
 //! by its physical position, and the physical `escape` reaches the site as
 //! its `escape`. In `NOR` the window's keys work and `i` or a click on
 //! the page gives the site the keys again.
 //!
 //! The browser runs on this device, not on a host: it holds the user's
 //! logins. Its state is [`Browsing`], published at the root for every page
-//! screen. Closing a page's screen closes its tab; a tab no screen shows
-//! is closed after [`rho_browser::pages::GRACE`].
+//! screen. Closing a page closes its tab; a tab no screen shows is closed
+//! after [`rho_browser::pages::GRACE`]. The window going away closes none:
+//! the pages it restores at start are still there.
 
 mod view;
 
@@ -283,10 +286,15 @@ impl Browsing {
         }
     }
 
-    /// The screen over `page` went: the user closed the page, so its tab
-    /// closes with it.
+    /// The screen over `page` went. Its tab closes only when the user
+    /// closed the page: a screen also goes when the window does, or when
+    /// the page falls behind the places the frame keeps, and either way
+    /// the page is still one of the user's places.
     fn hidden(&self, page: PageId) {
         self.browser.borrow_mut().hide(page);
+        if self.frame.recent().contains(&page.address()) {
+            return;
+        }
         if self.pages.borrow_mut().hide(page) {
             self.close_tab(page);
         }
@@ -588,7 +596,7 @@ impl PartialEq for BrowsingKey {
 fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
     let PageKey(page) = page;
     let BrowsingKey(browsing) = browsing;
-    let mut mode = use_here().mode;
+    let mode = use_here().mode;
     let heard = browsing.heard;
     let tabs = browsing.tabs;
 
@@ -638,20 +646,24 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
         let browsing = browsing.clone();
         move || browsing.hidden(page)
     });
-    // Shown, the page takes the window and is live; a browser that cannot
-    // start closes the screen, as there is nothing to show.
+    // Shown, the page takes the window; a browser that cannot start
+    // closes the screen, as there is nothing to show. Opened by the user,
+    // it is live once it shows.
+    let mut showing = use_signal(|| false);
     use_effect({
         let browsing = browsing.clone();
         move || {
             if here.shown() {
                 if browsing.shown(page) {
-                    mode.set(Mode::Insert);
+                    showing.set(true);
                 } else {
                     browsing.frame.close_place(&page.address());
                 }
             }
         }
     });
+    let attached = use_memo(move || *showing.read());
+    crate::place::use_live_when_opened(here, attached);
     // Escaped, the site holds no key of the user's: a key released in
     // `NOR` never reaches it.
     use_effect({

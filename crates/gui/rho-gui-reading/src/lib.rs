@@ -718,7 +718,9 @@ impl Reader {
 
     /// Whether the regions are laid out, or there are none. A screen out
     /// of view keeps the layout it last had, so one under a `display:
-    /// none` is not.
+    /// none` is not. The newest region in the page is asked: regions
+    /// mounted after the others, such as the older messages of a long
+    /// thread, are laid out a frame later than they.
     fn laid_out(&self) -> bool {
         let Some(handle) = self.handle() else {
             return true;
@@ -726,15 +728,15 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         let doc = handle.doc();
-        state.regions.is_empty()
-            || state.regions.iter().any(|(_, element)| {
-                element
-                    .downcast::<NodeHandle>()
-                    .and_then(|node| doc.get_node(node.node_id()))
-                    .is_some_and(|node| {
-                        node.final_layout().size.height > 0.0 && displayed(&doc, node)
-                    })
+        state
+            .regions
+            .iter()
+            .rev()
+            .find_map(|(_, element)| {
+                let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
+                Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
             })
+            .unwrap_or(true)
     }
 
     /// The document, through any element the reader holds.

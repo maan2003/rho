@@ -100,4 +100,3 @@ flate2 = "1"
 # Blitz prints how long each style, layout and paint pass took, to
 # stdout: how a slow key or frame is measured.
 timings = ["dioxus-native/log-times"]
-

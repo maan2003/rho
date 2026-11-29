@@ -1,8 +1,9 @@
 //! The commands about agents and their work (`agents.Agent`, `flow Steer
 //! an agent`): each acts on the agent or workset the screen in view is
 //! about ([`rho_chat::work::Here`]), shown on its row, and asks which with
-//! a prompt otherwise. Words typed after a steering command's name name
-//! another agent: `:stop agent clock`.
+//! a prompt otherwise. Words typed after the name of one that takes
+//! nothing else name the place to act from instead, as `Places` finds it:
+//! `:stop agent clock` stops the agent of the `clock` thread.
 
 use std::future::Future;
 use std::rc::Rc;
@@ -51,13 +52,13 @@ pub static COMPACT_AGENT: Spelling = Spelling {
         ("summarize context", 6),
         ("context", 4),
     ],
-    argument: Some("agent"),
+    argument: None,
 };
 
 pub static RESET_AGENT_CACHE: Spelling = Spelling {
     name: "reset agent cache",
     aliases: &[("new cache key", 9), ("clear cache", 8), ("cache", 6)],
-    argument: Some("agent"),
+    argument: None,
 };
 
 pub static SET_AGENT_RUNTIME: Spelling = Spelling {
@@ -75,7 +76,7 @@ pub static SET_AGENT_RUNTIME: Spelling = Spelling {
 pub static STOP_AGENT: Spelling = Spelling {
     name: "stop agent",
     aliases: &[("kill", 9), ("end agent", 8), ("terminate", 7), ("halt", 6)],
-    argument: Some("agent"),
+    argument: None,
 };
 
 pub static CANCEL_AGENT_REQUEST: Spelling = Spelling {
@@ -87,7 +88,7 @@ pub static CANCEL_AGENT_REQUEST: Spelling = Spelling {
         ("kill", 7),
         ("stop request", 7),
     ],
-    argument: Some("agent"),
+    argument: None,
 };
 
 pub static OPEN_THREAD: Spelling = Spelling {
@@ -192,20 +193,11 @@ fn row(target: &Target, names: &Names, ask: Ask) -> rho_gui_frame::Target {
 }
 
 /// Runs `then` on the target when it is one, and otherwise asks which.
-/// `named`, words typed after the command's name, picks among them
-/// instead.
-pub(crate) fn choose(
-    frame: Frame,
-    model: Model,
-    target: &Target,
-    ask: Ask,
-    named: Option<String>,
-    then: Then,
-) {
-    let agents = match (target, &named) {
-        (Target::One(agent), None) => return then(frame, *agent),
-        (Target::Among(agents), None) => agents.clone(),
-        _ => with_names(frame, model, |names| match ask {
+pub(crate) fn choose(frame: Frame, model: Model, target: &Target, ask: Ask, then: Then) {
+    let agents = match target {
+        Target::One(agent) => return then(frame, *agent),
+        Target::Among(agents) => agents.clone(),
+        Target::Anything => with_names(frame, model, |names| match ask {
             Ask::Agent => names.work().every_agent(),
             Ask::Workset => names.work().every_workset(),
         }),
@@ -264,33 +256,24 @@ pub(crate) fn choose(
             .cloned()
             .collect()
     };
-    if let Some(named) = &named
-        && let [only] = fits(&choices, named).as_slice()
-        && let Some((agent, _)) = choices.iter().find(|(_, answer)| answer.key == only.key)
-    {
-        return then(frame, *agent);
-    }
     let question = format!("{}:", ask.noun());
     let offered = choices.clone();
-    frame.ask(
-        Prompt::new(
-            question.clone(),
-            move |line| fits(&offered, line),
-            move |frame, line, answer| {
-                let chosen = answer.and_then(|answer| {
-                    choices
-                        .iter()
-                        .find(|(_, offered)| offered.key == answer.key)
-                        .map(|(agent, _)| *agent)
-                });
-                match chosen {
-                    Some(agent) => then(frame, agent),
-                    None => frame.echo(format!("{question} none called {:?}", line.trim())),
-                }
-            },
-        )
-        .line(named.unwrap_or_default()),
-    );
+    frame.ask(Prompt::new(
+        question.clone(),
+        move |line| fits(&offered, line),
+        move |frame, line, answer| {
+            let chosen = answer.and_then(|answer| {
+                choices
+                    .iter()
+                    .find(|(_, offered)| offered.key == answer.key)
+                    .map(|(agent, _)| *agent)
+            });
+            match chosen {
+                Some(agent) => then(frame, agent),
+                None => frame.echo(format!("{question} none called {:?}", line.trim())),
+            }
+        },
+    ));
 }
 
 /// `then`, once the agent's host can take a command: otherwise the echo
@@ -339,23 +322,16 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     });
     let steering = |spelling: &'static Spelling, act: fn(Frame, Model, AgentId)| {
         let here = here.clone();
-        Command::new(spelling, move |frame, _, named| {
+        Command::new(spelling, move |frame, _, _| {
             let act: Then = Rc::new(move |frame, agent| act(frame, model, agent));
-            choose(
-                frame,
-                model,
-                &here.steer,
-                Ask::Agent,
-                named,
-                reached(model, act),
-            );
+            choose(frame, model, &here.steer, Ask::Agent, reached(model, act));
         })
         .target(steer_row.clone())
     };
     let working = |spelling: &'static Spelling, act: Then| {
         let here = here.clone();
-        Command::new(spelling, move |frame, _, named| {
-            choose(frame, model, &here.work, Ask::Workset, named, act.clone());
+        Command::new(spelling, move |frame, _, _| {
+            choose(frame, model, &here.work, Ask::Workset, act.clone());
         })
         .target(work_row.clone())
     };
@@ -373,14 +349,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
                 };
                 let act: Then =
                     Rc::new(move |frame, agent| rewind(frame, model, agent, Rewind::Turns(turns)));
-                choose(
-                    frame,
-                    model,
-                    &here.steer,
-                    Ask::Agent,
-                    None,
-                    reached(model, act),
-                );
+                choose(frame, model, &here.steer, Ask::Agent, reached(model, act));
             })
             .target(steer_row.clone())
         },
@@ -411,14 +380,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
             Command::new(&SET_AGENT_RUNTIME, move |frame, _, typed| {
                 let act: Then =
                     Rc::new(move |frame, agent| set_runtime(frame, model, agent, typed.clone()));
-                choose(
-                    frame,
-                    model,
-                    &here.steer,
-                    Ask::Agent,
-                    None,
-                    reached(model, act),
-                );
+                choose(frame, model, &here.steer, Ask::Agent, reached(model, act));
             })
             .target(steer_row.clone())
         },
@@ -442,7 +404,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
             Command::new(&FILTER_TRANSCRIPT, move |frame, _, typed| {
                 let act: Then =
                     Rc::new(move |frame, agent| filter(frame, model, agent, typed.clone()));
-                choose(frame, model, &here.work, Ask::Workset, None, act);
+                choose(frame, model, &here.work, Ask::Workset, act);
             })
             .target(work_row.clone())
         },

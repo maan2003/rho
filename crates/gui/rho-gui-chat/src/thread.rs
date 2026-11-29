@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
-use rho_agent_types::Address;
+use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
@@ -57,6 +57,7 @@ use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
+pub(crate) mod flashes;
 
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
@@ -69,6 +70,13 @@ const STRIP_FROM: f64 = 20.0 * 24.0;
 /// Whether a message taller than [`STRIP_FROM`] reads as a strip of
 /// columns. Off until rho's look takes it.
 const STRIP: bool = false;
+
+/// How many of a thread's newest messages it opens with: more than a
+/// window holds.
+const FIRST_MOUNTED: usize = 24;
+
+/// How many more messages each frame after the first mounts.
+const MOUNT_CHUNK: usize = 48;
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -189,9 +197,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // system names them by their codes, as for a host not attached.
     let frame = use_frame();
     let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
+    // The agents whose earlier flashes are shown in their places.
+    let open_flashes = use_signal(HashSet::<AgentId>::new);
     let opened = use_memo(move || {
         let mailbox = mailbox.read();
-        match agents {
+        let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
                 view::thread(&mailbox, id, &|host, agent| {
@@ -201,7 +211,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 })
             }
             None => view::thread(&mailbox, id, &|_, _| None),
-        }
+        };
+        let open = open_flashes.read();
+        opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
     });
     // The project it is in, beside its name.
     let project = use_memo(move || {
@@ -336,6 +348,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 Some((at, note))
             })
     };
+    // The agent whose fold line of earlier flashes the point is on.
+    let on_earlier = move || -> Option<AgentId> {
+        let key = reader.point()?;
+        flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
+    };
     // The message under the cursor, its words, and the private reply
     // under it the point is on.
     let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
@@ -366,6 +383,43 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         _ => false,
     };
+    // How many of the newest messages are in the page. A long thread
+    // opened fresh mounts a window's worth and the rest a chunk a frame
+    // after, so opening it does not lay out the whole mail at once; one
+    // opened to land somewhere, or to be read where it was left, mounts
+    // them all, since the point goes among them.
+    let mut mounted = use_signal(move || {
+        let left = frame
+            .published::<Lefts>()
+            .is_some_and(|lefts| lefts.0.peek().contains_key(&id));
+        match here.at.peek().is_some() || left {
+            true => usize::MAX,
+            false => FIRST_MOUNTED,
+        }
+    });
+    use_effect(move || {
+        let count = opened
+            .read()
+            .as_ref()
+            .map_or(0, |(_, shown, _)| shown.len());
+        let now = mounted();
+        if now >= count {
+            return;
+        }
+        // Made on the runtime: a tokio timer needs one to exist. It most
+        // often fires after this frame is drawn, the window's thread being
+        // busy drawing it.
+        let frame_drawn = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+        spawn(async move {
+            let _ = frame_drawn.await;
+            let next = now.saturating_add(MOUNT_CHUNK);
+            if *mounted.peek() < next {
+                mounted.set(next);
+            }
+        });
+    });
     // Opened for a private reply under one of its messages (from
     // `Notes`), or a line `Places` found in one: the point lands on that
     // message. A line found in the draft opens the thread as it was.
@@ -391,6 +445,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .iter()
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
+            // The reader's act runs after the render mounting the rest has
+            // registered its regions, and waits until the newest is laid
+            // out: it relies on that order.
+            mounted.set(usize::MAX);
             reader.to(shown.key.clone());
         }
     });
@@ -455,6 +513,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some((seen, left)) = left()
                     && seen == through
                 {
+                    mounted.set(usize::MAX);
                     reader.back(left);
                 }
             }
@@ -464,6 +523,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
+                    mounted.set(usize::MAX);
                     reader.back(left);
                 }
             }
@@ -482,6 +542,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let what_opens = move || -> Option<Opens> {
         if on_reply().is_some() {
             return Some(Opens::Reply);
+        }
+        if let Some(agent) = on_earlier() {
+            return Some(Opens::Flashes(agent));
         }
         let key = reader.point()?;
         if let Some(link) = reader.link() {
@@ -505,6 +568,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     open.insert(quote);
                 }
                 reader.to_enclosed(key, QUOTE, index);
+            }
+            Some(Opens::Flashes(agent)) => {
+                let mut open_flashes = open_flashes;
+                let mut open = open_flashes.write();
+                if !open.remove(&agent) {
+                    open.insert(agent);
+                }
+                reader.to(flashes::earlier_region(agent));
             }
             Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
             None => return false,
@@ -685,6 +756,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
     });
 
+    // A tap on a reply writes in it. One callback for every message, so a
+    // message whose words did not change is not drawn again.
+    let edit = use_callback(move |(message, note): (ThreadId, NoteId)| {
+        if let Some(typing) = typed_notes {
+            tail.open(frame, typing, mode, message, Some(note));
+        }
+    });
     let opened = opened.read();
     let Some((name, shown, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
@@ -702,6 +780,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let reply_at = on_reply();
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
     let stuck = !reader.at_top();
+    let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -782,20 +861,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
-                        for (index, message) in shown.iter().enumerate().rev() {
+                        for (index, message) in shown.iter().enumerate().rev().take(mounted()) {
                             MessageView {
                                 key: "{message.key}",
                                 shown: message.clone(),
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
                                 reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
+                                earlier_at: !typing
+                                    && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
-                                // A tap on a reply writes in it.
-                                edit: move |(message, note)| {
-                                    if let Some(typing) = typed_notes {
-                                        tail.open(frame, typing, mode, message, Some(note));
-                                    }
-                                },
+                                edit,
                             }
                         }
                     }
@@ -898,6 +974,8 @@ fn MessageView(
     replies: Vec<Reply>,
     /// The reply the point is on.
     reply_at: Option<NoteId>,
+    /// The point is on the fold line of earlier flashes under it.
+    earlier_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -932,6 +1010,11 @@ fn MessageView(
         ),
         (selected, " selected"),
         (sending && slow(), " slow"),
+        (shown.flash.is_some(), " flash"),
+        (
+            shown.flash.is_some_and(|flash| flash.earlier.is_some()),
+            " folds",
+        ),
         (strip(), " has-strip"),
     ] {
         if on {
@@ -968,6 +1051,9 @@ fn MessageView(
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }
+        }
+        if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
+            flashes::EarlierLine { agent, earlier, selected: earlier_at }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
