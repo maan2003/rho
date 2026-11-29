@@ -600,7 +600,7 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
         let browsing = browsing.clone();
         move || {
             let browsing = browsing.clone();
-            Behaviour::new().keys(move |event, keys_mode| {
+            Behaviour::new().live().keys(move |event, keys_mode| {
                 let key = event.key();
                 match keys_mode {
                     // The physical `escape`: a literal `escape` for the
