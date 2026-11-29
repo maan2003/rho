@@ -21,6 +21,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 futures.workspace = true
 kurbo = "0.13.1"
+parley = { version = "0.13", default-features = false, features = ["std"] }
 parley_code_editor = { path = "../../../vendor/blitz/packages/parley_code_editor", default-features = false, features = [
   "system-fonts",
 ] }

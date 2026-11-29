@@ -236,12 +236,11 @@ pub(crate) fn handle_dom_event(
         }
 
         if let DomEventData::Wheel(data) = &event.data {
-            match takes_wheel {
+            if takes_wheel {
                 // The widget scrolled; the gesture still has to see the event
-                true => {
-                    doc.wheel_gesture.track(data);
-                }
-                false => handle_wheel(doc, target_node_id, data.clone()),
+                doc.wheel_gesture.track(data);
+            } else {
+                handle_wheel(doc, target_node_id, data.clone());
             }
         }
 
