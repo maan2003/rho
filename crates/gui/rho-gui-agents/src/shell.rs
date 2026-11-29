@@ -20,8 +20,8 @@ use rho_agents_client::steering::NOT_ATTACHED;
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
-    use_here, use_screen,
+    Behaviour, Command, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling, Target,
+    use_frame, use_here, use_screen,
 };
 use rho_shell_view::channel::{ShellChannel, ShellSubmission};
 use rho_shell_view::protocol::{
@@ -258,7 +258,11 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let held = use_here();
     let here = use_screen(move || {
         Behaviour::new()
-            .keys(move |key, mode| keys(key, mode, held.mode, session, editor, cursor, scroller))
+            .keys(move |key, mode| {
+                keys(
+                    key, mode, held.mode, frame, session, editor, cursor, scroller,
+                )
+            })
             .selecting(move || editor.extending())
     });
     use_hook(move || {
@@ -479,6 +483,7 @@ fn keys(
     key: &KeyboardData,
     mode: Mode,
     modes: Signal<Mode>,
+    frame: Frame,
     session: Signal<Session>,
     mut editor: rho_gui_editor::TextEditor,
     mut cursor: Signal<Option<usize>>,
@@ -549,7 +554,14 @@ fn keys(
     }
     match editor.normal_key(key) {
         NormalKey::Passed => Keyed::Passed,
-        _ => Keyed::Handled,
+        NormalKey::Select => {
+            frame.ask(Prompt::select_within(move |text| {
+                let mut editor = editor;
+                editor.select_within(text)
+            }));
+            Keyed::Handled
+        }
+        NormalKey::Handled | NormalKey::Insert => Keyed::Handled,
     }
 }
 

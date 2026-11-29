@@ -6,7 +6,27 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use dioxus_native::prelude::{Element, KeyboardData};
+
 use crate::Frame;
+
+/// The line a prompt is typed on, which edits as rho-gui's minibuffer, an
+/// editor, did. The window's binary gives the frame rho-gui-editor's
+/// ([`crate::use_frame_root`]): that crate builds on the frame, so the
+/// frame cannot build on it. The frame keeps the prompt's own keys
+/// (`enter`, `escape`, `tab`, choosing) and hands the line the rest; the
+/// keyboard focus stays on the screen under the prompt.
+pub trait Line {
+    /// What is typed so far; reading it follows it.
+    fn text(&self) -> String;
+    /// Starts the line again with `text`, the caret at its end and nothing
+    /// to undo.
+    fn start(&self, text: &str);
+    /// A key that edits the line: whether the line took it.
+    fn key(&self, key: &KeyboardData) -> bool;
+    /// The line drawn, with its caret.
+    fn view(&self) -> Element;
+}
 
 /// The answers that fit a line, best first.
 pub type Answers = Rc<dyn Fn(&str) -> Vec<Answer>>;
@@ -117,6 +137,21 @@ impl Prompt {
             searching: None,
             typed: None,
         }
+    }
+
+    /// `select:`, which `s` asks in an editor: `select` selects each
+    /// match of the answer within the selections and says how many; with
+    /// none, the echo line says so.
+    pub fn select_within(select: impl Fn(&str) -> usize + 'static) -> Self {
+        Self::new(
+            "select:",
+            |_| Vec::new(),
+            move |frame, text, _| {
+                if !text.is_empty() && select(&text) == 0 {
+                    frame.echo(format!("select: no {text}"));
+                }
+            },
+        )
     }
 
     pub fn on_cancel(mut self, cancel: impl Fn(Frame) + 'static) -> Self {

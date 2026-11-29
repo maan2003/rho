@@ -3,8 +3,8 @@ use kurbo::{Affine, Point, Rect, Shape, Size, Vec2};
 use peniko::Color;
 
 use crate::{
-    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PlainInk, PointerButton,
-    SpanStyle, StyledSpan, SyntaxHighlighter, TextContext, TextInk,
+    CodeEditor, Command, EditorInput, ImeInput, Key, KeyInput, Modifiers, Movement, PlainInk,
+    PointerButton, SpanStyle, StyledSpan, SyntaxHighlighter, TextContext, TextInk,
 };
 
 fn editor(text: &str) -> (CodeEditor, TextContext) {
@@ -150,6 +150,23 @@ fn up_on_the_first_line_goes_to_the_start() {
     key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
     key(&mut editor, &mut cx, Key::ArrowUp, Modifiers::default());
     assert_eq!(editor.caret(), 0);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn rows_stop_on_the_first_and_last_row() {
+    let (mut editor, mut cx) = editor("abc\ndef");
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    editor.run(&mut cx, Command::Move(Movement::Rows(-1)));
+    assert_eq!(editor.caret(), 2);
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 6);
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 6);
+    // A count past the edge goes as far as there are rows
+    editor.run(&mut cx, Command::Move(Movement::Rows(-5)));
+    assert_eq!(editor.caret(), 2);
 }
 
 #[test]
@@ -628,6 +645,20 @@ fn up_and_down_move_through_wrapped_rows() {
     assert_eq!(editor.caret(), 61 + 1);
     key(&mut editor, &mut cx, Key::ArrowUp, Modifiers::default());
     assert_eq!(editor.caret(), 41);
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn rows_count_wrapped_rows_and_stop_at_the_edges() {
+    let words = "word ".repeat(12);
+    let (mut editor, mut cx) = wrapping_editor(&format!("{words}\nshort"), 20.0);
+    key(&mut editor, &mut cx, Key::ArrowRight, Modifiers::default());
+    editor.run(&mut cx, Command::Move(Movement::Rows(1)));
+    assert_eq!(editor.caret(), 21);
+    editor.run(&mut cx, Command::Move(Movement::Rows(-3)));
+    assert_eq!(editor.caret(), 1);
+    editor.run(&mut cx, Command::Move(Movement::Rows(10)));
+    assert_eq!(editor.caret(), 61 + 1);
 }
 
 #[test]

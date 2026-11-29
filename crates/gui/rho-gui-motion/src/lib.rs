@@ -458,6 +458,88 @@ pub fn object<L: Letters + ?Sized>(
     }
 }
 
+/// The pairs `ms`, `mr` and `md` know: a key names the pair it opens or
+/// closes, and any other key pairs with itself.
+const SURROUNDS: [(char, char); 8] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('<', '>'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+    ('|', '|'),
+];
+
+/// What `ms` writes around a selection for `key`: its pair's opening and
+/// closing letters.
+pub fn surround_pair(key: char) -> (char, char) {
+    SURROUNDS
+        .into_iter()
+        .find(|&(open, close)| key == open || key == close)
+        .unwrap_or((key, key))
+}
+
+/// `mr`, `md`: the bytes of the opening and the closing letter of the
+/// pair `key` names around byte `at` of `text`; `m` names the nearest pair
+/// of any kind, as `mim` does.
+pub fn surrounding(
+    text: &str,
+    at: usize,
+    key: char,
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let (start, end) = match key {
+        'm' => PAIRS
+            .iter()
+            .filter_map(|&(open, close)| pair(text, at, open, close))
+            .min_by_key(|(start, end)| end - start)?,
+        _ => {
+            let (open, close) = surround_pair(key);
+            pair(text, at, open, close)?
+        }
+    };
+    let width = |at: usize| text[at..].chars().next().map_or(0, char::len_utf8);
+    Some((start..start + width(start), end..end + width(end)))
+}
+
+/// `mm`: the bracket that pairs with the first bracket at or after byte
+/// `at` on its line, as rho-gui's `mm` went in text without a grammar.
+pub fn matching_bracket(text: &str, at: usize) -> Option<usize> {
+    const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let (bracket, (open, close)) = text[at..line_end].char_indices().find_map(|(i, c)| {
+        BRACKETS
+            .into_iter()
+            .find(|&(open, close)| c == open || c == close)
+            .map(|pair| (at + i, pair))
+    })?;
+    let mut depth = 0usize;
+    if text[bracket..].starts_with(open) {
+        for (i, c) in text[bracket..].char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(bracket + i);
+                }
+            }
+        }
+    } else {
+        for (i, c) in text[..=bracket].char_indices().rev() {
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The bytes of the paragraph around byte `at` of `text`: its lines, each
 /// with its break, up to a blank line or the end; a blank line's
 /// paragraph is the blank lines around it. `around` takes the blank lines

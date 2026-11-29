@@ -783,6 +783,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     }
                     NormalKey::Handled => return Keyed::Handled,
                     NormalKey::Passed => {}
+                    NormalKey::Select => {
+                        frame.ask(Prompt::select_within(move |text| {
+                            let mut editor = editor;
+                            editor.select_within(text)
+                        }));
+                        return Keyed::Handled;
+                    }
                 }
             } else if key.key() != Key::Character("g".into()) {
                 // Off the draft, its selection goes, as a text's does
@@ -811,7 +818,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         Keyed::Handled
                     }
                     NormalKey::Handled => Keyed::Handled,
-                    NormalKey::Passed => Keyed::Passed,
+                    // `s` is none of these keys.
+                    NormalKey::Passed | NormalKey::Select => Keyed::Passed,
                 };
             }
             Key::Named(NamedKey::Enter) => {
