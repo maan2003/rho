@@ -92,6 +92,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 ### Thread
 - A message whose html island reports its height after a quick `G` can push the oldest message below the window.
 - `/` pressed right after `j`, before the reader has moved, searches the draft.
+- In a thread of thousands of messages, a search's `N of M` echo comes a few frames after the point lands, once every message is counted. gpui said it at once. — deliberate design (counting a 4300-message thread in one frame took 23 ms)
 - `enter` on a link whose target was dropped echoes `nothing opens this link`, but a click on it does nothing and says nothing.
 
 ### Idea composer
