@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ops::Index;
+use std::ops::{Index, Range};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +46,12 @@ pub struct Step {
     /// Its block in the merged view.
     pub block: usize,
     pub kind: Kind,
-    /// The line above the words: who, or the call.
+    /// Which of its block's steps it is: a call's long output is a step
+    /// for each [`part`] of it, so only the parts near the view are laid
+    /// out.
+    pub part: usize,
+    /// The line above the words: who, or the call. A call's later parts
+    /// have none.
     pub head: Arc<str>,
     pub body: Body,
 }
@@ -60,6 +65,12 @@ pub enum Body {
         tool: Arc<UiBlock>,
         /// What it ran, as its heading read it.
         source: Arc<str>,
+    },
+    /// A part of a long call's words: those of its output in `range`.
+    Part {
+        tool: Arc<UiBlock>,
+        source: Arc<str>,
+        range: Range<usize>,
     },
 }
 
@@ -78,16 +89,34 @@ impl Body {
                 }
                 _ => Cow::Borrowed(""),
             },
+            Self::Part {
+                tool,
+                source,
+                range,
+            } => match &**tool {
+                UiBlock::Tool(tool) => Cow::Owned(
+                    steps::tool_detail_part(tool, source, range.clone()).unwrap_or_default(),
+                ),
+                _ => Cow::Borrowed(""),
+            },
         }
     }
 }
 
-/// A call's words are the same while its block is.
+/// A call's words, and a part's, are the same while its block is.
 impl PartialEq for Body {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::Call { tool: a, .. }, Self::Call { tool: b, .. }) => Arc::ptr_eq(a, b),
+            (
+                Self::Part {
+                    tool: a, range: at, ..
+                },
+                Self::Part {
+                    tool: b, range: bt, ..
+                },
+            ) => Arc::ptr_eq(a, b) && at == bt,
             _ => false,
         }
     }
@@ -96,16 +125,18 @@ impl PartialEq for Body {
 impl Eq for Body {}
 
 impl Step {
-    /// A step that went wrong, which `]e` and `[e` move between.
+    /// A step that went wrong, which `]e` and `[e` move between: a
+    /// call's first part only.
     pub fn is_error(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Failure
-                | Kind::Call {
-                    status: UiToolStatus::Error,
-                    ..
-                }
-        )
+        self.part == 0
+            && matches!(
+                self.kind,
+                Kind::Failure
+                    | Kind::Call {
+                        status: UiToolStatus::Error,
+                        ..
+                    }
+            )
     }
 }
 
@@ -137,6 +168,18 @@ pub struct StepsRun {
     /// Its blocks' first, over [`RUN`].
     pub key: usize,
     pub steps: Rc<[Step]>,
+    /// How its steps are laid out, by where they are in the run.
+    pieces: Rc<[(Range<usize>, usize)]>,
+}
+
+/// Steps laid out as one: a long call's part alone, or the steps of a
+/// run between such parts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    /// Its run.
+    pub run: usize,
+    /// Its steps, by where they are in the run.
+    pub steps: Range<usize>,
     /// About how many rows it takes, until it is drawn and measured.
     pub rows: usize,
 }
@@ -149,22 +192,52 @@ pub struct Steps {
     /// Where each run's first step is among all of them, and how many
     /// there are last.
     starts: Vec<usize>,
+    pieces: Vec<Piece>,
 }
 
 impl Steps {
     fn new(runs: Vec<StepsRun>) -> Self {
         let mut starts = Vec::with_capacity(runs.len() + 1);
+        let mut pieces = Vec::with_capacity(runs.len());
         let mut at = 0;
-        for run in &runs {
+        for (run, drawn) in runs.iter().enumerate() {
             starts.push(at);
-            at += run.steps.len();
+            at += drawn.steps.len();
+            pieces.extend(drawn.pieces.iter().map(|(steps, rows)| Piece {
+                run,
+                steps: steps.clone(),
+                rows: *rows,
+            }));
         }
         starts.push(at);
-        Self { runs, starts }
+        Self {
+            runs,
+            starts,
+            pieces,
+        }
     }
 
     pub fn runs(&self) -> &[StepsRun] {
         &self.runs
+    }
+
+    /// What is laid out as one, in order.
+    pub fn pieces(&self) -> &[Piece] {
+        &self.pieces
+    }
+
+    /// The piece step `at` is in.
+    pub fn piece_of(&self, at: usize) -> Option<usize> {
+        (at < self.len()).then(|| {
+            self.pieces
+                .partition_point(|piece| self.starts[piece.run] + piece.steps.start <= at)
+                - 1
+        })
+    }
+
+    /// Where a piece's first step is among all of them.
+    pub fn piece_start(&self, piece: &Piece) -> usize {
+        self.starts[piece.run] + piece.steps.start
     }
 
     pub fn len(&self) -> usize {
@@ -193,15 +266,16 @@ impl Steps {
         self.runs.iter().flat_map(|run| run.steps.iter())
     }
 
-    /// The step of `block`, by a search: steps are in block order.
-    pub fn of_block(&self, block: usize) -> Option<usize> {
+    /// The step of `block`'s `part`, by a search: steps are in block
+    /// order, and a block's in part order.
+    pub fn of_part(&self, block: usize, part: usize) -> Option<usize> {
         let run = self
             .runs
             .binary_search_by_key(&(block / RUN), |run| run.key)
             .ok()?;
         let within = self.runs[run]
             .steps
-            .binary_search_by_key(&block, |step| step.block)
+            .binary_search_by_key(&(block, part), |step| (step.block, step.part))
             .ok()?;
         Some(self.starts[run] + within)
     }
@@ -215,23 +289,102 @@ impl Index<usize> for Steps {
     }
 }
 
-/// About how many rows a step takes: its head, a row for each line of
-/// its words, and one for the space around a turn. A call's words are
-/// counted off its output, not made.
+/// About how many rows a step takes: its head, the rows each line of its
+/// words wraps to, and one for the space around a turn. A call's words
+/// are counted off its output, not made.
 fn rows(step: &Step) -> usize {
-    let lines = |text: &str| text.trim_end().lines().count();
+    let lines = |text: &str| {
+        text.trim_end()
+            .lines()
+            .map(|line| line.len().div_ceil(COLUMNS).max(1))
+            .sum()
+    };
     let body = match &step.body {
         Body::Text(text) => lines(text),
         Body::Call { tool, .. } => match &**tool {
-            UiBlock::Tool(tool) => tool
-                .output
-                .as_deref()
-                .or(tool.error.as_deref())
-                .map_or(0, lines),
+            UiBlock::Tool(tool) => steps::tool_output(tool).map_or(0, lines),
+            _ => 0,
+        },
+        Body::Part { tool, range, .. } => match &**tool {
+            UiBlock::Tool(tool) => {
+                steps::tool_output(tool).map_or(0, |output| lines(&output[range.clone()]))
+            }
             _ => 0,
         },
     };
-    usize::from(!step.head.is_empty()) + body + 1
+    usize::from(!step.head.is_empty()) + body + usize::from(step.part == 0)
+}
+
+/// How many letters a row of the column holds at most (`128ch`).
+const COLUMNS: usize = 128;
+
+/// How a run's steps are laid out: each part of a long call alone, and
+/// the steps between as one, with about how many rows each takes.
+fn pieces(steps: &[Step]) -> Rc<[(Range<usize>, usize)]> {
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    let mut rows_from = 0;
+    for (at, step) in steps.iter().enumerate() {
+        let rows = rows(step);
+        if matches!(step.body, Body::Part { .. }) {
+            if from < at {
+                pieces.push((from..at, rows_from));
+            }
+            pieces.push((at..at + 1, rows));
+            from = at + 1;
+            rows_from = 0;
+        } else {
+            rows_from += rows;
+        }
+    }
+    if from < steps.len() {
+        pieces.push((from..steps.len(), rows_from));
+    }
+    pieces.into()
+}
+
+/// A call's output longer than this is laid out in parts of about this
+/// much, or of [`PART_LINES`] lines, so only those near the view are.
+pub const PART_BYTES: usize = 8 * 1024;
+pub const PART_LINES: usize = 200;
+
+/// Where `words` are cut into parts: at a line's end, but a line longer
+/// than [`PART_BYTES`] is cut at a letter's edge. The newline a part ends
+/// at is in neither part.
+fn parts(words: &str) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    // The part being made: where it starts, and how many lines it has.
+    let mut part: Option<(usize, usize)> = None;
+    let mut start = 0;
+    for line in words.split('\n') {
+        let end = start + line.len();
+        if line.len() > PART_BYTES {
+            parts.extend(part.take().map(|(from, _)| from..start - 1));
+            let mut cut = start;
+            while cut < end {
+                let mut next = (cut + PART_BYTES).min(end);
+                while !words.is_char_boundary(next) {
+                    next -= 1;
+                }
+                parts.push(cut..next);
+                cut = next;
+            }
+        } else {
+            part = match part {
+                Some((from, lines)) if end - from <= PART_BYTES && lines < PART_LINES => {
+                    Some((from, lines + 1))
+                }
+                Some((from, _)) => {
+                    parts.push(from..start - 1);
+                    Some((start, 1))
+                }
+                None => Some((start, 1)),
+            };
+        }
+        start = end + 1;
+    }
+    parts.extend(part.map(|(from, _)| from..words.len()));
+    parts
 }
 
 /// The steps of the blocks read before, by the block: a block keeps its
@@ -240,7 +393,7 @@ fn rows(step: &Step) -> usize {
 #[derive(Default)]
 pub struct Read {
     /// The blocks read last time, in order, with their steps.
-    kept: Vec<(Arc<UiBlock>, Option<Step>)>,
+    kept: Vec<(Arc<UiBlock>, Vec<Step>)>,
     /// The runs read last time.
     runs: Vec<StepsRun>,
     /// What the captions were read at last time: a step captioned from
@@ -334,7 +487,7 @@ impl Read {
                 (value.clone(), read.step(at, value))
             } else {
                 more = true;
-                (unread(), None)
+                (unread(), Vec::new())
             }
         };
         let mut added = Vec::with_capacity(blocks.len().saturating_sub(old));
@@ -382,7 +535,10 @@ impl Read {
                     changed[at / RUN] = true;
                 }
                 match found {
-                    Some(found) => was[found].1.take().map(|step| Step { block: at, ..step }),
+                    Some(found) => std::mem::take(&mut was[found].1)
+                        .into_iter()
+                        .map(|step| Step { block: at, ..step })
+                        .collect(),
                     None if read_new == 0 || read.started.elapsed() < read.budget => {
                         read_new += 1;
                         read.step(at, value)
@@ -390,7 +546,7 @@ impl Read {
                     None => {
                         more = true;
                         // Kept in its place unread: the next pass reads it.
-                        self.kept.push((unread(), None));
+                        self.kept.push((unread(), Vec::new()));
                         continue;
                     }
                 }
@@ -419,7 +575,10 @@ impl Read {
                 self.runs.extend(before.cloned());
                 continue;
             }
-            let steps: Vec<Step> = kept.iter().filter_map(|(_, step)| step.clone()).collect();
+            let steps: Vec<Step> = kept
+                .iter()
+                .flat_map(|(_, steps)| steps.iter().cloned())
+                .collect();
             if steps.is_empty() {
                 continue;
             }
@@ -427,7 +586,7 @@ impl Read {
                 Some(before) if *before.steps == *steps => before.clone(),
                 _ => StepsRun {
                     key,
-                    rows: steps.iter().map(rows).sum(),
+                    pieces: pieces(&steps),
                     steps: steps.into(),
                 },
             });
@@ -461,8 +620,8 @@ impl<C: Captions> Reading<'_, C> {
         }
     }
 
-    fn step(&self, at: usize, value: &Arc<UiBlock>) -> Option<Step> {
-        step(at, value, self.now_ms, self.captions)
+    fn step(&self, at: usize, value: &Arc<UiBlock>) -> Vec<Step> {
+        step(at, value, self.now_ms, self.captions).map_or_else(Vec::new, in_parts)
     }
 }
 
@@ -497,6 +656,7 @@ fn step(block: usize, value: &Arc<UiBlock>, now_ms: u64, captions: &impl Caption
     let step = |kind, head: String, body: Body| {
         Some(Step {
             block,
+            part: 0,
             kind,
             head: head.into(),
             body,
@@ -589,6 +749,37 @@ fn step(block: usize, value: &Arc<UiBlock>, now_ms: u64, captions: &impl Caption
             step(Kind::Status, String::new(), Body::text(text.as_str()))
         }
     }
+}
+
+/// `step` as it is laid out: a call's long output in [`parts`], the
+/// first under its head. Its words are still made only when drawn.
+fn in_parts(step: Step) -> Vec<Step> {
+    let Body::Call { tool, source } = &step.body else {
+        return vec![step];
+    };
+    let UiBlock::Tool(call) = &**tool else {
+        return vec![step];
+    };
+    let Some(output) = steps::tool_output(call).filter(|output| output.len() > PART_BYTES) else {
+        return vec![step];
+    };
+    parts(output)
+        .into_iter()
+        .enumerate()
+        .map(|(part, range)| Step {
+            part,
+            head: match part {
+                0 => step.head.clone(),
+                _ => Arc::from(""),
+            },
+            body: Body::Part {
+                tool: tool.clone(),
+                source: source.clone(),
+                range,
+            },
+            ..step.clone()
+        })
+        .collect()
 }
 
 /// Where a point on block `at` of `old` belongs once the blocks are
@@ -966,8 +1157,8 @@ mod tests {
         blocks.pop();
         let (fourth, _) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
         assert_eq!(fourth.len(), 2 * RUN + 3);
-        assert_eq!(fourth.of_block(2 * RUN + 2), Some(2 * RUN + 2));
-        assert_eq!(fourth.of_block(2 * RUN + 3), None);
+        assert_eq!(fourth.of_part(2 * RUN + 2, 0), Some(2 * RUN + 2));
+        assert_eq!(fourth.of_part(2 * RUN + 3, 0), None);
     }
 
     /// Blocks that moved, as a block put before them moves them all, keep
@@ -1040,8 +1231,8 @@ mod tests {
         assert_eq!(steps[RUN].block, RUN + 1);
         assert_eq!(steps.run_of(RUN - 2), Some(0));
         assert_eq!(steps.run_of(RUN - 1), Some(1), "block 32 is the next run's");
-        assert_eq!(steps.of_block(4), Some(3));
-        assert_eq!(steps.of_block(3), None);
+        assert_eq!(steps.of_part(4, 0), Some(3));
+        assert_eq!(steps.of_part(3, 0), None);
         assert_eq!(steps.get(RUN + 1), None);
     }
 
@@ -1128,5 +1319,110 @@ mod tests {
             None,
             "replaced in place: the point stays"
         );
+    }
+
+    /// Parts end at a line's end, under [`PART_LINES`] lines and
+    /// [`PART_BYTES`] bytes, and only a longer line is cut inside, at a
+    /// letter's edge; together they are the words.
+    #[test]
+    fn long_words_are_cut_into_parts_at_line_ends() {
+        let lines = vec!["ab"; 250].join("\n");
+        assert_eq!(parts(&lines), [0..599, 600..749]);
+        // 81 lines of 100 bytes and their newlines fit, 82 do not.
+        let wide = vec!["x".repeat(100); 100].join("\n");
+        assert_eq!(parts(&wide), [0..8180, 8181..10099]);
+        // A line of three-byte letters longer than a part: cut on a letter.
+        let euros = "€".repeat(6000);
+        let words = format!("a\n{euros}\nb");
+        let cut = parts(&words);
+        assert_eq!(cut[0], 0..1);
+        assert_eq!(cut[1], 2..2 + 8190);
+        assert_eq!(cut[2], 2 + 8190..2 + 16380);
+        assert_eq!(cut[3], 2 + 16380..2 + 18000);
+        assert_eq!(cut[4], 18003..18004);
+        assert_eq!(cut.len(), 5);
+        let long: String = cut[1..4]
+            .iter()
+            .map(|range| &words[range.clone()])
+            .collect();
+        assert_eq!(long, euros);
+    }
+
+    /// A call's long output is a step for each part, the first under the
+    /// call's head, each laid out alone and the steps around it together;
+    /// only its first part is an error to go to.
+    #[test]
+    fn a_long_output_is_a_step_for_each_part() {
+        let mut call = tool(UiToolStatus::Error, 1, Some(2));
+        // 300 lines of 32 bytes, as drawn: more than a part, in 200 lines.
+        let output = (0..300)
+            .map(|at| format!("{at:>30}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        call.output = Some(output.clone());
+        let shown = steps(
+            &blocks(vec![
+                UiBlock::AssistantMessage {
+                    text: "Running.".into(),
+                    phase: None,
+                },
+                UiBlock::Tool(call.clone()),
+                UiBlock::AssistantMessage {
+                    text: "Done.".into(),
+                    phase: None,
+                },
+            ]),
+            0,
+            &Fixed,
+        );
+        let parts: Vec<_> = shown.iter().filter(|step| step.block == 1).collect();
+        assert_eq!(parts.len(), 2, "200 lines, then 100");
+        assert!(!parts[0].head.is_empty());
+        assert!(parts[1].head.is_empty());
+        assert_eq!(
+            parts.iter().map(|step| step.part).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        let (source, _) = steps::tool_label(&call.name, &call.arguments, call.format);
+        let whole = parts
+            .iter()
+            .map(|step| step.body.words().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(Some(whole), steps::tool_detail(&call, &source));
+        assert_eq!(shown.of_part(1, 1), Some(2));
+        assert_eq!(shown.of_part(2, 0), Some(3));
+        assert_eq!(
+            shown.iter().filter(|step| step.is_error()).count(),
+            1,
+            "one call went wrong"
+        );
+        let pieces: Vec<_> = shown
+            .pieces()
+            .iter()
+            .map(|piece| piece.steps.clone())
+            .collect();
+        assert_eq!(pieces, [0..1, 1..2, 2..3, 3..4]);
+        assert_eq!(shown.piece_of(2), Some(2));
+        assert_eq!(shown.piece_of(3), Some(3));
+        // Just short of a part's length: one step, laid out with the rest.
+        call.output = Some("x".repeat(PART_BYTES - 100));
+        let short = steps(&blocks(vec![UiBlock::Tool(call)]), 0, &Fixed);
+        assert_eq!(short.len(), 1);
+        assert!(matches!(short[0].body, Body::Call { .. }));
+    }
+
+    /// A running call is read each pass; while its long output is the
+    /// same, so is its run.
+    #[test]
+    fn a_running_long_output_read_again_keeps_its_run() {
+        let mut call = tool(UiToolStatus::Running, 1, None);
+        call.output = Some("y\n".repeat(PART_BYTES));
+        let blocks = blocks(vec![UiBlock::Tool(call)]);
+        let mut read = Read::default();
+        let (first, _) = read.steps(&blocks, 5, &Fixed, 0, Duration::MAX);
+        let (again, _) = read.steps(&blocks, 5, &Fixed, 0, Duration::MAX);
+        assert!(first.len() > 1);
+        assert!(Rc::ptr_eq(&first.runs()[0].steps, &again.runs()[0].steps));
     }
 }

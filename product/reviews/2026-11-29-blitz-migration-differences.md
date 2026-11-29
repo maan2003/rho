@@ -53,6 +53,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Transcript
 - A step's wrapped rows hang at N·ch under a line with N leading spaces. Rho Font's space is narrower than `0`, so they sit about 1px per space right of gpui's. — Blitz limit (CSS has no unit for a space's width)
+- A call's output over 8 KB is laid out in parts of up to 200 lines or 8 KB, and only the parts near the view are. A line over 8 KB is cut into parts at a letter, so it breaks at each part's edge where gpui wrapped it whole; a yank across that edge has a line break there, and a search misses a match that crosses it. — deliberate design (laying out one 170 KB line takes about 43 ms)
 
 ### Notes
 - The Notes list opens on its first row, the note last written; rho-gui's opened on its last row. — deliberate design (the user's, 2026-11-29)

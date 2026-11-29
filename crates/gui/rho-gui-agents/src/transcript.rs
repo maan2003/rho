@@ -257,9 +257,13 @@ fn away(names: &Names, hosts: &[HostView], lead: rho_agent_types::AgentId) -> Op
 }
 
 /// The reader's region of a step: its block in the merged view, which
-/// stays as steps come after it.
+/// stays as steps come after it, and which part of the block's it is
+/// after the first.
 fn region(step: &Step) -> String {
-    block_region(step.block)
+    match step.part {
+        0 => block_region(step.block),
+        part => format!("{}.{part}", step.block),
+    }
 }
 
 fn block_region(block: usize) -> String {
@@ -267,12 +271,20 @@ fn block_region(block: usize) -> String {
 }
 
 fn region_block(key: &str) -> Option<usize> {
-    key.parse().ok()
+    region_part(key).map(|(block, _)| block)
+}
+
+fn region_part(key: &str) -> Option<(usize, usize)> {
+    match key.split_once('.') {
+        Some((block, part)) => Some((block.parse().ok()?, part.parse().ok()?)),
+        None => Some((key.parse().ok()?, 0)),
+    }
 }
 
 /// The step the point is in.
 fn at_point(reader: Reader, steps: &Steps) -> Option<usize> {
-    steps.of_block(region_block(&reader.point()?)?)
+    let (block, part) = region_part(&reader.point()?)?;
+    steps.of_part(block, part)
 }
 
 /// Puts the point at the start of a step.
@@ -284,20 +296,32 @@ fn go(reader: Reader, steps: &Steps, at: usize) {
 
 /// Puts the point at the start of a step once it is laid out on the
 /// page: a landing comes before the steps are, so it tries again for a
-/// moment until the point is there.
-fn land(frame: Frame, reader: Reader, steps: &Steps, at: usize) {
-    let Some(key) = steps.get(at).map(region) else {
+/// moment until the point is there. Steps read after it, older ones, come
+/// above it and move it down the page, out of the view: until every block
+/// is read, it goes there again, unless the point has left it.
+fn land(frame: Frame, reader: Reader, shown: Memo<Rc<Shown>>, at: usize) {
+    let Some(key) = shown.peek().steps.get(at).map(region) else {
         return;
     };
     spawn(async move {
-        for _ in 0..40 {
+        let mut there = false;
+        let mut tries = 0;
+        while tries < 40 {
             reader.to(key.clone());
             let _ = frame
                 .runtime()
                 .spawn(async { tokio::time::sleep(Duration::from_millis(50)).await })
                 .await;
-            if reader.point().as_ref() == Some(&key) {
+            let on = reader.point().as_ref() == Some(&key);
+            if there && !on {
                 break;
+            }
+            there |= on;
+            if !shown.peek().partial {
+                if on {
+                    break;
+                }
+                tries += 1;
             }
         }
     });
@@ -371,24 +395,24 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let mut newest = use_signal(|| None::<String>);
     // A move to the newest step is waiting for the frame to be drawn.
     let mut follow_queued = use_hook(|| CopyValue::new(false));
-    // Only the runs near the view are in the page; the reader reaches the
-    // rest through the model.
-    let run_keys = use_memo(move || {
+    // Only the pieces near the view are in the page; the reader reaches
+    // the rest through the model.
+    let piece_keys = use_memo(move || {
+        let shown = shown.read();
         shown
-            .read()
             .steps
-            .runs()
+            .pieces()
             .iter()
-            .map(|run| run.key.to_string())
+            .map(|piece| region(&shown.steps[shown.steps.piece_start(piece)]))
             .collect::<Rc<[String]>>()
     });
-    let window = use_list_window(run_keys, move |at| {
+    let window = use_list_window(piece_keys, move |at| {
         shown
             .peek()
             .steps
-            .runs()
+            .pieces()
             .get(at)
-            .map_or(ROW, |run| run.rows as f64 * ROW)
+            .map_or(ROW, |piece| piece.rows as f64 * ROW)
     });
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));
 
@@ -467,7 +491,8 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // Where it opens, once it has steps; a message it was opened at, as
     // soon as its step is read.
     use_effect(move || {
-        let shown = shown.read();
+        let memo = shown;
+        let shown = memo.read();
         // Only a screen in view lays out the steps a landing goes to.
         if !here.shown() {
             return;
@@ -477,7 +502,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             Some(Some(at)) => {
                 model.landed(scope);
                 landed.set(true);
-                land(frame, reader, steps, at);
+                land(frame, reader, memo, at);
                 return;
             }
             Some(None) => {
@@ -505,7 +530,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 })
                 .flatten();
             let at = error.unwrap_or(steps.len() - 1);
-            land(frame, reader, steps, at);
+            land(frame, reader, memo, at);
         } else if !*follow_queued.peek()
             && newest.peek().is_some()
             && newest.peek().as_ref() != Some(&last)
@@ -574,21 +599,23 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                         window,
                         item: move |at: usize| {
                             let shown = steps.read();
-                            let runs = shown.steps.runs();
-                            let run = &runs[at];
+                            let piece = &shown.steps.pieces()[at];
                             rsx! {
                                 StepRun {
-                                    steps: Run(run.steps.clone()),
-                                    before: at
+                                    steps: Run(shown.steps.runs()[piece.run].steps.clone()),
+                                    from: piece.steps.start,
+                                    to: piece.steps.end,
+                                    before: shown
+                                        .steps
+                                        .piece_start(piece)
                                         .checked_sub(1)
-                                        .and_then(|before| runs[before].steps.last())
-                                        .map(|step| step.kind.clone()),
+                                        .map(|before| shown.steps[before].kind.clone()),
                                     reader: Reading(reader),
                                     lead: shown.lead,
                                 }
                             }
                         },
-                        // A run drawn taller or shorter than it was thought
+                        // A piece drawn taller or shorter than it was thought
                         // to be, above the view, leaves the view on what it
                         // showed; the point is drawn on its text as it is.
                         resized: move |_| {
@@ -630,17 +657,21 @@ impl Listed for Listing {
     }
 
     fn index(&self, key: &str) -> Option<usize> {
-        self.shown.peek().steps.of_block(region_block(key)?)
+        let (block, part) = region_part(key)?;
+        self.shown.peek().steps.of_part(block, part)
     }
 
     fn text(&self, index: usize) -> String {
         let shown = self.shown.peek();
         let step = &shown.steps[index];
-        format!("{}\n{}", step.head, step.body.words())
+        match step.head.is_empty() {
+            true => step.body.words().into_owned(),
+            false => format!("{}\n{}", step.head, step.body.words()),
+        }
     }
 
     fn mount(&self, index: usize) -> Option<f64> {
-        self.window.around(self.shown.peek().steps.run_of(index)?)
+        self.window.around(self.shown.peek().steps.piece_of(index)?)
     }
 }
 
@@ -655,17 +686,25 @@ impl PartialEq for Run {
     }
 }
 
-/// A run of steps; `before` is the step before the run.
+/// The steps of a run `from` up to `to`; `before` is the step before
+/// them.
 #[component]
-fn StepRun(steps: Run, before: Option<Kind>, reader: Reading, lead: Option<AgentId>) -> Element {
+fn StepRun(
+    steps: Run,
+    from: usize,
+    to: usize,
+    before: Option<Kind>,
+    reader: Reading,
+    lead: Option<AgentId>,
+) -> Element {
     let steps = &steps.0;
     rsx! {
-        for (at, step) in steps.iter().enumerate() {
+        for (at, step) in steps.iter().enumerate().take(to).skip(from) {
             StepView {
-                key: "{step.block}",
+                key: "{step.block}.{step.part}",
                 step: step.clone(),
                 after: match at {
-                    0 => before.clone(),
+                    at if at == from => before.clone(),
                     _ => Some(steps[at - 1].kind.clone()),
                 },
                 reader,
