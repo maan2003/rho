@@ -2252,17 +2252,36 @@ impl Node {
     }
 
     /// Does the node generate any boxes? (e.g. `getClientRects()` returns an empty
-    /// list for boxless nodes, such as `display: none`, `display: contents`, or
-    /// detached elements)
+    /// list for boxless nodes, such as `display: none`, `display: contents`,
+    /// anything inside a `display: none` element, or detached elements)
     pub fn has_boxes(&self) -> bool {
         self.flags.is_in_document()
             && !self.display_style().is_some_and(|display| {
                 matches!(
                     display.inside(),
-                    style::values::specified::box_::DisplayInside::None
-                        | style::values::specified::box_::DisplayInside::Contents
+                    style::values::specified::box_::DisplayInside::Contents
                 )
             })
+            && !self.is_display_none()
+    }
+
+    /// Whether this node or an ancestor is `display: none`. Such a node has
+    /// no box: what layout it holds, and its `layout_parent`, are from when
+    /// it last had one.
+    pub fn is_display_none(&self) -> bool {
+        let mut node = Some(self);
+        while let Some(current) = node {
+            if current.display_style().is_some_and(|display| {
+                matches!(
+                    display.inside(),
+                    style::values::specified::box_::DisplayInside::None
+                )
+            }) {
+                return true;
+            }
+            node = current.parent_node();
+        }
+        false
     }
 
     /// Creates a synthetic click event

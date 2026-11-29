@@ -826,6 +826,13 @@ impl LayoutPassState<'_> {
                 last_line_alignment,
             },
         );
+        if let Some(styles) = self.nodes[node_id].primary_styles() {
+            inline_layout
+                .layout
+                .set_text_wrap_style(stylo_to_parley::text_wrap_style(
+                    styles.get_inherited_text().text_wrap_style,
+                ));
+        }
 
         #[cfg(not(feature = "floats"))]
         {

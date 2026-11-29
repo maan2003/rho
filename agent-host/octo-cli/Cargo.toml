@@ -16,4 +16,6 @@ rho-rpc = { workspace = true, features = ["native-client"] }
 tokio.workspace = true
 
 [dev-dependencies]
+rho-db.workspace = true
+rho-rpc = { workspace = true, features = ["native-client", "server"] }
 tempfile.workspace = true

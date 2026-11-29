@@ -26,6 +26,7 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - editor text · Rho Font, `15.5 px` (`31` device px at the laptop's 2x; UI text `14.5 px`), weight `400` · one crisp grid from the work to the prompt and top ears. A device may name another family and weight (`RHO_GUI_FONT_FAMILY`, `RHO_GUI_FONT_WEIGHT`), not another size (2026-11-28: sizes are rho's defaults, not a per-device scale).
 - reading rhythm · `1.55` times the editor text size, `24 px` (`48` device px) (`Balanced`) · comfortable breathing room for reading long threads.
 - emphasis · weight `650–700` · make an unread name, `INS` mode, or menu title findable without making it larger. Page heading titles stay at weight `400`: `title` color alone sets them apart.
+- prose breaking · ragged right, lines chosen together for the whole paragraph as TeX does (Knuth–Plass), never one short word alone on the last line, and English words of 6+ letters hyphenated rarely (never two lines running, never the line before the last; at least 2 letters before the hyphen and 3 after) · an even right edge without justifying. Code, links, and identifiers (words with `_`, `/`, `.`, digits, or inner capitals) are never hyphenated; code blocks wrap as they always did.
 - private aside · italic · the user's own remark rather than a turn in the exchange.
 
 ## token space

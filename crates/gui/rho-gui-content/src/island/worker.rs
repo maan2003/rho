@@ -4,8 +4,10 @@
 //! (a resize, an input event, a picked target) and draws the last
 //! [`IslandFrame`] the worker sent back. A watchdog drops the island when
 //! one job of the worker (running the island's scripts, handling an event,
-//! running due timers) takes longer than [`ISLAND_TIME_LIMIT`].
+//! running due timers) takes longer than [`ISLAND_TIME_LIMIT`]; a worker
+//! that panics ends the island with [`FAILED`].
 
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Weak};
@@ -120,7 +122,11 @@ pub fn spawn_island(
         // Layout and the script engine recurse; give them a main thread's
         // stack.
         .stack_size(8 << 20)
-        .spawn(move || run(block, viewport, look, incoming, updates, busy))
+        .spawn(move || {
+            run_caught(updates, move |updates| {
+                run(block, viewport, look, incoming, updates, busy)
+            })
+        })
         .expect("the OS starts a thread");
 
     (IslandControl { requests }, receiver)
@@ -190,6 +196,21 @@ struct Worker {
     targets: Vec<IslandTarget>,
     updates: UnboundedSender<IslandUpdate>,
     busy: Arc<Busy>,
+}
+
+/// What the island says when its worker failed.
+pub const FAILED: &str = "mock stopped: it failed";
+
+/// Runs a worker; when it panics, the island says it stopped instead of
+/// keeping a frame that nothing behind it answers for.
+fn run_caught(
+    updates: UnboundedSender<IslandUpdate>,
+    run: impl FnOnce(UnboundedSender<IslandUpdate>),
+) {
+    let stopped = updates.clone();
+    if std::panic::catch_unwind(AssertUnwindSafe(|| run(updates))).is_err() {
+        let _ = stopped.unbounded_send(IslandUpdate::Stopped(FAILED.to_owned()));
+    }
 }
 
 fn run(
@@ -311,5 +332,29 @@ impl Worker {
         self.updates
             .unbounded_send(IslandUpdate::Frame(frame))
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_that_panics_says_the_island_stopped() {
+        let (updates, mut receiver) = unbounded();
+        let worker = std::thread::spawn(move || {
+            run_caught(updates, |updates| {
+                let _ = updates.unbounded_send(IslandUpdate::Stopped("first".to_owned()));
+                panic!("a bug under the island");
+            })
+        });
+        worker.join().expect("the panic stays inside the worker");
+        let reasons: Vec<String> = std::iter::from_fn(|| receiver.try_recv().ok())
+            .map(|update| match update {
+                IslandUpdate::Stopped(reason) => reason,
+                IslandUpdate::Frame(_) => panic!("no frame expected"),
+            })
+            .collect();
+        assert_eq!(reasons, ["first", FAILED]);
     }
 }

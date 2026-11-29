@@ -1292,6 +1292,18 @@ impl BaseDocument {
             self.deallocate_anonymous_block(nested_id);
         }
 
+        // What it held keeps no pointer to it: inside a `display: none`
+        // element nothing is constructed again to point them elsewhere.
+        let mut held: Vec<NodeId> = self.nodes[anon_id].children.to_vec();
+        while let Some(id) = held.pop() {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            if node.layout_parent.get() == Some(anon_id) {
+                node.layout_parent.set(None);
+            }
+            held.extend(node.children.iter().copied());
+        }
         self.remove_node_from_tree(anon_id);
     }
 
@@ -2830,15 +2842,19 @@ impl BaseDocument {
         in_columns.then_some(rect)
     }
 
-    /// Computes the size and position of the `Node` relative to the viewport
+    /// Computes the size and position of the `Node` relative to the viewport;
+    /// `None` when it has no box because it or an ancestor is `display: none`.
     pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
+        let node = self.get_node(node_id)?;
+        if node.is_display_none() {
+            return None;
+        }
         // Non-atomic inline elements have no layout box of their own: return
         // the union of their per-line-box fragment rects.
         if let Some(rects) = self.inline_fragment_rects(node_id) {
             return rects.reduce(BoundingRect::union);
         }
 
-        let node = self.get_node(node_id)?;
         // The geometry below is where the node's content is, shifted by its
         // own scroll; its box stays put when it scrolls, so that is undone.
         let own = node.scroll_offset();

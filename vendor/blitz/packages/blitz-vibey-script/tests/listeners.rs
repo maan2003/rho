@@ -20,6 +20,8 @@ fn finds_listeners_and_on_properties_of_the_asked_types_only() {
             <div id="removed">d</div>
             <div id="touched">e</div>
             <div id="plain">f</div>
+            <div id="attribute" onclick="void 0">g</div>
+            <div id="key-attribute" onkeydown="void 0">h</div>
             <script>
                 const by = (id) => document.getElementById(id);
                 by("added").addEventListener("pointerdown", () => {});
@@ -36,12 +38,15 @@ fn finds_listeners_and_on_properties_of_the_asked_types_only() {
     );
     doc.execute_scripts();
 
-    let mut want = vec![node(&doc, "#added"), node(&doc, "#property")];
+    let mut want = vec![
+        node(&doc, "#added"),
+        node(&doc, "#property"),
+        node(&doc, "#attribute"),
+    ];
     want.sort_unstable();
     assert_eq!(doc.nodes_listening_for(&["click", "pointerdown"]), want);
-    assert_eq!(
-        doc.nodes_listening_for(&["keydown"]),
-        vec![node(&doc, "#keys")]
-    );
+    let mut keys = vec![node(&doc, "#keys"), node(&doc, "#key-attribute")];
+    keys.sort_unstable();
+    assert_eq!(doc.nodes_listening_for(&["keydown"]), keys);
     assert!(doc.nodes_listening_for(&["scroll"]).is_empty());
 }

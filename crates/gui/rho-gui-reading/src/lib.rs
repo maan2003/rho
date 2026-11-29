@@ -1362,14 +1362,27 @@ impl Reader {
             }
             Act::Commit => {
                 reveal = false;
-                let from = state
-                    .before_search
-                    .take()
-                    .flatten()
-                    .and_then(|kept| find(&page, &kept.head));
+                let began = state.before_search.take().flatten();
+                let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
                 if let Some((query, backward)) = &state.search {
-                    self.frame
-                        .echo(search_said(query, &found, selection, from, *backward));
+                    let landed = match &listed {
+                        Some(listed) => {
+                            let began = began
+                                .as_ref()
+                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
+                            landed_in_list(
+                                &page,
+                                listed.as_ref(),
+                                &found,
+                                query,
+                                selection,
+                                began,
+                                *backward,
+                            )
+                        }
+                        None => landed(&found, selection, from, *backward),
+                    };
+                    self.frame.echo(search_said(query, landed));
                 }
                 selection
             }
@@ -1434,11 +1447,19 @@ impl Reader {
                         }
                     }
                 }
-                let backward = back;
                 if let Some((query, _)) = &state.search {
                     let from = selection.map(|selection| selection.start());
-                    self.frame
-                        .echo(search_said(query, &found, next, from, backward));
+                    let landed = match &listed {
+                        Some(listed) => {
+                            let began = state
+                                .selection
+                                .as_ref()
+                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
+                            landed_in_list(&page, listed.as_ref(), &found, query, next, began, back)
+                        }
+                        None => landed(&found, next, from, back),
+                    };
+                    self.frame.echo(search_said(query, landed));
                 }
                 next
             }
@@ -1999,28 +2020,94 @@ fn displayed(doc: &BaseDocument, node: &Node) -> bool {
     true
 }
 
-/// What a search says as it lands, as rho-gui's did: which match of how
-/// many the point is on, and whether it went round the end from `from`
-/// to get there.
-fn search_said(
-    query: &str,
+/// Which match of how many a search landed on, from the first, and
+/// whether it went round the end to get there.
+#[derive(Debug, PartialEq)]
+struct Landed {
+    at: usize,
+    of: usize,
+    round: bool,
+}
+
+/// Where `on` is among the page's matches, `found`, gone to from `from`.
+fn landed(
     found: &[Selection],
     on: Option<Selection>,
     from: Option<At>,
     backward: bool,
-) -> String {
-    let Some(at) = on.and_then(|on| found.iter().position(|found| found.anchor == on.anchor))
-    else {
-        return format!("search: no {query}");
-    };
+) -> Option<Landed> {
+    let on = on?;
+    let at = found.iter().position(|found| found.anchor == on.anchor)?;
     let anchor = found[at].anchor;
-    let wrapped = from.is_some_and(|from| match backward {
-        false => anchor <= from,
-        true => anchor >= from,
+    Some(Landed {
+        at,
+        of: found.len(),
+        round: from.is_some_and(|from| match backward {
+            false => anchor <= from,
+            true => anchor >= from,
+        }),
+    })
+}
+
+/// Where `on` is among every [`Listed`] region's matches, gone to from
+/// `began`, a region's index and where in it when it is on the page. The
+/// regions but `on`'s are counted in their model text, which the page
+/// may not hold; `on`'s, on the page.
+fn landed_in_list(
+    page: &Page,
+    listed: &dyn Listed,
+    found: &[Selection],
+    query: &str,
+    on: Option<Selection>,
+    began: Option<(usize, Option<At>)>,
+    backward: bool,
+) -> Option<Landed> {
+    let on = on?;
+    if !found.iter().any(|found| found.anchor == on.anchor) {
+        return None;
+    }
+    let placed = page.root(on.anchor).region;
+    let region = listed.index(&page.regions[placed].key)?;
+    let exact = query.chars().any(char::is_uppercase);
+    let count = |index: usize| motion::count(&listed.text(index), query, exact);
+    let before: usize = (0..region).map(count).sum();
+    let within = found
+        .iter()
+        .filter(|found| page.root(found.anchor).region == placed && found.anchor < on.anchor)
+        .count();
+    let after: usize = (region + 1..listed.len()).map(count).sum();
+    let here = found
+        .iter()
+        .filter(|found| page.root(found.anchor).region == placed)
+        .count();
+    let round = began.is_some_and(|(from, at)| match backward {
+        false => region < from || (region == from && at.is_some_and(|at| on.anchor <= at)),
+        true => region > from || (region == from && at.is_some_and(|at| on.anchor >= at)),
     });
-    match wrapped {
-        true => format!("search: {} of {}, from the other end", at + 1, found.len()),
-        false => format!("search: {} of {}", at + 1, found.len()),
+    Some(Landed {
+        at: before + within,
+        of: before + here + after,
+        round,
+    })
+}
+
+/// What a search says as it lands, as rho-gui's did: which match of how
+/// many the point is on, and whether it went round the end to get there.
+fn search_said(query: &str, landed: Option<Landed>) -> String {
+    match landed {
+        None => format!("search: no {query}"),
+        Some(Landed {
+            at,
+            of,
+            round: true,
+        }) => {
+            format!("search: {} of {of}, from the other end", at + 1)
+        }
+        Some(Landed {
+            at,
+            of,
+            round: false,
+        }) => format!("search: {} of {of}", at + 1),
     }
 }
 
@@ -2095,10 +2182,10 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
 }
 
 /// Scrolls each scroller between `node` and the regions' `scroller`
-/// sideways to show `(left, right)`, in viewport pixels, at its left edge
-/// when any of it is out of view: a strip of columns follows the point a
-/// column at a time and always rests on a column's edge, never on part of
-/// one.
+/// sideways, as little as shows `(left, right)`, in viewport pixels, when
+/// any of it is out of view: a strip as wide as two columns follows the
+/// point a column at a time, its column coming in at the edge it was past,
+/// and so always rests on columns' edges, never on part of one.
 fn reveal_across(
     doc: &mut BaseDocument,
     node: NodeId,
@@ -2122,7 +2209,12 @@ fn reveal_across(
         if left >= view.x && right <= view.x + view.width {
             continue;
         }
-        let to = offset + left - view.x;
+        // Past the right edge, its right edge to the view's; past the left,
+        // or wider than the view, its left edge to the view's.
+        let to = match left < view.x || right - left > view.width {
+            true => offset + left - view.x,
+            false => offset + right - (view.x + view.width),
+        };
         doc.scroll_to(id, to, down, ScrollBehavior::Instant);
         // What it showed moved by as much as it scrolled.
         let moved = doc.get_node(id).map_or(0.0, |node| node.scroll_offset().x) - offset;
@@ -2216,8 +2308,8 @@ mod tests {
 
     use super::page::Page;
     use super::{
-        AnchorOff, At, Listed, Selection, Sought, Spot, hold, letter_colour, motion, reveal_across,
-        search_said, seek, top_region, yanked,
+        AnchorOff, At, Listed, Selection, Sought, Spot, hold, landed, landed_in_list,
+        letter_colour, motion, reveal_across, search_said, seek, top_region, yanked,
     };
 
     /// Regions `r0`, `r1`, … whose model text is `texts`.
@@ -2299,6 +2391,49 @@ mod tests {
             Some(Ok(("r2".to_owned(), 2)))
         );
         assert_eq!(sought(&page, &listed, "zzz", on_x, false), None);
+    }
+
+    /// In a list, a search counts every region's matches: those off the
+    /// page in their model text, and those of the region it landed in on
+    /// the page, which may hold more than the model text does.
+    #[test]
+    fn a_search_in_a_list_counts_the_matches_off_the_page() {
+        let listed = regions_of(&TEXTS);
+        let page = mounted(&["x b x", "a", "a"], 2);
+        let found = motion::find(&page, "x");
+        let second = found[1];
+        assert_eq!(second.anchor.offset, 4);
+        let said = |began, backward| {
+            search_said(
+                "x",
+                landed_in_list(&page, &listed, &found, "x", Some(second), began, backward),
+            )
+        };
+        // r0's x, then the page's two in r2, then r5's and r7's.
+        assert_eq!(
+            said(Some((2, Some(found[0].anchor))), false),
+            "search: 3 of 5"
+        );
+        assert_eq!(
+            said(Some((5, None)), false),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(
+            said(Some((2, Some(found[0].anchor))), true),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(
+            said(Some((1, None)), true),
+            "search: 3 of 5, from the other end"
+        );
+        assert_eq!(said(Some((0, None)), false), "search: 3 of 5");
+        assert_eq!(
+            search_said(
+                "x",
+                landed_in_list(&page, &listed, &found, "x", None, None, false)
+            ),
+            "search: no x"
+        );
     }
 
     /// From the last region, a search goes round to the first; from the
@@ -2436,25 +2571,28 @@ mod tests {
             .collect();
         // Forward from between the first two: the second, not round.
         assert_eq!(
-            search_said("x", &found, Some(found[1]), Some(at(0, 1)), false),
+            search_said("x", landed(&found, Some(found[1]), Some(at(0, 1)), false)),
             "search: 2 of 3"
         );
         // Forward from past the last: round to the first.
         assert_eq!(
-            search_said("x", &found, Some(found[0]), Some(at(1, 4)), false),
+            search_said("x", landed(&found, Some(found[0]), Some(at(1, 4)), false)),
             "search: 1 of 3, from the other end"
         );
         // Backward from before the first: round to the last.
         assert_eq!(
-            search_said("x", &found, Some(found[2]), Some(at(0, 0)), true),
+            search_said("x", landed(&found, Some(found[2]), Some(at(0, 0)), true)),
             "search: 3 of 3, from the other end"
         );
         // Backward from the last: the second, not round.
         assert_eq!(
-            search_said("x", &found, Some(found[1]), Some(at(1, 2)), true),
+            search_said("x", landed(&found, Some(found[1]), Some(at(1, 2)), true)),
             "search: 2 of 3"
         );
-        assert_eq!(search_said("x", &[], None, None, false), "search: no x");
+        assert_eq!(
+            search_said("x", landed(&[], None, None, false)),
+            "search: no x"
+        );
     }
 
     /// A line in red with `cd` in green.
@@ -2491,14 +2629,14 @@ mod tests {
         assert_eq!(colour(4), Some(red.to_rgba8()));
     }
 
-    /// A strip 250 px wide of columns 100 px wide, 20 px apart, two
-    /// 20 px lines high: the third column peeks 10 px in from the right.
+    /// A strip 220 px wide of columns 100 px wide, 20 px apart, two 20 px
+    /// lines high: two columns fill it.
     fn strip() -> Element {
         rsx! {
             div { id: "window", style: "height: 100px; overflow-y: auto",
                 div {
                     id: "strip",
-                    style: "width: 170px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
+                    style: "width: 220px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
                     div { style: "height: 100%; width: 220px; column-width: 100px; column-gap: 20px",
                         p { id: "p", style: "margin: 0",
                             "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt"
@@ -2530,16 +2668,19 @@ mod tests {
         // A line in the first column shows whole: nothing moves.
         reveal_across(&mut doc, p, window, (left, left + 100.0));
         assert_eq!(scrolled(&doc), 0.0);
-        // In the second, 120 to 220, partly out: its left edge to the
-        // strip's, not as little as shows it (50), which would leave part
-        // of the first.
+        // The second, 120 to 220, shows whole too.
         reveal_across(&mut doc, p, window, (left + 120.0, left + 220.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // The third, 240 to 340, past the right edge: in by one column, to
+        // rest on the second's left edge, not by two to its own.
+        reveal_across(&mut doc, p, window, (left + 240.0, left + 340.0));
         assert_eq!(scrolled(&doc), 120.0);
-        // Back in the first, now 120 px left of where it was.
+        // Back in the first, now 120 px left of where it was: in at the
+        // left edge.
         reveal_across(&mut doc, p, window, (left - 120.0, left - 20.0));
         assert_eq!(scrolled(&doc), 0.0);
-        // The last, 360 to 460, rests where the strip ends (290).
+        // The last, 360 to 460, beside the one before it.
         reveal_across(&mut doc, p, window, (left + 360.0, left + 460.0));
-        assert_eq!(scrolled(&doc), 290.0);
+        assert_eq!(scrolled(&doc), 240.0);
     }
 }

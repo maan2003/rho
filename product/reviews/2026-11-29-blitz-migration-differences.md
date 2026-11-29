@@ -36,8 +36,8 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - On a message, `r` and `enter` (where nothing opens) start writing at the end of the draft. In rho-gui, `r` was Helix replace and `enter` on plain text did nothing. On the draft, `r` is Helix replace as in rho-gui, and `enter` writes in it. — deliberate design
 - `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end; rho-gui moved to the draft's start and ran the key there. With the point on the draft, every Normal key is the draft editor's own Helix key, as in rho-gui's one editor. Only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`/`ctrl-d` and the window's keys act on the thread. — deliberate design (the from-a-message half)
 - `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
-- A long thread mounts its newest 24 messages first, then 48 a frame. `G`, `g`, `/`, `?`, `n`, `N`, `*` and jumps from Places or back mount the rest first. — deliberate design (open-time speed)
-- A message too tall for the thread's visible height reads in columns, which Blitz lays out from the thread's CSS: two balanced columns when it fits in two, else a strip of columns up to the thread's view high, lowered to even out its last column, that scrolls sideways with the point; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
+- A long thread draws only the messages near the view. A key that reaches a message not drawn yet (`G`, `gg`, `/`, `n`, a Places jump, back) draws it first, then acts on it. Nothing draws the whole thread. — deliberate design (open-time speed)
+- A message too tall for the thread's visible height reads in columns, which Blitz lays out from the thread's CSS: two balanced columns filling the words' box when it fits in two, else a strip of such columns up to the thread's view high, lowered to even out its last column, that scrolls sideways a column at a time with the point, with a quiet mark in the margin on each side that has more columns; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
 - `ctrl-e`/`ctrl-y`, `ctrl-f`/`ctrl-b` and `zt`/`zz`/`zb` keep the point flush with the window's edge, as the reader's `j`/`k` already did; rho-gui kept Zed's 3-line scroll margin. — deliberate design
 
 ### Message body and links (Thread, Transcript)
@@ -53,6 +53,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Transcript
 - A step's wrapped rows hang at N·ch under a line with N leading spaces. Rho Font's space is narrower than `0`, so they sit about 1px per space right of gpui's. — Blitz limit (CSS has no unit for a space's width)
+- A call's output over 8 KB is laid out in parts of up to 200 lines or 8 KB, and only the parts near the view are. A line over 8 KB is cut into parts at a letter, so it breaks at each part's edge where gpui wrapped it whole; a yank across that edge has a line break there, and a search misses a match that crosses it. — deliberate design (laying out one 170 KB line takes about 43 ms)
 
 ### Notes
 - The Notes list opens on its first row, the note last written; rho-gui's opened on its last row. — deliberate design (the user's, 2026-11-29)
@@ -75,6 +76,8 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
   - `g f`: `OpenSelectedFilename` returns early without a workspace.
   - `Z Z`, `Z Q`: `pane::CloseActiveItem`.
   - `ctrl-g`: `vim::ShowLocation`, whose status label gui1 never drew.
+- `g w` draws its jump labels in the design's "keys in motion" colour, oklch(82.0% 0.125 185), not Zed's `vim_helix_jump_label_foreground`. The words, label order, fitting, Move/Extend and cancelling follow Zed's helix jump. — deliberate design
+- `g;` and `g,` group the change list by text line, where Zed's vim grouped it by display row. Only soft-wrapped lines tell the two apart. — deliberate design
 
 ## Open gaps
 
@@ -85,7 +88,6 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - On a narrow window, a heading's context and marker run flush against the notch, not 12px before it. The shared Heading clips into its right padding.
 - The status bar is a fixed 14.5px everywhere. gpui drew it in the text style of the editor in view: 15.5px over most editors, 14px in terminal INS and screens without an editor.
 - If a command run at a typed place opens a prompt, that prompt's answer runs at the place in view. For the agent commands the result is the same, because the prompt holds its agents.
-- A screen left while writing (`ctrl-j`, a prompt's place) and shown again when the one over it closes is still `INS`, but its editor no longer holds the keyboard: letters are typed, while `backspace`, the arrows and `enter` do nothing until `escape` then `i`. gpui gave the editor the keyboard back.
 
 ### Thread
 - A message whose html island reports its height after a quick `G` can push the oldest message below the window.

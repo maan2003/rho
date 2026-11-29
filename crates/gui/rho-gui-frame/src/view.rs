@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use blitz_traits::node_id::NodeId;
+use dioxus_native::NodeHandle;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
 use rho_ledger::Pairing;
@@ -105,8 +107,10 @@ pub fn FrameView() -> Element {
         style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
+        // rho's words are English, and message prose hyphenates by it.
         div {
             class,
+            lang: "en",
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
@@ -345,12 +349,31 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
             .expect("the frame makes a screen's hold when it opens the place")
     });
     use_drop(move || here.drop_all());
+    // The screen's element, and the element in it that last took the
+    // keys (an editor, a guest), which loses them when another screen
+    // comes into view.
+    let mut element = use_hook(|| CopyValue::new(None::<NodeHandle>));
+    let mut typing = use_hook(|| CopyValue::new(None::<NodeId>));
+    let mut was_shown = use_hook(|| CopyValue::new(false));
     // In `NOR` the keys are the window's: whenever the screen in view
     // leaves `INS` (`escape`, or the screen itself after a send), the
-    // focus goes back from what typed to the frame.
+    // focus goes back from what typed to the frame. A screen shown again
+    // in `INS` gets the keys back where it was writing, so `backspace`
+    // and the arrows reach its editor, not only letters.
     use_effect(move || {
-        if here.shown() && (here.mode)() == Mode::Normal {
-            frame.refocus();
+        let shown = here.shown();
+        let again = !was_shown.replace(shown) && shown;
+        if !shown {
+            return;
+        }
+        match (here.mode)() {
+            Mode::Normal => frame.refocus(),
+            Mode::Insert if again => {
+                if let (Some(element), Some(typing)) = (element.peek().clone(), *typing.peek()) {
+                    spawn(async move { give_keys_back(&element, typing) });
+                }
+            }
+            Mode::Insert => {}
         }
     });
     let screen = frame.screen_of(&address);
@@ -361,12 +384,45 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
         .map(|face| format!("font-family: {face};"))
         .unwrap_or_default();
     rsx! {
-        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" }, style: face,
+        div {
+            class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" },
+            style: face,
+            onmounted: move |event: MountedEvent| element.set(event.data().downcast::<NodeHandle>().cloned()),
+            // Read once the event is dispatched: the document is busy
+            // until then.
+            onfocusin: move |_| {
+                spawn(async move {
+                    let focused = element
+                        .peek()
+                        .as_ref()
+                        .and_then(|element| element.try_doc().map(|doc| doc.get_focussed_node_id()));
+                    if let Some(focused) = focused {
+                        typing.set(focused);
+                    }
+                });
+            },
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
                 None => rsx! { div { class: "frame-gone", "nothing is at {address}" } },
             }
         }
+    }
+}
+
+/// Focuses `typing` again, if it is still in the screen at `element` and
+/// does not hold the keys already.
+fn give_keys_back(element: &NodeHandle, typing: NodeId) {
+    let mut doc = element.doc_mut();
+    if doc.get_focussed_node_id() == Some(typing) {
+        return;
+    }
+    let mut node = Some(typing);
+    while let Some(id) = node {
+        if id == element.node_id() {
+            doc.set_focus_to(typing);
+            return;
+        }
+        node = doc.get_node(id).and_then(|node| node.parent);
     }
 }
 
@@ -1051,50 +1107,81 @@ mod tests {
 
     /// `stop blank clock` runs `stop blank` at the place `clock` finds,
     /// as rho-gui's inline places did, and the user stays where they are;
-    /// its row shows the words apart and the place they found. A place
-    /// with nothing of the kind to act on says so.
+    /// its row shows the words apart and the place they found, once it is
+    /// found apart, and `enter` before then acts there all the same. A
+    /// place with nothing of the kind to act on says so.
     #[test]
     fn a_place_typed_after_a_command_is_where_it_acts() {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let (dom, frame) = open();
+        let (mut dom, frame) = open();
         let (a, clock) = (Address::new("blank", "a"), Address::new("blank", "clock"));
-        dom.in_scope(ScopeId::APP, || {
-            let enter = |line: &str| {
-                frame.commands_prompt(line);
+        let answers = |dom: &VirtualDom, line: &str| {
+            dom.in_scope(ScopeId::APP, || {
                 let asking = frame.asking().expect(": asks");
-                let answers = (asking.prompt.answers)(line);
-                (asking.prompt.answer)(frame, line.to_owned(), answers.first().cloned());
-                answers
-            };
-            let before = frame.recent();
-            assert_eq!(frame.here(), Some(a.clone()));
-            let answers = enter("stop blank clock");
-            assert_eq!(answers[0].text, "stop blank");
-            assert_eq!(answers[0].shape, crate::Shape::Given("clock".into()));
-            assert_eq!(answers[0].word, "Flaky clock test · tide");
-            // There, the place is its own card.
-            assert_eq!(
-                STOPPED.take(),
-                [(Some(clock.clone()), crate::CardHere::Itself)]
-            );
-            assert_eq!(frame.here(), Some(a.clone()), "the user stays");
-            assert_eq!(frame.recent(), before);
-            // Without words after it, it acts on the place in view.
-            enter("stop blank");
-            assert_eq!(STOPPED.take(), [(Some(a.clone()), crate::CardHere::None)]);
-            // Words that find no place name no command.
-            assert!(enter("stop blank zzz").is_empty());
-            assert_eq!(frame.echo_line().as_deref(), Some("no match"));
-            // The command there has nothing to act on.
-            enter("stop blank bare");
-            assert!(STOPPED.take().is_empty());
-            assert_eq!(
-                frame.echo_line().as_deref(),
-                Some("stop blank: nothing to act on at Bare room")
-            );
-            assert_eq!(frame.here(), Some(a.clone()));
-        });
+                (asking.prompt.answers)(line)
+            })
+        };
+        // `:` and the line, and `enter` at once: on the first row the line
+        // has, whatever rows were drawn.
+        let enter = |dom: &VirtualDom, line: &str| {
+            dom.in_scope(ScopeId::APP, || frame.commands_prompt(line));
+            let drawn = answers(dom, line);
+            dom.in_scope(ScopeId::APP, || {
+                let asking = frame.asking().expect(": asks");
+                (asking.prompt.answer)(frame, line.to_owned(), drawn.first().cloned());
+            });
+        };
+        let before = dom.in_scope(ScopeId::APP, || frame.recent());
+        assert_eq!(dom.in_scope(ScopeId::APP, || frame.here()), Some(a.clone()));
+        // Typed faster than `clock` is found: no row names it yet.
+        dom.in_scope(ScopeId::APP, || frame.commands_prompt("stop blank clock"));
+        assert!(answers(&dom, "stop blank clock").is_empty());
+        // Once found, the prompt is drawn again with it.
+        for _ in 0..20 {
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wait).await;
+            });
+            dom.render_immediate_to_vec();
+            if !answers(&dom, "stop blank clock").is_empty() {
+                break;
+            }
+        }
+        let found = answers(&dom, "stop blank clock");
+        assert_eq!(found[0].text, "stop blank");
+        assert_eq!(found[0].shape, crate::Shape::Given("clock".into()));
+        assert_eq!(found[0].word, "Flaky clock test · tide");
+        enter(&dom, "stop blank clock");
+        // There, the place is its own card.
+        assert_eq!(
+            STOPPED.take(),
+            [(Some(clock.clone()), crate::CardHere::Itself)]
+        );
+        assert_eq!(
+            dom.in_scope(ScopeId::APP, || frame.here()),
+            Some(a.clone()),
+            "the user stays"
+        );
+        assert_eq!(dom.in_scope(ScopeId::APP, || frame.recent()), before);
+        // Without words after it, it acts on the place in view.
+        enter(&dom, "stop blank");
+        assert_eq!(STOPPED.take(), [(Some(a.clone()), crate::CardHere::None)]);
+        // Words that find no place name no command.
+        enter(&dom, "stop blank zzz");
+        assert!(STOPPED.take().is_empty());
+        assert_eq!(
+            dom.in_scope(ScopeId::APP, || frame.echo_line()).as_deref(),
+            Some("no match")
+        );
+        // The command there has nothing to act on.
+        enter(&dom, "stop blank bare");
+        assert!(STOPPED.take().is_empty());
+        assert_eq!(
+            dom.in_scope(ScopeId::APP, || frame.echo_line()).as_deref(),
+            Some("stop blank: nothing to act on at Bare room")
+        );
+        assert_eq!(dom.in_scope(ScopeId::APP, || frame.here()), Some(a.clone()));
     }
 
     /// The frame keeps a prompt's own keys and hands its line the rest;
@@ -1261,6 +1348,12 @@ mod tests {
         dom.in_runtime(|| {
             frame.take(&letter("i"));
             next_key.set(crate::Next::Literal);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+        });
+        assert_eq!(mode(&dom), insert);
+        // `ctrl-r` in `INS`: `escape` only stops it, in `INS`.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Register);
             frame.take(&press(Key::Named(NamedKey::Escape)));
         });
         assert_eq!(mode(&dom), insert);
