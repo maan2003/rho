@@ -7,6 +7,7 @@ exclude = [
   "vendor/libvpx-rs",
   "vendor/moq",
   "vendor/noq",
+  "vendor/parley",
   "vendor/ste_checker",
 ]
 members = [
@@ -343,6 +344,16 @@ image_filters_types = { path = "vendor/anyrender/crates/image_filters_types" }
 pixels_window_renderer = { path = "vendor/anyrender/crates/pixels_window_renderer" }
 softbuffer_window_renderer = { path = "vendor/anyrender/crates/softbuffer_window_renderer" }
 wgpu_context = { path = "vendor/anyrender/crates/wgpu_context" }
+
+# Parley, the text layout Blitz breaks lines with, vendored for optimal line
+# breaking (`text-wrap-style: pretty`) and hyphenation (`hyphens: auto`).
+# Every crate of it Rho builds is patched, so there is one copy of each.
+fontique = { path = "vendor/parley/fontique" }
+parlance = { path = "vendor/parley/parlance" }
+parley = { path = "vendor/parley/parley" }
+parley_data = { path = "vendor/parley/parley_data" }
+parley_emoji = { path = "vendor/parley/parley_emoji" }
+parley_engine = { path = "vendor/parley/parley_engine" }
 
 # Share MoQ model primitives with its Iroh transport.
 kio = { path = "vendor/moq/rs/kio" }

@@ -53,19 +53,28 @@ fn word_end(text: &str, at: usize) -> bool {
     }
 }
 
+/// How a word typed hits `text` at `start..end`: as a whole word, at a
+/// word's start, or inside one.
+pub fn hit_at(text: &str, start: usize, end: usize) -> Hit {
+    if !word_start(text, start) {
+        Hit::InsideWord
+    } else if word_end(text, end) {
+        Hit::WholeWord
+    } else {
+        Hit::WordStart
+    }
+}
+
 pub fn best_hit(text: &str, term: &Finder<'_>) -> Option<(Hit, Range<usize>)> {
     let mut best = None;
     let mut from = 0;
     while let Some(offset) = term.find(&text.as_bytes()[from..]) {
         let start = from + offset;
         let end = start + term.needle().len();
-        let quality = if !word_start(text, start) {
-            Hit::InsideWord
-        } else if word_end(text, end) {
-            return Some((Hit::WholeWord, start..end));
-        } else {
-            Hit::WordStart
-        };
+        let quality = hit_at(text, start, end);
+        if quality == Hit::WholeWord {
+            return Some((quality, start..end));
+        }
         if best.as_ref().is_none_or(|(old, _)| quality < *old) {
             best = Some((quality, start..end));
         }
