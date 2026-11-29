@@ -22,7 +22,7 @@ use parley_code_editor::{
 };
 use rho_gui_frame::{Next, NextKey};
 
-use crate::look::{Italic, Look};
+use crate::look::Look;
 use crate::registers::Registers;
 use crate::{Height, Options};
 
@@ -74,9 +74,6 @@ pub(crate) struct Core {
     /// The window's: whether `ctrl-v` asked for the next key to be typed
     /// as it is, or a key in `NOR` waits for the next.
     pub next_key: NextKey,
-    /// The screen colours the text itself (`TextEditor::set_line_spans`):
-    /// the look's slant leaves its colours alone.
-    own_highlighter: bool,
 }
 
 impl Core {
@@ -113,7 +110,6 @@ impl Core {
             read_only: options.read_only,
             unfocused: options.unfocused,
             next_key,
-            own_highlighter: false,
         };
         core.apply_look(Look::default());
         core
@@ -127,6 +123,7 @@ impl Core {
             font_family: look.font_family.clone(),
             font_size: look.font_size,
             font_weight: look.font_weight,
+            italic: look.italic,
             line_height: look.line_height / look.font_size,
             tab_size: 4,
             show_gutter: false,
@@ -135,19 +132,10 @@ impl Core {
             hanging_indent: self.hanging_indent,
         });
         self.editor.set_theme(look.theme(self.current_line));
-        if !self.own_highlighter && self.look.as_ref().map(|look| look.italic) != Some(look.italic)
-        {
-            if look.italic {
-                self.editor.set_highlighter(Italic);
-            } else {
-                self.editor.clear_highlighter();
-            }
-        }
         self.look = Some(look);
     }
 
     pub(crate) fn set_line_spans(&mut self, spans: Vec<Vec<StyledSpan>>) {
-        self.own_highlighter = true;
         self.editor.set_line_spans(spans);
     }
 
