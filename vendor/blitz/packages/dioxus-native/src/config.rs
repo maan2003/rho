@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyrender::CompositeAlphaMode;
 use blitz_dom::FontContext;
 use blitz_traits::navigation::NavigationProvider;
+use blitz_traits::net::NetProvider;
 use dioxus_vdom::LaunchConfig;
 use peniko::Color;
 use winit::window::WindowAttributes;
@@ -16,6 +17,7 @@ pub struct Config {
     pub(crate) alpha_mode: Option<CompositeAlphaMode>,
     pub(crate) base_color: Option<Color>,
     pub(crate) navigation_provider: Option<Arc<dyn NavigationProvider>>,
+    pub(crate) net_provider: Option<Arc<dyn NetProvider>>,
     #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     pub(crate) devtools_shortcuts: Vec<KeyboardShortcut>,
     #[cfg(all(
@@ -53,6 +55,7 @@ impl Default for Config {
             alpha_mode: None,
             base_color: None,
             navigation_provider: None,
+            net_provider: None,
             devtools_shortcuts: if cfg!(feature = "devtools") {
                 KeyboardShortcut::chrome_devtools().to_vec()
             } else {
@@ -110,6 +113,14 @@ impl Config {
     /// or `mailto` URL with the system's handler for it.
     pub fn with_navigation_provider(mut self, provider: Arc<dyn NavigationProvider>) -> Self {
         self.navigation_provider = Some(provider);
+        self
+    }
+
+    /// Fetch the document's resources (images, stylesheets, fonts) with
+    /// `provider` rather than the default for the build's features.
+    /// `dioxus:` asset URLs are still served from the bundle.
+    pub fn with_net_provider(mut self, provider: Arc<dyn NetProvider>) -> Self {
+        self.net_provider = Some(provider);
         self
     }
 

@@ -43,7 +43,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 ### Message body and links (Thread, Transcript)
 - Markdown is drawn as HTML with CSS. gpui showed the source in an editor buffer with the markup hidden. — Blitz limit
 - Raw HTML in a message shows as typed text. Links to `javascript:`, `vbscript:`, `file:` or `data:text` are dropped. — safety
-- An image shows as a link to its address, worded with its alt text, and is never loaded. — safety
+- An image an agent attached to its message (`![alt](path)`, read by the agent's host when it sends) draws from the bytes its host sent, no wider than the column, and `y` copies it as that Markdown. Any other image, and every image in the transcript, shows as a link to its address, worded with its alt text, and is never loaded. — safety
 - A top-level ```` ```html ```` block runs in place as a sandboxed mock: no network, files, clipboard or links, and it is stopped after 2 s busy. gpui showed it as code. — deliberate design (chat.Mock)
 - Text wraps at an 80ch measure, a few letters wider than gpui's. — Blitz limit
 - Ordered-list numbers sit at a slightly different offset. — Blitz limit
@@ -63,6 +63,18 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Editor (notes, composer, shell line, terminal NOR)
 - `ctrl-d`/`ctrl-u` move the caret half the editor's height and the view follows, rather than scrolling the view by half a page. Only editors that scroll take them. — deliberate design
+- `j`/`k` and `gj`/`gk` both move by display rows, as `j`/`k` already did. — deliberate design
+- `+`, `enter` and `ctrl-m` don't land on an empty last line after a trailing newline. — deliberate design
+- `|` past the line's end goes to the line's last letter. — deliberate design
+- In editors as tall as their text, which don't scroll themselves, `H`, `M`, `L` and `gt`, `gc`, `gb` pass through, like `zz`/`zt`/`zb`. — deliberate design
+- `gq` rewraps only at whitespace, keeps no comment or list prefix, and takes only an object; a motion after `gq` cancels it. — deliberate design
+- These keys are not bound, because gui1 bound them but they did nothing there (checked in vendor/zed). — deliberate design
+  - `ctrl-o`, `ctrl-i`, `ctrl-s`: pane and workspace actions, and gui1 had no pane.
+  - `z enter`, `z .`, `z -`: `workspace::SendKeystrokes`, which only a workspace handles.
+  - `g .`, `g v`: vim marks, which return none without a workspace.
+  - `g f`: `OpenSelectedFilename` returns early without a workspace.
+  - `Z Z`, `Z Q`: `pane::CloseActiveItem`.
+  - `ctrl-g`: `vim::ShowLocation`, whose status label gui1 never drew.
 
 ## Open gaps
 

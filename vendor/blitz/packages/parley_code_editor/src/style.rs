@@ -9,6 +9,8 @@ pub struct EditorStyle {
     pub font_size: f32,
     /// Font weight, as in CSS `font-weight` (400 is normal)
     pub font_weight: f32,
+    /// Whether every letter slants, as CSS `font-style: italic`
+    pub italic: bool,
     /// Line height as a multiple of the font size
     pub line_height: f32,
     /// Number of columns between tab stops
@@ -30,6 +32,7 @@ impl Default for EditorStyle {
             font_family: "ui-monospace, Menlo, Consolas, \"DejaVu Sans Mono\", monospace".into(),
             font_size: 14.0,
             font_weight: 400.0,
+            italic: false,
             line_height: 1.5,
             tab_size: 4,
             show_gutter: true,
