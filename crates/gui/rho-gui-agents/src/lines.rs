@@ -411,4 +411,24 @@ mod tests {
             "under a second, no count yet"
         );
     }
+
+    /// An agent still writing shows its words under its name.
+    #[test]
+    fn a_draft_shows_its_words_under_who_writes_them() {
+        let writer = AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let shown = steps(
+            &blocks(vec![UiBlock::MessageDraft {
+                from: writer,
+                text: "Hello\n".into(),
+            }]),
+            0,
+            &Fixed,
+        );
+        assert_eq!(shown[0].kind, Kind::Writing);
+        assert_eq!(
+            shown[0].head,
+            format!("agent {} · writing…", writer.encoded())
+        );
+        assert_eq!(shown[0].body, "Hello");
+    }
 }
