@@ -15041,18 +15041,14 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures",
- "gpui",
- "image",
  "iroh",
  "moq-net",
  "rho-agent-hosts",
  "rho-desktop-client",
  "rho-desktop-media",
  "rho-desktop-proto",
- "rho-frame",
  "rho-rpc",
  "senax-encoder",
- "theme",
  "tokio",
  "tracing",
 ]
@@ -15463,6 +15459,7 @@ dependencies = [
  "parley",
  "peniko",
  "rho-gui-frame",
+ "tokio",
 ]
 
 [[package]]
@@ -15722,21 +15719,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "editor",
  "futures",
- "gpui",
- "language",
- "multi_buffer",
  "rho-agent-hosts",
  "rho-agent-types",
- "rho-frame",
  "rho-rpc",
  "rho-shell-view",
- "rho-terminal",
- "rho-window",
  "senax-encoder",
- "text",
- "theme",
  "tokio",
 ]
 
@@ -15746,20 +15734,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "editor",
  "futures",
- "gpui",
- "language",
- "multi_buffer",
  "rho-agent-hosts",
- "rho-frame",
  "rho-rpc",
  "rho-terminal",
- "rho-window",
  "senax-encoder",
- "settings",
- "theme",
- "theme_settings",
 ]
 
 [[package]]

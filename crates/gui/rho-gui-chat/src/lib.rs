@@ -53,6 +53,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         Mailbox::start(frame.db()).expect("the mail copy opens: the database is the window's");
     let mailbox = Signal::new(mailbox);
     frame.publish(mailbox);
+    frame.publish(thread::Lefts::default());
     let (folded, logs) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("rho-gui mail".into())
