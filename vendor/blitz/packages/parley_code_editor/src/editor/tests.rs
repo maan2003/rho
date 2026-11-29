@@ -800,3 +800,17 @@ fn a_caret_placed_before_the_editor_has_a_size_shows_once_it_has_one() {
     let lh = editor.line_height(&mut cx);
     assert_eq!(editor.scroll_offset().y, 81.0 * lh - 600.0);
 }
+
+#[test]
+fn a_scroll_wins_over_a_caret_still_waiting_for_a_size() {
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let mut editor = CodeEditor::new(&text);
+    let mut cx = TextContext::new();
+    let at = text.find("line 80").unwrap();
+    editor.select(&mut cx, at, at);
+    editor.set_scroll_offset(kurbo::Vec2::new(0.0, 0.0));
+    editor.set_size(Size::new(800.0, 600.0));
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    assert_eq!(editor.scroll_offset().y, 0.0);
+}

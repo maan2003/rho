@@ -14,9 +14,6 @@ impl CodeEditor {
     /// editor's top-left corner) to the scene, e.g. `Affine::scale(scale_factor)`.
     pub fn paint(&mut self, cx: &mut TextContext, scene: &mut impl PaintScene, transform: Affine) {
         self.prepare(cx);
-        if self.reveal_caret && !self.size.is_zero_area() {
-            self.scroll_to_caret(cx);
-        }
         let lh = self.metrics.line_height;
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
         let gutter_width = self.gutter_width();
