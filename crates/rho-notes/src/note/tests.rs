@@ -66,7 +66,10 @@ fn minute(minute: i64) -> Zoned {
 
 /// The hand at `now`, as the notes claim it: `title · label`, top first.
 fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
-    let claims = reminder_claims(marks, |note| note_title(marks, &note.address()));
+    let claims: Vec<_> = reminder_claims(marks, |note| note_title(marks, &note.address()))
+        .into_iter()
+        .map(std::rc::Rc::new)
+        .collect();
     let skips = rho_dealer::Skips::default();
     let sources = rho_dealer::rank::Sources {
         claims: &claims,
@@ -76,7 +79,7 @@ fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
     rho_dealer::rank(&sources, now)
         .cards
         .iter()
-        .map(|card| format!("{} · {}", card.heading(), card.label))
+        .map(|card| format!("{} · {}", card.heading(), card.label()))
         .collect()
 }
 

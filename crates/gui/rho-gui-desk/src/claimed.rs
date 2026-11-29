@@ -45,10 +45,11 @@ impl Claimed {
         }
     }
 
-    /// Every system's claims now, asking again only those whose reads
-    /// moved since they last said them. The marks are read in each
-    /// system's watch: every claim follows them.
-    pub(crate) fn claims(&mut self, frame: Frame) -> Vec<Rc<Claim>> {
+    /// Asks again the systems whose reads moved since they last said their
+    /// claims, and says whether any claims differently. The marks are read
+    /// in each system's watch: every claim follows them. A claim said
+    /// again as it was is kept as it was, so the ranker knows it.
+    pub(crate) fn refresh(&mut self, frame: Frame) -> bool {
         if self.held.is_empty() {
             self.held = frame
                 .systems()
@@ -57,14 +58,31 @@ impl Claimed {
                 .collect();
         }
         let attention = frame.attention();
+        let mut differs = false;
         for held in &mut self.held {
             if !held.moved.swap(false, Ordering::Relaxed) {
                 continue;
             }
             let started = Instant::now();
-            held.claims = held
+            let fresh = held
                 .watch
                 .reset_and_run_in(|| held.system.claims(&attention.read().marks));
+            let kept = std::mem::take(&mut held.claims);
+            held.claims = if fresh.len() == kept.len()
+                && fresh
+                    .iter()
+                    .enumerate()
+                    .all(|(at, claim)| kept_as(&kept, at, claim).is_some())
+            {
+                kept
+            } else {
+                differs = true;
+                fresh
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, claim)| kept_as(&kept, at, &claim).unwrap_or(claim))
+                    .collect()
+            };
             tracing::debug!(
                 system = ?held.system.kinds(),
                 claims = held.claims.len(),
@@ -72,6 +90,11 @@ impl Claimed {
                 "claimed"
             );
         }
+        differs
+    }
+
+    /// Every system's claims, as they last said them.
+    pub(crate) fn claims(&self) -> Vec<Rc<Claim>> {
         self.held
             .iter()
             .flat_map(|held| held.claims.iter().cloned())
@@ -106,6 +129,13 @@ impl Claimed {
             claims: Vec::new(),
         }
     }
+}
+
+/// The claim kept at `at`, when `claim` says the same.
+fn kept_as(kept: &[Rc<Claim>], at: usize, claim: &Rc<Claim>) -> Option<Rc<Claim>> {
+    kept.get(at)
+        .filter(|kept| Rc::ptr_eq(kept, claim) || ***kept == **claim)
+        .cloned()
 }
 
 #[cfg(test)]
@@ -234,7 +264,13 @@ mod tests {
         let Count(mut count) = dom.in_scope(ScopeId::APP, consume_context);
         let (woke, mut moved) = futures::channel::mpsc::unbounded();
         let mut claimed = dom.in_scope(ScopeId::APP, || Claimed::new(woke));
-        let claims = |claimed: &mut Claimed| dom.in_runtime(|| claimed.claims(frame).len());
+        let claims = |claimed: &mut Claimed| {
+            dom.in_runtime(|| {
+                claimed.refresh(frame);
+                claimed.claims().len()
+            })
+        };
+        let refresh = |claimed: &mut Claimed| dom.in_runtime(|| claimed.refresh(frame));
 
         assert_eq!(claims(&mut claimed), 2);
         assert_eq!(asked(), [1, 1]);
@@ -247,6 +283,7 @@ mod tests {
         assert_eq!(claims(&mut claimed), 4);
         assert_eq!(asked(), [2, 1], "only the system that read it");
 
+        let before = claimed.claims();
         dom.in_runtime(|| {
             frame
                 .attention()
@@ -254,7 +291,19 @@ mod tests {
                 .skips
                 .clear(&Address::new("stand-in", "0-0"))
         });
-        assert_eq!(claims(&mut claimed), 4);
+        assert!(
+            !refresh(&mut claimed),
+            "claims said again as they were move nothing"
+        );
         assert_eq!(asked(), [3, 2], "every claim follows the ledger");
+        assert!(
+            before
+                .iter()
+                .zip(claimed.claims())
+                .all(|(before, now)| Rc::ptr_eq(before, &now)),
+            "and are kept as they were"
+        );
+        dom.in_runtime(|| count.set(2));
+        assert!(refresh(&mut claimed), "one claim fewer moves the rank");
     }
 }

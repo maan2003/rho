@@ -42,6 +42,8 @@ struct World {
     skips: Skips,
     now: Zoned,
     names: HashMap<Address, String>,
+    /// Everything the user said, for marks made again from it.
+    told: Vec<Entry>,
 }
 
 fn world() -> World {
@@ -59,6 +61,7 @@ fn world_in(zone: TimeZone) -> World {
             .unwrap()
             .to_zoned(zone),
         names: HashMap::new(),
+        told: Vec::new(),
     }
 }
 
@@ -126,11 +129,29 @@ impl World {
         // Said now, or just after the last thing said.
         let at = self.marks.next_at(&self.now);
         self.now = at.clone();
-        self.marks.apply([Entry {
+        let entry = Entry {
             device: Device([0; 16]),
             at,
             fact,
-        }]);
+        };
+        self.told.push(entry.clone());
+        self.marks.apply([entry]);
+    }
+
+    /// The marks made again from everything said and a mute of `address`
+    /// they never heard, as when the ledger replaces them whole.
+    fn reload_muting(&mut self, address: &Address) {
+        let at = self.marks.next_at(&self.now);
+        self.now = at.clone();
+        self.told.push(Entry {
+            device: Device([0; 16]),
+            at,
+            fact: Fact::Mute {
+                node: address.clone(),
+            },
+        });
+        self.marks = Marks::default();
+        self.marks.apply(self.told.clone());
     }
 
     /// How far the user has seen `address`: everything its source has.
@@ -194,7 +215,7 @@ impl World {
 
     /// What the stand-in sources claim, the way the real ones do for
     /// these cases.
-    fn claims(&self, trace: Option<&mut Trace>) -> Vec<Claim> {
+    fn claims(&self, trace: Option<&mut Trace>) -> Vec<Rc<Claim>> {
         let mut claims = Vec::new();
         let mut trace = trace;
         for (address, Thread { posts }) in &self.things {
@@ -255,7 +276,7 @@ impl World {
                     claim.breaks_snooze_set_by = Some(spoke);
                 }
             }
-            claims.push(claim);
+            claims.push(Rc::new(claim));
         }
         // A note the user snoozed is a reminder, waiting from when it is
         // due, as the notes claim theirs.
@@ -271,7 +292,7 @@ impl World {
                     snooze.set.timestamp().to_string(),
                 );
                 claim.title = held.title().to_owned();
-                claims.push(claim);
+                claims.push(Rc::new(claim));
             }
         }
         claims
@@ -292,7 +313,7 @@ impl World {
     fn traced(&self) -> (Hand, Trace) {
         let mut trace = Trace::default();
         let claims = self.claims(Some(&mut trace));
-        rank_traced(
+        Ranker::default().rank_traced(
             &Sources {
                 claims: &claims,
                 marks: &self.marks,
@@ -308,7 +329,7 @@ impl World {
         self.deal()
             .cards
             .iter()
-            .map(|card| format!("{} · {}", card.heading(), card.label))
+            .map(|card| format!("{} · {}", card.heading(), card.label()))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -317,12 +338,12 @@ impl World {
         self.deal()
             .cards
             .into_iter()
-            .find(|card| &card.address == address)
+            .find(|card| card.address() == address)
             .map(|card| card.priority)
     }
 
     fn top(&self) -> Option<String> {
-        self.deal().top(None).map(|card| card.title.clone())
+        self.deal().top(None).map(|card| card.title().to_owned())
     }
 }
 
@@ -644,7 +665,11 @@ fn x2_a_skip_sends_a_card_to_the_back_until_its_source_moves_or_it_runs_out() {
     w.asks(&c);
     let skip_top = |w: &mut World| {
         let card = w.deal().cards[0].clone();
-        w.skips.skip(card.address, card.cursor, w.now.timestamp());
+        w.skips.skip(
+            card.address().clone(),
+            card.cursor().to_owned(),
+            w.now.timestamp(),
+        );
         w.pass(mins(1));
         w.top()
     };
@@ -660,7 +685,7 @@ fn x2_a_skip_sends_a_card_to_the_back_until_its_source_moves_or_it_runs_out() {
     w.asks(&a);
     let first = w.deal().cards[0].clone();
     assert!(
-        first.address == a && !first.skipped,
+        *first.address() == a && !first.skipped,
         "something new voids the skip"
     );
     w.pass(SKIP_HOLD);
@@ -680,13 +705,13 @@ fn x3_the_hand_says_when_it_next_changes() {
     w.pass(hours(1));
     // Back from its snooze, it counts from the snooze's end: `now` for
     // the first minute.
-    assert_eq!(w.deal().cards[0].label, "waits · now");
+    assert_eq!(w.deal().cards[0].label(), "waits · now");
     let back = w.now.timestamp();
     assert_eq!(w.deal().next_change, Some(back + mins(1)));
     w.pass(hours(2));
-    assert_eq!(w.deal().cards[0].label, "waits · 2.0h");
+    assert_eq!(w.deal().cards[0].label(), "waits · 2.0h");
     assert_eq!(w.deal().next_change, Some(w.now.timestamp() + mins(3)));
-    let cursor = w.deal().cards[0].cursor.clone();
+    let cursor = w.deal().cards[0].cursor().to_owned();
     let skipped = w.now.timestamp();
     w.skips.skip(d, cursor, skipped);
     w.pass(SKIP_HOLD - SignedDuration::from_secs(10));
@@ -730,6 +755,13 @@ enum Step {
     Done(usize),
     Mute(usize),
     SkipTop,
+    /// A new note, snoozed this many minutes: a reminder.
+    Remind(i64),
+    /// The oldest note deleted.
+    DeleteNote,
+    /// The marks made again from everything said and a mute of this
+    /// agent they never heard, as when the ledger replaces them whole.
+    Reload(usize),
 }
 
 fn step() -> impl proptest::strategy::Strategy<Value = Step> {
@@ -744,39 +776,97 @@ fn step() -> impl proptest::strategy::Strategy<Value = Step> {
         (0usize..3).prop_map(Step::Done),
         (0usize..3).prop_map(Step::Mute),
         Just(Step::SkipTop),
+        (1i64..600).prop_map(Step::Remind),
+        Just(Step::DeleteNote),
+        (0usize..3).prop_map(Step::Reload),
     ]
 }
 
+impl World {
+    fn take(&mut self, step: Step, agents: &[Address], notes: &mut Vec<Address>) {
+        match step {
+            Step::Pass(minutes) => self.pass(mins(minutes)),
+            Step::Finishes(i) => self.finishes(&agents[i]),
+            Step::Asks(i) => self.asks(&agents[i]),
+            Step::Works(i) => self.works(&agents[i]),
+            Step::WritesTo(i) => self.writes_to(&agents[i]),
+            Step::Snooze(i, minutes) => self.snooze(&agents[i], mins(minutes)),
+            Step::Done(i) => self.done(&agents[i]),
+            Step::Mute(i) => self.say(&agents[i], Said::Mute),
+            Step::SkipTop => {
+                if let Some(card) = self.deal().cards.first().cloned() {
+                    self.skips.skip(
+                        card.address().clone(),
+                        card.cursor().to_owned(),
+                        self.now.timestamp(),
+                    );
+                }
+            }
+            Step::Remind(minutes) => {
+                let note = Address::note(uuid::Uuid::new_v4());
+                self.write_note(&note, "a reminder", false);
+                self.snooze(&note, mins(minutes));
+                notes.push(note);
+            }
+            Step::DeleteNote => {
+                if let Some(note) = notes.first().cloned() {
+                    self.tell(Fact::Deleted {
+                        note: note.as_note().unwrap(),
+                    });
+                }
+            }
+            Step::Reload(i) => self.reload_muting(&agents[i]),
+        }
+    }
+}
+
 fn addresses(hand: &Hand) -> BTreeSet<Address> {
-    hand.cards.iter().map(|card| card.address.clone()).collect()
+    hand.cards
+        .iter()
+        .map(|card| card.address().clone())
+        .collect()
 }
 
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(200))]
+
+    /// X5: a ranker that kept what it read for the claims and marks of
+    /// every rank before ranks as one that kept nothing. Its sources hand
+    /// out the same claim while it stands, as the real ones do.
+    #[test]
+    fn x5_ranking_with_a_warm_cache_is_ranking_from_scratch(
+        steps in proptest::collection::vec(step(), 1..40),
+    ) {
+        let mut w = world();
+        let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
+        let mut notes = Vec::new();
+        let mut ranker = Ranker::default();
+        let mut kept: Vec<Rc<Claim>> = Vec::new();
+        for step in steps {
+            w.take(step, &agents, &mut notes);
+            let claims: Vec<Rc<Claim>> = w
+                .claims(None)
+                .into_iter()
+                .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
+                .collect();
+            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips };
+            let warm = ranker.rank(&sources, &w.now);
+            proptest::prop_assert_eq!(&warm, &rank(&sources, &w.now));
+            proptest::prop_assert_eq!(&warm, &w.deal());
+            kept = claims;
+        }
+    }
 
     #[test]
     fn every_history_keeps_the_rules(steps in proptest::collection::vec(step(), 1..40)) {
         let mut w = world();
         let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
 
+        let mut notes = Vec::new();
         for step in steps {
-            match step {
-                Step::Pass(minutes) => w.pass(mins(minutes)),
-                Step::Finishes(i) => w.finishes(&agents[i]),
-                Step::Asks(i) => w.asks(&agents[i]),
-                Step::Works(i) => w.works(&agents[i]),
-                Step::WritesTo(i) => w.writes_to(&agents[i]),
-                Step::Snooze(i, minutes) => w.snooze(&agents[i], mins(minutes)),
-                Step::Done(i) => w.done(&agents[i]),
-                Step::Mute(i) => w.say(&agents[i], Said::Mute),
-                Step::SkipTop => {
-                    if let Some(card) = w.deal().cards.first().cloned() {
-                        w.skips.skip(card.address, card.cursor, w.now.timestamp());
-                    }
-                }
-            }
+            w.take(step, &agents, &mut notes);
             let hand = w.deal();
-            // Dealing twice is dealing once: nothing is kept between deals.
+            // Dealing twice is dealing once.
             proptest::prop_assert_eq!(&hand, &w.deal());
             // X1: one card per address.
             proptest::prop_assert_eq!(addresses(&hand).len(), hand.cards.len());
@@ -790,11 +880,11 @@ proptest::proptest! {
             }
             let at = w.now.timestamp();
             for card in &hand.cards {
-                let facts = w.marks.get(&card.address).facts();
+                let facts = w.marks.get(card.address()).facts();
                 proptest::prop_assert!(!facts.muted());
                 // Z1: nothing snoozed shows, but for an agent's quick reply.
                 if let Some(snooze) = facts.snooze() && at < snooze.until {
-                    let posts = &w.things[&card.address].posts;
+                    let posts = &w.things[card.address()].posts;
                     let spoke = posts.iter().rfind(|post| post.from_user).unwrap();
                     proptest::prop_assert!(spoke.at >= snooze.set.timestamp());
                     proptest::prop_assert!(posts.iter().any(|reply| reply.ask.is_some()

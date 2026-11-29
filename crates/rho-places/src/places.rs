@@ -53,6 +53,8 @@ pub struct Said {
 pub struct Waits {
     pub rank: usize,
     pub card: Card,
+    /// The card's words, as of the rank ([`Card::label`]).
+    pub label: String,
 }
 
 impl Place {
@@ -69,7 +71,7 @@ impl Place {
                         .said
                         .waits
                         .as_ref()
-                        .is_some_and(|waits| matches!(waits.card.kind, CardKind::Stop(_)))
+                        .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
             }
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
@@ -175,7 +177,7 @@ impl<'a> Choice<'a> {
 /// waits in it, that its host is away while it works, or its status.
 fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
     match (&said.waits, &said.away, &found.thread) {
-        (Some(waits), _, _) => waits.card.label.as_str(),
+        (Some(waits), _, _) => waits.label.as_str(),
         (
             None,
             Some(away),
@@ -756,6 +758,9 @@ impl Strength {
 
 #[cfg(test)]
 mod tests {
+    use rho_dealer::Claim;
+    use rho_dealer::curve::Curve;
+
     use super::*;
     use crate::SearchPoint;
 
@@ -780,19 +785,24 @@ mod tests {
                 also: Vec::new(),
             }),
             said: Said {
-                waits: card.map(|words| Waits {
-                    rank: 0,
-                    card: Card {
+                waits: card.map(|words| {
+                    let at = jiff::Timestamp::UNIX_EPOCH;
+                    let mut claim = Claim::new(
                         address,
-                        title: title.into(),
-                        context: project.into(),
+                        Curve::Waiting {
+                            head_start: 1.0,
+                            since: at,
+                        },
+                        CardKind::Other,
+                        "",
+                    );
+                    claim.title = title.into();
+                    claim.context = project.into();
+                    Waits {
+                        rank: 0,
+                        card: Card::new(Rc::new(claim), 1., at),
                         label: words.into(),
-                        kind: CardKind::Other,
-                        priority: 1.,
-                        cursor: "".into(),
-                        seen: Default::default(),
-                        skipped: false,
-                    },
+                    }
                 }),
                 visit,
                 visited_ms: visit.map(|rank| 100 - rank as u64),
@@ -848,7 +858,6 @@ mod tests {
         let mut place = thread("", address, None, false, Some(label));
         let waits = place.said.waits.as_mut().unwrap();
         waits.rank = rank;
-        waits.card.address = Address::new("thread", address);
         (Address::new("thread", address), place.said)
     }
 

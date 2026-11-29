@@ -378,11 +378,11 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         }
     }
     for card in &hand.cards {
-        if !listing.lists(&card.address, own) && known.insert(&card.address) {
+        if !listing.lists(card.address(), own) && known.insert(card.address()) {
             more.push(named(
-                card.address.clone(),
-                card.title.clone(),
-                card.context.clone(),
+                card.address().clone(),
+                card.title().to_owned(),
+                card.context().to_owned(),
             ));
         }
     }
@@ -394,9 +394,10 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         said.entry(address).or_default().visit = Some(visit);
     }
     for (rank, card) in hand.cards.iter().enumerate() {
-        said.entry(card.address.clone()).or_default().waits = Some(Waits {
+        said.entry(card.address().clone()).or_default().waits = Some(Waits {
             rank,
             card: card.clone(),
+            label: card.label(),
         });
     }
     let here = frame.here();
