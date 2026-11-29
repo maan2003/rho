@@ -9,7 +9,8 @@
 //! agents this client asks the model thread for rows about, so it is
 //! answered here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::sync::Arc;
 
 use rho_agent_types::{AgentId, WorksetId, Wpos};
@@ -71,6 +72,14 @@ enum Order {
     Live,
 }
 
+/// Where `agent`'s block `index` stands among the workset's rows.
+fn order(folds: &HashMap<AgentId, TranscriptFold>, agent: AgentId, index: usize) -> Order {
+    folds
+        .get(&agent)
+        .and_then(|fold| fold.position(index))
+        .map_or(Order::Live, Order::Told)
+}
+
 /// Which block of a screen's merged blocks one is, however the blocks
 /// merged before it move: an agent's block by its place in the agent's
 /// transcript, or the heading over that block.
@@ -126,16 +135,46 @@ impl View {
     }
 
     /// The first block that can move when `agent`'s blocks move from
-    /// `from` on: the one after its last block that did not. Every block
-    /// before it was placed without looking at the blocks that moved.
-    fn start_of(&self, agent: AgentId, from: usize) -> Option<usize> {
+    /// `from` on. Every block before it was placed without looking at the
+    /// blocks that moved: those before the agent's first block that
+    /// moved, and after them the others' blocks that stand before where
+    /// that block now stands, with whatever heading is over them.
+    fn start_of(
+        &self,
+        agent: AgentId,
+        from: usize,
+        store: &AgentStore,
+        folds: &HashMap<AgentId, TranscriptFold>,
+    ) -> Option<usize> {
         let placed = self.placed.get(&agent)?;
-        Some(match from.checked_sub(1) {
+        let kept = match from.checked_sub(1) {
             None => 0,
             Some(kept) => placed
                 .get(kept)
                 .map_or(self.state.blocks.len(), |at| at + 1),
-        })
+        };
+        let rank = |agent: AgentId| self.agents.iter().position(|merged| *merged == agent);
+        // Where the agent's first block that moved now stands; with none,
+        // after everything.
+        let moved = store
+            .get(&agent)
+            .filter(|state| from < state.blocks.len())
+            .map(|_| (order(folds, agent, from), rank(agent)));
+        let mut start = kept;
+        while let Some(id) = self.ids.get(start) {
+            if let BlockId::Said { agent: other, at } = *id
+                && (other == agent
+                    || moved.is_some_and(|moved| (order(folds, other, at), rank(other)) >= moved))
+            {
+                break;
+            }
+            start += 1;
+        }
+        // The heading over the first block merged again goes with it.
+        while start > kept && matches!(self.ids[start - 1], BlockId::Heading { .. }) {
+            start -= 1;
+        }
+        Some(start)
     }
 
     /// Merges again from block `from` on, keeping the blocks before it as
@@ -170,23 +209,16 @@ impl View {
                 held
             })
             .collect();
-        let order = |agent: &AgentId, index: usize| {
-            folds
-                .get(agent)
-                .and_then(|fold| fold.position(index))
-                .map_or(Order::Live, Order::Told)
-        };
+        // Each agent with blocks left, by where its next block stands;
+        // equal places go to the one listed first.
+        let mut next: BinaryHeap<Reverse<(Order, usize)>> = sources
+            .iter()
+            .enumerate()
+            .filter(|(rank, (_, blocks))| heads[*rank] < blocks.len())
+            .map(|(rank, (agent, _))| Reverse((order(folds, *agent, heads[rank]), rank)))
+            .collect();
         let mut last = None;
-        loop {
-            let next = sources
-                .iter()
-                .enumerate()
-                .filter(|(rank, (_, blocks))| heads[*rank] < blocks.len())
-                .min_by_key(|(rank, (agent, _))| (order(agent, heads[*rank]), *rank))
-                .map(|(rank, _)| rank);
-            let Some(rank) = next else {
-                break;
-            };
+        while let Some(Reverse((_, rank))) = next.pop() {
             let (agent, blocks) = sources[rank];
             let block = &blocks[heads[rank]];
             if agent != speaker && block_visible(block) {
@@ -209,6 +241,9 @@ impl View {
                 at: heads[rank],
             });
             heads[rank] += 1;
+            if heads[rank] < blocks.len() {
+                next.push(Reverse((order(folds, agent, heads[rank]), rank)));
+            }
             last = Some(agent);
         }
         // The screen is as busy as whoever spoke last; with nothing said
@@ -440,7 +475,7 @@ impl Transcripts {
                 .views
                 .iter_mut()
                 .filter_map(|(scope, view)| {
-                    let start = view.start_of(agent_id, from)?;
+                    let start = view.start_of(agent_id, from, &self.store, &self.open)?;
                     Some((*scope, view.merge_from(start, &self.store, &self.open)))
                 })
                 .collect(),
@@ -918,5 +953,60 @@ mod tests {
             },
             "the heading is over the helper's block"
         );
+    }
+
+    /// However the agents' rows come, each telling merged from where it
+    /// can first move what was shown equals the whole merged afresh: the
+    /// same blocks, ids and headings.
+    #[test]
+    fn a_telling_merged_in_place_is_the_whole_merged_afresh() {
+        let third =
+            AgentId::from_counter(3, &rho_agent_types::AgentIdDomain(0)).expect("an agent id");
+        let agents = [agent(), other(), third];
+        // Each agent's rows in its own order, the agents' interleaved in
+        // the workset, told to the client in another order.
+        let mut seed = 7u64;
+        let mut random = |below: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let mut rows: Vec<Vec<(Wpos, LogEvent)>> = vec![Vec::new(); 3];
+        for pos in 0..90 {
+            let who = random(3) as usize;
+            rows[who].push(said(agents[who], pos, &format!("{pos}")));
+        }
+        let mut transcripts = Transcripts::default();
+        for (agent, rows) in agents.iter().zip(&rows) {
+            transcripts.seed_rows(*agent, &rows[..1]);
+        }
+        transcripts.show(workset(), agents[0], agents.to_vec());
+        let mut told = [1, 1, 1];
+        while told
+            .iter()
+            .zip(&rows)
+            .any(|(told, rows)| *told < rows.len())
+        {
+            let who = random(3) as usize;
+            let upto = (told[who] + 1 + random(3) as usize).min(rows[who].len());
+            if told[who] == upto {
+                continue;
+            }
+            tell(
+                &mut transcripts,
+                &workset(),
+                agents[who],
+                &rows[who][told[who]..upto],
+            );
+            told[who] = upto;
+            let mut fresh = View::new(agents[0], agents.to_vec());
+            fresh.merge_from(0, &transcripts.store, &transcripts.open);
+            let view = &transcripts.views[&workset()];
+            assert_eq!(view.ids, fresh.ids, "told {told:?}");
+            assert_eq!(view.state.blocks, fresh.state.blocks);
+            assert_eq!(view.headings, fresh.headings);
+            assert_eq!(view.placed, fresh.placed);
+        }
     }
 }
