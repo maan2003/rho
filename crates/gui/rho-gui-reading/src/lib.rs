@@ -34,7 +34,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use motion::Selection;
+use motion::{Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
 use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
@@ -88,6 +88,29 @@ enum Motion {
     LastRegion,
     /// `ge`: the last line.
     LastLine,
+    /// `f`, `t`, `F`, `T` and their letter.
+    Find {
+        find: Find,
+        target: char,
+    },
+    /// `mi`, `ma` and their object.
+    Object {
+        object: Object,
+        around: bool,
+    },
+}
+
+/// A key that waits for the key after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// `g`.
+    Goto,
+    /// `f`, `t`, `F`, `T`: the letter to find.
+    Find(Find),
+    /// `m`: `i` or `a`.
+    Match,
+    /// `mi`, `ma`: the object.
+    Object { around: bool },
 }
 
 /// What a key asks of the reader.
@@ -169,8 +192,8 @@ struct State {
     selection: Option<Kept>,
     /// Where `j` and `k` keep the point across the lines.
     column: Option<f32>,
-    /// A `g` waiting for its second key.
-    goto: bool,
+    /// A key waiting for the key after it.
+    pending: Option<Pending>,
     count: Option<usize>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
@@ -318,7 +341,7 @@ impl Reader {
     /// Whether a `g` waits for its second key: the screen takes `gf`
     /// itself, before it hands the `f` here.
     pub fn goto_pending(&self) -> bool {
-        self.state.read().borrow().goto
+        self.state.read().borrow().pending == Some(Pending::Goto)
     }
 
     /// Whether motions extend the selection (`v`), as the mode word says
@@ -341,6 +364,19 @@ impl Reader {
 
     /// A key in `NOR` the screen does not take itself.
     pub fn key(&self, key: &KeyboardData) -> Keyed {
+        // A modifier pressed on its way to a letter, such as the shift of
+        // `f(`, leaves a key that waits waiting.
+        if let Key::Named(
+            NamedKey::Shift
+            | NamedKey::Control
+            | NamedKey::Alt
+            | NamedKey::AltGraph
+            | NamedKey::Meta
+            | NamedKey::CapsLock,
+        ) = key.key()
+        {
+            return Keyed::Passed;
+        }
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
         // A key typed before the ones ahead of it were acted on may find
@@ -350,20 +386,40 @@ impl Reader {
         let mut state = state.borrow_mut();
         let pending = state.count.take();
         let count = pending.unwrap_or(1);
-        let goto = std::mem::take(&mut state.goto);
+        let waiting = state.pending.take();
         let character = match key.key() {
             Key::Character(c) if !ctrl => Some(c),
             _ => None,
         };
-        if goto {
-            let act = match character.as_deref() {
-                Some("g") => Act::Top,
-                Some("e") => Act::Move(Motion::LastLine, 1),
-                Some("h") => Act::Move(Motion::LineStart, 1),
-                Some("l") => Act::Move(Motion::LineEnd, 1),
-                Some("s") => Act::Move(Motion::FirstLetter, 1),
+        if let Some(waiting) = waiting {
+            let letter = character.as_deref().and_then(|c| c.chars().next());
+            let act = match (waiting, character.as_deref()) {
+                (Pending::Goto, Some("g")) => Act::Top,
+                (Pending::Goto, Some("e")) => Act::Move(Motion::LastLine, 1),
+                (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
+                (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
+                (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
                 // `gf` is the screen's, after [`Reader::goto_pending`].
-                Some("f") => return Keyed::Passed,
+                (Pending::Goto, Some("f")) => return Keyed::Passed,
+                (Pending::Find(find), Some(_)) => Act::Move(
+                    Motion::Find {
+                        find,
+                        target: letter.expect("a character has a letter"),
+                    },
+                    count,
+                ),
+                (Pending::Match, Some("i")) => {
+                    state.pending = Some(Pending::Object { around: false });
+                    return Keyed::Handled;
+                }
+                (Pending::Match, Some("a")) => {
+                    state.pending = Some(Pending::Object { around: true });
+                    return Keyed::Handled;
+                }
+                (Pending::Object { around }, Some(c)) => match Object::of(c) {
+                    Some(object) => Act::Move(Motion::Object { object, around }, 1),
+                    None => return Keyed::Handled,
+                },
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -405,7 +461,19 @@ impl Reader {
                 "%" => Act::Move(Motion::All, 1),
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
-                    state.goto = true;
+                    state.pending = Some(Pending::Goto);
+                    return Keyed::Handled;
+                }
+                "f" | "t" | "F" | "T" | "m" if inside => {
+                    state.pending = Some(match c.as_str() {
+                        "f" => Pending::Find(Find::To),
+                        "t" => Pending::Find(Find::Till),
+                        "F" => Pending::Find(Find::BackTo),
+                        "T" => Pending::Find(Find::BackTill),
+                        _ => Pending::Match,
+                    });
+                    // The count is for the key that ends it.
+                    state.count = pending;
                     return Keyed::Handled;
                 }
                 "v" => Act::Extend,
@@ -581,6 +649,12 @@ impl Reader {
                         }
                         None => break,
                     }
+                }
+                // A count of finds selects from where the first started.
+                if let (Motion::Find { .. }, Some(next), Some(from), false) =
+                    (motion, next.as_mut(), selection, extending)
+                {
+                    next.anchor = from.head;
                 }
                 next
             }
@@ -805,6 +879,8 @@ impl Reader {
             },
             Motion::LastRegion => (point(last_region()), None),
             Motion::LastLine => (point(last_line()), None),
+            Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
+            Motion::Object { object, around } => (motion::object(page, head, object, around), None),
         }
     }
 

@@ -195,6 +195,225 @@ pub(crate) fn line_end(page: &Page, at: At) -> At {
     }
 }
 
+/// Which of `f`, `t`, `F` and `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Find {
+    /// `f`: through the letter.
+    To,
+    /// `t`: up to the letter before it.
+    Till,
+    /// `F`: back to the letter.
+    BackTo,
+    /// `T`: back to the letter after it.
+    BackTill,
+}
+
+/// `f`, `t`, `F`, `T`: from `at` to the next `target` letter (or the one
+/// before), across lines as Helix finds; `None` if there is none. `t` next
+/// to its letter goes on to the next one.
+pub(crate) fn find_letter(page: &Page, at: At, find: Find, target: char) -> Option<Selection> {
+    let is_target = |at: At| page.root(at).text[at.offset..].starts_with(target);
+    let step = |at: At| match find {
+        Find::To | Find::Till => page.next(at),
+        Find::BackTo | Find::BackTill => page.previous(at),
+    };
+    let mut from = step(at)?;
+    if matches!(find, Find::Till | Find::BackTill) && is_target(from) {
+        from = step(from)?;
+    }
+    while !is_target(from) {
+        from = step(from)?;
+    }
+    let head = match find {
+        Find::To | Find::BackTo => from,
+        Find::Till => page.previous(from)?,
+        Find::BackTill => page.next(from)?,
+    };
+    Some(Selection { anchor: at, head })
+}
+
+/// What `mi` and `ma` select around the point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Object {
+    /// `w`, `W`.
+    Word { big: bool },
+    /// `p`: the block the point is in.
+    Paragraph,
+    /// A pair of brackets, or of quotes when both are the same.
+    Pair { open: char, close: char },
+    /// `m`: the nearest pair of any kind around the point.
+    AnyPair,
+}
+
+impl Object {
+    /// The object a key after `mi` or `ma` names.
+    pub fn of(key: &str) -> Option<Self> {
+        let pair = |open, close| Some(Self::Pair { open, close });
+        match key {
+            "w" => Some(Self::Word { big: false }),
+            "W" => Some(Self::Word { big: true }),
+            "p" => Some(Self::Paragraph),
+            "m" => Some(Self::AnyPair),
+            "(" | ")" | "b" => pair('(', ')'),
+            "[" | "]" | "r" => pair('[', ']'),
+            "{" | "}" | "B" => pair('{', '}'),
+            "<" | ">" => pair('<', '>'),
+            "'" => pair('\'', '\''),
+            "\"" => pair('"', '"'),
+            "`" => pair('`', '`'),
+            _ => None,
+        }
+    }
+}
+
+/// The pairs `mim` and `mam` look for.
+const PAIRS: [(char, char); 7] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('<', '>'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+];
+
+/// `mi` (inside) or `ma` (`around`): the object around `at`, within its
+/// block of text.
+pub(crate) fn object(page: &Page, at: At, object: Object, around: bool) -> Option<Selection> {
+    match object {
+        Object::Word { big } => Some(word(page, at, big, around)),
+        Object::Paragraph => Some(Selection {
+            anchor: page.root_start(at.root),
+            head: page.root_end(at.root),
+        }),
+        Object::Pair { open, close } => {
+            let (start, end) = pair(&page.root(at).text, at.offset, open, close)?;
+            span(page, at.root, start, end, open.len_utf8(), around)
+        }
+        Object::AnyPair => {
+            let text = &page.root(at).text;
+            let (open, (start, end)) = PAIRS
+                .iter()
+                .filter_map(|&(open, close)| Some((open, pair(text, at.offset, open, close)?)))
+                .min_by_key(|(_, (start, end))| end - start)?;
+            span(page, at.root, start, end, open.len_utf8(), around)
+        }
+    }
+}
+
+/// The letters from the opening byte `start` through the closing byte
+/// `end`, or those between them.
+fn span(
+    page: &Page,
+    root: usize,
+    start: usize,
+    end: usize,
+    open: usize,
+    around: bool,
+) -> Option<Selection> {
+    let (first, last) = match around {
+        true => (start, end),
+        false if start + open < end => {
+            let last = page.roots[root].text[..end].char_indices().next_back()?.0;
+            (start + open, last)
+        }
+        false => return None,
+    };
+    let letter = |offset| {
+        let (line, letter) = page.roots[root].place(offset);
+        At {
+            root,
+            offset: page.roots[root].lines[line].letters[letter].range.start,
+        }
+    };
+    Some(Selection {
+        anchor: letter(first),
+        head: letter(last),
+    })
+}
+
+/// Where the pair of `open` and `close` around byte `at` of `text` opens
+/// and closes. Quotes (`open == close`) pair up in order from the start;
+/// brackets nest.
+fn pair(text: &str, at: usize, open: char, close: char) -> Option<(usize, usize)> {
+    if open == close {
+        let quotes: Vec<usize> = text.match_indices(open).map(|(i, _)| i).collect();
+        return quotes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[start, end]| (start, end))
+            .find(|&(start, end)| start <= at && at <= end);
+    }
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, c) in text[..at].char_indices().rev().chain(
+        // The point on the opening bracket is inside its pair.
+        text[at..]
+            .chars()
+            .next()
+            .filter(|&c| c == open)
+            .map(|c| (at, c)),
+    ) {
+        if c == close {
+            depth += 1;
+        } else if c == open {
+            if depth == 0 {
+                start = Some(i);
+                break;
+            }
+            depth -= 1;
+        }
+    }
+    let start = start?;
+    let mut depth = 0usize;
+    for (i, c) in text[start + open.len_utf8()..].char_indices() {
+        let i = start + open.len_utf8() + i;
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                return (i >= at).then_some((start, i));
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+/// `miw`, `maw`: the run of letters of one kind the point is in, and for
+/// `around` the space after it, or else before it.
+fn word(page: &Page, at: At, big: bool, around: bool) -> Selection {
+    let kind = class(page, at, big);
+    let same = |a: At| a.root == at.root && class(page, a, big) == kind;
+    let mut start = at;
+    while let Some(previous) = page.previous(start).filter(|&p| same(p)) {
+        start = previous;
+    }
+    let mut end = at;
+    while let Some(next) = page.next(end).filter(|&n| same(n)) {
+        end = next;
+    }
+    if around && kind != Class::Space {
+        let space = |a: At| a.root == at.root && class(page, a, big) == Class::Space;
+        let mut after = end;
+        while let Some(next) = page.next(after).filter(|&n| space(n)) {
+            after = next;
+        }
+        if after != end {
+            end = after;
+        } else {
+            while let Some(previous) = page.previous(start).filter(|&p| space(p)) {
+                start = previous;
+            }
+        }
+    }
+    Selection {
+        anchor: start,
+        head: end,
+    }
+}
+
 /// `j`, `k`: `by` drawn lines down (or up), at `x` on the line or the
 /// letter nearest before it. `None` above the first line.
 pub(crate) fn vertical(page: &Page, at: At, by: isize, x: f32) -> Option<At> {
@@ -318,6 +537,51 @@ mod tests {
 
     fn sel(anchor: At, head: At) -> Selection {
         Selection { anchor, head }
+    }
+
+    #[test]
+    fn f_and_t_find_the_letter_ahead_and_t_steps_past_one_it_is_next_to() {
+        // Two roots: finding goes on into the next block, as Helix does.
+        let page = Page::of(&[&[&["a(b)c(d)"]], &[&["x)y"]]]);
+        let f = |offset, find, c| find_letter(&page, at(0, offset), find, c);
+        assert_eq!(f(0, Find::To, ')'), Some(sel(at(0, 0), at(0, 3))));
+        assert_eq!(f(0, Find::Till, ')'), Some(sel(at(0, 0), at(0, 2))));
+        // Already right before it: on to the next `)`.
+        assert_eq!(f(2, Find::Till, ')'), Some(sel(at(0, 2), at(0, 6))));
+        assert_eq!(f(7, Find::To, ')'), Some(sel(at(0, 7), at(1, 1))));
+        assert_eq!(f(7, Find::BackTo, '('), Some(sel(at(0, 7), at(0, 5))));
+        assert_eq!(f(7, Find::BackTill, '('), Some(sel(at(0, 7), at(0, 6))));
+        assert_eq!(f(0, Find::To, 'z'), None);
+    }
+
+    #[test]
+    fn mi_and_ma_select_inside_and_around_the_nearest_pair() {
+        let page = Page::of(&[&[&["f(a [b] \"c\") end"]]]);
+        let o = |offset, kind: Object, around| object(&page, at(0, offset), kind, around);
+        let parens = Object::Pair {
+            open: '(',
+            close: ')',
+        };
+        // On `b`, inside the brackets that hold the square ones.
+        assert_eq!(o(5, parens, false), Some(sel(at(0, 2), at(0, 10))));
+        assert_eq!(o(5, parens, true), Some(sel(at(0, 1), at(0, 11))));
+        // On the opening bracket itself: that pair.
+        assert_eq!(o(1, parens, false), Some(sel(at(0, 2), at(0, 10))));
+        // `m`: the nearest of any kind, here the square brackets.
+        assert_eq!(o(5, Object::AnyPair, false), Some(sel(at(0, 5), at(0, 5))));
+        // Inside the quotes, `m` finds them before the parentheses.
+        assert_eq!(o(9, Object::AnyPair, true), Some(sel(at(0, 8), at(0, 10))));
+        // Outside every pair.
+        assert_eq!(o(13, parens, false), None);
+        // `maw` takes the space after the word.
+        assert_eq!(
+            o(2, Object::Word { big: false }, true),
+            Some(sel(at(0, 2), at(0, 3)))
+        );
+        assert_eq!(
+            o(15, Object::Word { big: false }, false),
+            Some(sel(at(0, 13), at(0, 15)))
+        );
     }
 
     #[test]

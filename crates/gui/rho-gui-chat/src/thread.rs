@@ -382,6 +382,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 false => Keyed::Passed,
             };
         }
+        // The reader first: a key it waits on, such as the letter after
+        // `f`, is its own even when it is `i` or `a`.
+        if reader.key(key) == Keyed::Handled {
+            return Keyed::Handled;
+        }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
             Key::Named(NamedKey::Enter) => {
@@ -399,7 +404,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     return Keyed::Handled;
                 }
             }
-            _ => return reader.key(key),
+            _ => return Keyed::Passed,
         }
         reader.leave();
         mode.set(Mode::Insert);
