@@ -38,7 +38,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use motion::{Find, Object, Selection};
+use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
 use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
@@ -132,6 +132,29 @@ enum Pending {
     Match,
     /// `mi`, `ma`: the object.
     Object { around: bool },
+    /// `z`: where the point's line goes in the window.
+    View,
+}
+
+/// How far a scroll key moves the window over the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scroll {
+    /// `ctrl-d`, `ctrl-u`: half the window; the point keeps its place in
+    /// it.
+    Half,
+    /// `ctrl-f`, `ctrl-b`: this many windows, each a line short, so a
+    /// line stays in sight.
+    Windows(usize),
+    /// `ctrl-e`, `ctrl-y`: this many lines.
+    Lines(usize),
+}
+
+/// `zt`, `zz`, `zb`: where in the window the point's line goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Align {
+    Top,
+    Center,
+    Bottom,
 }
 
 /// How a [`Reader::search`] ends.
@@ -155,10 +178,15 @@ enum Act {
     Top,
     Collapse,
     Flip,
-    /// `ctrl-d` (down) or `ctrl-u`: half the window.
-    HalfPage {
+    /// The window moves, not the point, unless the window leaves it
+    /// behind: then it goes to the line nearest it in the window.
+    Scroll {
+        by: Scroll,
         down: bool,
     },
+    /// The window moves so the point's line is at its top, middle or
+    /// foot.
+    Align(Align),
     /// A search as typed: lit, and the point on the match nearest after
     /// where it started.
     Search {
@@ -620,6 +648,9 @@ impl Reader {
                     Some(object) => Act::Move(Motion::Object { object, around }, 1),
                     None => return Keyed::Handled,
                 },
+                (Pending::View, Some("t")) => Act::Align(Align::Top),
+                (Pending::View, Some("z")) => Act::Align(Align::Center),
+                (Pending::View, Some("b")) => Act::Align(Align::Bottom),
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -643,8 +674,18 @@ impl Reader {
                 self.extend(false);
                 Act::Clear
             }
-            (Key::Character(c), true, false) if c == "d" => Act::HalfPage { down: true },
-            (Key::Character(c), true, false) if c == "u" => Act::HalfPage { down: false },
+            (Key::Character(c), true, false) => {
+                let (by, down) = match c.as_str() {
+                    "d" => (Scroll::Half, true),
+                    "u" => (Scroll::Half, false),
+                    "f" => (Scroll::Windows(count), true),
+                    "b" => (Scroll::Windows(count), false),
+                    "e" => (Scroll::Lines(count), true),
+                    "y" => (Scroll::Lines(count), false),
+                    _ => return Keyed::Passed,
+                };
+                Act::Scroll { by, down }
+            }
             (Key::Character(c), false, true) if c == ";" => Act::Flip,
             (Key::Character(c), false, false) => match c.as_str() {
                 "h" => Act::Move(Motion::Left, count),
@@ -662,6 +703,10 @@ impl Reader {
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
                     state.pending = Some(Pending::Goto);
+                    return Keyed::Handled;
+                }
+                "z" if inside => {
+                    state.pending = Some(Pending::View);
                     return Keyed::Handled;
                 }
                 "f" | "t" | "F" | "T" | "m" if inside => {
@@ -717,7 +762,7 @@ impl Reader {
             act,
             Act::Move(Motion::Down | Motion::LastRegion | Motion::LastLine, _)
                 | Act::Top
-                | Act::HalfPage { .. }
+                | Act::Scroll { .. }
                 | Act::Next { .. }
                 | Act::Clear
         );
@@ -889,10 +934,18 @@ impl Reader {
             state.held = top_region(&doc, &regions, scroller);
             return;
         }
-        // `ctrl-d` and `ctrl-u` scroll first, so the page is read as it is
-        // then.
-        let half = match act {
-            Act::HalfPage { down } => self.half_page(&mut doc, &regions, scroller, down),
+        let offset = |doc: &BaseDocument| {
+            scroller
+                .and_then(|scroller| doc.get_node(scroller))
+                .map(|node| node.scroll_offset().y)
+        };
+        let was = offset(&doc);
+        let window = scroller
+            .and_then(|scroller| doc.get_client_bounding_rect(scroller))
+            .map(|view| (view.y as f32, (view.y + view.height) as f32));
+        // A scroll key scrolls first, so the page is read as it is then.
+        let left = match act {
+            Act::Scroll { by, down } => self.scroll(&mut doc, &regions, scroller, by, down),
             _ => None,
         };
         let page = Page::read(&doc, &regions);
@@ -1018,10 +1071,45 @@ impl Reader {
                 found.clear();
                 selection.map(|selection| Selection::point(selection.head))
             }
-            Act::HalfPage { .. } => half
-                .and_then(|(y, x)| motion::at_y(&page, y, x))
-                .map(Selection::point)
-                .or(selection),
+            Act::Scroll { by, down } => {
+                // Left where it is, it is either in the window or was not
+                // in it before.
+                reveal = false;
+                let to = left.zip(window).and_then(|((y, x), window)| {
+                    let line = |at: At| page.line_box((at.root, page.place(at).0));
+                    match by {
+                        Scroll::Half => motion::at_y(&page, y, x),
+                        // A window up leaves the point on its last line, as
+                        // Vim's `ctrl-b` does.
+                        Scroll::Windows(_) if !down => motion::in_window(&page, window, true, x),
+                        _ => {
+                            let (top, bottom) = line(selection?.head);
+                            if top < window.0 {
+                                motion::in_window(&page, window, false, x)
+                            } else if bottom > window.1 {
+                                motion::in_window(&page, window, true, x)
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                });
+                to.map(|to| moved(Selection::point(to))).or(selection)
+            }
+            Act::Align(align) => {
+                reveal = false;
+                if let (Some(selection), Some((top, bottom)), Some(at)) = (selection, window, was) {
+                    let head = selection.head;
+                    let (line_top, line_bottom) = page.line_box((head.root, page.place(head).0));
+                    let by = match align {
+                        Align::Top => line_top - top,
+                        Align::Center => (line_top + line_bottom - top - bottom) / 2.0,
+                        Align::Bottom => line_bottom - bottom,
+                    };
+                    scroll = Some((at + f64::from(by)).max(0.0));
+                }
+                selection
+            }
             Act::Search { query, backward } => {
                 let from = state
                     .before_search
@@ -1148,12 +1236,6 @@ impl Reader {
         });
         // The page is borrowed from the document until here.
         paint(&mut doc, &sets, lights);
-        let offset = |doc: &BaseDocument| {
-            scroller
-                .and_then(|scroller| doc.get_node(scroller))
-                .map(|node| node.scroll_offset().y)
-        };
-        let was = offset(&doc);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
             doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
         }
@@ -1248,19 +1330,21 @@ impl Reader {
         }
     }
 
-    /// `ctrl-d`, `ctrl-u`: scrolls half the window; the point, if in a
-    /// region, keeps its place in the window.
-    /// Scrolls half the window; returns where the point was in the
-    /// window, as the top of its line and its letter's place in the
-    /// line, for the point to go to the line there now.
-    fn half_page(
+    /// Scrolls the window `by`, down or up. Returns where the point was
+    /// in the window, as the top of its line and its letter's place in
+    /// the line, so it can be kept in the window; nothing if it was not
+    /// in it.
+    fn scroll(
         &self,
         doc: &mut BaseDocument,
         regions: &[(String, NodeId)],
         scroller: Option<NodeId>,
+        by: Scroll,
         down: bool,
     ) -> Option<(f32, f32)> {
         let scroller = scroller?;
+        let view = doc.get_client_bounding_rect(scroller)?;
+        let offset = doc.get_node(scroller)?.scroll_offset().y;
         let head = self
             .state
             .read()
@@ -1268,22 +1352,28 @@ impl Reader {
             .selection
             .clone()
             .map(|kept| kept.head);
+        let page = Page::read(doc, regions);
         let was = head.and_then(|head| {
-            let page = Page::read(doc, regions);
             let head = find(&page, &head)?;
-            let (top, _) = page.line_box((head.root, page.place(head).0));
-            Some((top, page.letter(head).x))
+            let (top, bottom) = page.line_box((head.root, page.place(head).0));
+            let (top_edge, foot) = (view.y as f32, (view.y + view.height) as f32);
+            (top >= top_edge - EDGE && bottom <= foot + EDGE).then(|| (top, page.letter(head).x))
         });
-        let view = doc.get_client_bounding_rect(scroller)?;
-        let offset = doc.get_node(scroller)?.scroll_offset().y;
         // By whole lines, as rho-gui's editor scrolled: lines that started
         // on the window's top edge still do.
-        let row = Page::read(doc, regions)
+        let row = page
             .roots
             .iter()
             .find_map(|root| root.lines().first().map(|line| line.bottom - line.top))
             .map_or(1.0, |row| f64::from(row).max(1.0));
-        let by = ((view.height / 2.0 / row).floor() * row).max(row) * if down { 1.0 } else { -1.0 };
+        drop(page);
+        let rows = (view.height / row).floor();
+        let rows = match by {
+            Scroll::Half => (rows / 2.0).floor().max(1.0),
+            Scroll::Windows(count) => (rows - 1.0).max(1.0) * count as f64,
+            Scroll::Lines(count) => count as f64,
+        };
+        let by = rows * row * if down { 1.0 } else { -1.0 };
         doc.scroll_to(
             scroller,
             0.0,

@@ -136,8 +136,12 @@ impl Widget for Grid {
                     return;
                 }
                 live.paste = None;
+                // The shell could not read the clipboard's text
+                let Some(text) = &paste.text else {
+                    return;
+                };
                 live.viewport.show_live();
-                live.send(TermClientFrame::Paste(paste.text.clone()));
+                live.send(TermClientFrame::Paste(text.clone()));
                 crate::place::repaint(self.generation);
             }
             UiEvent::Wheel(wheel) => self.wheel(wheel),
@@ -160,7 +164,7 @@ impl Widget for Grid {
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &blitz_dom::node::ComputedStyles,
-        _ink: &dyn blitz_dom::node::TextInk,
+        ink: &dyn blitz_dom::node::TextInk,
         width: u32,
         height: u32,
         scale: f64,
@@ -186,6 +190,7 @@ impl Widget for Grid {
                 metrics,
                 colors,
                 scale: scale as f32,
+                ink,
             };
             painter.background(width, height);
             for (index, line) in lines.iter().enumerate() {
@@ -443,6 +448,9 @@ struct Painter<'a> {
     metrics: Metrics,
     colors: &'a TerminalColors,
     scale: f32,
+    /// How the document draws its glyphs, which the grid's take too so
+    /// that they weigh as the window's text does.
+    ink: &'a dyn blitz_dom::node::TextInk,
 }
 
 /// Glyphs of one face and colour, drawn in one call.
@@ -666,21 +674,26 @@ impl Painter<'_> {
         let glyph_transform = face
             .skew
             .map(|angle| Affine::skew(-f64::from(angle.to_radians().tan()), 0.0));
-        let embolden = if face.embolden {
+        let transform = Affine::translate((0.0, f64::from(baseline)));
+        let synthetic = if face.embolden {
             Vec2::new(f64::from(self.scale) * 0.5, 0.0)
         } else {
             Vec2::ZERO
         };
+        let embolden = synthetic
+            + self
+                .ink
+                .embolden(f64::from(self.metrics.font_size), batch.color, transform);
         self.scene.draw_glyphs(
             &face.font,
             self.metrics.font_size,
-            true,
+            self.ink.hint(),
             &face.coords,
             embolden,
             Fill::NonZero,
             &Paint::from(batch.color),
             1.0,
-            Affine::translate((0.0, f64::from(baseline))),
+            transform,
             glyph_transform,
             batch.glyphs.into_iter(),
             AntiAliasing::Enabled,

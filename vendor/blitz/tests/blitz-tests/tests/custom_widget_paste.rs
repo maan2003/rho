@@ -18,7 +18,9 @@ struct Pasted {
 impl Widget for Pasted {
     fn handle_event(&mut self, event: &UiEvent) {
         if let UiEvent::Paste(paste) = event {
-            self.pastes.borrow_mut().push(paste.text.clone());
+            self.pastes
+                .borrow_mut()
+                .push(paste.text.clone().unwrap_or_default());
             self.awaits = None;
         }
     }
@@ -30,7 +32,7 @@ impl Widget for Pasted {
 
 fn paste(text: &str, request: Option<ClipboardRequest>) -> UiEvent {
     UiEvent::Paste(BlitzPasteEvent {
-        text: text.into(),
+        text: Some(text.into()),
         request,
     })
 }
@@ -158,4 +160,48 @@ fn the_focused_input_takes_the_paste_that_answers_its_own_ctrl_v() {
         .text()
         .to_string();
     assert_eq!(text, "mine");
+}
+
+#[test]
+fn an_answer_with_no_text_ends_the_inputs_request_and_types_nothing() {
+    use blitz_test_harness::key_event;
+    use blitz_traits::events::KeyState;
+    use keyboard_types::{Key, Modifiers};
+
+    #[cfg(target_os = "macos")]
+    const ACTION: Modifiers = Modifiers::META;
+    #[cfg(not(target_os = "macos"))]
+    const ACTION: Modifiers = Modifiers::CONTROL;
+
+    let mut harness =
+        Harness::from_html(r#"<html><body><input autofocus value="kept"></body></html>"#);
+    let input = harness.focused().unwrap();
+    let requests = std::sync::Arc::new(Requests::default());
+    harness.base_mut().set_shell_provider(requests.clone());
+    harness.dispatch(UiEvent::KeyDown(key_event(
+        Key::Character("v".into()),
+        KeyState::Pressed,
+        ACTION,
+    )));
+    let asked = requests.0.lock().unwrap().clone();
+    // The shell could not read the clipboard: the request is answered, with no text.
+    let events = harness.dispatch_recorded([UiEvent::Paste(BlitzPasteEvent {
+        text: None,
+        request: Some(asked[0]),
+    })]);
+    assert!(events.is_empty(), "{events:?}");
+    // A late answer to the same request goes nowhere.
+    harness.dispatch(paste("late", Some(asked[0])));
+    let text = harness
+        .base()
+        .get_node(input)
+        .unwrap()
+        .element_data()
+        .unwrap()
+        .text_input_data()
+        .unwrap()
+        .editor
+        .text()
+        .to_string();
+    assert_eq!(text, "kept");
 }

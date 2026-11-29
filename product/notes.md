@@ -56,7 +56,7 @@ states:
 - loading: no separate loading state; the device lists the notes it holds
 - partial: only matching rows; with none, `no match · enter to start a note`
 - error: no separate error state
-- full: all nonempty notes, private replies too, the last row picked when the list opens; on return from a note, the list picks that note if it is still there and shows all rows again
+- full: all nonempty notes, private replies too, the first row, the note last written, picked when the list opens; on return from a note, the list picks that note if it is still there and shows all rows again
 keys:
 - `enter`: open the picked note; a click picks a row
 - `/` or click `find or start:`: find by any words in a note (with standard `window.Prompt` editing keys)

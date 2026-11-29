@@ -5,9 +5,11 @@ use blitz_traits::events::BlitzPasteEvent;
 use blitz_traits::shell::ClipboardRequest;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
+use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
 
 use winit::{
@@ -25,9 +27,31 @@ pub struct BlitzApplication<Rend: ShellRenderer> {
     pub pending_windows: Vec<WindowConfig<Rend>>,
     pub proxy: BlitzShellProxy,
     pub event_queue: Receiver<BlitzShellEvent>,
-    pending_clipboard: HashMap<AsyncRequestSerial, (WindowId, ClipboardRequest)>,
+    /// Reads of the clipboard's text that started, by the serial their data arrives with.
+    pending_clipboard: HashMap<AsyncRequestSerial, ClipboardRead>,
+    /// Reads of the clipboard's text that could not start yet, tried again until they do.
+    unstarted_clipboard: Vec<ClipboardRead>,
+    /// Whether the event loop wakes to retry or expire clipboard reads.
+    clipboard_timer: bool,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
+}
+
+/// How long a read of the clipboard's text may take, from its request to its answer. A read
+/// that cannot start, as on Wayland before the compositor has sent the window the selection
+/// (our own just after a copy, too), is tried again until then. When the time runs out, the
+/// request is answered with no text, so that the node that asked is not left waiting.
+const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(1);
+
+/// How often a read of the clipboard that could not start is tried again.
+const CLIPBOARD_RETRY: Duration = Duration::from_millis(20);
+
+/// One read of the clipboard's text: the window and request it answers, and when it was asked.
+#[derive(Clone, Copy)]
+struct ClipboardRead {
+    window_id: WindowId,
+    request: ClipboardRequest,
+    since: Instant,
 }
 
 /// Whether a document or (recursively) any of its sub-documents has the
@@ -52,6 +76,8 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
             proxy,
             event_queue,
             pending_clipboard: HashMap::new(),
+            unstarted_clipboard: Vec::new(),
+            clipboard_timer: false,
             #[cfg(feature = "devtools")]
             devtools: Default::default(),
         };
@@ -70,6 +96,80 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         self.windows
             .values_mut()
             .find(|w| document_contains_id(&w.doc.inner(), doc_id))
+    }
+
+    /// Starts `read`, or keeps it to try again (see [`CLIPBOARD_PATIENCE`]).
+    fn start_clipboard_read(&mut self, event_loop: &dyn ActiveEventLoop, read: ClipboardRead) {
+        if let Ok(Some(id)) = event_loop.clipboard()
+            && let Ok(serial) = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext)
+        {
+            self.pending_clipboard.insert(serial, read);
+        } else {
+            self.unstarted_clipboard.push(read);
+        }
+    }
+
+    /// Tries the clipboard reads that could not start again, answers the ones out of time with
+    /// no text, and has the event loop wake when the next is due.
+    fn tend_clipboard_reads(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if !self.clipboard_timer
+            && self.unstarted_clipboard.is_empty()
+            && self.pending_clipboard.is_empty()
+        {
+            return;
+        }
+        let now = Instant::now();
+        for read in std::mem::take(&mut self.unstarted_clipboard) {
+            if now >= read.since + CLIPBOARD_PATIENCE {
+                self.answer_paste(read, None);
+            } else {
+                self.start_clipboard_read(event_loop, read);
+            }
+        }
+        let expired: Vec<AsyncRequestSerial> = self
+            .pending_clipboard
+            .iter()
+            .filter(|(_, read)| now >= read.since + CLIPBOARD_PATIENCE)
+            .map(|(serial, _)| *serial)
+            .collect();
+        for serial in expired {
+            if let Some(read) = self.pending_clipboard.remove(&serial) {
+                self.answer_paste(read, None);
+            }
+        }
+        let retry = (!self.unstarted_clipboard.is_empty()).then(|| now + CLIPBOARD_RETRY);
+        let expiry = self
+            .pending_clipboard
+            .values()
+            .map(|read| read.since + CLIPBOARD_PATIENCE)
+            .min();
+        let wake = retry.into_iter().chain(expiry).min();
+        self.clipboard_timer = wake.is_some();
+        event_loop.set_control_flow(match wake {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    /// Answers `read` with the clipboard's `text`, or with none when it could not be read.
+    fn answer_paste(&mut self, read: ClipboardRead, text: Option<String>) {
+        #[cfg(feature = "tracing")]
+        if text.is_none() {
+            tracing::warn!("could not read the clipboard's text");
+        }
+        let Some(window) = self.windows.get_mut(&read.window_id) else {
+            return;
+        };
+        window
+            .doc
+            .handle_ui_event(blitz_traits::events::UiEvent::Paste(BlitzPasteEvent {
+                text,
+                request: Some(read.request),
+            }));
+        window.request_redraw();
+        self.proxy.send_event(BlitzShellEvent::Poll {
+            window_id: read.window_id,
+        });
     }
 
     pub fn handle_blitz_shell_event(
@@ -97,11 +197,14 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
                 }
             }
             BlitzShellEvent::RequestClipboardText { window_id, request } => {
-                if let Ok(Some(id)) = event_loop.clipboard()
-                    && let Ok(serial) = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext)
-                {
-                    self.pending_clipboard.insert(serial, (window_id, request));
-                }
+                self.start_clipboard_read(
+                    event_loop,
+                    ClipboardRead {
+                        window_id,
+                        request,
+                        since: Instant::now(),
+                    },
+                );
             }
             BlitzShellEvent::Poll { window_id } => {
                 if let Some(window) = self.windows.get_mut(&window_id) {
@@ -211,7 +314,7 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
         event: WindowEvent,
     ) {
         if let WindowEvent::DataTransferReceived { serial, value, .. } = &event
-            && let Some(&(requesting_window, request)) = self.pending_clipboard.get(serial)
+            && let Some(&read) = self.pending_clipboard.get(serial)
         {
             let result = value.try_as_string();
             if result
@@ -221,20 +324,7 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
                 return;
             }
             self.pending_clipboard.remove(serial);
-            if let Ok(text) = result
-                && let Some(window) = self.windows.get_mut(&requesting_window)
-            {
-                window
-                    .doc
-                    .handle_ui_event(blitz_traits::events::UiEvent::Paste(BlitzPasteEvent {
-                        text,
-                        request: Some(request),
-                    }));
-                window.request_redraw();
-                self.proxy.send_event(BlitzShellEvent::Poll {
-                    window_id: requesting_window,
-                });
-            }
+            self.answer_paste(read, result.ok());
             return;
         }
         // Exit the app when window close is requested.
@@ -271,8 +361,9 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
         Some(self)
     }
 
-    #[cfg(target_os = "ios")]
-    fn about_to_wait(&mut self, _event_loop: &dyn ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.tend_clipboard_reads(event_loop);
+        #[cfg(target_os = "ios")]
         for view in self.windows.values_mut() {
             if view.ios_request_redraw.get() {
                 view.window.request_redraw();

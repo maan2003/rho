@@ -553,7 +553,7 @@ fn put(nor: &mut Nor, keys: &str, pasted: &str) {
 
 fn pasted_text(text: &str, request: Option<ClipboardRequest>) -> BlitzPasteEvent {
     BlitzPasteEvent {
-        text: text.into(),
+        text: Some(text.into()),
         request,
     }
 }

@@ -83,6 +83,34 @@ pub(crate) fn at_y(page: &Page, y: f32, x: f32) -> Option<At> {
     Some(page.at_x(line, x))
 }
 
+/// How far past a window's edge a line may reach and still be in it, for
+/// the rounding of where it is drawn.
+pub(crate) const EDGE: f32 = 0.5;
+
+/// The first line wholly in `window` (its top and foot in viewport
+/// pixels), or with `last` the last, as its letter at `x`. The roots run
+/// down the page in order, so only those in the window are read.
+pub(crate) fn in_window(page: &Page, window: (f32, f32), last: bool, x: f32) -> Option<At> {
+    let (top, foot) = window;
+    // From the root the window's top is in, and those beside it.
+    let from = page
+        .roots
+        .partition_point(|root| root.top() <= top)
+        .saturating_sub(3);
+    let to = page.roots.partition_point(|root| root.top() < foot);
+    let lines = (from..to)
+        .flat_map(|root| (0..page.roots[root].lines().len()).map(move |line| (root, line)))
+        .filter(|&line| {
+            let (line_top, line_foot) = page.line_box(line);
+            line_top >= top - EDGE && line_foot <= foot + EDGE
+        });
+    let line = match last {
+        false => lines.min_by(|&a, &b| page.line_box(a).0.total_cmp(&page.line_box(b).0)),
+        true => lines.max_by(|&a, &b| page.line_box(a).1.total_cmp(&page.line_box(b).1)),
+    }?;
+    Some(page.at_x(line, x))
+}
+
 /// Where `query` is in the page, smart-case: a query with a capital
 /// letter matches case, one without does not. A match is within a root,
 /// from the letter it starts in to the one its last letter starts, read
@@ -249,6 +277,24 @@ mod tests {
             o(15, Object::Word { big: false }, false),
             Some(sel(at(0, 13), at(0, 15)))
         );
+    }
+
+    #[test]
+    fn the_lines_in_the_window_are_those_wholly_in_it() {
+        // Lines every 20 px: `a0` 0 to 20, `a1` to 40; `b0` 40 to 60 and on
+        // to `b3` at 100 to 120; `c0` 120 to 140.
+        let page = Page::of(&[&[&["a0", "a1"]], &[&["b0", "b1", "b2", "b3"]], &[&["c0"]]]);
+        let first = |window| in_window(&page, window, false, 10.0);
+        let last = |window| in_window(&page, window, true, 10.0);
+        // The window from 30 to 110 cuts `a1` and `b3`: the lines in it
+        // are `b0` to `b2`, the last root above its top included.
+        assert_eq!(first((30.0, 110.0)), Some(at(1, 1)));
+        assert_eq!(last((30.0, 110.0)), Some(at(1, 5)));
+        // On the edges exactly, `a1` and `b3` are in.
+        assert_eq!(first((20.0, 120.0)), Some(at(0, 3)));
+        assert_eq!(last((20.0, 120.0)), Some(at(1, 7)));
+        // Shorter than a line: none.
+        assert_eq!(first((45.0, 55.0)), None);
     }
 
     #[test]
