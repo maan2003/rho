@@ -4,8 +4,10 @@
 //! ([`rho_gui_motion`]). A count typed first repeats the key after it,
 //! and `v` keeps the anchor where it is while the head moves.
 
+use blitz_traits::events::BlitzPasteEvent;
+use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
-use parley_code_editor::{Command, EditCommand, EditorResponse, Movement};
+use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Movement};
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -49,26 +51,29 @@ pub(crate) struct Keys {
     /// The text as the last change left it to write in, until `NOR` again:
     /// what was typed is the difference.
     writing: Option<String>,
-    /// `p`, `P` or `R` asked for the clipboard, which comes back later.
-    pasting: Option<(Put, usize)>,
+    /// The editor asked for the clipboard, which comes back later.
+    pasting: Option<Pasting>,
+}
+
+/// A request for the clipboard the editor waits on: `ctrl-v` typing it at
+/// the caret, or `p`, `P` or `R` putting it a count of times.
+#[derive(Clone, Copy, Debug)]
+struct Pasting {
+    request: ClipboardRequest,
+    put: Option<(Put, usize)>,
 }
 
 impl Keys {
-    /// Whether the clipboard text is to come to the editor, though the
-    /// page holds the focus.
-    pub(crate) fn awaits_paste(&self) -> bool {
-        self.pasting.is_some()
-    }
-
-    /// Writing in the editor: a paste is typed, not put.
-    pub(crate) fn forget_paste(&mut self) {
-        self.pasting = None;
+    /// The request for the clipboard the editor waits on: its answer
+    /// comes to the editor, though the page may hold the focus.
+    pub(crate) fn awaits_paste(&self) -> Option<ClipboardRequest> {
+        self.pasting.map(|pasting| pasting.request)
     }
 }
 
 /// Where `p`, `P` and `R` put the clipboard's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Put {
+pub(crate) enum Put {
     /// `p`: after the selection; whole lines after its line.
     After,
     /// `P`: before it; whole lines before its line.
@@ -562,7 +567,7 @@ impl Core {
     }
 
     /// Puts the letters `selection` takes on the clipboard.
-    fn yank(&self, text: &str, selection: Selection<usize>) {
+    fn yank(&mut self, text: &str, selection: Selection<usize>) {
         let letters = &text[selection.start()..after(text, selection.end())];
         if !letters.is_empty() {
             self.respond(&EditorResponse {
@@ -572,10 +577,41 @@ impl Core {
         }
     }
 
+    /// Asks the shell for the clipboard's text, to type at the caret or to
+    /// `put`; a request made before goes unanswered.
+    pub(crate) fn ask_clipboard(&mut self, put: Option<(Put, usize)>) {
+        self.keys.pasting = self
+            .request_clipboard()
+            .map(|request| Pasting { request, put });
+    }
+
+    /// Clipboard text for the editor: typed or put as the editor asked, if
+    /// it answers the request the editor waits on. A paste that answers no
+    /// request is typed; one that answers another goes nowhere.
+    pub(crate) fn paste(&mut self, paste: &BlitzPasteEvent) {
+        let put = match paste.request {
+            None => None,
+            Some(request) => match self.keys.pasting {
+                Some(pasting) if pasting.request == request => {
+                    self.keys.pasting = None;
+                    pasting.put
+                }
+                _ => return,
+            },
+        };
+        let response = match put {
+            Some((put, count)) => self.put(put, count, &paste.text),
+            None if self.read_only => return,
+            None => self
+                .editor
+                .handle_input(&mut self.cx, EditorInput::Paste(paste.text.clone())),
+        };
+        self.answered(&response);
+    }
+
     /// The clipboard's text, come back for `p`, `P` or `R`: put where it
-    /// asked, and selected. `None` when no key asked for it.
-    pub(crate) fn put(&mut self, pasted: &str) -> Option<EditorResponse> {
-        let (put, count) = self.keys.pasting.take()?;
+    /// asked, and selected.
+    fn put(&mut self, put: Put, count: usize, pasted: &str) -> EditorResponse {
         let text = self.editor.text();
         let selection = self.selection(&text);
         let lines = pasted.ends_with('\n');
@@ -606,7 +642,7 @@ impl Core {
             }
         };
         if written.is_empty() {
-            return Some(EditorResponse::default());
+            return EditorResponse::default();
         }
         let response = self
             .editor
@@ -621,7 +657,7 @@ impl Core {
                 head,
             },
         );
-        Some(response)
+        response
     }
 
     /// `.`: the last change made again, with what was typed after it,
@@ -796,11 +832,7 @@ impl Core {
             }
             Act::Repeat(count) => (false, self.repeat(count)),
             Act::Put(put, count) => {
-                self.keys.pasting = Some((put, count));
-                self.respond(&EditorResponse {
-                    request_clipboard: true,
-                    ..EditorResponse::default()
-                });
+                self.ask_clipboard(Some((put, count)));
                 (false, false)
             }
             Act::Join => {
