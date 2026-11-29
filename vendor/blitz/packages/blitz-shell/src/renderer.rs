@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use anyrender::{PaintScene, RenderContext, WindowHandle, WindowRenderer};
+use anyrender::{PaintScene, PaintTiming, RenderContext, WindowHandle, WindowRenderer};
 
 /// A frame's painting, into any scene.
 pub trait ScenePaint {
@@ -32,6 +32,7 @@ pub trait ShellRenderer: RenderContext {
     fn is_pending(&self) -> bool;
     fn set_size(&mut self, width: u32, height: u32);
     fn paint(&mut self, paint: impl ScenePaint);
+    fn paint_timing(&self) -> Option<PaintTiming>;
 }
 
 impl<R: WindowRenderer> ShellRenderer for R {
@@ -67,5 +68,9 @@ impl<R: WindowRenderer> ShellRenderer for R {
 
     fn paint(&mut self, paint: impl ScenePaint) {
         self.render(|scene| paint.paint(scene))
+    }
+
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        WindowRenderer::paint_timing(self)
     }
 }

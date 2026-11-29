@@ -43,7 +43,7 @@
 
 use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrushRef, StyleRef};
-use std::{any::Any, sync::Arc};
+use std::{any::Any, sync::Arc, time::Duration};
 
 pub mod filters;
 pub use filters::Filter;
@@ -162,6 +162,40 @@ pub trait WindowRenderer: RenderContext {
     }
     fn set_size(&mut self, width: u32, height: u32);
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F);
+
+    /// What the last [`render`](Self::render) took, stage by stage; `None` from a renderer
+    /// that does not measure it.
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        None
+    }
+}
+
+/// What one [`WindowRenderer::render`] took, stage by stage. The stages run one after another
+/// in this order, from when `render` was called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintTiming {
+    /// Recording the scene: the base fill and the caller's drawing.
+    pub record: Duration,
+    /// Drawing the frame's pixels where it changed.
+    pub raster: Duration,
+    /// What it took to show the frame; `None` when the frame changed nothing, so nothing was
+    /// presented.
+    pub shown: Option<ShownTiming>,
+}
+
+/// What showing one frame on the window took, stage by stage, after it was drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownTiming {
+    /// Getting a buffer to show it in, which waits while the compositor holds them all.
+    pub buffer: Duration,
+    /// Bringing the buffer up to date with the frame.
+    pub copy: Duration,
+    /// Handing the buffer to the compositor.
+    pub present: Duration,
+    /// The rectangles the frame changed, as presented.
+    pub damage_rects: u32,
+    /// The pixels in them.
+    pub damage_pixels: u64,
 }
 
 /// Abstraction for rendering a scene to an image buffer.
@@ -183,27 +217,30 @@ pub trait ImageRenderer: RenderContext {
     );
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, buffer: &mut [u8]);
 
-    /// Draws the part inside `rect` of the frame `draw_fn` paints, which is as big as the
-    /// renderer and `frame_width` pixels wide, into `buffer`, which holds only `rect`'s pixels,
-    /// row by row.
+    /// Draws `rects` of a frame into `frame`, its pixels row by row, `frame_width` wide, and
+    /// keeps the rest of `frame`. `draw_fn` paints the frame, given the rect it is drawn for;
+    /// the frame is as big as the renderer. The rects are one frame, so the renderer's caches
+    /// age once.
     ///
-    /// By default the whole frame is drawn and `rect` copied out of it; a renderer that can
-    /// draw part of a frame by itself should do so.
-    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
+    /// By default each rect is drawn with the whole frame and copied out of it; a renderer that
+    /// can draw part of a frame by itself should do so.
+    fn render_rects<F: FnMut(damage::PixelRect, &mut Self::ScenePainter<'_>)>(
         &mut self,
-        draw_fn: F,
+        rects: &[damage::PixelRect],
+        mut draw_fn: F,
         frame_width: u32,
-        rect: damage::PixelRect,
-        buffer: &mut [u8],
+        frame: &mut [u8],
     ) {
-        let mut frame = Vec::new();
-        self.render_to_vec(draw_fn, &mut frame);
+        let mut whole = Vec::new();
         let frame_row = frame_width as usize * 4;
-        let row = rect.width() as usize * 4;
-        let rows = frame.chunks_exact(frame_row).skip(rect.y0 as usize);
-        for (src, dest) in rows.zip(buffer.chunks_exact_mut(row)) {
-            let start = rect.x0 as usize * 4;
-            dest.copy_from_slice(&src[start..start + row]);
+        for &rect in rects {
+            self.render_to_vec(|painter| draw_fn(rect, painter), &mut whole);
+            self.reset();
+            let (start, end) = (rect.x0 as usize * 4, rect.x1 as usize * 4);
+            let rows = (rect.y0 as usize..rect.y1 as usize).map(|y| y * frame_row);
+            for row in rows {
+                frame[row + start..row + end].copy_from_slice(&whole[row + start..row + end]);
+            }
         }
     }
 }
