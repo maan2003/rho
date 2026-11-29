@@ -464,6 +464,8 @@ mod tests {
     };
 
     thread_local! {
+        /// The hand the window deals from.
+        static HAND: std::cell::Cell<Option<Signal<rho_dealer::Hand>>> = const { std::cell::Cell::new(None) };
         /// How often `Blank` was asked what it finds.
         static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The pieces `Blank` has left to hand on, and has handed on.
@@ -707,7 +709,13 @@ mod tests {
         use_frame_root(line, || Start {
             db: rho_db::RhoDb::in_memory(),
             runtime: tokio::runtime::Handle::current(),
-            systems: vec![|_| Rc::new(Blank)],
+            systems: vec![|frame| {
+                // A hand to deal from, as the desk publishes it.
+                let hand = Signal::new(rho_dealer::Hand::default());
+                HAND.set(Some(hand));
+                frame.publish(crate::Dealt(hand));
+                Rc::new(Blank)
+            }],
             hosts: Vec::new(),
             first: Address::new("blank", "a"),
             font: Font {
@@ -1474,5 +1482,74 @@ mod tests {
         }
         assert_eq!(found[0].word, "Piece 50");
         assert_eq!(ASKED.get(), asked + 1, "the open asks once, for what moved");
+    }
+
+    /// `Places` lists what waits as the hand is now: the hand that moved
+    /// is dealt again while the window is idle, and an open that comes
+    /// before that deals it then.
+    #[test]
+    fn places_lists_what_waits_as_the_hand_is_now() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let idle = |dom: &mut VirtualDom| {
+            for _ in 0..5 {
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+        };
+        let card = |key: &str, title: &str| {
+            let mut claim = rho_dealer::Claim::new(
+                Address::new("blank", key),
+                rho_dealer::curve::Curve::Waiting {
+                    head_start: 1.0,
+                    since: jiff::Timestamp::now(),
+                },
+                rho_dealer::rank::CardKind::Waits,
+                "",
+            );
+            claim.title = title.to_owned();
+            rho_dealer::Card::new(Rc::new(claim), 1., jiff::Timestamp::now())
+        };
+        let mut hand = HAND.get().expect("the hand is published");
+        let blank = |dom: &mut VirtualDom| {
+            let rows = dom.in_scope(ScopeId::APP, || {
+                frame.places();
+                (frame.asking().expect("places asks").prompt.answers)("")
+            });
+            dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        dom.in_runtime(|| {
+            hand.set(rho_dealer::Hand {
+                cards: vec![card("clock", "Clock card"), card("gone", "Gone card")],
+                next_change: None,
+            })
+        });
+        idle(&mut dom);
+        assert_eq!(
+            blank(&mut dom),
+            ["Flaky clock test", "Gone card"],
+            "a place no system lists is listed by its card"
+        );
+        // Opened again at once, before the window was idle.
+        dom.in_runtime(|| {
+            hand.set(rho_dealer::Hand {
+                cards: vec![card("bare", "Bare card")],
+                next_change: None,
+            })
+        });
+        assert_eq!(blank(&mut dom), ["Bare room"]);
+        dom.in_runtime(|| {
+            hand.set(rho_dealer::Hand {
+                cards: vec![card("clock", "Clock card")],
+                next_change: None,
+            })
+        });
+        idle(&mut dom);
+        assert_eq!(blank(&mut dom), ["Flaky clock test"]);
     }
 }

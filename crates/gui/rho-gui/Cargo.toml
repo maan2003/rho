@@ -17,6 +17,7 @@ base64.workspace = true
 # long thread opens.
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
   "parallel-construct",
+  "svg",
 ] }
 # What the shell measures of each frame, for a performance report.
 blitz-shell = { path = "../../../vendor/blitz/packages/blitz-shell", default-features = false }

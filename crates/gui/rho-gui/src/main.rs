@@ -194,6 +194,10 @@ fn run() -> Result<()> {
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
+    // SVG text's fonts are loaded once, scanning the system's fonts twice
+    // (fontdb's, then fontique's names for the generic families): loaded
+    // here, the first SVG laid out does not wait on them.
+    runtime.spawn_blocking(blitz_dom::util::load_svg_fonts);
     let (quit, quitting) = oneshot::channel();
     runtime.spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};

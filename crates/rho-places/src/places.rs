@@ -461,8 +461,17 @@ pub struct Listing {
     /// a card waits in ([`Self::say`]).
     said: HashSet<usize>,
     dealt: HashSet<usize>,
+    /// The rows a card waits in, in the deal's order.
+    dealt_order: Vec<usize>,
     /// A deal said a piece at a time, while it lasts ([`Self::deal`]).
     dealing: Option<Dealing>,
+    /// The rows whose places are at work.
+    working: HashSet<usize>,
+    /// How many rows each source lists, by its index.
+    from: Vec<usize>,
+    /// The source the deal lists a place under that no other lists, once
+    /// it dealt.
+    dealer: Option<usize>,
     /// The words found in messages and notes for the line typed, after
     /// the rows.
     words: Vec<FoundText>,
@@ -482,13 +491,32 @@ pub struct Listing {
     moved: u64,
 }
 
+/// Whether its agents are at work, as its source says.
+fn at_work(found: &Found) -> bool {
+    found.thread.as_ref().and_then(|thread| thread.work) == Some(ThreadWork::Working)
+}
+
+/// The place a card waits in, as the card names it, for the deal to list
+/// when no other source does.
+fn dealt_place(card: &Card) -> Found {
+    Found {
+        address: card.address().clone(),
+        title: card.title().to_owned(),
+        description: card.context().to_owned(),
+        thread: None,
+        recency: 0,
+        also: Vec::new(),
+    }
+}
+
 /// What a deal said a piece at a time has said so far.
 #[derive(Default)]
 struct Dealing {
     /// The rank of the next card.
     next: usize,
-    /// The rows the cards dealt so far wait in.
+    /// The rows the cards dealt so far wait in, and in the deal's order.
     dealt: HashSet<usize>,
+    order: Vec<usize>,
 }
 
 struct Row {
@@ -514,19 +542,28 @@ impl Listing {
                 for found in listed {
                     kept.insert(self.put(from, found));
                 }
+                // Each row is looked at only when some of the source's are
+                // no longer listed.
+                if self.from.get(from).copied().unwrap_or(0) == kept.len() {
+                    return;
+                }
                 let mut index = 0;
                 while index < self.rows.len() {
                     let row = &self.rows[index];
-                    if row.from == from && !kept.contains(&row.place.found.address) {
-                        self.remove(index);
-                    } else {
+                    if row.from != from
+                        || kept.contains(&row.place.found.address)
+                        || !self.unlist(index)
+                    {
                         index += 1;
                     }
                 }
             }
             Finds::Moved { listed, gone } => self.list_moved(from, listed, gone),
             Finds::Part { listed, gone, new } => {
-                let room = listed.len() + new;
+                // Room as growing would leave it, so that a row or two
+                // more does not copy every row over again.
+                let room =
+                    (self.rows.len() + listed.len() + new).next_power_of_two() - self.rows.len();
                 self.rows.reserve(room);
                 self.at.reserve(room);
                 Arc::make_mut(&mut self.scorable).reserve(room);
@@ -540,7 +577,7 @@ impl Listing {
             if let Some(&index) = self.at.get(&address)
                 && self.rows[index].from == from
             {
-                self.remove(index);
+                self.unlist(index);
             }
         }
         for found in listed {
@@ -557,14 +594,17 @@ impl Listing {
     /// Lists `found` from `from`, folding its words only if they moved.
     fn put(&mut self, from: usize, found: Rc<Found>) -> Address {
         let address = found.address.clone();
-        match self.at.get(&address) {
+        let working = at_work(&found);
+        let index = match self.at.get(&address) {
             Some(&index) => {
                 let row = &mut self.rows[index];
+                self.from[row.from] -= 1;
                 row.from = from;
                 if !Rc::ptr_eq(&row.place.found, &found) {
                     row.place.found = found;
                     self.fold(index);
                 }
+                index
             }
             None => {
                 let place = Place {
@@ -574,8 +614,17 @@ impl Listing {
                 Arc::make_mut(&mut self.scorable).push(Scorable::new(&place));
                 self.at.insert(address.clone(), self.rows.len());
                 self.rows.push(Row { place, from });
+                self.rows.len() - 1
             }
+        };
+        if self.from.len() <= from {
+            self.from.resize(from + 1, 0);
         }
+        self.from[from] += 1;
+        match working {
+            true => self.working.insert(index),
+            false => self.working.remove(&index),
+        };
         address
     }
 
@@ -599,6 +648,7 @@ impl Listing {
 
     fn remove(&mut self, index: usize) {
         let row = self.rows.swap_remove(index);
+        self.from[row.from] -= 1;
         Arc::make_mut(&mut self.scorable).swap_remove(index);
         self.at.remove(&row.place.found.address);
         if let Some(moved) = self.rows.get(index) {
@@ -607,10 +657,25 @@ impl Listing {
         // What the window said of it went with it; the row moved into its
         // place keeps its own.
         let last = self.rows.len();
+        let orders = [
+            Some(&mut self.dealt_order),
+            self.dealing.as_mut().map(|dealing| &mut dealing.order),
+        ];
+        for order in orders.into_iter().flatten() {
+            order.retain(|&dealt| dealt != index);
+            for dealt in order.iter_mut().filter(|dealt| **dealt == last) {
+                *dealt = index;
+            }
+        }
         let dealing = self.dealing.as_mut().map(|dealing| &mut dealing.dealt);
-        for said in [Some(&mut self.said), Some(&mut self.dealt), dealing]
-            .into_iter()
-            .flatten()
+        for said in [
+            Some(&mut self.said),
+            Some(&mut self.dealt),
+            Some(&mut self.working),
+            dealing,
+        ]
+        .into_iter()
+        .flatten()
         {
             said.remove(&index);
             if said.remove(&last) {
@@ -626,17 +691,21 @@ impl Listing {
             .is_some_and(|&index| self.rows[index].from != from)
     }
 
+    /// The places at work, as their sources list them.
+    pub fn working(&self) -> impl Iterator<Item = &Place> {
+        self.working.iter().map(|&index| &self.rows[index].place)
+    }
+
     /// Every place listed.
     pub fn places(&self) -> impl Iterator<Item = &Place> {
         self.rows.iter().map(|row| &row.place)
     }
 
-    /// What the window says of each place, as `Places` opens: `said` of
-    /// the few it says anything of beside the deal, and `cards` in the
-    /// deal's order. The rest have nothing said, and a place not listed
-    /// is passed over. A place is touched only if what is said of it
-    /// moved.
-    pub fn say(&mut self, said: HashMap<Address, Said>, cards: &[Card]) {
+    /// What the window says of each place beside the deal, as `Places`
+    /// opens: `said` of the few it says anything of. The rest have nothing
+    /// said, and a place not listed is passed over. A place is touched only
+    /// if what is said of it moved.
+    pub fn say(&mut self, said: HashMap<Address, Said>) {
         self.moved();
         self.now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
         let mut now = HashSet::with_capacity(said.len());
@@ -660,30 +729,50 @@ impl Listing {
             });
         }
         self.said = now;
-        // A deal under way is dealt again from its first card, as of now.
+    }
+
+    /// Deals again from the first card: a deal under way was of a hand
+    /// that moved since.
+    pub fn deal_anew(&mut self) {
         if let Some(begun) = self.dealing.take() {
             self.dealt.extend(begun.dealt);
         }
-        self.deal(cards, usize::MAX);
     }
 
     /// Says of each place a card waits in that it does, the next `left`
     /// cards at most of a deal under way, or of a new one, and says whether
-    /// cards are left. Once none are, the places no card waits in any more
-    /// are told so. While the window is idle the frame deals a piece at a
-    /// time, so that `say` finds the rows told already.
-    pub fn deal(&mut self, cards: &[Card], left: usize) -> bool {
+    /// cards are left. A place no other source lists is listed from `from`,
+    /// the deal's own. Once no cards are left, the places no card waits in
+    /// any more are told so, and those only the deal listed go. The rows
+    /// listed meanwhile keep what was dealt them, so a deal is dealt again
+    /// only when the hand moves; while the window is idle the frame deals
+    /// a piece at a time.
+    pub fn deal(&mut self, cards: &[Card], left: usize, from: usize) -> bool {
         self.moved();
+        self.dealer = Some(from);
         let mut dealing = self.dealing.take().unwrap_or_default();
         let end = dealing.next.saturating_add(left).min(cards.len());
         for (rank, card) in cards.iter().enumerate().take(end).skip(dealing.next) {
-            let Some(&index) = self.at.get(card.address()) else {
-                continue;
+            let index = match self.at.get(card.address()).copied() {
+                Some(index) if self.rows[index].from != from => index,
+                // The deal lists the place, by the card's words as they
+                // are now.
+                listed => {
+                    let found = dealt_place(card);
+                    match listed {
+                        Some(index) if *self.rows[index].place.found == found => index,
+                        _ => {
+                            self.put(from, Rc::new(found));
+                            self.at[card.address()]
+                        }
+                    }
+                }
             };
             // A place's first card is the one that waits in it.
             if !dealing.dealt.insert(index) {
                 continue;
             }
+            dealing.order.push(index);
             // A row says the card's words and kind at its rank; the
             // card's priority and time of rank move every rank.
             let label = card.label();
@@ -710,16 +799,34 @@ impl Listing {
             self.dealing = Some(dealing);
             return true;
         }
-        for index in self
-            .dealt
-            .difference(&dealing.dealt)
-            .copied()
-            .collect::<Vec<_>>()
-        {
-            self.tell(index, |was| was.waits = None);
-        }
+        let mut undealt: Vec<usize> = self.dealt.difference(&dealing.dealt).copied().collect();
         self.dealt = dealing.dealt;
+        self.dealt_order = dealing.order;
+        // From the last: a row that goes takes the last row's index.
+        undealt.sort_unstable_by(|a, b| b.cmp(a));
+        for index in undealt {
+            match self.rows[index].from == from {
+                true => self.remove(index),
+                false => self.tell(index, |was| was.waits = None),
+            }
+        }
         false
+    }
+
+    /// A row its source no longer lists goes, unless a card waits in its
+    /// place: the deal lists it then. Says whether it went.
+    fn unlist(&mut self, index: usize) -> bool {
+        let waits = self.rows[index].place.said.waits.as_ref();
+        match (waits.map(|waits| dealt_place(&waits.card)), self.dealer) {
+            (Some(found), Some(dealer)) => {
+                self.put(dealer, Rc::new(found));
+                false
+            }
+            _ => {
+                self.remove(index);
+                true
+            }
+        }
     }
 
     /// The places for which `keep` holds, as this listing says them.
@@ -747,11 +854,25 @@ impl Listing {
             {
                 within.said.insert(index);
             }
+            if at_work(&row.place.found) {
+                within.working.insert(index);
+            }
+            if within.from.len() <= row.from {
+                within.from.resize(row.from + 1, 0);
+            }
+            within.from[row.from] += 1;
             within.rows.push(Row {
                 place: row.place.clone(),
                 from: row.from,
             });
         }
+        let mut order: Vec<_> = within
+            .dealt
+            .iter()
+            .filter_map(|&index| Some((within.rows[index].place.said.waits.as_ref()?.rank, index)))
+            .collect();
+        order.sort_unstable();
+        within.dealt_order = order.into_iter().map(|(_, index)| index).collect();
         within
     }
 
@@ -840,15 +961,32 @@ impl Listing {
                 .collect();
         }
         if query.terms.is_empty() {
-            // Only places something is said of are visited or wait.
+            // Only places something is said of are visited or wait: those
+            // visited, then the first that wait, in the deal's order. On
+            // the desk, which deals them, they are not listed.
+            let waiting = match self.desk {
+                true => &[][..],
+                false => &self.dealt_order[..],
+            };
             let mut rows: Vec<_> = self
                 .said
                 .iter()
-                .chain(self.dealt.difference(&self.said))
-                .filter_map(|&index| {
+                .copied()
+                .filter_map(|index| {
                     let place = &self.rows[index].place;
                     Some((place.blank(self.desk)?, place.tie(), index))
                 })
+                .chain(
+                    waiting
+                        .iter()
+                        .copied()
+                        .filter(|index| !self.said.contains(index))
+                        .filter_map(|index| {
+                            let place = &self.rows[index].place;
+                            Some((place.blank(self.desk)?, place.tie(), index))
+                        })
+                        .take(LISTED),
+                )
                 .collect();
             keep_best(&mut rows);
             return rows
@@ -1106,6 +1244,16 @@ mod tests {
     use rho_dealer::curve::Curve;
 
     use super::*;
+
+    /// The source the deal lists places under in these tests.
+    const DEALER: usize = 9;
+
+    /// Says `said`, and deals `cards` anew, whole.
+    fn say(listing: &mut Listing, said: HashMap<Address, Said>, cards: &[Card]) {
+        listing.say(said);
+        listing.deal_anew();
+        listing.deal(cards, usize::MAX, DEALER);
+    }
     use crate::SearchPoint;
 
     /// A card at `address` whose words are `words`, as `asks · 1h` or
@@ -1195,7 +1343,7 @@ mod tests {
             })
             .collect();
         listing.list(0, Finds::Every(found));
-        listing.say(said, &cards);
+        say(&mut listing, said, &cards);
         listing
     }
 
@@ -1248,8 +1396,10 @@ mod tests {
         assert_eq!(titles(&listing, "lock"), ["Lock repair"]);
     }
 
-    /// A place that goes takes what was said of it along; the others keep
-    /// theirs, and are moved again by their own address.
+    /// A place that goes takes what was said of it along, unless a card
+    /// still waits in it: the deal lists it then, by the card's words,
+    /// until the hand moves on. The others keep theirs, and are moved again
+    /// by their own address.
     #[test]
     fn a_place_that_goes_leaves_the_others_as_they_were() {
         let mut listing = Listing::default();
@@ -1261,18 +1411,27 @@ mod tests {
                 row("c", "Cleat"),
             ]),
         );
-        listing.say(HashMap::new(), &[card("c", "waits"), card("a", "asks")]);
+        let anchor = saying(&Address::new("thread", "a"), "Anchor card", "a", "asks");
+        let mut visited = HashMap::new();
+        visited.insert(
+            Address::new("thread", "b"),
+            Said {
+                visit: Some(0),
+                ..Said::default()
+            },
+        );
+        say(&mut listing, visited, &[card("c", "waits"), anchor]);
         listing.list(
             0,
             Finds::Moved {
                 listed: Vec::new(),
-                gone: vec![Address::new("thread", "a")],
+                gone: vec![Address::new("thread", "a"), Address::new("thread", "b")],
             },
         );
         assert_eq!(
             titles(&listing, ""),
-            ["Cleat"],
-            "what was said of Anchor went with it"
+            ["Cleat", "Anchor card"],
+            "what was said of Buoy went with it; Anchor's card still waits"
         );
         assert_eq!(titles(&listing, "waits"), ["Cleat"]);
         listing.list(
@@ -1283,9 +1442,13 @@ mod tests {
             },
         );
         assert_eq!(titles(&listing, "cl"), ["Cleat hitch"]);
-        assert_eq!(titles(&listing, "b"), ["Buoy"]);
-        listing.say(HashMap::new(), &[]);
+        assert!(titles(&listing, "b").is_empty());
+        say(&mut listing, HashMap::new(), &[]);
         assert!(titles(&listing, "").is_empty());
+        assert!(
+            titles(&listing, "anchor").is_empty(),
+            "the place only its card listed went with the card"
+        );
         assert!(
             titles(&listing, "waits").is_empty(),
             "its card's words went with the card"
@@ -1297,6 +1460,7 @@ mod tests {
     #[test]
     fn every_place_of_one_source_leaves_the_others() {
         let mut listing = Listing::default();
+        listing.list(2, Finds::Every(Vec::new()));
         listing.list(0, Finds::Every(vec![row("a", "Anchor")]));
         listing.list(1, Finds::Every(vec![row("b", "Buoy"), row("c", "Cleat")]));
         listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("c", "Cleat")]));
@@ -1325,7 +1489,8 @@ mod tests {
                 },
             )])
         };
-        listing.say(
+        say(
+            &mut listing,
             visited(0),
             &[card("a", "asks"), card("a", "again"), card("b", "waits")],
         );
@@ -1336,7 +1501,7 @@ mod tests {
             "a place's first card waits in it"
         );
         assert!(titles(&listing, "again").is_empty());
-        listing.say(visited(0), &[]);
+        say(&mut listing, visited(0), &[]);
         assert_eq!(titles(&listing, ""), ["Anchor"]);
         assert!(
             titles(&listing, "asks").is_empty(),
@@ -1349,7 +1514,11 @@ mod tests {
     fn a_listing_within_keeps_what_was_said() {
         let mut listing = Listing::default();
         listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("b", "Buoy")]));
-        listing.say(HashMap::new(), &[card("a", "asks"), card("b", "waits")]);
+        say(
+            &mut listing,
+            HashMap::new(),
+            &[card("a", "asks"), card("b", "waits")],
+        );
         let within = listing.within(|place| place.found.title == "Buoy");
         assert_eq!(titles(&within, ""), ["Buoy"]);
         assert_eq!(titles(&within, "waits"), ["Buoy"]);
@@ -1431,14 +1600,14 @@ mod tests {
         };
         let first = ranked(0, 1.);
         let again = |minutes: i64| ranked(minutes, 2.);
-        listing.say(HashMap::new(), &[first.clone()]);
+        say(&mut listing, HashMap::new(), &[first.clone()]);
         let named = Arc::clone(&listing.scorable[0].named);
-        listing.say(HashMap::new(), &[again(1)]);
+        say(&mut listing, HashMap::new(), &[again(1)]);
         assert!(
             Arc::ptr_eq(&named, &listing.scorable[0].named),
             "the words did not move"
         );
-        listing.say(HashMap::new(), &[again(120)]);
+        say(&mut listing, HashMap::new(), &[again(120)]);
         assert_eq!(
             listing.rows[0].place.said.waits.as_ref().unwrap().label,
             "asks · 3.0h"
@@ -1951,7 +2120,7 @@ mod tests {
             ]),
         );
         let hand = [card("d", "asks"), card("b", "waits"), card("c", "blocks")];
-        assert!(pieces.deal(&hand, 2), "a card is left");
+        assert!(pieces.deal(&hand, 2, DEALER), "a card is left");
         assert_eq!(titles(&pieces, "asks"), ["Davit"]);
         // Davit's row takes the place of Anchor's, and the hand moves on.
         pieces.list(
@@ -1962,16 +2131,76 @@ mod tests {
             },
         );
         let now = [card("c", "blocks")];
-        pieces.say(HashMap::new(), &now);
+        say(&mut pieces, HashMap::new(), &now);
         let mut whole = Listing::default();
         whole.list(
             0,
             Finds::Every(vec![row("b", "Buoy"), row("c", "Cleat"), row("d", "Davit")]),
         );
-        whole.say(HashMap::new(), &now);
+        say(&mut whole, HashMap::new(), &now);
         for words in ["", "asks", "waits", "blocks"] {
             assert_eq!(titles(&pieces, words), titles(&whole, words), "{words:?}");
         }
         assert_eq!(titles(&pieces, ""), ["Cleat"]);
+    }
+
+    /// A place a card waits in and no source lists is listed by the deal;
+    /// a source that lists it takes it, card and all, and when the source
+    /// no longer does, the deal lists it again while the card waits.
+    #[test]
+    fn a_place_only_a_card_names_passes_between_the_deal_and_its_source() {
+        let mut listing = Listing::default();
+        listing.list(0, Finds::Every(vec![row("a", "Anchor")]));
+        let hand = [saying(
+            &Address::new("thread", "x"),
+            "Xebec card",
+            "x",
+            "asks",
+        )];
+        say(&mut listing, HashMap::new(), &hand);
+        assert_eq!(titles(&listing, ""), ["Xebec card"]);
+        listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("x", "Xebec")]));
+        assert_eq!(
+            titles(&listing, ""),
+            ["Xebec"],
+            "the source's row keeps the card"
+        );
+        assert!(listing.lists(&Address::new("thread", "x"), DEALER));
+        listing.list(0, Finds::Every(vec![row("a", "Anchor")]));
+        assert_eq!(titles(&listing, ""), ["Xebec card"], "the card still waits");
+        assert!(!listing.lists(&Address::new("thread", "x"), DEALER));
+        say(&mut listing, HashMap::new(), &[]);
+        assert!(titles(&listing, "xebec").is_empty());
+        assert_eq!(titles(&listing, "a"), ["Anchor"]);
+    }
+
+    /// Blank lists what waits in the deal's order, also once a row no card
+    /// waits in goes and another takes its index.
+    #[test]
+    fn blank_keeps_the_deal_s_order_when_a_row_goes() {
+        let mut listing = Listing::default();
+        listing.list(
+            0,
+            Finds::Every(vec![
+                row("a", "Anchor"),
+                row("b", "Buoy"),
+                row("c", "Cleat"),
+                row("d", "Davit"),
+            ]),
+        );
+        say(
+            &mut listing,
+            HashMap::new(),
+            &[card("d", "waits"), card("b", "waits"), card("c", "waits")],
+        );
+        assert_eq!(titles(&listing, ""), ["Davit", "Buoy", "Cleat"]);
+        listing.list(
+            0,
+            Finds::Moved {
+                listed: Vec::new(),
+                gone: vec![Address::new("thread", "a")],
+            },
+        );
+        assert_eq!(titles(&listing, ""), ["Davit", "Buoy", "Cleat"]);
     }
 }

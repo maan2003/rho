@@ -199,6 +199,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         provide_context(frame);
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
         frame.shared.read().borrow_mut().systems = systems;
+        crate::places::follow_the_deal(frame);
         let places = place::load(&frame.db(), start.first, Timestamp::now(), |address| {
             frame.system_of(address).is_some()
         });
