@@ -165,6 +165,51 @@ fn observe_resize_handles_display_none_and_node_removal() {
     }
 }
 
+#[test]
+fn observe_resize_checks_only_nodes_whose_layout_was_written() {
+    let html = r#"
+        <html><body style="margin: 0">
+            <div id="outer" style="width: 200px;"><div id="box" style="height: 10px;"></div></div>
+            <div id="sibling" style="height: 10px;"></div>
+        </body></html>
+    "#;
+    let mut harness = Harness::from_html(html);
+    let mut doc = harness.base_mut();
+    let query =
+        |doc: &blitz_dom::BaseDocument, selector| doc.query_selector(selector).unwrap().unwrap();
+    let box_id = query(&doc, "#box");
+    let outer_id = query(&doc, "#outer");
+    let sibling_id = query(&doc, "#sibling");
+    let style =
+        markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("style"));
+    doc.resolve(0.0);
+
+    // Observing a node that is already laid out reports its size, though nothing is laid out again
+    doc.observe_resize(box_id);
+    doc.resolve(0.0);
+    let events = drain_resizes(&mut doc);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.border_box_width, 200.0);
+
+    // Plant a size that layout would not write: checking the node would report it
+    doc.get_node_mut(box_id)
+        .unwrap()
+        .final_layout_mut()
+        .size
+        .width = 1234.0;
+    doc.mutate()
+        .set_attribute(sibling_id, style.clone(), "height: 20px;");
+    doc.resolve(0.0);
+    assert!(drain_resizes(&mut doc).is_empty());
+
+    // A size changed by an ancestor's layout is reported
+    doc.mutate().set_attribute(outer_id, style, "width: 150px;");
+    doc.resolve(0.0);
+    let events = drain_resizes(&mut doc);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.border_box_width, 150.0);
+}
+
 fn dioxus_resize_app() -> Element {
     let mut reported = use_signal(String::new);
     rsx! {

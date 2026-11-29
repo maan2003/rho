@@ -120,6 +120,12 @@ enum Motion {
         object: Object,
         around: bool,
     },
+    /// `}` (`forward`) and `{`: the next paragraph's start, or this one's.
+    Paragraph {
+        forward: bool,
+    },
+    /// `mm`: the bracket that pairs with the one at or after the point.
+    Bracket,
 }
 
 /// A key that waits for the key after it.
@@ -286,6 +292,8 @@ struct State {
     count: Option<usize>,
     /// The register `"` named for the next `y`; any other act drops it.
     register: Option<Register>,
+    /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
+    last_find: Option<Motion>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
@@ -354,6 +362,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 pending: None,
                 count: None,
                 register: None,
+                last_find: None,
                 search: None,
                 before_search: None,
                 link: None,
@@ -657,15 +666,20 @@ impl Reader {
                 (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
                 (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
                 (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
+                // The point goes by drawn line already.
+                (Pending::Goto, Some("j")) => Act::Move(Motion::Down, count),
+                (Pending::Goto, Some("k")) => Act::Move(Motion::Up, count),
                 // `gf` is the screen's, after [`Reader::goto_pending`].
                 (Pending::Goto, Some("f")) => return Keyed::Passed,
-                (Pending::Find(find), Some(_)) => Act::Move(
-                    Motion::Find {
+                (Pending::Find(find), Some(_)) => {
+                    let motion = Motion::Find {
                         find,
                         target: letter.expect("a character has a letter"),
-                    },
-                    count,
-                ),
+                    };
+                    state.last_find = Some(motion);
+                    Act::Move(motion, count)
+                }
+                (Pending::Match, Some("m")) => Act::Move(Motion::Bracket, 1),
                 (Pending::Match, Some("i")) => {
                     state.pending = Some(Pending::Object { around: false });
                     return Keyed::Handled;
@@ -723,6 +737,11 @@ impl Reader {
                 Act::Scroll { by, down }
             }
             (Key::Character(c), false, true) if c == ";" => Act::Flip,
+            // `alt-.`: the last `f`, `t`, `F` or `T` again.
+            (Key::Character(c), false, true) if c == "." && inside => match state.last_find {
+                Some(motion) => Act::Move(motion, count),
+                None => return Keyed::Handled,
+            },
             (Key::Character(c), false, false) => match c.as_str() {
                 "h" => Act::Move(Motion::Left, count),
                 "l" => Act::Move(Motion::Right, count),
@@ -735,10 +754,15 @@ impl Reader {
                 "E" => Act::Move(Motion::WordEnd { big: true }, count),
                 "B" => Act::Move(Motion::WordBack { big: true }, count),
                 "x" => Act::Move(Motion::Line, count),
+                "^" => Act::Move(Motion::FirstLetter, 1),
+                "}" => Act::Move(Motion::Paragraph { forward: true }, count),
+                "{" => Act::Move(Motion::Paragraph { forward: false }, count),
                 "%" => Act::Move(Motion::All, 1),
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
                     state.pending = Some(Pending::Goto);
+                    // For the key that ends it, as `3gj`.
+                    state.count = pending;
                     return Keyed::Handled;
                 }
                 "z" if inside => {
@@ -1400,6 +1424,13 @@ impl Reader {
             Motion::LastLine => (point(last_line()), None),
             Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
             Motion::Object { object, around } => (motion::object(page, head, object, around), None),
+            Motion::Paragraph { forward: true } => {
+                (point(Some(motion::next_paragraph(page, head))), None)
+            }
+            Motion::Paragraph { forward: false } => {
+                (point(Some(motion::previous_paragraph(page, head))), None)
+            }
+            Motion::Bracket => (point(motion::matching_bracket(page, head)), None),
         }
     }
 
