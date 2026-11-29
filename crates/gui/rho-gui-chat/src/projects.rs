@@ -323,8 +323,8 @@ fn project_rows(mailbox: &Mailbox, line: &str) -> Vec<Answer> {
                 .map(|config| details(&config))
                 .unwrap_or_default(),
             text: address.clone(),
-            keys: String::new(),
             key: address,
+            ..Default::default()
         })
         .collect()
 }
@@ -381,8 +381,8 @@ fn ask_new_project(mailbox: Signal<Mailbox>, frame: Frame) {
                     Answer {
                         text: address.clone(),
                         word: String::new(),
-                        keys: String::new(),
                         key: address,
+                        ..Default::default()
                     }
                 })
                 .collect()
@@ -532,8 +532,8 @@ fn mode_rows(current: ProjectMode, line: &str) -> Vec<Answer> {
                 ProjectMode::PerIdea => "each idea gets a fresh agent in its own workset",
             }
             .into(),
-            keys: String::new(),
             key: mode.label().into(),
+            ..Default::default()
         })
         .collect()
 }
@@ -581,8 +581,8 @@ fn runtime_rows(
                 true => description.to_owned(),
                 false => String::new(),
             },
-            keys: String::new(),
             key: choice.label.to_string(),
+            ..Default::default()
         })
         .collect()
 }
