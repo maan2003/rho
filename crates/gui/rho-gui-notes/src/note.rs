@@ -7,8 +7,8 @@ use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use rho_ledger::attention::{Said, Write};
 use rho_notes::note::{NoteId, reminder, revision_of, title_of};

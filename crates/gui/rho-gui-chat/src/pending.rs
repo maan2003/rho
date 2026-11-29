@@ -11,7 +11,8 @@ use rho_chat::outbox::{Outgoing, OutgoingState};
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling, Target, use_frame, use_screen,
+    Behaviour, Command, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling, Target, use_frame,
+    use_screen,
 };
 
 use crate::idea::{self, Wanted};

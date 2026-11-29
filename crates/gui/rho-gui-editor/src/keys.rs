@@ -13,8 +13,8 @@ use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Move
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{Height, search};
 use crate::widget::Core;
+use crate::{Height, search};
 
 /// What the editor did with a key in `NOR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1104,8 +1104,8 @@ impl Core {
         count: usize,
         extending: bool,
     ) {
-        // Rows stop on the first and last row, as Helix's do, where the arrows would go on
-        // to the start or end of the text.
+        // Rows stop on the first and last row, as Helix's do, where the arrows
+        // would go on to the start or end of the text.
         let rows = count as isize;
         let movement = Movement::Rows(if motion == Motion::Up { -rows } else { rows });
         let heads: Vec<_> = from.all.iter().map(|s| Selection::point(s.head)).collect();
