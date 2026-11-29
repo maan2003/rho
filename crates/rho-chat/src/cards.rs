@@ -4,7 +4,7 @@
 //! A stop remains after its agent moves on, and no addressed result fades
 //! unread. Marks still belong to the user.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
 use rho_agent_types::{
@@ -82,7 +82,10 @@ pub fn claims(
     let replied = local_replied(chat, local_answers);
     let mut contexts = Contexts::default();
     let mut claims = Vec::new();
-    for thread in heads(chat) {
+    for thread in chat.messages().map(|message| message.id) {
+        if !is_head(chat, thread) {
+            continue;
+        }
         let address = ThreadId {
             host: host.endpoint,
             message: thread,
@@ -90,27 +93,28 @@ pub fn claims(
         .address();
         let facts = marks.get(&address).facts();
         let replied = replied.get(&thread).copied();
-        let Some(made) = thread_claim(chat, thread, address, facts, replied, trace.as_deref_mut())
+        let Some(mut claim) =
+            thread_claim(chat, thread, address, facts, replied, trace.as_deref_mut())
         else {
             continue;
         };
-        claims.push(made.claim(contexts.of(host, thread)));
+        claim.context = contexts.of(host, thread);
+        claims.push(claim);
     }
     claims
 }
 
-/// The threads of a host's chat that can hold a card: each root and
-/// each project's thread, and every message with mail under it.
-pub(crate) fn heads(chat: &HostChat) -> BTreeSet<MessageId> {
-    let mut heads = BTreeSet::new();
-    for &root in chat.children(None) {
-        heads.insert(root);
-        if chat.is_project(root) {
-            heads.extend(chat.children(Some(root)));
-        }
+/// Whether `id` is a thread that can hold a card: a root, a project's
+/// thread, or a message with mail under it that is not a project.
+pub(crate) fn is_head(chat: &HostChat, id: MessageId) -> bool {
+    let Some(message) = chat.message(id) else {
+        return false;
+    };
+    match message.parent {
+        None => true,
+        Some(parent) if chat.is_project(parent) => true,
+        Some(_) => !chat.children(Some(id)).is_empty() && !chat.is_project(id),
     }
-    heads.extend(chat.parents().filter(|parent| !chat.is_project(*parent)));
-    heads
 }
 
 /// How far this device's replies the host has not logged yet read each
@@ -143,22 +147,6 @@ impl Contexts {
     }
 }
 
-/// A thread's claim as its mail and marks make it, before where it is
-/// says the rest ([`Made::claim`]).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Made {
-    claim: Claim,
-}
-
-impl Made {
-    /// The claim in `context`.
-    pub(crate) fn claim(&self, context: String) -> Claim {
-        let mut claim = self.claim.clone();
-        claim.context = context;
-        claim
-    }
-}
-
 /// The claim of `thread`, at `address`, if it has mail the user has not
 /// read: from the thread's own mail ([`HostChat::touched`] moves when it
 /// does), the user's `facts` on it and how far `replied` reads it.
@@ -169,7 +157,7 @@ pub(crate) fn thread_claim(
     facts: Facts<'_>,
     replied: Option<ChatSeq>,
     mut trace: Option<&mut Trace>,
-) -> Option<Made> {
+) -> Option<Claim> {
     let mut messages = thread_messages(chat, thread);
     messages.replied = messages.replied.max(replied);
     let user_wrote = messages.user_wrote;
@@ -247,7 +235,7 @@ pub(crate) fn thread_claim(
     {
         claim.breaks_snooze_set_by = Some(spoke);
     }
-    Some(Made { claim })
+    Some(claim)
 }
 
 /// The mail of `thread`: itself, when it is a thread of its own, and
