@@ -278,6 +278,40 @@ impl CodeEditor {
         self.scroll_to_caret(cx);
     }
 
+    /// Replaces each byte range with its text, as one edit that undo takes back whole. The
+    /// ranges are in the text as it is, on character boundaries, in any order, and must not
+    /// overlap (overlapping ranges panic); the selections move with the text around them.
+    pub fn replace(
+        &mut self,
+        cx: &mut TextContext,
+        edits: &[(std::ops::Range<usize>, &str)],
+    ) -> EditorResponse {
+        self.prepare(cx);
+        let mut resp = EditorResponse::default();
+        let len = self.buffer.len();
+        let edits: Vec<(Selection, &str)> = edits
+            .iter()
+            .map(|(range, text)| {
+                let region = Selection::region(
+                    range.start.min(len),
+                    range.end.min(len),
+                    CursorAffinity::Backward,
+                );
+                (region, *text)
+            })
+            .collect();
+        let delta = self.buffer.edit(
+            edits.iter().map(|(region, text)| (region, *text)),
+            EditType::Other,
+        );
+        self.cursor.apply_delta(&delta.1);
+        self.apply_deltas(&[delta], &mut resp);
+        resp.handled = true;
+        resp.redraw = true;
+        self.scroll_to_caret(cx);
+        resp
+    }
+
     /// The height of one row of text, in logical pixels
     pub fn line_height(&mut self, cx: &mut TextContext) -> f64 {
         self.prepare(cx);

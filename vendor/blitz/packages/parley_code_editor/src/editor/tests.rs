@@ -899,3 +899,42 @@ fn underlines_sit_below_the_baseline_and_strikethroughs_above_it() {
         "{strike:?} vs {baseline}"
     );
 }
+
+#[test]
+fn replace_edits_every_range_in_one_undo_step() {
+    let (mut editor, mut cx) = editor("one two\nthree");
+    editor.select(&mut cx, 8, 13);
+    let resp = editor.replace(&mut cx, &[(4..7, "2"), (0..3, "1"), (7..8, " ")]);
+    assert!(resp.text_changed);
+    assert_eq!(editor.text(), "1 2 three");
+    // The selection moved with `three`.
+    assert_eq!(editor.selections(), vec![(4, 9)]);
+    editor.run(&mut cx, crate::Command::Edit(crate::EditCommand::Undo));
+    assert_eq!(editor.text(), "one two\nthree");
+}
+
+#[test]
+fn a_block_caret_covers_the_last_letter_of_a_forward_selection() {
+    use crate::CaretShape::{Bar, Block};
+    use crate::paint::drawn_caret;
+    use floem_editor_core::cursor::CursorAffinity;
+    use floem_editor_core::selection::SelRegion;
+    let (editor, _) = editor("aé\nb");
+    let region = |start, end| SelRegion::new(start, end, CursorAffinity::Backward, None);
+    let buffer = &editor.buffer;
+    // Forward over `aé` and its break: the block is on the break.
+    assert_eq!(drawn_caret(buffer, Block, &region(0, 4)), 3);
+    assert_eq!(
+        drawn_caret(buffer, Block, &region(0, 3)),
+        1,
+        "on `é`, not inside it"
+    );
+    // Backward, and a caret alone: where the caret is.
+    assert_eq!(drawn_caret(buffer, Block, &region(3, 1)), 1);
+    assert_eq!(drawn_caret(buffer, Block, &region(2, 2)), 2);
+    assert_eq!(
+        drawn_caret(buffer, Bar, &region(0, 3)),
+        3,
+        "a bar stays at the end"
+    );
+}
