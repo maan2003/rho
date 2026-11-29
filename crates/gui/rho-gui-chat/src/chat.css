@@ -53,9 +53,7 @@
 .message.flash { color: var(--quiet); }
 .message.folds { margin-bottom: 0; }
 .earlier { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 10px; border-left: 2px solid transparent; color: var(--quiet); }
-.earlier.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .tangent { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 22px; border-left: 2px solid transparent; color: var(--quiet); }
-.tangent.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .words { overflow-wrap: break-word; }
 /* A part's blocks are the words' own, so a strip breaks between them. */
 .message .words .part { display: contents; }
