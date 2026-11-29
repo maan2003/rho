@@ -77,7 +77,7 @@ does:
 decided: 2026-11-27 · agent is primary unmarked reading voice in one calm colour whether read or not, user is muted teal with 2px left gutter bar and 10px of air, no age on a message (2026-11-28), no date separators, no history folding
 purpose: carry an idea, an ask, or a result in the thread's voice, keep it as the record of the work, and let the user answer in the thread.
 principle: an agent asks a question; the user reads it on top of the thread with earlier words one glance below, and replies without needing to know the writer's name.
-sees: the words, with the voice told by colour and gutter alone: the agent's message as the unmarked primary reading voice (one calm `design.reading text`, read or not), the user's own message in muted teal (`design.marked`) with a `2 px` teal left gutter bar; a quiet name line above a message from anyone else (or a quiet agent short code when more than one agent has a live message in the same thread); a quiet tag at the end of the text, such as `edited` or `taken back`; what the message quotes. Never inserts date separator lines or collapses older history.
+sees: the words, with the voice told by colour and gutter alone: the agent's message as the unmarked primary reading voice (one calm `design.reading text`, read or not), the user's own message in muted teal (`design.marked`) with a `2 px` teal left gutter bar; a quiet name line above a message from anyone else (or a quiet agent short code when more than one agent has a live message in the same thread); a quiet tag at the end of the text, such as `edited` or `taken back`; what the message quotes; each image the agent attached, drawn where its words put it (`![alt](path)` with a path the agent can read), no wider than the column. Any other image is a link to its address, worded with its alt text, and nothing is loaded from it. Never inserts date separator lines or collapses older history.
 does:
 - ping: every agent `Message` pings the user. It is dealt as a `deal.Card` and reads `waits · 2h` on its row. An agent names the kind of everything it sends, `kind="message"` or `kind="flash"`, with no default, so it decides each time whether the user is needed
 - look into the work `enter` on an agent message or `Flash` (when cursor is not on a private reply or link): open the `agents.Workset` transcript at the step that produced its current words; a failed stop opens its error
@@ -110,6 +110,13 @@ does:
 
 ## rule a message's markup never acts
 when a message's words hold HTML tags or a link to a script then the user sees the tags as typed text and the link as dead text; only a `Mock` runs, and only inside itself.
+
+## rule a long message reads as a strip of columns
+when a `Message` is taller than twenty rows, then its words are laid out across the window in columns 520 px wide, 32 px apart and 624 px (26 rows) high: on a 1280 px window two columns show and about 128 px of a third peeks at the right edge. The point reads through them in order, `j` off a column's last line going to the next column's first line and `k` back, and the strip scrolls sideways a column at a time to follow it, always resting on a column's left edge. A quiet line under the strip says which columns show, such as `columns 1–2 of 6`. A `Mock` goes across the two columns of the page it falls in, at their top; code wraps in its column like the words.
+why: a long message read down the window pushes the rest of the thread out of view; in a strip of readable columns it keeps one window's height, and the edge of the next column says there is more.
+rejected:
+- scrolling sideways only as far as shows the point's column · 2026-11-29 · it leaves part of a column at the left edge; resting on column edges shows whole columns
+- code going across the columns like a `Mock` · 2026-11-29 · it wraps in a column, and moving it to a page's top would take it out of the words that explain it
 
 ## concept Flash
 purpose: let an agent say what it is doing or about to do, for the user who happens to be there, without a card and without a trace.
@@ -169,6 +176,7 @@ keys:
 - `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
 - `ctrl-u`, `ctrl-d` half a window, `ctrl-b`, `ctrl-f` a window, `ctrl-y`, `ctrl-e` a line: scroll history without moving the point out of the `Draft`; a point on a message the window leaves goes to the nearest line still in it
 - `zt`, `zz`, `zb` on a message: scroll its line to the window's top, middle or foot
+- `^`, `{`, `}`, `mm`, `alt-.`, `gj`, `gk` on a message, as in the draft: the line's first letter; the blank line or block before or after; the paired bracket; the last `f`/`t` again; a drawn line down or up
 - `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
 - `alt-r` on a message: `notes.Private reply.reply privately`
 - in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, the scroll keys and the window's keys act on the thread

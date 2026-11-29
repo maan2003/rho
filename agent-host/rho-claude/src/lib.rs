@@ -239,12 +239,12 @@ impl ClaudeCode {
                 rho_agent_types::ContentPart::Text { text } => {
                     protocol::InputContent::Text { text }
                 }
-                rho_agent_types::ContentPart::Image { media_type, data } => {
-                    protocol::InputContent::image(
-                        media_type,
-                        base64::engine::general_purpose::STANDARD.encode(data),
-                    )
-                }
+                rho_agent_types::ContentPart::Image {
+                    media_type, data, ..
+                } => protocol::InputContent::image(
+                    media_type,
+                    base64::engine::general_purpose::STANDARD.encode(data),
+                ),
             })
             .collect();
         self.write_message(&protocol::InputMessage::user_content_with_uuid(

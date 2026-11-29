@@ -44,6 +44,63 @@ impl Letters for Page<'_> {
     }
 }
 
+/// `}`: the next blank line in the block, as the editor's `}` goes (or
+/// the first letter after it, where a blank line draws none), or else
+/// the next block's start; in the last block, its last letter.
+pub(crate) fn next_paragraph(page: &Page, at: At) -> At {
+    let root = &page.roots[at.root];
+    let blank = rho_gui_motion::next_paragraph(root.text, at.offset);
+    let is_blank = root.text[blank..]
+        .split('\n')
+        .next()
+        .is_some_and(|line| line.trim().is_empty());
+    match is_blank.then(|| root.letter_at(blank)).flatten() {
+        Some(offset) if offset > at.offset => At { offset, ..at },
+        _ if at.root + 1 < page.roots.len() => page.root_start(at.root + 1),
+        _ => page.root_end(at.root),
+    }
+}
+
+/// `{`: the blank line before `at` in its block, as the editor's `{`
+/// goes, or the block's start, or before that the last of the block
+/// before; at the page's first letter, there.
+pub(crate) fn previous_paragraph(page: &Page, at: At) -> At {
+    // The start of a paragraph in `root` before `offset`.
+    let start_before = |root: usize, offset: usize| -> Option<At> {
+        let text = page.roots[root].text;
+        let mut from = offset;
+        loop {
+            let blank = rho_gui_motion::previous_paragraph(text, from);
+            let start = page.roots[root]
+                .letter_at(blank)
+                .unwrap_or(page.root_start(root).offset);
+            if start < offset {
+                return Some(At {
+                    root,
+                    offset: start,
+                });
+            }
+            if blank == 0 {
+                return None;
+            }
+            from = blank;
+        }
+    };
+    start_before(at.root, at.offset)
+        .or_else(|| {
+            let root = at.root.checked_sub(1)?;
+            start_before(root, page.roots[root].text.len())
+        })
+        .unwrap_or(at)
+}
+
+/// `mm`: the bracket that pairs with the first one at or after the
+/// point on its line, in its block.
+pub(crate) fn matching_bracket(page: &Page, at: At) -> Option<At> {
+    let offset = rho_gui_motion::matching_bracket(page.root(at).text, at.offset)?;
+    Some(Letters::letter(page, at, offset))
+}
+
 /// `j`, `k`: `by` drawn lines down (or up), at `x` on the line or the
 /// letter nearest before it. `None` above the first line.
 pub(crate) fn vertical(page: &Page, at: At, by: isize, x: f32) -> Option<At> {
@@ -138,6 +195,11 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
         }
     }
     found
+}
+
+/// Whether `query` is in `text`, as [`find`] looks for it.
+pub(crate) fn contains(text: &str, query: &str, exact: bool) -> bool {
+    !query.is_empty() && starts(text, query, exact).next().is_some()
 }
 
 /// Where `query` starts in `text`, and its length there in bytes, at
@@ -277,6 +339,34 @@ mod tests {
             o(15, Object::Word { big: false }, false),
             Some(sel(at(0, 13), at(0, 15)))
         );
+    }
+
+    #[test]
+    fn braces_go_by_blank_lines_in_a_block_and_then_by_blocks() {
+        // A block with a blank line in it, then two more blocks.
+        let page = Page::of(&[&[&["one\n", "\n", "two"], &["three"]], &[&["four"]]]);
+        let next = |root, offset| next_paragraph(&page, at(root, offset));
+        let previous = |root, offset| previous_paragraph(&page, at(root, offset));
+        assert_eq!(next(0, 0), at(0, 4), "to the blank line");
+        assert_eq!(next(0, 4), at(1, 0), "no more in the block: the next");
+        assert_eq!(next(1, 2), at(2, 0), "into the next region");
+        assert_eq!(next(2, 0), at(2, 3), "the last block: its last letter");
+        assert_eq!(previous(2, 2), at(2, 0), "this block's start");
+        assert_eq!(previous(2, 0), at(1, 0), "at its start: the block before");
+        assert_eq!(previous(1, 0), at(0, 4), "its last blank line");
+        assert_eq!(previous(0, 4), at(0, 0));
+        assert_eq!(previous(0, 0), at(0, 0), "the page's first letter");
+    }
+
+    #[test]
+    fn mm_goes_to_the_bracket_paired_with_the_next_one_on_the_line() {
+        let page = Page::of(&[&[&["f(a [b] c)"]]]);
+        let mm = |offset| matching_bracket(&page, at(0, offset));
+        assert_eq!(mm(0), Some(at(0, 9)));
+        assert_eq!(mm(9), Some(at(0, 1)));
+        // On `b`: the next bracket is `]`, which pairs with `[`.
+        assert_eq!(mm(5), Some(at(0, 4)));
+        assert_eq!(matching_bracket(&Page::of(&[&[&["none"]]]), at(0, 0)), None);
     }
 
     #[test]

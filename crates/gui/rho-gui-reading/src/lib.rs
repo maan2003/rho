@@ -15,6 +15,12 @@
 //!     div { onmounted: move |e| reader.region(key.clone(), e.data()), ... } } }
 //! ```
 //!
+//! A screen that draws only the regions near the view (a
+//! `rho_gui_frame::ListWindow`) tells the reader of all of them
+//! ([`Reader::list`]): a key that reaches a region not in the page, such
+//! as `G`, `gg` or a search, has it mounted first and acts once it is
+//! laid out.
+//!
 //! Each key is acted on once the window is done dispatching it, in the
 //! order typed: the page's layout cannot be read while a key is being
 //! dispatched. So [`Reader::point`] and [`Reader::link`] say where the
@@ -58,6 +64,11 @@ const POINT_TEXT: [f32; 3] = [0.23, 0.018, 150.0];
 const LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
 const LAYOUT_WAITS: usize = 60;
 
+/// How many regions one act mounts, one after another, before it acts on
+/// the page as it is: a search whose model text matches where the page's
+/// does not walks on to the next region that matches.
+const MOUNTS: usize = 8;
+
 /// The highlight sets the reader paints, matches under the selection.
 /// Each reader's highlight sets: the page holds the sets of every
 /// screen kept mounted, and one reader must not clear another's.
@@ -83,6 +94,25 @@ impl Sets {
 pub struct Quote {
     pub text: String,
     pub lines: usize,
+}
+
+/// Every region of a screen that mounts only some of them, in reading
+/// order, as its model holds them ([`Reader::list`]).
+pub trait Listed {
+    /// How many regions there are, in the page or not.
+    fn len(&self) -> usize;
+    /// The key of the region at `index`.
+    fn key(&self, index: usize) -> String;
+    /// Where the region `key` is among them.
+    fn index(&self, key: &str) -> Option<usize>;
+    /// The region's words as the model holds them, for a search and a
+    /// yank to reach regions not in the page. They may differ from the
+    /// page's, such as Markdown's `**` around a bold word.
+    fn text(&self, index: usize) -> String;
+    /// Puts the region at `index` and those around it in the page.
+    /// Answers how far down the scroller it is thought to start, to
+    /// scroll there before it is laid out; `None` leaves the scroll.
+    fn mount(&self, index: usize) -> Option<f64>;
 }
 
 /// Where a key moves the point.
@@ -120,6 +150,12 @@ enum Motion {
         object: Object,
         around: bool,
     },
+    /// `}` (`forward`) and `{`: the next paragraph's start, or this one's.
+    Paragraph {
+        forward: bool,
+    },
+    /// `mm`: the bracket that pairs with the one at or after the point.
+    Bracket,
 }
 
 /// A key that waits for the key after it.
@@ -286,6 +322,8 @@ struct State {
     count: Option<usize>,
     /// The register `"` named for the next `y`; any other act drops it.
     register: Option<Register>,
+    /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
+    last_find: Option<Motion>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
@@ -311,6 +349,11 @@ struct State {
     /// The region at the top of the window as last scrolled, and how far
     /// below the window's top it starts ([`Reader::hold`]).
     held: Option<(String, f64)>,
+    /// Every region, mounted or not ([`Reader::list`]).
+    listed: Option<Rc<dyn Listed>>,
+    /// A search went on past the page and mounted the region at this
+    /// index: the act done again goes on from there, not from the point.
+    sought: Option<usize>,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -354,6 +397,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 pending: None,
                 count: None,
                 register: None,
+                last_find: None,
                 search: None,
                 before_search: None,
                 link: None,
@@ -366,6 +410,8 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 behind: false,
                 awaited: None,
                 held: None,
+                listed: None,
+                sought: None,
             }))),
             acts: CopyValue::new(acts),
             mounts: CopyValue::new(mounts),
@@ -385,22 +431,34 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                     reader.set_aside(&act);
                     continue;
                 }
-                // A screen just made or brought back into view is laid out
-                // on the next frame: its regions have no text until then.
-                for _ in 0..LAYOUT_WAITS {
-                    if reader.laid_out() {
-                        break;
-                    }
-                    // Made on the runtime: the window's thread has no reactor.
-                    let wait = frame
-                        .runtime()
-                        .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
-                    let _ = futures::future::select(wait, mounted.next()).await;
-                }
-                // Waited for, or waited on long enough.
-                reader.state.read().borrow_mut().awaited = None;
                 let moves = act.moves();
-                reader.act(act, quote, clipboard.as_deref());
+                let mut next = Some(act);
+                // An act that mounted a region it reaches is done again once
+                // that is laid out; a search that walks on past regions whose
+                // page text differs from their model's stops after a few.
+                for _ in 0..=MOUNTS {
+                    let Some(act) = next.take() else {
+                        break;
+                    };
+                    // A screen just made or brought back into view is laid
+                    // out on the next frame: its regions have no text until
+                    // then.
+                    for _ in 0..LAYOUT_WAITS {
+                        if reader.laid_out() {
+                            break;
+                        }
+                        // Made on the runtime: the window's thread has no
+                        // reactor.
+                        let wait = frame
+                            .runtime()
+                            .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
+                        let _ = futures::future::select(wait, mounted.next()).await;
+                    }
+                    // Waited for, or waited on long enough.
+                    reader.state.read().borrow_mut().awaited = None;
+                    next = reader.act(act, quote, clipboard.as_deref());
+                }
+                reader.state.read().borrow_mut().sought = None;
                 if moves {
                     let mut moving = reader.moving;
                     moving -= 1;
@@ -435,6 +493,12 @@ impl Reader {
     /// The element that scrolls the regions, from its `onmounted`.
     pub fn scroller(&self, element: Rc<MountedData>) {
         self.state.read().borrow_mut().scroller = Some(element);
+    }
+
+    /// Every region, for a screen that mounts only those near the view: a
+    /// key reaching one not in the page mounts it first.
+    pub fn list(&self, listed: Rc<dyn Listed>) {
+        self.state.read().borrow_mut().listed = Some(listed);
     }
 
     /// How far the scroller is scrolled, from its `onscroll`, for
@@ -657,15 +721,20 @@ impl Reader {
                 (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
                 (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
                 (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
+                // The point goes by drawn line already.
+                (Pending::Goto, Some("j")) => Act::Move(Motion::Down, count),
+                (Pending::Goto, Some("k")) => Act::Move(Motion::Up, count),
                 // `gf` is the screen's, after [`Reader::goto_pending`].
                 (Pending::Goto, Some("f")) => return Keyed::Passed,
-                (Pending::Find(find), Some(_)) => Act::Move(
-                    Motion::Find {
+                (Pending::Find(find), Some(_)) => {
+                    let motion = Motion::Find {
                         find,
                         target: letter.expect("a character has a letter"),
-                    },
-                    count,
-                ),
+                    };
+                    state.last_find = Some(motion);
+                    Act::Move(motion, count)
+                }
+                (Pending::Match, Some("m")) => Act::Move(Motion::Bracket, 1),
                 (Pending::Match, Some("i")) => {
                     state.pending = Some(Pending::Object { around: false });
                     return Keyed::Handled;
@@ -723,6 +792,11 @@ impl Reader {
                 Act::Scroll { by, down }
             }
             (Key::Character(c), false, true) if c == ";" => Act::Flip,
+            // `alt-.`: the last `f`, `t`, `F` or `T` again.
+            (Key::Character(c), false, true) if c == "." && inside => match state.last_find {
+                Some(motion) => Act::Move(motion, count),
+                None => return Keyed::Handled,
+            },
             (Key::Character(c), false, false) => match c.as_str() {
                 "h" => Act::Move(Motion::Left, count),
                 "l" => Act::Move(Motion::Right, count),
@@ -735,10 +809,15 @@ impl Reader {
                 "E" => Act::Move(Motion::WordEnd { big: true }, count),
                 "B" => Act::Move(Motion::WordBack { big: true }, count),
                 "x" => Act::Move(Motion::Line, count),
+                "^" => Act::Move(Motion::FirstLetter, 1),
+                "}" => Act::Move(Motion::Paragraph { forward: true }, count),
+                "{" => Act::Move(Motion::Paragraph { forward: false }, count),
                 "%" => Act::Move(Motion::All, 1),
                 "G" => Act::Move(Motion::LastRegion, 1),
                 "g" => {
                     state.pending = Some(Pending::Goto);
+                    // For the key that ends it, as `3gj`.
+                    state.count = pending;
                     return Keyed::Handled;
                 }
                 "z" if inside => {
@@ -951,11 +1030,18 @@ impl Reader {
         element.downcast::<NodeHandle>().cloned()
     }
 
-    fn act(&self, act: Act, quote: Option<Callback<Quote>>, clipboard: Option<&dyn ShellProvider>) {
+    /// Acts on `act`; answers it again when it mounted a region it
+    /// reaches, to be done once that is laid out.
+    fn act(
+        &self,
+        act: Act,
+        quote: Option<Callback<Quote>>,
+        clipboard: Option<&dyn ShellProvider>,
+    ) -> Option<Act> {
         let Some(handle) = self.handle() else {
-            return;
+            return None;
         };
-        let (regions, scroller) = {
+        let (mut regions, scroller) = {
             let state = self.state.read().clone();
             let state = state.borrow();
             let regions: Vec<(String, NodeId)> = state
@@ -973,9 +1059,24 @@ impl Reader {
             (regions, scroller)
         };
         let mut doc = handle.doc_mut();
+        // The regions a list let go of, as it moved its window, are not
+        // the page's: their nodes may be gone or another's.
+        let in_document = |node: NodeId| {
+            doc.get_node(node)
+                .is_some_and(|node| node.flags.is_in_document())
+        };
+        if regions.iter().any(|(_, node)| !in_document(*node)) {
+            regions.retain(|(_, node)| in_document(*node));
+            let state = self.state.read().clone();
+            state.borrow_mut().regions.retain(|(_, element)| {
+                element
+                    .downcast::<NodeHandle>()
+                    .is_some_and(|handle| in_document(handle.node_id()))
+            });
+        }
         if let Act::Note | Act::Hold = act {
             let Some(scroller) = scroller else {
-                return;
+                return None;
             };
             let state = self.state.read().clone();
             let mut state = state.borrow_mut();
@@ -990,7 +1091,7 @@ impl Reader {
                 hold(&mut doc, &regions, scroller, &key, was);
             }
             state.held = top_region(&doc, &regions, scroller);
-            return;
+            return None;
         }
         let offset = |doc: &BaseDocument| {
             scroller
@@ -1006,17 +1107,47 @@ impl Reader {
             Act::Scroll { by, down } => self.scroll(&mut doc, &regions, scroller, by, down),
             _ => None,
         };
-        let page = Page::read(&doc, &regions);
+        let listed = self.state.read().borrow().listed.clone();
+        let page = read_page(&doc, &regions, listed.as_deref());
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         if act == Act::Redraw {
             state.redraw_queued = false;
         }
+        // A region the act reaches that is not in the page is mounted
+        // first, and the act done again once it is laid out.
+        if let Some(listed) = &listed
+            && state.sought.is_none()
+            && let Some(index) = reaches(&act, &state, listed.as_ref())
+            && !page
+                .regions
+                .iter()
+                .any(|region| region.key == listed.key(index))
+        {
+            mount(&mut doc, scroller, listed.as_ref(), index, &mut state);
+            return Some(act);
+        }
+        // A selection whose anchor is in a region mounted no more is drawn
+        // from the page's edge on its side, and kept where it was.
+        let mut anchor_off = None;
         let selection = state.selection.as_ref().and_then(|kept| {
-            Some(Selection {
-                anchor: find(&page, &kept.anchor)?,
-                head: find(&page, &kept.head)?,
-            })
+            let head = find(&page, &kept.head)?;
+            let anchor = match find(&page, &kept.anchor) {
+                Some(anchor) => anchor,
+                None => {
+                    let listed = listed.as_ref()?;
+                    let before =
+                        listed.index(&kept.anchor.region)? < listed.index(&kept.head.region)?;
+                    let edge = if before { page.first()? } else { page.last()? };
+                    anchor_off = Some(AnchorOff {
+                        edge,
+                        spot: kept.anchor.clone(),
+                        before,
+                    });
+                    edge
+                }
+            };
+            Some(Selection { anchor, head })
         });
         // A search finds its own.
         let mut found = match act {
@@ -1169,14 +1300,42 @@ impl Reader {
                 selection
             }
             Act::Search { query, backward } => {
-                let from = state
-                    .before_search
-                    .clone()
-                    .flatten()
-                    .and_then(|kept| find(&page, &kept.head));
+                let began = state.before_search.clone().flatten();
+                let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
                 found = motion::find(&page, &query);
+                let sought = match &listed {
+                    Some(listed) if !query.is_empty() => {
+                        let cursor = match state.sought {
+                            Some(index) => Some((index, None, true)),
+                            None => began.as_ref().and_then(|kept| {
+                                Some((listed.index(&kept.head.region)?, from, false))
+                            }),
+                        };
+                        seek(&page, listed.as_ref(), &found, &query, cursor, backward)
+                    }
+                    _ => motion::next_match(&found, from, backward).map(Sought::Here),
+                };
+                if let (Some(Sought::Mount(index)), Some(listed)) = (&sought, &listed) {
+                    mount(&mut doc, scroller, listed.as_ref(), *index, &mut state);
+                    state.sought = Some(*index);
+                    return Some(Act::Search { query, backward });
+                }
+                // Nothing matches: the point goes back to where the search
+                // began, which the window may have left.
+                if sought.is_none()
+                    && let (Some(listed), Some(began)) = (&listed, &began)
+                    && from.is_none()
+                    && let Some(index) = listed.index(&began.head.region)
+                {
+                    mount(&mut doc, scroller, listed.as_ref(), index, &mut state);
+                    return Some(Act::Search { query, backward });
+                }
                 state.search = (!query.is_empty()).then_some((query, backward));
-                motion::next_match(&found, from, backward)
+                sought
+                    .and_then(|sought| match sought {
+                        Sought::Here(found) => Some(found),
+                        Sought::Mount(_) => None,
+                    })
                     .or_else(|| {
                         state
                             .before_search
@@ -1212,13 +1371,55 @@ impl Reader {
             }
             Act::Next { backward, count } => {
                 let Some((_, forward_was_back)) = state.search.clone() else {
-                    return;
+                    return None;
                 };
-                let backward = backward != forward_was_back;
+                let back = backward != forward_was_back;
                 let mut next = selection;
-                for _ in 0..count {
-                    next = motion::next_match(&found, next.map(|s| s.start()), backward).or(next);
+                match &listed {
+                    Some(listed) => {
+                        let query = state
+                            .search
+                            .clone()
+                            .map(|(query, _)| query)
+                            .unwrap_or_default();
+                        let mut cursor = match state.sought {
+                            Some(index) => Some((index, None, true)),
+                            None => state.selection.as_ref().and_then(|kept| {
+                                Some((
+                                    listed.index(&kept.head.region)?,
+                                    selection.map(|selection| selection.start()),
+                                    false,
+                                ))
+                            }),
+                        };
+                        for done in 0..count {
+                            match seek(&page, listed.as_ref(), &found, &query, cursor, back) {
+                                Some(Sought::Here(found)) => {
+                                    next = Some(found);
+                                    cursor = listed
+                                        .index(&page.region(found.anchor).key)
+                                        .map(|index| (index, Some(found.anchor), false));
+                                }
+                                Some(Sought::Mount(index)) => {
+                                    mount(&mut doc, scroller, listed.as_ref(), index, &mut state);
+                                    state.sought = Some(index);
+                                    return Some(Act::Next {
+                                        backward,
+                                        count: count - done,
+                                    });
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                    None => {
+                        for _ in 0..count {
+                            next =
+                                motion::next_match(&found, next.map(|s| s.start()), back).or(next);
+                        }
+                    }
                 }
+                let backward = back;
                 if let Some((query, _)) = &state.search {
                     let from = selection.map(|selection| selection.start());
                     self.frame
@@ -1228,7 +1429,7 @@ impl Reader {
             }
             Act::SearchSelection => {
                 let Some(selection) = selection else {
-                    return;
+                    return None;
                 };
                 let query = page.text(selection.start(), selection.end());
                 found = motion::find(&page, &query);
@@ -1239,7 +1440,12 @@ impl Reader {
                 if let Some(selection) = selection
                     && let Some(text) = self.registers.peek().write(
                         register,
-                        vec![page.text(selection.start(), selection.end())],
+                        vec![yanked(
+                            &page,
+                            listed.as_deref(),
+                            selection,
+                            anchor_off.as_ref(),
+                        )],
                         true,
                     )
                     && let Some(clipboard) = clipboard
@@ -1250,7 +1456,7 @@ impl Reader {
             }
             Act::Quote => {
                 let Some(quote) = quote else {
-                    return;
+                    return None;
                 };
                 match selection.and_then(|selection| motion::quote(&page, selection)) {
                     Some((text, lines)) => {
@@ -1265,9 +1471,15 @@ impl Reader {
             }
         };
         state.column = column;
-        state.selection = next.map(|selection| Kept {
-            anchor: spot(&page, selection.anchor),
-            head: spot(&page, selection.head),
+        state.selection = next.map(|now| Kept {
+            anchor: match &anchor_off {
+                // Still the page's edge: the anchor stays off the page.
+                Some(off) if now.anchor == off.edge && (extending || Some(now) == selection) => {
+                    off.spot.clone()
+                }
+                _ => spot(&page, now.anchor),
+            },
+            head: spot(&page, now.head),
         });
         if next.is_none() {
             self.extend(false);
@@ -1298,6 +1510,12 @@ impl Reader {
             let head = selection.head;
             page.line_box((head.root, page.place(head).0))
         });
+        let head_across = next.map(|selection| {
+            let head = selection.head;
+            let root = page.root(head);
+            let line = &root.lines()[page.place(head).0];
+            (root.node, (line.left, line.left + root.width()))
+        });
         // The page is borrowed from the document until here.
         paint(&mut doc, &sets, lights);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
@@ -1306,6 +1524,9 @@ impl Reader {
         if let Some(scroller) = scroller
             && reveal
         {
+            if let Some((node, across)) = head_across {
+                reveal_across(&mut doc, node, scroller, across);
+            }
             match head_line {
                 Some(line) => reveal_line(&mut doc, scroller, line),
                 // Left above the regions: to the top, where they start.
@@ -1333,6 +1554,7 @@ impl Reader {
         if let Some((quote, text)) = quoted {
             quote.call(text);
         }
+        None
     }
 
     /// Where `motion` takes the selection, and the column `j` and `k`
@@ -1391,6 +1613,13 @@ impl Reader {
             Motion::LastLine => (point(last_line()), None),
             Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
             Motion::Object { object, around } => (motion::object(page, head, object, around), None),
+            Motion::Paragraph { forward: true } => {
+                (point(Some(motion::next_paragraph(page, head))), None)
+            }
+            Motion::Paragraph { forward: false } => {
+                (point(Some(motion::previous_paragraph(page, head))), None)
+            }
+            Motion::Bracket => (point(motion::matching_bracket(page, head)), None),
         }
     }
 
@@ -1416,7 +1645,8 @@ impl Reader {
             .selection
             .clone()
             .map(|kept| kept.head);
-        let page = Page::read(doc, regions);
+        let listed = self.state.read().borrow().listed.clone();
+        let page = read_page(doc, regions, listed.as_deref());
         let was = head.and_then(|head| {
             let head = find(&page, &head)?;
             let (top, bottom) = page.line_box((head.root, page.place(head).0));
@@ -1446,6 +1676,180 @@ impl Reader {
         );
         was
     }
+}
+
+/// The page, in the order `listed` gives its regions when there is one.
+fn read_page<'a>(
+    doc: &'a BaseDocument,
+    regions: &[(String, NodeId)],
+    listed: Option<&dyn Listed>,
+) -> Page<'a> {
+    match listed {
+        Some(listed) => Page::read_in(doc, regions, |key| listed.index(key)),
+        None => Page::read(doc, regions),
+    }
+}
+
+/// Mounts the region at `index`, scrolls to where it is thought to be,
+/// and holds the next act until it is laid out.
+fn mount(
+    doc: &mut BaseDocument,
+    scroller: Option<NodeId>,
+    listed: &dyn Listed,
+    index: usize,
+    state: &mut State,
+) {
+    if let (Some(top), Some(scroller)) = (listed.mount(index), scroller) {
+        doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
+    }
+    state.awaited = Some(listed.key(index));
+}
+
+/// The region of all [`Listed`] ones `act` reaches, which must be in the
+/// page for it to act; `None` for an act that goes on from wherever the
+/// point is, or follows the page.
+fn reaches(act: &Act, state: &State, listed: &dyn Listed) -> Option<usize> {
+    let head = state.selection.as_ref().map(|kept| &kept.head);
+    let first = (listed.len() > 0).then_some(0);
+    match act {
+        Act::Top => first,
+        Act::Move(Motion::LastRegion | Motion::LastLine, _) => listed.len().checked_sub(1),
+        Act::Move(Motion::Down, _) if head.is_none() => first,
+        Act::To(key) | Act::ToEnclosed { region: key, .. } | Act::Click { region: key, .. } => {
+            listed.index(key)
+        }
+        Act::Back(left) => listed.index(&left.selection.as_ref()?.head.region),
+        Act::Restore { .. } => listed.index(&state.before_search.clone().flatten()?.head.region),
+        Act::Search { .. }
+        | Act::Commit
+        | Act::Next { .. }
+        | Act::Scroll { .. }
+        | Act::Show(_)
+        | Act::Redraw
+        | Act::Note
+        | Act::Hold => None,
+        _ => listed.index(&head?.region),
+    }
+}
+
+/// A selection's anchor in a region no longer in the page: drawn from
+/// the page's `edge` on its side, `before` the head or after it.
+struct AnchorOff {
+    edge: At,
+    spot: Spot,
+    before: bool,
+}
+
+/// What `y` copies of `selection`. An anchor off the page adds the model
+/// text of the regions from its own to the page's edge: the page text at
+/// the ends and the model's between them, a region's Markdown as the
+/// model holds it, and all of the anchor's region.
+fn yanked(
+    page: &Page,
+    listed: Option<&dyn Listed>,
+    selection: Selection,
+    off: Option<&AnchorOff>,
+) -> String {
+    let text = page.text(selection.start(), selection.end());
+    let (Some(listed), Some(off)) = (listed, off) else {
+        return text;
+    };
+    let index = |region: Option<&page::Region>| listed.index(&region?.key);
+    let (Some(anchor), Some(first), Some(last)) = (
+        listed.index(&off.spot.region),
+        index(page.regions.first()),
+        index(page.regions.last()),
+    ) else {
+        return text;
+    };
+    let between = |range: std::ops::Range<usize>| {
+        range
+            .map(|at| listed.text(at))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    match off.before {
+        true => format!("{}\n{text}", between(anchor..first)),
+        false => format!("{text}\n{}", between(last + 1..anchor + 1)),
+    }
+}
+
+/// Where a search goes next among every [`Listed`] region.
+enum Sought {
+    /// A match on the page.
+    Here(Selection),
+    /// The region at this index has a match in its model text: mounted, the
+    /// search goes on there.
+    Mount(usize),
+}
+
+/// The match after `cursor` (or before it, `backward`) in the list's order,
+/// around the end: on the page where the regions are mounted, in the model
+/// text where they are not. `cursor` is a region's index, the letter in it
+/// the search goes on from when it is on the page, and whether the
+/// region's own matches count when it has none. `None` matches nothing.
+fn seek(
+    page: &Page,
+    listed: &dyn Listed,
+    found: &[Selection],
+    query: &str,
+    cursor: Option<(usize, Option<At>, bool)>,
+    backward: bool,
+) -> Option<Sought> {
+    let len = listed.len();
+    if len == 0 {
+        return None;
+    }
+    let (start, at, inclusive) = cursor.unwrap_or((if backward { len - 1 } else { 0 }, None, true));
+    let start = start.min(len - 1);
+    // The page is read in the list's order.
+    let placed: Vec<usize> = page
+        .regions
+        .iter()
+        .filter_map(|region| listed.index(&region.key))
+        .collect();
+    let exact = query.chars().any(char::is_uppercase);
+    for step in 0..=len {
+        let index = match backward {
+            false => (start + step) % len,
+            true => (start + len - step % len) % len,
+        };
+        let around = step == len;
+        match placed.binary_search(&index) {
+            Ok(region) => {
+                let mut here = found.iter().filter(|found| {
+                    page.root(found.anchor).region == region
+                        && match (at, step, around) {
+                            (Some(at), 0, _) => match backward {
+                                false => found.anchor > at,
+                                true => found.anchor < at,
+                            },
+                            (Some(at), _, true) => match backward {
+                                false => found.anchor <= at,
+                                true => found.anchor >= at,
+                            },
+                            (None, 0, _) => inclusive,
+                            (None, _, true) => false,
+                            _ => true,
+                        }
+                });
+                let found = match backward {
+                    false => here.next(),
+                    true => here.next_back(),
+                };
+                if let Some(found) = found {
+                    return Some(Sought::Here(*found));
+                }
+            }
+            Err(_) if (step == 0 && !inclusive) || around => {}
+            Err(_) => {
+                if motion::contains(&listed.text(index), query, exact) {
+                    return Some(Sought::Mount(index));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Where `spot` is on `page` now, its offset held to the root's text.
@@ -1672,6 +2076,43 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
     doc.scroll_to(scroller, 0.0, to, ScrollBehavior::Instant);
 }
 
+/// Scrolls each scroller between `node` and the regions' `scroller`
+/// sideways to show `(left, right)`, in viewport pixels, at its left edge
+/// when any of it is out of view: a strip of columns follows the point a
+/// column at a time and always rests on a column's edge, never on part of
+/// one.
+fn reveal_across(
+    doc: &mut BaseDocument,
+    node: NodeId,
+    scroller: NodeId,
+    (left, right): (f32, f32),
+) {
+    let (mut left, mut right) = (f64::from(left), f64::from(right));
+    let mut current = doc.get_node(node).and_then(|node| node.parent);
+    while let Some(id) = current.filter(|&id| id != scroller) {
+        let Some(node) = doc.get_node(id) else {
+            return;
+        };
+        current = node.parent;
+        if !node.is_scroll_container() || node.scroll_width() <= node.client_width() {
+            continue;
+        }
+        let (offset, down) = (node.scroll_offset().x, node.scroll_offset().y);
+        let Some(view) = doc.get_client_bounding_rect(id) else {
+            continue;
+        };
+        if left >= view.x && right <= view.x + view.width {
+            continue;
+        }
+        let to = offset + left - view.x;
+        doc.scroll_to(id, to, down, ScrollBehavior::Instant);
+        // What it showed moved by as much as it scrolled.
+        let moved = doc.get_node(id).map_or(0.0, |node| node.scroll_offset().x) - offset;
+        left -= moved;
+        right -= moved;
+    }
+}
+
 /// The `href` of the `a` the letter `at` is in.
 fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
     let root = page.root(at);
@@ -1748,12 +2189,161 @@ fn oklch([l, c, h]: [f32; 3]) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use blitz_dom::Document as _;
     use blitz_traits::shell::{ColorScheme, Viewport};
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
 
-    use super::{At, Selection, hold, letter_colour, search_said, top_region};
+    use super::page::Page;
+    use super::{
+        AnchorOff, At, Listed, Selection, Sought, Spot, hold, letter_colour, motion, reveal_across,
+        search_said, seek, top_region, yanked,
+    };
+
+    /// Regions `r0`, `r1`, … whose model text is `texts`.
+    struct Regions {
+        texts: Vec<&'static str>,
+        mounted: RefCell<Vec<usize>>,
+    }
+
+    impl Listed for Regions {
+        fn len(&self) -> usize {
+            self.texts.len()
+        }
+        fn key(&self, index: usize) -> String {
+            format!("r{index}")
+        }
+        fn index(&self, key: &str) -> Option<usize> {
+            key.strip_prefix('r')?
+                .parse()
+                .ok()
+                .filter(|index| *index < self.texts.len())
+        }
+        fn text(&self, index: usize) -> String {
+            self.texts[index].to_owned()
+        }
+        fn mount(&self, index: usize) -> Option<f64> {
+            self.mounted.borrow_mut().push(index);
+            None
+        }
+    }
+
+    fn regions_of(texts: &[&'static str]) -> Regions {
+        Regions {
+            texts: texts.to_vec(),
+            mounted: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The page holding regions `from` on, each one line of `page`'s text.
+    fn mounted(page: &[&'static str], from: usize) -> Page<'static> {
+        let lines: Vec<[&str; 1]> = page.iter().map(|text| [*text]).collect();
+        let roots: Vec<[&[&str]; 1]> = lines.iter().map(|line| [&line[..]]).collect();
+        let regions: Vec<&[&[&str]]> = roots.iter().map(|root| &root[..]).collect();
+        let mut page = Page::of(&regions);
+        for (at, region) in page.regions.iter_mut().enumerate() {
+            region.key = format!("r{}", from + at);
+        }
+        page
+    }
+
+    fn sought(
+        page: &Page,
+        listed: &Regions,
+        query: &str,
+        cursor: Option<(usize, Option<At>, bool)>,
+        backward: bool,
+    ) -> Option<Result<(String, usize), usize>> {
+        let found = motion::find(page, query);
+        seek(page, listed, &found, query, cursor, backward).map(|sought| match sought {
+            Sought::Here(found) => Ok((page.region(found.anchor).key.clone(), found.anchor.offset)),
+            Sought::Mount(index) => Err(index),
+        })
+    }
+
+    const TEXTS: [&str; 8] = ["x", "a", "x b", "a", "a", "x", "a", "x"];
+
+    /// With regions 2 to 4 in the page and the point on the `x` of 2, `n`
+    /// goes past the page to the next region whose text has one, not round
+    /// the page to the `x` it is on; `N` goes back past it the same way.
+    #[test]
+    fn a_search_goes_on_past_the_page_in_the_list_order() {
+        let listed = regions_of(&TEXTS);
+        let page = mounted(&TEXTS[2..5], 2);
+        let on_x = Some((2, Some(At { root: 0, offset: 0 }), false));
+        assert_eq!(sought(&page, &listed, "x", on_x, false), Some(Err(5)));
+        assert_eq!(sought(&page, &listed, "x", on_x, true), Some(Err(0)));
+        // A match on the page before the next unmounted one is the page's.
+        assert_eq!(
+            sought(&page, &listed, "b", on_x, false),
+            Some(Ok(("r2".to_owned(), 2)))
+        );
+        assert_eq!(sought(&page, &listed, "zzz", on_x, false), None);
+    }
+
+    /// From the last region, a search goes round to the first; from the
+    /// point in a region not in the page, a region between it and the page
+    /// comes before the page's match.
+    #[test]
+    fn a_search_goes_round_the_list_and_not_over_what_is_between() {
+        let listed = regions_of(&TEXTS);
+        let page = mounted(&TEXTS[5..8], 5);
+        let on_last = Some((7, Some(At { root: 2, offset: 0 }), false));
+        assert_eq!(sought(&page, &listed, "x", on_last, false), Some(Err(0)));
+        let off_page = Some((1, None, false));
+        assert_eq!(sought(&page, &listed, "x", off_page, false), Some(Err(2)));
+        // Only the page's own matches: round the page.
+        let alone = regions_of(&TEXTS[5..8]);
+        let page = mounted(&TEXTS[5..8], 0);
+        let on_last = Some((2, Some(At { root: 2, offset: 0 }), false));
+        assert_eq!(
+            sought(&page, &alone, "x", on_last, false),
+            Some(Ok(("r0".to_owned(), 0)))
+        );
+    }
+
+    /// A region mounted for a match in its model text that the page does
+    /// not show (Markdown's `**x**` drawn bold) is passed: the search goes
+    /// on to the next, rather than mounting it again.
+    #[test]
+    fn a_region_whose_page_lacks_the_match_is_passed() {
+        let listed = regions_of(&TEXTS);
+        let page = mounted(&["b", "a", "a"], 2);
+        assert_eq!(
+            sought(&page, &listed, "x", Some((2, None, true)), false),
+            Some(Err(5))
+        );
+    }
+
+    /// `y` of a selection whose anchor's region left the page: the model's
+    /// text of the regions from the anchor's to the page, then the page's.
+    #[test]
+    fn a_yank_reaching_off_the_page_takes_the_model_text_between() {
+        let listed = regions_of(&["one", "two", "three", "four"]);
+        let page = mounted(&["three", "four"], 2);
+        let start = page.first().unwrap();
+        let head = At { root: 1, offset: 3 };
+        let off = AnchorOff {
+            edge: start,
+            spot: Spot {
+                region: "r1".to_owned(),
+                root: 0,
+                offset: 1,
+            },
+            before: true,
+        };
+        let selection = Selection {
+            anchor: start,
+            head,
+        };
+        assert_eq!(
+            yanked(&page, Some(&listed), selection, Some(&off)),
+            "two\nthree\nfour"
+        );
+        assert_eq!(yanked(&page, Some(&listed), selection, None), "three\nfour");
+    }
 
     /// Mail newest first in a window 100 px tall, each message 30 px;
     /// the context's count of messages more lands above.
@@ -1881,5 +2471,57 @@ mod tests {
         assert_eq!(colour(2), Some(green.to_rgba8()));
         assert_eq!(colour(3), Some(green.to_rgba8()));
         assert_eq!(colour(4), Some(red.to_rgba8()));
+    }
+
+    /// A strip 250 px wide of columns 100 px wide, 20 px apart, two
+    /// 20 px lines high: the third column peeks 10 px in from the right.
+    fn strip() -> Element {
+        rsx! {
+            div { id: "window", style: "height: 100px; overflow-y: auto",
+                div {
+                    id: "strip",
+                    style: "width: 170px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
+                    div { style: "height: 100%; width: 220px; column-width: 100px; column-gap: 20px",
+                        p { id: "p", style: "margin: 0",
+                            "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_scrolls_sideways_to_the_column_of_the_line() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(strip),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut doc = doc.inner_mut();
+        doc.resolve(0.0);
+        let window = doc.query_selector("#window").unwrap().unwrap();
+        let strip = doc.query_selector("#strip").unwrap().unwrap();
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let left = doc.get_client_bounding_rect(strip).unwrap().x as f32;
+        let scrolled =
+            |doc: &blitz_dom::BaseDocument| doc.get_node(strip).unwrap().scroll_offset().x;
+        // A line in the first column shows whole: nothing moves.
+        reveal_across(&mut doc, p, window, (left, left + 100.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // In the second, 120 to 220, partly out: its left edge to the
+        // strip's, not as little as shows it (50), which would leave part
+        // of the first.
+        reveal_across(&mut doc, p, window, (left + 120.0, left + 220.0));
+        assert_eq!(scrolled(&doc), 120.0);
+        // Back in the first, now 120 px left of where it was.
+        reveal_across(&mut doc, p, window, (left - 120.0, left - 20.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // The last, 360 to 460, rests where the strip ends (290).
+        reveal_across(&mut doc, p, window, (left + 360.0, left + 460.0));
+        assert_eq!(scrolled(&doc), 290.0);
     }
 }

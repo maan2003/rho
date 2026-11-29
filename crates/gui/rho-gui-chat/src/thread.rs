@@ -28,8 +28,11 @@
 //! goes through the notes' one `Typing`, so the note reads the same from
 //! `Notes`, and opening the note from there lands here, on its message.
 //!
-//! A long message can be laid out as a strip of columns read sideways
-//! ([`STRIP`]); that is a later change to rho's look, so it is off.
+//! A message taller than twenty rows is read as a strip of columns
+//! (`chat.a long message reads as a strip of columns`): two columns side
+//! by side across the window and the edge of a third, scrolled sideways a
+//! column at a time as the point moves through them, with a quiet line
+//! under it saying which columns show.
 //!
 //! Each message is a component of its own whose props are what it shows
 //! and whether the cursor is on it, so a move draws the two messages it
@@ -39,6 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use jiff::Zoned;
@@ -52,7 +56,9 @@ use rho_dealer::Addressed as _;
 use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
 use rho_dealer::when::until_said;
-use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
+use rho_gui_content::{
+    Attached, HtmlBlock, Images, Island, Part, render_message, use_island, use_island_picker,
+};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
@@ -74,10 +80,6 @@ use commands::{
 /// A message whose words are taller than this is read as a strip: about
 /// twenty rows.
 const STRIP_FROM: f64 = 20.0 * 24.0;
-
-/// Whether a message taller than [`STRIP_FROM`] reads as a strip of
-/// columns. Off until rho's look takes it.
-const STRIP: bool = false;
 
 /// How many of a thread's newest messages it opens with: more than a
 /// window holds.
@@ -198,9 +200,19 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let local: Vec<Outgoing> = mailbox.local_in(id).into_iter().cloned().collect();
         (touched, local)
     });
+    // The window serves the images messages attach; a window without
+    // them shows each image as the link it is.
+    let images = use_hook(try_consume_context::<Images>);
     let opened = use_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
+        if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
+            for mail in chat.reading_order(id.message) {
+                for (image, data) in view::attached(id.host, mail) {
+                    images.offer(&image, data);
+                }
+            }
+        }
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
@@ -888,6 +900,48 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             tail.open(frame, typing, mode, message, Some(note));
         }
     });
+    // Every private reply, by its message, in one walk of the notes as
+    // the marks change: not one walk per message, nor one per move of the
+    // point.
+    let all_replies = use_memo(move || {
+        let attention = frame.attention();
+        let attention = attention.read();
+        attention
+            .marks
+            .replies()
+            .into_iter()
+            .map(|(about, under)| {
+                let under = under
+                    .into_iter()
+                    .filter_map(|(address, held)| {
+                        Some(Reply {
+                            note: NoteId::from_address(address)?,
+                            when: held.written_ms.map_or_else(|| "now".to_owned(), when),
+                            body: held
+                                .body
+                                .as_deref()
+                                .unwrap_or_default()
+                                .trim_end()
+                                .to_owned(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (about.clone(), under)
+            })
+            .collect::<HashMap<_, _>>()
+    });
+    // What the point says of the draft, the fold lines and the tangent
+    // lines: a move of the point draws the thread again only when one of
+    // these changes.
+    let off_the_mail = use_memo(move || reader.point().is_none());
+    let earlier_at = use_memo(move || {
+        opened.read();
+        on_earlier()
+    });
+    let tangent_at = use_memo(move || {
+        opened.read();
+        on_tangent()
+    });
     let opened = opened.read();
     let Some((name, shown, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
@@ -903,40 +957,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     // Under a prompt the keys are the prompt's, and the draft shows no
     // point, as rho-gui's unfocused editor did.
-    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
+    let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    let earlier_at = on_earlier();
-    let tangent_at = on_tangent();
+    let earlier_at = earlier_at();
+    let tangent_at = tangent_at();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
     let open = *private.read();
-    let attention = frame.attention();
-    let attention = attention.read();
-    // Every private reply, by its message, in one walk of the notes: not
-    // one walk per message of a long thread.
-    let all_replies = attention.marks.replies();
+    let all_replies = all_replies.read();
     let replies = |message: &Shown| -> Vec<Reply> {
-        let Some(id) = message.id else {
-            return Vec::new();
-        };
-        all_replies
-            .get(&id.address())
-            .into_iter()
-            .flatten()
-            .filter_map(|&(address, held)| {
-                Some(Reply {
-                    note: NoteId::from_address(address)?,
-                    when: held.written_ms.map_or_else(|| "now".to_owned(), when),
-                    body: held
-                        .body
-                        .as_deref()
-                        .unwrap_or_default()
-                        .trim_end()
-                        .to_owned(),
-                })
-            })
-            .collect()
+        message
+            .id
+            .and_then(|id| all_replies.get(&id.address()).cloned())
+            .unwrap_or_default()
     };
     let writing = |message: &Shown| {
         open.filter(|open| message.id == Some(open.under))
@@ -1114,6 +1148,65 @@ fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
     Some(format!("snoozed {}", until_said(&until, now)))
 }
 
+/// Which of a strip's columns show whole, and how many it has
+/// (`columns 1–2 of 6`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StripPlace {
+    /// Counted from one.
+    first: usize,
+    last: usize,
+    count: usize,
+}
+
+impl StripPlace {
+    /// `count` columns `width` wide and `gap` apart, in a strip `view`
+    /// wide scrolled `left`. Where none shows whole, as in a window
+    /// narrower than a column, the one at the strip's left edge.
+    fn of(left: f32, view: f32, width: f32, gap: f32, count: usize) -> Self {
+        // Layout rounds an edge by up to half a pixel.
+        const SLOP: f32 = 0.5;
+        let pitch = width + gap;
+        let whole = |column: &usize| {
+            let x = *column as f32 * pitch;
+            x >= left - SLOP && x + width <= left + view + SLOP
+        };
+        let at_left = ((left / pitch).floor() as usize).min(count.saturating_sub(1));
+        let first = (0..count).find(whole).unwrap_or(at_left);
+        let last = (0..count).rev().find(whole).unwrap_or(at_left);
+        StripPlace {
+            first: first + 1,
+            last: last + 1,
+            count,
+        }
+    }
+}
+
+impl std::fmt::Display for StripPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let StripPlace { first, last, count } = *self;
+        match first == last {
+            true => write!(f, "column {first} of {count}"),
+            false => write!(f, "columns {first}–{last} of {count}"),
+        }
+    }
+}
+
+/// Where the strip whose columns are `columns` is, as laid out now; none
+/// before they are laid out in columns.
+fn strip_place(columns: &NodeHandle) -> Option<StripPlace> {
+    let doc = columns.doc();
+    let node = doc.get_node(columns.node_id())?;
+    let laid = node.element_data()?.multicol.as_deref()?;
+    let strip = doc.get_node(node.parent?)?;
+    Some(StripPlace::of(
+        strip.scroll_offset().x as f32,
+        strip.client_width(),
+        laid.column_width,
+        laid.column_gap,
+        laid.column_count,
+    ))
+}
+
 #[component]
 fn MessageView(
     shown: Shown,
@@ -1129,6 +1222,21 @@ fn MessageView(
     let here = use_here();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
+    // The strip's columns, and which of them show.
+    let mut columns = use_signal(|| None::<NodeHandle>);
+    let mut place = use_signal(|| None::<StripPlace>);
+    // Read once the window is done with the event, as layout can be read
+    // only then.
+    let measure_strip = move || {
+        if let Some(columns) = columns() {
+            spawn(async move {
+                let now = strip_place(&columns);
+                if *place.peek() != now {
+                    place.set(now);
+                }
+            });
+        }
+    };
     let mut slow = use_signal(|| false);
     let sending = shown.standing == Standing::Sending;
     let at = shown.at;
@@ -1189,14 +1297,23 @@ fn MessageView(
                 class: if strip() { "words strip" } else { "words" },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(size) = event.get_border_box_size()
-                        && STRIP
                         && size.height > STRIP_FROM
                         && !strip()
                     {
                         strip.set(true);
                     }
                 },
-                Words { text: shown.text.clone(), region: shown.key.clone() }
+                onscroll: move |_| measure_strip(),
+                // The columns, when a strip; the strip scrolls over them.
+                div {
+                    class: "columns",
+                    onmounted: move |event: MountedEvent| columns.set(event.data().downcast::<NodeHandle>().cloned()),
+                    onresize: move |_| measure_strip(),
+                    Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
+                }
+            }
+            if let Some(place) = place().filter(|_| strip()) {
+                div { class: "quiet", "{place}" }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -1267,8 +1384,8 @@ fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
 /// and each `html` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
-fn Words(text: String, region: String) -> Element {
-    let parts = render_message(&text).parts;
+fn Words(text: String, images: Vec<Attached>, region: String) -> Element {
+    let parts = render_message(&text, &images).parts;
     let OpenQuotes(open) = use_context::<OpenQuotes>();
     let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
     // Each part opens its quotes by their place in the whole message.
@@ -1465,6 +1582,20 @@ fn when(at_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_says_which_columns_show_whole() {
+        // Six columns of 520 px, 32 apart, in the 1232 px strip of a
+        // 1280 px window: the third peeks in by 128 px but does not count.
+        let said = |left: f32, view: f32| StripPlace::of(left, view, 520.0, 32.0, 6).to_string();
+        assert_eq!(said(0.0, 1232.0), "columns 1–2 of 6");
+        // Resting on the third column's edge, as rounded by layout.
+        assert_eq!(said(1103.6, 1232.0), "columns 3–4 of 6");
+        // Scrolled to the end (3280 - 1232): the last two.
+        assert_eq!(said(2048.0, 1232.0), "columns 5–6 of 6");
+        // A window narrower than a column: the one at the left edge.
+        assert_eq!(said(600.0, 400.0), "column 2 of 6");
+    }
 
     #[test]
     fn a_quote_opens_by_its_place_in_the_whole_message() {
