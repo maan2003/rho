@@ -26,8 +26,9 @@ use rho_terminal::viewport::VisibleLine;
 use super::Live;
 use crate::theme::TerminalColors;
 
-/// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`).
-const FAMILY: &str = "Lilex, monospace";
+/// The grid's face: Lilex, the face rho-gui's terminal used (`.ZedMono`);
+/// the window is set in it while a terminal is in view.
+pub const FAMILY: &str = "Lilex, monospace";
 /// Lilex, for the grid and for the window's fonts, which set a terminal's
 /// copy in `NOR`.
 pub const FONTS: [&[u8]; 4] = [

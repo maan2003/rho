@@ -30,7 +30,8 @@ use rho_gui_editor::{
     Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
 };
 use rho_gui_frame::{
-    Behaviour, CardHere, Frame, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here,
+    use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
@@ -324,7 +325,7 @@ pub fn TerminalPlace(
     }
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
+            Heading { title: heading }
             div { class: "raw-surface", {body} }
         }
     }
