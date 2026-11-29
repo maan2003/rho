@@ -139,30 +139,37 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
         let (attention, mut ledger_events) = Attention::open(start.db.clone());
         let place = place::Writer::spawn(start.db.clone());
         let ran = place::ran(&start.db);
+        // The frame is the window's: what it holds is owned by the topmost
+        // scope, as a screen's hold is, so a task anywhere in the window
+        // may read it.
+        let window = ScopeId::ROOT;
         let frame = Frame {
-            recent: Signal::new(Vec::new()),
-            echo: Signal::new(None),
-            echoes: Signal::new(0),
-            asking: Signal::new(None),
-            hosts: Signal::new(Vec::new()),
-            armed: Signal::new(false),
-            notch_mask: Signal::new(true),
-            heres: Signal::new(HashMap::new()),
-            attention: Signal::new(attention),
-            shared: CopyValue::new(RefCell::new(Shared {
-                systems: Vec::new(),
-                hosts: Hosts::new(Arc::new(sink)),
-                links: HashMap::new(),
-                db: start.db,
-                runtime: start.runtime,
-                root: None,
-                font: start.font,
-                theme: start.theme,
-                shell: try_consume_context::<crate::hosts::Shell>(),
-                ran,
-                place,
-                said: VecDeque::new(),
-            })),
+            recent: Signal::new_in_scope(Vec::new(), window),
+            echo: Signal::new_in_scope(None, window),
+            echoes: Signal::new_in_scope(0, window),
+            asking: Signal::new_in_scope(None, window),
+            hosts: Signal::new_in_scope(Vec::new(), window),
+            armed: Signal::new_in_scope(false, window),
+            notch_mask: Signal::new_in_scope(true, window),
+            heres: Signal::new_in_scope(HashMap::new(), window),
+            attention: Signal::new_in_scope(attention, window),
+            shared: CopyValue::new_in_scope(
+                RefCell::new(Shared {
+                    systems: Vec::new(),
+                    hosts: Hosts::new(Arc::new(sink)),
+                    links: HashMap::new(),
+                    db: start.db,
+                    runtime: start.runtime,
+                    root: None,
+                    font: start.font,
+                    theme: start.theme,
+                    shell: try_consume_context::<crate::hosts::Shell>(),
+                    ran,
+                    place,
+                    said: VecDeque::new(),
+                }),
+                window,
+            ),
         };
         provide_context(frame);
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
