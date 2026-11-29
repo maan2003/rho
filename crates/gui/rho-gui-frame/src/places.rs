@@ -752,12 +752,17 @@ impl Frame {
         }
         warming.at.set(Some(step));
         let frame = *self;
+        // Each slice waits first, so none runs in the poll of whoever
+        // moved the places, which did its own work there.
         spawn(async move {
-            while warm(frame) {
+            loop {
                 let _ = frame
                     .runtime()
                     .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await })
                     .await;
+                if !warm(frame) {
+                    break;
+                }
             }
         });
     }

@@ -43,7 +43,7 @@ use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, idea_title};
 use rho_chat::names::ProjectNames;
 use rho_chat::stream::MailEvent;
 use rho_chat::{PendingIdeaId, ThreadId};
-use rho_dealer::{Addressed as _, Claim, Marks};
+use rho_dealer::{Addressed as _, Claim, Marks, Snapshot};
 use rho_gui_frame::{
     Address, Command, Finds, Found, FoundText, FoundThread, Frame, Project, ScreenProps,
     SearchPoint, Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget,
@@ -67,8 +67,10 @@ pub struct Reading {
 }
 
 /// Opens the mail copy in `db`, the window's database, and folds its logs
-/// on a thread of their own.
-pub fn read(db: rho_db::RhoDb) -> Reading {
+/// on a thread of their own, then makes every thread's claim there with
+/// the `marks` the ledger sends ([`Logs::claim`]), so the desk's first
+/// rank makes only what moved since.
+pub fn read(db: rho_db::RhoDb, marks: std::sync::mpsc::Receiver<Snapshot>) -> Reading {
     let (mailbox, unread) =
         Mailbox::start(db).expect("the mail copy opens: the database is the window's");
     let (folded, logs) = futures::channel::oneshot::channel();
@@ -76,8 +78,15 @@ pub fn read(db: rho_db::RhoDb) -> Reading {
         .name("rho-gui mail".into())
         .spawn(move || {
             let started = std::time::Instant::now();
-            let read = unread.read();
+            let mut read = unread.read();
             tracing::info!(took = ?started.elapsed(), "the mail is folded");
+            // The ledger sends its marks once it is read; one that cannot
+            // open stops the window.
+            if let Ok(marks) = marks.recv() {
+                let started = std::time::Instant::now();
+                read.claim(&marks);
+                tracing::info!(took = ?started.elapsed(), "the mail is claimed");
+            }
             let _ = folded.send(read);
         })
         .expect("a thread to fold the mail on");

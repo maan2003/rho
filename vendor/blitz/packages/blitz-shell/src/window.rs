@@ -116,10 +116,12 @@ pub struct View<Rend: ShellRenderer> {
     pub animation_timer: Option<Instant>,
     /// When the document next needs a frame though nothing it shows changes before
     /// then, as of its last frame (see `BaseDocument::wakes_at`).
-    pub wakes_at: Option<Instant>,
+    wakes_at: Option<Instant>,
     /// Whether the renderer presented a frame since this was last cleared, as it says
     /// through `ShellRenderer::on_present`.
     presented: Rc<Cell<bool>>,
+    /// What paces the next redraw.
+    pacing: Cell<Pacing>,
     pub is_visible: bool,
     pub safe_area_insets: PhysicalInsets<u32>,
 
@@ -182,6 +184,27 @@ impl<Rend: ShellRenderer> Drop for View<Rend> {
         // event loop has shut down segfaults on Wayland.
         self.renderer.suspend();
     }
+}
+
+/// What paces a window's redraws. A frame presented on Wayland asks a frame callback, and
+/// the window system holds the next redraw until the compositor takes the frame; after a
+/// frame that presented nothing, no callback comes, so the shell holds redraws itself, for
+/// a monitor refresh from when that frame began. That coalesces pointer motion and the
+/// wheel, which ask a redraw each though they often change nothing. Other input, such as a
+/// key, is never held: it ends the hold, and no frame holds redraws until one presents, so
+/// that what it changes, which can come in a later redraw, is drawn at once.
+#[derive(Clone, Copy, Debug)]
+enum Pacing {
+    /// Redraws are asked of the window system at once, which paces them after a frame
+    /// presented.
+    Free,
+    /// Input other than pointer motion came since the last frame presented: redraws are
+    /// asked at once, and a frame that presents nothing does not hold them.
+    Prompt,
+    /// The last frame presented nothing: a redraw asked for before `until` waits for it.
+    Held { until: Instant },
+    /// A redraw was asked for while held, and is due at `until`.
+    Asked { until: Instant },
 }
 
 impl<Rend: ShellRenderer> View<Rend> {
@@ -261,6 +284,7 @@ impl<Rend: ShellRenderer> View<Rend> {
             animation_timer: None,
             wakes_at: None,
             presented: Rc::default(),
+            pacing: Cell::new(Pacing::Free),
             keyboard_modifiers: Default::default(),
             incoming_drag: None,
             proxy: proxy.clone(),
@@ -480,10 +504,48 @@ impl<Rend: ShellRenderer> View<Rend> {
             if timing::observer().is_some() && self.frame_requested.get().is_none() {
                 self.frame_requested.set(Some(Instant::now()));
             }
-            self.window.request_redraw();
-            #[cfg(target_os = "ios")]
-            self.ios_request_redraw.set(true);
+            match self.pacing.get() {
+                Pacing::Held { until } | Pacing::Asked { until } if Instant::now() < until => {
+                    self.pacing.set(Pacing::Asked { until });
+                }
+                _ => {
+                    self.window.request_redraw();
+                    #[cfg(target_os = "ios")]
+                    self.ios_request_redraw.set(true);
+                }
+            }
         }
+    }
+
+    /// Input other than pointer motion came: redraws are no longer held until a frame
+    /// presents, and the one held is asked for.
+    fn prompt(&self) {
+        if let Pacing::Asked { .. } = self.pacing.replace(Pacing::Prompt) {
+            self.request_redraw();
+        }
+    }
+
+    /// Redraws if what it waits for is due by `now`: the document's time to wake
+    /// (see `BaseDocument::wakes_at`), or the end of a redraw's wait after a frame that
+    /// presented nothing. Returns when the next is due.
+    pub fn wake(&mut self, now: Instant) -> Option<Instant> {
+        if let Pacing::Asked { until } = self.pacing.get()
+            && until <= now
+        {
+            self.pacing.set(Pacing::Free);
+            self.request_redraw();
+        }
+        if let Some(at) = self.wakes_at
+            && at <= now
+        {
+            self.wakes_at = None;
+            self.request_redraw();
+        }
+        let asked = match self.pacing.get() {
+            Pacing::Asked { until } => Some(until),
+            Pacing::Free | Pacing::Prompt | Pacing::Held { .. } => None,
+        };
+        asked.into_iter().chain(self.wakes_at).min()
     }
 
     pub fn redraw(&mut self) {
@@ -561,16 +623,16 @@ impl<Rend: ShellRenderer> View<Rend> {
             });
         }
 
+        self.pacing
+            .set(match (self.presented.get(), self.pacing.get()) {
+                (true, _) => Pacing::Free,
+                (false, Pacing::Prompt) => Pacing::Prompt,
+                (false, _) => Pacing::Held {
+                    until: begun + self.refresh_interval(),
+                },
+            });
         if painted && is_animating {
-            if self.presented.get() {
-                // The window system holds the redraw until the frame presented is taken
-                self.request_redraw();
-            } else {
-                // No frame was presented, so nothing paces the next one but time: it is due a
-                // refresh after this one began
-                let next = begun + self.refresh_interval();
-                self.wakes_at = Some(self.wakes_at.map_or(next, |at| at.min(next)));
-            }
+            self.request_redraw();
             // The animation asks for its next frame itself; nothing waits on it.
             self.frame_requested.set(None);
         }
@@ -753,6 +815,14 @@ impl<Rend: ShellRenderer> View<Rend> {
     }
 
     pub fn handle_winit_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {
+        if !matches!(
+            event,
+            WindowEvent::RedrawRequested
+                | WindowEvent::PointerMoved { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            self.prompt();
+        }
         let Some(observer) = timing::observer() else {
             return self.handle_window_event(event_loop, event);
         };
