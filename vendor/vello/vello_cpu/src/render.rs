@@ -67,6 +67,18 @@ impl Resources {
 
     pub(crate) fn after_render(&mut self) {
         #[cfg(feature = "text")]
+        self.release_glyph_atlas_pages();
+    }
+
+    /// Age the glyph caches by one scene and evict what has gone unused.
+    ///
+    /// Call this once per scene, after the last time it is rasterized. A scene
+    /// rasterized in parts, one call to [`RenderContext::render_with`] for each
+    /// damaged rectangle, is still one scene: maintaining between the parts
+    /// would age glyphs once per part, and could evict a glyph that a later
+    /// part of the same scene still draws from the atlas.
+    pub fn maintain(&mut self) {
+        #[cfg(feature = "text")]
         self.maintain_glyph_cache();
     }
 }
@@ -846,6 +858,9 @@ impl RenderContext {
     /// See the documentation of [`RasterizerSettings`] to understand the tunable parameters for
     /// rasterization.
     ///
+    /// With glyph caching, call [`Resources::maintain`] once the scene has been rasterized for the
+    /// last time, so the glyph caches age and evict once per scene.
+    ///
     /// There is an important note to make about render sizes. [`RenderContext`] can be configured with
     /// a specific width/height, but so can [`Pixmap`]. In the vast majority of cases, you will simply
     /// want to configure them both to have the same size. However, it _is_ very much possible for them
@@ -930,11 +945,8 @@ impl RenderContext {
             &self.encoded_paints,
             &resources.image_registry,
         );
-        // TODO: We need to figure something out here API-wise. At the moment, the user can
-        // theoretically rasterize the same `RenderContext` multiple times without resetting in-between.
-        // However, if glyph caching is enabled, this method call could now evict that were previously
-        // assumed to exist in `RenderContext`, meaning that if the user rasterizes the same `RenderContext`
-        // again without resetting it, some of the cached glyphs might be stale and not exist anymore.
+        // Glyphs are aged and evicted only by `Resources::maintain`, so the same
+        // `RenderContext` can be rasterized again, in whole or in parts, before it.
         resources.after_render();
     }
 
@@ -1443,6 +1455,61 @@ mod tests {
 
             drop(ctx);
         }
+    }
+
+    /// The glyphs a scene drew from the atlas are its until `Resources::maintain`:
+    /// rasterizing the scene again, as a renderer that draws only damaged
+    /// rectangles does several times a frame, neither ages nor evicts them.
+    #[cfg(feature = "text")]
+    #[test]
+    fn a_scene_keeps_its_cached_glyphs_until_maintained() {
+        const ROBOTO_FONT: &[u8] = include_bytes!("../../assets/roboto/Roboto-Regular.ttf");
+
+        let font = FontData::new(Blob::new(Arc::new(ROBOTO_FONT)), 0);
+        let glyphs = (0..6).map(|i| Glyph {
+            id: 40 + i,
+            x: 4.0 + i as f32 * 30.0,
+            y: 44.0,
+        });
+        let mut resources = Resources::new();
+        let mut ctx = RenderContext::new(200, 60);
+        ctx.glyph_run(&mut resources, &font)
+            .font_size(40.0)
+            .atlas_cache(true)
+            .fill_glyphs(glyphs)
+            .unwrap();
+        ctx.flush();
+        let cached = |resources: &Resources| {
+            resources
+                .glyph_resources
+                .as_ref()
+                .unwrap()
+                .glyph_atlas
+                .len()
+        };
+        let render = |resources: &mut Resources| {
+            let mut pixmap = Pixmap::new(200, 60);
+            ctx.render(&mut pixmap, resources);
+            pixmap
+        };
+
+        let first = render(&mut resources);
+        let ink = first.data().iter().filter(|pixel| pixel.a > 128).count();
+        assert!(ink > 200, "the glyphs drew {ink} pixels");
+        let glyph_count = cached(&resources);
+        assert!(glyph_count > 0);
+
+        // Well past the atlas's eviction age and period, both 64 by default.
+        for _ in 0..200 {
+            render(&mut resources);
+        }
+        assert_eq!(cached(&resources), glyph_count);
+        assert!(render(&mut resources).data() == first.data());
+
+        for _ in 0..200 {
+            resources.maintain();
+        }
+        assert_eq!(cached(&resources), 0);
     }
 
     #[cfg(feature = "text")]

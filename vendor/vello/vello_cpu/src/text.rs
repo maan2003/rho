@@ -102,15 +102,21 @@ impl Resources {
         }
     }
 
+    /// Take the atlas pages back from the image registry, so they are uniquely
+    /// owned again and the next sync or clear can write to them.
+    pub(crate) fn release_glyph_atlas_pages(&mut self) {
+        if let Some(glyph_resources) = self.glyph_resources.as_ref() {
+            for page_index in 0..glyph_resources.pixmaps.len() {
+                self.image_registry.destroy_atlas_page(page_index as u32);
+            }
+        }
+    }
+
     pub(crate) fn maintain_glyph_cache(&mut self) {
         self.glyph_prep_cache.maintain();
 
         if let Some(glyph_resources) = self.glyph_resources.as_mut() {
             glyph_resources.maintain();
-            let page_count = glyph_resources.pixmaps.len();
-            for page_index in 0..page_count {
-                self.image_registry.destroy_atlas_page(page_index as u32);
-            }
             self.clear_evicted_glyph_atlas_regions();
         }
     }
