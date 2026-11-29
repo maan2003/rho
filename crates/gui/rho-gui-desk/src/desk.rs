@@ -9,7 +9,8 @@ use std::rc::Rc;
 use dioxus_native::prelude::*;
 use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
 use rho_gui_frame::{
-    Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_here, use_screen,
+    Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_here, use_minute,
+    use_screen,
 };
 
 use crate::system::Desk;
@@ -27,12 +28,15 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     // the hand, which moves with every host's mail while another screen is
     // in view; shown again, it reads the hand afresh.
     let here = use_here();
+    // Ages move on with the clock, not with the rank.
+    let minute = use_minute(desk.frame);
     let kept = use_hook(|| Rc::new(RefCell::new(None::<DeskRows>)));
     if here.shown() || kept.borrow().is_none() {
         let hand = desk.hand.read();
         let away = desk.away_hosts();
         let rows = desk_rows(
             &hand,
+            minute.read().timestamp(),
             |card| desk.project(card.address()).map(|project| project.name),
             |_| None,
             |address| {

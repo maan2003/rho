@@ -4,65 +4,88 @@
 //! (`chat.the last message stays live`), so two open asks do not read as
 //! one.
 
-use std::collections::{BTreeSet, HashMap};
-
 use rho_agent_types::{Address as Party, AgentId, Message, MessageId, Revision, Voice};
 
-/// The live messages (`chat.the last message stays live`), each with its
-/// agent: one an agent sent since the user's last message, and did not
-/// take back.
-pub fn live_messages<'a>(
-    messages: impl Iterator<Item = &'a Message>,
-) -> std::collections::BTreeMap<MessageId, AgentId> {
-    let mut live = std::collections::BTreeMap::new();
-    for message in messages.filter(|message| message.voice == Voice::Message) {
-        match message.from {
-            Party::User => live.clear(),
-            Party::Agent(agent)
-                if !matches!(
-                    message.revision,
-                    Revision::Deleted | Revision::TakenBack { .. }
-                ) =>
-            {
-                live.insert(message.id, agent);
-            }
-            _ => {}
+/// What whose voice a message is in turns on: who sent it, how, and
+/// whether its words still hold a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub id: MessageId,
+    pub from: Party,
+    pub voice: Voice,
+    /// Deleted or taken back.
+    pub gone: bool,
+}
+
+impl Said {
+    pub fn of(message: &Message) -> Self {
+        Said {
+            id: message.id,
+            from: message.from,
+            voice: message.voice,
+            gone: matches!(
+                message.revision,
+                Revision::Deleted | Revision::TakenBack { .. }
+            ),
         }
     }
-    live
+}
+
+/// The name line above a message that has one ([`voices`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Voiced {
+    /// One of several agents' live messages: the agent's tag.
+    Tagged(AgentId),
+    /// One agent's words to another, a third voice: the agent's name.
+    Named(AgentId),
+}
+
+/// The live messages of `order` (`chat.the last message stays live`),
+/// by position, each with its agent: one an agent sent since the user's
+/// last message, and did not take back.
+fn live(order: &[Said]) -> impl Iterator<Item = (usize, AgentId)> + '_ {
+    let since = order
+        .iter()
+        .rposition(|said| said.voice == Voice::Message && said.from == Party::User)
+        .map_or(0, |at| at + 1);
+    order
+        .iter()
+        .enumerate()
+        .skip(since)
+        .filter_map(|(at, said)| match said.from {
+            Party::Agent(agent) if said.voice == Voice::Message && !said.gone => Some((at, agent)),
+            _ => None,
+        })
 }
 
 /// The agents with a live message.
 #[cfg(test)]
-pub(crate) fn live_writers<'a>(messages: impl Iterator<Item = &'a Message>) -> BTreeSet<AgentId> {
-    live_messages(messages).into_values().collect()
+pub(crate) fn live_writers(order: &[Said]) -> std::collections::BTreeSet<AgentId> {
+    live(order).map(|(_, agent)| agent).collect()
 }
 
-/// The quiet name line above each message that has one, by message. The
-/// project speaks with one voice, so a message of its own has none, with
-/// one exception: while more than one agent holds a live message, each of
-/// those live messages, and only those, carries its agent's `tag`, as
-/// two open asks would otherwise read as one. A message from an agent to
-/// another is a third voice and is `named`.
-pub fn voices(
-    order: &[&Message],
-    tag: impl Fn(AgentId) -> String,
-    named: impl Fn(AgentId) -> String,
-) -> HashMap<MessageId, String> {
-    let live = live_messages(order.iter().copied());
-    let several = live.values().collect::<BTreeSet<_>>().len() > 1;
-    let mut voices = HashMap::new();
-    for message in order {
-        let voice = match (message.from, message.voice) {
-            (Party::Agent(agent), Voice::ToAgent(_)) => named(agent),
-            (Party::Agent(agent), Voice::Message) if several && live.contains_key(&message.id) => {
-                tag(agent)
+/// The name line above each message of `order`, in reading order, by
+/// position. The project speaks with one voice, so a message of its own
+/// has none, with one exception: while more than one agent holds a live
+/// message, each of those live messages, and only those, carries its
+/// agent's tag, as two open asks would otherwise read as one. A message
+/// from an agent to another is a third voice and is named.
+pub fn voices(order: &[Said]) -> impl Iterator<Item = Option<Voiced>> + '_ {
+    let mut writers = live(order).map(|(_, agent)| agent);
+    let several = writers
+        .next()
+        .is_some_and(|first| writers.any(|other| other != first));
+    let mut live = live(order).map(|(at, _)| at).peekable();
+    order.iter().enumerate().map(move |(at, said)| {
+        let is_live = live.next_if_eq(&at).is_some();
+        match (said.from, said.voice) {
+            (Party::Agent(agent), Voice::ToAgent(_)) => Some(Voiced::Named(agent)),
+            (Party::Agent(agent), Voice::Message) if several && is_live => {
+                Some(Voiced::Tagged(agent))
             }
-            _ => continue,
-        };
-        voices.insert(message.id, voice);
-    }
-    voices
+            _ => None,
+        }
+    })
 }
 
 /// The short form the agents system gives an agent it knows nothing more
@@ -123,14 +146,14 @@ mod tests {
         let live = |messages: &[Message]| {
             let numbered: Vec<_> = (1..)
                 .zip(messages)
-                .map(|(seq, message)| Message {
-                    id: MessageId(ChatSeq(seq)),
-                    ..message.clone()
+                .map(|(seq, message)| {
+                    Said::of(&Message {
+                        id: MessageId(ChatSeq(seq)),
+                        ..message.clone()
+                    })
                 })
                 .collect();
-            live_writers(numbered.iter())
-                .into_iter()
-                .collect::<Vec<_>>()
+            live_writers(&numbered).into_iter().collect::<Vec<_>>()
         };
         assert_eq!(
             live(&[
@@ -175,35 +198,60 @@ mod tests {
             said(7, Party::Agent(b)),
             said(8, Party::Agent(a)),
         ];
-        let order: Vec<_> = history.iter().collect();
-        let tag = |agent: AgentId| short_tag(&agent.encoded());
-        let named_lines = voices(&order, tag, |agent| format!("named {}", tag(agent)));
-        let mut named: Vec<_> = named_lines.keys().map(|id| id.0.0).collect();
-        named.sort();
         assert_eq!(
-            named,
-            [6, 7, 8],
+            voices_of(&history),
+            [
+                (6, Voiced::Tagged(a)),
+                (7, Voiced::Tagged(b)),
+                (8, Voiced::Tagged(a))
+            ],
             "messages before the user's reply are the project's"
         );
-        assert_eq!(named_lines[&MessageId(ChatSeq(7))], tag(b));
 
         let alone = [
             said(5, Party::User),
             said(6, Party::Agent(a)),
             said(8, Party::Agent(a)),
         ];
-        let order: Vec<_> = alone.iter().collect();
         assert!(
-            voices_of(&order).is_empty(),
+            voices_of(&alone).is_empty(),
             "one live agent speaks as the project"
+        );
+
+        // A third voice is named wherever it is, live or not; an agent
+        // with a message taken back holds no live one.
+        let to_b = Message {
+            voice: Voice::ToAgent(b),
+            ..said(4, Party::Agent(a))
+        };
+        let taken_back = Message {
+            revision: Revision::TakenBack {
+                seq: ChatSeq(9),
+                at: UnixMs(9),
+            },
+            ..said(7, Party::Agent(b))
+        };
+        assert_eq!(
+            voices_of(&[
+                said(3, Party::User),
+                to_b,
+                said(6, Party::Agent(a)),
+                taken_back,
+            ]),
+            [(4, Voiced::Named(a))]
         );
 
         let id = a.encoded();
         assert_eq!(short_tag(&id), format!("eng-{}", &id[..4]));
         assert_ne!(short_tag(&id), id);
 
-        fn voices_of(order: &[&Message]) -> HashMap<MessageId, String> {
-            voices(order, |agent| agent.encoded(), |agent| agent.encoded())
+        fn voices_of(messages: &[Message]) -> Vec<(u64, Voiced)> {
+            let order: Vec<_> = messages.iter().map(Said::of).collect();
+            order
+                .iter()
+                .zip(voices(&order))
+                .filter_map(|(said, voiced)| Some((said.id.0.0, voiced?)))
+                .collect()
         }
     }
 }

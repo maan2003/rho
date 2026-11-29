@@ -5,6 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::Timestamp;
+
 use crate::Address;
 use crate::rank::{Card, CardKind, Hand};
 
@@ -86,12 +88,13 @@ impl DeskRows {
     }
 }
 
-/// How long `card` has waited, as its words end: `3.0h` of `waits · 3.0h`.
-fn age_of(card: &Card) -> String {
+/// How long `card` has waited at `now`, as its words end: `3.0h` of
+/// `waits · 3.0h`.
+fn age_of(card: &Card, now: Timestamp) -> String {
     match card.kind() {
         CardKind::Other => String::new(),
         _ => card
-            .label()
+            .label_at(now)
             .rsplit_once(" · ")
             .map_or_else(String::new, |(_, age)| age.to_owned()),
     }
@@ -111,84 +114,111 @@ fn tag_of(card: &Card, away: bool) -> Option<Tag> {
     Some(Tag { words, tone })
 }
 
-/// The Desk's rows for `hand`. `project_of` names the project a card is
-/// in, as the window calls it (`tide`, or `tide@lab` when two hosts have
-/// one); a project's stops share one row under that name.
+/// A row's cards: the first, and how many more a project's stops add.
+struct Group<'a> {
+    card: &'a Card,
+    project: Option<String>,
+    count: usize,
+    /// Whether the stops say different words.
+    mixed: bool,
+}
+
+/// The Desk's rows for `hand`. A row says its card's context, which
+/// names the card's project when it is in one. `project_of` names the
+/// project a stop is in, as the window calls it (`tide`, or `tide@lab`
+/// when two hosts have one): a project's stops share one row under that
+/// name. Ages are said as of `now`.
 pub fn desk_rows(
     hand: &Hand,
+    now: Timestamp,
     project_of: impl Fn(&Card) -> Option<String>,
     flash_at: impl Fn(&Address) -> Option<String>,
     away: impl Fn(&Address) -> bool,
 ) -> DeskRows {
     // A project's stops occupy its first stop's place. Every pinging mail
-    // remains a row, even when another came from the same project.
-    let mut waiting: Vec<(DeskRow, CardKind, usize, bool)> = Vec::new();
+    // remains a row, even when another came from the same project. Only
+    // the rows shown are made; the rest give the overflow its projects.
+    let mut groups: Vec<Group> = Vec::new();
     let mut stops = HashMap::new();
     for card in &hand.cards {
-        let project = project_of(card);
-        let key = match (card.kind(), &project) {
-            (CardKind::Stop(word), Some(project)) => {
-                if let Some(&index) = stops.get(project) {
-                    let (_, kind, count, mixed): &mut (DeskRow, CardKind, usize, bool) =
-                        &mut waiting[index];
-                    *count += 1;
-                    *mixed |= *kind != CardKind::Stop(word);
-                    continue;
-                }
-                stops.insert(project.clone(), waiting.len());
-                DeskKey::Stops(project.clone())
-            }
-            _ => DeskKey::Waiting(card.address().clone()),
+        // A card's context names its project when it is in one; only a
+        // stop asks which project that is, to share its row.
+        let project = match card.kind() {
+            CardKind::Stop(_) => project_of(card),
+            _ => None,
         };
-        waiting.push((
-            DeskRow {
-                key,
-                subject: card.title().to_owned(),
-                tag: tag_of(card, away(card.address())),
-                project: project.unwrap_or_else(|| card.context().to_owned()),
-                age: age_of(card),
-                flash: flash_at(card.address()),
-                card: card.address().clone(),
-            },
-            card.kind(),
-            1,
-            false,
-        ));
+        if let (CardKind::Stop(word), Some(project)) = (card.kind(), &project) {
+            if let Some(&index) = stops.get(project) {
+                let group: &mut Group = &mut groups[index];
+                group.count += 1;
+                group.mixed |= group.card.kind() != CardKind::Stop(word);
+                continue;
+            }
+            stops.insert(project.clone(), groups.len());
+        }
+        groups.push(Group {
+            card,
+            project,
+            count: 1,
+            mixed: false,
+        });
     }
-    let overflow = waiting.get(WAITING_LIMIT..).and_then(|hidden| {
-        let (first, ..) = hidden.first()?;
-        let total: usize = hidden.iter().map(|(_, _, count, _)| count).sum();
+    let overflow = groups.get(WAITING_LIMIT..).and_then(|hidden| {
+        let first = hidden.first()?;
+        let total: usize = hidden.iter().map(|group| group.count).sum();
         let mut words = format!("and {total} more");
         let mut projects = HashSet::new();
-        for (row, ..) in hidden {
-            if !row.project.is_empty() && projects.insert(row.project.as_str()) {
+        for group in hidden {
+            let project = group.project.as_deref().unwrap_or(group.card.context());
+            if !project.is_empty() && projects.insert(project) {
                 words.push_str(" · ");
-                words.push_str(&row.project);
+                words.push_str(project);
             }
         }
         Some(WaitingOverflow {
-            first: first.card.clone(),
+            first: first.card.address().clone(),
             words,
         })
     });
-    let waiting = waiting
+    let waiting = groups
         .into_iter()
         .take(WAITING_LIMIT)
-        .map(|(mut row, kind, count, mixed)| {
-            // A project's repeated stops are one row about the project.
-            if let CardKind::Stop(reason) = kind
-                && count > 1
-            {
-                row.subject = std::mem::take(&mut row.project);
-                let reason = if mixed { "stops" } else { reason };
-                row.tag = Some(Tag {
-                    words: format!("{count} {reason}"),
-                    tone: Tone::Stop,
-                });
-                row.flash = None;
-            }
-            row
-        })
+        .map(
+            |Group {
+                 card,
+                 project,
+                 count,
+                 mixed,
+             }| {
+                let key = match (card.kind(), &project) {
+                    (CardKind::Stop(_), Some(project)) => DeskKey::Stops(project.clone()),
+                    _ => DeskKey::Waiting(card.address().clone()),
+                };
+                let project = project.unwrap_or_else(|| card.context().to_owned());
+                let mut row = DeskRow {
+                    key,
+                    subject: card.title().to_owned(),
+                    tag: tag_of(card, away(card.address())),
+                    project,
+                    age: age_of(card, now),
+                    flash: flash_at(card.address()),
+                    card: card.address().clone(),
+                };
+                // A project's repeated stops are one row about the project.
+                if let CardKind::Stop(reason) = card.kind()
+                    && count > 1
+                {
+                    row.subject = std::mem::take(&mut row.project);
+                    let reason = if mixed { "stops" } else { reason };
+                    row.tag = Some(Tag {
+                        words: format!("{count} {reason}"),
+                        tone: Tone::Stop,
+                    });
+                    row.flash = None;
+                }
+                row
+            },
+        )
         .collect();
     DeskRows {
         wait_count: hand.cards.len(),
@@ -211,9 +241,19 @@ mod tests {
         card_as(n, CardKind::Waits, i64::from(n))
     }
 
-    /// Card `n` as `kind`, waiting `minutes`.
+    /// When every test card is ranked.
+    fn ranked_at() -> Timestamp {
+        "2026-08-23T09:00:00Z".parse().unwrap()
+    }
+
+    /// Card `n` as `kind`, waiting `minutes`, in no project.
     fn card_as(n: u32, kind: CardKind, minutes: i64) -> Card {
-        let now: jiff::Timestamp = "2026-08-23T09:00:00Z".parse().unwrap();
+        card_at(n, kind, minutes, "unformatted channel")
+    }
+
+    /// Card `n` as `kind`, waiting `minutes`, where `context` says.
+    fn card_at(n: u32, kind: CardKind, minutes: i64, context: &str) -> Card {
+        let now = ranked_at();
         let since = now - jiff::SignedDuration::from_mins(minutes);
         let mut claim = crate::Claim::new(
             address(n),
@@ -225,7 +265,7 @@ mod tests {
             format!("{n}/100"),
         );
         claim.title = format!("idea {n}");
-        claim.context = "unformatted channel".into();
+        claim.context = context.into();
         Card::new(std::rc::Rc::new(claim), f64::from(n), now)
     }
 
@@ -251,6 +291,7 @@ mod tests {
         let other = card_as(6, CardKind::Other, 9);
         let rows = desk_rows(
             &hand([card(7), push, stop, other]),
+            ranked_at(),
             |_| None,
             |_| None,
             |at| *at == address(7),
@@ -305,11 +346,12 @@ mod tests {
         let hand = hand([7, 2].map(card));
         let with_flash = desk_rows(
             &hand,
+            ranked_at(),
             |_| None,
             |id| (*id == address(7)).then(|| "Running clock checks".into()),
             nowhere,
         );
-        let without_flash = desk_rows(&hand, |_| None, |_| None, nowhere);
+        let without_flash = desk_rows(&hand, ranked_at(), |_| None, |_| None, nowhere);
         assert_eq!(with_flash.wait_count, without_flash.wait_count);
         assert_eq!(with_flash.waiting[1], without_flash.waiting[1]);
         let row = &with_flash.waiting[0];
@@ -322,8 +364,17 @@ mod tests {
     fn waiting_comes_straight_from_the_hand_with_the_full_count() {
         // Ranking a second time by priority, subject, or project yields
         // different orders. Counting the displayed rows would say seven.
-        let hand = hand([7, 94, 2, 71, 28, 16, 48, 44, 12].map(card));
-        let rows = desk_rows(&hand, |_| Some("shoal@lab".into()), |_| None, nowhere);
+        let hand = hand(
+            [7, 94, 2, 71, 28, 16, 48, 44, 12]
+                .map(|n| card_at(n, CardKind::Waits, i64::from(n), "shoal@lab")),
+        );
+        let rows = desk_rows(
+            &hand,
+            ranked_at(),
+            |_| Some("shoal@lab".into()),
+            |_| None,
+            nowhere,
+        );
         assert_eq!(rows.wait_count, 9);
         assert_eq!(
             rows.waiting
@@ -341,23 +392,29 @@ mod tests {
     #[test]
     fn folding_preserves_the_first_card_and_reports_hidden_cards_not_groups() {
         let numbers = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16, 9, 1, 3, 11];
-        let mut cards = numbers.map(card);
+        let context = |n: u32| match n {
+            7 | 2 | 85 => "reef@lab",
+            44 | 16 | 9 => "shoal@lab",
+            3 | 11 => "clock@lab",
+            _ => "unformatted channel",
+        };
+        let mut cards = numbers.map(|n| card_at(n, CardKind::Waits, i64::from(n), context(n)));
         for index in [0, 2, 7, 9, 12, 13] {
-            cards[index] = card_as(numbers[index], CardKind::Stop("failed"), index as i64);
+            let n = numbers[index];
+            cards[index] = card_at(n, CardKind::Stop("failed"), index as i64, context(n));
         }
-        cards[10] = card_as(numbers[10], CardKind::Stop("stuck"), 1);
-        cards[8] = card_as(numbers[8], CardKind::Waits, 6);
+        cards[10] = card_at(
+            numbers[10],
+            CardKind::Stop("stuck"),
+            1,
+            context(numbers[10]),
+        );
+        cards[8] = card_at(numbers[8], CardKind::Waits, 6, context(numbers[8]));
         let hand = hand(cards);
         let project = |card: &Card| {
-            let id = match card.address().rest() {
-                "t7" | "t2" | "t85" => 1,
-                "t44" | "t16" | "t9" => 2,
-                "t3" | "t11" => 3,
-                _ => return None,
-            };
-            Some(["reef@lab", "shoal@lab", "clock@lab"][id - 1].into())
+            (card.context() != "unformatted channel").then(|| card.context().to_owned())
         };
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
+        let rows = desk_rows(&hand, ranked_at(), project, |_| None, nowhere);
         assert_eq!(rows.wait_count, 14);
         assert_eq!(rows.waiting[0].subject, "reef@lab");
         assert_eq!(rows.waiting[0].tag_words(), Some("2 failed"));
@@ -380,7 +437,7 @@ mod tests {
                 .collect(),
             next_change: None,
         };
-        let rows = desk_rows(&afterwards, project, |_| None, nowhere);
+        let rows = desk_rows(&afterwards, ranked_at(), project, |_| None, nowhere);
         assert_eq!(rows.waiting[1].card, address(2));
         assert_eq!(rows.waiting[1].subject, "idea 2");
     }
@@ -388,13 +445,13 @@ mod tests {
     #[test]
     fn two_results_from_one_project_keep_their_subjects_and_name_hidden_cards() {
         let numbers = [7, 85, 2, 71, 28, 25, 48, 44, 12, 16];
-        let mut cards = numbers.map(card);
+        let mut cards = numbers.map(|n| card_at(n, CardKind::Waits, i64::from(n), "clock@lab"));
         for index in 8..cards.len() {
-            cards[index] = card_as(numbers[index], CardKind::Waits, 0);
+            cards[index] = card_at(numbers[index], CardKind::Waits, 0, "clock@lab");
         }
         let hand = hand(cards);
         let project = |_: &Card| Some("clock@lab".into());
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
+        let rows = desk_rows(&hand, ranked_at(), project, |_| None, nowhere);
         assert_eq!(rows.waiting[0].subject, "idea 7");
         assert_eq!(rows.waiting[1].subject, "idea 85");
         let overflow = rows.overflow.unwrap();
@@ -405,7 +462,7 @@ mod tests {
             cards: hand.cards[8..].into(),
             next_change: None,
         };
-        let rows = desk_rows(&hand, project, |_| None, nowhere);
+        let rows = desk_rows(&hand, ranked_at(), project, |_| None, nowhere);
         assert_eq!(
             rows.waiting
                 .iter()
@@ -442,5 +499,42 @@ mod tests {
             fresh.map(|row| row.subject),
             ["row 5", "row 9", "row 3", "row 2"]
         );
+    }
+
+    /// A row says its card's age as of the desk's clock, not the rank's:
+    /// the hand is not ranked again for an age to move on.
+    #[test]
+    fn a_row_says_its_age_as_of_now() {
+        let hand = hand([card(7)]);
+        let rows = desk_rows(&hand, ranked_at(), |_| None, |_| None, nowhere);
+        assert_eq!(rows.waiting[0].age, "7m");
+        let later = ranked_at() + jiff::SignedDuration::from_mins(60);
+        let rows = desk_rows(&hand, later, |_| None, |_| None, nowhere);
+        assert_eq!(rows.waiting[0].age, "1.1h");
+    }
+
+    /// Only a stop asks which project it is in; every other row says its
+    /// card's context, so a hand of thousands asks a handful.
+    #[test]
+    fn only_a_stop_asks_its_project() {
+        let asked = std::cell::Cell::new(0);
+        let hand = hand([
+            card(1),
+            card_at(2, CardKind::Stop("failed"), 2, "reef@lab"),
+            card(3),
+            card_at(4, CardKind::Approve("push"), 4, "reef@lab"),
+        ]);
+        let rows = desk_rows(
+            &hand,
+            ranked_at(),
+            |card| {
+                asked.set(asked.get() + 1);
+                Some(card.context().to_owned())
+            },
+            |_| None,
+            nowhere,
+        );
+        assert_eq!(asked.get(), 1);
+        assert_eq!(rows.waiting[3].project, "reef@lab");
     }
 }

@@ -103,8 +103,10 @@ purpose: let an agent show a small working page inside its message, such as a fo
 principle: an agent proposes a counter and puts it in the message as a mock; without touching the mouse, the user presses its `+` twice and types a name into its field, then replies with what felt wrong.
 sees: the page drawn in place between the message's words, as tall as its content, in the thread's colours and the user's font at the thread's size and rows, its buttons, fields and tables too, unless the mock styles itself; once stopped, its last drawing stays to be read, with one quiet line under it, `mock stopped: busy for more than 2 s`, or `mock stopped: it failed` when it broke, and nothing in it answers keys or the mouse. A mock written inside a list or a quote shows as its code.
 does:
-- pick by label `f` (proposed key): every link in the thread and every control in its mocks shows a short label of home-row letters, a bigger target a shorter one, as in `browser.Page`; typing a label presses that control, or puts the keys in that field until `escape`
-- move `tab` / `shift-tab` while a mock has the keys: go to its next or previous control
+- pick by label `f` (proposed key): every link in the thread and every control in its mocks shows a short label of home-row letters, a bigger target a shorter one, as in `browser.Page`; typing a label presses that control, or puts the keys in that field in `INS` until `escape`
+- press a control with the mouse or a label: it runs and holds the mock's focus ring, and the keys stay the thread's in `NOR`, so `j`, `/`, `space` and every other key act on the thread; `enter` presses the control holding the ring again, and `escape` takes the ring away
+- type into a field clicked or picked: the keys go to it in `INS`, as in the draft; `escape` returns to `NOR` with the ring still on the field, and `i`, `a` or `enter` there types on
+- move `tab` / `shift-tab` while a field has the keys: go to its mock's next or previous control; landing on a button returns to `NOR`
 - stop by itself: a mock that keeps working for more than two seconds at a stretch is stopped, and the thread never waits for it
 - reach nothing: a mock loads nothing from the network or the user's files, opens no file picker or link, and cannot read or write the clipboard
 
