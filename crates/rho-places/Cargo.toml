@@ -1,0 +1,19 @@
+# Finding places and remembered words: what `Places` and `Commands` match
+# typed words with, the text index the systems keep, and the ranked
+# listing. Shared by the window's frames and the systems; no GUI toolkit.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-places"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+jiff.workspace = true
+memchr = "2"
+rho-agent-types.workspace = true
+rho-dealer.workspace = true
+
+[dev-dependencies]
+criterion = "0.8.2"

@@ -1,5 +1,5 @@
 use blitz_traits::node_id::NodeId;
-use parley::{AlignmentOptions, BreakReason, IndentOptions};
+use parley::{AlignmentOptions, IndentOptions};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style::values::{
     computed::{BaselineSource, CSSPixelLength, Contain},
@@ -1026,23 +1026,13 @@ impl LayoutPassState<'_> {
             0.0
         };
 
-        // A forced line break (e.g. `<br>` or a preserved newline) at the end of the inline
-        // content ends the final line box without starting a new one. Parley still emits an
-        // empty line after it (so that editors have a line to place the cursor on), so that
-        // line is excluded from the measured height (and from the last baseline).
+        // Parley's empty line after a forced break at the end is no line box: it is excluded
+        // from the measured height (and from the last baseline).
         let line_count = inline_layout.layout.len();
-        let mut trailing_empty_line = None;
-        if line_count >= 2
-            && let (Some(prev_line), Some(last_line)) = (
-                inline_layout.layout.get(line_count - 2),
-                inline_layout.layout.get(line_count - 1),
-            )
-            && prev_line.break_reason() == BreakReason::Explicit
-            && last_line.text_range().is_empty()
-            && last_line.items().next().is_none()
-        {
+        let line_box_count = inline_layout.line_box_count();
+        let trailing_empty_line = (line_box_count < line_count).then_some(line_box_count);
+        if let Some(last_line) = trailing_empty_line.and_then(|i| inline_layout.layout.get(i)) {
             height -= last_line.metrics().line_height;
-            trailing_empty_line = Some(line_count - 1);
         }
 
         // Parley's height is the sum of the line heights, which misses the space skipped when a

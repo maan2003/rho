@@ -1,6 +1,7 @@
 //! What a screen is to the frame.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus_native::prelude::*;
 
@@ -44,6 +45,7 @@ pub struct Behaviour {
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
+    pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl Behaviour {
@@ -83,13 +85,60 @@ impl Behaviour {
         self.draft = Some(Rc::new(draft));
         self
     }
+
+    /// Whether the keys in `NOR` extend the selection, as Helix's `v`
+    /// does: the mode word says `SEL`.
+    pub fn selecting(mut self, selecting: impl Fn() -> bool + 'static) -> Self {
+        self.selecting = Some(Rc::new(selecting));
+        self
+    }
+
+    /// Each part, run in `scope`: the frame asks from its own, but what a
+    /// part reads and writes (the screen's signals) belongs to the screen.
+    fn in_scope(self, scope: ScopeId) -> Self {
+        fn run<T>(scope: ScopeId, f: impl FnOnce() -> T) -> T {
+            dioxus_vdom::Runtime::current().in_scope(scope, f)
+        }
+        let Self {
+            keys,
+            commands,
+            card,
+            point,
+            draft,
+            selecting,
+        } = self;
+        Self {
+            keys: keys
+                .map(|keys| -> Keys { Rc::new(move |key, mode| run(scope, || keys(key, mode))) }),
+            commands: commands.map(|commands| -> Rc<dyn Fn() -> Vec<Command>> {
+                Rc::new(move || run(scope, || commands()))
+            }),
+            card: card
+                .map(|card| -> Rc<dyn Fn() -> CardHere> { Rc::new(move || run(scope, || card())) }),
+            point: point.map(|point| -> Rc<dyn Fn() -> Option<Address>> {
+                Rc::new(move || run(scope, || point()))
+            }),
+            draft: draft.map(|draft| -> Rc<dyn Fn() -> Option<String>> {
+                Rc::new(move || run(scope, || draft()))
+            }),
+            selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
+                Rc::new(move || run(scope, || selecting()))
+            }),
+        }
+    }
 }
 
 /// One open screen, as its component and the frame both hold it. The
 /// frame makes it when the place is opened, so what reads the screen in
-/// view (the mode word) follows it from the start.
+/// view (the mode word) follows it from the start. The frame lets go of
+/// it when the place is no longer kept; the screen's component gives it
+/// back when it leaves the document ([`Here::drop_all`]), so nothing it
+/// draws reads a hold that is gone. A place closed and opened again in
+/// one tick gets a new hold, and with it a new component.
 #[derive(Clone, Copy)]
 pub struct Here {
+    /// Which hold this is: the screen's component is keyed by it.
+    pub(crate) serial: u64,
     pub(crate) address: CopyValue<Address>,
     /// The mode the keys are in on this screen. The screen sets `Insert`
     /// when it starts typing (and focuses what types); the frame sets
@@ -109,8 +158,10 @@ pub struct Here {
 
 impl Here {
     pub(crate) fn new(address: Address, recent: Signal<Vec<Place>>) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         // Owned by the window, not by whatever handler opened the place.
         Self {
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
             address: CopyValue::new_in_scope(address, ScopeId::ROOT),
             mode: Signal::new_in_scope(Mode::Normal, ScopeId::ROOT),
             behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
@@ -130,7 +181,8 @@ impl Here {
         self.recent.read().first().map(|place| &place.address) == Some(&*self.address.read())
     }
 
-    /// Gives back what the window held for the screen.
+    /// Gives back what the window held for the screen, once its component
+    /// has left the document.
     pub(crate) fn drop_all(self) {
         self.address.manually_drop();
         self.mode.manually_drop();
@@ -162,7 +214,7 @@ pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {
     let here = use_here();
     use_hook(move || {
         let mut slot = here.behaviour;
-        *slot.write() = behaviour();
+        *slot.write() = behaviour().in_scope(dioxus_vdom::current_scope_id());
     });
     // The keys typed while it was coming, once it is in the document.
     use_effect(move || {

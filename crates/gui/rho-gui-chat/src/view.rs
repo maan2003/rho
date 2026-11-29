@@ -76,13 +76,7 @@ pub fn project(
     mailbox: &Mailbox,
     address: &rho_gui_frame::Address,
 ) -> Option<rho_gui_frame::Project> {
-    let id = ThreadId::from_address(address)?;
-    let chat = mailbox.chat(id.host)?;
-    chat.message(id.message)?;
-    let root = ThreadId {
-        host: id.host,
-        message: chat.root_of(id.message),
-    };
+    let root = mailbox.project_of(ThreadId::from_address(address)?)?;
     Some(rho_gui_frame::Project {
         name: mailbox.project_address(root)?,
         address: root.address(),
@@ -112,9 +106,9 @@ pub struct Shown {
     /// The quiet name line above it, when it has one: a third voice, or
     /// one of several agents' live messages (`rho_chat::voices`).
     pub voice: Option<String>,
-    pub mine: bool,
-    /// rho's own word on the thread, such as `rho · stopped`.
-    pub system: bool,
+    /// Who wrote it: the user, an agent, or rho itself, whose word on the
+    /// thread reads like `rho · stopped`.
+    pub from: Address,
     /// When the user sent it, for a reply on its way: it reads as sent,
     /// and turns quiet once the host is slow to have it.
     pub at: UnixMs,
@@ -171,8 +165,7 @@ pub fn thread(
         key: format!("local-{}", outgoing.at.0),
         id: None,
         voice: None,
-        mine: true,
-        system: false,
+        from: Address::User,
         at: outgoing.at,
         text: content_text(&outgoing.content),
         standing: match &outgoing.state {
@@ -184,10 +177,10 @@ pub fn thread(
 }
 
 fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
-    let (voice, system) = match mail.from {
-        Address::System { stop, .. } => (Some(format!("rho · {}", stop.word())), true),
-        Address::StartFailed => (Some("rho · start failed".to_owned()), true),
-        Address::User | Address::Agent(_) => (voice, false),
+    let voice = match mail.from {
+        Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
+        Address::StartFailed => Some("rho · start failed".to_owned()),
+        Address::User | Address::Agent(_) => voice,
     };
     Shown {
         key: format!("m{}", mail.id.0.0),
@@ -196,8 +189,7 @@ fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
             message: mail.id,
         }),
         voice,
-        mine: mail.from == Address::User,
-        system,
+        from: mail.from,
         at: mail.at,
         text: content_text(&mail.content),
         standing: match mail.revision {

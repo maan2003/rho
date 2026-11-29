@@ -215,6 +215,7 @@ fn inline_arguments_reach_their_command() {
         ("attach lab=local", "attach host", "lab=local"),
         ("detach lab", "detach host", "lab"),
         ("filter whole workset", "filter transcript", "whole workset"),
+        ("stop agent clock", "stop agent", "clock"),
         ("rename project apart", "rename project", "apart"),
         ("retire project tide", "retire project", "tide"),
         (
@@ -277,6 +278,9 @@ fn everyday_words_find_what_they_mean() {
         ("clear cache", "reset agent cache"),
         ("compact", "compact agent"),
         ("transcript", "open transcript"),
+        ("log", "open transcript"),
+        ("stop request", "cancel agent request"),
+        ("effort", "set agent runtime"),
         ("desktop", "open desktop"),
         ("annotate", "draw on desktop"),
         ("title", "rename thread"),

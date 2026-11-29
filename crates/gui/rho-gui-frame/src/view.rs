@@ -1,13 +1,15 @@
 //! The window as drawn: the screens, the notch mask, the top-right status
 //! bar, and the prompt over a dimmed screen.
 
+use std::ops::Range;
+
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
 use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, DESK, FocusNote, Lamp, Mode};
+use crate::{Address, Answer, DESK, FocusNote, Lamp, Mode, Shape};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
@@ -20,19 +22,19 @@ pub fn FrameView() -> Element {
     let kept = frame.kept();
     let asking = frame.asking();
     let class = if asking.is_some() {
-        "frame asking"
+        "frame frame-asking"
     } else {
         "frame"
     };
     // A prompt types what it is given, so the mode says INS while one is
     // open, as rho-gui's did.
-    let mode = if asking.is_some() {
-        Mode::Insert
+    let (mode, word) = if asking.is_some() {
+        (Mode::Insert, Mode::Insert.word())
     } else {
-        frame.mode()
+        (frame.mode(), frame.mode_word())
     };
     let status = match frame.echo_line() {
-        Some(echo) => rsx! { span { class: "echo", "{echo}" } },
+        Some(echo) => rsx! { span { class: "frame-echo", "{echo}" } },
         None => {
             let needed = frame.host_here();
             let hosts = frame.hosts();
@@ -47,18 +49,27 @@ pub fn FrameView() -> Element {
                 needed,
             )
             .into_iter()
-            .map(|notice| (notice.words, if notice.alarm { "lost" } else { "quiet" }));
+            .map(|notice| {
+                (
+                    notice.words,
+                    if notice.alarm {
+                        "frame-lost"
+                    } else {
+                        "frame-quiet"
+                    },
+                )
+            });
             let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
             rsx! {
                 if let Some(focus) = focus {
-                    span { class: "quiet", "{focus}" }
+                    span { class: "frame-quiet", "{focus}" }
                 }
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
                 if unpaired {
-                    span { class: "quiet", "{UNPAIRED}" }
+                    span { class: "frame-quiet", "{UNPAIRED}" }
                 }
             }
         }
@@ -77,20 +88,22 @@ pub fn FrameView() -> Element {
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
-            for address in kept {
-                ScreenSlot { key: "{address}", address }
+            for (address, here) in kept {
+                ScreenSlot { key: "{address}/{here.serial}", address, serial: here.serial }
             }
-            div { class: "notch" }
-            div { class: "status",
+            if frame.notch_masked() {
+                div { class: "frame-notch" }
+            }
+            div { class: "frame-status",
                 {status}
                 if lit {
-                    span { class: "lamp", "●" }
+                    span { class: "frame-lamp", "●" }
                 }
-                span { class: if mode == Mode::Insert { "mode ins" } else { "mode" }, "{mode.word()}" }
+                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
             if let Some(open) = asking {
-                div { class: "dim" }
-                div { class: "prompt",
+                div { class: "frame-dim" }
+                div { class: "frame-prompt",
                     {
                         let answers = (open.prompt.answers)(&open.line);
                         let count = answers.len();
@@ -98,21 +111,28 @@ pub fn FrameView() -> Element {
                         // The rows shown keep the chosen one among them.
                         let first = open.chosen.saturating_sub(SHOWN - 1);
                         rsx! {
-                            div { class: "line",
-                                span { class: "question", "{open.prompt.question}" }
+                            div { class: "frame-line",
+                                span { class: "frame-question", "{open.prompt.question}" }
                                 span { "{open.line}" }
-                                span { class: "caret" }
+                                span { class: "frame-caret" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
                                 if count > 0 && !open.prompt.completes_last_word {
-                                    span { class: "count", "{at}/{count}" }
+                                    span { class: "frame-count", "{at}/{count}" }
                                 }
                             }
-                            for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
-                                div { class: if index == open.chosen { "answer chosen" } else { "answer" },
-                                    span { class: "text", "{answer.text}" }
-                                    span { class: "word", "{answer.word}" }
-                                    span { class: "keys", "{answer.keys}" }
+                            if answers.iter().any(|answer| matches!(answer.shape, Shape::Place { .. } | Shape::Found { .. })) {
+                                {places(&answers, first, open.chosen)}
+                            } else {
+                                for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
+                                    div { class: if index == open.chosen { "frame-answer frame-chosen" } else { "frame-answer" },
+                                        span { class: "frame-text", {marked(&answer.text, &answer.marks)} }
+                                        if let Shape::Given(given) = &answer.shape {
+                                            span { class: "frame-given", "{given}" }
+                                        }
+                                        span { class: "frame-word", "{answer.word}" }
+                                        span { class: "frame-keys", "{answer.keys}" }
+                                    }
                                 }
                             }
                         }
@@ -126,9 +146,133 @@ pub fn FrameView() -> Element {
 /// How many answers the prompt shows at once, as rho-gui does.
 const SHOWN: usize = 8;
 
+/// `Places`' rows, as rho-gui drew them: each place's name, detail and
+/// word in a column every shown place shares, so they line up; a column
+/// no place in the first rows fills takes no room. Words found in a
+/// message or note take a row of two lines, its place over its line.
+/// A row is a grid row: its background is one cell across it, under its
+/// own cells.
+fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
+    let has = |column: fn(&Answer) -> bool| {
+        answers
+            .iter()
+            .filter(|answer| matches!(answer.shape, Shape::Place { .. }))
+            .take(SHOWN)
+            .any(column)
+    };
+    let detail =
+        has(|answer| matches!(&answer.shape, Shape::Place { detail, .. } if !detail.is_empty()));
+    let word = has(|answer| !answer.word.is_empty());
+    let mut columns = vec!["minmax(0, max-content)"];
+    let detail_column = detail.then(|| {
+        columns.push("auto");
+        columns.len()
+    });
+    let word_column = word.then(|| {
+        columns.push("auto");
+        columns.len()
+    });
+    columns.push("1fr");
+    let keys_column = columns.len();
+    let style = format!("grid-template-columns: {};", columns.join(" "));
+    rsx! {
+        div { class: "frame-places", style,
+            for (row, (index, answer)) in answers.iter().enumerate().skip(first).take(SHOWN).enumerate() {
+                {place_row(answer, row + 1, index == chosen, detail_column, word_column, keys_column)}
+            }
+        }
+    }
+}
+
+fn place_row(
+    answer: &Answer,
+    row: usize,
+    chosen: bool,
+    detail_column: Option<usize>,
+    word_column: Option<usize>,
+    keys_column: usize,
+) -> Element {
+    let at = |column: usize| format!("grid-row: {row}; grid-column: {column};");
+    let back = format!("grid-row: {row}; grid-column: 1 / -1;");
+    let class = if chosen {
+        "frame-back frame-chosen"
+    } else {
+        "frame-back"
+    };
+    match &answer.shape {
+        Shape::Found { line, line_marks } => rsx! {
+            div { class, style: back }
+            div { class: "frame-found", style: "grid-row: {row}; grid-column: 1 / -1;",
+                div { class: "frame-text", {marked(&answer.text, &answer.marks)} }
+                div { class: "frame-found-line", {marked(line, line_marks)} }
+            }
+        },
+        Shape::Place {
+            detail,
+            detail_marks,
+            word_marks,
+            waits,
+        } => rsx! {
+            div { class, style: back }
+            div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
+            if let Some(column) = detail_column {
+                div { class: if *waits { "frame-detail frame-waits" } else { "frame-detail" }, style: at(column),
+                    {marked(detail, detail_marks)}
+                }
+            }
+            if let Some(column) = word_column {
+                div { class: "frame-word", style: at(column), {marked(&answer.word, word_marks)} }
+            }
+            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+        },
+        Shape::Row | Shape::Given(_) => rsx! {
+            div { class, style: back }
+            div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
+            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+        },
+    }
+}
+
+/// `text` with the bytes in `marks` drawn `marked`: the letters the typed
+/// words matched. Marks are display ranges on character boundaries; one
+/// past the end is cut.
+fn marked(text: &str, marks: &[Range<usize>]) -> Element {
+    let mut parts: Vec<(bool, &str)> = Vec::new();
+    let mut at = 0;
+    for mark in marks {
+        let end = mark.end.min(text.len());
+        if mark.start < at
+            || mark.start >= end
+            || !text.is_char_boundary(mark.start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        if mark.start > at {
+            parts.push((false, &text[at..mark.start]));
+        }
+        parts.push((true, &text[mark.start..end]));
+        at = end;
+    }
+    if at < text.len() {
+        parts.push((false, &text[at..]));
+    }
+    rsx! {
+        for (is_mark, part) in parts {
+            if is_mark {
+                span { class: "frame-mark", "{part}" }
+            } else {
+                "{part}"
+            }
+        }
+    }
+}
+
 /// One kept screen: its hold on the frame, and the system's component.
+/// It gives the hold back when it leaves the document. `serial` is the
+/// hold's: a new hold for the same place is a new slot.
 #[component]
-fn ScreenSlot(address: Address) -> Element {
+fn ScreenSlot(address: Address, serial: u64) -> Element {
     let frame = use_frame();
     let held = address.clone();
     let here = use_context_provider(move || {
@@ -136,6 +280,7 @@ fn ScreenSlot(address: Address) -> Element {
             .here_of(&held)
             .expect("the frame makes a screen's hold when it opens the place")
     });
+    use_drop(move || here.drop_all());
     // In `NOR` the keys are the window's: whenever the screen in view
     // leaves `INS` (`escape`, or the screen itself after a send), the
     // focus goes back from what typed to the frame.
@@ -146,10 +291,10 @@ fn ScreenSlot(address: Address) -> Element {
     });
     let screen = frame.screen_of(&address);
     rsx! {
-        div { class: if here.shown() { "screen" } else { "screen hidden" },
+        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" },
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
-                None => rsx! { div { class: "gone", "nothing is at {address}" } },
+                None => rsx! { div { class: "frame-gone", "nothing is at {address}" } },
             }
         }
     }
@@ -164,5 +309,147 @@ pub fn Insets(address: Address) -> Element {
         for Inset in frame.insets(&address) {
             Inset { address: address.clone() }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use dioxus_native::prelude::*;
+
+    use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
+
+    /// A system whose places are empty screens.
+    struct Blank;
+
+    impl System for Blank {
+        fn kinds(&self) -> &'static [&'static str] {
+            &["blank"]
+        }
+
+        fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
+            Some(BlankScreen)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn BlankScreen(_: ScreenProps) -> Element {
+        rsx! { div {} }
+    }
+
+    fn window() -> Element {
+        use_frame_root(|| Start {
+            db: rho_db::RhoDb::in_memory(),
+            runtime: tokio::runtime::Handle::current(),
+            systems: vec![|_| Rc::new(Blank)],
+            hosts: Vec::new(),
+            first: Address::new("blank", "a"),
+            font: Font {
+                family: "Rho Font".to_owned(),
+                weight: 400,
+            },
+            theme: Theme::OkSolarP3,
+        });
+        rsx! { super::FrameView {} }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+    }
+
+    /// The window, drawn once, and its frame; in the runtime entered.
+    fn open() -> (VirtualDom, Frame) {
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        (dom, frame)
+    }
+
+    /// `close and deal` on a place the deal brings straight back: the
+    /// place closes and opens again in one tick, and its screen is drawn
+    /// with a hold on the frame that is still there.
+    #[test]
+    fn a_place_closed_and_opened_in_one_tick_draws_again() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let thread = Address::new("blank", "b");
+        dom.in_runtime(|| frame.open(thread.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            frame.close();
+            frame.open(thread.clone());
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            let here = frame.here_of(&thread).expect("the place is kept");
+            assert!(here.shown());
+        });
+    }
+
+    /// `show messages` lists what the echo line said, newest first, a line
+    /// each and the first of several, and typing narrows them; it keeps the
+    /// last hundred.
+    #[test]
+    fn show_messages_lists_the_echoes_newest_first() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        dom.in_scope(ScopeId::APP, || {
+            let listed = |line: &str| -> Vec<String> {
+                let asking = frame.asking().expect("show messages asks");
+                (asking.prompt.answers)(line)
+                    .into_iter()
+                    .map(|answer| answer.text)
+                    .collect()
+            };
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            assert_eq!(
+                frame.echo_line().as_deref(),
+                Some("show messages: nothing said yet")
+            );
+            frame.echo("lab away");
+            frame.echo("done: Flaky clock\nsecond line");
+            assert_eq!(frame.echo_line().as_deref(), Some("done: Flaky clock"));
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            assert_eq!(
+                listed(""),
+                [
+                    "done: Flaky clock",
+                    "lab away",
+                    "show messages: nothing said yet"
+                ]
+            );
+            assert_eq!(listed("LAB"), ["lab away"]);
+            for n in 0..150 {
+                frame.echo(format!("echo {n}"));
+            }
+            frame.run_named(crate::frame::SHOW_MESSAGES.name, None);
+            let all = listed("");
+            assert_eq!(all.len(), 100);
+            assert_eq!((all[0].as_str(), all[99].as_str()), ("echo 149", "echo 50"));
+        });
+    }
+
+    /// `toggle notch mask` takes the mask off the notch and puts it back,
+    /// saying which.
+    #[test]
+    fn the_notch_mask_toggles() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        dom.in_scope(ScopeId::APP, || {
+            assert!(frame.notch_masked());
+            frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
+            assert!(!frame.notch_masked());
+            assert_eq!(frame.echo_line().as_deref(), Some("notch mask off"));
+            frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
+            assert!(frame.notch_masked());
+            assert_eq!(frame.echo_line().as_deref(), Some("notch mask on"));
+        });
     }
 }

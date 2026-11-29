@@ -12,6 +12,7 @@
 //! mail is the chat system's: this one reads the `Signal<Mailbox>` it
 //! publishes, for what the work is called and what its mail said.
 
+mod accounts;
 mod asks;
 mod lines;
 mod model;
@@ -21,20 +22,20 @@ mod shell;
 mod steer;
 mod tools;
 mod transcript;
+mod visualization;
 mod worksets;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dioxus_native::prelude::*;
+pub use model::Model;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::UnixMs;
 use rho_agents_client::address::{AgentAddress, Part, Scope, ScopeAddress as _};
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
-use rho_gui_frame::{Address, Command, Frame, Found, ScreenProps, System};
-
-pub use model::Model;
+use rho_gui_frame::{Address, Command, Found, Frame, ScreenProps, System};
 
 /// Every command this system spells, for ranking against the others'.
 pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
@@ -155,6 +156,10 @@ impl System for Agents {
         })
     }
 
+    fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
+        self.title(&Scope::Agent(agent).address())
+    }
+
     fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
         self.model.streams(host, name, link)
     }
@@ -167,6 +172,7 @@ impl System for Agents {
         let mut commands = worksets::commands();
         commands.extend(shell::commands(frame, self.model));
         commands.extend(tools::commands(frame, self.model));
+        commands.push(accounts::command(frame, self.model));
         commands.extend(steer::commands(frame, self.model));
         commands.extend(asks::commands(frame, self.model));
         commands
@@ -180,13 +186,15 @@ impl System for Agents {
             address: worksets::address(),
             title: worksets::TITLE.to_owned(),
             description: String::new(),
+            thread: None,
             recency: 0,
             also: vec!["agents".to_owned()],
         }]
     }
 
     fn inset(&self, address: &Address) -> Option<Component<ScreenProps>> {
-        (address.kind() == rho_chat::ThreadId::KIND).then_some(asks::Waiting as Component<ScreenProps>)
+        (address.kind() == rho_chat::ThreadId::KIND)
+            .then_some(asks::Waiting as Component<ScreenProps>)
     }
 
     fn claims(&self, _: &rho_dealer::Marks, _: jiff::Timestamp) -> Vec<rho_dealer::Claim> {
@@ -227,3 +235,23 @@ pub(crate) fn clock(at: UnixMs) -> String {
 
 /// The screens' look, on the frame's design tokens.
 pub(crate) const CSS: &str = include_str!("agents.css");
+
+#[cfg(test)]
+mod tests {
+    use rho_chat::AgentRef;
+    use rho_dealer::Addressed as _;
+
+    use super::AgentAddress;
+
+    /// An agent's plain address is the one a thread names its
+    /// participants by, so a participant opens on its transcript.
+    #[test]
+    fn the_plain_form_is_the_participants_one() {
+        let agent =
+            rho_agent_types::AgentId::from_counter(7, &rho_agent_types::AgentIdDomain(7)).unwrap();
+        assert_eq!(
+            AgentAddress::transcript(agent).address(),
+            AgentRef(agent).address()
+        );
+    }
+}

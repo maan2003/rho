@@ -1,9 +1,6 @@
-# The comint-style shell surface for a host-owned shell: the model that
-# projects the agent host's structured executions into a multibuffer, its
-# styles, its pager, and the actions that belong to it. rho-shell is the
-# kernel; this is the screen. Without features it is the shell protocol
-# alone, for the host and the workset runtime; `client` adds the dialing
-# and the state fold, `ui` the gpui surface.
+# A host-owned shell as a client reaches it. rho-shell is the kernel.
+# Without features it is the shell protocol alone, for the host and the
+# workset runtime; `client` adds the dialing and the state fold.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -16,20 +13,6 @@ version.workspace = true
 # Dialing a shell and folding what its host says, without drawing.
 client = ["dep:anyhow", "dep:futures", "dep:rho-agent-hosts", "dep:tokio"]
 
-# The shells as the frame shows them: the surface and its keys.
-ui = [
-  "client",
-  "dep:editor",
-  "dep:gpui",
-  "dep:language",
-  "dep:multi_buffer",
-  "dep:rho-frame",
-  "dep:rho-terminal",
-  "dep:rho-window",
-  "dep:text",
-  "dep:theme",
-]
-
 [dependencies]
 bytes.workspace = true
 rho-agent-types.workspace = true
@@ -37,22 +20,8 @@ rho-rpc.workspace = true
 senax-encoder.workspace = true
 
 anyhow = { workspace = true, optional = true }
-editor = { path = "../../vendor/zed/crates/editor", default-features = false, features = [
-  "native",
-], optional = true }
 futures = { workspace = true, optional = true }
-gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = [
-  "wayland",
-], optional = true }
-language = { path = "../../vendor/zed/crates/language", optional = true }
-multi_buffer = { path = "../../vendor/zed/crates/multi_buffer", optional = true }
 rho-agent-hosts = { workspace = true, features = ["client"], optional = true }
-rho-frame = { workspace = true, optional = true }
-# Its colours are the terminal surface's.
-rho-terminal = { workspace = true, features = ["ui"], optional = true }
-rho-window = { workspace = true, optional = true }
-text = { path = "../../vendor/zed/crates/text", optional = true }
-theme = { path = "../../vendor/zed/crates/theme", optional = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
@@ -62,4 +31,4 @@ tokio = { workspace = true, features = [
 
 [dev-dependencies]
 # The tests exercise the client too.
-rho-shell-view = { path = ".", features = ["ui"] }
+rho-shell-view = { path = ".", features = ["client"] }

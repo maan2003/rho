@@ -29,12 +29,16 @@
 //! and whether the cursor is on it, so a move draws the two messages it
 //! changes and no other.
 
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
+use rho_agent_types::Address;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
+use rho_chat::git::GitAsks;
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
@@ -45,7 +49,7 @@ use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
     use_frame, use_here, use_screen,
 };
-use rho_gui_reading::{Quote, Reader, use_reader};
+use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing};
@@ -113,6 +117,30 @@ struct Writing {
 /// The page system's command that opens a web address.
 const OPEN_PAGE: &str = "open page";
 
+/// The agents system's command that opens the transcript at the step that
+/// wrote the message under the point.
+const OPEN_TRANSCRIPT: &str = "open transcript";
+
+/// Where the reader left each thread whose screen went, with how far the
+/// thread read when the user last had it in view (`chat.Thread.open`).
+/// The window's, not kept across a restart.
+#[derive(Clone, Copy)]
+pub(crate) struct Lefts(CopyValue<HashMap<ThreadId, (u64, Left)>>);
+
+impl Default for Lefts {
+    fn default() -> Self {
+        Self(CopyValue::new(HashMap::new()))
+    }
+}
+
+/// How far a thread read when the user last had it in view, and whether
+/// they still do.
+#[derive(Clone, Copy)]
+struct Viewed {
+    through: u64,
+    shown: bool,
+}
+
 /// The `thread:` screen.
 #[allow(non_snake_case)]
 pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
@@ -179,6 +207,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         });
     })));
     use_context_provider(|| reader);
+    let open_quotes = use_context_provider(|| OpenQuotes(Signal::new(HashSet::new()))).0;
+    use_hook(move || reader.enclose(QUOTE));
     // Writing, the point is not drawn among the messages.
     use_effect(move || reader.show(mode() != Mode::Insert));
     // The notes' one `Typing`; a window without notes writes no private
@@ -242,6 +272,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let shown = opened.as_ref()?.1.get(at)?;
         Some((shown.id?, excerpt(shown.text.split_whitespace())))
     };
+    // An agent wrote the message under the cursor, or rho said it for one.
+    let under_agent = move || {
+        let Some(at) = selected() else {
+            return false;
+        };
+        let opened = opened.peek();
+        opened
+            .as_ref()
+            .and_then(|(_, shown, _)| shown.get(at))
+            .is_some_and(|shown| matches!(shown.from, Address::Agent(_) | Address::System { .. }))
+    };
     let reply_privately = move || match (under(), typed_notes) {
         (Some((message, _)), Some(typing)) => {
             tail.open(frame, typing, mode, message, None);
@@ -269,6 +310,79 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             reader.to(shown.key.clone());
         }
     });
+    // `chat.Thread.open`: brought back into view after news, the thread
+    // opens at the draft; otherwise as the reader left it, even when its
+    // screen went in between.
+    let lefts = use_hook(move || frame.published::<Lefts>());
+    let mut viewed = use_signal(|| None::<Viewed>);
+    use_effect(move || {
+        let shown = here.shown();
+        let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
+            return;
+        };
+        let before = *viewed.peek();
+        if !shown {
+            if let Some(before) = before.filter(|before| before.shown) {
+                viewed.set(Some(Viewed {
+                    shown: false,
+                    ..before
+                }));
+            }
+            return;
+        }
+        viewed.set(Some(Viewed {
+            through,
+            shown: true,
+        }));
+        // A line to land on comes first.
+        if here.at.peek().is_some() {
+            return;
+        }
+        let left = || lefts.and_then(|lefts| lefts.0.peek().get(&id).cloned());
+        match before {
+            None => {
+                if let Some((seen, left)) = left()
+                    && seen == through
+                {
+                    reader.back(left);
+                }
+            }
+            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(_) => {}
+        }
+    });
+    use_drop(move || {
+        if let (Some(mut lefts), Some(viewed)) = (lefts, *viewed.peek()) {
+            lefts.0.write().insert(id, (viewed.through, reader.left()));
+        }
+    });
+    // `enter` in a message (`chat.Thread` keys): a link under the point
+    // opens as a page; a quote opens whole, or folds again; elsewhere in
+    // a message an agent wrote, the work that wrote it opens. Whether
+    // anything opened.
+    let open_under = move || -> bool {
+        if reader.point().is_some()
+            && let Some(link) = reader.link()
+        {
+            frame.run_named(OPEN_PAGE, Some(link));
+            return true;
+        }
+        if let (Some(key), Some(index)) = (reader.point(), reader.enclosing(QUOTE)) {
+            let quote = (key.clone(), index);
+            let mut open_quotes = open_quotes;
+            let mut open = open_quotes.write();
+            if !open.remove(&quote) {
+                open.insert(quote);
+            }
+            reader.to_enclosed(key, QUOTE, index);
+            return true;
+        }
+        if under_agent() {
+            frame.run_named(OPEN_TRANSCRIPT, None);
+            return true;
+        }
+        false
+    };
     let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
@@ -331,19 +445,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 false => Keyed::Passed,
             };
         }
+        // The reader first: a key it waits on, such as the letter after
+        // `f`, is its own even when it is `i` or `a`.
+        if reader.key(key) == Keyed::Handled {
+            return Keyed::Handled;
+        }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
             Key::Named(NamedKey::Enter) => {
-                // A link under the point opens as a page; elsewhere `enter`
-                // writes in the draft.
-                if reader.point().is_some()
-                    && let Some(link) = reader.link()
-                {
-                    frame.run_named(OPEN_PAGE, Some(link));
+                // Anywhere nothing opens, `enter` writes in the draft.
+                if open_under() {
                     return Keyed::Handled;
                 }
             }
-            _ => return reader.key(key),
+            _ => return Keyed::Passed,
         }
         reader.leave();
         mode.set(Mode::Insert);
@@ -381,6 +496,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .and_then(|(_, shown, _)| shown.get(at).and_then(|shown| shown.id))
                     .map(|message| message.address())
             })
+            .selecting(move || reader.extending())
             .draft(move || {
                 Some(mailbox.peek().draft(id).to_owned()).filter(|draft| !draft.is_empty())
             })
@@ -453,6 +569,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.scroller(event.data());
                     scroller.set(Some(event.data()));
                 },
+                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
                     // The draft above the mail, newest first, as rho-gui
                     // reads a thread; what other systems show in the
@@ -489,8 +606,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
 /// what its card is an exception for, `approve push` or a stop, in the
-/// attention colour; and what its work is doing, `working` or `stopped by
-/// you`.
+/// attention colour; and the page's own: a push or fetch that waits in
+/// it, muted or not, in the attention colour, or else what its work is
+/// doing, `working` or `stopped by you`.
 fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'static str)> {
     let address = id.address();
     let mut markers = Vec::new();
@@ -509,10 +627,27 @@ fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'stat
         Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
         _ => {}
     }
-    if let Some(work) = mailbox.chat(id.host).and_then(|chat| chat.work(id.message))
-        && markers.iter().all(|(marker, _)| marker != work.words())
+    // The page's own marker, muted or not: a request that waits in it, or
+    // else what its work is doing.
+    let asking = frame
+        .published::<Signal<GitAsks>>()
+        .zip(frame.published::<Signal<AgentMap>>())
+        .and_then(|(asks, map)| {
+            let asks = asks.read();
+            let waiting = asks.waiting_in(&map.read(), mailbox, id);
+            waiting.first().map(|(_, waiting)| waiting.action())
+        });
+    let page = match asking {
+        Some(action) => Some((format!("approve {action}"), "attention")),
+        None => mailbox
+            .chat(id.host)
+            .and_then(|chat| chat.work(id.message))
+            .map(|work| (work.words().to_owned(), "quiet")),
+    };
+    if let Some(page) = page
+        && markers.iter().all(|(marker, _)| *marker != page.0)
     {
-        markers.push((work.words().to_owned(), "quiet"));
+        markers.push(page);
     }
     markers
 }
@@ -526,6 +661,7 @@ fn MessageView(
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
     let reader = use_context::<Reader>();
+    let here = use_here();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
     let mut slow = use_signal(|| false);
@@ -548,8 +684,11 @@ fn MessageView(
     });
     let mut class = String::from("message");
     for (on, word) in [
-        (shown.mine, " mine"),
-        (shown.system, " system"),
+        (shown.from == Address::User, " mine"),
+        (
+            matches!(shown.from, Address::System { .. } | Address::StartFailed),
+            " system",
+        ),
         (selected, " selected"),
         (sending && slow(), " slow"),
         (strip(), " has-strip"),
@@ -563,8 +702,11 @@ fn MessageView(
         div {
             class,
             onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
+            // Its words drawn again, such as a quote opened: the point
+            // and the matches go on the text as it is now.
+            onresize: move |_| reader.redraw(),
             if let Some(voice) = &shown.voice {
-                div { class: "voice", "{voice}" }
+                div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
             div {
                 class: if strip() { "words strip" } else { "words" },
@@ -577,7 +719,7 @@ fn MessageView(
                         strip.set(true);
                     }
                 },
-                Words { text: shown.text.clone() }
+                Words { text: shown.text.clone(), region: shown.key.clone() }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -616,15 +758,81 @@ fn MessageView(
 /// and each `html` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
-fn Words(text: String) -> Element {
+fn Words(text: String, region: String) -> Element {
     let parts = render_message(&text).parts;
+    let OpenQuotes(open) = use_context::<OpenQuotes>();
+    let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
+    // Each part opens its quotes by their place in the whole message.
+    let mut quotes = 0;
+    let parts: Vec<Part> = parts
+        .into_iter()
+        .map(|part| match part {
+            Part::Html(html) => {
+                let (html, count) = open_quotes(&html, quotes, |index| {
+                    open.read().contains(&(region.clone(), index))
+                });
+                quotes += count;
+                Part::Html(html)
+            }
+            island => island,
+        })
+        .collect();
     rsx! {
         for part in parts {
             match part {
-                Part::Html(html) => rsx! { div { class: "part rho-message", dangerous_inner_html: html } },
+                Part::Html(html) => rsx! {
+                    div { class: "part rho-message", onmousedown: point.clone(), dangerous_inner_html: html }
+                },
                 Part::Island(block) => rsx! { Mock { block } },
             }
         }
+    }
+}
+
+/// The quotes the user opened, each by its message's key and its place
+/// among that message's quotes (`rho-gui`'s `expanded.quotes`).
+#[derive(Clone, Copy)]
+struct OpenQuotes(Signal<HashSet<(String, usize)>>);
+
+/// The element a folded quote and its whole form sit in
+/// (`rho_gui_content`); the class `open` shows the whole quote.
+const QUOTE: &str = "rho-quote";
+
+/// `html` with each quote opened that `is_open` says, counting the quotes
+/// from `first`; and how many quotes it has.
+fn open_quotes(html: &str, first: usize, is_open: impl Fn(usize) -> bool) -> (String, usize) {
+    let folded = format!(r#"<div class="{QUOTE}">"#);
+    let opened = format!(r#"<div class="{QUOTE} open">"#);
+    let mut out = String::with_capacity(html.len());
+    let mut count = 0;
+    let mut rest = html;
+    while let Some(at) = rest.find(&folded) {
+        out.push_str(&rest[..at]);
+        out.push_str(match is_open(first + count) {
+            true => &opened,
+            false => &folded,
+        });
+        count += 1;
+        rest = &rest[at + folded.len()..];
+    }
+    out.push_str(rest);
+    (out, count)
+}
+
+/// A press of the main button on a message's words puts the point on
+/// the letter under it, in `NOR`.
+fn point_at(
+    reader: Reader,
+    mut mode: Signal<Mode>,
+    region: String,
+) -> impl FnMut(Event<MouseData>) + Clone {
+    move |event: Event<MouseData>| {
+        if event.trigger_button() != Some(dioxus_html::input_data::MouseButton::Primary) {
+            return;
+        }
+        let at = event.client_coordinates();
+        mode.set(Mode::Normal);
+        reader.click(region.clone(), at.x as f32, at.y as f32);
     }
 }
 
@@ -742,5 +950,22 @@ fn when(at_ms: i64) -> String {
     match at.date() == now.date() {
         true => at.strftime("%H:%M").to_string(),
         false => at.strftime("%a %-d %b %H:%M").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quote_opens_by_its_place_in_the_whole_message() {
+        let html = r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote">2</div>"#;
+        // This part's quotes are the message's third and fourth.
+        let (opened, count) = open_quotes(html, 2, |index| index == 3);
+        assert_eq!(count, 2);
+        assert_eq!(
+            opened,
+            r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
+        );
     }
 }

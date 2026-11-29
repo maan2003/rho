@@ -247,6 +247,37 @@ fn text_directly_in_a_multicol_is_laid_out_in_columns() {
 }
 
 #[test]
+fn a_br_at_the_end_starts_no_line_to_balance() {
+    // Four 20px lines, each ended by a `<br>`, balance into two columns of
+    // two lines: the last `<br>` starts no fifth line.
+    let line = "<span style='display: inline-block; vertical-align: top; width: 100px; \
+                height: 20px'></span><br>";
+    let body = format!(
+        "<div id=mc style='columns: 2; column-gap: 20px; line-height: 20px; font-size: 10px'>\
+         {}</div>",
+        line.repeat(4)
+    );
+    let doc = doc_with("", &body, false);
+    assert_eq!(rect(&doc, "#mc").3, 40.0);
+}
+
+#[test]
+fn a_spanner_in_a_content_sized_multicol_sits_between_rows_of_columns() {
+    // The 80px block balances into a row of two 40px columns, the spanner goes
+    // across below it, and the 40px block after it balances into a row of
+    // two 20px columns below that.
+    let body = "<div id=mc style='width: 420px; columns: 2; column-gap: 20px'>\
+                <div id=before style='height: 80px'></div>\
+                <div id=spanner style='column-span: all; height: 30px'></div>\
+                <div id=after style='height: 40px'></div></div>";
+    let doc = doc_with("", body, false);
+    assert_eq!(rect(&doc, "#mc").3, 40.0 + 30.0 + 20.0);
+    assert_eq!(rect(&doc, "#spanner"), (0.0, 50.0, 420.0, 30.0));
+    // In both columns of the second row.
+    assert_eq!(rect(&doc, "#after"), (0.0, 80.0, 420.0, 20.0));
+}
+
+#[test]
 fn balancing_cuts_a_plain_block_but_not_a_scroll_container() {
     // An 80px empty block balances into two columns of 40px; an 80px scroll
     // container cannot be cut, so the columns are as tall as it is.
