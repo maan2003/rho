@@ -60,7 +60,6 @@ use rho_gui_frame::{
 };
 use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
-use url::Url;
 
 use crate::view::{self, Shown, Standing, Tangent};
 use crate::{deliver, use_mailbox};
@@ -152,33 +151,6 @@ struct Tail {
 struct Writing {
     note: NoteId,
     editor: TextEditor,
-}
-
-/// The page system's command that opens a web address.
-const OPEN_PAGE: &str = "open page";
-
-/// Opens a message's link, on `enter` or a click (`browser.Page.open`):
-/// an http or https address as a page, through the page system's `open
-/// page`; anything else says that nothing opens it. Nothing leaves rho
-/// for the system's browser or mail client.
-pub fn open_link(frame: Frame, href: &str) {
-    match web_address(href) {
-        Ok(url) => frame.run_named(OPEN_PAGE, Some(url.into())),
-        Err(refused) => frame.echo(refused),
-    }
-}
-
-/// The web address a link's `href` goes to, or what to say instead. An
-/// `href` is a whole URL, not words typed at `open page`: `mailto:a@b.c`
-/// is no address at `b.c`.
-fn web_address(href: &str) -> Result<Url, String> {
-    match Url::parse(href) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url),
-        // The message's link went somewhere that could run or read, and
-        // rendering dropped it.
-        _ if href.is_empty() => Err("nothing opens this link".to_owned()),
-        _ => Err(format!("nothing opens {href}")),
-    }
 }
 
 /// The agents system's command that opens the transcript at the step that
@@ -635,7 +607,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         match what_opens() {
             Some(Opens::Reply) => return reply_privately(),
             Some(Opens::Tangent(tangent)) => frame.open(tangent.address()),
-            Some(Opens::Page(link)) => open_link(frame, &link),
+            Some(Opens::Page(link)) => rho_gui_frame::open_link(frame, &link),
             Some(Opens::Quote(key, index)) => {
                 let quote = (key.clone(), index);
                 let mut open_quotes = open_quotes;
@@ -1535,31 +1507,5 @@ mod tests {
         assert_eq!(snoozed(snooze(&at(29, 9, 59)), &now), None);
         assert_eq!(snoozed(snooze(&now), &now), None);
         assert_eq!(snoozed(None, &now), None);
-    }
-
-    #[test]
-    fn a_link_opens_only_a_web_address_and_says_so_otherwise() {
-        let opens = |href: &str| web_address(href).map(String::from);
-        assert_eq!(
-            opens("https://github.com/o/r/pull/1#x"),
-            Ok("https://github.com/o/r/pull/1#x".to_owned())
-        );
-        assert_eq!(
-            opens("HTTP://Example.com"),
-            Ok("http://example.com/".to_owned())
-        );
-        // `open page` would read these as typed words: a host `b.c` with a
-        // user `mailto`, a host `tel` on port 123, a host `github.com`.
-        assert_eq!(
-            opens("mailto:a@b.c"),
-            Err("nothing opens mailto:a@b.c".to_owned())
-        );
-        assert_eq!(opens("tel:123"), Err("nothing opens tel:123".to_owned()));
-        assert_eq!(
-            opens("github.com/o/r"),
-            Err("nothing opens github.com/o/r".to_owned())
-        );
-        assert_eq!(opens("#fn-1"), Err("nothing opens #fn-1".to_owned()));
-        assert_eq!(opens(""), Err("nothing opens this link".to_owned()));
     }
 }

@@ -1005,3 +1005,61 @@ fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
     nor.press("](");
     assert_eq!(nor.selected(), (6, 6), "no pair: it stays");
 }
+
+#[test]
+fn shift_x_takes_the_line_then_the_next_a_line_a_press() {
+    let mut nor = nor("ab\ncd\nef").at(1, 1);
+    nor.press("X");
+    assert_eq!(nor.selected(), (0, 2), "the line with its break");
+    nor.press("2X");
+    assert_eq!(nor.selected(), (0, 5), "one more line, the count aside");
+}
+
+#[test]
+fn shift_d_y_and_s_take_to_the_line_end_copy_lines_and_write_over_them() {
+    let (nor, clipboard) = with_clipboard("ab cd\nef\ngh");
+    let mut nor = nor.at(1, 1);
+    nor.press("D");
+    assert_eq!(nor.text(), "a\nef\ngh");
+    assert_eq!(nor.selected(), (0, 0), "back off the break");
+    nor.press("j");
+    nor.press("2D");
+    assert_eq!(
+        nor.text(),
+        "a\n",
+        "this line and the next, the last break kept"
+    );
+    assert_eq!(*clipboard.0.lock().unwrap(), ["b cd", "ef\ngh"]);
+
+    let (nor, clipboard) = with_clipboard("ab\ncd\nef");
+    let mut nor = nor.at(1, 1);
+    nor.press("Y");
+    nor.press("2Y");
+    nor.press("G");
+    nor.press("Y");
+    assert_eq!(*clipboard.0.lock().unwrap(), ["ab\n", "ab\ncd\n", "ef"]);
+    assert_eq!(nor.text(), "ab\ncd\nef", "Y writes nothing");
+
+    let (nor, clipboard) = with_clipboard("  ab cd\nef");
+    let mut nor = nor.at(3, 5);
+    assert_eq!(nor.press("S"), NormalKey::Insert);
+    assert_eq!(nor.text(), "  \nef", "the indent stays");
+    assert_eq!(nor.core.editor.caret(), 2);
+    assert_eq!(*clipboard.0.lock().unwrap(), ["ab cd"]);
+}
+
+#[test]
+fn g_x_finds_the_web_address_under_the_point_without_the_stops_after() {
+    let text = "see https://a.b/c). and (https://w.org/X_(y)), http://";
+    let at = |s: &str| text.find(s).unwrap();
+    assert_eq!(link_at(text, at("a.b")), Some("https://a.b/c"));
+    assert_eq!(link_at(text, at("see")), None, "before it");
+    assert_eq!(
+        link_at(text, at("w.org")),
+        Some("https://w.org/X_(y)"),
+        "its own brackets stay"
+    );
+    assert_eq!(link_at(text, at("(https")), None, "the bracket before it");
+    assert_eq!(link_at(text, text.len() - 2), None, "a scheme alone");
+    assert_eq!(link_at("é https://x.y", 3), Some("https://x.y"));
+}

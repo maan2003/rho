@@ -338,7 +338,7 @@ impl TextEditor {
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
-        if let Some(answer) = self.search_key(key) {
+        if let Some(answer) = self.search_key(key).or_else(|| self.link_key(key)) {
             return answer;
         }
         let core = self.core.read().clone();
@@ -370,6 +370,32 @@ impl TextEditor {
         };
         self.after_change(&core, response.text_changed);
         response.handled
+    }
+
+    /// `g x`: opens the web address under the point as a page, as
+    /// rho-gui's `g x` opened it (`browser.Page.open`). `None` for any
+    /// other key.
+    fn link_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
+        if key.key() != Key::Character("x".into())
+            || key
+                .modifiers()
+                .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+        {
+            return None;
+        }
+        let frame = (*self.frame.peek())?;
+        let link = {
+            let core = self.core.read().clone();
+            let mut core = core.borrow_mut();
+            if !core.keys.take_goto() {
+                return None;
+            }
+            core.link_at_head()
+        };
+        if let Some(link) = link {
+            rho_gui_frame::open_link(frame, &link);
+        }
+        Some(NormalKey::Handled)
     }
 
     /// `/` and `?` ask what to find, selecting the match as it is typed;

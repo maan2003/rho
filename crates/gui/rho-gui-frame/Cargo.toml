@@ -34,3 +34,5 @@ rho-rpc.workspace = true
 senax-encoder.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# A link opens only as a web address.
+url.workspace = true
