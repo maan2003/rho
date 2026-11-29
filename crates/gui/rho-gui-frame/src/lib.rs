@@ -74,7 +74,7 @@ pub use screen::{
     Behaviour, CardHere, Here, ScreenProps, use_here, use_screen, use_shown_effect, use_shown_memo,
 };
 pub use system::{
-    Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
+    Finds, Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
 };
 pub use theme::Theme;
 pub use view::{CSS, FrameView, Insets};

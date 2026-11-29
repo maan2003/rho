@@ -416,23 +416,25 @@ mod tests {
             }
         }
 
-        fn find(&self) -> Vec<Rc<crate::Found>> {
-            [
-                ("clock", "Flaky clock test", "tide"),
-                ("bare", "Bare room", ""),
-            ]
-            .into_iter()
-            .map(|(key, title, description)| {
-                Rc::new(crate::Found {
-                    address: Address::new("blank", key),
-                    title: title.to_owned(),
-                    description: description.to_owned(),
-                    thread: None,
-                    recency: 0,
-                    also: Vec::new(),
+        fn find(&self) -> crate::Finds {
+            crate::Finds::Every(
+                [
+                    ("clock", "Flaky clock test", "tide"),
+                    ("bare", "Bare room", ""),
+                ]
+                .into_iter()
+                .map(|(key, title, description)| {
+                    Rc::new(crate::Found {
+                        address: Address::new("blank", key),
+                        title: title.to_owned(),
+                        description: description.to_owned(),
+                        thread: None,
+                        recency: 0,
+                        also: Vec::new(),
+                    })
                 })
-            })
-            .collect()
+                .collect(),
+            )
         }
 
         /// `stop blank` acts on any blank but `blank:bare`.

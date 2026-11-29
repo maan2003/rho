@@ -1,8 +1,9 @@
 //! `space f`: `Places` (`window.Places`), every place by name and the
 //! words remembered in messages and notes, as rho-gui listed them. The
-//! systems list their places ([`System::find`]); the frame joins them
-//! with the cards that wait and the places the user visited, and ranks
-//! them with [`rho_places::places::Listing`]. Words in messages and notes
+//! systems list their places ([`System::find`](crate::System::find)); the
+//! frame joins them with the cards that wait and the places the user
+//! visited in one [`rho_places::places::Listing`], kept from one opening to
+//! the next, and ranks them with it. Words in messages and notes
 //! are searched on a thread of their own while the names show at once;
 //! their rows come in under the names.
 
@@ -17,19 +18,18 @@ use dioxus_native::prelude::*;
 use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::ThreadWork;
-use rho_dealer::Card;
-use rho_dealer::rank::CardKind;
-use rho_places::places::{Choice, LISTED, Listing, Matched, Place, PlaceState};
+use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
+use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Waits};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
-use crate::system::{Found, FoundText, Project, System};
+use crate::system::{Found, FoundText, Project};
 use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt};
 
 /// What `Places` holds while it is open.
 struct Open {
-    listing: Listing,
+    listing: Rc<RefCell<Listing>>,
     /// Only the places in this project, when choosing one narrowed it.
     scope: Option<Address>,
     /// The rows for the line last asked, which every render asks again.
@@ -52,9 +52,19 @@ impl Frame {
 
     /// `Places`, or with `scope` only the places in that project.
     fn places_in(&self, scope: Option<Project>) {
-        let places = place_rows(*self, scope.as_ref());
-        let mut listing = self.with_folds(|folds| Listing::new(places, folds));
-        listing.desk = self.here().is_some_and(|here| here.kind() == DESK);
+        let listing = listed(*self);
+        let listing = match &scope {
+            None => listing,
+            Some(project) => {
+                let within = listing.borrow().within(|place| {
+                    place.found.address != project.address
+                        && self
+                            .project_of(&place.found.address)
+                            .is_some_and(|of| of.address == project.address)
+                });
+                Rc::new(RefCell::new(within))
+            }
+        };
         let question = match &scope {
             Some(project) => format!("places · {}:", project.name),
             None => "places:".to_owned(),
@@ -82,17 +92,17 @@ impl Frame {
                     if let Some(searching) = open.searching.take() {
                         searching.store(true, Ordering::Relaxed);
                     }
-                    match index.and_then(|index| open.listing.choices.get(index)) {
-                        Some(Choice::Place(place)) => {
-                            let address = place.found.address.clone();
-                            drop(open);
-                            frame.choose_place(address);
-                        }
-                        Some(Choice::Words(found)) => {
-                            let found = found.clone();
-                            drop(open);
-                            frame.open_found(found);
-                        }
+                    let listing = open.listing.borrow();
+                    let chosen = match index.and_then(|index| listing.choice(index)) {
+                        Some(Choice::Place(place)) => Some(Ok(place.found.address.clone())),
+                        Some(Choice::Words(found)) => Some(Err(found.clone())),
+                        None => None,
+                    };
+                    drop(listing);
+                    drop(open);
+                    match chosen {
+                        Some(Ok(address)) => frame.choose_place(address),
+                        Some(Err(found)) => frame.open_found(found),
                         None if line.trim().is_empty() => {}
                         None => frame.echo("no match"),
                     }
@@ -129,6 +139,16 @@ impl Frame {
         }
     }
 
+    /// Every place `Places` lists now, as the systems list them and the
+    /// user visited them.
+    pub fn listed(&self) -> Vec<Rc<Found>> {
+        listed(*self)
+            .borrow()
+            .places()
+            .map(|place| place.found.clone())
+            .collect()
+    }
+
     /// The project `address` is in, by the system that holds it.
     pub fn project_of(&self, address: &Address) -> Option<Project> {
         self.system_of(address)?.project(address)
@@ -143,10 +163,12 @@ impl Open {
             return answers.clone();
         }
         let rows = self.rank(line);
+        let listing = self.listing.borrow();
         let answers: Vec<Answer> = rows
             .iter()
-            .map(|row| answer(&self.listing.choices[row.index], row))
+            .filter_map(|row| Some(answer(listing.choice(row.index)?, row)))
             .collect();
+        drop(listing);
         self.answered = Some((line.to_owned(), answers.clone()));
         answers
     }
@@ -154,18 +176,19 @@ impl Open {
     /// The rows for `line`: the places by name, and under them the words
     /// found for it, once they are.
     fn rank(&mut self, line: &str) -> Vec<Matched> {
-        self.listing.clear_text();
+        let mut listing = self.listing.borrow_mut();
+        listing.clear_text();
         let mut rows = match self.named.take() {
             Some((asked, rows)) if asked == line => rows,
             _ => {
                 let folded = line.trim().to_lowercase();
-                self.listing.rank_query(&TextQuery::parse(&folded))
+                listing.rank_query(&TextQuery::parse(&folded))
             }
         };
         if let Some((asked, found)) = &self.found
             && asked == line
         {
-            self.listing.append_text(&mut rows, found.clone());
+            listing.append_text(&mut rows, found.clone());
         }
         rows
     }
@@ -175,19 +198,19 @@ impl Open {
 /// words after a command that acts on a place name the place it acts on
 /// (`stop agent clock`). Each line is answered once.
 pub(crate) fn find_place(frame: Frame) -> impl Fn(&str) -> Option<Resolved> {
-    let places = place_rows(frame, None);
-    let listing = frame.with_folds(|folds| Listing::new(places, folds));
+    let listing = listed(frame);
     let found = RefCell::new(HashMap::<String, Option<Resolved>>::new());
     move |words| {
         if let Some(place) = found.borrow().get(words) {
             return place.clone();
         }
         let query = words.trim().to_lowercase();
+        let listing = listing.borrow();
         let place = listing
             .rank_query(&TextQuery::parse(&query))
             .into_iter()
             .next()
-            .and_then(|row| match &listing.choices[row.index] {
+            .and_then(|row| match listing.choice(row.index)? {
                 Choice::Place(place) => Some(Resolved {
                     address: place.found.address.clone(),
                     name: match place.found.description.is_empty() {
@@ -218,9 +241,13 @@ fn search(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
         if !query.wants_text() {
             return;
         }
-        held.listing.clear_text();
-        let rows = held.listing.rank_query(&query);
-        let slots = LISTED - held.listing.text_position(&rows);
+        let (rows, slots) = {
+            let mut listing = held.listing.borrow_mut();
+            listing.clear_text();
+            let rows = listing.rank_query(&query);
+            let slots = LISTED - listing.text_position(&rows);
+            (rows, slots)
+        };
         held.named = Some((line.to_owned(), rows));
         let mut batch = TextSearch::new(folded.clone(), slots);
         if slots != 0 {
@@ -288,7 +315,7 @@ fn describe(
 }
 
 /// A row of `Places` as the prompt draws it; its key is its choice.
-fn answer(choice: &Choice, row: &Matched) -> Answer {
+fn answer(choice: Choice<'_>, row: &Matched) -> Answer {
     let [name, detail, beside] = choice.fields();
     let [name_marks, detail_marks, beside_marks] = row.marks.clone();
     let shape = match choice {
@@ -314,136 +341,163 @@ fn answer(choice: &Choice, row: &Matched) -> Answer {
     }
 }
 
-/// Every place `Places` lists, or with `scope` only those in that
-/// project: what the systems list, what the user visited, and what waits,
-/// each with its card and its states. The desk is `tab`'s, and found by
-/// name like any place.
-fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
-    let desk = Address::new(DESK, "");
-    let in_scope = |address: &Address| {
-        *address != desk
-            && scope.is_none_or(|scope| {
-                *address != scope.address
-                    && frame
-                        .project_of(address)
-                        .is_some_and(|project| project.address == scope.address)
-            })
-    };
-    // Each row with the system it is from, which says what host it is on.
-    let mut found: Vec<(Rc<Found>, Option<Rc<dyn System>>)> = Vec::new();
-    for system in frame.systems() {
-        found.extend(
-            system
-                .find()
-                .into_iter()
-                .filter(|place| in_scope(&place.address))
-                .map(|place| (place, Some(system.clone()))),
-        );
+/// The frame's listing of every place, brought up to what the systems
+/// list and the window says now: what the systems list, what the user
+/// visited, and what waits, each with its card. Each system hands on only
+/// what moved, so only that is folded again. The desk is `tab`'s, and
+/// found by name like any place.
+fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
+    let kept = frame.kept_places();
+    let mut listing = kept.listing.borrow_mut();
+    let systems = frame.systems();
+    for (from, system) in systems.iter().enumerate() {
+        listing.list(from, system.find());
     }
     // A visited place stays reachable by name, whether or not its system
     // lists it: a transcript, a terminal or a sent idea; so does a place a
-    // card waits in.
+    // card waits in. The frame lists them after the systems.
+    let own = systems.len();
+    let desk = Address::new(DESK, "");
     let recent = frame.recent();
     let hand = frame
         .published::<Dealt>()
         .map(|Dealt(hand)| hand.read().clone())
         .unwrap_or_default();
-    let mut more = Vec::new();
+    let mut more = vec![named(
+        desk.clone(),
+        frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
+        String::new(),
+    )];
+    let mut known = HashSet::from([&desk]);
+    for address in &recent {
+        if !listing.lists(address, own)
+            && known.insert(address)
+            && let Some(title) = frame.title(address)
+        {
+            more.push(named(address.clone(), title, String::new()));
+        }
+    }
+    for card in &hand.cards {
+        if !listing.lists(&card.address, own) && known.insert(&card.address) {
+            more.push(named(
+                card.address.clone(),
+                card.title.clone(),
+                card.context.clone(),
+            ));
+        }
+    }
+    listing.list(own, Finds::Every(more.into_iter().map(Rc::new).collect()));
+
+    let mut said: HashMap<Address, Said> = HashMap::new();
+    said.entry(desk).or_default().key = Some("tab");
+    for (visit, address) in recent.into_iter().enumerate() {
+        said.entry(address).or_default().visit = Some(visit);
+    }
+    for (rank, card) in hand.cards.iter().enumerate() {
+        said.entry(card.address.clone()).or_default().waits = Some(Waits {
+            rank,
+            card: card.clone(),
+        });
+    }
+    let here = frame.here();
+    if let Some(here) = &here {
+        said.entry(here.clone()).or_default().current = true;
+    }
     {
-        let mut known: HashSet<&Address> = found.iter().map(|(place, _)| &place.address).collect();
-        for address in &recent {
-            if in_scope(address)
-                && !known.contains(address)
-                && let Some(title) = frame.title(address)
-            {
-                known.insert(address);
-                more.push(named(address.clone(), title, String::new()));
-            }
+        let attention = frame.attention();
+        let marks = &attention.peek().marks;
+        let mut minded = kept.minded.borrow_mut();
+        minded.follow(marks);
+        let now = Timestamp::now();
+        for address in &minded.muted {
+            said.entry(address.clone()).or_default().muted = true;
         }
-        for card in &hand.cards {
-            if in_scope(&card.address) && known.insert(&card.address) {
-                more.push(named(
-                    card.address.clone(),
-                    card.title.clone(),
-                    card.context.clone(),
-                ));
+        for (address, until) in &minded.snoozed {
+            if now < *until {
+                said.entry(address.clone()).or_default().snoozed = true;
             }
         }
     }
-    if scope.is_none() {
-        more.insert(
-            0,
-            named(
-                desk.clone(),
-                frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
-                String::new(),
-            ),
-        );
-    }
-    found.extend(more.into_iter().map(|place| {
-        let system = frame.system_of(&place.address);
-        (Rc::new(place), system)
-    }));
-    let cards: HashMap<&Address, (usize, &Card)> = hand
-        .cards
-        .iter()
-        .enumerate()
-        .map(|(rank, card)| (&card.address, (rank, card)))
-        .collect();
-    let visits: HashMap<&Address, usize> = recent
-        .iter()
-        .enumerate()
-        .map(|(rank, address)| (address, rank))
-        .collect();
-    // Which host a place is on is asked only while one is away.
+    // A host away matters only to a place it says is at work, so it is
+    // asked of those only while a host is away.
     let away_hosts: Vec<HostView> = frame
         .hosts()
         .into_iter()
         .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
         .collect();
-    let here = frame.here();
-    let attention = frame.attention();
-    let attention = attention.peek();
-    let now = Timestamp::now();
-    // With nothing typed, waiting places keep the deal's own order, ahead
-    // of the rest in the order their systems gave them.
-    let mut waiting = Vec::new();
-    let mut rest = Vec::with_capacity(found.len());
-    for (found, system) in found {
-        let card = cards.get(&found.address).copied();
-        // A host away matters only to a place it says is at work.
-        let working = found.thread.as_ref().and_then(|thread| thread.work) == Some(ThreadWork::Working);
-        let away = (working && !away_hosts.is_empty())
-            .then(|| system?.host(&found.address))
-            .flatten()
-            .and_then(|host| away_hosts.iter().find(|view| view.id == host))
-            .map(|host| format!("{} away", host.name));
-        let facts = attention.marks.get(&found.address).facts();
-        let work = found.thread.as_ref().and_then(|thread| thread.work);
-        let states = states(
-            work,
-            card.map(|(_, card)| card),
-            away.is_some(),
-            facts.muted(),
-            facts.snooze().is_some_and(|snooze| now < snooze.until),
-        );
-        let place = Place {
-            key: (found.address == desk).then_some("tab"),
-            visit: visits.get(&found.address).copied(),
-            visited_ms: None,
-            current: here.as_ref() == Some(&found.address),
-            card: card.map(|(_, card)| card.clone()),
-            found,
-            states,
-            away,
-        };
-        match card {
-            Some((rank, _)) => waiting.push((rank, place)),
-            None => rest.push(place),
+    if !away_hosts.is_empty() {
+        for place in listing.places() {
+            let working = place.found.thread.as_ref().and_then(|thread| thread.work)
+                == Some(ThreadWork::Working);
+            if let Some(host) = working
+                .then(|| {
+                    frame
+                        .system_of(&place.found.address)?
+                        .host(&place.found.address)
+                })
+                .flatten()
+                .and_then(|host| away_hosts.iter().find(|view| view.id == host))
+            {
+                said.entry(place.found.address.clone()).or_default().away =
+                    Some(format!("{} away", host.name));
+            }
         }
     }
-    waiting.sort_by_key(|(rank, _)| *rank);
-    waiting.into_iter().map(|(_, place)| place).chain(rest).collect()
+    listing.desk = here.is_some_and(|here| here.kind() == DESK);
+    listing.say(said);
+    drop(listing);
+    kept.listing.clone()
+}
+
+/// What `Places` keeps from one opening to the next.
+#[derive(Default)]
+pub(crate) struct Kept {
+    listing: Rc<RefCell<Listing>>,
+    minded: RefCell<Minded>,
+}
+
+/// The places the user muted or snoozed, followed through the marks as
+/// they move.
+#[derive(Default)]
+struct Minded {
+    /// Where the marks stood when these were read; none before the first.
+    revision: Option<MarksRevision>,
+    muted: HashSet<Address>,
+    /// Until when each is snoozed.
+    snoozed: HashMap<Address, Timestamp>,
+}
+
+impl Minded {
+    /// Reads again what the user said of the nodes that moved since.
+    fn follow(&mut self, marks: &Marks) {
+        match self.revision.map(|revision| marks.moved_since(revision)) {
+            Some(Moved::Nodes(nodes)) => {
+                for node in nodes {
+                    self.read(node, marks.get(node));
+                }
+            }
+            Some(Moved::Everything) | None => {
+                self.muted.clear();
+                self.snoozed.clear();
+                for (node, held) in marks.nodes() {
+                    self.read(node, held);
+                }
+            }
+        }
+        self.revision = Some(marks.revision());
+    }
+
+    fn read(&mut self, node: &Address, held: &NodeMarks) {
+        let facts = held.facts();
+        match facts.muted() {
+            true => self.muted.insert(node.clone()),
+            false => self.muted.remove(node),
+        };
+        match facts.snooze() {
+            Some(snooze) => self.snoozed.insert(node.clone(), snooze.until),
+            None => self.snoozed.remove(node),
+        };
+    }
 }
 
 fn named(address: Address, title: String, description: String) -> Found {
@@ -455,31 +509,4 @@ fn named(address: Address, title: String, description: String) -> Found {
         recency: 0,
         also: Vec::new(),
     }
-}
-
-/// The states `Places` finds a place under (`working:`, `stopped:`,
-/// `muted:`, `snoozed:`): what its host last said its agents do, unless
-/// that host is away, what the deal holds of it, and what the user said
-/// about it.
-fn states(
-    work: Option<ThreadWork>,
-    card: Option<&Card>,
-    away: bool,
-    muted: bool,
-    snoozed: bool,
-) -> Vec<PlaceState> {
-    let stopped = work == Some(ThreadWork::StoppedByYou)
-        || card.is_some_and(|card| matches!(card.kind, CardKind::Stop(_)));
-    [
-        (
-            PlaceState::Working,
-            work == Some(ThreadWork::Working) && !away,
-        ),
-        (PlaceState::Stopped, stopped),
-        (PlaceState::Muted, muted),
-        (PlaceState::Snoozed, snoozed),
-    ]
-    .into_iter()
-    .filter_map(|(state, holds)| holds.then_some(state))
-    .collect()
 }
