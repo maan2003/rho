@@ -25,7 +25,7 @@ use clap::{Parser, Subcommand};
 use dioxus_native::prelude::*;
 use dioxus_native::winit::event::WindowEvent;
 use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
-use dioxus_native::{Config, LogicalSize, WindowAttributes};
+use dioxus_native::{CompositeAlphaMode, Config, LogicalSize, WindowAttributes};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use rho_agent_hosts::HostSpec;
@@ -260,6 +260,9 @@ fn run() -> Result<()> {
                 .with_window_attributes(window)
                 .with_font_ctx(font_ctx)
                 .with_renderer(renderer.renderer())
+                // The window is drawn edge to edge: the compositor need not
+                // blend it with what is behind.
+                .with_alpha_mode(CompositeAlphaMode::Opaque)
                 .with_navigation_provider(navigation),
         )],
     );

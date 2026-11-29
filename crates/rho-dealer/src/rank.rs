@@ -58,8 +58,9 @@ pub struct Claim {
     pub cursor: String,
     /// What the user would have seen when dealing this claim.
     pub seen: Seen,
-    /// What the user having just written to it adds.
-    pub bonus: f64,
+    /// When the user last wrote to it: having just written adds to its
+    /// card, less by the minute ([`crate::curve::recency_bonus`]).
+    pub spoke: Option<Timestamp>,
     /// A reply this soon after the user's own words comes through a
     /// snooze said before them (Z4).
     pub breaks_snooze_set_by: Option<Timestamp>,
@@ -75,7 +76,7 @@ impl Claim {
             kind,
             cursor: cursor.into(),
             seen: Seen::Whole,
-            bonus: 0.0,
+            spoke: None,
             breaks_snooze_set_by: None,
         }
     }
@@ -214,7 +215,7 @@ struct Part {
     kind: CardKind,
     cursor: String,
     seen: Seen,
-    bonus: f64,
+    spoke: Option<Timestamp>,
     breaks_snooze_set_by: Option<Timestamp>,
 }
 
@@ -225,9 +226,15 @@ impl Part {
             kind: claim.kind,
             cursor: claim.cursor.clone(),
             seen: claim.seen,
-            bonus: claim.bonus,
+            spoke: claim.spoke,
             breaks_snooze_set_by: claim.breaks_snooze_set_by,
         }
+    }
+
+    /// What the user having written to it adds at `at`.
+    fn bonus(&self, at: Timestamp) -> f64 {
+        self.spoke
+            .map_or(0.0, |spoke| crate::curve::recency_bonus(spoke, at))
     }
 }
 
@@ -280,7 +287,7 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
                         part.kind,
                         part.curve,
                         part.curve.priority(at),
-                        part.bonus,
+                        part.bonus(at),
                         part.cursor,
                         part.breaks_snooze_set_by,
                     )
@@ -330,7 +337,7 @@ fn rank_into(sources: &Sources<'_>, now: &Zoned, mut trace: Option<&mut Trace>) 
         }
         let Some((part, priority)) = address_parts
             .iter()
-            .map(|part| (part, part.curve.priority(at) + part.bonus))
+            .map(|part| (part, part.curve.priority(at) + part.bonus(at)))
             // A deadline not yet in view has no pressure at all.
             .filter(|(_, priority)| *priority > f64::NEG_INFINITY)
             .max_by(|a, b| a.1.total_cmp(&b.1))

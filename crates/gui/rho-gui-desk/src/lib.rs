@@ -9,6 +9,7 @@
 //! d`, `m`, `s`) is a fact said there; `space u` takes the last back.
 
 mod chart;
+mod claimed;
 mod deal;
 mod desk;
 mod focus;

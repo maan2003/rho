@@ -20,6 +20,7 @@ use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditCommand, EditorInput, EditorResponse, EditorStyle,
     ImeInput, Key, KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
 };
+use rho_gui_frame::{Next, NextKey};
 
 use crate::look::{Italic, Look};
 use crate::registers::Registers;
@@ -30,6 +31,17 @@ pub(crate) struct Change {
     pub text: bool,
     /// The height the text takes, when the editor is as tall as it.
     pub height: Option<f64>,
+    /// What the screen around the editor is asked to do.
+    pub asks: Option<Ask>,
+}
+
+/// What the editor asks of the screen it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// `ctrl-c` while writing: back to `NOR`.
+    Normal,
+    /// Say this on the echo line.
+    Echo(&'static str),
 }
 
 /// The editor's state, shared by the widget (events, paint) and the
@@ -59,6 +71,9 @@ pub(crate) struct Core {
     pub read_only: bool,
     /// The frame hands the editor its keys (`Options::unfocused`).
     unfocused: bool,
+    /// The window's: whether `ctrl-v` asked for the next key to be typed
+    /// as it is, or a key in `NOR` waits for the next.
+    pub next_key: NextKey,
     /// The screen colours the text itself (`TextEditor::set_highlighter`):
     /// the look's slant leaves the highlighter alone.
     own_highlighter: bool,
@@ -70,6 +85,7 @@ impl Core {
         shell: Option<Arc<dyn ShellProvider>>,
         fonts: Option<crate::Fonts>,
         registers: Registers,
+        next_key: NextKey,
         changes: UnboundedSender<Change>,
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
@@ -96,6 +112,7 @@ impl Core {
             registers,
             read_only: options.read_only,
             unfocused: options.unfocused,
+            next_key,
             own_highlighter: false,
         };
         core.apply_look(Look::default());
@@ -233,29 +250,76 @@ impl Core {
     }
 
     /// A key handed over without the focus (`TextEditor::write_key`), as
-    /// the widget takes one with it; `None` when it would write into read
-    /// only text.
-    pub(crate) fn write_key(&mut self, input: KeyInput) -> Option<EditorResponse> {
-        let input = EditorInput::Key(input);
-        if self.read_only && writes(&input) {
-            return None;
-        }
-        let response = self.handle(input);
+    /// the widget takes one with it; `None` when it is no key the editor
+    /// takes, or would write into read only text.
+    pub(crate) fn write_key(&mut self, key: &DomKey, mods: DomModifiers) -> Option<EditorResponse> {
+        let response = self.key(key, mods, None)?;
         self.respond(&response);
         Some(response)
     }
 
     pub(crate) fn input(&mut self, input: EditorInput) {
-        let response = self.handle(input);
+        if self.read_only && writes(&input) {
+            return;
+        }
+        let response = self.editor.handle_input(&mut self.cx, input);
         self.answered(&response);
     }
 
-    /// What the editor does with `input`, with rho's own writing keys.
-    fn handle(&mut self, input: EditorInput) -> EditorResponse {
-        match writing_key(&input) {
-            Some(command) => self.editor.run(&mut self.cx, command),
-            None => self.editor.handle_input(&mut self.cx, input),
+    /// A key typed while writing: rho's writing keys first ([`writing`]),
+    /// then the editor's own. `text` is what the key types. `None` when it
+    /// is no key the editor takes, or would write into read only text.
+    fn key(
+        &mut self,
+        key: &DomKey,
+        mods: DomModifiers,
+        text: Option<&str>,
+    ) -> Option<EditorResponse> {
+        let handled = EditorResponse {
+            handled: true,
+            ..EditorResponse::default()
+        };
+        if !is_modifier(key) && self.next_key.get() == Next::Literal {
+            self.next_key.take();
+            let typed = literal(key, mods, text);
+            return Some(match typed {
+                Some(typed) => self
+                    .editor
+                    .handle_input(&mut self.cx, EditorInput::Ime(ImeInput::Commit(typed))),
+                None => handled,
+            });
         }
+        if let Some(writing) = writing(key, mods) {
+            if self.read_only && writing != Writing::Leave {
+                return None;
+            }
+            return Some(match writing {
+                Writing::Run(command) => self.editor.run(&mut self.cx, command),
+                Writing::Literal => {
+                    self.next_key.set(Next::Literal);
+                    handled
+                }
+                Writing::Leave => {
+                    self.ask(Ask::Normal);
+                    handled
+                }
+                Writing::Nothing => handled,
+            });
+        }
+        let input = EditorInput::Key(key_input(key, mods, text)?);
+        if self.read_only && writes(&input) {
+            return None;
+        }
+        Some(self.editor.handle_input(&mut self.cx, input))
+    }
+
+    /// Asks the screen around the editor to do something.
+    pub(crate) fn ask(&self, ask: Ask) {
+        let _ = self.changes.unbounded_send(Change {
+            text: false,
+            height: None,
+            asks: Some(ask),
+        });
     }
 
     /// Does what `response` asks, and tells the component how the text and
@@ -266,6 +330,7 @@ impl Core {
         let _ = self.changes.unbounded_send(Change {
             text: response.text_changed,
             height,
+            asks: None,
         });
         if response.redraw {
             self.redraw();
@@ -291,13 +356,18 @@ impl Widget for EditorWidget {
             self.core.borrow_mut().paste(paste);
             return;
         }
+        let mut core = self.core.borrow_mut();
+        if let UiEvent::KeyDown(key) = event {
+            if key.state == KeyState::Pressed
+                && let Some(response) = core.key(&key.key, key.modifiers, key.text.as_deref())
+            {
+                core.answered(&response);
+            }
+            return;
+        }
         let Some(input) = editor_input(event) else {
             return;
         };
-        let mut core = self.core.borrow_mut();
-        if core.read_only && writes(&input) {
-            return;
-        }
         core.input(input);
     }
 
@@ -342,6 +412,7 @@ impl Widget for EditorWidget {
                 let _ = core.changes.unbounded_send(Change {
                     text: false,
                     height: Some(height),
+                    asks: None,
                 });
             }
             // Paint the element's whole box, whatever the text needs.
@@ -373,9 +444,6 @@ impl parley_code_editor::TextInk for DocumentInk<'_> {
 /// The editor's input for a Blitz event, if it takes it.
 fn editor_input(event: &UiEvent) -> Option<EditorInput> {
     Some(match event {
-        UiEvent::KeyDown(key) if key.state == KeyState::Pressed => {
-            EditorInput::Key(key_input(&key.key, key.modifiers, key.text.as_deref())?)
-        }
         UiEvent::Ime(ime) => EditorInput::Ime(match ime {
             BlitzImeEvent::Enabled => ImeInput::Enabled,
             BlitzImeEvent::Preedit(text, cursor) => ImeInput::Preedit {
@@ -428,26 +496,84 @@ fn editor_input(event: &UiEvent) -> Option<EditorInput> {
     })
 }
 
-/// The command a key that writes asks for in rho's editors rather than
-/// the editor's own, as rho-gui's had them: `ctrl-w` deletes the word
-/// before the caret and `ctrl-u` the line before it.
-fn writing_key(input: &EditorInput) -> Option<Command> {
-    let EditorInput::Key(KeyInput {
-        key: Key::Character(c),
-        mods,
-        ..
-    }) = input
-    else {
-        return None;
-    };
-    if !mods.ctrl || mods.alt || mods.shift || mods.meta {
+/// What a key typed while writing does in rho's editors rather than the
+/// editor's own, as rho-gui's insert mode had them.
+#[derive(Debug, PartialEq)]
+enum Writing {
+    /// `ctrl-w` deletes the word before the caret, `ctrl-u` the line
+    /// before it; `ctrl-shift-v` and `shift-insert` paste.
+    Run(Command),
+    /// `ctrl-v`: the next key is typed as it is.
+    Literal,
+    /// `ctrl-c`: back to `NOR`, as `escape`.
+    Leave,
+    /// `ctrl-x`: nothing, rather than the editor's cut.
+    Nothing,
+}
+
+fn writing(key: &DomKey, mods: DomModifiers) -> Option<Writing> {
+    let ctrl = mods.contains(DomModifiers::CONTROL);
+    let shift = mods.contains(DomModifiers::SHIFT);
+    if mods.intersects(DomModifiers::ALT | DomModifiers::META) {
         return None;
     }
-    Some(Command::Edit(match c.as_str() {
-        "w" => EditCommand::DeleteWordBackward,
-        "u" => EditCommand::DeleteToBeginningOfLine,
-        _ => return None,
-    }))
+    match key {
+        DomKey::Named(NamedKey::Insert) if shift && !ctrl => Some(Writing::Run(Command::Paste)),
+        DomKey::Character(c) if ctrl => Some(match (c.to_lowercase().as_str(), shift) {
+            ("w", false) => Writing::Run(Command::Edit(EditCommand::DeleteWordBackward)),
+            ("u", false) => Writing::Run(Command::Edit(EditCommand::DeleteToBeginningOfLine)),
+            ("v", true) => Writing::Run(Command::Paste),
+            ("v", false) => Writing::Literal,
+            ("c", false) => Writing::Leave,
+            ("x", false) => Writing::Nothing,
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// What a key typed after `ctrl-v` types, as rho-gui's vim did: the
+/// control character a `ctrl` key or `escape`, `enter`, `tab`,
+/// `backspace` and `delete` stand for, or what any other key types.
+fn literal(key: &DomKey, mods: DomModifiers, text: Option<&str>) -> Option<String> {
+    let control = |code: u8| Some(char::from(code).to_string());
+    match key {
+        DomKey::Named(NamedKey::Escape) => control(0x1b),
+        DomKey::Named(NamedKey::Enter) => control(0x0d),
+        DomKey::Named(NamedKey::Tab) => control(0x09),
+        DomKey::Named(NamedKey::Backspace) => control(0x08),
+        DomKey::Named(NamedKey::Delete) => control(0x7f),
+        DomKey::Character(c) if mods.contains(DomModifiers::CONTROL) => {
+            match c.chars().next()?.to_ascii_lowercase() {
+                letter @ 'a'..='z' => control(letter as u8 - b'a' + 1),
+                '@' => control(0),
+                '[' => control(0x1b),
+                '\\' => control(0x1c),
+                ']' => control(0x1d),
+                '^' => control(0x1e),
+                '_' => control(0x1f),
+                _ => None,
+            }
+        }
+        DomKey::Character(c) => Some(text.unwrap_or(c).to_owned()),
+        _ => None,
+    }
+}
+
+/// A modifier pressed on its way to a key, as the `ctrl` of `ctrl-v
+/// ctrl-x`: the key after `ctrl-v` is still to come.
+fn is_modifier(key: &DomKey) -> bool {
+    matches!(
+        key,
+        DomKey::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Meta
+                | NamedKey::CapsLock
+        )
+    )
 }
 
 /// Whether `input` would write into the text: typing, a paste, what the
@@ -541,6 +667,7 @@ mod tests {
             None,
             None,
             Registers::default(),
+            NextKey::default(),
             changes,
         )
     }
@@ -649,7 +776,14 @@ mod tests {
     fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
         let (changes, _) = futures::channel::mpsc::unbounded();
         let options = Options::new("a\nb", Height::Fill);
-        let plain = Core::new(&options, None, None, Registers::default(), changes.clone());
+        let plain = Core::new(
+            &options,
+            None,
+            None,
+            Registers::default(),
+            NextKey::default(),
+            changes.clone(),
+        );
         assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
 
         let mut shaded = Core::new(
@@ -657,6 +791,7 @@ mod tests {
             None,
             None,
             Registers::default(),
+            NextKey::default(),
             changes,
         );
         let green = Color::from_rgb8(0x20, 0xc0, 0x40);
@@ -671,6 +806,87 @@ mod tests {
         );
         let alpha = row.components[3];
         assert!(alpha > 0.0 && alpha < 0.1, "a faint shade, not {alpha}");
+    }
+
+    #[test]
+    fn insert_keys_go_as_rho_gui_s_did() {
+        let (changes, mut changed) = futures::channel::mpsc::unbounded();
+        let shell = Arc::new(Clipboard::default());
+        let mut core = Core::new(
+            &Options::new("", Height::Content),
+            Some(shell.clone()),
+            None,
+            Registers::default(),
+            NextKey::default(),
+            changes,
+        );
+        let ctrl = DomModifiers::CONTROL;
+        let none = DomModifiers::empty();
+        let letter = |c: &str| DomKey::Character(c.into());
+        let press = |core: &mut Core, key: DomKey, mods, text: Option<&str>| {
+            if let Some(response) = core.key(&key, mods, text) {
+                core.answered(&response);
+            }
+        };
+        press(&mut core, letter("a"), none, Some("a"));
+        // `ctrl-v` then a `ctrl` key, the `ctrl` pressed on its own
+        // between: its control character. Then `escape`, and a letter.
+        press(&mut core, letter("v"), ctrl, None);
+        press(&mut core, DomKey::Named(NamedKey::Control), ctrl, None);
+        press(&mut core, letter("x"), ctrl, None);
+        press(&mut core, letter("v"), ctrl, None);
+        press(&mut core, DomKey::Named(NamedKey::Escape), none, None);
+        press(&mut core, letter("v"), ctrl, None);
+        press(&mut core, letter("b"), none, Some("b"));
+        assert_eq!(core.editor.text(), "a\u{18}\u{1b}b");
+        // `ctrl-x` cuts nothing, and `ctrl-c` copies nothing but leaves.
+        press(&mut core, letter("a"), ctrl, None);
+        press(&mut core, letter("x"), ctrl, None);
+        assert_eq!(core.editor.text(), "a\u{18}\u{1b}b");
+        while changed.try_recv().is_ok() {}
+        press(&mut core, letter("c"), ctrl, None);
+        let leaves = std::iter::from_fn(|| changed.try_recv().ok())
+            .any(|change| change.asks == Some(Ask::Normal));
+        assert!(leaves, "ctrl-c leaves INS");
+        assert!(
+            shell.set.lock().unwrap().is_empty(),
+            "nothing copied or cut"
+        );
+        // `ctrl-shift-v` and `shift-insert` ask for the clipboard.
+        assert_eq!(core.keys.awaits_paste(), None);
+        press(&mut core, letter("V"), ctrl | DomModifiers::SHIFT, None);
+        let first = core.keys.awaits_paste();
+        assert!(first.is_some(), "ctrl-shift-v pastes");
+        press(
+            &mut core,
+            DomKey::Named(NamedKey::Insert),
+            DomModifiers::SHIFT,
+            None,
+        );
+        let second = core.keys.awaits_paste();
+        assert!(second.is_some() && second != first, "shift-insert pastes");
+    }
+
+    /// A shell whose clipboard keeps what is set on it.
+    #[derive(Default)]
+    struct Clipboard {
+        set: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ShellProvider for Clipboard {
+        fn set_clipboard_text(
+            &self,
+            text: String,
+        ) -> Result<(), blitz_traits::shell::ClipboardError> {
+            self.set.lock().unwrap().push(text);
+            Ok(())
+        }
+
+        fn request_clipboard_text(
+            &self,
+        ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
+            Ok(ClipboardRequest::next())
+        }
     }
 
     #[test]

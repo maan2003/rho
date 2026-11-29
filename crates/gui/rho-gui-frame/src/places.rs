@@ -34,6 +34,9 @@ struct Open {
     scope: Option<Address>,
     /// The rows for the line last asked, which every render asks again.
     answered: Option<(String, Vec<Answer>)>,
+    /// The places by name for the line just typed, which its search
+    /// ranked: the rows take them rather than rank them again.
+    named: Option<(String, Vec<Matched>)>,
     /// The words found in messages and notes for a line, once the search
     /// of them is done.
     found: Option<(String, Vec<(FoundText, Vec<Range<usize>>)>)>,
@@ -59,6 +62,7 @@ impl Frame {
             listing,
             scope: scope.map(|project| project.address),
             answered: None,
+            named: None,
             found: None,
             searching: None,
         }));
@@ -150,8 +154,13 @@ impl Open {
     /// found for it, once they are.
     fn rank(&mut self, line: &str) -> Vec<Matched> {
         self.listing.clear_text();
-        let folded = line.trim().to_lowercase();
-        let mut rows = self.listing.rank_query(&TextQuery::parse(&folded));
+        let mut rows = match self.named.take() {
+            Some((asked, rows)) if asked == line => rows,
+            _ => {
+                let folded = line.trim().to_lowercase();
+                self.listing.rank_query(&TextQuery::parse(&folded))
+            }
+        };
         if let Some((asked, found)) = &self.found
             && asked == line
         {
@@ -210,6 +219,7 @@ fn search(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
         held.listing.clear_text();
         let rows = held.listing.rank_query(&query);
         let slots = LISTED - held.listing.text_position(&rows);
+        held.named = Some((line.to_owned(), rows));
         let mut batch = TextSearch::new(folded.clone(), slots);
         if slots != 0 {
             let here = frame.here();

@@ -3,9 +3,14 @@
 //! and count in the top-left corner. It is a glance: no cursor and no
 //! selected row. The deal walks the cards, and a click opens a row.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus_native::prelude::*;
 use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
-use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_screen};
+use rho_gui_frame::{
+    Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_here, use_screen,
+};
 
 use crate::system::Desk;
 
@@ -18,19 +23,30 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
             .keys(move |key, mode| keys(desk, key, mode))
             .card(|| CardHere::None)
     });
-    let hand = desk.hand.read();
-    let rows = desk_rows(
-        &hand,
-        |card| desk.project(&card.address).map(|project| project.name),
-        |_| None,
-        |address| desk.away(address),
-    );
-    drop(hand);
+    // Hidden, the desk keeps the rows it last drew and does not follow
+    // the hand, which moves with every host's mail while another screen is
+    // in view; shown again, it reads the hand afresh.
+    let here = use_here();
+    let kept = use_hook(|| Rc::new(RefCell::new(None::<DeskRows>)));
+    if here.shown() || kept.borrow().is_none() {
+        let hand = desk.hand.read();
+        let away = desk.away_hosts();
+        let rows = desk_rows(
+            &hand,
+            |card| desk.project(&card.address).map(|project| project.name),
+            |_| None,
+            |address| {
+                desk.host_of(address)
+                    .is_some_and(|host| away.contains(&host))
+            },
+        );
+        *kept.borrow_mut() = Some(rows);
+    }
     let DeskRows {
         wait_count,
         waiting,
         overflow,
-    } = rows;
+    } = kept.borrow().clone().unwrap_or_default();
     let frame = desk.frame;
     rsx! {
         style { {CSS} }

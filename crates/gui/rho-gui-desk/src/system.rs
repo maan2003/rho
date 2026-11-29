@@ -5,7 +5,8 @@
 //! read moves (what any system claims, what the user said in the frame's
 //! ledger, the skips) or the time its words next change comes, but at
 //! most every [`RANK_AT_MOST_EVERY`]: a host catching up writes its mail
-//! hundreds of times a minute, and each rank reads every thread. A pull
+//! hundreds of times a minute. A rank asks again only the systems whose
+//! reads moved ([`Claimed`]), and the chat's claims read every thread. A pull
 //! passes over the card in view and opens the top of the rest. A verdict
 //! is a fact in the ledger; `space u` takes the last one back by
 //! retracting it, and takes a skip back by forgetting it.
@@ -13,10 +14,12 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
+use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, current_scope_id};
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use jiff::{SignedDuration, Timestamp, Zoned};
+use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agents_client::charts::UsageChart;
 use rho_dealer::awake::Awake;
@@ -33,6 +36,7 @@ use rho_gui_frame::{
 use rho_ledger::attention::{Attention, Said, Takeback, Taken, Verdict, Write};
 
 use crate::chart::{self, Answers};
+use crate::claimed::Claimed;
 use crate::deal::{self, Pull};
 use crate::desk::DeskScreen;
 use crate::spell::{DONE, MUTE, OPEN_USAGE, SNOOZE_THREAD, UNDO, UNMUTE, UNSNOOZE_THREAD};
@@ -68,12 +72,15 @@ pub(crate) struct Desk {
     /// What the status bar says of the focus while it holds, as of the
     /// last rank: a quiet's minutes count down.
     focus_note: Signal<Option<String>>,
+    /// What every system claims, as they last said it.
+    claimed: CopyValue<Claimed>,
 }
 
 /// Makes the desk system at the window's root; `chime` is what sounds
 /// when a card crosses the chime's line, which the binary picks for the
 /// device.
 pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
+    let (woke, moved) = futures::channel::mpsc::unbounded();
     let desk = Desk {
         frame,
         hand: Signal::new(Hand::default()),
@@ -82,33 +89,14 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
         chime,
         focus: Signal::new(crate::focus::load(&frame.db())),
         focus_note: Signal::new(None),
+        claimed: CopyValue::new(Claimed::new(woke.clone())),
     };
     provide_context(desk);
     frame.publish(Dealt(desk.hand));
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
-    spawn(desk.rank());
+    spawn(desk.rank(woke, moved));
     Rc::new(DeskSystem { desk })
-}
-
-/// Every system's claims, ranked against what the user said, now.
-fn rank_now(frame: Frame) -> Hand {
-    let now = Zoned::now();
-    rank_claims(frame, &claims_now(frame, &now), &now)
-}
-
-/// What every system claims at `now`.
-fn claims_now(frame: Frame, now: &Zoned) -> Vec<Claim> {
-    let attention = frame.attention();
-    let attention = attention.read();
-    let started = std::time::Instant::now();
-    let claims: Vec<Claim> = frame
-        .systems()
-        .iter()
-        .flat_map(|system| system.claims(&attention.marks, now.timestamp()))
-        .collect();
-    tracing::debug!(claims = claims.len(), took = ?started.elapsed(), "claimed");
-    claims
 }
 
 /// `claims` ranked against what the user said.
@@ -120,18 +108,34 @@ fn rank_claims(frame: Frame, claims: &[Claim], now: &Zoned) -> Hand {
 
 impl Desk {
     /// Keeps [`Desk::hand`] ranked. The first rank comes once the window
-    /// runs: the systems are still being made when the desk is.
-    async fn rank(self) {
-        let (watch, mut moved) = ReactiveContext::new();
+    /// runs: the systems are still being made when the desk is. `moved`
+    /// hears what `woke` says: a system's claims or the rank's own reads
+    /// moved.
+    async fn rank(self, woke: UnboundedSender<()>, mut moved: UnboundedReceiver<()>) {
+        let watch = ReactiveContext::new_with_callback(
+            move || {
+                let _ = woke.unbounded_send(());
+            },
+            current_scope_id(),
+            std::panic::Location::caller(),
+        );
         let mut hand = self.hand;
         let mut signals = Signals::default();
         let mut awake = Awake::default();
         loop {
             let (ranked, rings, focus_changes) = watch.reset_and_run_in(|| {
                 let now = Zoned::now();
-                let claims = claims_now(self.frame, &now);
+                let started = std::time::Instant::now();
+                let claims = self.claims();
+                let claimed = started.elapsed();
                 let ranked = rank_claims(self.frame, &claims, &now);
                 let rings = self.hear(&mut signals, &mut awake, &ranked, &claims, &now);
+                tracing::debug!(
+                    claims = claims.len(),
+                    ?claimed,
+                    ranked = ?(started.elapsed() - claimed),
+                    "ranked"
+                );
                 // Read here, so a new focus ranks afresh.
                 let focus = self.focus.read().clone();
                 let note = self.focus_note(now.timestamp());
@@ -168,6 +172,18 @@ impl Desk {
         }
     }
 
+    /// Every system's claims now ([`Claimed`]).
+    fn claims(self) -> Vec<Claim> {
+        let mut claimed = self.claimed;
+        claimed.write().claims(self.frame)
+    }
+
+    /// Every system's claims, ranked against what the user said, now.
+    fn rank_now(self) -> Hand {
+        let now = Zoned::now();
+        rank_claims(self.frame, &self.claims(), &now)
+    }
+
     /// Hears `hand` for the lamp and the chime, and says whether the chime
     /// rings. A card signals only where it cannot already be read: never
     /// on the desk, which shows the whole hand, nor the card in view, nor
@@ -196,11 +212,14 @@ impl Desk {
         });
         let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
         let in_view = self.in_view();
+        let away = self.away_hosts();
         let heard = signals.hear(hand, awake_hand.as_ref().unwrap_or(hand), |card| {
             !on_desk
                 && Some(&card.address) != in_view.as_ref()
                 && self.admits(&card.address, now.timestamp())
-                && !self.away(&card.address)
+                && !self
+                    .host_of(&card.address)
+                    .is_some_and(|host| away.contains(&host))
         });
         let mut lamp = self.lamp;
         if *lamp.peek() != heard.lamp() {
@@ -299,20 +318,22 @@ impl Desk {
             .unwrap_or_else(|| address.key().to_owned())
     }
 
-    /// Whether `address` lives on a host that is away now: its card is
-    /// only what the host last said.
-    pub(crate) fn away(&self, address: &Address) -> bool {
-        let Some(host) = self
-            .frame
+    /// The host `address` lives on, if a host's.
+    pub(crate) fn host_of(&self, address: &Address) -> Option<HostId> {
+        self.frame
             .systems()
             .iter()
             .find_map(|system| system.host(address))
-        else {
-            return false;
-        };
-        self.frame.hosts().iter().any(|view| {
-            view.id == host && matches!(Reach::of(&view.status), Reach::Away | Reach::NeedsYou)
-        })
+    }
+
+    /// The hosts away now, whose cards are only what they last said.
+    pub(crate) fn away_hosts(&self) -> Vec<HostId> {
+        self.frame
+            .hosts()
+            .into_iter()
+            .filter(|view| matches!(Reach::of(&view.status), Reach::Away | Reach::NeedsYou))
+            .map(|view| view.id)
+            .collect()
     }
 
     /// The project a card is in, as the window calls it: the card's
@@ -355,7 +376,7 @@ impl Desk {
         }
         let in_view = self.in_view();
         // Only what the focus lets deal is dealt; the desk keeps the hand.
-        let mut hand = rank_now(self.frame);
+        let mut hand = self.rank_now();
         let now = Timestamp::now();
         hand.cards.retain(|card| self.admits(&card.address, now));
         match deal::pull(&hand, in_view.as_ref()) {
@@ -422,7 +443,7 @@ impl Desk {
         if self.own_card().as_ref() != Some(address) {
             return self.frame.echo(said);
         }
-        match rank_now(self.frame).top(Some(address)) {
+        match self.rank_now().top(Some(address)) {
             Some(card) => {
                 self.frame.open(card.address.clone());
                 self.frame.echo(said);
