@@ -522,7 +522,7 @@ fn damage(last: &Frame, next: &Frame) -> Vec<PixelRect> {
 /// Joins rects that overlap or are cheap to draw as one, and then the closest until at most
 /// [`MAX_RECTS`] are left
 fn merge(mut rects: Vec<PixelRect>) -> Vec<PixelRect> {
-    if rects.len() > 16 * MAX_RECTS {
+    if rects.len() > 4 * MAX_RECTS {
         let all = rects
             .iter()
             .skip(1)
