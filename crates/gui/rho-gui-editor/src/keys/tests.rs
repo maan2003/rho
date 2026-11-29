@@ -226,6 +226,30 @@ fn a_count_repeats_and_zero_alone_is_the_line_start() {
     assert_eq!(nor.selected(), (5, 5), "back across the break");
 }
 
+/// `gg` and `5gg` keep the column, as Zed's `StartOfDocument` did in
+/// rho-gui: counted in bytes, held to a letter and to the line's last,
+/// not the first letter `G` goes to.
+#[test]
+fn gg_goes_to_a_line_at_the_same_column() {
+    let mut nor = nor("  abcdef\nxy\n\nlonger line\né").at(17, 17);
+    nor.press("gg");
+    assert_eq!(nor.selected(), (4, 4), "column 4 of the first line");
+    nor.press("4gg");
+    assert_eq!(nor.selected(), (17, 17), "line 4, at column 4 again");
+    nor.press("2gg");
+    assert_eq!(nor.selected(), (10, 10), "held to y, xy's last letter");
+    nor.press("3gg");
+    assert_eq!(nor.selected(), (12, 12), "the empty line's break");
+    let mut nor = self::nor("  ab\ncd").at(5, 5);
+    nor.press("gg");
+    assert_eq!(nor.selected(), (0, 0), "column 0, not the first letter");
+    // Past the last line, the last; a column inside a letter is that
+    // letter.
+    let mut nor = self::nor("abcd\nhéllo").at(2, 2);
+    nor.press("9gg");
+    assert_eq!(nor.selected(), (6, 6), "byte 2 of héllo is inside é");
+}
+
 #[test]
 fn x_takes_the_line_then_the_next() {
     let mut nor = nor("a\nb\nc").at(2, 2);
@@ -250,7 +274,7 @@ fn g_keys_go_along_the_line_and_to_its_ends() {
     nor.press("ge");
     assert_eq!(nor.selected(), (6, 6), "the last letter");
     nor.press("gg");
-    assert_eq!(nor.selected(), (0, 0));
+    assert_eq!(nor.selected(), (1, 1), "the first line, at the column");
     let mut nor = self::nor(" ab\n  cd\n");
     nor.press("G");
     assert_eq!(
