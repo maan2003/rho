@@ -278,8 +278,8 @@ impl CodeEditor {
     }
 
     /// Replaces each byte range with its text, as one edit that undo takes back whole. The
-    /// ranges are in the text as it is, apart, in any order; the selections move with the
-    /// text around them.
+    /// ranges are in the text as it is, on character boundaries, in any order, and must not
+    /// overlap (overlapping ranges panic); the selections move with the text around them.
     pub fn replace(
         &mut self,
         cx: &mut TextContext,
