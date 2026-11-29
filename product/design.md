@@ -30,7 +30,7 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 
 ## token space
 - corner radius · `0 px` · sharp square corners on every bar, border, notch mask, code block, table, and callout.
-- top line · `32–34 px` · global top overlays only: center square black notch mask (`~210 px`, toggleable via `toggle notch mask`) and the borderless Top-Right Global Status Bar (right of notch to window edge, on the screen's own surface). Screen content owns `100%` of the window from `y = 0`, reserving space for those overlays (raw guest surfaces start below the `34 px` top row with a quiet rho title row at top-left).
+- top line · `32–34 px` · global top overlays only: center square black notch mask (`~210 px`, toggleable via `toggle notch mask`) and the borderless Top-Right Global Status Bar (right of notch to window edge, on the screen's own surface). Screen content owns `100%` of the window from `y = 0`, reserving space for those overlays (raw guest surfaces start below the `34 px` top row, under a title row at top-left like any screen's).
 - top gap · `14 px` · air between the `top line` and row 1 of a screen's sheet (`sheet::page` screens and `desk.Desk`).
 - heading edge · a screen's top-left heading starts on its sheet's left edge (where the sheet's words start), clamped to `reading inset` on narrow windows, and is cut a `same band gap` before the notch mask.
 - sheet measure · `128 ch` centered · gives a calm side margin on a 13"–14" display while keeping Draft, text, gutter bars, and images on one straight left vertical edge.
