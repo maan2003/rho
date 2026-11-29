@@ -11534,6 +11534,7 @@ dependencies = [
  "rho-gui-motion",
  "stylo",
  "stylo_traits",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -11561,6 +11562,9 @@ dependencies = [
 [[package]]
 name = "rho-gui-motion"
 version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rho-gui-notes"

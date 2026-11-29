@@ -639,17 +639,17 @@ impl System for DeskSystem {
         self.desk.commands()
     }
 
-    /// The eight charts. Each also answers to `usage`, and they are listed
-    /// in order, so typing `usage` puts `rate limit · 7d` first.
+    /// The eight charts, each found by `usage` too, as rho-gui listed
+    /// them: in order, so typing `usage` puts `rate limit · 7d` first.
     fn find(&self) -> Vec<Found> {
         UsageChart::all()
             .map(|chart| Found {
                 address: chart.address(),
                 title: chart.title(),
-                description: "usage".to_owned(),
+                description: String::new(),
                 thread: None,
                 recency: 0,
-                also: vec![format!("usage {}", chart.title())],
+                also: vec!["usage".to_owned()],
             })
             .collect()
     }

@@ -255,6 +255,8 @@ struct State {
     sets: Sets,
     /// An [`Act::Redraw`] waits in the queue.
     redraw_queued: bool,
+    /// An [`Act::Hold`] waits in the queue.
+    hold_queued: bool,
     /// The region every act waits for ([`Reader::await_region`]).
     awaited: Option<String>,
     /// The region at the top of the window as last scrolled, and how far
@@ -301,6 +303,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 enclosed: Vec::new(),
                 sets: Sets::new(),
                 redraw_queued: false,
+                hold_queued: false,
                 awaited: None,
                 held: None,
             }))),
@@ -365,8 +368,13 @@ impl Reader {
 
     /// Keeps the region at the top of the window where it is as regions
     /// are added or grow above it, as a scrolled thread stays put when a
-    /// message lands above. Called as they change.
+    /// message lands above. Called as they change; a thread opening
+    /// resizes every message, so one hold waiting is enough.
     pub fn hold(&self) {
+        let state = self.state.read().clone();
+        if std::mem::replace(&mut state.borrow_mut().hold_queued, true) {
+            return;
+        }
         self.queue(Act::Hold);
     }
 
@@ -818,6 +826,9 @@ impl Reader {
             };
             let state = self.state.read().clone();
             let mut state = state.borrow_mut();
+            if act == Act::Hold {
+                state.hold_queued = false;
+            }
             if act == Act::Hold
                 && let Some((key, was)) = state.held.clone()
             {
@@ -1079,6 +1090,12 @@ impl Reader {
         });
         // The page is borrowed from the document until here.
         paint(&mut doc, &sets, lights);
+        let offset = |doc: &BaseDocument| {
+            scroller
+                .and_then(|scroller| doc.get_node(scroller))
+                .map(|node| node.scroll_offset().y)
+        };
+        let was = offset(&doc);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
             doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
         }
@@ -1095,10 +1112,16 @@ impl Reader {
             }
         }
         // Programmatic scrolls are kept too, should the page not say so.
-        let scrolled = scroller
-            .and_then(|scroller| doc.get_node(scroller))
-            .map(|node| node.scroll_offset().y);
+        let scrolled = offset(&doc);
+        // Moved, what it leaves at the top is what a hold keeps there,
+        // even before the scroller says so. Not moved, a hold still keeps
+        // what was there before regions grew.
+        let held = (scrolled != was)
+            .then(|| scroller.and_then(|scroller| top_region(&doc, &regions, scroller)));
         drop(doc);
+        if let Some(held) = held {
+            self.state.read().borrow_mut().held = held;
+        }
         if let Some(scrolled) = scrolled {
             self.state.read().borrow_mut().scrolled = scrolled;
             self.note_top(scrolled);

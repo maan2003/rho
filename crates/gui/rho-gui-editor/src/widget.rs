@@ -219,8 +219,14 @@ impl Core {
         }
     }
 
-    fn input(&mut self, input: EditorInput) {
-        let response = self.editor.handle_input(&mut self.cx, input);
+    pub(crate) fn input(&mut self, input: EditorInput) {
+        let response = match input {
+            // The clipboard's text a key in `NOR` asked for (`p`).
+            EditorInput::Paste(text) if self.keys.awaits_paste() => {
+                self.put(&text).unwrap_or_default()
+            }
+            input => self.editor.handle_input(&mut self.cx, input),
+        };
         self.respond(&response);
         let height = self.settle();
         let _ = self.changes.unbounded_send(Change {
@@ -263,8 +269,16 @@ impl Widget for EditorWidget {
         self.core.borrow().height == Height::Fill
     }
 
+    /// `p` in `NOR` asks for the clipboard while the page holds the focus.
+    fn awaits_paste(&self) -> bool {
+        self.core.borrow().keys.awaits_paste()
+    }
+
     fn focus_changed(&mut self, focused: bool) -> bool {
         let mut core = self.core.borrow_mut();
+        if focused {
+            core.keys.forget_paste();
+        }
         core.dom_focused = focused;
         core.sync_focus();
         core.redraw();

@@ -171,7 +171,7 @@ keys:
 - `ctrl-u`, `ctrl-d`: scroll history by half a window without moving the point out of the `Draft`
 - `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
 - `alt-r` on a message: `notes.Private reply.reply privately`
-- `u`, `shift-u` in the draft: undo and redo the last edit
+- in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`, `ctrl-d` and the window's keys act on the thread
 - `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords when waiting — or `space a` approve / `space x` deny / `space s` → `:snooze thread ` when a push/fetch awaits), anywhere in Normal mode
 - `:`: `window.Commands` (including `open diff` on repo-backed threads)
 - `space-j` (`ctrl-j`), `tab`, `q`: `window.Screen`
