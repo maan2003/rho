@@ -1254,3 +1254,22 @@ fn marks_move_with_the_text_around_them() {
     editor.set_text("x");
     assert_eq!(editor.marks(), &[0, 1, 1, 1, 1]);
 }
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts")]
+fn an_italic_style_slants_every_line() {
+    let mut cx = TextContext::new();
+    let mut slant = |italic: bool| {
+        let (mut editor, _) = editor("abc\ndef");
+        editor.set_style(crate::EditorStyle {
+            italic,
+            ..Default::default()
+        });
+        editor.caret_rect(&mut cx);
+        let layout = editor.cache.line(&mut cx, &editor.buffer, 1);
+        let run = layout.lines().next().unwrap().runs().next().unwrap();
+        (run.font().data.id(), run.font().index, run.synthesis().skew())
+    };
+    // An italic face, or the upright one skewed.
+    assert_ne!(slant(true), slant(false));
+}
