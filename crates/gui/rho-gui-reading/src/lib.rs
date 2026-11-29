@@ -255,6 +255,8 @@ struct State {
     sets: Sets,
     /// An [`Act::Redraw`] waits in the queue.
     redraw_queued: bool,
+    /// The region every act waits for ([`Reader::await_region`]).
+    awaited: Option<String>,
     /// The region at the top of the window as last scrolled, and how far
     /// below the window's top it starts ([`Reader::hold`]).
     held: Option<(String, f64)>,
@@ -299,6 +301,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 enclosed: Vec::new(),
                 sets: Sets::new(),
                 redraw_queued: false,
+                awaited: None,
                 held: None,
             }))),
             acts: CopyValue::new(acts),
@@ -323,6 +326,8 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                         .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
                     let _ = wait.await;
                 }
+                // Waited for, or waited on long enough.
+                reader.state.read().borrow_mut().awaited = None;
                 reader.act(act, quote, clipboard.as_deref());
                 let queued = reader.queued.read().clone();
                 queued.set(queued.get().saturating_sub(1));
@@ -745,15 +750,33 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         let doc = handle.doc();
+        let laid = |element: &Rc<MountedData>| {
+            let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
+            Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
+        };
+        if let Some(awaited) = &state.awaited
+            && !state
+                .regions
+                .iter()
+                .find(|(key, _)| key == awaited)
+                .and_then(|(_, element)| laid(element))
+                .unwrap_or(false)
+        {
+            return false;
+        }
         state
             .regions
             .iter()
             .rev()
-            .find_map(|(_, element)| {
-                let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
-                Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
-            })
+            .find_map(|(_, element)| laid(element))
             .unwrap_or(true)
+    }
+
+    /// Holds every act until the region `key` is in the page and laid
+    /// out, or a second has gone by: a screen about to mount more regions
+    /// names the last of them, so no act sees only some.
+    pub fn await_region(&self, key: String) {
+        self.state.read().borrow_mut().awaited = Some(key);
     }
 
     /// The document, through any element the reader holds.
@@ -954,7 +977,15 @@ impl Reader {
             }
             Act::Commit => {
                 reveal = false;
-                state.before_search = None;
+                let from = state
+                    .before_search
+                    .take()
+                    .flatten()
+                    .and_then(|kept| find(&page, &kept.head));
+                if let Some((query, backward)) = &state.search {
+                    self.frame
+                        .echo(search_said(query, &found, selection, from, *backward));
+                }
                 selection
             }
             Act::Restore { kept } => {
@@ -977,8 +1008,10 @@ impl Reader {
                 for _ in 0..count {
                     next = motion::next_match(&found, next.map(|s| s.start()), backward).or(next);
                 }
-                if found.is_empty() {
-                    self.frame.echo("no match");
+                if let Some((query, _)) = &state.search {
+                    let from = selection.map(|selection| selection.start());
+                    self.frame
+                        .echo(search_said(query, &found, next, from, backward));
                 }
                 next
             }
@@ -1162,7 +1195,14 @@ impl Reader {
         });
         let view = doc.get_client_bounding_rect(scroller)?;
         let offset = doc.get_node(scroller)?.scroll_offset().y;
-        let by = view.height / 2.0 * if down { 1.0 } else { -1.0 };
+        // By whole lines, as rho-gui's editor scrolled: lines that started
+        // on the window's top edge still do.
+        let row = Page::read(doc, regions)
+            .roots
+            .iter()
+            .find_map(|root| root.lines().first().map(|line| line.bottom - line.top))
+            .map_or(1.0, |row| f64::from(row).max(1.0));
+        let by = ((view.height / 2.0 / row).floor() * row).max(row) * if down { 1.0 } else { -1.0 };
         doc.scroll_to(
             scroller,
             0.0,
@@ -1258,6 +1298,31 @@ fn displayed(doc: &BaseDocument, node: &Node) -> bool {
         at = node.parent.and_then(|parent| doc.get_node(parent));
     }
     true
+}
+
+/// What a search says as it lands, as rho-gui's did: which match of how
+/// many the point is on, and whether it went round the end from `from`
+/// to get there.
+fn search_said(
+    query: &str,
+    found: &[Selection],
+    on: Option<Selection>,
+    from: Option<At>,
+    backward: bool,
+) -> String {
+    let Some(at) = on.and_then(|on| found.iter().position(|found| found.anchor == on.anchor))
+    else {
+        return format!("search: no {query}");
+    };
+    let anchor = found[at].anchor;
+    let wrapped = from.is_some_and(|from| match backward {
+        false => anchor <= from,
+        true => anchor >= from,
+    });
+    match wrapped {
+        true => format!("search: {} of {}, from the other end", at + 1, found.len()),
+        false => format!("search: {} of {}", at + 1, found.len()),
+    }
 }
 
 /// The region at the top of `scroller`'s window, and how far below the
@@ -1411,7 +1476,7 @@ mod tests {
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
 
-    use super::{hold, top_region};
+    use super::{At, Selection, hold, search_said, top_region};
 
     /// Mail newest first in a window 100 px tall, each message 30 px;
     /// the context's count of messages more lands above.
@@ -1469,5 +1534,41 @@ mod tests {
             top_region(&inner, &regions, window),
             Some(("m6".to_owned(), -5.0))
         );
+    }
+
+    #[test]
+    fn a_search_says_which_match_of_how_many_and_when_it_went_round() {
+        let at = |root, offset| At { root, offset };
+        let found: Vec<Selection> = [at(0, 0), at(0, 5), at(1, 2)]
+            .into_iter()
+            .map(|anchor| Selection {
+                anchor,
+                head: At {
+                    offset: anchor.offset + 1,
+                    ..anchor
+                },
+            })
+            .collect();
+        // Forward from between the first two: the second, not round.
+        assert_eq!(
+            search_said("x", &found, Some(found[1]), Some(at(0, 1)), false),
+            "search: 2 of 3"
+        );
+        // Forward from past the last: round to the first.
+        assert_eq!(
+            search_said("x", &found, Some(found[0]), Some(at(1, 4)), false),
+            "search: 1 of 3, from the other end"
+        );
+        // Backward from before the first: round to the last.
+        assert_eq!(
+            search_said("x", &found, Some(found[2]), Some(at(0, 0)), true),
+            "search: 3 of 3, from the other end"
+        );
+        // Backward from the last: the second, not round.
+        assert_eq!(
+            search_said("x", &found, Some(found[1]), Some(at(1, 2)), true),
+            "search: 2 of 3"
+        );
+        assert_eq!(search_said("x", &[], None, None, false), "search: no x");
     }
 }
