@@ -2,13 +2,15 @@
 //! excerpts of remembered words (`window.Places`). Commands are never
 //! here; they are `:`'s (`window.Commands`).
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use memchr::memmem::Finder;
 use rho_agent_types::ThreadWork;
+use rho_dealer::rank::CardKind;
 use rho_dealer::{Address, Card};
 
 use crate::matching::{Folded, Hit, best_hit, merge_marks, ordered_starts};
@@ -19,21 +21,60 @@ use crate::{Found, FoundText, FoundThread};
 pub const LISTED: usize = 100;
 const DAY_MS: u64 = 86_400_000;
 
+/// A place as `Places` lists it: the row its system lists, and what the
+/// window says of it beside.
+#[derive(Clone)]
 pub struct Place {
-    pub found: Found,
+    pub found: Rc<Found>,
+    pub said: Said,
+}
+
+/// What the window says of a place beside its row, as `Places` opens:
+/// most places have nothing said of them.
+#[derive(Clone, Default, PartialEq)]
+pub struct Said {
     /// The key that reaches it without `Places`, shown flush right: `tab`
     /// for Desk.
     pub key: Option<&'static str>,
-    pub card: Option<Card>,
+    pub waits: Option<Waits>,
     // Index in the window's visit history (most recent first).
     pub visit: Option<usize>,
     pub visited_ms: Option<u64>,
     pub current: bool,
-    /// The states a state prefix finds it by.
-    pub states: Vec<PlaceState>,
+    pub muted: bool,
+    pub snoozed: bool,
     /// `lab away`, when the host it lives on is away: said in place of
     /// `working`, which the host can no longer vouch for.
     pub away: Option<String>,
+}
+
+/// The card that waits in a place, and where the deal ranks it.
+#[derive(Clone, PartialEq)]
+pub struct Waits {
+    pub rank: usize,
+    pub card: Card,
+}
+
+impl Place {
+    /// Whether `Places` finds it under `state`'s prefix: at work unless
+    /// its host is away, stopped by the user or by a card that says so,
+    /// muted or snoozed by the user.
+    pub fn is(&self, state: PlaceState) -> bool {
+        let work = self.found.thread.as_ref().and_then(|thread| thread.work);
+        match state {
+            PlaceState::Working => work == Some(ThreadWork::Working) && self.said.away.is_none(),
+            PlaceState::Stopped => {
+                work == Some(ThreadWork::StoppedByYou)
+                    || self
+                        .said
+                        .waits
+                        .as_ref()
+                        .is_some_and(|waits| matches!(waits.card.kind, CardKind::Stop(_)))
+            }
+            PlaceState::Muted => self.said.muted,
+            PlaceState::Snoozed => self.said.snoozed,
+        }
+    }
 }
 
 /// A state `Places` narrows to by a prefix (`window.Places`): the threads
@@ -61,9 +102,10 @@ impl PlaceState {
     }
 }
 
-pub enum Choice {
-    Place(Place),
-    Words(FoundText),
+#[derive(Clone, Copy)]
+pub enum Choice<'a> {
+    Place(&'a Place),
+    Words(&'a FoundText),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,103 +125,114 @@ enum Strength {
     Fuzzy,
 }
 
-impl Choice {
-    pub fn name(&self) -> &str {
+impl<'a> Choice<'a> {
+    pub fn name(self) -> &'a str {
         match self {
             Self::Place(place) => &place.found.title,
             Self::Words(found) => &found.title,
         }
     }
 
-    fn detail(&self) -> &str {
+    fn detail(self) -> &'a str {
         match self {
             Self::Words(found) => &found.line,
-            Self::Place(place) => match (&place.card, &place.away, &place.found.thread) {
-                (Some(card), _, _) => card.label.as_str(),
-                (
-                    None,
-                    Some(away),
-                    Some(FoundThread {
-                        work: Some(ThreadWork::Working),
-                        ..
-                    }),
-                ) => away.as_str(),
-                (None, _, thread) => thread
-                    .as_ref()
-                    .and_then(|thread| thread.status.as_deref())
-                    .unwrap_or(""),
-            },
+            Self::Place(place) => detail(&place.found, &place.said),
         }
     }
 
-    fn beside(&self) -> &str {
+    fn beside(self) -> &'a str {
         match self {
             Self::Words(_) => "",
             Self::Place(place) => &place.found.description,
         }
     }
 
-    fn aliases(&self) -> &[String] {
+    fn aliases(self) -> &'a [String] {
         match self {
             Self::Place(place) => &place.found.also,
             Self::Words(_) => &[],
         }
     }
 
-    // Blank input lists only places we have been, then places that wait.
-    // A visited waiting place keeps its card words in both cases.
-    // A place with a key of its own is reached by it, so it does not crowd
-    // the recent places.
-    fn blank(&self, desk: bool) -> Option<(u8, usize)> {
-        match self {
-            Self::Place(Place { current: true, .. })
-            | Self::Place(Place { key: Some(_), .. })
-            | Self::Words(_) => None,
-            Self::Place(Place { card: Some(_), .. }) if desk => None,
-            Self::Place(Place {
-                visit: Some(visit), ..
-            }) => Some((0, *visit)),
-            Self::Place(Place {
-                visit: None,
-                card: Some(_),
-                ..
-            }) => Some((1, 0)),
-            Self::Place(_) => None,
-        }
-    }
-
-    fn group(&self, strength: Strength) -> Group {
-        match (self, strength) {
-            (Self::Place(place), _) if place.current => Group::CurrentPlace,
-            (Self::Place(_), Strength::ExactName) => Group::ExactPlace,
-            (Self::Place(_), _) => Group::OtherPlace,
-            (Self::Words(_), _) => unreachable!("text is ranked by its matching line"),
-        }
-    }
-
-    fn activity(&self) -> Option<u64> {
-        match self {
-            Self::Place(place) if place.found.thread.is_some() => {
-                Some(place.found.recency.max(place.visited_ms.unwrap_or(0)))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn fields(&self) -> [&str; 3] {
+    pub fn fields(self) -> [&'a str; 3] {
         [self.name(), self.detail(), self.beside()]
     }
 
     /// The key that reaches it without `Places`, if it has one.
-    pub fn key(&self) -> Option<&'static str> {
+    pub fn key(self) -> Option<&'static str> {
         match self {
-            Self::Place(place) => place.key,
+            Self::Place(place) => place.said.key,
             Self::Words(_) => None,
         }
     }
 
-    pub fn attention(&self) -> bool {
-        matches!(self, Self::Place(Place { card: Some(_), .. }))
+    pub fn attention(self) -> bool {
+        matches!(self, Self::Place(place) if place.said.waits.is_some())
+    }
+}
+
+/// What a place's row says under its name: the words of the card that
+/// waits in it, that its host is away while it works, or its status.
+fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
+    match (&said.waits, &said.away, &found.thread) {
+        (Some(waits), _, _) => waits.card.label.as_str(),
+        (
+            None,
+            Some(away),
+            Some(FoundThread {
+                work: Some(ThreadWork::Working),
+                ..
+            }),
+        ) => away.as_str(),
+        (None, _, thread) => thread
+            .as_ref()
+            .and_then(|thread| thread.status.as_deref())
+            .unwrap_or(""),
+    }
+}
+
+impl Place {
+    // Blank input lists only places we have been, then places that wait,
+    // in the deal's order. A visited waiting place keeps its card words in
+    // both cases. A place with a key of its own is reached by it, so it
+    // does not crowd the recent places.
+    fn blank(&self, desk: bool) -> Option<(u8, usize)> {
+        let said = &self.said;
+        if said.current || said.key.is_some() || (desk && said.waits.is_some()) {
+            return None;
+        }
+        match (said.visit, &said.waits) {
+            (Some(visit), _) => Some((0, visit)),
+            (None, Some(waits)) => Some((1, waits.rank)),
+            (None, None) => None,
+        }
+    }
+
+    fn group(&self, strength: Strength) -> Group {
+        match strength {
+            _ if self.said.current => Group::CurrentPlace,
+            Strength::ExactName => Group::ExactPlace,
+            _ => Group::OtherPlace,
+        }
+    }
+
+    fn activity(&self) -> Option<u64> {
+        self.found
+            .thread
+            .is_some()
+            .then(|| self.found.recency.max(self.said.visited_ms.unwrap_or(0)))
+    }
+
+    /// Orders places that tie on everything else: what waits in the deal's
+    /// order, then the rest by address.
+    fn tie(&self) -> (usize, &Address) {
+        (
+            self.said
+                .waits
+                .as_ref()
+                .map_or(usize::MAX, |waits| waits.rank),
+            &self.found.address,
+        )
     }
 }
 
@@ -190,12 +243,12 @@ type FieldHit = (Hit, usize, Range<usize>);
 struct Named {
     fields: [Folded; 3],
     aliases: Vec<Folded>,
-    said: [String; 3],
+    words: [String; 3],
     also: Vec<String>,
 }
 
 impl Named {
-    fn new(choice: &Choice) -> Self {
+    fn new(choice: Choice<'_>) -> Self {
         Self {
             fields: choice.fields().map(Folded::new),
             aliases: choice
@@ -203,14 +256,14 @@ impl Named {
                 .iter()
                 .map(|word| Folded::new(word))
                 .collect(),
-            said: choice.fields().map(str::to_owned),
+            words: choice.fields().map(str::to_owned),
             also: choice.aliases().to_vec(),
         }
     }
 
     /// Whether these are `choice`'s words as it says them now.
-    fn names(&self, choice: &Choice) -> bool {
-        self.said == choice.fields() && self.also == choice.aliases()
+    fn names(&self, choice: Choice<'_>) -> bool {
+        self.words == choice.fields() && self.also == choice.aliases()
     }
 
     fn hits(&self, finder: &Finder<'_>) -> (Option<Hit>, Option<FieldHit>) {
@@ -331,51 +384,245 @@ pub struct Matched {
     pub marks: [Vec<Range<usize>>; 3],
 }
 
-pub struct Listing {
-    pub choices: Vec<Choice>,
-    named: Vec<Rc<Named>>,
-    now_ms: u64,
-    pub desk: bool,
+/// What a system lists in `Places` ([`Listing::list`]): every place, or,
+/// for one that keeps what it handed on, only what moved since.
+pub enum Finds {
+    /// Every place it lists; any it listed before and not now goes.
+    Every(Vec<Rc<Found>>),
+    /// Since the listing last took its places: these as they are now, new
+    /// or not, and these no longer listed.
+    Moved {
+        listed: Vec<Rc<Found>>,
+        gone: Vec<Address>,
+    },
 }
 
-/// The places' words as the last listing folded them, by address: a
-/// window lists every place each time `Places` opens, and most say what
-/// they said the time before.
+/// Every place `Places` finds, kept from one opening to the next: each
+/// system hands on only the rows that moved, and only those are folded
+/// again. Rows are in no order; ranking orders them.
 #[derive(Default)]
-pub struct Folds(HashMap<Address, Rc<Named>>);
+pub struct Listing {
+    rows: Vec<Row>,
+    /// Each row by its place's address.
+    at: HashMap<Address, usize>,
+    /// The rows the window says something of beside the deal, and those
+    /// a card waits in ([`Self::say`]).
+    said: HashSet<usize>,
+    dealt: HashSet<usize>,
+    /// The words found in messages and notes for the line typed, after
+    /// the rows.
+    words: Vec<FoundText>,
+    now_ms: u64,
+    pub desk: bool,
+    /// The places the last words typed found, every one: words that only
+    /// add letters or words to them find no place they did not, so they
+    /// are looked for among these.
+    found: RefCell<Option<Narrowed>>,
+}
+
+struct Row {
+    place: Place,
+    /// Its words, folded for matching.
+    named: Rc<Named>,
+    /// The source that lists it: a system by its place among them.
+    from: usize,
+}
+
+struct Narrowed {
+    scope: TextScope,
+    text: String,
+    places: Vec<usize>,
+}
 
 impl Listing {
-    /// Lists `places`, folding only the words `folds` does not hold
-    /// already, and leaves `folds` holding these.
-    pub fn new(places: Vec<Place>, folds: &mut Folds) -> Self {
-        let choices: Vec<_> = places.into_iter().map(Choice::Place).collect();
-        let mut kept = HashMap::with_capacity(choices.len());
-        let named = choices
-            .iter()
-            .map(|choice| {
-                let Choice::Place(place) = choice else {
-                    unreachable!("a listing starts with places only");
+    /// Takes what source `from` lists now. A place another source listed
+    /// passes to this one.
+    pub fn list(&mut self, from: usize, finds: Finds) {
+        self.found.take();
+        match finds {
+            Finds::Every(listed) => {
+                let mut kept = HashSet::with_capacity(listed.len());
+                for found in listed {
+                    kept.insert(self.put(from, found));
+                }
+                let mut index = 0;
+                while index < self.rows.len() {
+                    let row = &self.rows[index];
+                    if row.from == from && !kept.contains(&row.place.found.address) {
+                        self.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            Finds::Moved { listed, gone } => {
+                for address in gone {
+                    if let Some(&index) = self.at.get(&address)
+                        && self.rows[index].from == from
+                    {
+                        self.remove(index);
+                    }
+                }
+                for found in listed {
+                    self.put(from, found);
+                }
+            }
+        }
+    }
+
+    /// Lists `found` from `from`, folding its words only if they moved.
+    fn put(&mut self, from: usize, found: Rc<Found>) -> Address {
+        let address = found.address.clone();
+        match self.at.get(&address) {
+            Some(&index) => {
+                let row = &mut self.rows[index];
+                row.from = from;
+                if !Rc::ptr_eq(&row.place.found, &found) {
+                    row.place.found = found;
+                    row.fold();
+                }
+            }
+            None => {
+                let place = Place {
+                    found,
+                    said: Said::default(),
                 };
-                let address = &place.found.address;
-                let (address, named) = match folds.0.remove_entry(address) {
-                    Some((address, named)) if named.names(choice) => (address, named),
-                    _ => (address.clone(), Rc::new(Named::new(choice))),
-                };
-                kept.insert(address, named.clone());
-                named
-            })
-            .collect();
-        folds.0 = kept;
-        Self {
-            named,
-            choices,
-            desk: false,
-            now_ms: jiff::Timestamp::now().as_millisecond().max(0) as u64,
+                let named = Rc::new(Named::new(Choice::Place(&place)));
+                self.at.insert(address.clone(), self.rows.len());
+                self.rows.push(Row { place, named, from });
+            }
+        }
+        address
+    }
+
+    fn remove(&mut self, index: usize) {
+        let row = self.rows.swap_remove(index);
+        self.at.remove(&row.place.found.address);
+        if let Some(moved) = self.rows.get(index) {
+            self.at.insert(moved.place.found.address.clone(), index);
+        }
+        // What the window said of it went with it; the row moved into its
+        // place keeps its own.
+        let last = self.rows.len();
+        for said in [&mut self.said, &mut self.dealt] {
+            said.remove(&index);
+            if said.remove(&last) {
+                said.insert(index);
+            }
+        }
+    }
+
+    /// Whether a source other than `from` lists `address`.
+    pub fn lists(&self, address: &Address, from: usize) -> bool {
+        self.at
+            .get(address)
+            .is_some_and(|&index| self.rows[index].from != from)
+    }
+
+    /// Every place listed.
+    pub fn places(&self) -> impl Iterator<Item = &Place> {
+        self.rows.iter().map(|row| &row.place)
+    }
+
+    /// What the window says of each place, as `Places` opens: `said` of
+    /// the few it says anything of beside the deal, and `cards` in the
+    /// deal's order. The rest have nothing said, and a place not listed
+    /// is passed over. A place is touched only if what is said of it
+    /// moved.
+    pub fn say(&mut self, said: HashMap<Address, Said>, cards: &[Card]) {
+        self.found.take();
+        self.now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+        let mut now = HashSet::with_capacity(said.len());
+        for (address, said) in said {
+            if let Some(&index) = self.at.get(&address) {
+                now.insert(index);
+                self.rows[index].tell(|was| {
+                    *was = Said {
+                        waits: was.waits.take(),
+                        ..said
+                    }
+                });
+            }
+        }
+        for &index in self.said.difference(&now) {
+            self.rows[index].tell(|was| {
+                *was = Said {
+                    waits: was.waits.take(),
+                    ..Said::default()
+                }
+            });
+        }
+        self.said = now;
+        let mut dealt = HashSet::with_capacity(cards.len());
+        for (rank, card) in cards.iter().enumerate() {
+            let Some(&index) = self.at.get(&card.address) else {
+                continue;
+            };
+            // A place's first card is the one that waits in it.
+            if !dealt.insert(index) {
+                continue;
+            }
+            let row = &mut self.rows[index];
+            let same = row
+                .place
+                .said
+                .waits
+                .as_ref()
+                .is_some_and(|waits| waits.rank == rank && waits.card == *card);
+            if !same {
+                row.tell(|was| {
+                    was.waits = Some(Waits {
+                        rank,
+                        card: card.clone(),
+                    })
+                });
+            }
+        }
+        for &index in self.dealt.difference(&dealt) {
+            self.rows[index].tell(|was| was.waits = None);
+        }
+        self.dealt = dealt;
+    }
+
+    /// The places for which `keep` holds, as this listing says them.
+    pub fn within(&self, keep: impl Fn(&Place) -> bool) -> Self {
+        let mut within = Self {
+            now_ms: self.now_ms,
+            desk: self.desk,
+            ..Self::default()
+        };
+        for row in self.rows.iter().filter(|row| keep(&row.place)) {
+            let index = within.rows.len();
+            within.at.insert(row.place.found.address.clone(), index);
+            if row.place.said.waits.is_some() {
+                within.dealt.insert(index);
+            }
+            if (Said {
+                waits: None,
+                ..row.place.said.clone()
+            }) != Said::default()
+            {
+                within.said.insert(index);
+            }
+            within.rows.push(Row {
+                place: row.place.clone(),
+                named: row.named.clone(),
+                from: row.from,
+            });
+        }
+        within
+    }
+
+    /// The choice a row's index names: a place, or words found after them.
+    pub fn choice(&self, index: usize) -> Option<Choice<'_>> {
+        match self.rows.get(index) {
+            Some(row) => Some(Choice::Place(&row.place)),
+            None => self.words.get(index - self.rows.len()).map(Choice::Words),
         }
     }
 
     pub fn clear_text(&mut self) {
-        self.choices.truncate(self.named.len());
+        self.words.clear();
     }
 
     pub fn append_text(
@@ -389,8 +636,8 @@ impl Listing {
         rows.splice(
             at..at,
             hits.into_iter().take(shown).map(|(hit, marks)| {
-                let index = self.choices.len();
-                self.choices.push(Choice::Words(hit));
+                let index = self.rows.len() + self.words.len();
+                self.words.push(hit);
                 Matched {
                     index,
                     group: Group::Text,
@@ -415,27 +662,25 @@ impl Listing {
             TextScope::State(state) => Some(state),
             TextScope::All => None,
         };
-        let choices = || {
-            self.choices[..self.named.len()]
+        let places = || {
+            self.rows
                 .iter()
                 .enumerate()
-                .filter(move |(_, choice)| {
-                    state.is_none_or(|state| match choice {
-                        Choice::Place(place) => place.states.contains(&state),
-                        Choice::Words(_) => false,
-                    })
-                })
+                .map(|(index, row)| (index, &row.place))
+                .filter(move |(_, place)| state.is_none_or(|state| place.is(state)))
         };
         if state.is_some() && query.terms.is_empty() {
             // Every place in the state, what waits first, then the most
             // recently active.
-            let mut rows: Vec<_> = choices()
-                .map(|(index, choice)| {
-                    let active = choice.activity().unwrap_or(match choice {
-                        Choice::Place(place) => place.found.recency,
-                        Choice::Words(_) => 0,
-                    });
-                    (!choice.attention(), Reverse(active), index)
+            let mut rows: Vec<_> = places()
+                .map(|(index, place)| {
+                    let active = place.activity().unwrap_or(place.found.recency);
+                    (
+                        place.said.waits.is_none(),
+                        Reverse(active),
+                        place.tie(),
+                        index,
+                    )
                 })
                 .collect();
             keep_best(&mut rows);
@@ -449,47 +694,90 @@ impl Listing {
                 .collect();
         }
         if query.terms.is_empty() {
-            let mut rows: Vec<_> = choices()
-                .filter_map(|(index, choice)| Some((choice.blank(self.desk)?, index)))
+            // Only places something is said of are visited or wait.
+            let mut rows: Vec<_> = self
+                .said
+                .iter()
+                .chain(self.dealt.difference(&self.said))
+                .filter_map(|&index| {
+                    let place = &self.rows[index].place;
+                    Some((place.blank(self.desk)?, place.tie(), index))
+                })
                 .collect();
             keep_best(&mut rows);
             return rows
                 .into_iter()
-                .map(|(_, index)| Matched {
+                .map(|(.., index)| Matched {
                     index,
                     group: Group::OtherPlace,
                     marks: Default::default(),
                 })
                 .collect();
         }
-        let mut rows: Vec<_> = choices()
-            .filter_map(|(index, choice)| {
-                let (strength, score) = self.named[index].score(query)?;
-                let active = choice.activity();
+        // Typing on narrows: a place must hold every word typed, and a
+        // longer word only in a place that holds the shorter.
+        let narrowed = self.found.borrow_mut().take().filter(|narrowed| {
+            narrowed.scope == query.scope && query.text.starts_with(&narrowed.text)
+        });
+        let candidates: Box<dyn Iterator<Item = (usize, &Place)>> = match &narrowed {
+            Some(narrowed) => Box::new(
+                narrowed
+                    .places
+                    .iter()
+                    .map(|&index| (index, &self.rows[index].place)),
+            ),
+            None => Box::new(places()),
+        };
+        let mut found = Vec::new();
+        let mut rows: Vec<_> = candidates
+            .filter_map(|(index, place)| {
+                let (strength, score) = self.rows[index].named.score(query)?;
+                found.push(index);
+                let active = place.activity();
                 let effective = strength
                     .with_recency(active.is_some_and(|at| self.now_ms.saturating_sub(at) < DAY_MS));
                 Some((
-                    choice.group(strength),
+                    place.group(strength),
                     effective,
                     effective == strength,
                     score,
-                    !choice.attention(),
-                    Reverse(active.unwrap_or(match choice {
-                        Choice::Place(place) => place.found.recency,
-                        Choice::Words(_) => 0,
-                    })),
+                    place.said.waits.is_none(),
+                    Reverse(active.unwrap_or(place.found.recency)),
+                    place.tie(),
                     index,
                 ))
             })
             .collect();
+        *self.found.borrow_mut() = Some(Narrowed {
+            scope: query.scope,
+            text: query.text.to_owned(),
+            places: found,
+        });
         keep_best(&mut rows);
         rows.into_iter()
-            .map(|(group, _, _, _, _, _, index)| Matched {
+            .map(|(group, .., index)| Matched {
                 index,
                 group,
-                marks: self.named[index].marks(query),
+                marks: self.rows[index].named.marks(query),
             })
             .collect()
+    }
+}
+
+impl Row {
+    /// Says of its place what `say` does, folding its words again if that
+    /// moved them.
+    fn tell(&mut self, say: impl FnOnce(&mut Said)) {
+        say(&mut self.place.said);
+        self.fold();
+    }
+
+    /// Folds its words again, unless they are the words folded already.
+    fn fold(&mut self) {
+        let choice = Choice::Place(&self.place);
+        if !self.named.names(choice) {
+            self.named = Rc::new(Named::new(choice));
+        }
     }
 }
 
@@ -527,7 +815,7 @@ mod tests {
     ) -> Place {
         let address = Address::new("thread", project);
         Place {
-            found: Found {
+            found: Rc::new(Found {
                 address: address.clone(),
                 title: title.into(),
                 description: project.into(),
@@ -537,29 +825,53 @@ mod tests {
                 }),
                 recency: 0,
                 also: Vec::new(),
-            },
-            key: None,
-            card: card.map(|words| Card {
-                address,
-                title: title.into(),
-                context: project.into(),
-                label: words.into(),
-                kind: rho_dealer::rank::CardKind::Other,
-                priority: 1.,
-                cursor: "".into(),
-                seen: Default::default(),
-                skipped: false,
             }),
-            visit,
-            visited_ms: visit.map(|rank| 100 - rank as u64),
-            current,
-            states: Vec::new(),
-            away: None,
+            said: Said {
+                waits: card.map(|words| Waits {
+                    rank: 0,
+                    card: Card {
+                        address,
+                        title: title.into(),
+                        context: project.into(),
+                        label: words.into(),
+                        kind: CardKind::Other,
+                        priority: 1.,
+                        cursor: "".into(),
+                        seen: Default::default(),
+                        skipped: false,
+                    },
+                }),
+                visit,
+                visited_ms: visit.map(|rank| 100 - rank as u64),
+                current,
+                ..Said::default()
+            },
         }
     }
 
+    /// Lists `places` from one system, each at an address of its own in
+    /// their order, and what waits in their order.
     fn listed(places: Vec<Place>) -> Listing {
-        Listing::new(places, &mut Folds::default())
+        let mut listing = Listing::default();
+        let mut said = HashMap::new();
+        let mut cards = Vec::new();
+        let found = places
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut place)| {
+                let address = Address::new("thread", format!("{index:03}"));
+                Rc::make_mut(&mut place.found).address = address.clone();
+                if let Some(mut waits) = place.said.waits.take() {
+                    waits.card.address = address.clone();
+                    cards.push(waits.card);
+                }
+                said.insert(address, place.said);
+                place.found
+            })
+            .collect();
+        listing.list(0, Finds::Every(found));
+        listing.say(said, &cards);
+        listing
     }
 
     fn ids(listing: &Listing, query: &str) -> Vec<usize> {
@@ -570,31 +882,153 @@ mod tests {
             .collect()
     }
 
-    /// Listing again folds anew a place whose words moved, and finds it
-    /// by its new words only, alias included.
+    fn row(address: &str, title: &str) -> Rc<Found> {
+        Rc::new(Found {
+            address: Address::new("thread", address),
+            title: title.into(),
+            description: String::new(),
+            thread: None,
+            recency: 0,
+            also: Vec::new(),
+        })
+    }
+
+    fn card(address: &str, label: &str) -> Card {
+        let place = thread("", address, None, false, Some(label));
+        place.said.waits.unwrap().card
+    }
+
+    /// A place listed again at its address is found by the words it says
+    /// now, alias included, and no longer by its old ones.
     #[test]
     fn a_place_listed_again_is_found_by_the_words_it_says_now() {
-        let mut folds = Folds::default();
-        let mut pins = thread("Brass pins", "reef@lab", None, false, None);
-        pins.found.also = vec!["fasteners".into()];
-        let listing = Listing::new(
-            vec![pins, thread("Lock repair", "tide@lab", None, false, None)],
-            &mut folds,
-        );
-        assert_eq!(ids(&listing, "brass"), [0]);
-        assert_eq!(ids(&listing, "fasteners"), [0]);
+        let mut listing = Listing::default();
+        let mut pins = row("a", "Brass pins");
+        Rc::make_mut(&mut pins).also = vec!["fasteners".into()];
+        listing.list(0, Finds::Every(vec![pins, row("b", "Lock repair")]));
+        assert_eq!(titles(&listing, "fasteners"), ["Brass pins"]);
 
-        let mut wire = thread("Copper wire", "reef@lab", None, false, None);
-        wire.found.also = vec!["cables".into()];
-        let listing = Listing::new(
-            vec![thread("Lock repair", "tide@lab", None, false, None), wire],
-            &mut folds,
+        let mut wire = row("a", "Copper wire");
+        Rc::make_mut(&mut wire).also = vec!["cables".into()];
+        listing.list(
+            0,
+            Finds::Moved {
+                listed: vec![wire],
+                gone: Vec::new(),
+            },
         );
-        assert_eq!(ids(&listing, "copper"), [1]);
-        assert_eq!(ids(&listing, "cables"), [1]);
-        assert!(ids(&listing, "brass").is_empty());
-        assert!(ids(&listing, "fasteners").is_empty());
-        assert_eq!(ids(&listing, "lock"), [0]);
+        assert_eq!(titles(&listing, "copper"), ["Copper wire"]);
+        assert_eq!(titles(&listing, "cables"), ["Copper wire"]);
+        assert!(titles(&listing, "brass").is_empty());
+        assert!(titles(&listing, "fasteners").is_empty());
+        assert_eq!(titles(&listing, "lock"), ["Lock repair"]);
+    }
+
+    /// A place that goes takes what was said of it along; the others keep
+    /// theirs, and are moved again by their own address.
+    #[test]
+    fn a_place_that_goes_leaves_the_others_as_they_were() {
+        let mut listing = Listing::default();
+        listing.list(
+            0,
+            Finds::Every(vec![
+                row("a", "Anchor"),
+                row("b", "Buoy"),
+                row("c", "Cleat"),
+            ]),
+        );
+        listing.say(HashMap::new(), &[card("c", "waits"), card("a", "asks")]);
+        listing.list(
+            0,
+            Finds::Moved {
+                listed: Vec::new(),
+                gone: vec![Address::new("thread", "a")],
+            },
+        );
+        assert_eq!(
+            titles(&listing, ""),
+            ["Cleat"],
+            "what was said of Anchor went with it"
+        );
+        assert_eq!(titles(&listing, "waits"), ["Cleat"]);
+        listing.list(
+            0,
+            Finds::Moved {
+                listed: vec![row("c", "Cleat hitch")],
+                gone: Vec::new(),
+            },
+        );
+        assert_eq!(titles(&listing, "cl"), ["Cleat hitch"]);
+        assert_eq!(titles(&listing, "b"), ["Buoy"]);
+        listing.say(HashMap::new(), &[]);
+        assert!(titles(&listing, "").is_empty());
+        assert!(
+            titles(&listing, "waits").is_empty(),
+            "its card's words went with the card"
+        );
+    }
+
+    /// Every place a source lists replaces what it listed, not what another
+    /// lists; a place passes to the source that lists it last.
+    #[test]
+    fn every_place_of_one_source_leaves_the_others() {
+        let mut listing = Listing::default();
+        listing.list(0, Finds::Every(vec![row("a", "Anchor")]));
+        listing.list(1, Finds::Every(vec![row("b", "Buoy"), row("c", "Cleat")]));
+        listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("c", "Cleat")]));
+        assert!(listing.lists(&Address::new("thread", "c"), 1));
+        listing.list(1, Finds::Every(Vec::new()));
+        let mut all: Vec<_> = listing
+            .places()
+            .map(|place| place.found.title.clone())
+            .collect();
+        all.sort();
+        assert_eq!(all, ["Anchor", "Cleat"]);
+    }
+
+    /// A visited place a card waits in is listed once; when the deal
+    /// moves on, its card goes and its visit stays.
+    #[test]
+    fn the_deal_and_the_visits_are_said_apart() {
+        let mut listing = Listing::default();
+        listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("b", "Buoy")]));
+        let visited = |visit| {
+            HashMap::from([(
+                Address::new("thread", "a"),
+                Said {
+                    visit: Some(visit),
+                    ..Said::default()
+                },
+            )])
+        };
+        listing.say(
+            visited(0),
+            &[card("a", "asks"), card("a", "again"), card("b", "waits")],
+        );
+        assert_eq!(titles(&listing, ""), ["Anchor", "Buoy"]);
+        assert_eq!(
+            titles(&listing, "asks"),
+            ["Anchor"],
+            "a place's first card waits in it"
+        );
+        assert!(titles(&listing, "again").is_empty());
+        listing.say(visited(0), &[]);
+        assert_eq!(titles(&listing, ""), ["Anchor"]);
+        assert!(
+            titles(&listing, "asks").is_empty(),
+            "its card's words went with the card"
+        );
+    }
+
+    /// Within a project, the places it keeps say what they said.
+    #[test]
+    fn a_listing_within_keeps_what_was_said() {
+        let mut listing = Listing::default();
+        listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("b", "Buoy")]));
+        listing.say(HashMap::new(), &[card("a", "asks"), card("b", "waits")]);
+        let within = listing.within(|place| place.found.title == "Buoy");
+        assert_eq!(titles(&within, ""), ["Buoy"]);
+        assert_eq!(titles(&within, "waits"), ["Buoy"]);
     }
 
     /// Nothing typed: the places visited, most recent first, then what
@@ -634,7 +1068,7 @@ mod tests {
     #[test]
     fn a_place_is_found_by_words_it_does_not_show() {
         let mut quiet = thread("Flaky clock", "tide", None, false, None);
-        quiet.found.also = vec!["tide@lab".into()];
+        Rc::make_mut(&mut quiet.found).also = vec!["tide@lab".into()];
         let listing = listed(vec![
             quiet,
             thread("Clock drift", "tide@box", None, false, None),
@@ -715,8 +1149,8 @@ mod tests {
         let week_ago = now - DAY_MS * 7;
         let at = |title, mail, visit| {
             let mut place = thread(title, "tide@lab", None, false, None);
-            place.found.recency = mail;
-            place.visited_ms = visit;
+            Rc::make_mut(&mut place.found).recency = mail;
+            place.said.visited_ms = visit;
             place
         };
         let mut listing = listed(vec![
@@ -737,13 +1171,13 @@ mod tests {
         let mut most_recent_mail = thread("Clock check", "tide@lab", None, false, None);
         let mut most_recent_visit = thread("Clock check", "reef@lab", None, false, None);
         let mut newer_of_two_old_events = thread("Clock check", "wave@lab", None, false, None);
-        waiting.found.recency = 1;
-        most_recent_mail.found.recency = 93;
-        most_recent_mail.visited_ms = Some(8);
-        most_recent_visit.found.recency = 3;
-        most_recent_visit.visited_ms = Some(95);
-        newer_of_two_old_events.found.recency = 39;
-        newer_of_two_old_events.visited_ms = Some(80);
+        Rc::make_mut(&mut waiting.found).recency = 1;
+        Rc::make_mut(&mut most_recent_mail.found).recency = 93;
+        most_recent_mail.said.visited_ms = Some(8);
+        Rc::make_mut(&mut most_recent_visit.found).recency = 3;
+        most_recent_visit.said.visited_ms = Some(95);
+        Rc::make_mut(&mut newer_of_two_old_events.found).recency = 39;
+        newer_of_two_old_events.said.visited_ms = Some(80);
         let listing = listed(vec![
             newer_of_two_old_events,
             most_recent_mail,
@@ -768,23 +1202,60 @@ mod tests {
     /// system lists them: `rate limit · 7d` first, even after another
     /// chart was visited.
     #[test]
+    fn typing_on_finds_what_a_fresh_listing_finds() {
+        let names = [
+            "Mail test 01",
+            "mail test 10",
+            "Soak log of 4300 runs",
+            "tide",
+            "Tidy up the tests",
+            "lamp",
+            "Maple",
+            "a mail",
+            "test mail",
+            "café table",
+        ];
+        let places = || {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    thread(
+                        name,
+                        &format!("p{i}"),
+                        (i % 3 == 0).then_some(i),
+                        false,
+                        None,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let typing = listed(places());
+        // Typing on, back to a shorter line, and over again.
+        for query in [
+            "m", "ma", "mai", "mail", "mail ", "mail t", "mail te", "mail tes", "t", "ti", "tid",
+            "tidy", "", "ta", "tab", "caf", "café", "mail", "mails", "mai",
+        ] {
+            let fresh = listed(places());
+            assert_eq!(ids(&typing, query), ids(&fresh, query), "{query:?}");
+        }
+    }
+
+    #[test]
     fn usage_finds_the_charts_with_rate_limit_first() {
         let chart = |title: &str, visit| Place {
-            found: Found {
+            found: Rc::new(Found {
                 address: Address::new("usage", title),
                 title: title.into(),
                 description: String::new(),
                 thread: None,
                 recency: 0,
                 also: vec!["usage".into()],
+            }),
+            said: Said {
+                visit,
+                ..Said::default()
             },
-            key: None,
-            card: None,
-            visit,
-            visited_ms: None,
-            current: false,
-            states: Vec::new(),
-            away: None,
         };
         let mut listing = listed(vec![
             chart("rate limit · 7d", None),
@@ -813,13 +1284,15 @@ mod tests {
         recency: u64,
     ) -> Place {
         let mut place = thread(title, project, None, false, None);
-        place.found.address = Address::new("thread", format!("{project}/{title}"));
-        place.found.thread = Some(FoundThread {
+        Rc::make_mut(&mut place.found).address =
+            Address::new("thread", format!("{project}/{title}"));
+        Rc::make_mut(&mut place.found).thread = Some(FoundThread {
             status: work.map(|work| work.words().to_owned()),
             work,
         });
-        place.found.recency = recency;
-        place.states = states.to_vec();
+        Rc::make_mut(&mut place.found).recency = recency;
+        place.said.muted = states.contains(&PlaceState::Muted);
+        place.said.snoozed = states.contains(&PlaceState::Snoozed);
         place
     }
 
@@ -829,7 +1302,7 @@ mod tests {
         const AT_WORK: Option<ThreadWork> = Some(ThreadWork::Working);
         const WORKING: PlaceState = PlaceState::Working;
         let mut note = stated("Call the plumber", "", None, &[Snoozed], 5);
-        note.found.thread = None;
+        Rc::make_mut(&mut note.found).thread = None;
         listed(vec![
             stated("Flaky clock test", "tide", AT_WORK, &[WORKING], 10),
             stated("Clock drift", "reef", AT_WORK, &[WORKING, Muted], 30),
@@ -845,7 +1318,7 @@ mod tests {
         listing
             .rank(query)
             .into_iter()
-            .map(|row| listing.choices[row.index].name().to_owned())
+            .map(|row| listing.choice(row.index).unwrap().name().to_owned())
             .collect()
     }
 
@@ -921,24 +1394,22 @@ mod tests {
             &[],
             1,
         );
-        working.away = Some("lab away".into());
+        working.said.away = Some("lab away".into());
         let mut idle = stated("Lint the docs", "tide", None, &[], 1);
-        idle.found.thread = Some(FoundThread {
+        Rc::make_mut(&mut idle.found).thread = Some(FoundThread {
             status: Some("Docs pass".into()),
             work: None,
         });
-        idle.away = Some("lab away".into());
+        idle.said.away = Some("lab away".into());
         let mut waiting = thread("Retry window", "tide", None, false, Some("waits · 2h"));
-        waiting.away = Some("lab away".into());
-        waiting.found.thread = Some(FoundThread {
+        waiting.said.away = Some("lab away".into());
+        Rc::make_mut(&mut waiting.found).thread = Some(FoundThread {
             status: Some("working".into()),
             work: Some(ThreadWork::Working),
         });
         let listing = listed(vec![working, idle, waiting]);
-        let details: Vec<&str> = listing
-            .choices
-            .iter()
-            .map(|choice| choice.fields()[1])
+        let details: Vec<&str> = (0..3)
+            .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
         assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
     }
