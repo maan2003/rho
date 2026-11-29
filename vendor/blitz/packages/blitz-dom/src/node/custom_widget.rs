@@ -2,6 +2,7 @@ use std::any::Any;
 
 use anyrender::ResourceId;
 use blitz_traits::events::UiEvent;
+use blitz_traits::shell::ClipboardRequest;
 pub use style::properties::ComputedValues as ComputedStyles;
 // use accesskit::Node as AccessKitNode;
 // use taffy::{LayoutInput, LayoutOutput};
@@ -123,11 +124,11 @@ pub trait Widget {
         false
     }
 
-    /// Whether the widget asked for the clipboard text without holding the focus, as an
-    /// editor does for a paste key its page handled. The next [`UiEvent::Paste`] goes to such
-    /// a widget rather than to the focused node.
-    fn awaits_paste(&self) -> bool {
-        false
+    /// The request for the clipboard's text the widget waits on, if any: the
+    /// [`UiEvent::Paste`] that answers it goes to the widget, focused or not, as it does for
+    /// an editor whose page handled its paste key.
+    fn awaits_paste(&self) -> Option<ClipboardRequest> {
+        None
     }
 
     /// The widget's node gained (`true`) or lost (`false`) focus. Return `true` if the widget

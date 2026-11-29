@@ -1,5 +1,5 @@
 use blitz_test_harness::{Harness, key_event};
-use blitz_traits::events::{KeyState, UiEvent};
+use blitz_traits::events::{BlitzPasteEvent, KeyState, UiEvent};
 use keyboard_types::{Key, Modifiers};
 
 #[cfg(target_os = "macos")]
@@ -21,6 +21,14 @@ fn shortcut(key: &str) -> [UiEvent; 2] {
             ACTION,
         )),
     ]
+}
+
+/// Clipboard text that answers no request, as a test or the platform hands it.
+fn paste(text: &str) -> UiEvent {
+    UiEvent::Paste(BlitzPasteEvent {
+        text: text.into(),
+        request: None,
+    })
 }
 
 fn inputs(events: &[String]) -> usize {
@@ -46,7 +54,7 @@ fn value(harness: &Harness) -> String {
 fn paste_dispatches_input_only_with_focused_text_input() {
     let mut harness = Harness::from_html("<html><body><input autofocus></body></html>");
     let input = harness.focused().unwrap();
-    let events = harness.dispatch_recorded([UiEvent::Paste("from clipboard".into())]);
+    let events = harness.dispatch_recorded([paste("from clipboard")]);
     assert_eq!(events, ["input"]);
     assert_eq!(
         harness
@@ -62,19 +70,11 @@ fn paste_dispatches_input_only_with_focused_text_input() {
         "from clipboard"
     );
     let mut harness = Harness::from_html("<html><body><input></body></html>");
-    assert!(
-        harness
-            .dispatch_recorded([UiEvent::Paste("ignored".into())])
-            .is_empty()
-    );
+    assert!(harness.dispatch_recorded([paste("ignored")]).is_empty());
     let mut harness =
         Harness::from_html("<html><body><button autofocus>Button</button></body></html>");
     assert_eq!(harness.focused(), Some(harness.node("button")));
-    assert!(
-        harness
-            .dispatch_recorded([UiEvent::Paste("ignored".into())])
-            .is_empty()
-    );
+    assert!(harness.dispatch_recorded([paste("ignored")]).is_empty());
 }
 
 #[test]
