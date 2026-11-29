@@ -44,9 +44,6 @@
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
-/* The message that holds the point is marked by its bar alone; a tint
-   over its whole text was too loud. */
-.message.selected { border-left-color: var(--keys-in-motion); }
 .message .voice { color: var(--quiet); }
 /* A flash is the now, quiet (`design.flash`); an agent's earlier ones
    fold to one quiet line right under its newest. */
