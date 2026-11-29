@@ -111,6 +111,9 @@ pub struct HostChat {
     /// What each thread's mail says of it ([`Self::thread_activity`]),
     /// kept as each record changes it.
     activity: HashMap<MessageId, Activity>,
+    /// What the mail right under each thread asks of the user
+    /// ([`Self::asks`]), kept the same way.
+    asks: HashMap<MessageId, Asks>,
 }
 
 /// The mail of a thread that says its status: itself and what hangs right
@@ -129,12 +132,68 @@ struct Activity {
     flashes: BTreeSet<MessageId>,
 }
 
-/// What one message adds to a thread's [`Activity`].
+/// What the mail right under a thread asks of the user, for the thread's
+/// card ([`crate::cards`]), kept as each record changes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asks {
+    /// Each message that pings the user ([`Message::pings_user`]).
+    pub(crate) pings: BTreeSet<MessageId>,
+    /// The same, by the version each shows.
+    pub(crate) versions: BTreeSet<(ChatSeq, MessageId)>,
+    /// Those of them that show another version than their post.
+    pub(crate) revised: BTreeSet<MessageId>,
+    /// The user's posts, whatever became of them.
+    pub(crate) user: BTreeSet<MessageId>,
+    /// How far each of those read the thread ([`replied_through`]).
+    pub(crate) replied: BTreeSet<(ChatSeq, MessageId)>,
+}
+
+impl Asks {
+    fn count(&mut self, id: MessageId, part: Part, add: bool) {
+        if let Some(version) = part.ping {
+            put(&mut self.pings, id, add);
+            put(&mut self.versions, (version, id), add);
+            if version != id.0 {
+                put(&mut self.revised, id, add);
+            }
+        }
+        if let Some(replied) = part.user_post {
+            put(&mut self.user, id, add);
+            if let Some(replied) = replied {
+                put(&mut self.replied, (replied, id), add);
+            }
+        }
+    }
+}
+
+/// How far a user's post read its thread. A reply records it. An older
+/// post that does not, addressed or not, was written with everything
+/// before it in view.
+pub(crate) fn replied_through(post: &Message) -> Option<ChatSeq> {
+    match post.thread_reply {
+        Some(reply) => reply.settles.map(|seen| seen.version),
+        None => Some(post.id.0),
+    }
+}
+
+/// Adds `item` to `set`, or takes it away.
+fn put<T: Ord>(set: &mut BTreeSet<T>, item: T, add: bool) {
+    match add {
+        true => set.insert(item),
+        false => set.remove(&item),
+    };
+}
+
+/// What one message adds to a thread's [`Activity`] and [`Asks`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Part {
     said: Option<(ChatSeq, UnixMs)>,
     user: bool,
     flash: bool,
+    /// The version it shows, when it pings the user.
+    ping: Option<ChatSeq>,
+    /// How far it read the thread, when the user posted it.
+    user_post: Option<Option<ChatSeq>>,
 }
 
 impl Part {
@@ -146,6 +205,8 @@ impl Part {
             said: (counted && mail.from != Address::User && mail.to_user()).then(|| mail.version()),
             user: counted && mail.from == Address::User,
             flash: mail.flash_deadline().is_some(),
+            ping: mail.pings_user().then(|| mail.version().0),
+            user_post: (mail.from == Address::User).then(|| replied_through(mail)),
         }
     }
 }
@@ -154,12 +215,6 @@ impl Activity {
     /// Adds `part`, `id`'s, or takes it away; `under` when `id` hangs
     /// under the thread rather than being it.
     fn count(&mut self, id: MessageId, under: bool, part: Part, add: bool) {
-        fn put<T: Ord>(set: &mut BTreeSet<T>, item: T, add: bool) {
-            match add {
-                true => set.insert(item),
-                false => set.remove(&item),
-            };
-        }
         if let Some((version, at)) = part.said {
             put(&mut self.said, (version, id), add);
             put(&mut self.written, (at, id), add);
@@ -511,6 +566,18 @@ impl HostChat {
                 self.activity.remove(&thread);
             }
         }
+        if let Some(parent) = mail.parent {
+            let asks = self.asks.entry(parent).or_default();
+            asks.count(id, part, add);
+            if *asks == Asks::default() {
+                self.asks.remove(&parent);
+            }
+        }
+    }
+
+    /// What the mail right under `thread` asks of the user.
+    pub(crate) fn asks(&self, thread: MessageId) -> Option<&Asks> {
+        self.asks.get(&thread)
     }
 
     fn message_of(&self, id: Option<MessageId>) -> Option<&Message> {
