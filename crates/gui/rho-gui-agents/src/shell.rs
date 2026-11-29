@@ -502,6 +502,12 @@ fn keys(
             (Key::Named(NamedKey::ArrowDown), _) => step_recall(session, editor, false),
             (_, Some("n")) if ctrl => step_recall(session, editor, false),
             (_, Some("c")) if ctrl => session.peek().send(ShellClientFrame::Interrupt),
+            // A literal escape in the line, which `escape`, back to the
+            // window's keys, never types.
+            (Key::Named(named), _) if named == rho_gui_frame::keys::os::PHYSICAL_ESCAPE => {
+                let at = editor.caret();
+                editor.insert(at, "\u{1b}");
+            }
             (_, Some("d")) if ctrl => {
                 if editor.text().is_empty() {
                     session.peek().send(ShellClientFrame::Eof);
