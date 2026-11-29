@@ -2803,15 +2803,18 @@ impl BaseDocument {
         }
 
         let node = self.get_node(node_id)?;
+        // The geometry below is where the node's content is, shifted by its
+        // own scroll; its box stays put when it scrolls, so that is undone.
+        let own = node.scroll_offset();
         // A box that column boxes show in parts covers all of them.
         let size = node.unrounded_layout().size;
         if let Some(rect) = self.unrounded_rect_in_columns(
             node_id,
             taffy::Rect {
-                left: 0.0,
-                right: size.width,
-                top: 0.0,
-                bottom: size.height,
+                left: own.x as f32,
+                right: own.x as f32 + size.width,
+                top: own.y as f32,
+                bottom: own.y as f32 + size.height,
             },
         ) {
             return Some(self.viewport_rect(rect));
@@ -2821,8 +2824,8 @@ impl BaseDocument {
         let size = layout.size;
 
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - self.viewport_scroll().x),
-            y: snap_to_layout_unit(pos.y as f64 - self.viewport_scroll().y),
+            x: snap_to_layout_unit(pos.x as f64 + own.x - self.viewport_scroll().x),
+            y: snap_to_layout_unit(pos.y as f64 + own.y - self.viewport_scroll().y),
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })

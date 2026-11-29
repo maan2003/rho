@@ -1,6 +1,6 @@
 # design
 
-The built window puts the work in one editor with sharp `0 px` square corners throughout (no rounded pills or cards), tuned primarily for a fullscreen 13" laptop display (`MacBook Air M2`, Asahi Linux + Niri, with a physical top-center camera notch). There is no frame-owned left header bar: each screen's own content fills 100% of the window from `y = 0` and reserves space for only two global top overlays — a **square black center notch mask** and the borderless **Top-Right Global Status Bar**, which has no field of its own and lies on the screen's own surface, so the top row reads as one seamless band split only by the notch. Values are for the bundled dark appearance, Rho OKSolar P3; sizes are in logical pixels. The [laptop and phone renders](design/README.md) show the states and how to reproduce them.
+The built window puts the work in one editor with sharp `0 px` square corners throughout (no rounded pills or cards), tuned primarily for a fullscreen 13" laptop display (`MacBook Air M2`, Asahi Linux + Niri, with a physical top-center camera notch). There is no frame-owned left header bar: each screen's own content fills 100% of the window from `y = 0` and reserves space for only two global top overlays — a **square black center notch mask** and the borderless **Top-Right Global Status Bar**, which has no field of its own and lies on the screen's own surface, so the top row reads as one seamless band split only by the notch. Colour values are for the bundled theme, Rho OKSolar P3; `"theme": "Rho OLED"` in `~/.config/rho-gui/settings.json` picks the true-black theme for an OLED display instead, and a theme name rho does not know draws in Rho OKSolar P3. Sizes are in logical pixels and the same in every theme. The [renders](design/README.md) show the states and how to reproduce them.
 
 ## token color
 - reading surface · `oklch(23.0% 0.018 150)` · the continuous field the user reads and writes on.
@@ -20,7 +20,6 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - current answer · `oklch(35.5% 0.022 150)` · the prompt row that Enter would take.
 - seam · `oklch(32.0% 0.018 150)` · a crisp `1 px` square boundary (`oklch(27.8% 0.016 150)` for soft internal dividers).
 - command strip · reading surface lifted slightly (`oklch(25.4% 0.019 150)`) · the area that takes a question or choice, and `chat.Thread`'s canopy while its draft is stuck.
-- behind the sheet · black at `35%` opacity · the screen is still there but the phone menu is taking the tap.
 - behind the prompt · black at `35%` opacity · the laptop screen and the status right of the notch are still there while the prompt panel takes the keys.
 
 ## token type
@@ -28,13 +27,11 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - reading rhythm · `1.55` times the editor text size, `24 px` (`48` device px) (`Balanced`) · comfortable breathing room for reading long threads.
 - emphasis · weight `650–700` · make an unread name, `INS` mode, or menu title findable without making it larger. Page heading titles stay at weight `400`: `title` color alone sets them apart.
 - private aside · italic · the user's own remark rather than a turn in the exchange.
-- thumb icon · `18 px` · recognize the action before reading its word.
-- thumb label · `11 px` · confirm which action the icon will take.
 
 ## token space
 - corner radius · `0 px` · sharp square corners on every bar, border, notch mask, code block, table, and callout.
 - top line · `32–34 px` · global top overlays only: center square black notch mask (`~210 px`, toggleable via `toggle notch mask`) and the borderless Top-Right Global Status Bar (right of notch to window edge, on the screen's own surface). Screen content owns `100%` of the window from `y = 0`, reserving space for those overlays (raw guest surfaces start below the `34 px` top row with a quiet rho title row at top-left).
-- top gap · `14 px` · air between the `top line` and row 1 of a screen's sheet (laptop `sheet::page` screens and `desk.Desk`; the phone layout has none).
+- top gap · `14 px` · air between the `top line` and row 1 of a screen's sheet (`sheet::page` screens and `desk.Desk`).
 - heading edge · a screen's top-left heading starts on its sheet's left edge (where the sheet's words start), clamped to `reading inset` on narrow windows, and is cut a `same band gap` before the notch mask.
 - sheet measure · `128 ch` centered · gives a calm side margin on a 13"–14" display while keeping Draft, text, gutter bars, and images on one straight left vertical edge.
 - prose measure · `80 ch` (a width: 80 times the advance of `0`, about 90 letters of Rho Font prose) · the editor soft-wraps every line of a thread at it, prose, quotes, code blocks, diffs, and tables alike, and the Draft too; message text is never hard-wrapped. A window narrower than the measure wraps at its own width.
@@ -44,8 +41,6 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - command strip breath · `2 px` above and below · keep prompt and menu close to the text rhythm.
 - canopy band · one `reading rhythm` row below a stuck draft's last line · holds `↑ new` and ends the canopy on a row boundary, so the canopy's lower edge never cuts through a line of the history below it.
 - draft gutter stroke · `2 px` teal left gutter bar beside every line of the thread draft and user messages, with `10 px` of air before the first letter (a `12 px` sheet gutter) · keeps the left edge fixed while distinguishing user voice from agent voice.
-- thumb target · `56 px` high · an action the thumb can hit at the bottom edge or in a menu sheet.
-- narrow window · up to `600 px` wide · make room for thumb controls rather than using a desktop overlay.
 - row air · two text spaces · leave space between a row name and its words.
 - prompt panel · `104 ch` floating square panel with its top at `y = 92 px` (`58 px` below the `top line`), on a lifted `oklch(27.6% 0.020 150)` surface with a faint `1 px` `oklch(30.5% 0.016 150)` edge, a step lighter `oklch(33.5% 0.018 150)` on top, and no shadow, over the screen dimmed by `behind the prompt` · brings `Places`, `Commands`, and `:snooze` into natural eye line without jumping to the bottom edge.
 - prompt answers · up to eight visible rows · keep the answer being considered in sight without making a second screen.
@@ -57,7 +52,6 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - card age step · `now` during the first minute, nearest minute thereafter under an hour, tenth of an hour under a day, tenth of a day after that · change the words when the displayed age changes.
 - while needed · event-bound, no fixed duration · the signal or open choice stays while it is true or still takes the next action.
 - cut · immediate, no transition · hand the keys or the line to the newly active thing.
-- thumb settle · `180 ms` · finish the phone page move or return it to where it was.
 
 ## part Status line
 decided: 2026-11-28 · no frame-owned left ear; active screen content fills 100% from y=0 and reserves space for only two global top overlays — center square `#000` notch mask (~210px × 32px) and the borderless Top-Right Global Status Bar (echo, active focus, host exceptions, quiet NOR / font-color-only teal INS with no pill — NO `●` waiting lamp) on the screen's own surface, dimmed with the screen when a prompt opens
@@ -72,7 +66,7 @@ states:
 - echo: the `Echo line` appears in the Top-Right Global Status Bar, temporarily hiding quiet notices (`gpu-box away`, unpaired note) during its `echo life` without disturbing the screen's content or mode word; recent echoes remain readable via `show messages` in `window.Commands`.
 - prompt open: the `behind the prompt` dim covers the entire screen content layer and the Top-Right Global Status Bar alike (the screen's top-left title row and the status right of the notch dim together), leaving only the `104 ch` prompt panel and the center notch mask (if enabled) bright.
 used on: `window.Screen`, including `desk.Desk`, `chat.Thread`, `agents.Transcript`, `agents.Change`, `browser.Page`, `notes.Notes`, and `usage.Chart`.
-captures: [dealt clock thread on the laptop](design/laptop-card.png); [short heading on the phone](design/phone-menu.png); [transcript with its host, folder and activity](design/laptop-agent.png).
+captures: [dealt clock thread](design/laptop-card.png); [transcript with its host, folder and activity](design/laptop-agent.png).
 
 ## part Echo line
 decided: 2026-11-26 · lives in the borderless Top-Right Global Status Bar, temporarily hiding quiet notices so it has full room; full history via `show messages`; leaves screen content untouched
@@ -141,33 +135,19 @@ states:
 - writing: the cursor sits in the draft and the Top-Right Global Status Bar's mode word says `INS` in teal font color (no pill); on return to `NOR`, the cursor remains in the draft.
 - after send: in a thread, the words become the newest message right below the draft, marked while on their way, with the draft empty and nothing scrolling. On `desk.Desk` (or from `ctrl-alt-m`), the draft clears immediately, the echo names the started thread (and any auto-registered `:label`) in the Top-Right Global Status Bar, and the canvas clears (or the previous screen returns).
 used on: `chat.Thread` and `desk.Desk` (`chat.Start a thread`).
-form: [empty reply](design/laptop-card.png) and a stuck reply with new message on [laptop](design/laptop-reading-notice.png) and [phone](design/phone-reading-notice.png).
+form: [empty reply](design/laptop-card.png) and a [stuck reply with new message](design/laptop-reading-notice.png).
 
 ## part Prompt
 decided: 2026-11-28 · floating 104ch square panel with its top at y = 92px, lifted above the screen by its 27.6% surface and a faint 1px edge (30.5%, 33.5% on top) with no shadow, over a 35% black dim of the screen, its heading AND the status right of the notch, so only the panel and the notch mask stay bright; Menu removed completely — space is a silent prefix key with no popup/hint, and space s prefills :snooze thread or :snooze note in this same Prompt
 purpose: ask for a line of text, pick a place, run any command, or pick a snooze duration in one consistent overlay.
-looks: on desktop, a floating `prompt panel` (`104 ch` wide, `0 px` corners, top at `y = 92 px`, lifted surface, faint edge a step lighter on top, no shadow). Opening a prompt dims the screen body, its top-left heading, and the Top-Right Global Status Bar uniformly (`behind the prompt`), leaving only the prompt panel and the center notch mask at full brightness. Question/prefix and input line sit at the top separated by a soft `1 px` divider, with selected position/total in `quiet` at the right end, followed by candidate rows below.
+looks: a floating `prompt panel` (`104 ch` wide, `0 px` corners, top at `y = 92 px`, lifted surface, faint edge a step lighter on top, no shadow). Opening a prompt dims the screen body, its top-left heading, and the Top-Right Global Status Bar uniformly (`behind the prompt`), leaving only the prompt panel and the center notch mask at full brightness. Question/prefix and input line sit at the top separated by a soft `1 px` divider, with selected position/total in `quiet` at the right end, followed by candidate rows below.
 states:
 - blank query: question/prefix and initial answers (MRU places in `Places`, recent + all commands in `Commands`, or quick duration presets with live resolved timestamps when prefilled with `:snooze thread ` / `:snooze note `).
 - typing: text narrows the list (or previews custom snooze times live); moving the selection keeps the `current answer` among `prompt answers`.
 - no match: `no match` below the input when a choice is required and none fits.
 - closed: the panel disappears immediately and keys return to the screen underneath.
 used on: `window.Places`, `window.Commands` (including `:snooze thread` / `:snooze note`), and other questions over `window.Screen`, as in `hosts.Attach a host`.
-form: [filtered laptop palette](design/laptop-prompt.png) and [blank phone palette](design/phone-prompt.png).
-
-## part Phone bar
-purpose: give the thumb the actions that the current place can use.
-looks: one `thumb target` band with a `seam` above and equally wide buttons; each `thumb icon` sits over its `thumb label`, both in `quiet`.
-states:
-- desk: menu, open, and more; open deals the top card and a tap on a row opens that row.
-- card open: places, menu, done, snooze, and more; while writing, undo and send take their place.
-- workset transcript for an open card: places, done, snooze, more, and menu. Verdicts land on the card.
-- reading elsewhere: places, desk, and menu; while writing, undo and send join.
-- writing an idea: cancel, undo, and send.
-- prompt: only cancel and enter.
-- menu sheet: the sheet takes taps in front of the work, and its cancel target covers the bar.
-used on: `window.Screen` at `narrow window` width, including `desk.Desk`, `chat.Thread`, `agents.Transcript`, `window.Places`, and `window.Commands`.
-form: [Desk](design/phone-desk.png), [card with send](design/phone-card.png), [transcript without send](design/phone-agent.png), and [palette](design/phone-prompt.png).
+form: [filtered palette](design/laptop-prompt.png).
 
 ## part Card's words
 purpose: say how long a thread has waited for the user, or why the work stopped, when scanning rows in `window.Places`.
@@ -176,8 +156,7 @@ states:
 - waiting or stopped: the word and the age, not just the color.
 - snoozed thread: shows `snoozed` in `window.Places` and leaves `desk.Desk` until due.
 - nothing waiting: no card words; ordinary row information remains.
-used on: `window.Places` (and phone narrow headings); not on an open desktop `chat.Thread` title row.
-form: [ask on the phone's top line](design/phone-card.png).
+used on: `window.Places`; not on an open `chat.Thread` title row.
 
 ## part Allowance row
 purpose: say how much an account has left and when it resets without making the user read the picture.
@@ -211,12 +190,5 @@ lasts: `age beat` on thread summaries; `card age step` for the deal's words.
 means: the upper-third square prompt panel is present while it takes a choice; it covers the dimmed work instead of reflowing it.
 lasts: `cut` on open, replacement, or close; otherwise `while needed`.
 
-## motion A phone page settles
-means: a flick either turns the page or gives it back; the brief slide shows which happened.
-lasts: `thumb settle`.
-
 ## rule the echo lives in the top-right status bar
 when the `Echo line` answers, then it appears in the Top-Right Global Status Bar (temporarily hiding quiet notices during `echo life`) beside the mode without displacing the screen's title row.
-
-## rule a prompt takes the phone bar
-when a `Prompt` opens on a phone, then the `Phone bar` offers its cancel and enter instead of the work's actions.

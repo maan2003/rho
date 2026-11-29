@@ -187,7 +187,7 @@ keys:
 - `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords on the workset's waiting thread when unambiguous); the transcript stays open
 - `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
 starts: `Steer an agent`, `Work beside an agent`
-captures: [message's writing step on the laptop](design/laptop-agent.png) and [on the phone](design/phone-agent.png).
+captures: [message's writing step](design/laptop-agent.png).
 rejected:
 - pinning the brief in a fixed 4-line clamped header outside the editor · 2026-11-26 · truncates multi-paragraph briefs, breaks search and yank, and wastes viewport height
 - requiring navigation through an `Agent` screen before reaching `Shell`, `Terminal`, or `Desktop` · 2026-11-26 · all workset views are flat peers reachable directly from `chat.Thread` and `window.Commands`

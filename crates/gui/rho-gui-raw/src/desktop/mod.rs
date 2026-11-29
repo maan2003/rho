@@ -29,8 +29,8 @@ use rho_desktop_client::viewer::{self, Viewer};
 use rho_desktop_media::codec::RetainedFrame;
 use rho_desktop_proto::{FrameId, Input};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
-    use_screen,
+    Behaviour, CardHere, Command, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
+    use_here, use_screen,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -416,7 +416,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     };
     rsx! {
         div { class: "raw",
-            div { class: "raw-title", span { class: "raw-name", "{heading}" } }
+            Heading { title: heading }
             div { class: "raw-surface", {body} }
         }
     }

@@ -43,6 +43,7 @@ use rho_gui_frame::{
     Address, Command, Found, FoundText, FoundThread, Frame, Project, ScreenProps, SearchPoint,
     Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget, WRITE_IDEA,
 };
+pub use thread::open_link;
 
 /// The list of every thread.
 pub const THREADS: &str = "threads";
@@ -195,9 +196,15 @@ impl System for Chat {
         self.mailbox.peek().chat(id.host)?.name(id.message)
     }
 
-    fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
+    fn streams(
+        &self,
+        host: HostId,
+        name: &str,
+        endpoint: Option<EndpointId>,
+        link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         let mut mailbox = self.mailbox;
-        mailbox.write().streams(host, name, link)
+        mailbox.write().streams(host, name, endpoint, link)
     }
 
     /// The host's mail goes, and with it the screens of its threads.
