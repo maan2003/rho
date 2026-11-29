@@ -46,6 +46,7 @@ mod heading;
 mod hosts;
 pub mod keys;
 mod link;
+mod list_window;
 mod macros;
 mod pairing;
 mod place;
@@ -65,6 +66,7 @@ pub use frame::{
 pub use heading::Heading;
 pub use keys::{Keyed, Mode, Next, NextKey};
 pub use link::open_link;
+pub use list_window::{ListWindow, Windowed, use_list_window};
 pub use prompt::{Answer, Line, Prompt, Shape, Takes};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;

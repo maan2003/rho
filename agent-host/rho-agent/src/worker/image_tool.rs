@@ -54,7 +54,7 @@ impl ImageTools {
 }
 
 /// A regular file of at most [`rho_image::MAX_SOURCE_BYTES`].
-fn read_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     use std::io::Read as _;
     let max_len = rho_image::MAX_SOURCE_BYTES;
     let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;

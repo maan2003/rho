@@ -2,7 +2,8 @@
 //! threads to pick from, and one thread's messages top to bottom.
 
 use rho_agent_types::{
-    Address, AgentId, EndpointId, Message, Revision, ThreadWork, UnixMs, Voice, content_text,
+    Address, AgentId, ContentPart, EndpointId, Message, Revision, ThreadWork, UnixMs, Voice,
+    content_text,
 };
 use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
@@ -10,6 +11,7 @@ use rho_chat::outbox::OutgoingState;
 use rho_chat::voices::{short_tag, voices};
 use rho_chat::{HostChat, ThreadId};
 use rho_dealer::Addressed as _;
+use rho_gui_content::Attached;
 
 use crate::thread::flashes::Flash;
 
@@ -116,6 +118,8 @@ pub struct Shown {
     pub at: UnixMs,
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
+    /// The images its words show ([`attached`]).
+    pub images: Vec<Attached>,
     pub standing: Standing,
     /// Set on an agent's flash (`chat.Flash`): the now, quiet.
     pub flash: Option<Flash>,
@@ -193,6 +197,7 @@ pub fn thread(
         from: Address::User,
         at: outgoing.at,
         text: content_text(&outgoing.content),
+        images: Vec::new(),
         standing: match &outgoing.state {
             OutgoingState::Queued => Standing::Sending,
             OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
@@ -201,6 +206,30 @@ pub fn thread(
         tangent: None,
     }));
     Some((name, shown, through))
+}
+
+/// The images `mail`, from `host`, attached for its words to show, each
+/// with its bytes. Each version of a message has its own URLs, so an
+/// edit shows the images it attached.
+pub fn attached(host: EndpointId, mail: &Message) -> impl Iterator<Item = (Attached, &[u8])> {
+    let (version, _) = mail.version();
+    mail.content
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, part)| match part {
+            ContentPart::Image {
+                data,
+                name: Some(name),
+                ..
+            } => Some((
+                Attached::new(
+                    name.clone(),
+                    &format!("{host}/{}/{}/{index}", mail.id.0.0, version.0),
+                ),
+                data.as_slice(),
+            )),
+            _ => None,
+        })
 }
 
 fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
@@ -219,6 +248,9 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         from: mail.from,
         at: mail.at,
         text: content_text(&mail.content),
+        images: attached(thread.host, mail)
+            .map(|(image, _)| image)
+            .collect(),
         standing: match mail.revision {
             Revision::Original => Standing::Logged,
             Revision::Edited { .. } | Revision::Recovered { .. } => Standing::Edited,

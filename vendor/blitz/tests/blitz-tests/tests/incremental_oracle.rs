@@ -685,6 +685,147 @@ fn paint_tree_z_index_and_stacking_contexts() {
 
 /// Resolving in non-incremental mode must leave no damage behind (the clear
 /// pass runs in both modes), including when nothing changed between resolves.
+/// Boxes at fractional positions, so that a box whose position moved rounds differently: a box
+/// that is not re-rounded after it or an ancestor moved keeps a stale final layout.
+const ROUNDING_FIXTURE: &str = r#"<html><head><style>
+    body { margin: 0; font-size: 10px; line-height: 1; font-family: sans-serif; }
+    .h { height: 3.3px; }
+</style></head><body>
+    <div id="top" style="height: 10.3px;"></div>
+    <div id="scroller" style="overflow: auto; width: 200px; height: 50.5px;">
+        <div id="s1" style="height: 10.3px;"></div>
+        <div id="s2" style="padding-top: 0.4px;"><div class="h"></div><div class="h"><div class="h"></div></div></div>
+        <div id="s3" style="height: 100.2px;"></div>
+    </div>
+    <div id="mc" style="columns: 3; column-gap: 1.3px; width: 301px;">
+        <div class="h"></div><div class="h"></div><div id="mc-mid" class="h"></div>
+        <div class="h"><div style="height: 1.6px;"></div></div><div class="h"></div><div class="h"></div>
+    </div>
+    <div id="rel" style="position: relative; height: 30.5px;">
+        <div id="abs" style="position: absolute; top: 3.3px; left: 2.2px; width: 5.5px;">
+            <div class="h"></div><div class="h"></div>
+        </div>
+        <div id="flex" style="display: flex; padding-left: 0.3px;">
+            <div id="fa" style="width: 10.3px;" class="h"></div>
+            <div id="fb" style="width: 10.4px;"><div class="h" style="margin-left: 0.4px;"></div></div>
+        </div>
+    </div>
+    <div id="tail"><div class="h"></div><span>inline <span id="ib" style="display: inline-block; height: 2.5px; width: 3.3px;"></span></span></div>
+    <div id="floats">text <span id="float" style="float: left; width: 3.3px; height: 2.2px;"></span> text</div>
+</body></html>"#;
+
+#[test]
+fn moved_boxes_are_rerounded() {
+    let mut oracle = Oracle::new(ROUNDING_FIXTURE);
+
+    // Moves every box after it by a fraction of a pixel.
+    oracle.step("resize top", |doc| {
+        set_style(doc, "#top", "height: 10.6px;")
+    });
+    // Moves the scroller's later children, and their children.
+    oracle.step("resize scroller child", |doc| {
+        set_style(doc, "#s1", "height: 10.1px;")
+    });
+    // Moves the boxes balanced into the columns.
+    oracle.step("resize column box", |doc| {
+        set_style(doc, "#mc-mid", "height: 7.7px;")
+    });
+    oracle.step("resize multicol", |doc| {
+        set_style(doc, "#mc", "columns: 2; column-gap: 1.3px; width: 300.6px;")
+    });
+    // Moves an out-of-flow box (and its children) relative to its containing block.
+    oracle.step("move abs", |doc| {
+        set_style(
+            doc,
+            "#abs",
+            "position: absolute; top: 3.6px; left: 2.5px; width: 5.5px;",
+        )
+    });
+    oracle.step("move abs containing block", |doc| {
+        set_style(
+            doc,
+            "#rel",
+            "position: relative; height: 30.5px; margin-top: 0.4px;",
+        )
+    });
+    oracle.step("resize flex item", |doc| {
+        set_style(doc, "#fa", "width: 10.6px;")
+    });
+    oracle.step("resize inline-block", |doc| {
+        set_style(
+            doc,
+            "#ib",
+            "display: inline-block; height: 2.5px; width: 2.9px;",
+        )
+    });
+    oracle.step("resize float", |doc| {
+        set_style(doc, "#float", "float: left; width: 3.7px; height: 2.2px;")
+    });
+
+    // Inserting before a box moves it; removing and re-inserting it elsewhere moves it again.
+    oracle.step("insert", |doc| {
+        let first = id(doc, "#top");
+        let mut m = doc.mutate();
+        let new = m.create_element(qname("div"), Vec::new());
+        m.set_attribute(new, attr("style"), "height: 0.4px;");
+        m.insert_nodes_before(first, &[new]);
+    });
+    oracle.step("move subtree", |doc| {
+        let s2 = id(doc, "#s2");
+        let fb = id(doc, "#fb");
+        let mut m = doc.mutate();
+        m.remove_node(s2);
+        m.append_children(fb, &[s2]);
+    });
+    oracle.step("move subtree back", |doc| {
+        let s2 = id(doc, "#s2");
+        let s1 = id(doc, "#s1");
+        let mut m = doc.mutate();
+        m.remove_node(s2);
+        m.insert_nodes_after(s1, &[s2]);
+    });
+}
+
+/// Inline content beside a block child sits in anonymous blocks, which damage marking (walking
+/// DOM parents) passes by.
+const ANONYMOUS_FIXTURE: &str = r#"<html><head><style>
+    body { margin: 0; font-size: 10px; line-height: 1; font-family: sans-serif; }
+</style></head><body>
+    <div id="host">
+        text <span id="outer"><span id="mid"><b id="deep">deep</b></span></span> more
+        <div id="block" style="height: 5px;"></div>
+        tail <span id="tail">tail</span>
+    </div>
+    <div id="after" style="height: 7px;"></div>
+</body></html>"#;
+
+#[test]
+fn changes_deep_under_an_anonymous_block_are_rebuilt() {
+    let mut oracle = Oracle::new(ANONYMOUS_FIXTURE);
+
+    for display in ["inline-block", "block", "none", "inline"] {
+        oracle.step(&format!("deep display:{display}"), |doc| {
+            set_style(doc, "#deep", &format!("display: {display}; width: 30px;"))
+        });
+    }
+    oracle.step("append under deep", |doc| {
+        let deep = id(doc, "#deep");
+        let mut m = doc.mutate();
+        let child = m.create_element(qname("div"), Vec::new());
+        m.set_attribute(child, attr("style"), "height: 9px;");
+        m.append_children(deep, &[child]);
+    });
+    oracle.step("deep text", |doc| {
+        let deep = id(doc, "#deep");
+        let mut m = doc.mutate();
+        let text = m.create_text_node("longer deep text");
+        m.append_children(deep, &[text]);
+    });
+    oracle.step("tail display:block", |doc| {
+        set_style(doc, "#tail", "display: block; height: 3px;")
+    });
+}
+
 #[test]
 fn non_incremental_resolve_clears_all_damage() {
     let mut doc = make_doc(FIXTURE, false);

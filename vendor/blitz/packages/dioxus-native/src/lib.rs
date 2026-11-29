@@ -28,7 +28,6 @@ mod shortcut;
 #[cfg(feature = "prelude")]
 pub mod prelude;
 
-#[cfg(all(feature = "net", not(target_arch = "wasm32")))]
 use blitz_traits::net::NetProvider;
 #[doc(inline)]
 pub use dioxus_native_dom::*;
@@ -204,19 +203,27 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
     }
 
     #[cfg(all(feature = "net", not(target_arch = "wasm32")))]
-    let net_provider = {
-        let net_waker = Some(Arc::new(proxy.clone()) as _);
-        let inner_net_provider = Arc::new(blitz_net::Provider::new(net_waker));
-        vdom.provide_root_context(Arc::clone(&inner_net_provider));
+    let net_provider = match config.net_provider.take() {
+        Some(inner) => Arc::new(DioxusNativeNetProvider::with_inner(proxy.clone(), inner))
+            as Arc<dyn NetProvider>,
+        None => {
+            let net_waker = Some(Arc::new(proxy.clone()) as _);
+            let inner_net_provider = Arc::new(blitz_net::Provider::new(net_waker));
+            vdom.provide_root_context(Arc::clone(&inner_net_provider));
 
-        Arc::new(DioxusNativeNetProvider::with_inner(
-            proxy.clone(),
-            inner_net_provider as _,
-        )) as Arc<dyn NetProvider>
+            Arc::new(DioxusNativeNetProvider::with_inner(
+                proxy.clone(),
+                inner_net_provider as _,
+            )) as Arc<dyn NetProvider>
+        }
     };
 
     #[cfg(any(not(feature = "net"), target_arch = "wasm32"))]
-    let net_provider = DioxusNativeNetProvider::shared(proxy.clone());
+    let net_provider = match config.net_provider.take() {
+        Some(inner) => Arc::new(DioxusNativeNetProvider::with_inner(proxy.clone(), inner))
+            as Arc<dyn NetProvider>,
+        None => DioxusNativeNetProvider::shared(proxy.clone()),
+    };
 
     vdom.provide_root_context(Arc::clone(&net_provider));
 

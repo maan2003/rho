@@ -25,6 +25,7 @@ redb.workspace = true
 redb-derive = "0.1"
 rho-agent-types.workspace = true
 rho-agents-client.workspace = true
+rho-chat.workspace = true
 rho-claude.workspace = true
 rho-context-config.workspace = true
 rho-db.workspace = true
