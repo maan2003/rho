@@ -168,6 +168,15 @@ pub trait WindowRenderer: RenderContext {
     fn paint_timing(&self) -> Option<PaintTiming> {
         None
     }
+
+    /// Has `notify` called right before each frame is presented, for a window system that
+    /// paces redraws by the frames shown, such as winit's `Window::pre_present_notify` on
+    /// Wayland. A frame callback asked for without a frame presented after it would never
+    /// come, so it is called only when one is. By default it is never called, and redraws are
+    /// not paced.
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        let _ = notify;
+    }
 }
 
 /// What one [`WindowRenderer::render`] took, stage by stage. The stages run one after another

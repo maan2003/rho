@@ -291,4 +291,8 @@ impl<R: WindowRenderer + 'static> WindowRenderer for DioxusNativeWindowRenderer<
     fn paint_timing(&self) -> Option<anyrender::PaintTiming> {
         self.inner.borrow().paint_timing()
     }
+
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        self.inner.borrow_mut().on_present(notify)
+    }
 }
