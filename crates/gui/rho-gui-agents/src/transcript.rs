@@ -241,8 +241,9 @@ fn go(reader: Reader, steps: &[Step], at: usize) {
 /// Puts the point at the start of a step once it is laid out on the
 /// page: a landing comes before the steps are, so it tries again for a
 /// moment until the point is there.
-fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
+fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize, mut settled: Signal<bool>) {
     let Some(key) = steps.get(at).map(region) else {
+        settled.set(true);
         return;
     };
     spawn(async move {
@@ -253,10 +254,58 @@ fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
                 .spawn(async { tokio::time::sleep(Duration::from_millis(50)).await })
                 .await;
             if reader.point().as_ref() == Some(&key) {
-                return;
+                break;
             }
         }
+        settled.set(true);
     });
+}
+
+/// How many of a transcript's newest steps it opens with: more than a
+/// window holds.
+const FIRST_MOUNTED: usize = 24;
+
+/// How many more steps each frame after the first mounts.
+const MOUNT_CHUNK: usize = 64;
+
+/// How many of the newest steps are in the page. A long transcript opens
+/// with a window's worth and mounts the rest a chunk a frame after, so
+/// opening it does not lay out every step at once (as rho-gui-chat's
+/// thread does).
+#[derive(Clone, Copy)]
+struct Mounting {
+    count: Signal<usize>,
+    shown: Memo<Shown>,
+    reader: Reader,
+}
+
+impl Mounting {
+    /// The steps in the page, as indices into all of them.
+    fn first(&self) -> usize {
+        self.shown.read().steps.len().saturating_sub((self.count)())
+    }
+
+    /// Mounts every step, and holds the reader's next act until the
+    /// oldest, the last to mount, is laid out: for whatever goes among
+    /// them all.
+    fn all(&self) {
+        let mut count = self.count;
+        if *count.peek() == usize::MAX {
+            return;
+        }
+        count.set(usize::MAX);
+        if let Some(oldest) = self.shown.peek().steps.first() {
+            self.reader.await_region(region(oldest));
+        }
+    }
+
+    /// Mounts every step when `at` is not in the page yet.
+    fn reach(&self, at: usize) {
+        let len = self.shown.peek().steps.len();
+        if at < len.saturating_sub(*self.count.peek()) {
+            self.all();
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -297,6 +346,48 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // The newest step's region, while the point is on it: the point
     // follows what comes after.
     let mut newest = use_signal(|| None::<String>);
+    let mounting = Mounting {
+        count: use_signal(|| FIRST_MOUNTED),
+        shown,
+        reader,
+    };
+    // Whether the point has gone where the transcript opens: the rest
+    // mounts after, so the landing is not held behind it.
+    let settled = use_signal(|| false);
+    use_effect(move || {
+        if !settled() {
+            return;
+        }
+        let len = shown.read().steps.len();
+        let now = (mounting.count)();
+        if now >= len {
+            return;
+        }
+        // Made on the runtime: a tokio timer needs one to exist. It most
+        // often fires after this frame is drawn.
+        let frame_drawn = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+        spawn(async move {
+            let _ = frame_drawn.await;
+            let mut count = mounting.count;
+            if *count.peek() != now {
+                return;
+            }
+            let next = now.saturating_add(MOUNT_CHUNK);
+            let oldest = {
+                let steps = &shown.peek().steps;
+                steps.get(steps.len().saturating_sub(next)).map(region)
+            };
+            count.set(next);
+            // The steps come in above the window: what it shows stays,
+            // once the oldest of them is laid out.
+            if let Some(oldest) = oldest {
+                reader.await_region(oldest);
+            }
+            reader.hold();
+        });
+    });
 
     // A running call's time counts up while the screen is in view.
     let here = use_screen(move || {
@@ -305,7 +396,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 if mode != Mode::Normal {
                     return Keyed::Passed;
                 }
-                keys(frame, key, shown, reader, bracket)
+                keys(frame, key, shown, reader, bracket, mounting)
             })
             .card(|| CardHere::Inspected)
             .commands(move || here_commands(frame, model, scope, shown, reader))
@@ -336,6 +427,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         };
         let shows = |block: usize| shown.steps.iter().any(|step| step.block == block);
         if let Some(to) = lines::moved_point(&old, &shown.blocks, at, shows) {
+            mounting.all();
             reader.to(block_region(to));
         }
     });
@@ -367,7 +459,8 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             Some(Some(at)) => {
                 model.landed(scope);
                 landed.set(true);
-                land(frame, reader, steps, at);
+                mounting.reach(at);
+                land(frame, reader, steps, at, settled);
                 return;
             }
             Some(None) => {
@@ -385,7 +478,9 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 .trouble
                 .then(|| steps.iter().rposition(Step::is_error))
                 .flatten();
-            land(frame, reader, steps, error.unwrap_or(steps.len() - 1));
+            let at = error.unwrap_or(steps.len() - 1);
+            mounting.reach(at);
+            land(frame, reader, steps, at, settled);
         } else if newest.peek().as_ref() != Some(&last)
             && newest.peek().is_some()
             && reader.point() == *newest.peek()
@@ -427,7 +522,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     if let Some(words) = &shown.waiting {
                         div { class: "agents-quiet", "{words}" }
                     }
-                    for (index, step) in shown.steps.iter().enumerate() {
+                    for (index, step) in shown.steps.iter().enumerate().skip(mounting.first()) {
                         StepView {
                             key: "{step.block}",
                             step: step.clone(),
@@ -577,11 +672,20 @@ fn keys(
     shown: Memo<Shown>,
     reader: Reader,
     mut bracket: Signal<Option<char>>,
+    mounting: Mounting,
 ) -> Keyed {
     let typed = match key.key() {
         Key::Character(c) if !key.modifiers().ctrl() && !key.modifiers().alt() => Some(c),
         _ => None,
     };
+    // A key that reaches across the whole transcript mounts all of it
+    // first, so it never sees only the newest steps.
+    if typed
+        .as_deref()
+        .is_some_and(|c| ["G", "g", "/", "?", "n", "N", "*"].contains(&c))
+    {
+        mounting.all();
+    }
     if let Some(open) = bracket.take() {
         if typed.as_deref() == Some("e") {
             let steps = &shown.peek().steps;
@@ -589,7 +693,10 @@ fn keys(
             let back = open == '[';
             let errors = steps.iter().filter(|step| step.is_error()).count();
             match lines::seek(steps, from, back, Step::is_error) {
-                Some(at) => go(reader, steps, at),
+                Some(at) => {
+                    mounting.reach(at);
+                    go(reader, steps, at);
+                }
                 None => frame.echo(match (errors, back) {
                     (0, _) => "no errors",
                     (_, false) => "last error",
