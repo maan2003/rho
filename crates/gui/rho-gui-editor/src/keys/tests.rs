@@ -459,6 +459,9 @@ fn z_t_b_and_z_put_the_caret_line_at_the_top_bottom_and_middle() {
     nor.press("zz");
     assert_eq!(nor.core.editor.scroll_offset().y, 16.5 * line);
     assert_eq!(nor.selected(), (38, 38), "the caret stays");
+    nor.press("zt");
+    nor.press("zc");
+    assert_eq!(nor.core.editor.scroll_offset().y, 16.5 * line, "Helix's zc");
     let mut nor = self::nor("x\nx");
     assert_eq!(nor.press("z"), NormalKey::Passed);
 }
@@ -1285,4 +1288,44 @@ fn insert_and_gj_gk_are_i_j_and_k() {
     assert_eq!(nor.selected(), (1, 1));
     assert_eq!(nor.press("<ins>"), NormalKey::Insert);
     assert_eq!(nor.core.editor.caret(), 1, "before the letter, as `i`");
+}
+
+#[test]
+fn h_m_and_l_go_to_rows_of_the_editor_as_zed_s_window_motions() {
+    // Unscrolled, the top row is no margin away; the bottom is 3.
+    let (mut nor, _) = six_rows(30);
+    assert_eq!(nor.press("3H"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (4, 4), "a count less one rows in");
+    nor.press("H");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("M");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("L");
+    assert_eq!(nor.selected(), (4, 4), "three rows up from row 5");
+    // Scrolled to rows 19 to 24: three rows in, or the count's.
+    let (mut nor, _) = six_rows(30);
+    nor.press("20Gzt");
+    nor.press("gt");
+    assert_eq!(nor.selected(), (44, 44));
+    nor.press("5H");
+    assert_eq!(nor.selected(), (46, 46));
+    nor.press("gb");
+    assert_eq!(nor.selected(), (42, 42));
+    nor.press("gc");
+    assert_eq!(nor.selected(), (44, 44));
+    // The last row at the top: no margin, and the middle is that row.
+    let (mut nor, _) = six_rows(30);
+    nor.press("Gzt");
+    nor.press("L");
+    assert_eq!(nor.selected(), (58, 58));
+    nor.press("kM");
+    assert_eq!(nor.selected(), (56, 56), "k scrolled row 28 to the top");
+    // `v` keeps the anchor.
+    let (mut nor, _) = six_rows(30);
+    nor.press("vM");
+    assert_eq!(nor.selected(), (0, 6));
+    // An editor as tall as its text leaves them to the screen.
+    let mut nor = self::nor("x\nx");
+    assert_eq!(nor.press("M"), NormalKey::Passed);
+    assert_eq!(nor.press("gc"), NormalKey::Handled);
 }
