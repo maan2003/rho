@@ -82,6 +82,9 @@ pub(crate) fn build_layout(
     builder.push_default(StyleProperty::FontWeight(FontWeight::new(
         style.font_weight,
     )));
+    if style.italic {
+        builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+    }
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(
         metrics.line_height as f32,
     )));
