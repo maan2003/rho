@@ -472,3 +472,113 @@ fn typed_is_the_text_added_in_one_place() {
     assert_eq!(typed("ab", "a"), None, "a letter that was there went");
     assert_eq!(typed("ab", "Xb"), None);
 }
+
+/// Presses `keys`, which ask for the clipboard, and hands the editor
+/// `pasted` as the shell would.
+fn put(nor: &mut Nor, keys: &str, pasted: &str) {
+    nor.press(keys);
+    assert!(
+        nor.core.keys.awaits_paste(),
+        "{keys} asks for the clipboard"
+    );
+    nor.core
+        .input(parley_code_editor::EditorInput::Paste(pasted.into()));
+    assert!(!nor.core.keys.awaits_paste());
+}
+
+#[test]
+fn p_and_shift_p_put_the_clipboard_after_and_before_and_select_it() {
+    let mut nor = nor("ab").at(0, 0);
+    put(&mut nor, "p", "XY");
+    assert_eq!(nor.text(), "aXYb");
+    assert_eq!(nor.selected(), (1, 2));
+    let mut nor = self::nor("ab").at(1, 1);
+    put(&mut nor, "P", "XY");
+    assert_eq!(nor.text(), "aXYb");
+    assert_eq!(nor.selected(), (1, 2));
+    let mut nor = self::nor("ab").at(0, 0);
+    put(&mut nor, "2p", "x");
+    assert_eq!(nor.text(), "axxb");
+    // `.` asks again.
+    nor.press(".");
+    assert!(nor.core.keys.awaits_paste());
+}
+
+#[test]
+fn lines_go_after_or_before_the_selection_s_line() {
+    let mut nor = nor("one\ntwo").at(1, 1);
+    put(&mut nor, "p", "new\n");
+    assert_eq!(nor.text(), "one\nnew\ntwo");
+    assert_eq!(nor.selected(), (4, 7));
+    let mut nor = self::nor("one\ntwo").at(5, 5);
+    put(&mut nor, "P", "new\n");
+    assert_eq!(nor.text(), "one\nnew\ntwo");
+    let mut nor = self::nor("one").at(0, 0);
+    put(&mut nor, "p", "new\n");
+    assert_eq!(
+        nor.text(),
+        "one\nnew",
+        "after the last line, on a line of its own"
+    );
+}
+
+#[test]
+fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
+    let mut nor = nor("ab cd").at(0, 1);
+    put(&mut nor, "R", "Z");
+    assert_eq!(nor.text(), "Z cd");
+    assert_eq!(nor.selected(), (0, 0));
+}
+
+#[test]
+fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
+    let mut nor = nor("ab").at(1, 1);
+    nor.core
+        .input(parley_code_editor::EditorInput::Paste("X".into()));
+    assert_eq!(nor.text(), "aXb");
+}
+
+/// The shell's clipboard, as an editor's keys set it.
+#[derive(Default)]
+struct Clipboard(std::sync::Mutex<Vec<String>>);
+
+impl blitz_traits::shell::ShellProvider for Clipboard {
+    fn set_clipboard_text(&self, text: String) -> Result<(), blitz_traits::shell::ClipboardError> {
+        self.0.lock().unwrap().push(text);
+        Ok(())
+    }
+}
+
+fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
+    let (changes, _) = futures::channel::mpsc::unbounded();
+    let clipboard = std::sync::Arc::new(Clipboard::default());
+    let core = Core::new(
+        &Options::new(text, Height::Content),
+        Some(clipboard.clone()),
+        None,
+        changes,
+    );
+    let nor = Nor {
+        core,
+        extending: false,
+    };
+    (nor, clipboard)
+}
+
+#[test]
+fn y_d_and_c_put_the_letters_on_the_clipboard_and_alt_d_and_alt_c_do_not() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.at(1, 1);
+    nor.press("y");
+    nor.press("w");
+    nor.press("d");
+    nor.press("<A-d>");
+    // From the end of a word, `w` takes the space before the next.
+    assert_eq!(*clipboard.0.lock().unwrap(), ["b", " "]);
+    assert_eq!(nor.text(), "abd", "alt-d deleted the c too");
+    let (nor, clipboard) = with_clipboard("ab");
+    let mut nor = nor.at(0, 0);
+    assert_eq!(nor.press("<A-c>"), NormalKey::Insert);
+    assert_eq!(nor.text(), "b");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}

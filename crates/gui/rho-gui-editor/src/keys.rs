@@ -5,7 +5,7 @@
 //! and `v` keeps the anchor where it is while the head moves.
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
-use parley_code_editor::{Command, EditCommand, Movement};
+use parley_code_editor::{Command, EditCommand, EditorResponse, Movement};
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -49,6 +49,32 @@ pub(crate) struct Keys {
     /// The text as the last change left it to write in, until `NOR` again:
     /// what was typed is the difference.
     writing: Option<String>,
+    /// `p`, `P` or `R` asked for the clipboard, which comes back later.
+    pasting: Option<(Put, usize)>,
+}
+
+impl Keys {
+    /// Whether the clipboard text is to come to the editor, though the
+    /// page holds the focus.
+    pub(crate) fn awaits_paste(&self) -> bool {
+        self.pasting.is_some()
+    }
+
+    /// Writing in the editor: a paste is typed, not put.
+    pub(crate) fn forget_paste(&mut self) {
+        self.pasting = None;
+    }
+}
+
+/// Where `p`, `P` and `R` put the clipboard's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Put {
+    /// `p`: after the selection; whole lines after its line.
+    After,
+    /// `P`: before it; whole lines before its line.
+    Before,
+    /// `R`: in its place.
+    Replace,
 }
 
 /// A change `.` makes again: the key's act and what was typed after it.
@@ -117,8 +143,11 @@ enum Act {
     Write { after: bool },
     /// `I`: before the line's first letter that is not a space.
     WriteFirst,
-    /// `d`, or `c` to write in its place.
-    Delete { write: bool },
+    /// `d`, or `c` to write in its place; `yank`: the letters go to the
+    /// clipboard first (not with `alt`).
+    Delete { write: bool, yank: bool },
+    /// `y`: the letters to the clipboard.
+    Yank,
     /// `x`: the line, or the next as well, a count of times.
     Line(usize),
     /// `;`: the selection back to its head.
@@ -137,6 +166,8 @@ enum Act {
     Increment(i64),
     /// `.`: the last change again, a count of times.
     Repeat(usize),
+    /// `p`, `P`, `R`: the clipboard's text, a count of times.
+    Put(Put, usize),
     /// `J`: the lines the selection is on, or this and the next, made one.
     Join,
     /// `ctrl-d`, `ctrl-u`: half the editor's height down or up.
@@ -179,6 +210,7 @@ impl Act {
             | Act::Replace(_)
             | Act::Case(_)
             | Act::Increment(_)
+            | Act::Put(..)
             | Act::Join => true,
             Act::Wait
             | Act::Move(..)
@@ -186,6 +218,7 @@ impl Act {
             | Act::Collapse
             | Act::Flip
             | Act::Extend
+            | Act::Yank
             | Act::StopExtending
             | Act::Repeat(_)
             | Act::HalfPage { .. } => false,
@@ -296,6 +329,10 @@ fn act(
             _ => None,
         },
         Key::Character(c) if alt && !ctrl && c == ";" => Some(Act::Flip),
+        Key::Character(c) if alt && !ctrl && (c == "d" || c == "c") => writes(Act::Delete {
+            write: c == "c",
+            yank: false,
+        }),
         Key::Character(c) if alt && !ctrl && c == "`" => writes(Act::Case(Case::Upper)),
         Key::Character(_) if ctrl || alt => None,
         Key::Character(c) => match c.as_str() {
@@ -332,7 +369,7 @@ fn act(
             "%" => Some(Act::Run(vec![Command::SelectAll], false)),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
-            "y" => Some(Act::Run(vec![Edit(EditCommand::ClipboardCopy)], false)),
+            "y" => Some(Act::Yank),
             // Back to writing where the text comes from, not into it.
             "i" | "a" | "I" | "A" if read_only => Some(Act::Run(Vec::new(), true)),
             _ if read_only => None,
@@ -346,9 +383,17 @@ fn act(
             "J" => writes(Act::Join),
             ">" => writes(Act::Run(vec![Edit(EditCommand::IndentLine)], false)),
             "<" => writes(Act::Run(vec![Edit(EditCommand::OutdentLine)], false)),
-            "d" => writes(Act::Delete { write: false }),
-            "c" => writes(Act::Delete { write: true }),
-            "p" => writes(Act::Run(vec![Command::Paste], false)),
+            "d" => writes(Act::Delete {
+                write: false,
+                yank: true,
+            }),
+            "c" => writes(Act::Delete {
+                write: true,
+                yank: true,
+            }),
+            "p" => writes(Act::Put(Put::After, count)),
+            "P" => writes(Act::Put(Put::Before, count)),
+            "R" => writes(Act::Put(Put::Replace, 1)),
             "u" => writes(Act::Run(vec![Edit(EditCommand::Undo); count], false)),
             "U" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "i" => Some(Act::Write { after: false }),
@@ -508,6 +553,69 @@ impl Core {
         (answer, changed)
     }
 
+    /// Puts the letters `selection` takes on the clipboard.
+    fn yank(&self, text: &str, selection: Selection<usize>) {
+        let letters = &text[selection.start()..after(text, selection.end())];
+        if !letters.is_empty() {
+            self.respond(&EditorResponse {
+                set_clipboard: Some(letters.to_owned()),
+                ..EditorResponse::default()
+            });
+        }
+    }
+
+    /// The clipboard's text, come back for `p`, `P` or `R`: put where it
+    /// asked, and selected. `None` when no key asked for it.
+    pub(crate) fn put(&mut self, pasted: &str) -> Option<EditorResponse> {
+        let (put, count) = self.keys.pasting.take()?;
+        let text = self.editor.text();
+        let selection = self.selection(&text);
+        let lines = pasted.ends_with('\n');
+        let mut written = pasted.repeat(count);
+        let range = match put {
+            Put::Replace => selection.start()..after(&text, selection.end()),
+            Put::Before if lines => {
+                let at = text[..selection.start()].rfind('\n').map_or(0, |i| i + 1);
+                at..at
+            }
+            Put::Before => selection.start()..selection.start(),
+            Put::After if lines => {
+                let end = selection.end();
+                let at = match text[end..].find('\n') {
+                    Some(i) => end + i + 1,
+                    // The last line has no break to put lines after.
+                    None => {
+                        written.pop();
+                        written.insert(0, '\n');
+                        text.len()
+                    }
+                };
+                at..at
+            }
+            Put::After => {
+                let at = after(&text, selection.end());
+                at..at
+            }
+        };
+        if written.is_empty() {
+            return Some(EditorResponse::default());
+        }
+        let response = self
+            .editor
+            .replace(&mut self.cx, &[(range.clone(), &written)]);
+        let text = self.editor.text();
+        let end = range.start + written.len();
+        let head = text.previous(end).unwrap_or(range.start).max(range.start);
+        self.set_selection(
+            &text,
+            Selection {
+                anchor: range.start,
+                head,
+            },
+        );
+        Some(response)
+    }
+
     /// `.`: the last change made again, with what was typed after it,
     /// without writing on.
     fn repeat(&mut self, count: usize) -> bool {
@@ -581,7 +689,14 @@ impl Core {
                 self.editor.select(&mut self.cx, at, at);
                 (true, false)
             }
-            Act::Delete { write } => {
+            Act::Yank => {
+                self.yank(&text, selection);
+                (false, false)
+            }
+            Act::Delete { write, yank } => {
+                if yank {
+                    self.yank(&text, selection);
+                }
                 let (anchor, caret) = to_region(&text, selection);
                 let changed = match anchor == caret {
                     true => self.run(Command::Edit(EditCommand::DeleteForward)),
@@ -672,6 +787,14 @@ impl Core {
                 (false, changed)
             }
             Act::Repeat(count) => (false, self.repeat(count)),
+            Act::Put(put, count) => {
+                self.keys.pasting = Some((put, count));
+                self.respond(&EditorResponse {
+                    request_clipboard: true,
+                    ..EditorResponse::default()
+                });
+                (false, false)
+            }
             Act::Join => {
                 let edits = joins(&text, selection.start(), selection.end());
                 (false, self.replace(&edits))
