@@ -264,10 +264,7 @@ where
                 let _ = follow_tx.send(Follow::Worksets(from));
             }
             ClientFrame::Focus { agent_ids } => {
-                if agent_ids.len() > 64 {
-                    break Err(anyhow::anyhow!("too many focused agents"));
-                }
-                let agent_ids = agent_ids.into_iter().collect::<HashSet<_>>();
+                let agent_ids = on_host(&services.db, agent_ids);
                 // Focus is what this client is looking at, nothing more: it
                 // never loads an agent. The pool unions it across streams
                 // into the live set; a loaded agent in it shows its response.
@@ -288,6 +285,17 @@ where
         .await;
     writer_task.abort();
     result
+}
+
+/// The agents of `agent_ids` this host holds. A focus is bounded by the
+/// host's own agents, however many a workset has, and an agent it does not
+/// hold is never live here.
+fn on_host(db: &RhoDb, agent_ids: Vec<AgentId>) -> HashSet<AgentId> {
+    let read = db.read();
+    agent_ids
+        .into_iter()
+        .filter(|agent| read.agent(*agent).is_some())
+        .collect()
 }
 
 /// Every workset and agent on the host.
@@ -1311,6 +1319,28 @@ mod tests {
             write.commit();
         }
         (workset, ids)
+    }
+
+    /// A focus keeps every agent of a workset larger than any old cap,
+    /// and only the agents this host holds.
+    #[tokio::test]
+    async fn a_focus_keeps_every_agent_the_host_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("rho.redb"));
+        let (_, agents) = crowded_workset(&db, 66, 132).await;
+        // Allocated, never created: no agent of this host.
+        let stranger = {
+            let mut write = db.write().await;
+            let id = write.alloc_agent_id();
+            write.commit();
+            id
+        };
+        let mut asked = agents.clone();
+        asked.push(stranger);
+        let focus = super::on_host(&db, asked);
+        assert_eq!(focus.len(), 66);
+        assert!(agents.iter().all(|agent| focus.contains(agent)));
+        assert!(!focus.contains(&stranger));
     }
 
     /// An agent's log is its own rows, page by page, then where its
