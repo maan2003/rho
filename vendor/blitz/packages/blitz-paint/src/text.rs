@@ -97,6 +97,17 @@ pub(crate) struct DrawTextContext {
 pub(crate) struct TextPaintOptions {
     pub scale: f64,
     pub brush_override: Option<Color>,
+    pub backdrop: Backdrop,
+}
+
+/// What is painted behind the text, which some [`TextRendering`]s weigh
+/// glyphs against.
+#[derive(Clone, Copy)]
+pub(crate) enum Backdrop {
+    /// The text's own and its ancestors' backgrounds.
+    Ancestors,
+    /// A colour painted over those, such as a highlight's.
+    Over(Color),
 }
 
 pub(crate) fn stroke_text<'a>(
@@ -111,6 +122,7 @@ pub(crate) fn stroke_text<'a>(
     let TextPaintOptions {
         scale,
         brush_override,
+        backdrop,
     } = options;
     let DrawTextContext {
         stack,
@@ -123,7 +135,7 @@ pub(crate) fn stroke_text<'a>(
     path_scratch.clear();
     deco_boxes.clear();
     run_records.clear();
-    let ink = GlyphInk::for_inline_root(doc, inline_root_id);
+    let ink = GlyphInk::new(doc, inline_root_id, backdrop);
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
@@ -334,13 +346,19 @@ pub(crate) enum GlyphInk {
 }
 
 impl GlyphInk {
-    pub(crate) fn for_inline_root(doc: &BaseDocument, inline_root_id: NodeId) -> Self {
+    pub(crate) fn new(doc: &BaseDocument, inline_root_id: NodeId, backdrop: Backdrop) -> Self {
         match TEXT_RENDERING {
             TextRendering::Outline => Self::Outline,
             TextRendering::AppleSmoothing => Self::AppleSmoothing,
-            TextRendering::LinearLight => Self::LinearLight {
-                backdrop: backdrop_color(doc, inline_root_id),
-            },
+            TextRendering::LinearLight => {
+                let ancestors = backdrop_color(doc, inline_root_id);
+                Self::LinearLight {
+                    backdrop: match backdrop {
+                        Backdrop::Ancestors => ancestors,
+                        Backdrop::Over(color) => composite_over(color, ancestors),
+                    },
+                }
+            }
         }
     }
 
@@ -600,6 +618,14 @@ fn backdrop_color(doc: &BaseDocument, node_id: NodeId) -> Color {
         next = node.parent;
     }
     let [r, g, b] = premultiplied.map(|channel| channel + (1.0 - alpha));
+    Color::new([r, g, b, 1.0])
+}
+
+/// `color` painted over the opaque `below`.
+fn composite_over(color: Color, below: Color) -> Color {
+    let alpha = color.components[3];
+    let [r, g, b]: [f32; 3] =
+        std::array::from_fn(|i| alpha * color.components[i] + (1.0 - alpha) * below.components[i]);
     Color::new([r, g, b, 1.0])
 }
 

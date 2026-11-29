@@ -30,13 +30,15 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, Name
 use dioxus_native::prelude::*;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
+use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
+use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling,
+    Target, use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -138,6 +140,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             message: parent,
         })
     });
+    // What the page is marked with, beside its name.
+    let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
     use_effect(move || {
@@ -416,20 +420,24 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
+                for (marker, tone) in markers() {
+                    span { class: "marker {tone}", "{marker}" }
+                }
             }
             div {
                 class: "scroll",
                 onmounted: move |event: MountedEvent| reader.scroller(event.data()),
                 div { class: "sheet",
-                    Insets { address: address.clone() }
                     // The draft above the mail, newest first, as rho-gui
-                    // reads a thread.
+                    // reads a thread; what other systems show in the
+                    // thread, such as a push to approve, right below it.
                     Editor {
                         editor,
                         // Writing a private reply, the caret is there.
                         caret: typing && open.is_none(),
                         class: if typing || at.is_none() { "draft here" } else { "draft" },
                     }
+                    Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
                             MessageView {
@@ -451,6 +459,36 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// The thread's page markers, each once and in rho-gui's order: `muted`;
+/// what its card is an exception for, `approve push` or a stop, in the
+/// attention colour; and what its work is doing, `working` or `stopped by
+/// you`.
+fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'static str)> {
+    let address = id.address();
+    let mut markers = Vec::new();
+    if frame.attention().read().marks.get(&address).facts().muted() {
+        markers.push(("muted".to_owned(), "quiet"));
+    }
+    let kind = frame.published::<Dealt>().and_then(|dealt| {
+        let hand = dealt.0.read();
+        hand.cards
+            .iter()
+            .find(|card| card.address == address)
+            .map(|card| card.kind)
+    });
+    match kind {
+        Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
+        Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
+        _ => {}
+    }
+    if let Some(work) = mailbox.chat(id.host).and_then(|chat| chat.work(id.message))
+        && markers.iter().all(|(marker, _)| marker != work.words())
+    {
+        markers.push((work.words().to_owned(), "quiet"));
+    }
+    markers
 }
 
 #[component]

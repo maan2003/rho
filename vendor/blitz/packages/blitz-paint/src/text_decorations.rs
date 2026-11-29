@@ -462,6 +462,7 @@ pub(crate) fn flush_line_decorations(
     let TextPaintOptions {
         scale,
         brush_override,
+        ..
     } = options;
     let (transform, brush_override) = match shadow {
         Some((shadow, _)) => (
