@@ -111,6 +111,25 @@ pub struct MarksRevision {
     moves: usize,
 }
 
+/// A copy of a [`Marks`] as it stood at [`Self::revision`], to read on
+/// another thread while the original moves on: what moved in the original
+/// since is [`Marks::moved_since`] that revision.
+pub struct Snapshot {
+    marks: Marks,
+    revision: MarksRevision,
+}
+
+impl Snapshot {
+    pub fn marks(&self) -> &Marks {
+        &self.marks
+    }
+
+    /// Where the original stood when it was copied.
+    pub fn revision(&self) -> MarksRevision {
+        self.revision
+    }
+}
+
 /// What moved in a [`Marks`] since a revision.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Moved<'a> {
@@ -160,6 +179,22 @@ impl Marks {
         MarksRevision {
             identity: self.identity,
             moves: self.moves.len(),
+        }
+    }
+
+    /// A copy of these marks as they stand now. The copy is another
+    /// `Marks`: its own revisions say nothing of these.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            marks: Marks {
+                entries: self.entries.clone(),
+                retracted: self.retracted.clone(),
+                by_node: self.by_node.clone(),
+                nodes: self.nodes.clone(),
+                newest: self.newest,
+                ..Marks::default()
+            },
+            revision: self.revision(),
         }
     }
 
@@ -357,6 +392,49 @@ mod tests {
             Marks::default().moved_since(before),
             Moved::Everything,
             "a revision of other marks"
+        );
+    }
+
+    /// A snapshot reads as the marks did when it was taken, a retract and
+    /// the newest instant included; what the original applies after moves
+    /// since the snapshot's revision, and the copy is another `Marks`.
+    #[test]
+    fn a_snapshot_reads_as_the_marks_did_and_the_original_moves_on_from_it() {
+        let about = |minute, node: &str, about| {
+            said(
+                LAPTOP,
+                minute,
+                Fact::About {
+                    node: Address::new("note", node),
+                    about,
+                },
+            )
+        };
+        let node = |key: &str| Address::new("note", key);
+        let mut marks = Marks::default();
+        let first = about(1, "a", Some(agent()));
+        marks.apply([first.clone(), about(2, "b", Some(agent()))]);
+        marks.apply([said(PHONE, 3, Fact::Retract { of: first.id() })]);
+        let snapshot = marks.snapshot();
+        marks.apply([about(4, "b", None), about(5, "c", Some(agent()))]);
+
+        assert_eq!(
+            marks.moved_since(snapshot.revision()),
+            Moved::Nodes([&node("b"), &node("c")].into_iter().collect())
+        );
+        let copy = snapshot.marks();
+        assert_eq!(copy.get(&node("a")).about, None, "retracted before");
+        assert_eq!(copy.get(&node("b")).about, Some(agent()));
+        assert_eq!(marks.get(&node("b")).about, None);
+        assert_eq!(copy.get(&node("c")), &NodeMarks::default());
+        assert!(
+            copy.next_at(&at(0)) > at(3),
+            "what the copy says sorts after what it holds"
+        );
+        assert_eq!(
+            copy.moved_since(snapshot.revision()),
+            Moved::Everything,
+            "the copy is another `Marks`"
         );
     }
 

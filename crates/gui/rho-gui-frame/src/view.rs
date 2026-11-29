@@ -245,15 +245,26 @@ fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
     let style = format!("grid-template-columns: {};", columns.join(" "));
     rsx! {
         div { class: "frame-places", style,
+            // Keyed by answer, so a row that only moves keeps its laid-out
+            // words and only its place in the grid changes.
             for (row, (index, answer)) in answers.iter().enumerate().skip(first).take(SHOWN).enumerate() {
-                {place_row(answer, row + 1, index == chosen, detail_column, word_column, keys_column)}
+                PlaceRow {
+                    key: "{answer.key}",
+                    answer: answer.clone(),
+                    row: row + 1,
+                    chosen: index == chosen,
+                    detail_column,
+                    word_column,
+                    keys_column,
+                }
             }
         }
     }
 }
 
-fn place_row(
-    answer: &Answer,
+#[component]
+fn PlaceRow(
+    answer: Answer,
     row: usize,
     chosen: bool,
     detail_column: Option<usize>,
@@ -301,10 +312,19 @@ fn place_row(
     }
 }
 
+/// The most characters of a text the prompt sets. It is 104 `ch` wide and
+/// words average well over half a `ch`, so the rest would only go under
+/// the row's ellipsis, after costing its shaping: a card's words or a
+/// status can run to pages.
+const SET_CHARS: usize = 208;
+
 /// `text` with the bytes in `marks` drawn `marked`: the letters the typed
 /// words matched. Marks are display ranges on character boundaries; one
-/// past the end is cut.
+/// past the end is cut. Past [`SET_CHARS`] the text is cut, with an
+/// ellipsis.
 fn marked(text: &str, marks: &[Range<usize>]) -> Element {
+    let cut = text.char_indices().nth(SET_CHARS).map(|(at, _)| at);
+    let text = cut.map_or(text, |cut| &text[..cut]);
     let mut parts: Vec<(bool, &str)> = Vec::new();
     let mut at = 0;
     for mark in marks {
@@ -324,6 +344,9 @@ fn marked(text: &str, marks: &[Range<usize>]) -> Element {
     }
     if at < text.len() {
         parts.push((false, &text[at..]));
+    }
+    if cut.is_some() {
+        parts.push((false, "…"));
     }
     rsx! {
         for (is_mark, part) in parts {
@@ -706,23 +729,27 @@ mod tests {
 
     fn window() -> Element {
         let line = use_context_provider(|| TypedLine(Signal::new(String::new())));
-        use_frame_root(line, || Start {
-            db: rho_db::RhoDb::in_memory(),
-            runtime: tokio::runtime::Handle::current(),
-            systems: vec![|frame| {
-                // A hand to deal from, as the desk publishes it.
-                let hand = Signal::new(rho_dealer::Hand::default());
-                HAND.set(Some(hand));
-                frame.publish(crate::Dealt(hand));
-                Rc::new(Blank)
-            }],
-            hosts: Vec::new(),
-            first: Address::new("blank", "a"),
-            font: Font {
-                family: "Rho Font".to_owned(),
-                weight: 400,
-            },
-            theme: Theme::OkSolarP3,
+        use_frame_root(line, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![|frame| {
+                    // A hand to deal from, as the desk publishes it.
+                    let hand = Signal::new(rho_dealer::Hand::default());
+                    HAND.set(Some(hand));
+                    frame.publish(crate::Dealt(hand));
+                    Rc::new(Blank)
+                }],
+                hosts: Vec::new(),
+                first: Address::new("blank", "a"),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
         });
         use_context_provider(|| Busy(Signal::new(false)));
         use_context_provider(|| Source(Signal::new(0)));
@@ -1117,6 +1144,84 @@ mod tests {
             mode.set(crate::Mode::Insert);
         });
         assert_eq!(families(&mut doc), [false, false, false], "typed into");
+    }
+
+    /// `Places`' rows as a document draws them, keyed by answer: a row
+    /// that moves keeps its nodes, so only its place in the grid changes,
+    /// and a text longer than a row shows is set only as far as it can
+    /// show, cut with an ellipsis, its marks past the cut dropped.
+    #[test]
+    fn a_place_row_that_moves_keeps_its_nodes_and_a_long_text_is_cut() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let place = |key: &str, text: &str, detail: String, detail_marks| crate::Answer {
+            text: text.to_owned(),
+            key: key.to_owned(),
+            shape: crate::Shape::Place {
+                detail,
+                detail_marks,
+                word_marks: Vec::new(),
+                waits: false,
+            },
+            ..Default::default()
+        };
+        let long = "word ".repeat(1000);
+        let rows = Rc::new(std::cell::RefCell::new(vec![
+            place("1", "Alpha", long.clone(), vec![0..4, 4000..4004]),
+            place("2", "Beta", "short".to_owned(), Vec::new()),
+        ]));
+        doc.vdom.in_runtime(|| {
+            let rows = rows.clone();
+            frame.ask(
+                crate::Prompt::new("places:", move |_| rows.borrow().clone(), |_, _, _| {})
+                    .chooses_row(),
+            )
+        });
+        // Each shown name's node, and each detail's words and marks.
+        let drawn = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let all = |selector: &str| inner.query_selector_all(selector).unwrap();
+            let names: Vec<_> = all(".frame-places .frame-text")
+                .into_iter()
+                .map(|id| (inner.get_node(id).unwrap().text_content(), id))
+                .collect();
+            let details: Vec<_> = all(".frame-places .frame-detail")
+                .into_iter()
+                .map(|id| inner.get_node(id).unwrap().text_content())
+                .collect();
+            let marks = all(".frame-places .frame-detail .frame-mark").len();
+            (names, details, marks)
+        };
+        let (names, details, marks) = drawn(&mut doc);
+        let cut = &details[0];
+        assert_eq!(cut.chars().count(), super::SET_CHARS + 1);
+        assert!(cut.starts_with("word word") && cut.ends_with('…'), "{cut}");
+        assert_eq!(marks, 1, "the mark past the cut is dropped");
+        assert_eq!(details[1], "short");
+        let beta = names[1].clone();
+        assert_eq!(beta.0, "Beta");
+        // Beta goes first; the line moving draws the rows again.
+        rows.borrow_mut().reverse();
+        doc.vdom.in_runtime(|| {
+            let mut typed = doc
+                .vdom
+                .in_scope(ScopeId::APP, || use_context::<TypedLine>())
+                .0;
+            typed.set("b".to_owned());
+        });
+        let (names, _, _) = drawn(&mut doc);
+        assert_eq!(names[0], beta, "Beta's name is the node it was");
     }
 
     /// `toggle notch mask` takes the mask off the notch and puts it back,
@@ -1543,6 +1648,10 @@ mod tests {
             })
         });
         assert_eq!(blank(&mut dom), ["Bare room"]);
+        // The hand moving deals it again, and asks no system what it
+        // finds: none of them moved.
+        idle(&mut dom);
+        let asked = ASKED.get();
         dom.in_runtime(|| {
             hand.set(rho_dealer::Hand {
                 cards: vec![card("clock", "Clock card")],
@@ -1550,6 +1659,7 @@ mod tests {
             })
         });
         idle(&mut dom);
+        assert_eq!(ASKED.get(), asked, "a hand move asks no system");
         assert_eq!(blank(&mut dom), ["Flaky clock test"]);
     }
 }

@@ -23,6 +23,6 @@ pub mod until;
 pub mod when;
 
 pub use address::{Address, Addressed};
-pub use marks::{Marks, MarksRevision, Moved};
+pub use marks::{Marks, MarksRevision, Moved, Snapshot};
 pub use rank::{Card, Claim, Hand, Skips, rank};
 pub use until::Until;

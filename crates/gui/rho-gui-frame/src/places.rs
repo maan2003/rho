@@ -685,24 +685,27 @@ pub(crate) fn follow_the_deal(frame: Frame) {
     spawn(async move {
         let _watch = watch;
         while moved.next().await.is_some() {
-            frame.places_moved();
+            frame.warm_from(Warm::Dealing);
         }
     });
 }
 
-/// The listing taken in while the window is idle, a slice at a time: once
+/// The listing taken in while the window is idle, a slice at a time:
 /// through every system, each asked until it has no more to hand on, then
 /// the deal, which tells the rows the cards wait in, then what the user
-/// muted and snoozed.
+/// muted and snoozed. What moved says where it starts: a system that
+/// moved, at the systems; the hand, at the deal.
 #[derive(Default)]
 struct Warming {
     /// Where warming is; none while it is not under way.
     at: Cell<Option<Warm>>,
-    /// Asked to warm again while warming: once through, through again.
-    again: Cell<bool>,
+    /// Asked to warm again while warming: once through, again from the
+    /// earliest step asked for.
+    again: Cell<Option<Warm>>,
 }
 
-#[derive(Clone, Copy)]
+/// The steps of warming, in their order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Warm {
     /// Asking the system at this index.
     Asking(usize),
@@ -719,7 +722,7 @@ impl Warming {
     fn through(&self) {
         if self.at.get().is_some() {
             self.at.set(Some(Warm::Through));
-            self.again.set(false);
+            self.again.set(None);
         }
     }
 }
@@ -735,19 +738,30 @@ impl Frame {
     /// so when it has much to hand on, such as every thread once the mail
     /// is read ([`Finds::Part`]).
     pub fn places_moved(&self) {
+        self.warm_from(Warm::Asking(0));
+    }
+
+    /// Warms from `step`, now or once what is under way is through.
+    fn warm_from(&self, step: Warm) {
         let warming = &self.kept_places().warming;
         if warming.at.get().is_some() {
-            warming.again.set(true);
+            let again = warming.again.get().map_or(step, |again| again.min(step));
+            warming.again.set(Some(again));
             return;
         }
-        warming.at.set(Some(Warm::Asking(0)));
+        warming.at.set(Some(step));
         let frame = *self;
+        // Each slice waits first, so none runs in the poll of whoever
+        // moved the places, which did its own work there.
         spawn(async move {
-            while warm(frame) {
+            loop {
                 let _ = frame
                     .runtime()
                     .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await })
                     .await;
+                if !warm(frame) {
+                    break;
+                }
             }
         });
     }
@@ -767,8 +781,7 @@ fn warm(frame: Frame) -> bool {
     let mut listing = kept.listing.borrow_mut();
     while let Some(at) = warming.at.get() {
         let next = match at {
-            Warm::Through if warming.again.take() => Some(Warm::Asking(0)),
-            Warm::Through => None,
+            Warm::Through => warming.again.take(),
             _ if started.elapsed() >= SLICE => return true,
             Warm::Asking(from) => Some(match systems.get(from) {
                 Some(system) if take(&mut listing, from, system.find()) => at,
