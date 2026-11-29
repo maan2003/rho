@@ -26,6 +26,7 @@ mod page;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use blitz_dom::{BaseDocument, NodeId, ScrollBehavior, TextHighlight, local_name};
 use blitz_traits::shell::ShellProvider;
@@ -53,8 +54,24 @@ const LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
 const LAYOUT_WAITS: usize = 60;
 
 /// The highlight sets the reader paints, matches under the selection.
-const FOUND: &str = "reader found";
-const SELECTED: &str = "reader selected";
+/// Each reader's highlight sets: the page holds the sets of every
+/// screen kept mounted, and one reader must not clear another's.
+#[derive(Clone, Debug)]
+struct Sets {
+    found: String,
+    selected: String,
+}
+
+impl Sets {
+    fn new() -> Self {
+        static READERS: AtomicU64 = AtomicU64::new(0);
+        let reader = READERS.fetch_add(1, Ordering::Relaxed);
+        Sets {
+            found: format!("reader {reader} found"),
+            selected: format!("reader {reader} selected"),
+        }
+    }
+}
 
 /// `>` on a selection in one region: its lines, each with `> ` in front.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +170,14 @@ enum Act {
     Back(Left),
     /// `v`: motions extend the selection, or no longer do.
     Extend,
+    /// [`Reader::redraw`].
+    Redraw,
+    /// [`Reader::to_enclosed`].
+    ToEnclosed {
+        region: String,
+        class: &'static str,
+        index: usize,
+    },
     /// [`Reader::click`].
     Click {
         region: String,
@@ -185,7 +210,6 @@ pub struct Left {
     scrolled: f64,
 }
 
-#[derive(Default)]
 struct State {
     regions: Vec<(String, Rc<MountedData>)>,
     scroller: Option<Rc<MountedData>>,
@@ -204,6 +228,10 @@ struct State {
     hidden: bool,
     /// How far the scroller is scrolled ([`Reader::scrolled`]).
     scrolled: f64,
+    /// The classes [`Reader::enclosing`] answers for, and, for each, the
+    /// element of it the point is in: its place among the region's.
+    enclosed: Vec<(&'static str, Option<usize>)>,
+    sets: Sets,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -228,7 +256,21 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let reader = Reader {
-            state: CopyValue::new(Rc::default()),
+            state: CopyValue::new(Rc::new(RefCell::new(State {
+                regions: Vec::new(),
+                scroller: None,
+                selection: None,
+                column: None,
+                pending: None,
+                count: None,
+                search: None,
+                before_search: None,
+                link: None,
+                hidden: false,
+                scrolled: 0.0,
+                enclosed: Vec::new(),
+                sets: Sets::new(),
+            }))),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
             extending: Signal::new(false),
@@ -260,10 +302,11 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     // The page keeps no highlight of a reader that is gone.
     use_drop(move || {
         if let Some(handle) = reader.handle() {
+            let sets = reader.state.read().borrow().sets.clone();
             dioxus_vdom::spawn_forever(async move {
                 let mut doc = handle.doc_mut();
-                doc.set_text_highlights(SELECTED, Vec::new());
-                doc.set_text_highlights(FOUND, Vec::new());
+                doc.set_text_highlights(&sets.selected, Vec::new());
+                doc.set_text_highlights(&sets.found, Vec::new());
             });
         }
     });
@@ -355,6 +398,45 @@ impl Reader {
             let mut extending = self.extending;
             extending.set(on);
         }
+    }
+
+    /// A region was laid out again, as its `onresize` says: the point and
+    /// the matches are drawn on its text as it is now.
+    pub fn redraw(&self) {
+        self.queue(Act::Redraw);
+    }
+
+    /// Follows the elements of `class` around the point, for
+    /// [`Reader::enclosing`].
+    pub fn enclose(&self, class: &'static str) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        if !state.enclosed.iter().any(|(kept, _)| *kept == class) {
+            state.enclosed.push((class, None));
+        }
+    }
+
+    /// The element of `class` (see [`Reader::enclose`]) the point is in,
+    /// as its place among the elements of that class in the point's
+    /// region, in document order: which of a message's quotes.
+    pub fn enclosing(&self, class: &str) -> Option<usize> {
+        let state = self.state.read().clone();
+        let state = state.borrow();
+        state
+            .enclosed
+            .iter()
+            .find(|(kept, _)| *kept == class)
+            .and_then(|(_, index)| *index)
+    }
+
+    /// Puts the point on the first letter in the `index`th element of
+    /// `class` in the region `key`, once it is drawn.
+    pub fn to_enclosed(&self, key: String, class: &'static str, index: usize) {
+        self.queue(Act::ToEnclosed {
+            region: key,
+            class,
+            index,
+        });
     }
 
     /// The web link the point is on: the `href` of the `a` it is in.
@@ -668,6 +750,26 @@ impl Reader {
                 self.extend(selection.is_some() && !extending);
                 selection
             }
+            Act::Redraw => {
+                reveal = false;
+                selection
+            }
+            Act::ToEnclosed {
+                region,
+                class,
+                index,
+            } => regions
+                .iter()
+                .find(|(key, _)| *key == region)
+                .and_then(|&(_, node)| nth_of_class(&doc, node, class, index))
+                .and_then(|element| {
+                    let root = page
+                        .roots
+                        .iter()
+                        .position(|root| is_within(&doc, root.node, element))?;
+                    Some(Selection::point(page.root_start(root)))
+                })
+                .or(selection),
             Act::Click { region, x, y } => {
                 reveal = false;
                 page.hit(&region, x, y).map(Selection::point).or(selection)
@@ -791,14 +893,23 @@ impl Reader {
             self.extend(false);
         }
         state.link = next.and_then(|selection| link(&doc, &page, selection.head));
+        let around = next.and_then(|selection| {
+            let key = &page.region(selection.head).key;
+            let &(_, region) = regions.iter().find(|(kept, _)| kept == key)?;
+            Some((region, page.root(selection.head).node))
+        });
+        for (class, index) in &mut state.enclosed {
+            *index = around.and_then(|(region, root)| enclosing(&doc, region, root, class));
+        }
         let shown = next.filter(|_| !state.hidden);
+        let sets = state.sets.clone();
         drop(state);
         let point = next.map(|selection| page.region(selection.head).key.clone());
         if *self.point.peek() != point {
             let mut signal = self.point;
             signal.set(point);
         }
-        paint(&mut doc, &page, shown, &found);
+        paint(&mut doc, &sets, &page, shown, &found);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
             doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
         }
@@ -943,7 +1054,13 @@ fn spot(page: &Page, at: At) -> Spot {
 }
 
 /// Lights `found`, the selection and the point on it.
-fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, found: &[Selection]) {
+fn paint(
+    doc: &mut BaseDocument,
+    sets: &Sets,
+    page: &Page,
+    selection: Option<Selection>,
+    found: &[Selection],
+) {
     let background = oklch(MATCH);
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
@@ -956,7 +1073,7 @@ fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, foun
             })
             .collect::<Vec<_>>()
     };
-    doc.set_text_highlights(FOUND, found.iter().flat_map(lit).collect());
+    doc.set_text_highlights(&sets.found, found.iter().flat_map(lit).collect());
     let mut selected = Vec::new();
     if let Some(selection) = selection {
         if selection.anchor != selection.head {
@@ -970,7 +1087,7 @@ fn paint(doc: &mut BaseDocument, page: &Page, selection: Option<Selection>, foun
             color: Some(oklch(POINT_TEXT)),
         });
     }
-    doc.set_text_highlights(SELECTED, selected);
+    doc.set_text_highlights(&sets.selected, selected);
 }
 
 /// Scrolls `scroller` the least that shows the line from `top` to
@@ -1017,6 +1134,51 @@ fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
         node = element.parent.and_then(|parent| doc.get_node(parent));
     }
     None
+}
+
+/// Whether `node` has the class `class`.
+fn has_class(doc: &BaseDocument, node: NodeId, class: &str) -> bool {
+    doc.get_node(node)
+        .and_then(|node| node.attr(local_name!("class")))
+        .is_some_and(|classes| classes.split_whitespace().any(|word| word == class))
+}
+
+/// Whether `node` is `element` or inside it.
+fn is_within(doc: &BaseDocument, node: NodeId, element: NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if id == element {
+            return true;
+        }
+        at = doc.get_node(id).and_then(|node| node.parent);
+    }
+    false
+}
+
+/// The elements of `class` in `region`, in document order.
+fn of_class(doc: &BaseDocument, region: NodeId, class: &str) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut stack = vec![region];
+    while let Some(id) = stack.pop() {
+        if has_class(doc, id, class) {
+            found.push(id);
+        }
+        if let Some(node) = doc.get_node(id) {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    found
+}
+
+fn nth_of_class(doc: &BaseDocument, region: NodeId, class: &str, index: usize) -> Option<NodeId> {
+    of_class(doc, region, class).get(index).copied()
+}
+
+/// Which of `region`'s elements of `class` holds `root`.
+fn enclosing(doc: &BaseDocument, region: NodeId, root: NodeId, class: &str) -> Option<usize> {
+    of_class(doc, region, class)
+        .iter()
+        .position(|&element| is_within(doc, root, element))
 }
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {

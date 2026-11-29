@@ -24,7 +24,7 @@
 //! and whether the cursor is on it, so a move draws the two messages it
 //! changes and no other.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
@@ -198,6 +198,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         });
     })));
     use_context_provider(|| reader);
+    let open_quotes = use_context_provider(|| OpenQuotes(Signal::new(HashSet::new()))).0;
+    use_hook(move || reader.enclose(QUOTE));
     // Writing, the point is not drawn among the messages.
     use_effect(move || reader.show(mode() != Mode::Insert));
     // The notes' one `Typing`; a window without notes writes no private
@@ -345,6 +347,33 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
         }
     });
+    // `enter` in a message (`chat.Thread` keys): a link under the point
+    // opens as a page; a quote opens whole, or folds again; elsewhere in
+    // a message an agent wrote, the work that wrote it opens. Whether
+    // anything opened.
+    let open_under = move || -> bool {
+        if reader.point().is_some()
+            && let Some(link) = reader.link()
+        {
+            frame.run_named(OPEN_PAGE, Some(link));
+            return true;
+        }
+        if let (Some(key), Some(index)) = (reader.point(), reader.enclosing(QUOTE)) {
+            let quote = (key.clone(), index);
+            let mut open_quotes = open_quotes;
+            let mut open = open_quotes.write();
+            if !open.remove(&quote) {
+                open.insert(quote);
+            }
+            reader.to_enclosed(key, QUOTE, index);
+            return true;
+        }
+        if under_agent() {
+            frame.run_named(OPEN_TRANSCRIPT, None);
+            return true;
+        }
+        false
+    };
     let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
@@ -400,17 +429,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
             Key::Named(NamedKey::Enter) => {
-                // A link under the point opens as a page; elsewhere in a
-                // message an agent wrote, the work that wrote it opens.
-                // Anywhere else `enter` writes in the draft.
-                if reader.point().is_some()
-                    && let Some(link) = reader.link()
-                {
-                    frame.run_named(OPEN_PAGE, Some(link));
-                    return Keyed::Handled;
-                }
-                if under_agent() {
-                    frame.run_named(OPEN_TRANSCRIPT, None);
+                // Anywhere nothing opens, `enter` writes in the draft.
+                if open_under() {
                     return Keyed::Handled;
                 }
             }
@@ -655,6 +675,9 @@ fn MessageView(
         div {
             class,
             onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
+            // Its words drawn again, such as a quote opened: the point
+            // and the matches go on the text as it is now.
+            onresize: move |_| reader.redraw(),
             if let Some(voice) = &shown.voice {
                 div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
@@ -710,7 +733,23 @@ fn MessageView(
 #[component]
 fn Words(text: String, region: String) -> Element {
     let parts = render_message(&text).parts;
-    let point = point_at(use_context::<Reader>(), use_here().mode, region);
+    let OpenQuotes(open) = use_context::<OpenQuotes>();
+    let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
+    // Each part opens its quotes by their place in the whole message.
+    let mut quotes = 0;
+    let parts: Vec<Part> = parts
+        .into_iter()
+        .map(|part| match part {
+            Part::Html(html) => {
+                let (html, count) = open_quotes(&html, quotes, |index| {
+                    open.read().contains(&(region.clone(), index))
+                });
+                quotes += count;
+                Part::Html(html)
+            }
+            island => island,
+        })
+        .collect();
     rsx! {
         for part in parts {
             match part {
@@ -721,6 +760,36 @@ fn Words(text: String, region: String) -> Element {
             }
         }
     }
+}
+
+/// The quotes the user opened, each by its message's key and its place
+/// among that message's quotes (`rho-gui`'s `expanded.quotes`).
+#[derive(Clone, Copy)]
+struct OpenQuotes(Signal<HashSet<(String, usize)>>);
+
+/// The element a folded quote and its whole form sit in
+/// (`rho_gui_content`); the class `open` shows the whole quote.
+const QUOTE: &str = "rho-quote";
+
+/// `html` with each quote opened that `is_open` says, counting the quotes
+/// from `first`; and how many quotes it has.
+fn open_quotes(html: &str, first: usize, is_open: impl Fn(usize) -> bool) -> (String, usize) {
+    let folded = format!(r#"<div class="{QUOTE}">"#);
+    let opened = format!(r#"<div class="{QUOTE} open">"#);
+    let mut out = String::with_capacity(html.len());
+    let mut count = 0;
+    let mut rest = html;
+    while let Some(at) = rest.find(&folded) {
+        out.push_str(&rest[..at]);
+        out.push_str(match is_open(first + count) {
+            true => &opened,
+            false => &folded,
+        });
+        count += 1;
+        rest = &rest[at + folded.len()..];
+    }
+    out.push_str(rest);
+    (out, count)
 }
 
 /// A press of the main button on a message's words puts the point on
@@ -854,5 +923,22 @@ fn when(at_ms: i64) -> String {
     match at.date() == now.date() {
         true => at.strftime("%H:%M").to_string(),
         false => at.strftime("%a %-d %b %H:%M").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quote_opens_by_its_place_in_the_whole_message() {
+        let html = r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote">2</div>"#;
+        // This part's quotes are the message's third and fourth.
+        let (opened, count) = open_quotes(html, 2, |index| index == 3);
+        assert_eq!(count, 2);
+        assert_eq!(
+            opened,
+            r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
+        );
     }
 }

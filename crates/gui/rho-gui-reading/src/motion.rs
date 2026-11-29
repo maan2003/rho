@@ -596,6 +596,12 @@ mod tests {
         assert_eq!(page.hit("r1", 115.0, 50.0), Some(at(1, 1)));
         assert_eq!(page.hit("r1", 50.0, 50.0), Some(at(1, 0)));
         assert_eq!(page.hit("r2", 0.0, 0.0), None);
+        // A mark beside its words, on the same line: the one under x.
+        let mut page = Page::of(&[&[&[">"], &["words"]]]);
+        page.roots[1].top = 0.0;
+        page.roots[1].left = 20.0;
+        assert_eq!(page.hit("r0", 45.0, 5.0), Some(at(1, 2)));
+        assert_eq!(page.hit("r0", 0.0, 5.0), Some(at(0, 0)));
     }
 
     #[test]
