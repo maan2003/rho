@@ -36,3 +36,7 @@ tokio.workspace = true
 tracing.workspace = true
 # A link opens only as a web address.
 url.workspace = true
+
+[dev-dependencies]
+# A view test resolves the window's styles.
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
