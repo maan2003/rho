@@ -14,8 +14,9 @@
 //! in `NOR` too. A raw place's live input sends those last three to its
 //! guest, as rho-gui did. The rest goes to the screen, and a key it passes
 //! reaches the focused element's default action, such as an editor typing
-//! it. After an editor's `ctrl-v` the next key is none of the frame's: it
-//! goes to the screen, to be typed as itself ([`Literal`]).
+//! it. After an editor's `ctrl-v` in `INS`, or a key that waits for
+//! another in `NOR`, the next key is none of the frame's: it goes to the
+//! screen ([`NextKey`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -44,32 +45,44 @@ impl Mode {
     }
 }
 
-/// `ctrl-v` while writing: the next key is typed as itself, even
-/// `escape` or `ctrl-j`, as rho-gui's `vim::PushLiteral` took it. One for
-/// the window: the editor that took `ctrl-v` sets it and clears it as it
-/// types the key, and the frame hands that key to the screen meanwhile.
-#[derive(Clone, Default)]
-pub struct Literal(Rc<Cell<bool>>);
+/// Whose the next key is, when an editor asked for it whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Next {
+    /// The frame takes its own keys first, as ever.
+    #[default]
+    Any,
+    /// `ctrl-v` while writing: the editor types it as itself, even
+    /// `escape` or `ctrl-j`, as rho-gui's `vim::PushLiteral` took it.
+    Literal,
+    /// A key in `NOR` that waits for another (`f`, `g`, `mi`): the
+    /// editor's, even `space`, `:`, `q` or `tab`, as rho-gui's pending vim
+    /// operator took it.
+    Awaited,
+}
 
-impl Literal {
+/// The window's [`Next`]: the editor that took the key sets it, and the
+/// frame hands the next key to the screen, or the prompt's line, while it
+/// is set.
+#[derive(Clone, Default)]
+pub struct NextKey(Rc<Cell<Next>>);
+
+impl NextKey {
     /// The window's, made by the first to ask for it.
     pub fn of_window() -> Self {
         try_consume_context().unwrap_or_else(|| provide_root_context(Self::default()))
     }
 
-    /// The next key is to be typed as itself.
-    pub fn wait(&self) {
-        self.0.set(true);
-    }
-
-    /// Whether the next key is to be typed as itself.
-    pub fn pending(&self) -> bool {
+    pub fn get(&self) -> Next {
         self.0.get()
     }
 
-    /// Whether the next key was to be typed as itself; it no longer is.
-    pub fn take(&self) -> bool {
-        self.0.replace(false)
+    pub fn set(&self, next: Next) {
+        self.0.set(next);
+    }
+
+    /// What it was; it is [`Next::Any`] again.
+    pub fn take(&self) -> Next {
+        self.0.replace(Next::Any)
     }
 }
 

@@ -48,7 +48,7 @@ pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{
     Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
-use rho_gui_frame::{Frame, Prompt};
+use rho_gui_frame::{Frame, Next, Prompt};
 use widget::{Ask, Core, EditorWidget};
 
 /// How tall the editor is.
@@ -166,7 +166,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             &options,
             shell,
             fonts,
-            rho_gui_frame::Literal::of_window(),
+            rho_gui_frame::NextKey::of_window(),
             changes,
         )));
         let mut version = Signal::new(0u64);
@@ -355,6 +355,19 @@ impl TextEditor {
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
+        let answer = self.take_normal_key(key);
+        // While a key waits for the next, the frame hands that one here
+        // whatever it is.
+        let core = self.core.read().clone();
+        let core = core.borrow();
+        core.next_key.set(match core.keys.awaits_key() {
+            true => Next::Awaited,
+            false => Next::Any,
+        });
+        answer
+    }
+
+    fn take_normal_key(&mut self, key: &KeyboardData) -> NormalKey {
         if let Some(answer) = self.search_key(key).or_else(|| self.link_key(key)) {
             return answer;
         }
