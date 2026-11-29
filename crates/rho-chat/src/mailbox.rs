@@ -38,7 +38,7 @@ use crate::stream::{Cursors, MailEvent, MailStream};
 use crate::{PendingIdeaId, ThreadId, cards};
 
 /// One attached host: what the user calls it, how to reach it, and whose
-/// log it carries once its session has said.
+/// log it carries: as its address says, until its session says.
 struct Slot {
     name: String,
     link: Link,
@@ -216,13 +216,22 @@ impl Mailbox {
     }
 
     /// The streams a newly attached host carries: its mail session.
-    pub fn streams(&mut self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
+    /// `endpoint` is whose log it carries, when its address says before
+    /// it answers, so the log of a host that is away is still called by
+    /// the name it is attached under.
+    pub fn streams(
+        &mut self,
+        host: HostId,
+        name: &str,
+        endpoint: Option<EndpointId>,
+        link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         self.hosts.insert(
             host,
             Slot {
                 name: name.to_owned(),
                 link: link.clone(),
-                endpoint: None,
+                endpoint,
                 runtimes: None,
             },
         );
@@ -497,7 +506,9 @@ impl Mailbox {
     /// Whether a reply in `thread` was refused by its host and waits to
     /// be written again.
     pub fn has_refused_reply(&self, thread: ThreadId) -> bool {
-        self.outbox.refused_reply(thread.host, thread.message).is_some()
+        self.outbox
+            .refused_reply(thread.host, thread.message)
+            .is_some()
     }
 
     /// `write reply again`: the newest reply in `thread` its host refused
@@ -891,7 +902,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
-        mailbox.streams(HOST, "lab", &Link::detached());
+        mailbox.streams(HOST, "lab", None, &Link::detached());
         assert!(mailbox.runtime_catalogue(ENDPOINT).is_none());
         mailbox.heard(MailEvent::Hello {
             host: HOST,
@@ -906,12 +917,39 @@ mod tests {
         );
     }
 
+    /// A host whose address says whose log it carries is called by the
+    /// name it is attached under before it ever answers, as when it is
+    /// away; its hello still says last.
+    #[test]
+    fn an_away_host_is_called_by_its_name_before_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HOST, "gpu-box", Some(ENDPOINT), &Link::detached());
+        assert_eq!(mailbox.host_name(ENDPOINT), "gpu-box");
+        assert_eq!(mailbox.host_of(ENDPOINT), Some(HOST));
+        let moved = EndpointId([9; 32]);
+        mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: moved,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert_eq!(mailbox.host_of(moved), Some(HOST));
+        assert_eq!(mailbox.host_of(ENDPOINT), None);
+        // Without an address that says, only the hello does.
+        let other = HostId(1);
+        mailbox.streams(other, "lab", None, &Link::detached());
+        assert_eq!(mailbox.host_name(ENDPOINT), ENDPOINT.to_string());
+    }
+
     /// A mailbox attached to one host whose session has said hello, with
     /// a project (1) and a thread in it (2).
     fn attached(dir: &std::path::Path) -> Mailbox {
         let db = rho_db::client::open(dir).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
-        mailbox.streams(HOST, "lab", &Link::detached());
+        mailbox.streams(HOST, "lab", None, &Link::detached());
         let first = mailbox.heard(MailEvent::Hello {
             host: HOST,
             endpoint: ENDPOINT,
@@ -947,7 +985,7 @@ mod tests {
     fn attach_box(mailbox: &mut Mailbox) -> EndpointId {
         let host = HostId(1);
         let endpoint = EndpointId([5; 32]);
-        mailbox.streams(host, "box", &Link::detached());
+        mailbox.streams(host, "box", None, &Link::detached());
         mailbox.heard(MailEvent::Hello {
             host,
             endpoint,
@@ -1301,10 +1339,7 @@ mod tests {
             assert_eq!(mailbox.write_reply_again(THREAD), Some("no".to_owned()));
             assert_eq!(mailbox.draft(THREAD), "no");
             assert!(!mailbox.has_refused_reply(THREAD));
-            assert_eq!(
-                local(&mailbox),
-                [("yes".to_owned(), OutgoingState::Queued)]
-            );
+            assert_eq!(local(&mailbox), [("yes".to_owned(), OutgoingState::Queued)]);
             mailbox.cache.flush();
         }
         let db = rho_db::client::open(dir.path()).unwrap();
@@ -1364,7 +1399,7 @@ mod tests {
             Some("a thread".to_owned()),
             "the log comes back from the copy"
         );
-        mailbox.streams(HOST, "lab", &Link::detached());
+        mailbox.streams(HOST, "lab", None, &Link::detached());
         let sent = mailbox.heard(MailEvent::Hello {
             host: HOST,
             endpoint: ENDPOINT,

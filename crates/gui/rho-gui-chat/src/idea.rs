@@ -898,7 +898,7 @@ mod tests {
         let db = rho_db::client::open(dir).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
         for (host, endpoint, name) in [(HostId(0), LAB, "lab"), (HostId(1), BOX, "box")] {
-            mailbox.streams(host, name, &Link::detached());
+            mailbox.streams(host, name, None, &Link::detached());
             mailbox.heard(MailEvent::Hello {
                 host,
                 endpoint,
