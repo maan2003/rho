@@ -608,7 +608,8 @@ impl LayoutPassState<'_> {
             let scale = self.viewport.scale();
             let layout = node.unrounded_layout();
             let top = y + layout.padding.top + layout.border.top + text.block_offset;
-            let lines: Vec<_> = text.layout.lines().map(|l| *l.metrics()).collect();
+            let lines = text.layout.lines().take(text.line_box_count());
+            let lines: Vec<_> = lines.map(|l| *l.metrics()).collect();
             // CSS `orphans` and `widows` default to 2 (Stylo only has them for
             // Gecko): avoid leaving a single line of a paragraph
             // alone at the bottom or the top of a column.
