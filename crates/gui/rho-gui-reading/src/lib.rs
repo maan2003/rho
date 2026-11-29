@@ -41,7 +41,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
-use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
+use rho_gui_frame::{Frame, Keyed, Prompt, use_frame, use_here, use_shown_effect};
 
 /// The selection, and every `/` match: `design.search match`, under the
 /// text's own colour.
@@ -297,6 +297,9 @@ struct State {
     redraw_queued: bool,
     /// An [`Act::Hold`] waits in the queue.
     hold_queued: bool,
+    /// A redraw or a hold was asked for while the screen was hidden: both
+    /// are done as it comes back into view.
+    behind: bool,
     /// The region every act waits for ([`Reader::await_region`]).
     awaited: Option<String>,
     /// The region at the top of the window as last scrolled, and how far
@@ -329,6 +332,7 @@ pub struct Reader {
 /// quotes; without it `>` is not the reader's.
 pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
+    let here = use_here();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();
@@ -349,6 +353,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 sets: Sets::new(),
                 redraw_queued: false,
                 hold_queued: false,
+                behind: false,
                 awaited: None,
                 held: None,
             }))),
@@ -363,6 +368,12 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
         spawn(async move {
             while let Some(act) = queue.next().await {
+                // A hidden screen is not drawn: what follows its layout is
+                // done as it comes back into view.
+                if !act.moves() && !here.shown() {
+                    reader.set_aside(&act);
+                    continue;
+                }
                 // A screen just made or brought back into view is laid out
                 // on the next frame: its regions have no text until then.
                 for _ in 0..LAYOUT_WAITS {
@@ -386,6 +397,14 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             }
         });
         reader
+    });
+    use_shown_effect(move || {
+        let behind = std::mem::take(&mut reader.state.read().borrow_mut().behind);
+        if behind {
+            // Scrolled first, so the matches lit are those in the window.
+            reader.hold();
+            reader.redraw();
+        }
     });
     // The page keeps no highlight of a reader that is gone.
     use_drop(move || {
@@ -745,6 +764,22 @@ impl Reader {
         };
         drop(state);
         self.send(act, inside)
+    }
+
+    /// Leaves `act`, which follows the layout, until the screen is shown
+    /// again ([`State::behind`]).
+    fn set_aside(&self, act: &Act) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        match act {
+            Act::Redraw => state.redraw_queued = false,
+            Act::Hold => state.hold_queued = false,
+            _ => {}
+        }
+        // A hidden scroller noted nothing a hold needs.
+        if *act != Act::Note {
+            state.behind = true;
+        }
     }
 
     /// Queues `act`, to be acted on once the window is done with the key.
