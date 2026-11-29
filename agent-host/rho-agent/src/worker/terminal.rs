@@ -12,7 +12,7 @@
 //! of what that client last displayed, so bandwidth is bounded by grid size ×
 //! tick rate no matter how fast the PTY produces. Lines scrolling into
 //! history are forwarded with exact accounting: the emulator's history cap
-//! floats between [`HISTORY_TRIM`] and [`HISTORY_CAP`], and every `advance`
+//! floats between `HISTORY_TRIM` and `HISTORY_CAP`, and every `advance`
 //! chunk is small enough that the unsaturated `history_size` delta measures
 //! scrolled lines exactly. Clients that fall behind the retained window get
 //! an honest `lost` count instead of silently missing lines.

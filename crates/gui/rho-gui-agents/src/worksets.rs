@@ -6,7 +6,9 @@
 use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
 use rho_agents_client::address::{Scope, ScopeAddress as _};
-use rho_gui_frame::{Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_screen};
+use rho_gui_frame::{
+    Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_screen,
+};
 
 use crate::model::Model;
 use crate::naming::Names;
