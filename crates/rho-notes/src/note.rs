@@ -230,17 +230,17 @@ pub struct Edit(u64);
 
 impl Typing {
     /// The text of `note`: as the user is typing it, else as written.
-    pub fn text(&self, marks: &Marks, note: NoteId) -> String {
+    pub fn text<'a>(&'a self, marks: &'a Marks, note: NoteId) -> &'a str {
         match self.typed.get(&note) {
-            Some((text, _)) => text.clone(),
-            None => text_of(marks, note),
+            Some((text, _)) => text,
+            None => revision_of(marks, &note.address()),
         }
     }
 
     /// What `note` is called: its first line as the user is typing it,
     /// else as written.
     pub fn title(&self, marks: &Marks, note: NoteId) -> String {
-        title_of(&self.text(marks, note))
+        title_of(self.text(marks, note))
     }
 
     /// Whether the user typed into `note` and it is not written yet.

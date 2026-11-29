@@ -1,5 +1,7 @@
 //! The `Note` screen: one note's title and whole text, to write in.
 
+use std::rc::Rc;
+
 use dioxus_native::prelude::*;
 use jiff::Zoned;
 use rho_dealer::facts::{Fact, Seen};
@@ -52,19 +54,18 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
     let notes: Notes = use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
     let note = NoteId::from_address(&address).expect("the notes system opens only notes");
-    let started = use_hook(|| notes.take_started(note));
+    // Shared, not copied, as the screen is drawn again on every key.
+    let started = use_hook(|| notes.take_started(note).map(Rc::<str>::from));
     let first = use_hook(|| match &started {
         Some(text) => text.clone(),
-        None => notes.text(&frame.attention().peek().marks, note),
+        None => notes.text(&frame.attention().peek().marks, note).into(),
     });
-    let editor = use_editor(|| Options::new(first.clone(), Height::Fill));
-    // The text the ledger or the model last agreed with the editor on. A
-    // note started from the user's words differs from it, so they are
-    // written as typed.
-    let mut synced = use_signal(|| match &started {
-        Some(_) => String::new(),
-        None => first.clone(),
-    });
+    let editor = use_editor(|| Options::new(first.to_string(), Height::Fill));
+    // The version of the editor's text the ledger or the model last agreed
+    // with; none for a note started from the user's words, which are
+    // written as typed. A version, not the text, so a key copies the
+    // text once, to hand the model.
+    let mut synced = use_signal(|| started.is_none().then(|| editor.version()));
     let here = use_here();
     let mut mode = here.mode;
     use_screen(move || {
@@ -128,26 +129,24 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     });
     // The user typed: the model holds it until it is written.
     use_effect(move || {
-        let text = editor.text();
-        if *synced.peek() != text {
-            synced.set(text.clone());
-            notes.edited(note, text);
+        let version = editor.version();
+        if *synced.peek() != Some(version) {
+            synced.set(Some(version));
+            notes.edited(note, editor.text());
         }
     });
-    // Another device wrote: its text shows unless the user is typing.
+    // Another device wrote: its text shows unless the user is typing, or
+    // typed what the effect above has not handed the model yet.
     let held = address.clone();
     use_effect(move || {
         let attention = frame.attention();
         let attention = attention.read();
-        let written = revision_of(&attention.marks, &held);
-        if notes.typing(note) || *synced.peek() == written {
+        if notes.typing(note) || *synced.peek() != Some(editor.version()) {
             return;
         }
-        let written = written.to_owned();
-        drop(attention);
         let mut editor = editor;
-        editor.set_text(&written);
-        synced.set(written);
+        editor.set_text(revision_of(&attention.marks, &held));
+        synced.set(Some(editor.version()));
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
     // Shown, it is the note `Notes` picks next: a note made in the
@@ -165,8 +164,10 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
     use_drop(move || notes.save(note));
 
     let minute = rho_gui_frame::use_minute(frame);
-    let text = editor.text();
-    let title = title_of(&text);
+    // The first line is enough for the title, and is empty only when the
+    // whole text is.
+    let first_line = editor.first_line();
+    let title = title_of(&first_line);
     let attention = frame.attention();
     // Drawn again each minute, so a reminder says when it is due, but
     // against the time it is drawn: `unsnooze note` makes it due now, not
@@ -186,7 +187,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
             div { class: "note-text",
                 Editor { editor, caret: true, class: "note-editor" }
-                if text.is_empty() {
+                if first_line.is_empty() {
                     div { class: "placeholder", "{PLACEHOLDER}" }
                 }
             }

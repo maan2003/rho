@@ -220,6 +220,16 @@ impl TextEditor {
         self.core.read().borrow().editor.text()
     }
 
+    /// The first line, with its line break: empty only when the whole
+    /// text is. Reading it subscribes to the text's changes.
+    pub fn first_line(&self) -> String {
+        let _ = (self.version)();
+        let core = self.core.read();
+        let core = core.borrow();
+        let first = core.editor.rope().lines_raw(..).next();
+        first.unwrap_or_default().into_owned()
+    }
+
     /// Bumps on every change of the text; read it to follow them.
     pub fn version(&self) -> u64 {
         (self.version)()
@@ -231,7 +241,7 @@ impl TextEditor {
         let core = self.core.read().clone();
         {
             let mut core = core.borrow_mut();
-            if core.editor.text() == text {
+            if reads(core.editor.rope(), text) {
                 return;
             }
             core.editor.set_text(text);
@@ -589,6 +599,17 @@ impl TextEditor {
     }
 }
 
+/// Whether `rope` holds `text`, compared in place rather than copied:
+/// [`TextEditor::set_text`] is handed a long note's text on every change
+/// to the ledger.
+fn reads(rope: &Rope, text: &str) -> bool {
+    rope.len() == text.len()
+        && rope
+            .iter_chunks(..)
+            .try_fold(text, |rest, chunk| rest.strip_prefix(chunk))
+            == Some("")
+}
+
 /// What the echo line says of a search for `query`, as the reader says
 /// it: which match of how many, and whether it went round the end.
 fn search_said(query: &str, found: Option<Found>) -> String {
@@ -676,5 +697,57 @@ pub fn Editor(props: EditorProps) -> Element {
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus_native::prelude::*;
+
+    use super::{Height, Options, Rope, TextEditor, reads, use_editor};
+
+    /// Compared chunk by chunk: a long text is in many, and a difference
+    /// in the last of them, or one of length alone, is still a difference.
+    #[test]
+    fn a_rope_reads_only_its_own_text() {
+        let long = "milk and eggs\n".repeat(400);
+        let rope = Rope::from(long.as_str());
+        assert!(rope.iter_chunks(..).count() > 2, "many chunks");
+        assert!(reads(&rope, &long));
+        let mut last = long.clone();
+        last.replace_range(long.len() - 2.., "s.");
+        assert!(!reads(&rope, &last));
+        assert!(!reads(&rope, &long[..long.len() - 1]));
+        assert!(!reads(&rope, &format!("{long}x")));
+        assert!(reads(&Rope::from(""), ""));
+        assert!(!reads(&Rope::from(""), "x"));
+    }
+
+    fn window() -> Element {
+        let editor = use_editor(|| Options::new("title\nbody", Height::Fill));
+        use_context_provider(|| editor);
+        rsx! {}
+    }
+
+    /// The first line keeps its break, so it is empty only when the text
+    /// is; the same text set again is no change.
+    #[test]
+    fn the_first_line_and_an_unchanged_text() {
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let mut editor: TextEditor = dom.in_scope(ScopeId::APP, consume_context);
+        dom.in_runtime(|| {
+            assert_eq!(editor.first_line(), "title\n");
+            let version = editor.version();
+            editor.set_text("title\nbody");
+            assert_eq!(editor.version(), version, "the same text is no change");
+            editor.set_text("\nbody");
+            assert_eq!(editor.version(), version + 1);
+            assert_eq!(editor.first_line(), "\n");
+            editor.set_text("one line");
+            assert_eq!(editor.first_line(), "one line");
+            editor.set_text("");
+            assert_eq!(editor.first_line(), "");
+        });
     }
 }
