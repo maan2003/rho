@@ -39,7 +39,7 @@ impl Letters for Page<'_> {
         let (line, letter) = root.place(offset);
         At {
             root: at.root,
-            offset: root.lines()[line].letters[letter].range.start,
+            offset: root.line(line).letters[letter].range.start,
         }
     }
 }
@@ -107,7 +107,7 @@ pub(crate) fn vertical(page: &Page, at: At, by: isize, x: f32) -> Option<At> {
     let (mut root, mut line) = (at.root, page.place(at).0);
     for _ in 0..by.unsigned_abs() {
         if by > 0 {
-            if line + 1 < page.roots[root].lines().len() {
+            if line + 1 < page.roots[root].line_count() {
                 line += 1;
             } else if root + 1 < page.roots.len() {
                 (root, line) = (root + 1, 0);
@@ -117,7 +117,7 @@ pub(crate) fn vertical(page: &Page, at: At, by: isize, x: f32) -> Option<At> {
         } else {
             // Above the first line: out of the regions.
             root = root.checked_sub(1)?;
-            line = page.roots[root].lines().len() - 1;
+            line = page.roots[root].line_count() - 1;
         }
     }
     Some(page.at_x((root, line), x))
@@ -131,7 +131,7 @@ pub(crate) fn at_y(page: &Page, y: f32, x: f32) -> Option<At> {
     // The root `y` is in, and those beside it, such as a quote's mark.
     let near = below.saturating_sub(3)..(below + 2).min(page.roots.len());
     let line = near
-        .flat_map(|root| (0..page.roots[root].lines().len()).map(move |line| (root, line)))
+        .flat_map(|root| (0..page.roots[root].line_count()).map(move |line| (root, line)))
         .min_by(|&a, &b| {
             let a = (page.line_box(a).0 - y).abs();
             let b = (page.line_box(b).0 - y).abs();
@@ -156,7 +156,7 @@ pub(crate) fn in_window(page: &Page, window: (f32, f32), last: bool, x: f32) -> 
         .saturating_sub(3);
     let to = page.roots.partition_point(|root| root.top() < foot);
     let lines = (from..to)
-        .flat_map(|root| (0..page.roots[root].lines().len()).map(move |line| (root, line)))
+        .flat_map(|root| (0..page.roots[root].line_count()).map(move |line| (root, line)))
         .filter(|&line| {
             let (line_top, line_foot) = page.line_box(line);
             line_top >= top - EDGE && line_foot <= foot + EDGE

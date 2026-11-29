@@ -1608,7 +1608,7 @@ impl Reader {
         let head_across = next.map(|selection| {
             let head = selection.head;
             let root = page.root(head);
-            let line = &root.lines()[page.place(head).0];
+            let line = &root.line(page.place(head).0);
             (root.node, (line.left, line.left + root.width()))
         });
         // The page is borrowed from the document until here.
@@ -1674,7 +1674,7 @@ impl Reader {
         };
         let last_line = || {
             let root = page.roots.len().checked_sub(1)?;
-            Some(page.at_x((root, page.roots[root].lines().len() - 1), 0.0))
+            Some(page.at_x((root, page.roots[root].line_count() - 1), 0.0))
         };
         let Some(selection) = selection else {
             // Above the regions: only coming down into them.
@@ -1755,8 +1755,9 @@ impl Reader {
         // on the window's top edge still do.
         let row = page
             .roots
-            .iter()
-            .find_map(|root| root.lines().first().map(|line| line.bottom - line.top))
+            .first()
+            .map(|root| root.line(0))
+            .map(|line| line.bottom - line.top)
             .map_or(1.0, |row| f64::from(row).max(1.0));
         drop(page);
         let rows = (view.height / row).floor();
@@ -1966,7 +1967,7 @@ fn find(page: &Page, spot: &Spot) -> Option<At> {
     let (line, letter) = text.place(offset);
     Some(At {
         root,
-        offset: text.lines()[line].letters[letter].range.start,
+        offset: text.line(line).letters[letter].range.start,
     })
 }
 
