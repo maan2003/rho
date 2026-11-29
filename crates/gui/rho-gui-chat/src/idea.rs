@@ -18,9 +18,11 @@
 //! from what it can say, `ctrl-g` closes the screen from any mode and the
 //! idea stays for next time.
 
+use std::rc::Rc;
+
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
-use rho_agent_types::{ProjectMode, RuntimeCatalogue, RuntimeLabel};
+use rho_agent_types::{ProjectMode, ProjectName, RuntimeCatalogue, RuntimeLabel};
 use rho_chat::ThreadId;
 use rho_chat::cache::IdeaDraft;
 use rho_chat::mailbox::{IdeaMail, Mailbox};
@@ -28,10 +30,11 @@ use rho_chat::names::{self, ProjectNames};
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Address, Answer, Behaviour, Frame, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here,
-    use_screen,
+    Address, Answer, Behaviour, Frame, Keyed, Mode, Prompt, ScreenProps, Shape, use_frame,
+    use_here, use_screen,
 };
 
+use crate::projects::{Created, NEW_PROJECT, NewProject, ask_project, new_project_address};
 use crate::{deliver, use_mailbox};
 
 /// The kind of chat's own screens, which no host holds.
@@ -249,8 +252,43 @@ fn address_idea(mailbox: Signal<Mailbox>, here: Option<ThreadId>) {
     }
 }
 
+/// What a row of the `to:` prompt chooses: a project that exists, or one
+/// to make on a host.
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    Existing(ThreadId),
+    New(NewProject),
+}
+
+/// How a row to make a project is known among the answers.
+const NEW_KEY: &str = "new-project:";
+
+impl Choice {
+    fn key(&self) -> String {
+        match self {
+            Self::Existing(project) => project.address().to_string(),
+            Self::New(project) => format!("{NEW_KEY}{}/{}", project.host, project.name.as_str()),
+        }
+    }
+
+    fn parse(key: &str) -> Option<Self> {
+        match key.strip_prefix(NEW_KEY) {
+            Some(rest) => {
+                let (host, name) = rest.split_once('/')?;
+                Some(Self::New(NewProject {
+                    host: host.parse().ok()?,
+                    name: ProjectName::parse(name).ok()?,
+                }))
+            }
+            None => ThreadId::from_address(&Address::parse(key)?).map(Self::Existing),
+        }
+    }
+}
+
 /// The projects that hold what was typed on the `to:` line, the one it
-/// names first, then the project it goes to now.
+/// names first, then the project it goes to now. When none does, a typed
+/// name is offered as a new project on each host it could be on: the one
+/// it names, or else the host of the project the idea goes to now.
 fn project_choices(mailbox: &Mailbox, line: &str, default: Option<&IdeaProject>) -> Vec<Answer> {
     let line = rho_agent_types::one_line(line);
     let needle = line.trim().to_lowercase();
@@ -272,7 +310,8 @@ fn project_choices(mailbox: &Mailbox, line: &str, default: Option<&IdeaProject>)
         };
         (key(a), &a.name).cmp(&(key(b), &b.name))
     });
-    rows.into_iter()
+    let rows: Vec<Answer> = rows
+        .into_iter()
         .map(|project| {
             let marks = match needle.is_empty() {
                 true => Vec::new(),
@@ -285,17 +324,49 @@ fn project_choices(mailbox: &Mailbox, line: &str, default: Option<&IdeaProject>)
                     .collect(),
             };
             Answer {
+                key: Choice::Existing(project.thread).key(),
                 text: project.name,
                 marks,
                 word: "project".into(),
-                key: project.thread.address().to_string(),
                 ..Default::default()
             }
         })
-        .collect()
+        .collect();
+    if needle.is_empty() || !rows.is_empty() {
+        return rows;
+    }
+    let (name, requested_host) = names::split(line.trim());
+    let Ok(name) = ProjectName::parse(name) else {
+        return rows;
+    };
+    let host_hint =
+        requested_host.or_else(|| default.and_then(|project| names::split(&project.qualified).1));
+    let mut new: Vec<Answer> = mailbox
+        .hosts()
+        .into_iter()
+        .filter(|(host, alias)| {
+            mailbox.host_of(*host).is_some()
+                && host_hint.is_none_or(|hint| alias.eq_ignore_ascii_case(hint))
+        })
+        .map(|(host, _)| {
+            let project = NewProject {
+                host,
+                name: name.clone(),
+            };
+            Answer {
+                text: new_project_address(mailbox, &project),
+                key: Choice::New(project).key(),
+                shape: Shape::Led(NEW_PROJECT.name.into()),
+                ..Default::default()
+            }
+        })
+        .collect();
+    new.sort_by(|a, b| a.text.cmp(&b.text));
+    new
 }
 
-/// `to:`: the project the idea goes to, from those that exist.
+/// `to:`: the project the idea goes to, from those that exist, or one to
+/// make.
 fn choose_project(frame: Frame, mailbox: Signal<Mailbox>, wanted: Wanted, intent: Intent) {
     let (default, recipient) = {
         let mailbox = mailbox.peek();
@@ -309,19 +380,43 @@ fn choose_project(frame: Frame, mailbox: Signal<Mailbox>, wanted: Wanted, intent
         Prompt::new(
             "to:",
             move |line| project_choices(&mailbox.peek(), line, default.as_ref()),
-            move |frame, _, answer| {
-                let project = answer
-                    .and_then(|answer| Address::parse(&answer.key))
-                    .and_then(|address| ThreadId::from_address(&address))
-                    .and_then(|project| project_at(&mailbox.peek(), project));
-                match project {
-                    Some(project) => choose_to(frame, mailbox, wanted, project, intent),
-                    None => frame.echo("no project chosen"),
+            move |frame, _, answer| match answer.and_then(|answer| Choice::parse(&answer.key)) {
+                Some(Choice::Existing(project)) => {
+                    let project = project_at(&mailbox.peek(), project);
+                    match project {
+                        Some(project) => choose_to(frame, mailbox, wanted, project, intent),
+                        None => frame.echo("no project chosen"),
+                    }
                 }
+                Some(Choice::New(project)) => {
+                    let created = when_created(mailbox, wanted, intent);
+                    let runtime = mailbox.peek().idea().runtime.clone();
+                    ask_project(mailbox, frame, project, runtime.as_deref(), Some(created));
+                }
+                None => frame.echo("no project chosen"),
             },
         )
         .line(line),
     );
+}
+
+/// Once the project made from the `to:` line exists, the idea goes to it,
+/// and is sent when sending asked for it, unless the user has moved on:
+/// to another screen, another `to:`, or another prompt.
+fn when_created(mailbox: Signal<Mailbox>, wanted: Wanted, intent: Intent) -> Created {
+    let before = mailbox.peek().idea().recipient.clone();
+    Rc::new(move |frame, project| {
+        if frame.here() != Some(address())
+            || mailbox.peek().idea().recipient != before
+            || frame.is_asking()
+        {
+            return;
+        }
+        let project = project_at(&mailbox.peek(), project);
+        if let Some(project) = project {
+            choose_to(frame, mailbox, wanted, project, intent);
+        }
+    })
 }
 
 fn choose_to(
@@ -558,7 +653,7 @@ pub fn Idea(_: ScreenProps) -> Element {
         runtime: use_editor(|| {
             Options::new(first.runtime.clone().unwrap_or_default(), Height::Line)
         }),
-        words: use_editor(|| Options::new(first.text.clone(), Height::Content)),
+        words: use_editor(|| Options::new(first.text.clone(), Height::Content).current_line()),
     };
     let mut line = use_signal(|| Line::Words);
     let here = use_here();
@@ -873,12 +968,55 @@ mod tests {
             texts(project_choices(&mailbox, "reef", lab_reef.as_ref())),
             ["reef@lab", "reef@box"]
         );
-        assert_eq!(
-            texts(project_choices(&mailbox, "old", None)),
-            Vec::<String>::new()
+        // A retired name is no project to go to, only one to make again.
+        assert!(
+            project_choices(&mailbox, "old", None)
+                .iter()
+                .all(|answer| answer.shape == Shape::Led(NEW_PROJECT.name.into()))
         );
         let marked = project_choices(&mailbox, "ti", None);
         assert_eq!(marked[0].marks.as_slice(), std::slice::from_ref(&(0..2)));
+    }
+
+    /// A name no project has is offered as a new project: on every host,
+    /// on the host it names, or on the host of the project the idea goes
+    /// to now; a name a project has offers no new one.
+    #[test]
+    fn a_new_name_on_the_to_line_offers_a_project_to_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let mailbox = two_hosts(dir.path());
+        let new = |line: &str, default: Option<&IdeaProject>| -> Vec<(String, Option<Choice>)> {
+            project_choices(&mailbox, line, default)
+                .into_iter()
+                .inspect(|answer| assert_eq!(answer.shape, Shape::Led("new project".into())))
+                .map(|answer| (answer.text, Choice::parse(&answer.key)))
+                .collect()
+        };
+        let kelp = |host| {
+            Some(Choice::New(NewProject {
+                host,
+                name: ProjectName::parse("kelp").unwrap(),
+            }))
+        };
+        assert_eq!(
+            new("kelp", None),
+            [
+                ("kelp@box".to_owned(), kelp(BOX)),
+                ("kelp@lab".to_owned(), kelp(LAB))
+            ]
+        );
+        assert_eq!(new("kelp@BOX", None), [("kelp@box".to_owned(), kelp(BOX))]);
+        let tide = project_at(&mailbox, at(LAB, 3));
+        assert_eq!(
+            new("kelp", tide.as_ref()),
+            [("kelp@lab".to_owned(), kelp(LAB))]
+        );
+        assert_eq!(new("kelp@moon", None), []);
+        assert_eq!(texts(project_choices(&mailbox, "tid", None)), ["tide"]);
+        assert_eq!(
+            Choice::parse(&Choice::Existing(at(BOX, 1)).key()),
+            Some(Choice::Existing(at(BOX, 1)))
+        );
     }
 
     /// The `to:` line names a project by the window's name or its

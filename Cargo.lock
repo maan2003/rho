@@ -11526,6 +11526,7 @@ dependencies = [
  "dioxus-native",
  "futures",
  "kurbo",
+ "parley",
  "parley_code_editor",
  "peniko",
  "stylo",
