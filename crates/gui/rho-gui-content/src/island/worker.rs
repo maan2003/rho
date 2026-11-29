@@ -21,7 +21,8 @@ use blitz_vibey_script::ScriptDocument;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use super::{
-    HtmlBlock, IslandLook, IslandTarget, activate_target, island_document, island_targets,
+    HtmlBlock, IslandLook, IslandTarget, TargetAction, activate_target, focused_target,
+    island_document, island_targets,
 };
 
 /// The longest one job of an island's worker may take before the island is
@@ -42,6 +43,12 @@ pub struct IslandFrame {
     /// The island's content height in CSS px: how tall its element is.
     pub height: f32,
     pub targets: Vec<IslandTarget>,
+    /// The control that holds the island's focus, by what activating it
+    /// does: a field types, anything else is pressed.
+    pub focused: Option<TargetAction>,
+    /// The reader pressed in the island (a click, a pick) during the job
+    /// this frame ends.
+    pub pressed: bool,
 }
 
 /// What the worker and the watchdog tell the window.
@@ -62,8 +69,10 @@ enum Request {
         generation: u64,
         index: usize,
     },
-    /// The island's element lost the focus.
+    /// The reader leaves the island: nothing in it holds the focus.
     Blur,
+    /// Presses the control that holds the focus.
+    Press,
 }
 
 /// The window's side of a running island: where it sends what happened.
@@ -89,11 +98,17 @@ impl IslandControl {
         let _ = self.requests.send(Request::Activate { generation, index });
     }
 
-    /// The island's element lost the focus, so nothing in the island holds
-    /// it either: no focus ring stays drawn there, and its scripts see the
-    /// blur, as in a frame a browser's window stopped focusing.
+    /// The reader left the island, so nothing in it holds the focus: no
+    /// focus ring stays drawn there, and its scripts see the blur, as in a
+    /// frame a browser's window stopped focusing.
     pub fn blur(&self) {
         let _ = self.requests.send(Request::Blur);
+    }
+
+    /// Presses the control that holds the island's focus, as a click on
+    /// it would; nothing when none does.
+    pub fn press(&self) {
+        let _ = self.requests.send(Request::Press);
     }
 }
 
@@ -194,6 +209,8 @@ struct Worker {
     scale: f32,
     generation: u64,
     targets: Vec<IslandTarget>,
+    /// The reader pressed in the island since the last frame.
+    pressed: bool,
     updates: UnboundedSender<IslandUpdate>,
     busy: Arc<Busy>,
 }
@@ -235,6 +252,7 @@ fn run(
         scale: viewport.hidpi_scale,
         generation: 0,
         targets: Vec::new(),
+        pressed: false,
         updates,
         busy,
     };
@@ -284,16 +302,28 @@ impl Worker {
                 viewport.window_size.0 = width;
                 viewport.hidpi_scale = scale;
             }
-            Request::Event(event) => self.document.handle_ui_event(event),
+            Request::Event(event) => {
+                self.pressed |= matches!(event, UiEvent::PointerDown(_));
+                self.document.handle_ui_event(event);
+            }
             Request::Activate { generation, index } => {
                 if generation != self.generation {
                     return;
                 }
                 if let Some(target) = self.targets.get(index).copied() {
+                    self.pressed = true;
                     activate_target(&mut self.document, &target);
                 }
             }
             Request::Blur => self.document.inner_mut().clear_focus(),
+            Request::Press => {
+                if let Some(target) = focused_target(&mut self.document)
+                    && target.action == TargetAction::Click
+                {
+                    self.pressed = true;
+                    activate_target(&mut self.document, &target);
+                }
+            }
         }
     }
 
@@ -318,6 +348,8 @@ impl Worker {
             (scene, height)
         };
         self.targets = island_targets(&mut self.document);
+        let focused = focused_target(&mut self.document).map(|target| target.action);
+        let pressed = std::mem::take(&mut self.pressed);
         self.generation += 1;
         self.busy.finish();
         if self.busy.stopped.load(Ordering::SeqCst) {
@@ -328,6 +360,8 @@ impl Worker {
             scene,
             height,
             targets: self.targets.clone(),
+            focused,
+            pressed,
         };
         self.updates
             .unbounded_send(IslandUpdate::Frame(frame))
