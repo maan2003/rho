@@ -15,22 +15,34 @@ use rho_rpc::protocol::Opened;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 fn main() -> Result<()> {
+    // One runtime for the whole helper: the process's connection to the
+    // host lives on the runtime that first dialed it (`rho_rpc`'s client),
+    // and a later call on another would find it dead.
+    let runtime = runtime()?;
+    let result = run(&runtime);
+    // A transport the remote ended leaves Git's stdin read on a blocking
+    // thread, which nothing will finish.
+    runtime.shutdown_background();
+    result
+}
+
+fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args.next().context("missing remote name")?;
     if first == "--bridge" {
-        return run_bridge();
+        return run_bridge(runtime);
     }
 
     let remote_name = first;
     let url = args.next().context("missing Octo remote URL")?;
     let remote = parse_remote(&url)?;
     let pat_available = remote.github_http_eligible()
-        && runtime()?.block_on(query_pat_available(&remote.request.host))?;
+        && runtime.block_on(query_pat_available(&remote.request.host))?;
 
     if pat_available {
         run_http_helper(&remote_name, &remote)
     } else {
-        run_raw_remote_helper(&remote_name, &remote)
+        run_raw_remote_helper(runtime, &remote_name, &remote)
     }
 }
 
@@ -77,13 +89,18 @@ async fn query_pat_available(host: &str) -> Result<bool> {
     .with_context(|| format!("ask the rho-agent-host in {}", paths.directory().display()))
 }
 
-fn run_raw_remote_helper(remote_name: &str, remote: &Remote) -> Result<()> {
+fn run_raw_remote_helper(
+    runtime: &tokio::runtime::Runtime,
+    remote_name: &str,
+    remote: &Remote,
+) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    run_raw_remote_helper_io(remote_name, remote, stdin.lock(), &mut stdout)
+    run_raw_remote_helper_io(runtime, remote_name, remote, stdin.lock(), &mut stdout)
 }
 
 fn run_raw_remote_helper_io(
+    runtime: &tokio::runtime::Runtime,
     remote_name: &str,
     remote: &Remote,
     input: impl BufRead,
@@ -107,7 +124,7 @@ fn run_raw_remote_helper_io(
             }
             "connect git-upload-pack" => {
                 drop(lines);
-                return runtime()?.block_on(run_transport(remote.request.clone(), true));
+                return runtime.block_on(run_transport(remote.request.clone(), true));
             }
             "connect git-receive-pack" => {
                 writeln!(output, "fallback")?;
@@ -162,7 +179,7 @@ fn raw_push_option_supported(command: &str) -> bool {
 /// Git's receive-pack, run by `git send-pack` once the helper has planned
 /// a push: it describes the push from the agent's repository and asks the
 /// host, which holds it until the user answers.
-fn run_bridge() -> Result<()> {
+fn run_bridge(runtime: &tokio::runtime::Runtime) -> Result<()> {
     let planned = std::env::var("RHO_GIT_UPDATES").context("RHO_GIT_UPDATES is missing")?;
     let planned = parse_planned_updates(&planned)?;
     let repository = Repository {
@@ -183,7 +200,7 @@ fn run_bridge() -> Result<()> {
         intent: GitIntent::Push(push),
         agent: asking_agent(),
     };
-    runtime()?.block_on(run_transport(request, false))
+    runtime.block_on(run_transport(request, false))
 }
 
 /// One ref a push sets, as the helper planned it: where the remote had it,
@@ -607,30 +624,58 @@ async fn run_transport(request: GitTransportRequest, helper_handshake: bool) -> 
         stdout.flush()?;
     }
 
-    let stream = client.into_stream();
-    let (mut host_read, mut host_write) = stream.into_split();
+    let (host_read, host_write) = client.into_stream().into_split();
     let push = matches!(request.intent, GitIntent::Push(_));
-    let upload = tokio::spawn(async move {
-        let mut stdin = tokio::io::stdin();
+    carry(
+        host_read,
+        host_write,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        push,
+    )
+    .await
+}
+
+/// Carries Git's side of a transport to the host and the remote's back.
+/// Once the remote's side ends, as when the user's ssh fails, it has said
+/// all it will: what Git still sends has nowhere to go, and Git, which may
+/// be waiting for the remote to speak first, hears the end only when this
+/// returns.
+async fn carry<HR, HW, GR, GW>(
+    mut host_read: HR,
+    mut host_write: HW,
+    mut git_read: GR,
+    mut git_write: GW,
+    push: bool,
+) -> Result<()>
+where
+    HR: tokio::io::AsyncRead + Unpin,
+    HW: tokio::io::AsyncWrite + Unpin,
+    GR: tokio::io::AsyncRead + Unpin,
+    GW: tokio::io::AsyncWrite + Unpin,
+{
+    let upload = async {
         if push {
-            copy_validated_receive_pack(&mut stdin, &mut host_write).await?;
+            copy_validated_receive_pack(&mut git_read, &mut host_write).await?;
         } else {
-            tokio::io::copy(&mut stdin, &mut host_write).await?;
+            tokio::io::copy(&mut git_read, &mut host_write).await?;
         }
         host_write.shutdown().await?;
-        Ok::<(), anyhow::Error>(())
-    });
-    let download = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        tokio::io::copy(&mut host_read, &mut stdout).await?;
-        stdout.shutdown().await?;
-        Ok::<(), anyhow::Error>(())
-    });
-    upload.await.context("Git transport upload task failed")??;
-    download
-        .await
-        .context("Git transport download task failed")??;
-    Ok(())
+        anyhow::Ok(())
+    };
+    let download = async {
+        tokio::io::copy(&mut host_read, &mut git_write).await?;
+        git_write.shutdown().await?;
+        anyhow::Ok(())
+    };
+    tokio::pin!(upload, download);
+    tokio::select! {
+        uploaded = &mut upload => {
+            uploaded.context("carry Git's side to the host")?;
+            download.await.context("carry the remote's side to Git")
+        }
+        downloaded = &mut download => downloaded.context("carry the remote's side to Git"),
+    }
 }
 
 async fn copy_validated_receive_pack<R, W>(reader: &mut R, writer: &mut W) -> Result<()>
@@ -1475,12 +1520,64 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn transport_ends_with_the_remote_while_git_still_waits() {
+        // Git's send-pack waits for the remote to speak first and never
+        // closes its side; the remote's side ends without a word.
+        let (_git, helper_in) = tokio::io::duplex(1024);
+        let (helper_out, mut git_hears) = tokio::io::duplex(1024);
+        let (host, helper_host) = tokio::io::duplex(1024);
+        drop(host);
+        let (host_read, host_write) = tokio::io::split(helper_host);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            carry(host_read, host_write, helper_in, helper_out, true),
+        )
+        .await
+        .expect("the transport outlived the remote")
+        .unwrap();
+        let mut heard = Vec::new();
+        git_hears.read_to_end(&mut heard).await.unwrap();
+        assert!(heard.is_empty());
+    }
+
+    #[tokio::test]
+    async fn transport_relays_the_remote_in_full_before_it_ends() {
+        let (_git, helper_in) = tokio::io::duplex(1024);
+        let (helper_out, mut git_hears) = tokio::io::duplex(1 << 20);
+        let (mut host, helper_host) = tokio::io::duplex(64);
+        let said = (0..100_000u32).map(|i| i as u8).collect::<Vec<_>>();
+        let remote = {
+            let said = said.clone();
+            tokio::spawn(async move {
+                host.write_all(&said).await.unwrap();
+                host.shutdown().await.unwrap();
+                // The host's stream stays open for reading, as an iroh
+                // stream half-closed by the remote does.
+                host
+            })
+        };
+        let (host_read, host_write) = tokio::io::split(helper_host);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            carry(host_read, host_write, helper_in, helper_out, false),
+        )
+        .await
+        .expect("the transport outlived the remote")
+        .unwrap();
+        let _host = remote.await.unwrap();
+        let mut heard = Vec::new();
+        git_hears.read_to_end(&mut heard).await.unwrap();
+        assert_eq!(heard, said);
+    }
+
     #[test]
     fn no_pat_receive_pack_falls_back_to_plannable_push_protocol() {
         let remote = parse_remote("octo://github.com/acme/library.git").unwrap();
         let input = b"capabilities\nconnect git-receive-pack\nlist for-push\n\n";
         let mut output = Vec::new();
         run_raw_remote_helper_io(
+            &runtime().unwrap(),
             "octo://github.com/acme/library.git",
             &remote,
             &input[..],

@@ -13,9 +13,8 @@
 //! size (columns then overflow in the inline direction, as in continuous media)
 //! and balancing when the block size is `auto`, up to a `max-height`, past
 //! which the columns are as tall as it and overflow as with a definite size.
-//! Content that overflows a
-//! column's inline edges stays visible; only the block direction is clipped
-//! per column box. Without a definite width, columns are as wide as the
+//! Content that overflows a column's inline edges stays visible; only the
+//! block direction is clipped per column box. Without a definite width, columns are as wide as the
 //! content's intrinsic width (at least `column-width`).
 //!
 //! A `column-span: all` child of a multicol container goes across its columns
@@ -40,19 +39,19 @@
 //!
 //! - Content that fits the max height laid out as an ordinary block, at the
 //!   box's own width, is that block: no columns.
-//! - Otherwise the columns are `column-width` wide, not stretched to fill the
-//!   box, so that a column past the box shows at its edge; as few as hold the
-//!   content at the max height, in the inline direction past the box.
+//! - Otherwise the columns are as wide as in any multicol container, and as
+//!   few as hold the content at the max height, going on in the inline
+//!   direction past the box.
 //! - Two columns are balanced as tall as the content needs, as with
 //!   `column-fill: balance`.
 //! - Three or more are as tall as a height from `floor` times the max height up
 //!   to it, chosen to weigh the height lost against how empty the last column
 //!   is, keeping as many columns ([`balance_overflow`]).
 //!
-//! Standard CSS has none of the three: `column-fill: balance` balances across
-//! the columns that fit the box, which a strip that goes on past the box does
-//! not want, and `column-width` columns stretch to fill it. It is a custom
-//! property because Stylo parses only standard ones.
+//! Standard CSS has neither the first rule nor the count: `column-fill:
+//! balance` balances across all the columns that fit the box, even content
+//! that one column, or fewer than the box holds, would show whole. It is a
+//! custom property because Stylo parses only standard ones.
 //!
 //! Everything that maps a box to the screen goes through [`MulticolLayout`]:
 //! paint, hit testing, `absolute_position` and client rects, and so focus and
@@ -422,12 +421,6 @@ impl LayoutPassState<'_> {
             // Min- or max-content sizing: each column is as wide as the
             // content's intrinsic size, and at least `column-width`.
             (None, _, _) => intrinsic_columns(self, inputs.available_space.width),
-        };
-        // A rho strip's columns are `column-width` wide, not stretched to fill the
-        // box, so that the next column past the box shows at its edge.
-        let column_width = match (params.strip_floor, params.width, inner_width) {
-            (Some(_), Some(w), Some(u)) => w.min(u),
-            _ => column_width,
         };
         let column_width = column_width.max(0.0);
         let page_columns = count as usize;

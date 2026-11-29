@@ -17,6 +17,14 @@
 .rho-message strong { font-weight: 600; }
 .rho-message code, .rho-message pre { font-family: inherit; font-size: inherit; }
 .rho-message pre { white-space: pre-wrap; }
+/* Prose breaks the way TeX breaks it: each paragraph's lines chosen
+   together, ragged right, with English words hyphenated where that
+   evens the rag. Code, links and code blocks are never hyphenated, and
+   code blocks wrap line by line. Hyphenation follows the document's
+   `lang`, which the frame sets. */
+.rho-message { text-wrap-style: pretty; hyphens: auto; }
+.rho-message code, .rho-message a { hyphens: manual; }
+.rho-message pre { text-wrap-style: auto; hyphens: manual; }
 .rho-message a { color: var(--answer); text-decoration: underline; }
 /* Items hang under their words, after the marker. */
 .rho-message ul, .rho-message ol { padding: 0 0 0 2ch; list-style-position: outside; }

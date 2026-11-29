@@ -39,6 +39,7 @@
 //! changes and no other. Only the messages near the view are in the page
 //! ([`listing`]); a key that reaches another has it drawn first.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -155,10 +156,10 @@ struct Writing {
 
 /// The private replies hanging under `message`, of all of them by the
 /// node they are about.
-fn replies_of(all: &HashMap<rho_dealer::Address, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
+fn replies_of(all: &HashMap<ThreadId, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
     message
         .id
-        .and_then(|id| all.get(&id.address()).cloned())
+        .and_then(|id| all.get(&id).cloned())
         .unwrap_or_default()
 }
 
@@ -212,26 +213,32 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let images = use_hook(try_consume_context::<Images>);
     // Hidden, the thread is not drawn again as its mail comes: it is, once
     // it is in view.
+    // Kept as the host's log grows: mail coming in makes again only the
+    // messages it touched.
+    let thread_view = use_hook(|| Rc::new(RefCell::new(view::ThreadView::default())));
     let opened = use_shown_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
-        if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
-            for mail in chat.reading_order(id.message) {
+        // A message made again serves the images it attaches.
+        let offer = |mail: &rho_agent_types::Message| {
+            if let Some(images) = &images {
                 for (image, data) in view::attached(id.host, mail) {
                     images.offer(&image, data);
                 }
             }
-        }
+        };
+        let mut thread_view = thread_view.borrow_mut();
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
-                view::thread(&mailbox, id, &|host, agent| {
+                let participants = |host, agent| {
                     agents
                         .participant(host, agent)
                         .map(|participant| (participant.code, participant.label))
-                })
+                };
+                thread_view.read(&mailbox, id, &participants, offer)
             }
-            None => view::thread(&mailbox, id, &|_, _| None),
+            None => thread_view.read(&mailbox, id, &|_, _| None, offer),
         };
         let open = open_flashes.read();
         opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
@@ -862,7 +869,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .marks
             .replies()
             .into_iter()
-            .map(|(about, under)| {
+            // Replies are written about messages, each its own thread.
+            .filter_map(|(about, under)| {
+                let about = ThreadId::from_address(about)?;
                 let under = under
                     .into_iter()
                     .filter_map(|(address, held)| {
@@ -878,7 +887,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         })
                     })
                     .collect::<Vec<_>>();
-                (about.clone(), under)
+                Some((about, under))
             })
             .collect::<HashMap<_, _>>()
     });
@@ -906,18 +915,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             window,
         }))
     });
-    // What the point says of the draft, the fold lines and the tangent
-    // lines: a move of the point draws the thread again only when one of
-    // these changes.
+    // Whether the point is off the mail, on the draft: a move of the
+    // point draws the thread again only when this changes.
     let off_the_mail = use_memo(move || reader.point().is_none());
-    let earlier_at = use_memo(move || {
-        opened.read();
-        on_earlier()
-    });
-    let tangent_at = use_memo(move || {
-        opened.read();
-        on_tangent()
-    });
     let thread = opened;
     let opened = opened.read();
     let Some((name, _, _)) = opened.as_ref() else {
@@ -936,8 +936,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    let earlier_at = earlier_at();
-    let tangent_at = tangent_at();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -1013,9 +1011,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                     MessageView {
                                         shown: message.clone(),
                                         replies: replies_of(&all_replies.read(), message),
-                                        earlier_at: !typing
-                                            && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
-                                        tangent_at: !typing && tangent_at == Some(index),
                                         writing: writing(message),
                                         edit,
                                     }
@@ -1136,12 +1131,8 @@ fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
 
 #[component]
 fn MessageView(
-    shown: Shown,
+    shown: Rc<Shown>,
     replies: Vec<Reply>,
-    /// The point is on the fold line of earlier flashes under it.
-    earlier_at: bool,
-    /// The point is on the line of the tangent under it.
-    tangent_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -1214,7 +1205,7 @@ fn MessageView(
             }
         }
         if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
-            flashes::EarlierLine { agent, earlier, selected: earlier_at }
+            flashes::EarlierLine { agent, earlier }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
@@ -1226,8 +1217,9 @@ fn MessageView(
                 },
                 onclick: {
                     let note = reply.note;
+                    let message = shown.id;
                     move |_| {
-                        if let Some(message) = shown.id {
+                        if let Some(message) = message {
                             edit.call((message, note));
                         }
                     }
@@ -1244,7 +1236,7 @@ fn MessageView(
             }
         }
         if let Some(tangent) = &shown.tangent {
-            TangentLine { message: shown.key.clone(), tangent: tangent.clone(), selected: tangent_at }
+            TangentLine { message: shown.key.clone(), tangent: tangent.clone() }
         }
     }
 }
@@ -1252,13 +1244,13 @@ fn MessageView(
 /// The quiet line under a message a tangent starts at, as rho-gui drew
 /// it; `enter` on it opens the tangent.
 #[component]
-fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
+fn TangentLine(message: String, tangent: Tangent) -> Element {
     let reader = use_context::<Reader>();
     let region = tangent_region(&message);
     let line = tangent_line(&tangent);
     rsx! {
         div {
-            class: if selected { "tangent selected" } else { "tangent" },
+            class: "tangent",
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
             "{line}"
         }

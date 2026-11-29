@@ -72,6 +72,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         notes,
         index: CopyValue::new(TextIndex::default()),
         listed: Cell::new(None),
+        indexed: Cell::new(None),
     })
 }
 
@@ -86,6 +87,9 @@ struct NotesSystem {
     /// Where the marks and the typing stood when `Places` last took the
     /// notes, which it keeps until either moves.
     listed: Cell<Option<(MarksRevision, u64)>>,
+    /// Where the marks and the typing stood when `index` was brought up
+    /// to them.
+    indexed: Cell<Option<(MarksRevision, u64)>>,
 }
 
 impl System for NotesSystem {
@@ -167,9 +171,14 @@ impl System for NotesSystem {
             return;
         }
         let attention = self.frame.attention();
+        let marks = &attention.peek().marks;
         let mut index = self.index;
         let mut index = index.write();
-        self.notes.index(&attention.peek().marks, &mut index);
+        // The index moves only with the marks and the typing.
+        let now = (marks.revision(), self.notes.edits());
+        if self.indexed.replace(Some(now)) != Some(now) {
+            self.notes.index(marks, &mut index);
+        }
         search.add(index.clone(), |note| TextTarget::Note(note.address()));
     }
 

@@ -3,9 +3,11 @@
 //! systems list their places ([`System::find`](crate::System::find)); the
 //! frame joins them with the cards that wait and the places the user
 //! visited in one [`rho_places::places::Listing`], kept from one opening to
-//! the next, and ranks them with it. Words in messages and notes
-//! are searched on a thread of their own while the names show at once;
-//! their rows come in under the names.
+//! the next, and ranks them with it. Both are looked through on a thread
+//! of their own, so typing never waits: the places by name for each line
+//! typed come in first, and the rows for words in messages and notes come
+//! in under them. Until a line's places come in, the rows of the line
+//! before stay.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -35,8 +37,9 @@ struct Open {
     scope: Option<Address>,
     /// The rows for the line last asked, which every render asks again.
     answered: Option<(String, Vec<Answer>)>,
-    /// The places by name for the line just typed, which its search
-    /// ranked: the rows take them rather than rank them again.
+    /// The places by name for the line last ranked, which its search
+    /// ranked: the rows take them rather than rank them again. Until the
+    /// line typed since is ranked, its rows are these.
     named: Option<(String, Vec<Matched>)>,
     /// The words found in messages and notes for a line, once the search
     /// of them is done.
@@ -88,12 +91,22 @@ impl Frame {
                 question,
                 move |line| answers.borrow_mut().answers(line),
                 move |frame, line, answer| {
-                    let index = answer.and_then(|answer| answer.key.parse::<usize>().ok());
+                    let mut index = answer.and_then(|answer| answer.key.parse::<usize>().ok());
                     let mut open = chosen.borrow_mut();
                     if let Some(searching) = open.searching.take() {
                         searching.store(true, Ordering::Relaxed);
                     }
                     let listing = open.listing.borrow();
+                    // Typed faster than the places were ranked: `enter`
+                    // takes the first for the line, as it would once they
+                    // were.
+                    if open.named.as_ref().is_some_and(|(asked, _)| *asked != line) {
+                        let folded = line.trim().to_lowercase();
+                        index = listing
+                            .rank_query(&TextQuery::parse(&folded))
+                            .first()
+                            .map(|row| row.index);
+                    }
                     let chosen = match index.and_then(|index| listing.choice(index)) {
                         Some(Choice::Place(place)) => Some(Ok(place.found.address.clone())),
                         Some(Choice::Words(found)) => Some(Err(found.clone())),
@@ -179,9 +192,9 @@ impl Open {
     fn rank(&mut self, line: &str) -> Vec<Matched> {
         let mut listing = self.listing.borrow_mut();
         listing.clear_text();
-        let mut rows = match self.named.take() {
-            Some((asked, rows)) if asked == line => rows,
-            _ => {
+        let mut rows = match &self.named {
+            Some((_, rows)) => rows.clone(),
+            None => {
                 let folded = line.trim().to_lowercase();
                 listing.rank_query(&TextQuery::parse(&folded))
             }
@@ -226,11 +239,14 @@ pub(crate) fn find_place(frame: Frame) -> impl Fn(&str) -> Option<Resolved> {
     }
 }
 
-/// Starts the search of remembered words for `line`, stopping the one
-/// before: on a thread of its own, from snapshots of every system's
-/// indexes, so typing never waits on it.
+/// Ranks the places by name for `line`, then starts the search of
+/// remembered words for it, stopping what was under way for the line
+/// before. Names are scored on a thread of their own when every place's
+/// words are looked through, and words in messages and notes are searched
+/// on one from snapshots of every system's indexes, so typing never waits
+/// on either.
 fn search(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
-    let batch = {
+    let scoring = {
         let mut held = open.borrow_mut();
         if let Some(searching) = held.searching.take() {
             searching.store(true, Ordering::Relaxed);
@@ -239,18 +255,65 @@ fn search(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
         held.answered = None;
         let folded = line.trim().to_lowercase();
         let query = TextQuery::parse(&folded);
-        if !query.wants_text() {
+        let mut listing = held.listing.borrow_mut();
+        listing.clear_text();
+        let scoring = listing.scoring(&query);
+        if scoring.is_none() {
+            let rows = listing.rank_query(&query);
+            drop(listing);
+            held.named = Some((line.to_owned(), rows));
+        }
+        scoring
+    };
+    let Some(scoring) = scoring else {
+        return find_words(frame, open, line);
+    };
+    let (done, scored) = futures::channel::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    open.borrow_mut().searching = Some(cancelled.clone());
+    let stop = cancelled.clone();
+    frame.runtime().spawn_blocking(move || {
+        let _ = done.send(scoring.score(&stop));
+    });
+    let open = open.clone();
+    let line = line.to_owned();
+    spawn(async move {
+        let Ok(Some(scored)) = scored.await else {
+            return;
+        };
+        if cancelled.load(Ordering::Relaxed) {
             return;
         }
-        let (rows, slots) = {
-            let mut listing = held.listing.borrow_mut();
-            listing.clear_text();
-            let rows = listing.rank_query(&query);
-            let slots = LISTED - listing.text_position(&rows);
-            (rows, slots)
+        let ranked = open.borrow().listing.borrow().ranked(scored);
+        let Some(rows) = ranked else {
+            // The places moved while they were scored: score them again.
+            return search(frame, &open, &line);
         };
-        held.named = Some((line.to_owned(), rows));
-        let mut batch = TextSearch::new(folded.clone(), slots);
+        {
+            let mut held = open.borrow_mut();
+            held.searching = None;
+            held.answered = None;
+            held.named = Some((line.clone(), rows));
+        }
+        frame.answers_moved();
+        find_words(frame, &open, &line);
+    });
+}
+
+/// Starts the search of remembered words for `line`, in the rows its
+/// places by name leave.
+fn find_words(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
+    let batch = {
+        let held = open.borrow();
+        let folded = line.trim().to_lowercase();
+        if !TextQuery::parse(&folded).wants_text() {
+            return;
+        }
+        let Some((_, rows)) = &held.named else {
+            return;
+        };
+        let slots = LISTED - held.listing.borrow().text_position(rows);
+        let mut batch = TextSearch::new(folded, slots);
         if slots != 0 {
             let here = frame.here();
             for system in frame.systems() {

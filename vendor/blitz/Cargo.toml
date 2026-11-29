@@ -328,7 +328,12 @@ wgpu_context = { workspace = true }
 # [patch."https://github.com/dioxuslabs/taffy"]
 # taffy = { path = "../taffy" }
 
-# [patch."https://github.com/linebender/parley"]
-# parley = { path = "../parley/parley" }
-# fontique = { path = "../parley/fontique" }
+# Rho vendors Parley next to Blitz, with optimal line breaking and hyphenation.
+[patch.crates-io]
+fontique = { path = "../parley/fontique" }
+parlance = { path = "../parley/parlance" }
+parley = { path = "../parley/parley" }
+parley_data = { path = "../parley/parley_data" }
+parley_emoji = { path = "../parley/parley_emoji" }
+parley_engine = { path = "../parley/parley_engine" }
 
