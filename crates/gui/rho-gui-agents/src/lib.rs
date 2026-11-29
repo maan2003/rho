@@ -71,9 +71,6 @@ const KINDS: &[&str] = &[AgentAddress::KIND, "workset", worksets::KIND];
 
 /// The agents system, made once at the window's root.
 pub fn make(frame: Frame) -> Rc<dyn System> {
-    if let Err(error) = rho_agents_client::cache::init(frame.db()) {
-        tracing::warn!(%error, "the agents' copy did not open; transcripts read from the hosts");
-    }
     let model = Model::start(frame);
     frame.publish(model);
     frame.publish(model.map);

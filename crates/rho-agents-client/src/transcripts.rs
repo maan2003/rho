@@ -59,6 +59,8 @@ pub struct Transcripts {
     open: HashMap<AgentId, TranscriptFold>,
     /// What each open screen draws.
     views: HashMap<Scope, View>,
+    /// The open agents whose log is being read: a reread comes for each.
+    reading: BTreeSet<AgentId>,
 }
 
 /// Where a block stands among the workset's rows. What the runtime is
@@ -264,13 +266,29 @@ impl Transcripts {
         })
     }
 
+    /// Whether every agent of `scope` is read to its log's end, as far as
+    /// its host could be read.
+    pub fn read_through(&self, scope: &Scope) -> bool {
+        self.views.get(scope).is_some_and(|view| {
+            view.agents
+                .iter()
+                .all(|agent| self.open.contains_key(agent) && !self.reading.contains(agent))
+        })
+    }
+
     /// What the screen of `scope` draws, once [`Self::show`] made it.
+    /// Nothing until each of its agents is open: it would show part of
+    /// the work as all of it.
     pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
-        self.views.get(scope).map(|view| &view.state)
+        let view = self.views.get(scope)?;
+        view.agents
+            .iter()
+            .all(|agent| self.open.contains_key(agent))
+            .then_some(&view.state)
     }
 
     /// Shows `scope` as the merge of `agents`, headed by `lead`, each
-    /// opened with [`Self::seed`] first. A view already showing them is
+    /// opened with [`Self::seed`] before or after. A view already showing them is
     /// left as it is; one whose agents changed is merged again. Answers
     /// what moved.
     pub fn show(&mut self, scope: Scope, lead: AgentId, agents: Vec<AgentId>) -> FrameSummary {
@@ -301,11 +319,12 @@ impl Transcripts {
     /// Lets go of one agent's transcript, held state and all.
     pub fn forget(&mut self, agent_id: AgentId) {
         self.open.remove(&agent_id);
+        self.reading.remove(&agent_id);
         self.store.forget(agent_id);
     }
 
-    /// Opens an agent's transcript from what the client has read of it:
-    /// its rows. An agent with nothing read yet opens empty, so the rows
+    /// Opens an agent's transcript from the fold of what the client has
+    /// read of it. An agent with nothing read yet opens empty, so the rows
     /// that follow land in it. The live frame rides on its tail.
     ///
     /// Answers what moved on each view that shows the agent when it
@@ -314,13 +333,15 @@ impl Transcripts {
     pub fn seed(
         &mut self,
         agent_id: AgentId,
-        rows: &[(Wpos, LogEvent)],
+        fold: TranscriptFold,
+        reading: bool,
     ) -> Option<Vec<(Scope, FrameSummary)>> {
+        if reading {
+            self.reading.insert(agent_id);
+        }
         if self.open.contains_key(&agent_id) {
             return None;
         }
-        let mut fold = TranscriptFold::new(agent_id, rows);
-        fold.delta();
         let state = fold.state();
         // In before the views merge it: they order its blocks by the fold.
         self.open.insert(agent_id, fold);
@@ -334,12 +355,11 @@ impl Transcripts {
     /// it, so it is put in order with them rather than appended.
     /// Answers the state to land as a [`TranscriptFrame::Fold`]; nothing
     /// for an agent not open.
-    pub fn reread(&mut self, agent_id: AgentId, rows: &[(Wpos, LogEvent)]) -> Option<UiAgentState> {
-        let fold = self.open.get_mut(&agent_id)?;
-        *fold = TranscriptFold::new(agent_id, rows);
-        // Handed whole; the rows told after this append to it.
-        fold.delta();
-        Some(fold.state())
+    pub fn reread(&mut self, agent_id: AgentId, fold: TranscriptFold) -> Option<UiAgentState> {
+        self.reading.remove(&agent_id);
+        let open = self.open.get_mut(&agent_id)?;
+        *open = fold;
+        Some(open.state())
     }
 
     /// Rows of an agent whose transcript is open, folded into the copy
@@ -397,6 +417,27 @@ mod tests {
     use rho_agent_types::{ChatSeq, MessageId, Role, UnixMs};
 
     use super::*;
+
+    impl Transcripts {
+        fn seed_rows(
+            &mut self,
+            agent_id: AgentId,
+            rows: &[(Wpos, LogEvent)],
+        ) -> Option<Vec<(Scope, FrameSummary)>> {
+            self.seed(agent_id, folded(agent_id, rows), false)
+        }
+
+        fn reread_rows(&mut self, agent_id: AgentId, rows: &[(Wpos, LogEvent)]) -> Option<UiAgentState> {
+            self.reread(agent_id, folded(agent_id, rows))
+        }
+    }
+
+    /// The fold the model thread hands up.
+    fn folded(agent_id: AgentId, rows: &[(Wpos, LogEvent)]) -> TranscriptFold {
+        let mut fold = TranscriptFold::new(agent_id, rows);
+        fold.delta();
+        fold
+    }
     use crate::protocol::worksets::{InputView, LogEvent};
     use crate::store::FrameSummary;
 
@@ -453,7 +494,7 @@ mod tests {
         let agent_id = agent();
         assert!(!transcripts.is_open(&agent_id));
 
-        let opened = transcripts.seed(agent_id, &turn(0, 0, "first", 1));
+        let opened = transcripts.seed_rows(agent_id, &turn(0, 0, "first", 1));
         assert!(opened.is_some());
         assert!(transcripts.is_open(&agent_id));
         assert_eq!(
@@ -507,12 +548,12 @@ mod tests {
         let mut transcripts = Transcripts::default();
         let agent_id = agent();
         assert!(
-            transcripts.seed(agent_id, &[]).is_some(),
+            transcripts.seed_rows(agent_id, &[]).is_some(),
             "a fresh agent opens empty"
         );
         assert!(
             transcripts
-                .seed(agent_id, &turn(0, 0, "again", 1))
+                .seed_rows(agent_id, &turn(0, 0, "again", 1))
                 .is_none(),
             "already open"
         );
@@ -536,19 +577,19 @@ mod tests {
         let agent_id = agent();
         let first = turn(0, 0, "first", 1);
         let second = turn(1, 2, "second", 5);
-        assert!(transcripts.seed(agent_id, &[]).is_some());
+        assert!(transcripts.seed_rows(agent_id, &[]).is_some());
         let delta = transcripts.refold(agent_id, &second).expect("rows land");
         transcripts.apply(agent_id, TranscriptFrame::Folded(delta));
         assert_eq!(texts(&transcripts), ["second"]);
         let all = [first, second.clone()].concat();
-        let state = transcripts.reread(agent_id, &all).expect("open");
+        let state = transcripts.reread_rows(agent_id, &all).expect("open");
         transcripts.apply(agent_id, TranscriptFrame::Fold(state));
         assert_eq!(texts(&transcripts), ["first", "second"]);
         assert!(
             transcripts.refold(agent_id, &second).is_none(),
             "what the reread held is not told again"
         );
-        assert!(transcripts.reread(other(), &all).is_none(), "not open");
+        assert!(transcripts.reread_rows(other(), &all).is_none(), "not open");
     }
 
     /// Rows for an agent nobody has open are dropped: the client folds
@@ -627,8 +668,8 @@ mod tests {
     fn a_workset_merges_its_agents_in_the_order_they_worked() {
         let (lead, helper) = (agent(), other());
         let mut transcripts = Transcripts::default();
-        transcripts.seed(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
-        transcripts.seed(helper, &[said(helper, 2, "patch")]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
+        transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
         transcripts.show(workset(), lead, vec![lead, helper]);
         transcripts.show(Scope::Agent(helper), helper, vec![helper]);
         assert_eq!(
@@ -661,6 +702,38 @@ mod tests {
         );
     }
 
+    /// A workset shown before each of its agents is opened shows nothing
+    /// rather than part of the work, then all of it, merged in order.
+    #[test]
+    fn a_view_waits_for_each_of_its_agents() {
+        let (lead, helper) = (agent(), other());
+        let mut transcripts = Transcripts::default();
+        transcripts.show(workset(), lead, vec![lead, helper]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 4, "review")]);
+        assert!(transcripts.view(&workset()).is_none(), "the helper is not open");
+        transcripts.seed_rows(helper, &[said(helper, 2, "patch")]);
+        assert_eq!(
+            lines(&transcripts, &workset()),
+            ["plan", "# helper", "patch", "# lead", "review"]
+        );
+    }
+
+    /// A scope is read through once the read of each of its agents that
+    /// was reading has ended, and not before.
+    #[test]
+    fn a_scope_is_read_through_when_each_read_ends() {
+        let (lead, helper) = (agent(), other());
+        let mut transcripts = Transcripts::default();
+        transcripts.show(workset(), lead, vec![lead, helper]);
+        transcripts.seed(lead, folded(lead, &[]), true);
+        transcripts.seed(helper, folded(helper, &[]), false);
+        assert!(!transcripts.read_through(&workset()), "the lead's read goes on");
+        transcripts.reread(helper, folded(helper, &[]));
+        assert!(!transcripts.read_through(&workset()), "another agent's read ended");
+        transcripts.reread(lead, folded(lead, &[said(lead, 0, "plan")]));
+        assert!(transcripts.read_through(&workset()));
+    }
+
     /// An agent's own transcript costs what its rows change, as before
     /// worksets: appending a step re-merges nothing before it, and a
     /// growing reply keeps its in-place update.
@@ -668,7 +741,7 @@ mod tests {
     fn one_agent_view_moves_only_what_its_agent_moved() {
         let lead = agent();
         let mut transcripts = Transcripts::default();
-        transcripts.seed(lead, &[said(lead, 0, "one"), said(lead, 1, "two")]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "one"), said(lead, 1, "two")]);
         let scope = Scope::Agent(lead);
         let shown = transcripts.show(scope, lead, vec![lead]);
         assert_eq!(
@@ -693,8 +766,8 @@ mod tests {
     fn a_rewind_takes_back_its_steps_and_their_heading() {
         let (lead, helper) = (agent(), other());
         let mut transcripts = Transcripts::default();
-        transcripts.seed(lead, &[said(lead, 0, "plan")]);
-        transcripts.seed(helper, &[said(helper, 2, "wrong turn")]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan")]);
+        transcripts.seed_rows(helper, &[said(helper, 2, "wrong turn")]);
         transcripts.show(workset(), lead, vec![lead, helper]);
         assert_eq!(
             lines(&transcripts, &workset()),
@@ -719,9 +792,9 @@ mod tests {
     fn an_agent_joining_is_merged_in_place() {
         let (lead, helper) = (agent(), other());
         let mut transcripts = Transcripts::default();
-        transcripts.seed(lead, &[said(lead, 0, "plan"), said(lead, 9, "merged")]);
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 9, "merged")]);
         transcripts.show(workset(), lead, vec![lead]);
-        transcripts.seed(helper, &[said(helper, 5, "patch")]);
+        transcripts.seed_rows(helper, &[said(helper, 5, "patch")]);
         let moved = transcripts.show(workset(), lead, vec![lead, helper]);
         assert_eq!(
             lines(&transcripts, &workset()),
