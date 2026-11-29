@@ -4,7 +4,7 @@ use floem_editor_core::buffer::rope_text::RopeText;
 use floem_editor_core::selection::SelRegion;
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use parley::PositionedLayoutItem;
-use peniko::{Color, Fill};
+use peniko::{Color, Compose, Fill, Mix};
 
 use crate::layout::{TextLayout, caret_point, line_range, range_rects};
 use crate::{CaretShape, CodeEditor, StyledSpan, TextContext};
@@ -183,6 +183,22 @@ impl CodeEditor {
             if self.focused && self.caret_visible {
                 for (origin, width) in carets {
                     let rect = Rect::from_origin_size(origin, Size::new(width, lh));
+                    // A transparent `caret_text` cuts the letter out of the block, so what is
+                    // behind the editor shows through it: the block and its cut are a group of
+                    // their own.
+                    let cut = self.caret_shape == CaretShape::Block
+                        && theme.caret_text.components[3] == 0.0;
+                    if cut {
+                        scene.push_layer(
+                            Fill::NonZero,
+                            Mix::Normal,
+                            1.0,
+                            line_transform,
+                            &rect,
+                            None,
+                            None,
+                        );
+                    }
                     scene.fill(
                         Fill::NonZero,
                         line_transform,
@@ -191,7 +207,20 @@ impl CodeEditor {
                         &rect,
                         AntiAliasing::Enabled,
                     );
-                    if self.caret_shape == CaretShape::Block {
+                    if cut {
+                        scene.push_layer(
+                            Fill::NonZero,
+                            Compose::DestOut,
+                            1.0,
+                            line_transform,
+                            &rect,
+                            None,
+                            None,
+                        );
+                        draw_layout(scene, layout, line_transform, Some(Color::BLACK));
+                        scene.pop_layer();
+                        scene.pop_layer();
+                    } else if self.caret_shape == CaretShape::Block {
                         // The letter shows through the block
                         scene.push_clip_layer(Fill::NonZero, line_transform, &rect);
                         draw_layout(scene, layout, line_transform, Some(theme.caret_text));
