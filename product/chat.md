@@ -169,6 +169,7 @@ keys:
 - `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
 - `ctrl-u`, `ctrl-d` half a window, `ctrl-b`, `ctrl-f` a window, `ctrl-y`, `ctrl-e` a line: scroll history without moving the point out of the `Draft`; a point on a message the window leaves goes to the nearest line still in it
 - `zt`, `zz`, `zb` on a message: scroll its line to the window's top, middle or foot
+- `^`, `{`, `}`, `mm`, `alt-.`, `gj`, `gk` on a message, as in the draft: the line's first letter; the blank line or block before or after; the paired bracket; the last `f`/`t` again; a drawn line down or up
 - `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
 - `alt-r` on a message: `notes.Private reply.reply privately`
 - in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, the scroll keys and the window's keys act on the thread
