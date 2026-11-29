@@ -8,7 +8,8 @@ inbound world, like Slack. The GUI is the product.
 - **An editor, not an app.** rho is an editor the way Emacs is one, with
   Helix keys. Every screen is a buffer and keys do everything. There are
   no modals: the minibuffer asks, the echo line answers, and transients
-  offer choices. New UI is built from editor primitives (`rho-window`).
+  offer choices. New UI is built from the frame's primitives
+  (`rho-gui-frame`, `rho-gui-reading`, `rho-gui-editor`).
 - **Dealing.** Attention is the scarce resource. Rather than a feed, the
   dealer ranks everything that wants the user as cards and hands them
   the next one. The user answers each card with a verdict.
@@ -16,10 +17,13 @@ inbound world, like Slack. The GUI is the product.
 
 ## Shape
 
-- `rho-gui` stands alone. It keeps its own database and syncs the desk. It is usually remote, on a laptop or a phone.
+- `rho-gui` stands alone. It keeps its own database and syncs the desk.
+  It is usually remote, on a laptop.
 - Agent hosts are machines the GUI attaches to. Everything only they
   build lives in `agent-host/`, which has its own `AGENTS.md`.
-- `crates/` holds the GUI and what both sides share. The GUI reaches a
+- `crates/gui/` holds the GUI: Blitz and Dioxus Native, one crate per
+  system, joined only through `rho-gui-frame`. The rest of `crates/` is
+  what both sides share. The GUI reaches a
   host only through protocols: each client crate owns its protocol in a
   `protocol` module, and everything else in it sits behind the `client`
   feature, which only the GUI turns on.
