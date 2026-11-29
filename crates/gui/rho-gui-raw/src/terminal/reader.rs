@@ -81,6 +81,7 @@ fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
         bold: paint.flags & TermCellFlags::BOLD != 0,
         italic: paint.flags & TermCellFlags::ITALIC != 0,
         underline: paint.flags & TermCellFlags::UNDERLINE != 0,
+        ..SpanStyle::default()
     };
     let plain = style.foreground.is_none() && !style.bold && !style.italic && !style.underline;
     (!plain).then_some(style)
