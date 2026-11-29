@@ -36,7 +36,39 @@ impl TextInk for PlainInk {
     }
 }
 
+/// A label as painted on its line: its text laid out, where on the line it starts, and the
+/// rects of the letters it hides
+pub(crate) struct LabelPaint {
+    line: usize,
+    text: TextLayout,
+    origin: Point,
+    covers: Vec<Rect>,
+}
+
 impl CodeEditor {
+    /// Works out how the label at `index` paints, laying its line out
+    fn label_paint(&mut self, cx: &mut TextContext, index: usize) -> LabelPaint {
+        let label = &self.labels[index];
+        let line = self.buffer.line_of_offset(label.at);
+        let range = line_range(&self.buffer, line);
+        let (at, covers, shift) = (label.at, label.covers.clone(), label.shift);
+        let text = (self.cache).text_layout(cx, &label.text, label.scale, Some(label.color));
+        let layout = self.cache.line(cx, &self.buffer, line);
+        let origin = caret_point(layout, at.min(range.end) - range.start);
+        let end = covers.end.min(range.end);
+        let start = covers.start.clamp(range.start, end);
+        let covers = range_rects(layout, start - range.start..end - range.start)
+            .into_iter()
+            .map(|rect| Rect::new(rect.x0, rect.y0, rect.x1, rect.y1))
+            .collect();
+        LabelPaint {
+            line,
+            text,
+            origin: Point::new(origin.x - shift, origin.y),
+            covers,
+        }
+    }
+
     /// Paints the editor. `transform` maps editor coordinates (logical pixels, origin at the
     /// editor's top-left corner) to the scene, e.g. `Affine::scale(scale_factor)`.
     pub fn paint(
@@ -47,6 +79,11 @@ impl CodeEditor {
         ink: &dyn TextInk,
     ) {
         self.prepare(cx);
+        if self.label_paint.len() != self.labels.len() {
+            self.label_paint = (0..self.labels.len())
+                .map(|index| self.label_paint(cx, index))
+                .collect();
+        }
         let lh = self.metrics.line_height;
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
         let gutter_width = self.gutter_width();
@@ -206,27 +243,13 @@ impl CodeEditor {
 
             // The letters labels cover are left out, glyph by glyph as Zed fades them: what is
             // behind the editor shows there
-            let covered: Vec<Rect> = self
-                .labels
-                .iter()
-                .filter(|label| (range.start..=range.end).contains(&label.covers.start))
-                .flat_map(|label| {
-                    let end = label.covers.end.min(range.end);
-                    range_rects(layout, label.covers.start - range.start..end - range.start)
-                })
-                .map(|rect| Rect::new(rect.x0, rect.y0, rect.x1, rect.y1))
+            let labels: Vec<&LabelPaint> = (self.label_paint.iter())
+                .filter(|label| label.line == line)
+                .collect();
+            let covered: Vec<Rect> = (labels.iter())
+                .flat_map(|label| label.covers.iter().copied())
                 .collect();
             draw_layout(scene, layout, line_transform, None, &covered, ink);
-            let labels: Vec<(Point, usize)> = self
-                .labels
-                .iter()
-                .enumerate()
-                .filter(|(_, label)| (range.start..=range.end).contains(&label.at))
-                .map(|(index, label)| {
-                    let origin = caret_point(layout, label.at - range.start);
-                    (Point::new(origin.x - label.shift, origin.y), index)
-                })
-                .collect();
 
             if let Some((col, p)) = &preedit {
                 let end = col + p.text.len();
@@ -293,13 +316,9 @@ impl CodeEditor {
                     }
                 }
             }
-            for (origin, index) in labels {
-                let label = &self.labels[index];
-                let text = self
-                    .cache
-                    .text_layout(cx, &label.text, label.scale, Some(label.color));
-                let at = line_transform * Affine::translate(origin.to_vec2());
-                draw_layout(scene, &text, at, None, &[], ink);
+            for label in labels {
+                let at = line_transform * Affine::translate(label.origin.to_vec2());
+                draw_layout(scene, &label.text, at, None, &[], ink);
             }
             visible.push((line, y, has_caret));
         }
