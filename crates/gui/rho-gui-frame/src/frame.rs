@@ -2,7 +2,7 @@
 //! the echo and status, the keys, and the attached hosts.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
 use rho_ledger::attention::{Attention, Takeback, Write};
 
-use crate::command::{Command, Spelling, Via};
+use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt, Shape};
 use crate::screen::{Behaviour, CardHere, Here};
@@ -79,6 +79,17 @@ struct Shared {
     place: place::Writer,
     /// The commands run last, by name, most recent first.
     ran: Vec<String>,
+    /// What the echo line said lately, oldest first, for `show messages`.
+    said: VecDeque<Said>,
+}
+
+/// How many echoes `show messages` keeps.
+const SAID_KEPT: usize = 100;
+
+/// One echo as `show messages` lists it: what it said, and when.
+struct Said {
+    text: String,
+    at: Timestamp,
 }
 
 /// The prompt while it is open.
@@ -100,6 +111,9 @@ pub struct Frame {
     asking: Signal<Option<Asking>>,
     hosts: Signal<Vec<HostView>>,
     armed: Signal<bool>,
+    /// Whether the black mask over the notch is drawn (`toggle notch
+    /// mask`); on a display without a notch the screen can have the room.
+    notch_mask: Signal<bool>,
     /// Each kept place's screen, made when the place is opened.
     heres: Signal<HashMap<Address, Here>>,
     /// The user's own facts and marks, synced sealed between devices.
@@ -132,6 +146,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             asking: Signal::new(None),
             hosts: Signal::new(Vec::new()),
             armed: Signal::new(false),
+            notch_mask: Signal::new(true),
             heres: Signal::new(HashMap::new()),
             attention: Signal::new(attention),
             shared: CopyValue::new(RefCell::new(Shared {
@@ -146,6 +161,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                 shell: try_consume_context::<crate::hosts::Shell>(),
                 ran,
                 place,
+                said: VecDeque::new(),
             })),
         };
         provide_context(frame);
@@ -371,10 +387,26 @@ impl Frame {
         self.heres.peek().get(address).copied()
     }
 
-    /// Says something on the echo line for a few seconds.
+    /// Says something on the echo line for a few seconds: of words of
+    /// several lines, such as an error a host sent, the first. `show
+    /// messages` lists it later.
     pub fn echo(&self, words: impl Into<String>) {
+        let words: String = words.into();
+        let line = words.lines().next().unwrap_or_default().to_owned();
+        tracing::info!(text = %words, "echo");
+        {
+            let shared = self.shared.read();
+            let said = &mut shared.borrow_mut().said;
+            if said.len() == SAID_KEPT {
+                said.pop_front();
+            }
+            said.push_back(Said {
+                text: line.clone(),
+                at: Timestamp::now(),
+            });
+        }
         let (mut echo, mut echoes) = (self.echo, self.echoes);
-        echo.set(Some(words.into()));
+        echo.set(Some(line));
         let id = echoes() + 1;
         echoes.set(id);
         // Made on the runtime: a tokio timer needs one to exist.
@@ -750,7 +782,7 @@ impl Frame {
 
     /// Every command: the window's, each system's, and the screen's.
     pub fn commands(&self) -> Vec<Command> {
-        let mut commands = own_commands();
+        let mut commands = own_commands(*self);
         commands.extend(crate::hosts::commands(*self));
         commands.extend(crate::devices::commands());
         commands.extend(crate::gccp::commands());
@@ -836,11 +868,8 @@ impl Frame {
             Route::Commands => self.commands_prompt(""),
             Route::Close => self.close(),
             Route::Deal => self.run_named(DEAL_NEXT.name, None),
-            Route::NewThread => self.run_named(NEW_THREAD.name, None),
-            Route::CloseAndDeal => {
-                self.close();
-                self.run_named(DEAL_NEXT.name, None);
-            }
+            Route::NewThread => self.run_named(WRITE_IDEA.name, None),
+            Route::CloseAndDeal => self.close_and_deal(),
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);
                 let before = self.recent.read().get(1).map(|place| place.address.clone());
@@ -1079,9 +1108,50 @@ pub static DEAL_NEXT: Spelling = Spelling {
 
 /// Spelled here so `ctrl-alt-m` finds it; the system that keeps threads
 /// lists it.
-pub static NEW_THREAD: Spelling = Spelling {
-    name: "new thread",
-    aliases: &[("idea", 6), ("write", 4)],
+pub static WRITE_IDEA: Spelling = Spelling {
+    name: "write idea",
+    aliases: &[
+        ("idea", 9),
+        ("new idea", 9),
+        ("new thread", 7),
+        ("start agent", 6),
+        ("compose", 5),
+        ("ask", 4),
+    ],
+    argument: None,
+};
+
+pub static CLOSE_AND_DEAL: Spelling = Spelling {
+    name: "close and deal",
+    aliases: &[("close deal", 8), ("close next", 6)],
+    argument: None,
+};
+
+pub static TOGGLE_NOTCH_MASK: Spelling = Spelling {
+    name: "toggle notch mask",
+    aliases: &[
+        ("notch mask", 9),
+        ("notch", 8),
+        ("hide notch", 6),
+        ("show notch", 6),
+    ],
+    argument: None,
+};
+
+pub static SHOW_MESSAGES: Spelling = Spelling {
+    name: "show messages",
+    aliases: &[
+        ("messages", 9),
+        ("echo history", 7),
+        ("recent messages", 7),
+        ("what did it say", 4),
+    ],
+    argument: None,
+};
+
+pub static QUIT: Spelling = Spelling {
+    name: "quit",
+    aliases: &[("exit", 9), ("close rho", 7), ("close window", 5)],
     argument: None,
 };
 
@@ -1091,7 +1161,11 @@ pub static SPELLINGS: &[&Spelling] = &[
     &CLOSE_SCREEN,
     &OPEN_DESK,
     &DEAL_NEXT,
-    &NEW_THREAD,
+    &WRITE_IDEA,
+    &CLOSE_AND_DEAL,
+    &TOGGLE_NOTCH_MASK,
+    &SHOW_MESSAGES,
+    &QUIT,
     &crate::hosts::ATTACH_HOST,
     &crate::hosts::DETACH_HOST,
     &crate::hosts::LIST_HOSTS,
@@ -1104,12 +1178,99 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::pairing::SHOW_SECRET_PHRASE,
 ];
 
-fn own_commands() -> Vec<Command> {
+fn own_commands(frame: Frame) -> Vec<Command> {
+    let said = frame.shared.read().borrow().said.len();
     vec![
         Command::new(&OPEN_PLACES, |frame, _, _| frame.places()).keys("space f"),
         Command::new(&CLOSE_SCREEN, |frame, _, _| frame.close()).keys("q"),
         Command::new(&OPEN_DESK, |frame, _, _| frame.open(Address::new(DESK, ""))).keys("tab"),
+        Command::new(&CLOSE_AND_DEAL, |frame, _, _| frame.close_and_deal()).keys("space shift-j"),
+        Command::new(&TOGGLE_NOTCH_MASK, |frame, _, _| frame.toggle_notch_mask()).target(
+            Target::Shown(
+                if *frame.notch_mask.peek() {
+                    "on"
+                } else {
+                    "off"
+                }
+                .to_owned(),
+            ),
+        ),
+        Command::new(&SHOW_MESSAGES, |frame, _, _| frame.show_messages()).target(Target::Shown(
+            match said {
+                1 => "1 message".to_owned(),
+                count => format!("{count} messages"),
+            },
+        )),
+        Command::new(&QUIT, |frame, _, _| frame.quit()),
     ]
+}
+
+impl Frame {
+    /// `space shift-j`: closes the screen in view and deals the next card.
+    fn close_and_deal(&self) {
+        self.close();
+        self.run_named(DEAL_NEXT.name, None);
+    }
+
+    /// `toggle notch mask`: the black over the notch, or the screen under
+    /// it.
+    fn toggle_notch_mask(&self) {
+        let mut mask = self.notch_mask;
+        let on = !*mask.peek();
+        mask.set(on);
+        self.echo(format!("notch mask {}", if on { "on" } else { "off" }));
+    }
+
+    /// Whether the mask over the notch is drawn.
+    pub(crate) fn notch_masked(&self) -> bool {
+        (self.notch_mask)()
+    }
+
+    /// `show messages`: what the echo line said lately, newest first, each
+    /// with its time; typing narrows them.
+    fn show_messages(&self) {
+        let said: Vec<Answer> = {
+            let shared = self.shared.read();
+            let zone = jiff::tz::TimeZone::system();
+            shared
+                .borrow()
+                .said
+                .iter()
+                .rev()
+                .map(|said| Answer {
+                    text: said.text.clone(),
+                    word: said
+                        .at
+                        .to_zoned(zone.clone())
+                        .strftime("%H:%M:%S")
+                        .to_string(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        if said.is_empty() {
+            return self.echo("show messages: nothing said yet");
+        }
+        self.ask(Prompt::new(
+            "messages:",
+            move |line| {
+                let typed = line.trim().to_lowercase();
+                said.iter()
+                    .filter(|said| said.text.to_lowercase().contains(&typed))
+                    .cloned()
+                    .collect()
+            },
+            |_, _, _| {},
+        ));
+    }
+
+    /// `quit`: closes the window, as its close button would.
+    fn quit(&self) {
+        match self.shell() {
+            Some(shell) => shell.request_window_close(),
+            None => self.echo("quit: this window cannot close itself"),
+        }
+    }
 }
 
 #[cfg(test)]
