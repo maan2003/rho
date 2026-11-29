@@ -54,6 +54,8 @@ pub static OPEN_UNDER_CURSOR: Spelling = Spelling {
 pub(super) enum Opens {
     /// The private reply the point is on, written in again.
     Reply,
+    /// The tangent whose line the point is on.
+    Tangent(ThreadId),
     /// The link the point is on, as a page.
     Page(String),
     /// The quote the point is in, folded or unfolded: the message's key
