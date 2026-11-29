@@ -115,9 +115,10 @@ thread_local! {
     static CLICKS: RefCell<Option<mpsc::UnboundedReceiver<String>>> = const { RefCell::new(None) };
 }
 
-/// The desk, with the chime this device sounds.
+/// The desk, with the chime this device sounds, telling the performance
+/// report of each rank.
 fn desk(frame: Frame) -> std::rc::Rc<dyn System> {
-    rho_gui_desk::make(frame, chime::play)
+    rho_gui_desk::make(frame, chime::play, telemetry::ranked)
 }
 
 fn main() {
