@@ -250,6 +250,8 @@ struct State {
     sets: Sets,
     /// An [`Act::Redraw`] waits in the queue.
     redraw_queued: bool,
+    /// The region every act waits for ([`Reader::await_region`]).
+    awaited: Option<String>,
 }
 
 /// One screen's reader. Cheap to copy.
@@ -291,6 +293,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 enclosed: Vec::new(),
                 sets: Sets::new(),
                 redraw_queued: false,
+                awaited: None,
             }))),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
@@ -314,6 +317,8 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                         .spawn(async { tokio::time::sleep(LAYOUT_WAIT).await });
                     let _ = wait.await;
                 }
+                // Waited for, or waited on long enough.
+                reader.state.read().borrow_mut().awaited = None;
                 reader.act(act, quote, clipboard.as_deref());
                 let queued = reader.queued.read().clone();
                 queued.set(queued.get().saturating_sub(1));
@@ -728,15 +733,33 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         let doc = handle.doc();
+        let laid = |element: &Rc<MountedData>| {
+            let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
+            Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
+        };
+        if let Some(awaited) = &state.awaited
+            && !state
+                .regions
+                .iter()
+                .find(|(key, _)| key == awaited)
+                .and_then(|(_, element)| laid(element))
+                .unwrap_or(false)
+        {
+            return false;
+        }
         state
             .regions
             .iter()
             .rev()
-            .find_map(|(_, element)| {
-                let node = doc.get_node(element.downcast::<NodeHandle>()?.node_id())?;
-                Some(node.final_layout().size.height > 0.0 && displayed(&doc, node))
-            })
+            .find_map(|(_, element)| laid(element))
             .unwrap_or(true)
+    }
+
+    /// Holds every act until the region `key` is in the page and laid
+    /// out, or a second has gone by: a screen about to mount more regions
+    /// names the last of them, so no act sees only some.
+    pub fn await_region(&self, key: String) {
+        self.state.read().borrow_mut().awaited = Some(key);
     }
 
     /// The document, through any element the reader holds.
