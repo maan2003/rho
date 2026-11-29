@@ -9,6 +9,7 @@
 //! them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::{SignedDuration, Timestamp, Zoned};
 
@@ -67,7 +68,6 @@ impl NodeMarks {
 }
 
 /// Every entry this device holds, folded by node.
-#[derive(Default)]
 pub struct Marks {
     entries: BTreeMap<EntryId, Entry>,
     retracted: HashSet<EntryId>,
@@ -75,6 +75,43 @@ pub struct Marks {
     nodes: HashMap<Address, NodeMarks>,
     /// The newest instant any entry or revision here was said at.
     newest: Option<Timestamp>,
+    /// Which `Marks` this is, so a revision of another is told apart.
+    identity: u64,
+    /// The nodes each apply moved, in the order it did.
+    moves: Vec<Address>,
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        Self {
+            entries: BTreeMap::new(),
+            retracted: HashSet::new(),
+            by_node: HashMap::new(),
+            nodes: HashMap::new(),
+            newest: None,
+            identity: MADE.fetch_add(1, Ordering::Relaxed),
+            moves: Vec::new(),
+        }
+    }
+}
+
+/// Where a [`Marks`] stood: [`Marks::moved_since`] says which nodes moved
+/// after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarksRevision {
+    identity: u64,
+    moves: usize,
+}
+
+/// What moved in a [`Marks`] since a revision.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Moved<'a> {
+    /// These nodes, each once.
+    Nodes(BTreeSet<&'a Address>),
+    /// The revision is another `Marks`'s, such as one the ledger replaced
+    /// whole: anything may have moved.
+    Everything,
 }
 
 impl Marks {
@@ -107,7 +144,26 @@ impl Marks {
         for node in &touched {
             self.refresh(node);
         }
+        self.moves.extend(touched.iter().cloned());
         touched
+    }
+
+    /// Where these marks stand now.
+    pub fn revision(&self) -> MarksRevision {
+        MarksRevision {
+            identity: self.identity,
+            moves: self.moves.len(),
+        }
+    }
+
+    /// The nodes that moved after `revision`.
+    pub fn moved_since(&self, revision: MarksRevision) -> Moved<'_> {
+        match self.moves.get(revision.moves..) {
+            Some(moved) if revision.identity == self.identity => {
+                Moved::Nodes(moved.iter().collect())
+            }
+            _ => Moved::Everything,
+        }
     }
 
     fn saw(&mut self, at: Timestamp) {
@@ -257,6 +313,41 @@ mod tests {
             at: at(minute),
             fact,
         }
+    }
+
+    /// What moved since a revision is what each apply after it touched,
+    /// a retract's node included, each once; an entry heard again moves
+    /// nothing; another `Marks`'s revision says anything may have moved.
+    #[test]
+    fn moved_since_says_which_nodes_the_applies_after_it_touched() {
+        let about = |minute, node: &str| {
+            said(
+                LAPTOP,
+                minute,
+                Fact::About {
+                    node: Address::new("note", node),
+                    about: None,
+                },
+            )
+        };
+        let node = |key: &str| Address::new("note", key);
+        let mut marks = Marks::default();
+        let first = about(1, "a");
+        marks.apply([first.clone(), about(2, "b")]);
+        let before = marks.revision();
+        assert_eq!(marks.moved_since(before), Moved::Nodes(BTreeSet::new()));
+
+        marks.apply([first.clone(), about(3, "c"), about(4, "c")]);
+        marks.apply([said(PHONE, 5, Fact::Retract { of: first.id() })]);
+        assert_eq!(
+            marks.moved_since(before),
+            Moved::Nodes([&node("a"), &node("c")].into_iter().collect())
+        );
+        assert_eq!(
+            Marks::default().moved_since(before),
+            Moved::Everything,
+            "a revision of other marks"
+        );
     }
 
     #[test]
