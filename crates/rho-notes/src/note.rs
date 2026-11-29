@@ -244,6 +244,12 @@ impl Typing {
         title_of(&self.text(marks, note))
     }
 
+    /// Counts what was typed into every note: what a note is called moves
+    /// only when this or the marks do.
+    pub fn edits(&self) -> u64 {
+        self.edits
+    }
+
     /// Whether the user typed into `note` and it is not written yet.
     pub fn typing(&self, note: NoteId) -> bool {
         self.typed.contains_key(&note)

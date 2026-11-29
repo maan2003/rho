@@ -34,7 +34,7 @@ pub enum NormalKey {
 }
 
 /// A key that waits for the key after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
     /// `g`.
     Goto,
@@ -60,6 +60,8 @@ enum Pending {
     Register,
     /// `gq`: `i` or `a`, then the object whose lines to rewrap.
     Rewrap { around: Option<bool> },
+    /// `gw`: the labels in view, for the letters of one.
+    Jump(jump::Jump),
 }
 
 /// Where `zz`, `zt` and `zb` put the caret's row in the editor, and
@@ -335,6 +337,10 @@ enum Act {
     /// `gqi`, `gqa` and an object: the lines of the object around each
     /// point rewrapped ([`rewrap`]).
     Rewrap { object: Object, around: bool },
+    /// `gw`: labels over the words in view ([`jump`]).
+    ShowJumps,
+    /// A label's letters typed: its word selected, or in `v` reached.
+    Jump(Range<usize>),
 }
 
 impl Act {
@@ -402,7 +408,9 @@ impl Act {
             | Act::YankLines(..)
             | Act::SplitLines
             | Act::Select
-            | Act::FindAgain { .. } => false,
+            | Act::FindAgain { .. }
+            | Act::ShowJumps
+            | Act::Jump(_) => false,
         }
     }
 }
@@ -484,6 +492,15 @@ fn act_with(
             },
             (Pending::Goto, Some("j"), _) => Act::Move(Motion::Down, count),
             (Pending::Goto, Some("k"), _) => Act::Move(Motion::Up, count),
+            (Pending::Goto, Some("w"), _) => Act::ShowJumps,
+            (Pending::Jump(jump), _, Some(letter)) => match jump.press(letter) {
+                jump::Press::Wait(jump) => {
+                    keys.pending = Some(Pending::Jump(jump));
+                    Act::Wait
+                }
+                jump::Press::To(word) => Act::Jump(word),
+                jump::Press::Miss => Act::Wait,
+            },
             (Pending::Goto, Some("q"), _) if !read_only => {
                 keys.pending = Some(Pending::Rewrap { around: None });
                 Act::Wait
@@ -874,14 +891,19 @@ impl Core {
             last.typed = typed(&before, &self.editor.text());
         }
         let scrolls = self.height == Height::Fill;
-        let Some(act) = act(
+        let act = act(
             &mut self.keys,
             key,
             mods,
             *extending,
             self.read_only,
             scrolls,
-        ) else {
+        );
+        // The labels of `gw` show while it waits for their letters.
+        if !matches!(self.keys.pending, Some(Pending::Jump(_))) {
+            self.editor.set_labels(Vec::new());
+        }
+        let Some(act) = act else {
             return (NormalKey::Passed, false);
         };
         if act.ends_extending() {
@@ -1301,6 +1323,14 @@ impl Core {
         let selections = self.selections(&text);
         match act {
             Act::Wait => (false, false),
+            Act::ShowJumps => {
+                self.keys.pending = self.show_jumps(&text, &selections).map(Pending::Jump);
+                (false, false)
+            }
+            Act::Jump(word) => {
+                self.jump(&text, word, *extending);
+                (false, false)
+            }
             Act::Move(motion @ (Motion::Up | Motion::Down), count) => {
                 self.move_lines(&text, &selections, motion, count, *extending);
                 (false, false)
@@ -2090,6 +2120,7 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
 }
 
 mod changes;
+mod jump;
 mod number;
 mod rewrap;
 #[cfg(test)]

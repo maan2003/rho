@@ -6,6 +6,7 @@ use std::sync::Arc;
 use dioxus_native::prelude::Component;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId};
+pub use rho_places::places::Finds;
 pub use rho_places::{Found, FoundText, FoundThread, SearchPoint};
 use rho_places::{TextHit, TextSearch};
 
@@ -93,9 +94,11 @@ pub trait System: 'static {
     /// Every place of its own that `Places` lists by name: threads,
     /// projects, pages, bookmarks, notes and charts, never a command. The
     /// frame joins them with the cards that wait and the places the user
-    /// visited.
-    fn find(&self) -> Vec<Found> {
-        Vec::new()
+    /// visited, and keeps them from one `Places` to the next. A system that
+    /// keeps its rows too may hand on only those that moved since it was
+    /// last asked ([`Finds::Moved`]): the frame's listing is its one caller.
+    fn find(&self) -> Finds {
+        Finds::Every(Vec::new())
     }
 
     /// Hands `search` a snapshot of each text index it keeps, for the

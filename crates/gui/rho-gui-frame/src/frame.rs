@@ -87,8 +87,8 @@ struct Shared {
     held: VecDeque<Rc<KeyboardData>>,
     /// Whether an editor asked for the next key whole.
     next_key: crate::NextKey,
-    /// The places' names as `Places` last folded them.
-    pub(crate) folds: rho_places::places::Folds,
+    /// What `Places` keeps from one opening to the next.
+    places: Rc<crate::places::Kept>,
 }
 
 /// How many echoes `show messages` keeps.
@@ -191,7 +191,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
                     said: VecDeque::new(),
                     held: VecDeque::new(),
                     next_key: crate::NextKey::of_window(),
-                    folds: Default::default(),
+                    places: Default::default(),
                 }),
                 window,
             ),
@@ -610,15 +610,12 @@ impl Frame {
         self.shared.read().borrow().runtime.clone()
     }
 
-    /// Every system, for one that asks the others, such as the dealer.
-    /// Hands `with` the places' names as `Places` last folded them.
-    pub(crate) fn with_folds<T>(
-        &self,
-        with: impl FnOnce(&mut rho_places::places::Folds) -> T,
-    ) -> T {
-        with(&mut self.shared.read().borrow_mut().folds)
+    /// What `Places` keeps from one opening to the next.
+    pub(crate) fn kept_places(&self) -> Rc<crate::places::Kept> {
+        self.shared.read().borrow().places.clone()
     }
 
+    /// Every system, for one that asks the others, such as the dealer.
     pub fn systems(&self) -> Vec<Rc<dyn System>> {
         self.shared.read().borrow().systems.clone()
     }

@@ -12,6 +12,7 @@ use floem_editor_core::{
     xi_rope::{Rope, RopeDelta, Transformer},
 };
 use kurbo::{Point, Rect, Size, Vec2};
+use peniko::Color;
 
 use crate::highlight::{HighlightCache, LineSpans, StyledSpan, SyntaxHighlighter};
 use crate::layout::{LayoutConfig, LineCache, Metrics, caret_point, col_at_point};
@@ -109,6 +110,22 @@ struct Drag {
     pos: Point,
 }
 
+/// A short text drawn over the editor's own, as jump labels are: the letters it covers do not
+/// show while it does
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    /// The byte offset its left edge is drawn at, less `shift`
+    pub at: usize,
+    pub text: String,
+    /// How far left of `at` it starts, in logical pixels
+    pub shift: f64,
+    /// Its font size, as a share of the editor's
+    pub scale: f32,
+    pub color: Color,
+    /// The byte range of the letters it hides, on `at`'s line
+    pub covers: std::ops::Range<usize>,
+}
+
 /// IME composition text, shown at the primary caret but not yet part of the buffer
 #[derive(Clone, Debug)]
 pub(crate) struct Preedit {
@@ -157,6 +174,11 @@ pub struct CodeEditor {
     reveal_caret: bool,
     /// The host's byte offsets ([`CodeEditor::set_marks`]), moved with every edit
     marks: Vec<usize>,
+    /// Drawn over the text until an edit ([`CodeEditor::set_labels`])
+    pub(crate) labels: Vec<Label>,
+    /// Each label as painted, worked out once for every paint while it shows: at the first
+    /// paint after the labels or the layout settings change
+    pub(crate) label_paint: Vec<crate::paint::LabelPaint>,
 }
 
 impl CodeEditor {
@@ -184,6 +206,8 @@ impl CodeEditor {
             caret_visible: true,
             reveal_caret: false,
             marks: Vec::new(),
+            labels: Vec::new(),
+            label_paint: Vec::new(),
         }
     }
 
@@ -212,6 +236,43 @@ impl CodeEditor {
         for mark in &mut self.marks {
             *mark = (*mark).min(len);
         }
+        self.set_labels(Vec::new());
+    }
+
+    /// Draws `labels` over the text, each hiding the letters it covers, until they are set
+    /// again or an edit moves the text from under them
+    pub fn set_labels(&mut self, labels: Vec<Label>) {
+        self.labels = labels;
+        self.label_paint.clear();
+    }
+
+    /// The labels [`CodeEditor::set_labels`] drew, while they last
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    /// How wide `text` is on one line in the editor's font, in logical pixels
+    pub fn text_width(&mut self, cx: &mut TextContext, text: &str) -> f64 {
+        self.prepare(cx);
+        self.cache.text_layout(cx, text, 1.0, None).full_width() as f64
+    }
+
+    /// The byte range of the lines in view, from the start of the first to the end of the last
+    /// (before its line ending). Lays them out.
+    pub fn visible_range(&mut self, cx: &mut TextContext) -> std::ops::Range<usize> {
+        self.prepare(cx);
+        let lh = self.metrics.line_height;
+        let (first, _) = self.cache.rows().line_at((self.scroll.y / lh) as usize);
+        let mut last = first;
+        for line in first..=self.buffer.last_line() {
+            // Laying a line out may change its height, but not its top
+            if self.line_top(line) - self.scroll.y >= self.size.height && line > first {
+                break;
+            }
+            self.cache.line(cx, &self.buffer, line);
+            last = line;
+        }
+        self.buffer.offset_of_line(first)..self.buffer.line_end_offset(last, true)
     }
 
     /// The offsets [`CodeEditor::set_marks`] kept, each moved by the edits since
@@ -506,6 +567,7 @@ impl CodeEditor {
             wrap_width,
         };
         if self.cache.configure(config, self.buffer.num_lines()) {
+            self.label_paint.clear();
             self.clamp_scroll();
         }
         // Last, as it needs the cache configured.
@@ -721,8 +783,9 @@ impl CodeEditor {
             }
         }
         if !deltas.is_empty() {
-            // Earlier selections refer to offsets in the old text
+            // Earlier selections refer to offsets in the old text, and so do labels
             self.cursor.history_selections.clear();
+            self.set_labels(Vec::new());
             resp.text_changed = true;
         }
     }
