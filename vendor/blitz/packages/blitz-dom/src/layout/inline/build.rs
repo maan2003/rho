@@ -4,10 +4,14 @@ use parley::{
     FontContext, InlineBox, InlineBoxKind, LayoutContext, TreeBuilder, WhiteSpaceCollapse,
 };
 use style::{
-    computed_values::position::T as PositionProperty,
+    computed_values::{direction::T as Direction, position::T as PositionProperty},
+    properties::ComputedValues,
     values::{
         computed::{Display, Float},
-        specified::box_::{DisplayInside, DisplayOutside},
+        specified::{
+            box_::{DisplayInside, DisplayOutside},
+            text::TextOverflowSide,
+        },
     },
 };
 use stylo_taffy::CopyStyleGetters;
@@ -138,6 +142,10 @@ pub(crate) fn build_inline_layout_into(
     }
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    let block_style = nodes[root_node.text_overflow_block()].primary_styles();
+    text_layout.overflow_marker = block_style
+        .as_deref()
+        .and_then(|style| overflow_marker(layout_ctx, font_ctx, scale, &parley_style, style));
     return;
 
     fn build_inline_layout_recursive(
@@ -340,6 +348,51 @@ pub(crate) fn build_inline_layout_into(
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }
             NodeData::Document(_) => unreachable!(),
+        }
+    }
+}
+
+/// The `text-overflow` marker of an inline context whose block container has `style`, laid out in
+/// `parley_style` (the inline root's), or `None` when its lines are clipped at their end without
+/// one. An ellipsis is `…` if the first available font has it, else `...`, as in Blink and Gecko.
+fn overflow_marker(
+    layout_ctx: &mut LayoutContext<TextBrush>,
+    font_ctx: &mut FontContext,
+    scale: f32,
+    parley_style: &parley::TextStyle<'_, '_, TextBrush>,
+    style: &ComputedValues,
+) -> Option<Box<parley::Layout<TextBrush>>> {
+    // Paint cuts only the right end of left-to-right lines so far
+    if style.clone_direction() == Direction::Rtl {
+        return None;
+    }
+    // A single value is the end side; of two, the second is the right
+    let mut lay_out = |text: &str, style: &parley::TextStyle<'_, '_, TextBrush>| {
+        let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, style);
+        builder.push_text(text);
+        let mut layout = builder.build().0;
+        layout.break_all_lines(None);
+        Box::new(layout)
+    };
+    match &style.get_text().text_overflow.second {
+        TextOverflowSide::Clip => None,
+        TextOverflowSide::String(string) => Some(lay_out(string.as_ref(), parley_style)),
+        TextOverflowSide::Ellipsis => {
+            // The first available font is the one that a space is set in. A lone space would
+            // collapse away, so it is kept.
+            let ellipsis = lay_out("…", parley_style);
+            let mut space_style = parley_style.clone();
+            space_style.white_space_collapse = WhiteSpaceCollapse::Preserve;
+            let space = lay_out(" ", &space_style);
+            let font = |layout: &parley::Layout<TextBrush>| {
+                let run = layout.lines().next()?.runs().next()?;
+                let font = run.font();
+                Some((font.data.id(), font.index))
+            };
+            Some(match font(&ellipsis) == font(&space) {
+                true => ellipsis,
+                false => lay_out("...", parley_style),
+            })
         }
     }
 }

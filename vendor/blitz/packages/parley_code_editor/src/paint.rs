@@ -1,5 +1,7 @@
 use anyrender::{AntiAliasing, PaintScene};
+use floem_editor_core::buffer::Buffer;
 use floem_editor_core::buffer::rope_text::RopeText;
+use floem_editor_core::selection::SelRegion;
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use parley::PositionedLayoutItem;
 use peniko::{Color, Fill};
@@ -71,9 +73,10 @@ impl CodeEditor {
             // wide it is, and its colour: a coloured letter's own, as in Zed, else the theme's
             let carets: Vec<(Point, f64, Color)> = regions_on_line
                 .clone()
-                .filter(|r| r.end >= range.start && r.end <= range.end)
-                .map(|region| {
-                    let mut col = region.end - range.start;
+                .map(|region| (region, drawn_caret(&self.buffer, self.caret_shape, region)))
+                .filter(|&(_, at)| at >= range.start && at <= range.end)
+                .map(|(region, at)| {
+                    let mut col = at - range.start;
                     // In composition text, the caret's letter is not in the buffer
                     let mut composing = false;
                     if let Some((preedit_col, p)) = &preedit
@@ -85,11 +88,11 @@ impl CodeEditor {
                     let origin = caret_point(layout, col);
                     let width = match self.caret_shape {
                         CaretShape::Bar => CARET_WIDTH,
-                        CaretShape::Block if composing => self.metrics.char_width,
+                        CaretShape::Block if composing => self.metrics.em_width,
                         CaretShape::Block => {
-                            let next = self.buffer.next_grapheme_offset(region.end, 1, range.end);
+                            let next = self.buffer.next_grapheme_offset(at, 1, range.end);
                             block_width(layout, origin, col, next - range.start)
-                                .unwrap_or(self.metrics.char_width)
+                                .unwrap_or(self.metrics.em_width)
                         }
                     };
                     let colour = spans
@@ -241,6 +244,18 @@ impl CodeEditor {
         let margin = last_visible - first_visible + 1;
         self.cache
             .evict_outside(first_visible.saturating_sub(margin)..last_visible + margin + 1);
+    }
+}
+
+/// Where `region`'s caret is drawn: at its end, but a block caret covers the last letter a
+/// forward selection takes, as a modal editor draws the head of a selection that takes the
+/// letters at both its ends.
+pub(crate) fn drawn_caret(buffer: &Buffer, shape: CaretShape, region: &SelRegion) -> usize {
+    match shape {
+        CaretShape::Block if region.start < region.end => {
+            buffer.prev_grapheme_offset(region.end, 1, region.start)
+        }
+        _ => region.end,
     }
 }
 

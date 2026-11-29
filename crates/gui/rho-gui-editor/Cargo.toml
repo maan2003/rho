@@ -26,10 +26,12 @@ parley_code_editor = { path = "../../../vendor/blitz/packages/parley_code_editor
   "system-fonts",
 ] }
 peniko = "0.6"
+rho-gui-motion.workspace = true
 # The computed style of the editor's element: its font, colour and line
 # height are the page's CSS, read as Blitz reads them.
 style = { version = "0.24.0", package = "stylo" }
 style_traits = { version = "0.24.0", package = "stylo_traits" }
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [

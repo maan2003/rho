@@ -1,0 +1,13 @@
+# rho-gui-motion: where Helix's keys move and what they select, over
+# any text of letters in blocks. The reader moves over a laid-out page
+# with them and the editor over its own text, so both select alike.
+[package]
+edition.workspace = true
+license = "GPL-3.0-or-later"
+name = "rho-gui-motion"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true

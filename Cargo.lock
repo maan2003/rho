@@ -11531,8 +11531,10 @@ dependencies = [
  "parley",
  "parley_code_editor",
  "peniko",
+ "rho-gui-motion",
  "stylo",
  "stylo_traits",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -11555,6 +11557,13 @@ dependencies = [
  "senax-encoder",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "rho-gui-motion"
+version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -11626,6 +11635,7 @@ dependencies = [
  "parley",
  "peniko",
  "rho-gui-frame",
+ "rho-gui-motion",
  "tokio",
 ]
 

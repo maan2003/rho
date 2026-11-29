@@ -1,0 +1,555 @@
+//! Where Helix's keys move and what they select, over any text made of
+//! letters in blocks: the reader's laid-out page, where a block is an
+//! inline root and a letter a drawn grapheme, and the editor's text,
+//! one block of graphemes ([`Letters`] for `str`).
+//!
+//! A selection runs from its anchor through its head, both letters
+//! included, as Helix's does.
+
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
+
+/// Text the keys move over: letters in order, grouped in blocks that a
+/// word never crosses.
+pub trait Letters {
+    /// Where a letter is.
+    type At: Copy + Ord + std::fmt::Debug;
+
+    /// The letter after `at`, into the next block after the last.
+    fn next(&self, at: Self::At) -> Option<Self::At>;
+
+    /// The letter before `at`, into the block before the first.
+    fn previous(&self, at: Self::At) -> Option<Self::At>;
+
+    /// The text of the block `at` is in, and the byte `at` starts at in
+    /// it.
+    fn block(&self, at: Self::At) -> (&str, usize);
+
+    /// Whether `a` and `b` are in one block.
+    fn same_block(&self, a: Self::At, b: Self::At) -> bool;
+
+    /// The letter of `at`'s block that holds its byte `offset`.
+    fn letter(&self, at: Self::At, offset: usize) -> Self::At;
+}
+
+/// The editor's text: one block, a letter a grapheme, each where its
+/// first byte is.
+impl Letters for str {
+    type At = usize;
+
+    fn next(&self, at: usize) -> Option<usize> {
+        let next = letter_end(self, at);
+        (next < self.len()).then_some(next)
+    }
+
+    fn previous(&self, at: usize) -> Option<usize> {
+        GraphemeCursor::new(at, self.len(), true)
+            .prev_boundary(self, 0)
+            .ok()
+            .flatten()
+    }
+
+    fn block(&self, at: usize) -> (&str, usize) {
+        (self, at)
+    }
+
+    fn same_block(&self, _: usize, _: usize) -> bool {
+        true
+    }
+
+    fn letter(&self, _: usize, offset: usize) -> usize {
+        let mut offset = offset.min(self.len().saturating_sub(1));
+        while !self.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let mut cursor = GraphemeCursor::new(offset, self.len(), true);
+        match cursor.is_boundary(self, 0) {
+            Ok(true) => offset,
+            _ => cursor.prev_boundary(self, 0).ok().flatten().unwrap_or(0),
+        }
+    }
+}
+
+/// Where the letter of `text` at `at` ends: the byte after it, or `at`
+/// at the end.
+pub fn letter_end(text: &str, at: usize) -> usize {
+    at + text[at..].graphemes(true).next().map_or(0, str::len)
+}
+
+/// The selection: from `anchor` through `head`, both letters included.
+/// The point is `head`; a selection of one letter is the point alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection<At> {
+    pub anchor: At,
+    pub head: At,
+}
+
+impl<At: Copy + Ord> Selection<At> {
+    pub fn point(at: At) -> Self {
+        Self {
+            anchor: at,
+            head: at,
+        }
+    }
+
+    pub fn start(self) -> At {
+        self.anchor.min(self.head)
+    }
+
+    pub fn end(self) -> At {
+        self.anchor.max(self.head)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Word,
+    Punctuation,
+    Space,
+    /// A hard break: words stop at it and `w`, `e` and `b` step over it,
+    /// as over Helix's line endings.
+    Break,
+}
+
+/// The letter at `at`: the character its text starts with.
+fn letter_char<L: Letters + ?Sized>(text: &L, at: L::At) -> char {
+    let (block, offset) = text.block(at);
+    block[offset..].chars().next().unwrap_or(' ')
+}
+
+fn class<L: Letters + ?Sized>(text: &L, at: L::At, big: bool) -> Class {
+    let c = letter_char(text, at);
+    if c == '\n' {
+        Class::Break
+    } else if c.is_whitespace() {
+        Class::Space
+    } else if big || c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Punctuation
+    }
+}
+
+/// Whether a word ends between `a` and the letter `b` next to it: a new
+/// block starts a new line.
+fn boundary<L: Letters + ?Sized>(text: &L, a: L::At, b: L::At, big: bool) -> bool {
+    !text.same_block(a, b) || class(text, a, big) != class(text, b, big)
+}
+
+/// `w`: from the start of the next word through the space after it.
+pub fn next_word_start<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    big: bool,
+) -> Option<Selection<L::At>> {
+    let next = text.next(at)?;
+    let mut start = if boundary(text, at, next, big) {
+        next
+    } else {
+        at
+    };
+    while class(text, start, big) == Class::Break {
+        start = text.next(start)?;
+    }
+    let mut end = start;
+    while let Some(next) = text
+        .next(end)
+        .filter(|&next| !boundary(text, end, next, big))
+    {
+        end = next;
+    }
+    if class(text, start, big) != Class::Space {
+        while let Some(next) = text
+            .next(end)
+            .filter(|&next| text.same_block(next, end) && class(text, next, big) == Class::Space)
+        {
+            end = next;
+        }
+    }
+    Some(Selection {
+        anchor: start,
+        head: end,
+    })
+}
+
+/// `e`: through the end of the word, skipping the space before it.
+pub fn next_word_end<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    big: bool,
+) -> Option<Selection<L::At>> {
+    let next = text.next(at)?;
+    let mut start = if boundary(text, at, next, big) {
+        next
+    } else {
+        at
+    };
+    while class(text, start, big) == Class::Break {
+        start = text.next(start)?;
+    }
+    let mut end = start;
+    while class(text, end, big) == Class::Space {
+        end = text.next(end)?;
+    }
+    while let Some(next) = text
+        .next(end)
+        .filter(|&next| !boundary(text, end, next, big))
+    {
+        end = next;
+    }
+    Some(Selection {
+        anchor: start,
+        head: end,
+    })
+}
+
+/// `b`: back to the start of the word, skipping the space after it.
+pub fn previous_word_start<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    big: bool,
+) -> Option<Selection<L::At>> {
+    let previous = text.previous(at)?;
+    let mut start = if boundary(text, previous, at, big) {
+        previous
+    } else {
+        at
+    };
+    while class(text, start, big) == Class::Break {
+        start = text.previous(start)?;
+    }
+    let mut end = start;
+    while class(text, end, big) == Class::Space {
+        end = text.previous(end)?;
+    }
+    while let Some(previous) = text
+        .previous(end)
+        .filter(|&previous| !boundary(text, previous, end, big))
+    {
+        end = previous;
+    }
+    Some(Selection {
+        anchor: start,
+        head: end,
+    })
+}
+
+/// The line of text `at` is on, as its first and last letters: a block,
+/// or the part of one between hard breaks. Its break is its last letter.
+pub fn text_line<L: Letters + ?Sized>(text: &L, at: L::At) -> (L::At, L::At) {
+    let (block, offset) = text.block(at);
+    let start = block[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = block[offset..]
+        .find('\n')
+        .map_or(block.len(), |i| offset + i + 1);
+    // `at` is on the line, so a letter of it follows the break before it.
+    let first = match start {
+        0 => text.letter(at, 0),
+        _ => text
+            .next(text.letter(at, start - 1))
+            .filter(|&first| text.same_block(first, at))
+            .unwrap_or(at),
+    };
+    let last = text.letter(at, end.saturating_sub(1));
+    (first.min(last), last)
+}
+
+/// `x`: the line of text the selection is on, or, when it already is
+/// whole lines, those and the next.
+pub fn select_line<L: Letters + ?Sized>(text: &L, selection: Selection<L::At>) -> Selection<L::At> {
+    let (first, _) = text_line(text, selection.start());
+    let (_, last) = text_line(text, selection.end());
+    let whole = selection.start() == first && selection.end() == last;
+    let last = match whole {
+        true => match text.next(last) {
+            Some(next) => text_line(text, next).1,
+            None => last,
+        },
+        false => last,
+    };
+    Selection {
+        anchor: first,
+        head: last,
+    }
+}
+
+/// `gs`: the first letter of the line of text that is not a space.
+pub fn first_letter<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
+    let (mut first, last) = text_line(text, at);
+    while first < last && class(text, first, false) == Class::Space {
+        match text.next(first) {
+            Some(next) => first = next,
+            None => break,
+        }
+    }
+    first
+}
+
+/// `gl`: the last letter of the line of text before its break.
+pub fn line_end<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
+    let (first, last) = text_line(text, at);
+    match letter_char(text, last) == '\n' && last > first {
+        true => text.previous(last).unwrap_or(last),
+        false => last,
+    }
+}
+
+/// Which of `f`, `t`, `F` and `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Find {
+    /// `f`: through the letter.
+    To,
+    /// `t`: up to the letter before it.
+    Till,
+    /// `F`: back to the letter.
+    BackTo,
+    /// `T`: back to the letter after it.
+    BackTill,
+}
+
+/// `f`, `t`, `F`, `T`: from `at` to the next `target` letter (or the one
+/// before), across lines as Helix finds; `None` if there is none. `t` next
+/// to its letter goes on to the next one.
+pub fn find_letter<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    find: Find,
+    target: char,
+) -> Option<Selection<L::At>> {
+    let is_target = |at: L::At| letter_char(text, at) == target;
+    let step = |at: L::At| match find {
+        Find::To | Find::Till => text.next(at),
+        Find::BackTo | Find::BackTill => text.previous(at),
+    };
+    let mut from = step(at)?;
+    if matches!(find, Find::Till | Find::BackTill) && is_target(from) {
+        from = step(from)?;
+    }
+    while !is_target(from) {
+        from = step(from)?;
+    }
+    let head = match find {
+        Find::To | Find::BackTo => from,
+        Find::Till => text.previous(from)?,
+        Find::BackTill => text.next(from)?,
+    };
+    Some(Selection { anchor: at, head })
+}
+
+/// What `mi` and `ma` select around the point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Object {
+    /// `w`, `W`.
+    Word { big: bool },
+    /// `p`: the lines around the point up to a blank one, in its block.
+    Paragraph,
+    /// A pair of brackets, or of quotes when both are the same.
+    Pair { open: char, close: char },
+    /// `m`: the nearest pair of any kind around the point.
+    AnyPair,
+}
+
+impl Object {
+    /// The object a key after `mi` or `ma` names.
+    pub fn of(key: &str) -> Option<Self> {
+        let pair = |open, close| Some(Self::Pair { open, close });
+        match key {
+            "w" => Some(Self::Word { big: false }),
+            "W" => Some(Self::Word { big: true }),
+            "p" => Some(Self::Paragraph),
+            "m" => Some(Self::AnyPair),
+            "(" | ")" | "b" => pair('(', ')'),
+            "[" | "]" | "r" => pair('[', ']'),
+            "{" | "}" | "B" => pair('{', '}'),
+            "<" | ">" => pair('<', '>'),
+            "'" => pair('\'', '\''),
+            "\"" => pair('"', '"'),
+            "`" => pair('`', '`'),
+            _ => None,
+        }
+    }
+}
+
+/// The pairs `mim` and `mam` look for.
+const PAIRS: [(char, char); 7] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('<', '>'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+];
+
+/// `mi` (inside) or `ma` (`around`): the object around `at`, within its
+/// block of text.
+pub fn object<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    object: Object,
+    around: bool,
+) -> Option<Selection<L::At>> {
+    let (block, offset) = text.block(at);
+    match object {
+        Object::Word { big } => Some(word(text, at, big, around)),
+        Object::Paragraph => {
+            let (start, end) = paragraph(block, offset, around);
+            Some(Selection {
+                anchor: text.letter(at, start),
+                head: text.letter(at, end - 1),
+            })
+        }
+        Object::Pair { open, close } => {
+            let (start, end) = pair(block, offset, open, close)?;
+            span(text, at, block, start, end, open.len_utf8(), around)
+        }
+        Object::AnyPair => {
+            let (open, (start, end)) = PAIRS
+                .iter()
+                .filter_map(|&(open, close)| Some((open, pair(block, offset, open, close)?)))
+                .min_by_key(|(_, (start, end))| end - start)?;
+            span(text, at, block, start, end, open.len_utf8(), around)
+        }
+    }
+}
+
+/// The bytes of the paragraph around byte `at` of `text`: its lines, each
+/// with its break, up to a blank line or the end; a blank line's
+/// paragraph is the blank lines around it. `around` takes the blank lines
+/// after it too.
+fn paragraph(text: &str, at: usize, around: bool) -> (usize, usize) {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push(start..start + line.len());
+        start += line.len();
+    }
+    let blank = |line: &std::ops::Range<usize>| text[line.clone()].trim().is_empty();
+    let Some(here) = lines.iter().position(|line| line.contains(&at)) else {
+        return (0, text.len().max(1));
+    };
+    let kind = blank(&lines[here]);
+    let mut first = here;
+    while first > 0 && blank(&lines[first - 1]) == kind {
+        first -= 1;
+    }
+    let mut last = here;
+    while last + 1 < lines.len() && blank(&lines[last + 1]) == kind {
+        last += 1;
+    }
+    if around && !kind {
+        while last + 1 < lines.len() && blank(&lines[last + 1]) {
+            last += 1;
+        }
+    }
+    (lines[first].start, lines[last].end)
+}
+
+/// The letters from the opening byte `start` through the closing byte
+/// `end` of `at`'s `block`, or those between them.
+fn span<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    block: &str,
+    start: usize,
+    end: usize,
+    open: usize,
+    around: bool,
+) -> Option<Selection<L::At>> {
+    let (first, last) = match around {
+        true => (start, end),
+        false if start + open < end => {
+            let last = block[..end].char_indices().next_back()?.0;
+            (start + open, last)
+        }
+        false => return None,
+    };
+    Some(Selection {
+        anchor: text.letter(at, first),
+        head: text.letter(at, last),
+    })
+}
+
+/// Where the pair of `open` and `close` around byte `at` of `text` opens
+/// and closes. Quotes (`open == close`) pair up in order from the start;
+/// brackets nest.
+fn pair(text: &str, at: usize, open: char, close: char) -> Option<(usize, usize)> {
+    if open == close {
+        let quotes: Vec<usize> = text.match_indices(open).map(|(i, _)| i).collect();
+        return quotes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[start, end]| (start, end))
+            .find(|&(start, end)| start <= at && at <= end);
+    }
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, c) in text[..at].char_indices().rev().chain(
+        // The point on the opening bracket is inside its pair.
+        text[at..]
+            .chars()
+            .next()
+            .filter(|&c| c == open)
+            .map(|c| (at, c)),
+    ) {
+        if c == close {
+            depth += 1;
+        } else if c == open {
+            if depth == 0 {
+                start = Some(i);
+                break;
+            }
+            depth -= 1;
+        }
+    }
+    let start = start?;
+    let mut depth = 0usize;
+    for (i, c) in text[start + open.len_utf8()..].char_indices() {
+        let i = start + open.len_utf8() + i;
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                return (i >= at).then_some((start, i));
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+/// `miw`, `maw`: the run of letters of one kind the point is in, and for
+/// `around` the space after it, or else before it.
+fn word<L: Letters + ?Sized>(text: &L, at: L::At, big: bool, around: bool) -> Selection<L::At> {
+    let kind = class(text, at, big);
+    let same = |a: L::At| text.same_block(a, at) && class(text, a, big) == kind;
+    let mut start = at;
+    while let Some(previous) = text.previous(start).filter(|&p| same(p)) {
+        start = previous;
+    }
+    let mut end = at;
+    while let Some(next) = text.next(end).filter(|&n| same(n)) {
+        end = next;
+    }
+    if around && kind != Class::Space {
+        let space = |a: L::At| text.same_block(a, at) && class(text, a, big) == Class::Space;
+        let mut after = end;
+        while let Some(next) = text.next(after).filter(|&n| space(n)) {
+            after = next;
+        }
+        if after != end {
+            end = after;
+        } else {
+            while let Some(previous) = text.previous(start).filter(|&p| space(p)) {
+                start = previous;
+            }
+        }
+    }
+    Selection {
+        anchor: start,
+        head: end,
+    }
+}
+
+#[cfg(test)]
+mod tests;

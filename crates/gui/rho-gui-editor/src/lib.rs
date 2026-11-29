@@ -118,6 +118,8 @@ pub struct TextEditor {
     mounted: Signal<Option<Rc<MountedData>>>,
     /// [`TextEditor::focus`] was asked before the element mounted.
     focus_on_mount: Signal<bool>,
+    /// `v` is on in `NOR`: motions move the head alone.
+    extending: Signal<bool>,
 }
 
 /// The fonts the document is set in, given at the root so an editor's
@@ -144,6 +146,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             height,
             mounted: Signal::new(None),
             focus_on_mount: Signal::new(false),
+            extending: Signal::new(false),
         };
         // What the widget did while it had the keys or the mouse, told
         // here, where signals may be written.
@@ -299,11 +302,29 @@ impl TextEditor {
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
         let core = self.core.read().clone();
-        let (answer, changed) = core.borrow_mut().normal_key(&key.key(), key.modifiers());
+        let mut extending = *self.extending.peek();
+        let (answer, changed) =
+            core.borrow_mut()
+                .normal_key(&key.key(), key.modifiers(), &mut extending);
+        if *self.extending.peek() != extending {
+            self.extending.set(extending);
+        }
         if answer != NormalKey::Passed {
             self.after_change(&core, changed);
         }
         answer
+    }
+
+    /// Whether the next key in `NOR` ends one that waits, such as the
+    /// letter after `f`: the editor's whatever the key is.
+    pub fn waiting(&self) -> bool {
+        self.core.read().borrow().keys.waiting()
+    }
+
+    /// Whether `v` is on, for the frame's `SEL`
+    /// (`Behaviour::selecting`).
+    pub fn extending(&self) -> bool {
+        (self.extending)()
     }
 
     fn after_change(&mut self, core: &Rc<RefCell<Core>>, text: bool) {

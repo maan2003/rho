@@ -100,6 +100,7 @@ pub fn Pending(ScreenProps { address }: ScreenProps) -> Element {
                 }
             })
             .commands(move || commands(mailbox, wanted, id))
+            .selecting(move || editor.extending())
     });
     let shown = shown.read();
     let Some(shown) = shown.as_ref() else {

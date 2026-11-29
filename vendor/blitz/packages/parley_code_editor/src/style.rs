@@ -63,7 +63,7 @@ pub enum CaretShape {
     /// A thin bar before the letter, for writing
     #[default]
     Bar,
-    /// A block over the letter (or a space-wide block at a line end), for a modal editor's
+    /// A block over the letter (or an `m`-wide block at a line end), for a modal editor's
     /// normal mode; the letter shows through in [`Theme::caret_text`]
     Block,
 }
