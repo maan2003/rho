@@ -11,34 +11,59 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   line-height: var(--row);
   font-weight: 400;
 }
-.screen { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-.screen.hidden { display: none; }
-.gone { padding: 14px 26px; color: var(--quiet); }
-.notch { position: absolute; top: 0; left: 50%; margin-left: -105px; width: 210px; height: var(--top-row); background: #000; }
-.status {
+.frame-screen { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+.frame-screen.frame-hidden { display: none; }
+.frame-gone { padding: 14px 26px; color: var(--quiet); }
+.frame-notch { position: absolute; top: 0; left: 50%; margin-left: -105px; width: 210px; height: var(--top-row); background: #000; }
+.frame-status {
   position: absolute; top: 0; right: 0; left: calc(50% + 105px);
   height: var(--top-row); line-height: var(--top-row);
   display: flex; justify-content: flex-end; gap: 12px; padding: 0 12px;
   font-size: 14.5px; color: var(--quiet);
 }
-.status .lost { color: var(--lost); }
-.status .lamp { color: var(--attention); }
-.status .echo { color: var(--answer); margin-right: auto; }
-.status .mode.ins { color: var(--keys-in-motion); font-weight: 700; }
-.dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
+.frame-status .frame-lost { color: var(--lost); }
+.frame-status .frame-lamp { color: var(--attention); }
+.frame-status .frame-echo {
+  color: var(--answer); margin-right: auto;
+  /* One line, cut short, as rho-gui's: a long echo never wraps over the screen. */
+  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.frame-status .frame-mode.frame-ins { color: var(--keys-in-motion); font-weight: 700; }
+.frame-dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
 /* The prompt as rho-gui draws it: a strip near the top, the line with
-   its count, then the answers a row each. */
-.prompt {
-  position: absolute; top: 92px; left: 50%; width: 850px; max-width: calc(100% - 48px);
+   its count, then the answers a row each. It is 104 characters of the
+   window's font wide, and 24 px in from the window's edges when the
+   window is narrower (rho-window's PROMPT_MAX_CH). Every class the frame
+   draws is `frame-`, so no screen's rules reach it. */
+.frame-prompt {
+  position: absolute; top: 92px; left: 50%; width: 104ch; max-width: calc(100% - 48px);
+  /* The room a row's words have, inside its insets, which `Places`'
+     columns take their share of. */
+  --room: calc(min(104ch, 100vw - 48px) - 18px);
   transform: translateX(-50%);
   background: var(--command-strip); border: 1px solid var(--seam);
 }
-.prompt .line { display: flex; height: 36px; line-height: 36px; padding: 0 8px; color: var(--title); }
-.prompt .question { color: var(--reading-text); margin-right: 0.5ch; }
-.prompt .caret { display: inline-block; width: 2px; height: 18px; margin-top: 9px; background: var(--keys-in-motion); }
-.prompt .count { margin-left: auto; color: var(--quiet); }
-.prompt .answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
-.prompt .answer.chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
-.prompt .answer .text { color: var(--title); }
-.prompt .answer .word { color: var(--quiet); margin-left: 1ch; }
-.prompt .answer .keys { color: var(--quiet); margin-left: auto; }
+.frame-prompt .frame-line { display: flex; height: 36px; line-height: 36px; padding: 0 8px; color: var(--title); }
+.frame-prompt .frame-question { color: var(--reading-text); margin-right: 0.5ch; }
+.frame-prompt .frame-caret { display: inline-block; width: 2px; height: 18px; margin-top: 9px; background: var(--keys-in-motion); }
+.frame-prompt .frame-count { margin-left: auto; color: var(--quiet); }
+.frame-prompt .frame-answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
+.frame-prompt .frame-answer.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+.frame-prompt .frame-answer .frame-text { color: var(--title); }
+.frame-prompt .frame-answer .frame-given { color: var(--terminal-green); margin-left: 1ch; max-width: 320px; overflow: hidden; flex: none; }
+.frame-prompt .frame-answer .frame-word { color: var(--quiet); margin-left: 1ch; }
+.frame-prompt .frame-answer .frame-keys { color: var(--quiet); margin-left: auto; }
+.frame-prompt .frame-mark { color: var(--marked); }
+/* `Places`: a grid whose rows each lie on a background cell across it.
+   The name takes what the detail (at most 40% of the room) and the word
+   (at most 25%) leave; two spaces of air between the columns. */
+.frame-prompt .frame-places { display: grid; column-gap: 0.55em; white-space: nowrap; }
+.frame-prompt .frame-places .frame-back { border-left: 2px solid transparent; }
+.frame-prompt .frame-places .frame-back.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+.frame-prompt .frame-places > div:not(.frame-back) { line-height: var(--row); overflow: hidden; text-overflow: ellipsis; }
+.frame-prompt .frame-places .frame-text { min-width: 0; padding-left: 10px; color: var(--title); }
+.frame-prompt .frame-places .frame-detail { max-width: calc(var(--room) * 0.4); color: var(--quiet); }
+.frame-prompt .frame-places .frame-detail.frame-waits { color: var(--attention); }
+.frame-prompt .frame-places .frame-word { max-width: calc(var(--room) * 0.25); color: var(--quiet); }
+.frame-prompt .frame-places .frame-keys { justify-self: end; padding-right: 8px; color: var(--quiet); }
+.frame-prompt .frame-places .frame-found-line { padding-left: 18px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }

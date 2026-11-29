@@ -119,6 +119,7 @@ fn row(id: String, word: String) -> Answer {
         word,
         keys: String::new(),
         key: id,
+        ..Default::default()
     }
 }
 

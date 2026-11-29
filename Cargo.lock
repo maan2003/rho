@@ -14964,6 +14964,7 @@ dependencies = [
  "rho-dealer",
  "rho-frame",
  "rho-notes",
+ "rho-places",
  "rho-rpc",
  "rho-transcript",
  "rho-window",
@@ -15227,7 +15228,6 @@ dependencies = [
  "assets",
  "bytes",
  "collections",
- "criterion",
  "editor",
  "futures",
  "gpui",
@@ -15244,13 +15244,13 @@ dependencies = [
  "rho-dealer",
  "rho-journal",
  "rho-ledger",
+ "rho-places",
  "rho-rpc",
  "rho-transcript",
  "rho-window",
  "semver",
  "senax-encoder",
  "settings",
- "sum_tree",
  "text",
  "theme",
  "theme_settings",
@@ -15451,6 +15451,7 @@ dependencies = [
  "rho-db",
  "rho-dealer",
  "rho-ledger",
+ "rho-places",
  "rho-rpc",
  "senax-encoder",
  "tokio",
@@ -15711,6 +15712,18 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
+]
+
+[[package]]
+name = "rho-places"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "jiff",
+ "memchr",
+ "rho-agent-types",
+ "rho-dealer",
+ "sum_tree",
 ]
 
 [[package]]

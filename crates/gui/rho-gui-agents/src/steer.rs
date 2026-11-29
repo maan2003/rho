@@ -239,6 +239,7 @@ pub(crate) fn choose(
                         text: label,
                         word: choice.about,
                         key: agent.encoded(),
+                        ..Default::default()
                     },
                 )
             })
@@ -585,6 +586,7 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
                     text: runtime.clone(),
                     word: String::new(),
                     key: runtime.clone(),
+                    ..Default::default()
                 })
                 .collect()
         },
@@ -615,6 +617,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
                     count => format!("{count} agents"),
                 },
                 key: WHOLE.to_owned(),
+                ..Default::default()
             },
         )];
         choices.extend(agents.into_iter().map(|agent| {
@@ -626,6 +629,7 @@ fn filter(frame: Frame, model: Model, lead: AgentId) {
                     text: choice.label,
                     word: choice.about,
                     key: agent.encoded(),
+                    ..Default::default()
                 },
             )
         }));
