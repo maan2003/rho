@@ -168,3 +168,124 @@ fn surround_keys_name_a_pair_by_either_letter_or_pair_with_themselves() {
     assert_eq!(surrounding(text, 0, '('), None);
     assert_eq!(surrounding("é*x*", 3, '*'), Some((2..3, 4..5)));
 }
+
+/// The text `object` selects around byte `at`.
+fn took<'a>(text: &'a str, at: usize, key: &str, around: bool) -> Option<&'a str> {
+    let selection = object(text, at, Object::of(key).expect("an object"), around)?;
+    Some(&text[selection.start()..letter_end(text, selection.end())])
+}
+
+#[test]
+fn q_is_the_nearest_quotes_around_or_else_the_next_on_the_line() {
+    let text = "say \"it is `x` here\" then 'b'\n'c'";
+    let at = |s: &str| text.find(s).unwrap();
+    assert_eq!(
+        took(text, at("x"), "q", false),
+        Some("x"),
+        "backticks inside doubles"
+    );
+    assert_eq!(took(text, at("is"), "q", true), Some("\"it is `x` here\""));
+    assert_eq!(
+        took(text, 0, "q", false),
+        Some("it is `x` here"),
+        "the next on the line"
+    );
+    assert_eq!(took(text, at("b"), "q", false), Some("b"));
+    assert_eq!(
+        took(text, at("then"), "q", false),
+        Some("b"),
+        "the next after"
+    );
+    assert_eq!(took("a 'b\n'c'", 0, "q", false), None, "not past the line");
+}
+
+#[test]
+fn i_takes_the_lines_indented_as_far_and_a_and_capital_i_the_edges() {
+    let text = "fn x {\n    a\n\n        b\n    c\n}\nz";
+    let at = text.find('b').unwrap();
+    assert_eq!(took(text, at, "i", false), Some("        b"), "only as far");
+    let at = text.find('a').unwrap();
+    assert_eq!(
+        took(text, at, "i", false),
+        Some("    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "I", false),
+        Some("    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "i", true),
+        Some("fn x {\n    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "I", true),
+        Some("fn x {\n    a\n\n        b\n    c\n}")
+    );
+}
+
+#[test]
+fn e_is_all_the_text() {
+    assert_eq!(took("ab\ncd", 4, "e", false), Some("ab\ncd"));
+    assert_eq!(took("ab\ncd", 0, "e", true), Some("ab\ncd"));
+}
+
+#[test]
+fn s_is_the_sentence_up_to_its_stop_and_a_takes_the_spaces_after() {
+    let text = "One two. Three (four.) Five?";
+    let at = text.find("two").unwrap();
+    assert_eq!(took(text, at, "s", false), Some("One two."));
+    assert_eq!(took(text, at, "s", true), Some("One two. "));
+    let at = text.find("four").unwrap();
+    assert_eq!(
+        took(text, at, "s", false),
+        Some("Three (four.)"),
+        "with its bracket"
+    );
+    let at = text.find("Five").unwrap();
+    assert_eq!(took(text, at, "s", false), Some("Five?"));
+    assert_eq!(
+        took(text, at, "s", true),
+        Some(" Five?"),
+        "the spaces before at the end"
+    );
+    // A stop without a space after ends nothing; a blank line does.
+    assert_eq!(took("a.b c", 0, "s", false), Some("a.b c"));
+    assert_eq!(took("a b\n\nc", 0, "s", false), Some("a b"));
+}
+
+#[test]
+fn a_is_the_argument_between_commas_and_around_takes_one_comma() {
+    let text = "f(one, g(2, 3), \"x,y\")";
+    let at = text.find("one").unwrap();
+    assert_eq!(took(text, at, "a", false), Some("one"));
+    assert_eq!(
+        took(text, at, "a", true),
+        Some("one, "),
+        "the first: the comma after"
+    );
+    let at = text.find('g').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("g(2, 3)"),
+        "commas in brackets"
+    );
+    assert_eq!(
+        took(text, at, "a", true),
+        Some(", g(2, 3)"),
+        "the comma before"
+    );
+    let at = text.find('3').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("3"),
+        "the nearest brackets"
+    );
+    let at = text.find('y').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("\"x,y\""),
+        "commas in quotes"
+    );
+    assert_eq!(took("f()", 1, "a", false), None, "no argument");
+    assert_eq!(took("a, b", 0, "a", false), None, "no brackets");
+}

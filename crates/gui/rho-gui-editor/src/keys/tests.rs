@@ -978,3 +978,16 @@ fn a_count_past_the_edge_stops_on_the_edge_line() {
     nor.press("k");
     assert_eq!(nor.selected(), (7, 7));
 }
+
+#[test]
+fn the_new_objects_select_after_mi_and_ma() {
+    let mut nor = nor("f(one, two)").at(8, 8);
+    nor.press("mia");
+    assert_eq!(nor.selected(), (7, 9));
+    nor.press("maa");
+    assert_eq!(nor.selected(), (5, 9), "with the comma before");
+    let mut nor = self::nor("ab\ncd").at(4, 4);
+    nor.press("mie");
+    nor.press("d");
+    assert_eq!(nor.text(), "");
+}
