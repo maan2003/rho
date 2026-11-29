@@ -5,6 +5,7 @@
 //! thread, so it neither needs nor waits on the window's. When input comes
 //! back it also says how long the user was away, for the window to come
 //! back on the desk after a cold return ([`rho_gui_frame::Frame::returned`]).
+//! Away also begins when the window loses the keyboard ([`Away`]).
 
 use std::time::{Duration, Instant};
 
@@ -110,3 +111,64 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Idle {
 
 delegate_noop!(Idle: ignore wl_seat::WlSeat);
 delegate_noop!(Idle: ExtIdleNotifierV1);
+
+/// Since when the window has been without the keyboard
+/// (`desk.a cold return opens the desk`: away begins when the window loses
+/// the keyboard or the device goes idle).
+#[derive(Default)]
+pub struct Away {
+    unfocused: Option<Instant>,
+}
+
+impl Away {
+    /// The window got (`true`) or lost the keyboard at `now`. Once it is
+    /// back, how long it was without it.
+    pub fn focused(&mut self, focused: bool, now: Instant) -> Option<Duration> {
+        if focused {
+            return self.unfocused.take().map(|since| now - since);
+        }
+        self.unfocused.get_or_insert(now);
+        None
+    }
+
+    /// The device is back from `away` idle. The window comes back with it
+    /// only while it has the keyboard; else its own return says how long.
+    pub fn resumed(&self, away: Duration) -> Option<Duration> {
+        self.unfocused.is_none().then_some(away)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn away_runs_from_the_first_loss_of_the_keyboard_to_its_return() {
+        let start = Instant::now();
+        let mut away = Away::default();
+        assert_eq!(
+            away.focused(true, start),
+            None,
+            "the first focus is no return"
+        );
+        assert_eq!(away.focused(false, start + MINUTE), None);
+        assert_eq!(away.focused(false, start + 2 * MINUTE), None);
+        assert_eq!(
+            away.focused(true, start + 12 * MINUTE),
+            Some(11 * MINUTE),
+            "from the first loss"
+        );
+        assert_eq!(away.focused(true, start + 13 * MINUTE), None, "back once");
+    }
+
+    #[test]
+    fn the_device_returns_the_window_only_while_it_has_the_keyboard() {
+        let start = Instant::now();
+        let mut away = Away::default();
+        assert_eq!(away.resumed(11 * MINUTE), Some(11 * MINUTE));
+        away.focused(false, start);
+        assert_eq!(away.resumed(11 * MINUTE), None);
+    }
+}
