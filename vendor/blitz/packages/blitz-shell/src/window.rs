@@ -491,6 +491,7 @@ impl<Rend: ShellRenderer> View<Rend> {
         let resolved = observer.map(|_| Instant::now());
 
         let mut inner = self.doc.inner_mut();
+        let resolve = inner.take_resolve_timing();
 
         // Unregister resources (e.g. textures) from dropped custom widget nodes
         #[cfg(feature = "custom-widget")]
@@ -530,6 +531,7 @@ impl<Rend: ShellRenderer> View<Rend> {
                 requested: self.frame_requested.take(),
                 start,
                 resolved,
+                resolve,
                 end: Instant::now(),
                 painted: !is_blocked && is_visible,
             });
