@@ -41,7 +41,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
-use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
+use rho_gui_frame::{Frame, Keyed, Prompt, use_frame, use_here, use_shown_effect};
 
 /// The selection, and every `/` match: `design.search match`, under the
 /// text's own colour.
@@ -297,6 +297,9 @@ struct State {
     redraw_queued: bool,
     /// An [`Act::Hold`] waits in the queue.
     hold_queued: bool,
+    /// A redraw or a hold was asked for while the screen was hidden: both
+    /// are done as it comes back into view.
+    behind: bool,
     /// The region every act waits for ([`Reader::await_region`]).
     awaited: Option<String>,
     /// The region at the top of the window as last scrolled, and how far
@@ -329,6 +332,7 @@ pub struct Reader {
 /// quotes; without it `>` is not the reader's.
 pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
+    let here = use_here();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();
@@ -349,6 +353,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 sets: Sets::new(),
                 redraw_queued: false,
                 hold_queued: false,
+                behind: false,
                 awaited: None,
                 held: None,
             }))),
@@ -363,6 +368,12 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
         spawn(async move {
             while let Some(act) = queue.next().await {
+                // A hidden screen is not drawn: what follows its layout is
+                // done as it comes back into view.
+                if !act.moves() && !here.shown() {
+                    reader.set_aside(&act);
+                    continue;
+                }
                 // A screen just made or brought back into view is laid out
                 // on the next frame: its regions have no text until then.
                 for _ in 0..LAYOUT_WAITS {
@@ -387,6 +398,14 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
         });
         reader
     });
+    use_shown_effect(move || {
+        let behind = std::mem::take(&mut reader.state.read().borrow_mut().behind);
+        if behind {
+            // Scrolled first, so the matches lit are those in the window.
+            reader.hold();
+            reader.redraw();
+        }
+    });
     // The page keeps no highlight of a reader that is gone.
     use_drop(move || {
         if let Some(handle) = reader.handle() {
@@ -408,11 +427,20 @@ impl Reader {
     }
 
     /// How far the scroller is scrolled, from its `onscroll`, for
-    /// [`Reader::left`].
+    /// [`Reader::left`]; a search lights the matches it brings in.
     pub fn scrolled(&self, top: f64) {
-        self.state.read().borrow_mut().scrolled = top;
+        let searching = {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            state.scrolled = top;
+            state.search.is_some()
+        };
         self.note_top(top);
         self.queue(Act::Note);
+        // The matches it scrolled to are lit.
+        if searching {
+            self.redraw();
+        }
     }
 
     /// Keeps the region at the top of the window where it is as regions
@@ -738,6 +766,22 @@ impl Reader {
         self.send(act, inside)
     }
 
+    /// Leaves `act`, which follows the layout, until the screen is shown
+    /// again ([`State::behind`]).
+    fn set_aside(&self, act: &Act) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        match act {
+            Act::Redraw => state.redraw_queued = false,
+            Act::Hold => state.hold_queued = false,
+            _ => {}
+        }
+        // A hidden scroller noted nothing a hold needs.
+        if *act != Act::Note {
+            state.behind = true;
+        }
+    }
+
     /// Queues `act`, to be acted on once the window is done with the key.
     fn queue(&self, act: Act) {
         if act.moves() {
@@ -805,13 +849,7 @@ impl Reader {
         self.frame.ask(
             Prompt::new(
                 question,
-                move |line| {
-                    reader.queue(Act::Search {
-                        query: line.to_owned(),
-                        backward,
-                    });
-                    Vec::new()
-                },
+                |_| Vec::new(),
                 move |_, line, _| {
                     reader.queue(Act::Search {
                         query: line,
@@ -820,6 +858,12 @@ impl Reader {
                     reader.queue(Act::Commit);
                 },
             )
+            .on_typed(move |_, line| {
+                reader.queue(Act::Search {
+                    query: line.to_owned(),
+                    backward,
+                })
+            })
             .on_cancel(move |_| reader.queue(Act::Restore { kept: false })),
         );
     }
@@ -951,11 +995,15 @@ impl Reader {
                 head: find(&page, &kept.head)?,
             })
         });
-        let mut found = state
-            .search
-            .as_ref()
-            .map(|(query, _)| motion::find(&page, query))
-            .unwrap_or_default();
+        // A search finds its own.
+        let mut found = match act {
+            Act::Search { .. } | Act::SearchSelection => Vec::new(),
+            _ => state
+                .search
+                .as_ref()
+                .map(|(query, _)| motion::find(&page, query))
+                .unwrap_or_default(),
+        };
         let extending = *self.extending.peek();
         let moved = |to: Selection| match extending {
             true => Selection {
@@ -1212,7 +1260,11 @@ impl Reader {
             let mut signal = self.point;
             signal.set(point);
         }
-        let lights = lights(&doc, &page, shown, &found);
+        // The window and a window's height above and below it.
+        let window = scroller
+            .and_then(|scroller| doc.get_client_bounding_rect(scroller))
+            .map(|view| (view.y - view.height, view.y + 2.0 * view.height));
+        let lights = lights(&doc, &page, shown, &found, window);
         let head_line = next.map(|selection| {
             let head = selection.head;
             page.line_box((head.root, page.place(head).0))
@@ -1407,8 +1459,30 @@ fn lights(
     page: &Page,
     selection: Option<Selection>,
     found: &[Selection],
+    window: Option<(f64, f64)>,
 ) -> Lights {
     let background = oklch(MATCH);
+    // Only the matches in roots near the window, from `window`'s top to
+    // its bottom: lighting a match lays out its root, and a page may hold
+    // thousands. A scroll lights what it brings in ([`Reader::scrolled`]).
+    let near = |root: usize| {
+        window.is_none_or(|(top, bottom)| {
+            doc.get_client_bounding_rect(page.roots[root].node)
+                .is_some_and(|rect| rect.y < bottom && rect.y + rect.height > top)
+        })
+    };
+    let mut asked: Option<(usize, bool)> = None;
+    let mut in_view = |found: &&Selection| {
+        let root = found.anchor.root;
+        match asked {
+            Some((asked, near)) if asked == root => near,
+            _ => {
+                let is_near = near(root);
+                asked = Some((root, is_near));
+                is_near
+            }
+        }
+    };
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
             .into_iter()
@@ -1420,7 +1494,7 @@ fn lights(
             })
             .collect::<Vec<_>>()
     };
-    let found = found.iter().flat_map(lit).collect();
+    let found = found.iter().filter(&mut in_view).flat_map(lit).collect();
     let mut selected = Vec::new();
     if let Some(selection) = selection {
         if selection.anchor != selection.head {

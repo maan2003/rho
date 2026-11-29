@@ -72,7 +72,7 @@ pub fn paint_scene(
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
-    // TODO: Take widget and sub-document visibility into account
+    // TODO: Take sub-document visibility into account
     #[allow(unused_mut)]
     let mut custom_widget_scenes: CustomWidgetSceneMap = HashMap::new();
     #[cfg(feature = "custom-widget")]
@@ -132,6 +132,7 @@ fn process_custom_widget_node(
     scale: f64,
 ) -> Option<Scene> {
     use blitz_dom::node::{CustomWidgetStatus, ProxyRenderContext};
+    use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
     use text::{Backdrop, GlyphInk};
 
     let ink = GlyphInk::new(doc, node_id, Backdrop::Ancestors);
@@ -144,6 +145,12 @@ fn process_custom_widget_node(
     }
 
     let style = (*node.stylo_element_data().primary_styles()?).clone();
+    // The painter draws nothing of an element that is not visible, so a widget
+    // under `visibility: hidden` keeps its layout but is not painted, as one
+    // under `display: none` is not.
+    if style.get_inherited_box().visibility != Visibility::Visible {
+        return None;
+    }
     let element = node.data.downcast_element_mut()?;
     let widget_data = element.custom_widget_data_mut()?;
 

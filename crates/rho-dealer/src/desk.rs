@@ -56,7 +56,7 @@ impl DeskRow {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeskRows {
     /// Every card in the hand.
     pub wait_count: usize,
@@ -67,7 +67,7 @@ pub struct DeskRows {
 
 /// What the rows leave out: `and 4 more · tide · reef`, opening the
 /// first card left out.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitingOverflow {
     pub first: Address,
     pub words: String,

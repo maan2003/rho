@@ -31,7 +31,7 @@ use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Address, Answer, Behaviour, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, Shape, use_frame,
-    use_here, use_screen,
+    use_here, use_screen, use_shown_memo,
 };
 
 use crate::projects::{Created, NEW_PROJECT, NewProject, ask_project, new_project_address};
@@ -682,7 +682,7 @@ pub fn Idea(_: ScreenProps) -> Element {
     });
     // A choice made in a prompt, a refused idea taken back or a send
     // changes the idea: the lines say it.
-    let idea = use_memo(move || mailbox.read().idea().clone());
+    let idea = use_shown_memo(move || mailbox.read().idea().clone());
     use_effect(move || {
         let idea = idea();
         for (editor, text) in [
@@ -697,7 +697,7 @@ pub fn Idea(_: ScreenProps) -> Element {
     });
     // The hints are the project's mode and runtime: placeholders that
     // follow the `to:` line until the user writes on a line.
-    let project = use_memo(move || resolved(&mailbox.read()));
+    let project = use_shown_memo(move || resolved(&mailbox.read()));
     // A choice made in a prompt hands the keys to a line, typing.
     use_effect(move || {
         let Some(wanted_line) = *wanted.0.read() else {

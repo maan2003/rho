@@ -9,6 +9,7 @@
 //! d`, `m`, `s`) is a fact said there; `space u` takes the last back.
 
 mod chart;
+mod claimed;
 mod deal;
 mod desk;
 mod focus;
@@ -17,4 +18,4 @@ mod spell;
 mod system;
 
 pub use spell::SPELLINGS;
-pub use system::make;
+pub use system::{Ranked, Woke, make};

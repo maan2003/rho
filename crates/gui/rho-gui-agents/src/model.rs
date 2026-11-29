@@ -11,12 +11,13 @@ use rho_agent_hosts::git::GitStreams;
 use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId};
+use rho_agents_client::AgentMap;
 use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
 use rho_agents_client::quota::Quotas;
 use rho_agents_client::remote::AgentsLink;
+use rho_agents_client::runtimes::{Heard, Runtimes};
 use rho_agents_client::state::UiAgentState;
 use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
-use rho_agents_client::{AgentMap, Heard};
 use rho_chat::git::GitAsks;
 
 /// What the agents system keeps beside the directory.
@@ -63,6 +64,9 @@ pub struct Model {
     /// Each host's account and quota, as its session last said; the
     /// desk's usage chart reads it.
     pub quotas: Signal<Quotas>,
+    /// What each agent's runtime was last heard doing: apart from the
+    /// directory, as it changes on every step an agent takes.
+    pub runtimes: Signal<Runtimes>,
 }
 
 impl Model {
@@ -82,6 +86,7 @@ impl Model {
             map: Signal::new(AgentMap::default()),
             asks: Signal::new(GitAsks::new(streams)),
             quotas: Signal::new(Quotas::default()),
+            runtimes: Signal::new(Runtimes::default()),
         };
         spawn(async move {
             while let Some(ModelEvent { host, msg }) = events.next().await {
@@ -128,14 +133,16 @@ impl Model {
         let mut quotas = self.quotas;
         quotas.write().forget(host);
         let departed = map.write().detach_host(host);
-        for agent in departed {
-            agents.transcripts.forget(agent);
+        for agent in &departed {
+            agents.transcripts.forget(*agent);
         }
+        let mut runtimes = self.runtimes;
+        runtimes.write().forget(departed);
     }
 
     /// One thing the model thread heard from a host.
     fn heard(&self, host: HostId, msg: ModelMsg) {
-        let (mut agents, mut map) = (self.agents, self.map);
+        let (mut agents, mut map, mut runtimes) = (self.agents, self.map, self.runtimes);
         match msg {
             ModelMsg::Loaded { agents: loaded, .. } => {
                 let mut agents = agents.write();
@@ -143,7 +150,7 @@ impl Model {
                 for agent in map.host_agents(host) {
                     agents.transcripts.forget(agent);
                 }
-                map.reset_host(host);
+                runtimes.write().forget(map.reset_host(host));
                 map.restore(loaded);
                 agents.refresh(&map);
             }
@@ -160,6 +167,7 @@ impl Model {
                 }
                 map.write().forget_agents(&gone);
                 agents.refresh(&map.peek());
+                runtimes.write().forget(gone);
             }
             ModelMsg::Listed => map.write().set_listed(host),
             ModelMsg::Rows { agent_id, rows } => {
@@ -170,9 +178,25 @@ impl Model {
                         .apply(agent_id, TranscriptFrame::Folded(delta));
                 }
             }
+            ModelMsg::Opened {
+                agent_id,
+                fold,
+                reading,
+            } => {
+                let mut agents = agents.write();
+                if agents.transcripts.seed(agent_id, fold, reading).is_none() {
+                    return;
+                }
+                if let Some(heard) = runtimes.peek().get(agent_id) {
+                    agents
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Runtime(heard.state.clone()));
+                }
+            }
             ModelMsg::Read {
                 agent_id,
                 inspection,
+                fold,
             } => {
                 let mut agents = agents.write();
                 if let Some(mail) = inspection {
@@ -182,11 +206,9 @@ impl Model {
                         }
                     }
                 }
-                if !agents.transcripts.is_open(&agent_id) {
-                    return;
-                }
-                let rows = agents.client.read_transcript(agent_id);
-                if let Some(state) = agents.transcripts.reread(agent_id, &rows) {
+                if let Some(fold) = fold
+                    && let Some(state) = agents.transcripts.reread(agent_id, fold)
+                {
                     agents
                         .transcripts
                         .apply(agent_id, TranscriptFrame::Fold(state));
@@ -197,15 +219,17 @@ impl Model {
                 state,
                 since,
             } => {
-                {
-                    let mut agents = agents.write();
-                    if agents.transcripts.state(&agent_id).is_some() {
-                        agents
-                            .transcripts
-                            .apply(agent_id, TranscriptFrame::Runtime(state.clone()));
-                    }
+                if agents.peek().transcripts.state(&agent_id).is_some() {
+                    agents
+                        .write()
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Runtime(state.clone()));
                 }
-                map.write().set_runtime(agent_id, Heard { state, since });
+                let heard = Heard { state, since };
+                // Most of what a runtime says it said before.
+                if runtimes.peek().get(agent_id) != Some(&heard) {
+                    runtimes.write().set(agent_id, heard);
+                }
             }
             ModelMsg::Live { agent_id, live } => {
                 agents
@@ -317,10 +341,7 @@ impl Agents {
             let Some((lead, agents)) = map.scope_agents(scope) else {
                 continue;
             };
-            for agent in &agents {
-                self.seed(*agent, map);
-                open.insert(*agent);
-            }
+            open.extend(agents.iter().copied());
             self.transcripts.show(scope, lead, agents);
         }
         self.client.follow(open.clone());
@@ -357,24 +378,13 @@ impl Agents {
         }
     }
 
-    /// An agent's transcript from the copy, with what its runtime was
-    /// last heard doing. One already open is left as it is.
-    fn seed(&mut self, agent: AgentId, map: &AgentMap) {
-        if self.transcripts.is_open(&agent) || map.agent_workset(agent).is_none() {
-            return;
-        }
-        let rows = self.client.read_transcript(agent);
-        if self.transcripts.seed(agent, &rows).is_none() {
-            return;
-        }
-        if let Some(heard) = map.agent_facts(agent).runtime {
-            self.transcripts
-                .apply(agent, TranscriptFrame::Runtime(heard.state));
-        }
-    }
-
     /// What the screen of `scope` draws, once a screen shows it.
     pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
         self.transcripts.view(scope)
+    }
+
+    /// Whether the agents of `scope` are read to their logs' ends.
+    pub fn read_through(&self, scope: &Scope) -> bool {
+        self.transcripts.read_through(scope)
     }
 }

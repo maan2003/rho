@@ -19,7 +19,13 @@ fn nor(text: &str) -> Nor {
 fn nor_of(text: &str, height: Height) -> Nor {
     let (changes, _) = futures::channel::mpsc::unbounded();
     let shell = std::sync::Arc::new(Clipboard::default());
-    let mut core = Core::new(&Options::new(text, height), Some(shell), None, changes);
+    let mut core = Core::new(
+        &Options::new(text, height),
+        Some(shell),
+        None,
+        rho_gui_frame::NextKey::default(),
+        changes,
+    );
     core.editor.set_size(Size::new(400.0, 400.0));
     core.select_letters(0, 0);
     Nor {
@@ -48,7 +54,8 @@ impl Nor {
         self
     }
 
-    /// Presses each key of `keys`: a letter, or `<esc>`, `<ret>`,
+    /// Presses each key of `keys`: a letter, or `<esc>`, `<ret>`, `<bs>`,
+    /// `<ins>`,
     /// `<A-x>` (alt) and `<C-x>` (ctrl). Returns the last answer.
     fn press(&mut self, keys: &str) -> NormalKey {
         let mut answer = NormalKey::Passed;
@@ -61,6 +68,8 @@ impl Nor {
                     let (key, mods) = match name {
                         "esc" => (Key::Named(NamedKey::Escape), Modifiers::empty()),
                         "ret" => (Key::Named(NamedKey::Enter), Modifiers::empty()),
+                        "bs" => (Key::Named(NamedKey::Backspace), Modifiers::empty()),
+                        "ins" => (Key::Named(NamedKey::Insert), Modifiers::empty()),
                         _ => {
                             let (mods, letter) = name.split_at(2);
                             let mods = match mods {
@@ -261,14 +270,7 @@ fn g_keys_go_along_the_line_and_to_its_ends() {
 /// `ctrl-<letter>` typed while writing.
 fn ctrl(nor: &mut Nor, letter: &str) {
     nor.core
-        .input(EditorInput::Key(parley_code_editor::KeyInput {
-            key: parley_code_editor::Key::Character(letter.into()),
-            mods: parley_code_editor::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
-            text: Some(letter.into()),
-        }));
+        .write_key(&Key::Character(letter.into()), Modifiers::CONTROL);
 }
 
 #[test]
@@ -484,6 +486,7 @@ fn read_only_text_moves_and_copies_but_takes_no_edit() {
         &Options::new("ab\ncd", Height::Content).read_only(),
         None,
         None,
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     let mut nor = Nor {
@@ -680,6 +683,50 @@ fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
 }
 
 #[test]
+fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
+    let (changes, mut changed) = futures::channel::mpsc::unbounded();
+    let shell = std::sync::Arc::new(Clipboard::default());
+    let core = Core::new(
+        &Options::new("ab", Height::Content),
+        Some(shell),
+        None,
+        rho_gui_frame::NextKey::default(),
+        changes,
+    );
+    let mut nor = Nor {
+        core,
+        extending: false,
+    };
+    let said = |changed: &mut futures::channel::mpsc::UnboundedReceiver<crate::widget::Change>| {
+        std::iter::from_fn(|| changed.try_recv().ok())
+            .filter_map(|change| change.asks)
+            .collect::<Vec<_>>()
+    };
+    nor.press("p");
+    let request = nor.core.keys.awaits_paste();
+    let empty = |request| BlitzPasteEvent {
+        text: None,
+        request,
+    };
+    said(&mut changed);
+    nor.core.paste(&empty(Some(ClipboardRequest::next())));
+    assert_eq!(
+        said(&mut changed),
+        [],
+        "an answer to another key says nothing"
+    );
+    nor.core.paste(&empty(request));
+    assert_eq!(
+        said(&mut changed),
+        [Ask::Echo("paste: the clipboard holds no text")]
+    );
+    assert_eq!(nor.text(), "ab");
+    assert_eq!(nor.core.keys.awaits_paste(), None, "nothing waits on it");
+    nor.core.paste(&pasted_text("X", None));
+    assert_eq!(said(&mut changed), [], "text says nothing");
+}
+
+#[test]
 fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
     let mut nor = nor("ab").at(1, 1);
     nor.core.paste(&pasted_text("X", None));
@@ -737,6 +784,7 @@ fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
         &Options::new(text, Height::Content),
         Some(clipboard.clone()),
         None,
+        rho_gui_frame::NextKey::default(),
         changes,
     );
     let nor = Nor {
@@ -990,4 +1038,251 @@ fn the_new_objects_select_after_mi_and_ma() {
     nor.press("mie");
     nor.press("d");
     assert_eq!(nor.text(), "");
+}
+
+#[test]
+fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
+    let mut nor = nor("ab\ncd").at(1, 1);
+    nor.press("] ");
+    assert_eq!(nor.text(), "ab\n\ncd");
+    assert_eq!(nor.selected(), (1, 1));
+    let mut nor = self::nor("ab\ncd").at(4, 4);
+    nor.press("2[ ");
+    assert_eq!(nor.text(), "ab\n\n\ncd");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("](");
+    assert_eq!(nor.selected(), (6, 6), "no pair: it stays");
+}
+
+#[test]
+fn shift_x_takes_the_line_then_the_next_a_line_a_press() {
+    let mut nor = nor("ab\ncd\nef").at(1, 1);
+    nor.press("X");
+    assert_eq!(nor.selected(), (0, 2), "the line with its break");
+    nor.press("2X");
+    assert_eq!(nor.selected(), (0, 5), "one more line, the count aside");
+}
+
+#[test]
+fn shift_d_y_and_s_take_to_the_line_end_copy_lines_and_write_over_them() {
+    let (nor, clipboard) = with_clipboard("ab cd\nef\ngh");
+    let mut nor = nor.at(1, 1);
+    nor.press("D");
+    assert_eq!(nor.text(), "a\nef\ngh");
+    assert_eq!(nor.selected(), (0, 0), "back off the break");
+    nor.press("j");
+    nor.press("2D");
+    assert_eq!(
+        nor.text(),
+        "a\n",
+        "this line and the next, the last break kept"
+    );
+    assert_eq!(*clipboard.0.lock().unwrap(), ["b cd", "ef\ngh"]);
+
+    let (nor, clipboard) = with_clipboard("ab\ncd\nef");
+    let mut nor = nor.at(1, 1);
+    nor.press("Y");
+    nor.press("2Y");
+    nor.press("G");
+    nor.press("Y");
+    assert_eq!(*clipboard.0.lock().unwrap(), ["ab\n", "ab\ncd\n", "ef"]);
+    assert_eq!(nor.text(), "ab\ncd\nef", "Y writes nothing");
+
+    let (nor, clipboard) = with_clipboard("  ab cd\nef");
+    let mut nor = nor.at(3, 5);
+    assert_eq!(nor.press("S"), NormalKey::Insert);
+    assert_eq!(nor.text(), "  \nef", "the indent stays");
+    assert_eq!(nor.core.editor.caret(), 2);
+    assert_eq!(*clipboard.0.lock().unwrap(), ["ab cd"]);
+}
+
+#[test]
+fn g_x_finds_the_web_address_under_the_point_without_the_stops_after() {
+    let text = "see https://a.b/c). and (https://w.org/X_(y)), http://";
+    let at = |s: &str| text.find(s).unwrap();
+    assert_eq!(link_at(text, at("a.b")), Some("https://a.b/c"));
+    assert_eq!(link_at(text, at("see")), None, "before it");
+    assert_eq!(
+        link_at(text, at("w.org")),
+        Some("https://w.org/X_(y)"),
+        "its own brackets stay"
+    );
+    assert_eq!(link_at(text, at("(https")), None, "the bracket before it");
+    assert_eq!(link_at(text, text.len() - 2), None, "a scheme alone");
+    assert_eq!(link_at("é https://x.y", 3), Some("https://x.y"));
+}
+
+/// `text` after `gqie`: every paragraph of it rewrapped.
+fn rewrapped(text: &str) -> String {
+    let mut nor = nor(text).at(0, 0);
+    nor.press("gqie");
+    nor.text()
+}
+
+#[test]
+fn gq_fills_each_line_with_words_up_to_eighty_columns() {
+    // 16 words of 4 letters and the spaces between are 79 columns: the
+    // 17th would make 84.
+    let first = vec!["abcd"; 16].join(" ");
+    assert_eq!(
+        rewrapped(&format!("{first} abcd")),
+        format!("{first}\nabcd")
+    );
+    // 80 columns stay one line.
+    let eighty = format!("{} abcde", vec!["abcd"; 15].join(" "));
+    assert_eq!(eighty.len(), 80);
+    assert_eq!(rewrapped(&eighty), eighty);
+    // Columns are letters, not bytes: 40 `é` and ` a` fit.
+    let wide = format!("{}\na", "é".repeat(40));
+    assert_eq!(rewrapped(&wide), wide.replace('\n', " "));
+}
+
+#[test]
+fn gq_joins_short_lines_and_keeps_empty_lines_between_paragraphs() {
+    assert_eq!(
+        rewrapped("one\ntwo   three\n\n  four\nfive\n   \nsix"),
+        "one two three\n\n  four five\n   \nsix",
+    );
+    // A no-break space holds its words together.
+    assert_eq!(rewrapped("a\u{a0}b\nc"), "a\u{a0}b c");
+}
+
+#[test]
+fn gq_puts_the_first_line_s_indent_on_every_line() {
+    let words = vec!["word"; 20].join(" ");
+    // A tab is 4 columns: 15 words of 4 and 14 spaces after it make 78,
+    // a 16th would make 83.
+    assert_eq!(
+        rewrapped(&format!("\t{words}\n  more")),
+        format!(
+            "\t{}\n\t{} more",
+            vec!["word"; 15].join(" "),
+            vec!["word"; 5].join(" ")
+        ),
+    );
+}
+
+#[test]
+fn gq_gives_a_word_longer_than_a_line_one_to_itself() {
+    let long = "x".repeat(90);
+    assert_eq!(rewrapped(&format!("a {long} b")), format!("a\n{long}\nb"));
+}
+
+#[test]
+fn gqip_rewraps_the_paragraph_of_each_point_and_goes_to_its_line_start() {
+    // The point on `d`: only its paragraph, and to the start of the line
+    // `d` is on after.
+    let mut nor = nor("a\nb\n\nc\nd\n\ne\nf").at(7, 7);
+    nor.press("gqip");
+    assert_eq!(nor.text(), "a\nb\n\nc d\n\ne\nf");
+    assert_eq!(nor.selected(), (5, 5));
+    // Two points in one paragraph rewrap it once.
+    let mut nor = self::nor("a\nb\nc").many(&[(0, 0), (4, 4)], 0);
+    nor.press("gqap");
+    assert_eq!(nor.text(), "a b c");
+    // A key that names no object after `gqi` is spent on it.
+    let mut nor = self::nor("a\nb").at(0, 0);
+    nor.press("gqi!");
+    assert_eq!(nor.text(), "a\nb");
+    nor.press("j");
+    assert_eq!(nor.selected(), (2, 2), "the keys are NOR's again");
+}
+
+#[test]
+fn read_only_text_is_not_rewrapped() {
+    let (changes, _) = futures::channel::mpsc::unbounded();
+    let core = Core::new(
+        &Options::new("a\nb", Height::Content).read_only(),
+        None,
+        None,
+        rho_gui_frame::NextKey::default(),
+        changes,
+    );
+    let mut nor = Nor {
+        core,
+        extending: false,
+    };
+    nor.press("gqip");
+    assert_eq!(nor.text(), "a\nb");
+}
+
+#[test]
+fn alt_period_finds_the_last_letter_found_again_and_goes_there() {
+    let mut nor = nor("a.b.c.d.e").at(0, 0);
+    // Before any find, nothing.
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("f.");
+    assert_eq!(nor.selected(), (0, 1));
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (3, 3), "to a point on it, not a selection");
+    nor.press("2<A-.>");
+    assert_eq!(nor.selected(), (7, 7));
+    // `t` right before its letter goes on to the next, not nowhere.
+    let mut nor = self::nor("a.b.c.c").at(0, 0);
+    nor.press("tc");
+    assert_eq!(nor.selected(), (0, 3));
+    nor.press("<A-.>");
+    assert_eq!(nor.selected(), (5, 5));
+    // Back with `F`, and in `v` the selection grows.
+    let mut nor = self::nor("x.y.z").at(4, 4);
+    nor.press("F.");
+    assert_eq!(nor.selected(), (4, 3));
+    nor.press("v<A-.>");
+    assert_eq!(nor.selected(), (4, 1));
+}
+
+#[test]
+fn rho_gui_s_vim_motions_go_to_a_point_as_its_helix_mode_collapsed_them() {
+    // `)` and `(`: sentences, a count of them.
+    let mut nor = nor("One. Two. Three.").at(1, 1);
+    nor.press(")");
+    assert_eq!(nor.selected(), (5, 5));
+    nor.press("2(");
+    assert_eq!(nor.selected(), (0, 0));
+    // `+`, `enter`, `ctrl-m` and `-`: the first letter of the line below
+    // or above, not the column.
+    let mut nor = self::nor("ab\n  cd\n ef").at(1, 1);
+    nor.press("+");
+    assert_eq!(nor.selected(), (5, 5));
+    nor.press("<ret>");
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("2-");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("<C-m>");
+    assert_eq!(nor.selected(), (5, 5));
+    // `backspace` back a letter, as `h` goes.
+    nor.press("<bs><bs>");
+    assert_eq!(nor.selected(), (3, 3));
+    // `|`: a column counted from 1; `g_` the last letter not a space.
+    let mut nor = self::nor("abcd  \nef").at(3, 3);
+    nor.press("2|");
+    assert_eq!(nor.selected(), (1, 1));
+    nor.press("|");
+    assert_eq!(nor.selected(), (0, 0), "no count: the first column");
+    nor.press("g_");
+    assert_eq!(nor.selected(), (3, 3));
+    nor.press("2g_");
+    assert_eq!(nor.selected(), (8, 8), "a count: lines below");
+    // `gE`: back to the end of the WORD before.
+    let mut nor = self::nor("a-b cd").at(5, 5);
+    nor.press("gE");
+    assert_eq!(nor.selected(), (2, 2));
+    // A count then `%`: that far through the lines; `%` alone all.
+    let mut nor = self::nor("a\nb\nc\nd").at(0, 0);
+    nor.press("75%");
+    assert_eq!(nor.selected(), (4, 4));
+    nor.press("%");
+    assert_eq!(nor.selected(), (0, 6));
+}
+
+#[test]
+fn insert_and_gj_gk_are_i_j_and_k() {
+    let mut nor = nor("ab\ncd").at(1, 1);
+    assert_eq!(nor.press("gj"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (4, 4));
+    nor.press("gk");
+    assert_eq!(nor.selected(), (1, 1));
+    assert_eq!(nor.press("<ins>"), NormalKey::Insert);
+    assert_eq!(nor.core.editor.caret(), 1, "before the letter, as `i`");
 }

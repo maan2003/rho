@@ -8,7 +8,9 @@
 //! few roots around the point.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use blitz_dom::node::TextBrush;
 use blitz_dom::{BaseDocument, NodeId};
@@ -17,6 +19,51 @@ use parley::{Layout, PositionedLayoutItem};
 /// Stands in the text of an inline root for a box laid out inline with
 /// it, such as an image: not a letter, and not text to copy.
 const INLINE_BOX: char = '\u{FFFC}';
+
+/// Where nodes are in document order: each a place among its parent's
+/// boxes at each depth from the root, a pseudo-element's `::before`
+/// first and `::after` last, so comparing two places compares the nodes
+/// as [`BaseDocument::compare_document_order`] does. A region list of
+/// thousands is sorted on each key, and that walks both chains and
+/// scans the siblings on every comparison; here each parent's children
+/// are counted once and each ancestor's place is found once.
+#[derive(Default)]
+struct Places {
+    /// A node's place among its parent's boxes.
+    among: HashMap<NodeId, usize>,
+    /// A node's place from the root.
+    from_root: HashMap<NodeId, Rc<[usize]>>,
+}
+
+impl Places {
+    fn of(&mut self, doc: &BaseDocument, node: NodeId) -> Rc<[usize]> {
+        if let Some(place) = self.from_root.get(&node) {
+            return place.clone();
+        }
+        let place: Rc<[usize]> = match doc.get_node(node).and_then(|node| node.parent) {
+            None => Rc::from([]),
+            Some(parent) => {
+                if !self.among.contains_key(&node) {
+                    let parent = doc
+                        .get_node(parent)
+                        .expect("a node's parent is in the document");
+                    let boxes = parent
+                        .before()
+                        .into_iter()
+                        .chain(parent.children.iter().copied())
+                        .chain(parent.after());
+                    self.among
+                        .extend(boxes.enumerate().map(|(index, child)| (child, index)));
+                }
+                let mut place = self.of(doc, parent).to_vec();
+                place.push(self.among[&node]);
+                place.into()
+            }
+        };
+        self.from_root.insert(node, place.clone());
+        place
+    }
+}
 
 /// Every region's text as laid out now, borrowed from the document.
 #[derive(Default)]
@@ -92,7 +139,8 @@ impl<'a> Page<'a> {
                     .is_some_and(|node| node.flags.is_in_document())
             })
             .collect();
-        regions.sort_by(|a, b| doc.compare_document_order(a.1, b.1));
+        let mut places = Places::default();
+        regions.sort_by_cached_key(|(_, node)| places.of(doc, *node));
         let mut page = Page::default();
         for (key, node) in regions {
             let start = page.roots.len();
@@ -315,16 +363,15 @@ impl<'a> Root<'a> {
     /// The line and letter `offset` is in: the letter that starts at or
     /// before it.
     pub fn place(&self, offset: usize) -> (usize, usize) {
+        // Both in text order: a search finds where each match is.
         let lines = self.lines();
         let line = lines
-            .iter()
-            .rposition(|line| line.letters[0].range.start <= offset)
-            .unwrap_or(0);
+            .partition_point(|line| line.letters[0].range.start <= offset)
+            .saturating_sub(1);
         let letters = &lines[line].letters;
         let letter = letters
-            .iter()
-            .rposition(|letter| letter.range.start <= offset)
-            .unwrap_or(0);
+            .partition_point(|letter| letter.range.start <= offset)
+            .saturating_sub(1);
         (line, letter)
     }
 
@@ -533,5 +580,35 @@ mod tests {
         // Every letter is inside the 60 pixels the paragraph is wide.
         let right = root.lines()[0].letters.last().unwrap().x;
         assert!(right > 0.0 && right < 60.0, "{right}");
+    }
+
+    /// Regions nested at different depths, under parents with more and
+    /// fewer children.
+    fn nested() -> Element {
+        rsx! {
+            div {
+                p { "x" }
+                div { p { "y" } p { id: "a", "a" } }
+                p { id: "b", "b" }
+                div { div { p { id: "c", "c" } } }
+                p { id: "d", "d" }
+            }
+        }
+    }
+
+    #[test]
+    fn regions_are_read_in_document_order_whatever_order_they_came_in() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(nested), DocumentConfig::default());
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let node = |id: &str| doc.query_selector(&format!("#{id}")).unwrap().unwrap();
+        let regions: Vec<(String, _)> = ["d", "c", "a", "b"]
+            .into_iter()
+            .map(|id| (id.to_owned(), node(id)))
+            .collect();
+        let page = Page::read(&doc, &regions);
+        let keys: Vec<&str> = page.regions.iter().map(|region| &*region.key).collect();
+        assert_eq!(keys, ["a", "b", "c", "d"]);
     }
 }

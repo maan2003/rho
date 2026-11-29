@@ -45,6 +45,7 @@ mod gccp;
 mod heading;
 mod hosts;
 pub mod keys;
+mod link;
 mod pairing;
 mod place;
 mod places;
@@ -61,13 +62,16 @@ pub use frame::{
     DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,
 };
 pub use heading::Heading;
-pub use keys::{Keyed, Mode};
+pub use keys::{Keyed, Mode, Next, NextKey};
+pub use link::open_link;
 pub use prompt::{Answer, Line, Prompt, Shape, Takes};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use rho_places::{TextHit, TextIndex, TextKind, TextSearch, TextTarget};
-pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
+pub use screen::{
+    Behaviour, CardHere, Here, ScreenProps, use_here, use_screen, use_shown_effect, use_shown_memo,
+};
 pub use system::{
     Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
 };

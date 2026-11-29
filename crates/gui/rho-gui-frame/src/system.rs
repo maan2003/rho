@@ -116,9 +116,12 @@ pub trait System: 'static {
         None
     }
 
-    /// What of its own wants the user now, given the user's marks: the
-    /// desk ranks every system's claims and deals them.
-    fn claims(&self, _marks: &rho_dealer::Marks, _now: jiff::Timestamp) -> Vec<rho_dealer::Claim> {
+    /// What of its own wants the user, given the user's marks: the desk
+    /// ranks every system's claims and deals them. The desk keeps them
+    /// until a signal read here moves, so read what they follow (not
+    /// `peek`), and leave the time to the ranking: a claim says since
+    /// when, not how much it weighs now.
+    fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<rho_dealer::Claim> {
         Vec::new()
     }
 

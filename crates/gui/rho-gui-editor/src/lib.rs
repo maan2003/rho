@@ -13,9 +13,12 @@
 //! The editor has no `onkeydown` of its own: the frame's root takes every
 //! key first (`rho_gui_frame::keys`). In `INS` the element holds the DOM
 //! focus and a key the screen passes reaches the widget as its default
-//! action: typing, `ctrl-z`, `ctrl-shift-z`, `ctrl-c`/`x`/`v`, word moves on
-//! `ctrl-arrow`, selection on `shift`. In `NOR` the frame holds the focus,
-//! and the screen hands the editor its keys with [`TextEditor::normal_key`].
+//! action: typing, `ctrl-z`, `ctrl-shift-z`, word moves on `ctrl-arrow`,
+//! selection on `shift`, and rho-gui's insert keys: `ctrl-c` back to
+//! `NOR`, `ctrl-v` the next key as it is, `ctrl-shift-v` and
+//! `shift-insert` paste, `ctrl-w` and `ctrl-u` delete back, and `ctrl-x`
+//! nothing. In `NOR` the frame holds the focus, and the screen hands the
+//! editor its keys with [`TextEditor::normal_key`].
 //! The prompt's line ([`PromptLine`]) never takes the focus: the frame
 //! hands it every key, and the focus stays on the screen under the
 //! prompt.
@@ -43,8 +46,8 @@ use futures::StreamExt as _;
 pub use keys::NormalKey;
 pub use line::{PromptLine, use_prompt_line};
 pub use parley_code_editor::{Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan};
-use rho_gui_frame::{Frame, Prompt};
-use widget::{Core, EditorWidget};
+use rho_gui_frame::{Frame, Next, Prompt};
+use widget::{Ask, Core, EditorWidget};
 
 /// How tall the editor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,11 +160,18 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let fonts = try_consume_context::<Fonts>();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
-        let core = Rc::new(RefCell::new(Core::new(&options, shell, fonts, changes)));
+        let core = Rc::new(RefCell::new(Core::new(
+            &options,
+            shell,
+            fonts,
+            rho_gui_frame::NextKey::of_window(),
+            changes,
+        )));
         let mut version = Signal::new(0u64);
         // Before the first paint knows the width: a row per line.
         let first = core.borrow_mut().settle().unwrap_or_default();
         let mut height = Signal::new(first);
+        let frame = try_consume_context::<Frame>();
         let editor = TextEditor {
             core: CopyValue::new(core.clone()),
             version,
@@ -169,7 +179,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             mounted: Signal::new(None),
             focus_on_mount: Signal::new(false),
             extending: Signal::new(false),
-            frame: CopyValue::new(try_consume_context::<Frame>()),
+            frame: CopyValue::new(frame),
             searched: Signal::new(None),
         };
         // What the widget did while it had the keys or the mouse, told
@@ -183,6 +193,13 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
                     && *height.peek() != rows
                 {
                     height.set(rows);
+                }
+                if let Some(frame) = frame {
+                    match change.asks {
+                        Some(Ask::Normal) => frame.normal(),
+                        Some(Ask::Echo(words)) => frame.echo(words),
+                        None => {}
+                    }
                 }
             }
         });
@@ -346,7 +363,20 @@ impl TextEditor {
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].
     pub fn normal_key(&mut self, key: &KeyboardData) -> NormalKey {
-        if let Some(answer) = self.search_key(key) {
+        let answer = self.take_normal_key(key);
+        // While a key waits for the next, the frame hands that one here
+        // whatever it is.
+        let core = self.core.read().clone();
+        let core = core.borrow();
+        core.next_key.set(match core.keys.waiting() {
+            true => Next::Awaited,
+            false => Next::Any,
+        });
+        answer
+    }
+
+    fn take_normal_key(&mut self, key: &KeyboardData) -> NormalKey {
+        if let Some(answer) = self.search_key(key).or_else(|| self.link_key(key)) {
             return answer;
         }
         let core = self.core.read().clone();
@@ -368,11 +398,8 @@ impl TextEditor {
     /// focus, typing, moving, deleting, undoing or pasting. Returns whether
     /// it did; `alt` with a letter types nothing.
     fn write_key(&mut self, key: &KeyboardData) -> bool {
-        let Some(input) = widget::key_input(&key.key(), key.modifiers(), None) else {
-            return false;
-        };
         let core = self.core.read().clone();
-        let response = core.borrow_mut().write_key(input);
+        let response = core.borrow_mut().write_key(&key.key(), key.modifiers());
         let Some(response) = response else {
             return false;
         };
@@ -380,38 +407,69 @@ impl TextEditor {
         response.handled
     }
 
+    /// `g x`: opens the web address under the point as a page, as
+    /// rho-gui's `g x` opened it (`browser.Page.open`). `None` for any
+    /// other key.
+    fn link_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
+        if key.key() != Key::Character("x".into())
+            || key
+                .modifiers()
+                .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+        {
+            return None;
+        }
+        let frame = (*self.frame.peek())?;
+        let link = {
+            let core = self.core.read().clone();
+            let mut core = core.borrow_mut();
+            if !core.keys.take_goto() {
+                return None;
+            }
+            core.link_at_head()
+        };
+        if let Some(link) = link {
+            rho_gui_frame::open_link(frame, &link);
+        }
+        Some(NormalKey::Handled)
+    }
+
     /// `/` and `?` ask what to find, selecting the match as it is typed;
     /// `n` and `N` find it again, a count of times; `*` searches for what
     /// the selection takes, and `#` back for the word the point is in, as
-    /// rho-gui's vim `#` went (`window.Screen`). `None` for any
+    /// rho-gui's vim `#` went (`window.Screen`), `g*` and `g#` forward and
+    /// back for it as its `g*` and `g#` did. `None` for any
     /// other key, and for `n` and `N` before a search, which a screen may
     /// take for a search of its own.
     fn search_key(&mut self, key: &KeyboardData) -> Option<NormalKey> {
         let modifiers = key.modifiers();
-        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
-            || self.waiting()
-        {
+        if modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
             return None;
         }
         let Key::Character(c) = key.key() else {
             return None;
         };
         let frame = (*self.frame.peek())?;
-        match c.as_str() {
-            "/" | "?" => {
+        // `g*` and `g#`: forward and back for the word the point is in.
+        let word =
+            matches!(c.as_str(), "*" | "#") && self.core.read().borrow_mut().keys.take_goto();
+        if self.waiting() {
+            return None;
+        }
+        match (c.as_str(), word) {
+            ("/" | "?", _) => {
                 self.core.read().borrow_mut().keys.take_count();
                 self.ask_search(frame, c == "?");
             }
-            "n" | "N" | "#" => {
+            ("n" | "N" | "#", _) | ("*", true) => {
                 let count = self.core.read().borrow_mut().keys.take_count();
-                if c == "#" {
+                if c == "#" || word {
                     let word = self.core.read().borrow().word_at_head();
                     if word.trim().is_empty() {
                         return Some(NormalKey::Handled);
                     }
                     self.searched.set(Some(Searched {
                         query: word,
-                        backwards: true,
+                        backwards: c == "#",
                     }));
                 }
                 let searched = self.searched.peek().clone()?;
@@ -422,7 +480,7 @@ impl TextEditor {
                 }
                 frame.echo(search_said(&searched.query, found));
             }
-            "*" => {
+            ("*", false) => {
                 let query = {
                     let core = self.core.read().clone();
                     let mut core = core.borrow_mut();

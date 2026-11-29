@@ -393,6 +393,9 @@ mod tests {
         }
 
         fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
+            if *address == Address::new("blank", "counted") {
+                return Some(CountedScreen);
+            }
             match *address == Address::new("blank", "busy") {
                 true => Some(BusyScreen),
                 false => Some(BlankScreen),
@@ -478,6 +481,35 @@ mod tests {
                 .busy(move || busy())
         });
         rsx! { div {} }
+    }
+
+    /// What the counted screen's memo and effect read.
+    #[derive(Clone, Copy)]
+    struct Source(Signal<u32>);
+
+    thread_local! {
+        /// How often the counted screen's memo and effect ran, and what
+        /// its memo last gave.
+        static COUNTED: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+
+    #[allow(non_snake_case)]
+    fn CountedScreen(_: ScreenProps) -> Element {
+        let Source(source) = use_context::<Source>();
+        let memo = crate::use_shown_memo(move || {
+            let (runs, effects, last) = COUNTED.get();
+            COUNTED.set((runs + 1, effects, last));
+            source() * 10
+        });
+        crate::use_shown_effect(move || {
+            let _ = source();
+            let (runs, effects, last) = COUNTED.get();
+            COUNTED.set((runs, effects + 1, last));
+        });
+        let value = memo();
+        let (runs, effects, _) = COUNTED.get();
+        COUNTED.set((runs, effects, value));
+        rsx! { div { "{value}" } }
     }
 
     /// A key as the window gets it.
@@ -570,6 +602,7 @@ mod tests {
             theme: Theme::OkSolarP3,
         });
         use_context_provider(|| Busy(Signal::new(false)));
+        use_context_provider(|| Source(Signal::new(0)));
         rsx! { super::FrameView {} }
     }
 
@@ -608,6 +641,42 @@ mod tests {
             let here = frame.here_of(&thread).expect("the place is kept");
             assert!(here.shown());
         });
+    }
+
+    /// A kept screen's shown memo and effect do nothing while another
+    /// is in view, however often what they read changes, and catch up
+    /// once when it comes back.
+    #[test]
+    fn a_hidden_screen_runs_its_shown_memo_and_effect_only_when_back() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let Source(mut source) = dom.in_scope(ScopeId::APP, consume_context);
+        let counted = Address::new("blank", "counted");
+        // Every task and effect the change woke, then the render.
+        let settle = |dom: &mut VirtualDom| {
+            for _ in 0..4 {
+                dom.process_events();
+                dom.render_immediate_to_vec();
+            }
+        };
+        COUNTED.set((0, 0, 0));
+        dom.in_runtime(|| frame.open(counted.clone()));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (1, 1, 0), "made once, the effect run once");
+        dom.in_runtime(|| source.set(1));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (2, 2, 10), "in view, both follow");
+        dom.in_runtime(|| frame.open(Address::new("blank", "b")));
+        settle(&mut dom);
+        for value in 2..6 {
+            dom.in_runtime(|| source.set(value));
+            settle(&mut dom);
+        }
+        assert_eq!(COUNTED.get(), (2, 2, 10), "hidden, neither ran");
+        dom.in_runtime(|| frame.open(counted.clone()));
+        settle(&mut dom);
+        assert_eq!(COUNTED.get(), (3, 3, 50), "back in view, each ran once");
     }
 
     /// A place restored at start has not been opened; opening it, or
@@ -1077,5 +1146,63 @@ mod tests {
         // Nothing waits: a key goes straight to the screen.
         dom.in_runtime(|| assert!(frame.take(&press(letter("d")))));
         assert_eq!(taken().last(), Some(&("d".to_owned(), normal)));
+    }
+
+    /// The key after an editor asked for it whole is the screen's, or the
+    /// line's: `:` and `q` after a `NOR` key that waits, `escape` after
+    /// `ctrl-v`. Out of the mode it was asked in, it is the frame's again.
+    #[test]
+    fn a_key_an_editor_waits_for_is_none_of_the_frame_s() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let busy = Address::new("blank", "busy");
+        dom.in_runtime(|| frame.open(busy.clone()));
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        // The pairing prompt a first start opens goes.
+        dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        let next_key = dom.in_scope(ScopeId::APP, crate::NextKey::of_window);
+        let taken = || TAKEN.with(|taken| taken.borrow().clone());
+        let letter = |letter: &str| press(Key::Character(letter.to_owned()));
+        let (normal, insert) = (crate::Mode::Normal, crate::Mode::Insert);
+        let mode = |dom: &VirtualDom| dom.in_runtime(|| frame.mode());
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Awaited);
+            assert!(frame.take(&letter(":")));
+            assert!(!frame.is_asking(), "no prompt");
+            assert!(frame.take(&letter("q")));
+            assert_eq!(frame.here(), Some(busy.clone()), "nothing closed");
+        });
+        assert_eq!(
+            taken(),
+            [(":".to_owned(), normal), ("q".to_owned(), normal)]
+        );
+        // `ctrl-v` in `INS`: `escape` stays in `INS`.
+        dom.in_runtime(|| {
+            frame.take(&letter("i"));
+            next_key.set(crate::Next::Literal);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+        });
+        assert_eq!(mode(&dom), insert);
+        // Back in `NOR` some other way, a `ctrl-v` left over is spent.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Any);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            next_key.set(crate::Next::Literal);
+            frame.take(&letter(":"));
+            assert!(frame.is_asking(), "`:` is the frame's again");
+        });
+        assert_eq!(mode(&dom), normal);
+        assert_eq!(next_key.get(), crate::Next::Any);
+        // In a prompt, `escape` after the line's `ctrl-v` is the line's.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Literal);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            assert!(frame.is_asking(), "the prompt stays");
+            next_key.set(crate::Next::Any);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            assert!(!frame.is_asking());
+        });
     }
 }

@@ -13,7 +13,7 @@ use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Move
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::widget::Core;
+use crate::widget::{Ask, Core};
 use crate::{Height, search};
 
 /// What the editor did with a key in `NOR`.
@@ -53,6 +53,10 @@ enum Pending {
     Resurround { old: Option<char> },
     /// `md`: the letter naming the pair to take away.
     Unsurround,
+    /// `]` (`forward`) and `[`: the object to go to, or `space`.
+    Next { forward: bool },
+    /// `gq`: `i` or `a`, then the object whose lines to rewrap.
+    Rewrap { around: Option<bool> },
 }
 
 /// Where `zz`, `zt` and `zb` put the caret's row in the editor.
@@ -75,6 +79,8 @@ pub(crate) struct Keys {
     writing: Option<String>,
     /// The editor asked for the clipboard, which comes back later.
     pasting: Option<Pasting>,
+    /// The last `f`, `t`, `F` or `T` and its letter, for `alt-.`.
+    found: Option<(Find, char)>,
 }
 
 /// A request for the clipboard the editor waits on: `ctrl-v` typing it at
@@ -131,6 +137,17 @@ impl Keys {
     pub(crate) fn take_count(&mut self) -> Option<usize> {
         self.count.take()
     }
+
+    /// Whether `g` waits, for a key the editor's screen acts on, such as
+    /// the `x` of `g x`; it waits no more.
+    pub(crate) fn take_goto(&mut self) -> bool {
+        let goto = self.pending == Some(Pending::Goto);
+        if goto {
+            self.pending = None;
+            self.count = None;
+        }
+        goto
+    }
 }
 
 /// Where a motion goes from the head.
@@ -169,6 +186,12 @@ enum Motion {
     },
     /// `mm`: the bracket paired with the one at or after the point.
     Matching,
+    /// `]` and `[` with an object: the next one after the selection, or
+    /// the one before it.
+    NextObject {
+        object: Object,
+        forward: bool,
+    },
     Find {
         find: Find,
         target: char,
@@ -176,6 +199,28 @@ enum Motion {
     Object {
         object: Object,
         around: bool,
+    },
+    /// `)` (`forward`) and `(`: the start of the next sentence, or of this
+    /// one or the one before, as vim's go.
+    Sentence {
+        forward: bool,
+    },
+    /// `+`, `enter` (`forward`) and `-`: the first letter that is not a
+    /// space of the next line, or the line before.
+    NextLine {
+        forward: bool,
+    },
+    /// `|`: the letter this many letters into the line.
+    Column(usize),
+    /// `g_`: the last letter that is not a space of the line this many
+    /// less one below.
+    LastLetter(usize),
+    /// A count then `%`: the line that far through the text, in
+    /// hundredths.
+    Percent(usize),
+    /// `gE`: the last letter of the WORD before.
+    WordEndBack {
+        big: bool,
     },
 }
 
@@ -244,8 +289,30 @@ enum Act {
     Resurround { old: char, new: char },
     /// `md`: the pair the letter names around each point taken away.
     Unsurround(char),
+    /// `] space` (`below`) and `[ space`: a count of empty lines below or
+    /// above each selection's line, the selections where they were.
+    EmptyLines { below: bool, count: usize },
+    /// `D`: from each selection's start to the end of its line, or of the
+    /// line a count less one below, to the clipboard and away.
+    DeleteToLineEnd(usize),
+    /// `Y`: the lines each selection is on, and a count less one below,
+    /// with their breaks to the clipboard.
+    YankLines(usize),
+    /// `S`: the lines each selection is on, after their indent, to the
+    /// clipboard and away, then writing there.
+    SubstituteLines,
     /// `s`: the screen is to ask what to select within the selections.
     Select,
+    /// `alt-.`: the last `f`, `t`, `F` or `T` again from each head, a
+    /// count of times, to a point there as gpui's Zed went.
+    FindAgain {
+        find: Find,
+        target: char,
+        count: usize,
+    },
+    /// `gqi`, `gqa` and an object: the lines of the object around each
+    /// point rewrapped ([`rewrap`]).
+    Rewrap { object: Object, around: bool },
 }
 
 impl Act {
@@ -288,7 +355,11 @@ impl Act {
             | Act::Join
             | Act::Surround(_)
             | Act::Resurround { .. }
-            | Act::Unsurround(_) => true,
+            | Act::Unsurround(_)
+            | Act::EmptyLines { .. }
+            | Act::DeleteToLineEnd(_)
+            | Act::SubstituteLines
+            | Act::Rewrap { .. } => true,
             Act::Wait
             | Act::Move(..)
             | Act::Line(_)
@@ -304,8 +375,10 @@ impl Act {
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
+            | Act::YankLines(_)
             | Act::SplitLines
-            | Act::Select => false,
+            | Act::Select
+            | Act::FindAgain { .. } => false,
         }
     }
 }
@@ -355,7 +428,32 @@ fn act(
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
+            (Pending::Goto, Some("_"), _) => Act::Move(Motion::LastLetter(count), 1),
+            (Pending::Goto, Some("E"), _) => Act::Move(Motion::WordEndBack { big: true }, count),
+            (Pending::Goto, Some("j"), _) => Act::Move(Motion::Down, count),
+            (Pending::Goto, Some("k"), _) => Act::Move(Motion::Up, count),
+            (Pending::Goto, Some("q"), _) if !read_only => {
+                keys.pending = Some(Pending::Rewrap { around: None });
+                Act::Wait
+            }
+            (Pending::Rewrap { around: None }, Some("i" | "a"), _) => {
+                keys.pending = Some(Pending::Rewrap {
+                    around: Some(character == Some("a")),
+                });
+                Act::Wait
+            }
+            (
+                Pending::Rewrap {
+                    around: Some(around),
+                },
+                Some(c),
+                _,
+            ) => match Object::of(c) {
+                Some(object) => Act::Rewrap { object, around },
+                None => Act::Wait,
+            },
             (Pending::Find(find), _, Some(target)) => {
+                keys.found = Some((find, target));
                 Act::Move(Motion::Find { find, target }, count)
             }
             (Pending::Match, Some("m"), _) => Act::Move(Motion::Matching, 1),
@@ -374,6 +472,14 @@ fn act(
             }
             (Pending::Resurround { old: Some(old) }, _, Some(new)) => Act::Resurround { old, new },
             (Pending::Unsurround, _, Some(letter)) => Act::Unsurround(letter),
+            (Pending::Next { forward }, Some(" "), _) if !read_only => Act::EmptyLines {
+                below: forward,
+                count,
+            },
+            (Pending::Next { forward }, Some(c), _) => match Object::of(c) {
+                Some(object) => Act::Move(Motion::NextObject { object, forward }, 1),
+                None => Act::Wait,
+            },
             (Pending::Match, Some("i" | "a"), _) => {
                 keys.pending = Some(Pending::Object {
                     around: character == Some("a"),
@@ -417,6 +523,9 @@ fn act(
             NamedKey::ArrowRight => Some(Act::Move(Motion::Right, count)),
             NamedKey::ArrowUp => Some(Act::Move(Motion::Up, count)),
             NamedKey::ArrowDown => Some(Act::Move(Motion::Down, count)),
+            NamedKey::Enter if !shift => Some(Act::Move(Motion::NextLine { forward: true }, count)),
+            NamedKey::Backspace if !shift => Some(Act::Move(Motion::Left, count)),
+            NamedKey::Insert if !shift => Some(Act::Write { after: false }),
             NamedKey::Home => Some(Act::Move(Motion::LineStart, 1)),
             NamedKey::End => Some(Act::Move(Motion::LineEnd, 1)),
             NamedKey::PageUp => Some(step(Movement::PageUp)),
@@ -444,11 +553,20 @@ fn act(
             "e" if scrolls => Some(Act::Scroll { down: true }),
             "y" if scrolls => Some(Act::Scroll { down: false }),
             "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
+            "m" => Some(Act::Move(Motion::NextLine { forward: true }, count)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
             _ => None,
         },
         Key::Character(c) if alt && !ctrl && c == ";" => Some(Act::Flip),
+        Key::Character(c) if alt && !ctrl && c == "." => Some(match keys.found {
+            Some((find, target)) => Act::FindAgain {
+                find,
+                target,
+                count,
+            },
+            None => Act::Wait,
+        }),
         Key::Character(c) if alt && !ctrl && c == "C" => Some(Act::Copy {
             below: false,
             count,
@@ -474,6 +592,11 @@ fn act(
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
             "^" => Some(Act::Move(Motion::FirstLetter, 1)),
+            ")" => Some(Act::Move(Motion::Sentence { forward: true }, count)),
+            "(" => Some(Act::Move(Motion::Sentence { forward: false }, count)),
+            "+" => Some(Act::Move(Motion::NextLine { forward: true }, count)),
+            "-" => Some(Act::Move(Motion::NextLine { forward: false }, count)),
+            "|" => Some(Act::Move(Motion::Column(count), 1)),
             "}" => Some(Act::Move(Motion::Paragraph { forward: true }, count)),
             "{" => Some(Act::Move(Motion::Paragraph { forward: false }, count)),
             "z" if scrolls => {
@@ -483,14 +606,18 @@ fn act(
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
+                // For the key that ends it, as `2g_`.
+                keys.count = counted;
                 Some(Act::Wait)
             }
-            "f" | "t" | "F" | "T" | "m" => {
+            "f" | "t" | "F" | "T" | "m" | "]" | "[" => {
                 keys.pending = Some(match c.as_str() {
                     "f" => Pending::Find(Find::To),
                     "t" => Pending::Find(Find::Till),
                     "F" => Pending::Find(Find::BackTo),
                     "T" => Pending::Find(Find::BackTill),
+                    "]" => Pending::Next { forward: true },
+                    "[" => Pending::Next { forward: false },
                     _ => Pending::Match,
                 });
                 // The count is for the key that ends it.
@@ -498,11 +625,20 @@ fn act(
                 Some(Act::Wait)
             }
             "x" => Some(Act::Line(count)),
+            // As rho-gui's `X` selected: the line, then the next, a line
+            // a press.
+            "X" => Some(Act::Line(1)),
+            "D" => writes(Act::DeleteToLineEnd(count)),
+            "Y" => Some(Act::YankLines(count)),
+            "S" => writes(Act::SubstituteLines),
             "," => Some(Act::KeepPrimary),
             "C" => Some(Act::Copy { below: true, count }),
             "_" => Some(Act::Trim),
             "s" => Some(Act::Select),
-            "%" => Some(Act::Run(vec![Command::SelectAll], false)),
+            "%" => Some(match counted {
+                Some(percent) => Act::Move(Motion::Percent(percent), 1),
+                None => Act::Run(vec![Command::SelectAll], false),
+            }),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
             "y" => Some(Act::Yank),
@@ -709,6 +845,36 @@ impl Core {
         }
     }
 
+    /// Copies what `range` makes of each selection, as `y` copies the
+    /// selections.
+    fn yank_ranges(
+        &mut self,
+        text: &str,
+        selections: &Selections,
+        range: impl Fn(Selection<usize>) -> Range<usize>,
+    ) {
+        let all = selections
+            .all
+            .iter()
+            .map(|&selection| range(selection))
+            .filter(|range| !range.is_empty())
+            .map(|range| Selection {
+                anchor: range.start,
+                head: text
+                    .previous(range.end)
+                    .unwrap_or(range.start)
+                    .max(range.start),
+            })
+            .collect();
+        self.yank(
+            text,
+            &Selections {
+                all,
+                primary: selections.primary,
+            },
+        );
+    }
+
     /// Asks the shell for the clipboard's text, to type at the caret or to
     /// `put`; a request made before goes unanswered.
     pub(crate) fn ask_clipboard(&mut self, put: Option<(Put, usize)>) {
@@ -731,8 +897,9 @@ impl Core {
                 _ => return,
             },
         };
-        // The shell could not read the clipboard's text
         let Some(text) = &paste.text else {
+            // The shell could not read the clipboard's text
+            self.ask(Ask::Echo("paste: the clipboard holds no text"));
             return;
         };
         let response = match put {
@@ -854,6 +1021,14 @@ impl Core {
         let Selections { all, primary } = self.selections(&text);
         let selection = all[primary];
         text[selection.start()..after(&text, selection.end())].to_owned()
+    }
+
+    /// The web address the primary selection's head is in, for `g x`.
+    pub(crate) fn link_at_head(&self) -> Option<String> {
+        let text = self.editor.text();
+        let Selections { all, primary } = self.selections(&text);
+        let head = text.letter(all[primary].head, all[primary].head);
+        link_at(&text, head).map(str::to_owned)
     }
 
     /// The word the primary selection's head is in: what `#` searches
@@ -1007,6 +1182,26 @@ impl Core {
             Act::Move(motion, count) => {
                 let extending = *extending;
                 self.each(&text, |from| moved(&text, from, motion, count, extending));
+                (false, false)
+            }
+            Act::FindAgain {
+                find,
+                target,
+                count,
+            } => {
+                let extending = *extending;
+                let motion = Motion::Find { find, target };
+                self.each(&text, |from| {
+                    let mut to = moved(&text, from, motion, count, extending);
+                    // A `t` or `T` already at its letter goes on to the next.
+                    if to.head == from.head {
+                        to = moved(&text, from, motion, count + 1, extending);
+                    }
+                    match extending {
+                        true => to,
+                        false => Selection::point(to.head),
+                    }
+                });
                 (false, false)
             }
             Act::Run(commands, insert) => {
@@ -1228,6 +1423,90 @@ impl Core {
                 (false, self.resurround(&text, old, Some((open, close))))
             }
             Act::Unsurround(letter) => (false, self.resurround(&text, letter, None)),
+            Act::Rewrap { object, around } => {
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let head = text.letter(selection.head, selection.head);
+                        rho_gui_motion::object(text.as_str(), head, object, around).map_or_else(
+                            Vec::new,
+                            |taken| {
+                                rewrap::rewraps(
+                                    &text,
+                                    lines_of(&text, taken.start(), taken.end(), 1),
+                                )
+                            },
+                        )
+                    },
+                    // To the start of the line the point's letter is on.
+                    |text, selection, _| {
+                        let at = selection.head.min(text.len());
+                        Selection::point(text[..at].rfind('\n').map_or(0, |i| i + 1))
+                    },
+                );
+                (false, changed)
+            }
+            Act::DeleteToLineEnd(count) => {
+                let taken = |selection: Selection<usize>| {
+                    selection.start()
+                        ..lines_of(&text, selection.start(), selection.start(), count).end
+                };
+                self.yank_ranges(&text, &selections, taken);
+                let changed = self.edit_each(
+                    &text,
+                    |selection| vec![(taken(selection), String::new())],
+                    // On the letter before the break it would sit on, as
+                    // the point does in `NOR`.
+                    |text, selection, _| {
+                        let at = selection.start();
+                        let on_break = text[at..].starts_with('\n') || at >= text.len();
+                        match on_break && at > 0 && !text[..at].ends_with('\n') {
+                            true => Selection::point(text.previous(at).unwrap_or(at)),
+                            false => Selection::point(at),
+                        }
+                    },
+                );
+                (false, changed)
+            }
+            Act::YankLines(count) => {
+                self.yank_ranges(&text, &selections, |selection| {
+                    let lines = lines_of(&text, selection.start(), selection.end(), count);
+                    // With the last line's break.
+                    lines.start..(lines.end + usize::from(text[lines.end..].starts_with('\n')))
+                });
+                (false, false)
+            }
+            Act::SubstituteLines => {
+                let taken = |selection: Selection<usize>| {
+                    let lines = lines_of(&text, selection.start(), selection.end(), 1);
+                    let indent = text[lines.clone()].len() - text[lines.clone()].trim_start().len();
+                    (lines.start + indent).min(lines.end)..lines.end
+                };
+                self.yank_ranges(&text, &selections, taken);
+                let changed = self.edit_each(
+                    &text,
+                    |selection| vec![(taken(selection), String::new())],
+                    |_, selection, written| {
+                        Selection::point(written.first().map_or(selection.start(), |w| w.start))
+                    },
+                );
+                (true, changed)
+            }
+            Act::EmptyLines { below, count } => {
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let head = text.letter(selection.head, selection.head);
+                        let at = match below {
+                            true => text[head..].find('\n').map_or(text.len(), |end| head + end),
+                            false => text[..head].rfind('\n').map_or(0, |end| end + 1),
+                        };
+                        vec![(at..at, "\n".repeat(count))]
+                    },
+                    |_, selection, _| selection,
+                );
+                (false, changed)
+            }
             Act::KeepPrimary => {
                 self.set_selection(&text, selections.all[selections.primary]);
                 (false, false)
@@ -1521,12 +1800,78 @@ fn split_lines(text: &str, from: &Selections) -> (Vec<Selection<usize>>, usize) 
 
 /// Where `motion` goes from `selection`'s head, as a selection; `None`
 /// where it cannot go.
+/// The http or https address byte `at` of `text` is in, as rho-gui's
+/// `g x` found one: in the run of letters between spaces, from its
+/// scheme, without the stops and closing brackets after it.
+fn link_at(text: &str, at: usize) -> Option<&str> {
+    let start = text[..at].rfind(char::is_whitespace).map_or(0, |space| {
+        space + text[space..].chars().next().map_or(1, char::len_utf8)
+    });
+    let end = text[at..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |space| at + space);
+    let run = &text[start..end];
+    let scheme = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| run.find(scheme))
+        .min()?;
+    let mut link = &run[scheme..];
+    // A closing bracket ends the link unless the link opened it.
+    loop {
+        let trimmed = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"']);
+        let trimmed = match trimmed.chars().last() {
+            Some(close @ (')' | ']' | '}' | '>')) => {
+                let open = match close {
+                    ')' => '(',
+                    ']' => '[',
+                    '}' => '{',
+                    _ => '<',
+                };
+                match trimmed.matches(open).count() < trimmed.matches(close).count() {
+                    true => &trimmed[..trimmed.len() - 1],
+                    false => trimmed,
+                }
+            }
+            _ => trimmed,
+        };
+        if trimmed.len() == link.len() {
+            break;
+        }
+        link = trimmed;
+    }
+    let link_start = start + scheme;
+    (link_start <= at && at < link_start + link.len() && link.len() > "https://".len())
+        .then_some(link)
+}
+
+/// The bytes of the lines from the one `first` is on through the one
+/// `count - 1` below the one `last` is on, without the last one's break.
+fn lines_of(text: &str, first: usize, last: usize, count: usize) -> Range<usize> {
+    let start = text[..first.min(text.len())]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let mut end = line_end(last.min(text.len()));
+    for _ in 1..count {
+        if end >= text.len() {
+            break;
+        }
+        end = line_end(end + 1);
+    }
+    start..end
+}
+
 fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<Selection<usize>> {
     use rho_gui_motion as m;
     let point = |at| Some(Selection::point(at));
     if text.is_empty() {
         return None;
     }
+    // The text's end, where a motion may run out, is its last letter.
+    let last = |at: usize| match at < text.len() {
+        true => at,
+        false => text.previous(text.len()).unwrap_or(0),
+    };
     // The caret may sit after the last letter, where writing left it: it
     // moves from that letter.
     let head = text.letter(selection.head, selection.head);
@@ -1553,13 +1898,24 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Matching => point(m::matching_bracket(text, head)?),
+        Motion::NextObject { object, forward } => m::next_object(text, selection, object, forward),
         Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),
         Motion::Paragraph { forward: false } => point(m::previous_paragraph(text, selection.head)),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
         Motion::Object { object, around } => m::object(text, head, object, around),
+        Motion::Sentence { forward: true } => point(last(m::next_sentence(text, head))),
+        Motion::Sentence { forward: false } => point(m::previous_sentence(text, head)),
+        Motion::NextLine { forward } => {
+            point(m::line_start(text, head, if forward { 1 } else { -1 }))
+        }
+        Motion::Column(column) => point(m::column(text, head, column)),
+        Motion::LastLetter(count) => point(m::last_letter(text, head, count)),
+        Motion::Percent(percent) => point(m::percent(text, head, percent)),
+        Motion::WordEndBack { big } => point(m::previous_word_end(text, head, big)),
     }
 }
 
 mod number;
+mod rewrap;
 #[cfg(test)]
 mod tests;

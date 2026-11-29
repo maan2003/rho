@@ -289,3 +289,101 @@ fn a_is_the_argument_between_commas_and_around_takes_one_comma() {
     assert_eq!(took("f()", 1, "a", false), None, "no argument");
     assert_eq!(took("a, b", 0, "a", false), None, "no brackets");
 }
+
+#[test]
+fn brackets_go_to_the_next_object_or_the_one_before_around() {
+    let next = |text: &str, from: (usize, usize), key: &str, forward: bool| {
+        let from = sel(from.0, from.1);
+        next_object(text, from, Object::of(key).expect("an object"), forward)
+            .map(|s| (s.anchor, s.head))
+    };
+    let text = "a (b) c [d] (e)";
+    assert_eq!(next(text, (0, 0), "(", true), Some((2, 4)));
+    assert_eq!(
+        next(text, (3, 3), "(", true),
+        Some((12, 14)),
+        "not the one it is in"
+    );
+    assert_eq!(
+        next(text, (6, 6), "(", false),
+        Some((4, 2)),
+        "backward, head first"
+    );
+    assert_eq!(
+        next(text, (6, 6), "m", true),
+        Some((8, 10)),
+        "the nearest of any kind"
+    );
+    assert_eq!(next(text, (13, 13), "m", false), Some((10, 8)));
+    assert_eq!(next(text, (13, 13), "(", true), None);
+    assert_eq!(next("x \"a\" \"b\"", (3, 3), "\"", true), Some((6, 8)));
+    let text = "foo bar  baz";
+    assert_eq!(
+        next(text, (0, 2), "w", true),
+        Some((4, 8)),
+        "with its spaces"
+    );
+    assert_eq!(next(text, (9, 11), "w", false), Some((8, 4)));
+    let text = "a\nb\n\nc\n\nd";
+    assert_eq!(next(text, (0, 0), "p", true), Some((5, 7)));
+    assert_eq!(next(text, (8, 8), "p", false), Some((7, 5)));
+    assert_eq!(next(text, (8, 8), "p", true), None);
+    let text = "One. Two. Three.";
+    assert_eq!(next(text, (0, 0), "s", true), Some((5, 9)));
+    assert_eq!(next(text, (10, 10), "s", false), Some((9, 5)));
+    assert_eq!(next(text, (0, 0), "q", true), None, "no next for q");
+}
+
+#[test]
+fn sentences_start_after_an_end_mark_and_a_space_or_an_empty_line() {
+    let text = "One two. (Three?) Four\n\nFive";
+    // From inside the first: after `. `.
+    assert_eq!(next_sentence(text, 2), 9);
+    // A closing bracket after the mark belongs to the sentence.
+    assert_eq!(next_sentence(text, 9), 18);
+    // An empty line ends one, and the next starts at its first letter.
+    assert_eq!(next_sentence(text, 18), 23);
+    assert_eq!(next_sentence(text, 23), 24);
+    // A mark not followed by a space ends nothing: `3.5`.
+    assert_eq!(next_sentence("a 3.5 b. c", 0), 9);
+    // Back: from inside one to its start, from its start to the one before.
+    assert_eq!(previous_sentence(text, 20), 18);
+    assert_eq!(previous_sentence(text, 18), 9);
+    assert_eq!(previous_sentence(text, 9), 0);
+    assert_eq!(previous_sentence(text, 24), 23);
+}
+
+#[test]
+fn g_big_e_goes_back_to_the_last_letter_of_the_word_before() {
+    let text = "foo-bar baz\n\nqux";
+    // From inside `baz`: the `r` of `foo-bar`, one WORD with its dash.
+    assert_eq!(previous_word_end(text, 9, true), 6);
+    // `ge` stops at the punctuation, a word of its own.
+    assert_eq!(previous_word_end(text, 5, false), 3);
+    // An empty line is a word: from `qux`, onto it.
+    assert_eq!(previous_word_end(text, 14, true), 12);
+    // At the first word, the text's start.
+    assert_eq!(previous_word_end(text, 1, true), 0);
+}
+
+#[test]
+fn line_starts_column_last_letter_and_percent_go_by_lines() {
+    let text = "  ab\ncd  \n   \nef";
+    // `+` and `-`: the first letter that is not a space, clamped.
+    assert_eq!(line_start(text, 0, 1), 5);
+    assert_eq!(line_start(text, 6, -1), 2);
+    assert_eq!(line_start(text, 0, 9), 14);
+    assert_eq!(line_start(text, 6, -9), 2);
+    // `|`: counted from 1, the line's last letter past its end.
+    assert_eq!(column(text, 1, 3), 2);
+    assert_eq!(column(text, 1, 9), 3);
+    // `g_`: the last letter that is not a space; a blank line's start.
+    assert_eq!(last_letter(text, 5, 1), 6);
+    assert_eq!(last_letter(text, 0, 2), 6, "a count goes lines down");
+    assert_eq!(last_letter(text, 11, 1), 10);
+    // `%` with a count: of 4 lines, 50 is the 2nd, 51 the 3rd; the
+    // column stays where it fits.
+    assert_eq!(percent(text, 1, 50), 6);
+    assert_eq!(percent(text, 1, 51), 11);
+    assert_eq!(percent(text, 3, 100), 15);
+}

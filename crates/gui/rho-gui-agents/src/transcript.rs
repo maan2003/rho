@@ -26,7 +26,7 @@ use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target,
-    use_frame, use_screen,
+    use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Reader, use_reader};
 
@@ -53,10 +53,16 @@ struct Shown {
     marker: Option<(String, Tone)>,
     brief: Option<String>,
     steps: Vec<Step>,
+    /// The steps in runs of [`RUN`], from the first: a run is drawn as
+    /// one, and one whose steps did not move is the one drawn before.
+    runs: Vec<Rc<[Step]>>,
     /// Some call still runs, so its time counts up.
     running: bool,
     /// The work is in trouble: it opens on its last error.
     trouble: bool,
+    /// Every agent's log is read to its end, so the newest step and the
+    /// last error are known: until then what shows is the copy.
+    read: bool,
     /// Why there are no steps to show yet.
     waiting: Option<String>,
     /// Where a transcript opened at a message lands: the step, or `None`
@@ -74,11 +80,18 @@ struct Said<'a> {
     names: &'a Names<'a>,
     lead: rho_agent_types::AgentId,
     written: HashMap<(MessageId, Option<ChatSeq>), String>,
+    /// Each agent named once a pass: a workset heads hundreds of steps
+    /// with a handful of agents.
+    agents: std::cell::RefCell<HashMap<rho_agent_types::AgentId, String>>,
 }
 
 impl Captions for Said<'_> {
     fn agent(&self, agent: rho_agent_types::AgentId) -> String {
-        self.names.work_name(agent).agent()
+        self.agents
+            .borrow_mut()
+            .entry(agent)
+            .or_insert_with(|| self.names.work_name(agent).agent())
+            .clone()
     }
 
     fn delivery(&self, message: MessageId) -> Option<String> {
@@ -90,7 +103,15 @@ impl Captions for Said<'_> {
     }
 }
 
-fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: u64) -> Shown {
+fn shown(
+    model: Model,
+    names: &Names,
+    hosts: &[HostView],
+    scope: Scope,
+    now_ms: u64,
+    read: &mut lines::Read,
+    was: Option<&Shown>,
+) -> Shown {
     let map = names.map;
     let agents = model.agents.read();
     let Some((lead, members)) = map.scope_agents(scope) else {
@@ -105,8 +126,10 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
             marker: None,
             brief: None,
             steps: Vec::new(),
+            runs: Vec::new(),
             running: false,
             trouble: false,
+            read: false,
             waiting: Some(waiting.to_owned()),
             landing: None,
             lead: None,
@@ -119,9 +142,10 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         matches!(scope, Scope::Agent(_)),
         runtime.as_deref(),
     );
+    let runtimes = model.runtimes.read();
     let activity = members
         .iter()
-        .filter_map(|agent| map.agent_facts(*agent).runtime)
+        .filter_map(|agent| runtimes.get(*agent))
         .map(|heard| heard.state.activity())
         .min_by_key(|activity| pressing(*activity));
     let view = agents.view(&scope);
@@ -163,8 +187,9 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         names,
         lead,
         written,
+        agents: Default::default(),
     };
-    let steps = lines::steps(blocks, now_ms, &said);
+    let steps = read.steps(blocks, now_ms, &said);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -194,14 +219,33 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         context: heading.context,
         marker,
         brief: names.brief(lead),
+        runs: runs(&steps, was.map_or(&[], |was| &was.runs)),
         steps,
         running,
         trouble,
+        read: agents.read_through(&scope),
         waiting,
         landing,
         lead: Some(lead),
         blocks: blocks.to_vec(),
     }
+}
+
+/// How many steps are drawn as one: a step that comes or changes draws its
+/// run again, not every step.
+const RUN: usize = 32;
+
+/// `steps` in runs of [`RUN`], each the run drawn before (`was`) where it
+/// holds the same steps.
+fn runs(steps: &[Step], was: &[Rc<[Step]>]) -> Vec<Rc<[Step]>> {
+    steps
+        .chunks(RUN)
+        .enumerate()
+        .map(|(at, run)| match was.get(at) {
+            Some(drawn) if **drawn == *run => drawn.clone(),
+            _ => Rc::from(run),
+        })
+        .collect()
 }
 
 /// `lab away` while the work's host is not online.
@@ -275,7 +319,7 @@ const MOUNT_CHUNK: usize = 64;
 #[derive(Clone, Copy)]
 struct Mounting {
     count: Signal<usize>,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
 }
 
@@ -323,7 +367,19 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     use_effect(move || model.show(scope));
     use_drop(move || model.hide(scope));
     let mut tick = use_signal(|| 0u64);
+    let here = use_here();
+    // The steps of the blocks read before, so a transcript read again
+    // reads only its new and changed blocks.
+    let mut read = use_hook(|| CopyValue::new(lines::Read::default()));
+    let mut last = use_hook(|| CopyValue::new(None::<Rc<Shown>>));
     let shown = use_memo(move || {
+        // Out of view, it reads nothing, so nothing it would read wakes
+        // it; it is read again when it comes back.
+        if !here.shown()
+            && let Some(last) = &*last.peek()
+        {
+            return last.clone();
+        }
         let _ = tick();
         let map = model.map.read();
         let mail = crate::mailbox(frame);
@@ -332,13 +388,18 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
-        shown(
+        let was = last.peek().clone();
+        let shown = Rc::new(shown(
             model,
             &names,
             &frame.hosts(),
             scope,
             rho_agents_client::now_ms(),
-        )
+            &mut read.write(),
+            was.as_deref(),
+        ));
+        last.set(Some(shown.clone()));
+        shown
     });
     let reader = use_reader(None);
     let bracket = use_signal(|| None::<char>);
@@ -474,6 +535,11 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             return;
         };
         if !*landed.peek() {
+            // Until every log is read, what shows is the copy: where the
+            // work ends is not known yet.
+            if !shown.read {
+                return;
+            }
             landed.set(true);
             let error = shown
                 .trouble
@@ -492,6 +558,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     });
 
     let shown = shown.read().clone();
+    let first = mounting.first();
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
@@ -523,11 +590,12 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     if let Some(words) = &shown.waiting {
                         div { class: "agents-quiet", "{words}" }
                     }
-                    for (index, step) in shown.steps.iter().enumerate().skip(mounting.first()) {
-                        StepView {
-                            key: "{step.block}",
-                            step: step.clone(),
-                            after: index.checked_sub(1).map(|before| shown.steps[before].kind.clone()),
+                    for (at, run) in shown.runs.iter().enumerate().skip(first / RUN) {
+                        StepRun {
+                            key: "{at}",
+                            steps: Run(run.clone()),
+                            from: if at == first / RUN { first % RUN } else { 0 },
+                            before: (at * RUN).checked_sub(1).map(|before| shown.steps[before].kind.clone()),
                             reader: Reading(reader),
                             lead: shown.lead,
                         }
@@ -546,6 +614,43 @@ struct Reading(Reader);
 impl PartialEq for Reading {
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+/// A run of steps as a prop: the same run while it is the same `Rc`, as
+/// [`runs`] keeps one whose steps did not move.
+#[derive(Clone)]
+struct Run(Rc<[Step]>);
+
+impl PartialEq for Run {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A run of steps, from `from` on; `before` is the step before the run.
+#[component]
+fn StepRun(
+    steps: Run,
+    from: usize,
+    before: Option<Kind>,
+    reader: Reading,
+    lead: Option<AgentId>,
+) -> Element {
+    let steps = &steps.0;
+    rsx! {
+        for (at, step) in steps.iter().enumerate().skip(from) {
+            StepView {
+                key: "{step.block}",
+                step: step.clone(),
+                after: match at {
+                    0 => before.clone(),
+                    _ => Some(steps[at - 1].kind.clone()),
+                },
+                reader,
+                lead,
+            }
+        }
     }
 }
 
@@ -581,7 +686,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
         Kind::Mail => {
             let (who, when) = match head.rsplit_once(" · ") {
                 Some((who, when)) => (who.to_owned(), format!(" · {when}")),
-                None => (head.clone(), String::new()),
+                None => (head.to_string(), String::new()),
             };
             rsx! {
                 span { class: "who", "{who}" }
@@ -609,6 +714,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
         _ => rsx! { "{head}" },
     };
     let key = region(&step);
+    let body = step.body.words();
     rsx! {
         div { class,
             onmounted: move |event| reader.0.region(key.clone(), event.data()),
@@ -616,7 +722,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                 div { class: "head", {head_view} }
             }
             if step.kind == Kind::Said {
-                for piece in visualization::pieces(&step.body) {
+                for piece in visualization::pieces(&body) {
                     match (piece, lead) {
                         (Piece::Visualization { id, rows }, Some(agent)) => rsx! {
                             Visualization { key: "{id}", agent, id, rows }
@@ -625,11 +731,11 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                         (Piece::Text(text), _) => rsx! { Words { text: text.to_owned() } },
                     }
                 }
-            } else if !step.body.is_empty() {
+            } else if !body.is_empty() {
                 div { class: "body",
                     // A line's wrapped rows start under its first word, as
                     // an editor's soft wrap keeps a line's indent.
-                    for (index, line) in step.body.split('\n').enumerate() {
+                    for (index, line) in body.split('\n').enumerate() {
                         div { key: "{index}", class: "line", style: indent(line), "{line}" }
                     }
                 }
@@ -670,7 +776,7 @@ fn Words(text: String) -> Element {
 fn keys(
     frame: Frame,
     key: &KeyboardData,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
     mut bracket: Signal<Option<char>>,
     mounting: Mounting,
@@ -721,7 +827,7 @@ fn here_commands(
     frame: Frame,
     model: Model,
     scope: Scope,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
 ) -> Vec<Command> {
     let shown = shown.peek();
@@ -748,4 +854,35 @@ fn here_commands(
         .target(Target::Here(label))
         .here(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(block: usize, text: &str) -> Step {
+        Step {
+            block,
+            kind: Kind::Said,
+            head: "".into(),
+            body: lines::Body::Text(text.into()),
+        }
+    }
+
+    /// A run whose steps did not move is the same run, so it is not drawn
+    /// again; the run a step changed in, and a run that grew, are new.
+    #[test]
+    fn only_the_runs_that_moved_are_new() {
+        let mut steps: Vec<Step> = (0..2 * RUN + 3).map(|at| said(at, "x")).collect();
+        let first = runs(&steps, &[]);
+        assert_eq!(first.len(), 3);
+        steps[RUN + 1] = said(RUN + 1, "changed");
+        steps.push(said(2 * RUN + 3, "new"));
+        let again = runs(&steps, &first);
+        assert!(Rc::ptr_eq(&first[0], &again[0]), "untouched");
+        assert!(!Rc::ptr_eq(&first[1], &again[1]), "a step changed in it");
+        assert!(!Rc::ptr_eq(&first[2], &again[2]), "it grew");
+        assert_eq!(again[2].len(), 4);
+        assert_eq!(again.concat(), steps);
+    }
 }

@@ -51,8 +51,13 @@ impl Desk {
 
     /// Whether the dealer focus lets `address` deal and signal.
     pub(crate) fn admits(&self, address: &rho_dealer::Address, now: Timestamp) -> bool {
-        let project = self.project(address).map(|project| project.address);
-        self.focus.peek().admits(address, project.as_ref(), now)
+        let focus = self.focus.peek();
+        // Only a project focus asks which project the card is in.
+        let project = match focus.at(now) {
+            DealerFocus::Project(_) => self.project(address).map(|project| project.address),
+            DealerFocus::All | DealerFocus::QuietUntil(_) => None,
+        };
+        focus.admits(address, project.as_ref(), now)
     }
 
     /// `focus tide` or `quiet 45m`, while a focus holds.

@@ -37,6 +37,9 @@ pub enum AgentFrame {
     /// Reading an agent's log stopped short; the model asks again when the
     /// stream opens again.
     LogFailed { agent: AgentId, read: ReadId },
+    /// The connection ended, or never opened: every read on it has
+    /// stopped, and nothing comes until the host says `Hello` again.
+    Closed,
 }
 
 impl From<ServerFrame> for AgentFrame {
@@ -186,52 +189,62 @@ impl HostStream for AgentStream {
         let commands = self.commands.clone();
         let focus = self.focus.clone();
         Box::pin(async move {
-            // Bulk priority: a catch-up must not hold up anything interactive.
-            let mut socket = dialer.open(None).await?;
-            write_open(&mut socket, &worksets::Open::Session).await?;
-            let (mut reader, mut writer) = tokio::io::split(socket);
-            let mut commands = commands.lock().await;
-            while commands.try_recv().is_ok() {}
-            let focus = focus.lock().unwrap().clone();
-            if let Some(agent_ids) = focus {
-                write_frame(&mut writer, &ClientFrame::Focus { agent_ids }).await?;
-            }
-            let read = async {
-                loop {
-                    let frame = read_frame::<_, ServerFrame>(&mut reader).await?;
-                    let event = ToModel::Event(AgentEvent {
-                        host,
-                        frame: frame.into(),
-                    });
-                    if model.unbounded_send(event).is_err() {
-                        return Ok(());
+            let session = async {
+                // Bulk priority: a catch-up must not hold up anything
+                // interactive.
+                let mut socket = dialer.open(None).await?;
+                write_open(&mut socket, &worksets::Open::Session).await?;
+                let (mut reader, mut writer) = tokio::io::split(socket);
+                let mut commands = commands.lock().await;
+                while commands.try_recv().is_ok() {}
+                let focus = focus.lock().unwrap().clone();
+                if let Some(agent_ids) = focus {
+                    write_frame(&mut writer, &ClientFrame::Focus { agent_ids }).await?;
+                }
+                let read = async {
+                    loop {
+                        let frame = read_frame::<_, ServerFrame>(&mut reader).await?;
+                        let event = ToModel::Event(AgentEvent {
+                            host,
+                            frame: frame.into(),
+                        });
+                        if model.unbounded_send(event).is_err() {
+                            return Ok(());
+                        }
                     }
+                };
+                let write = async {
+                    let mut reads = FuturesUnordered::new();
+                    loop {
+                        tokio::select! {
+                            command = commands.next() => match command {
+                                Some(Command::Frame(frame)) => write_frame(&mut writer, &frame).await?,
+                                Some(Command::ReadLog { agent, read, from }) => reads.push(read_log(
+                                    dialer.clone(),
+                                    host,
+                                    model.clone(),
+                                    agent,
+                                    read,
+                                    from,
+                                )),
+                                None => return anyhow::Ok(()),
+                            },
+                            Some(()) = reads.next(), if !reads.is_empty() => {}
+                        }
+                    }
+                };
+                tokio::select! {
+                    result = read => result,
+                    result = write => result,
                 }
             };
-            let write = async {
-                let mut reads = FuturesUnordered::new();
-                loop {
-                    tokio::select! {
-                        command = commands.next() => match command {
-                            Some(Command::Frame(frame)) => write_frame(&mut writer, &frame).await?,
-                            Some(Command::ReadLog { agent, read, from }) => reads.push(read_log(
-                                dialer.clone(),
-                                host,
-                                model.clone(),
-                                agent,
-                                read,
-                                from,
-                            )),
-                            None => return anyhow::Ok(()),
-                        },
-                        Some(()) = reads.next(), if !reads.is_empty() => {}
-                    }
-                }
-            };
-            tokio::select! {
-                result = read => result,
-                result = write => result,
-            }
+            let result = session.await;
+            // The reads it carried end with it.
+            let _ = model.unbounded_send(ToModel::Event(AgentEvent {
+                host,
+                frame: AgentFrame::Closed,
+            }));
+            result
         })
     }
 }
