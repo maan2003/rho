@@ -174,6 +174,7 @@ pub fn TerminalPlace(
             let last_search = last_search.clone();
             Behaviour::new()
                 .card(|| CardHere::Inspected)
+                .selecting(move || editor.extending())
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {
                         return Keyed::Passed;

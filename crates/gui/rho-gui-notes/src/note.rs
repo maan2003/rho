@@ -93,6 +93,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
                 }
             })
             .commands(move || commands(frame, notes, note))
+            .selecting(move || editor.extending())
             .card(|| CardHere::Reminder)
     });
     // A note opens with the point after its last word, as rho-gui's

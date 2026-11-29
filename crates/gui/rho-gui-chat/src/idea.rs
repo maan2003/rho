@@ -730,61 +730,63 @@ pub fn Idea(_: ScreenProps) -> Element {
         }
     });
     use_screen(move || {
-        Behaviour::new().keys(move |key, now| {
-            let modifiers = key.modifiers();
-            let (ctrl, shift) = (modifiers.ctrl(), modifiers.shift());
-            match key.key() {
-                Key::Named(NamedKey::Enter) if ctrl => {
-                    send(frame, mailbox, wanted);
-                    return Keyed::Handled;
-                }
-                Key::Character(c) if ctrl && c.eq_ignore_ascii_case("g") => {
-                    frame.close();
-                    return Keyed::Handled;
-                }
-                Key::Character(c) if ctrl && c.eq_ignore_ascii_case("t") => {
-                    choose_project(frame, mailbox, wanted, Intent::Address);
-                    return Keyed::Handled;
-                }
-                Key::Named(NamedKey::Tab) if shift && !ctrl => {
-                    let next = line.peek().next();
-                    let (mut line, mut mode) = (line, mode);
-                    line.set(next);
-                    mode.set(Mode::Insert);
-                    editors.of(next).focus();
-                    return Keyed::Handled;
-                }
-                _ => {}
-            }
-            let at = *line.peek();
-            if now == Mode::Insert {
-                if key.key() == Key::Named(NamedKey::Enter) && !shift && at != Line::Words {
-                    match at {
-                        Line::To => choose_project(frame, mailbox, wanted, Intent::Address),
-                        Line::In => choose_mode(frame, mailbox, wanted),
-                        _ => choose_runtime(frame, mailbox, wanted),
+        Behaviour::new()
+            .keys(move |key, now| {
+                let modifiers = key.modifiers();
+                let (ctrl, shift) = (modifiers.ctrl(), modifiers.shift());
+                match key.key() {
+                    Key::Named(NamedKey::Enter) if ctrl => {
+                        send(frame, mailbox, wanted);
+                        return Keyed::Handled;
                     }
-                    return Keyed::Handled;
+                    Key::Character(c) if ctrl && c.eq_ignore_ascii_case("g") => {
+                        frame.close();
+                        return Keyed::Handled;
+                    }
+                    Key::Character(c) if ctrl && c.eq_ignore_ascii_case("t") => {
+                        choose_project(frame, mailbox, wanted, Intent::Address);
+                        return Keyed::Handled;
+                    }
+                    Key::Named(NamedKey::Tab) if shift && !ctrl => {
+                        let next = line.peek().next();
+                        let (mut line, mut mode) = (line, mode);
+                        line.set(next);
+                        mode.set(Mode::Insert);
+                        editors.of(next).focus();
+                        return Keyed::Handled;
+                    }
+                    _ => {}
                 }
-                let mut editor = editors.of(at);
-                return match editor.type_ahead(key) {
-                    true => Keyed::Handled,
-                    false => Keyed::Passed,
-                };
-            }
-            let mut words = editors.words;
-            match words.normal_key(key) {
-                NormalKey::Handled => Keyed::Handled,
-                NormalKey::Insert => {
-                    let (mut line, mut mode) = (line, mode);
-                    line.set(Line::Words);
-                    mode.set(Mode::Insert);
-                    words.focus();
-                    Keyed::Handled
+                let at = *line.peek();
+                if now == Mode::Insert {
+                    if key.key() == Key::Named(NamedKey::Enter) && !shift && at != Line::Words {
+                        match at {
+                            Line::To => choose_project(frame, mailbox, wanted, Intent::Address),
+                            Line::In => choose_mode(frame, mailbox, wanted),
+                            _ => choose_runtime(frame, mailbox, wanted),
+                        }
+                        return Keyed::Handled;
+                    }
+                    let mut editor = editors.of(at);
+                    return match editor.type_ahead(key) {
+                        true => Keyed::Handled,
+                        false => Keyed::Passed,
+                    };
                 }
-                NormalKey::Passed => Keyed::Passed,
-            }
-        })
+                let mut words = editors.words;
+                match words.normal_key(key) {
+                    NormalKey::Handled => Keyed::Handled,
+                    NormalKey::Insert => {
+                        let (mut line, mut mode) = (line, mode);
+                        line.set(Line::Words);
+                        mode.set(Mode::Insert);
+                        words.focus();
+                        Keyed::Handled
+                    }
+                    NormalKey::Passed => Keyed::Passed,
+                }
+            })
+            .selecting(move || editors.words.extending())
     });
 
     let at = line();
