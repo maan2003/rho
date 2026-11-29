@@ -19,19 +19,14 @@ thread_local! {
 use taffy::AvailableSpace;
 use web_time::{Duration, Instant};
 
-/// The fewest inline contexts built in one resolve that are built on all cores; fewer are built
-/// on the resolving thread.
-#[cfg(feature = "parallel-construct")]
-const PARALLEL_CONSTRUCTION_MIN_TASKS: usize = 64;
-
 use crate::{
     BaseDocument,
     document::DocumentFlags,
     layout::{
         LayoutPassState,
         construct::{
-            ConstructionTask, ConstructionTaskData, ConstructionTaskResult, ConstructionTaskResultData,
-            LayoutChildren, collect_layout_children,
+            ConstructionTask, ConstructionTaskData, ConstructionTaskResult,
+            ConstructionTaskResultData, LayoutChildren, collect_layout_children,
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
         inline::{build_inline_layout_into, inside_marker_owner},
@@ -39,6 +34,11 @@ use crate::{
     },
     node::TextBrush,
 };
+
+/// The fewest inline contexts built in one resolve that are built on all cores; fewer are built
+/// on the resolving thread.
+#[cfg(feature = "parallel-construct")]
+const PARALLEL_CONSTRUCTION_MIN_TASKS: usize = 64;
 
 /// What resolving the document took, by stage, summed over every resolve
 /// since it was last taken: a frame that settles resolves more than once.

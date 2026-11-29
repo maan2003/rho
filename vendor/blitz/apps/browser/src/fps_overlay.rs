@@ -84,11 +84,11 @@ impl Widget for FpsWidget {
         _width: u32,
         _height: u32,
         _scale: f64,
-    ) -> anyrender::Scene {
+    ) -> Arc<anyrender::Scene> {
         if let Ok(mut s) = self.stats.lock() {
             s.record(Instant::now());
         }
-        anyrender::Scene::new()
+        Arc::default()
     }
 }
 

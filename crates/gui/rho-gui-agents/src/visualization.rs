@@ -278,7 +278,7 @@ impl Widget for Picture {
         width: u32,
         height: u32,
         _scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let mut scene = Scene::new();
         let size = self.0.size();
         let ratio = (width as f64 / size.width() as f64).min(height as f64 / size.height() as f64);
@@ -286,7 +286,7 @@ impl Widget for Picture {
         let y = (height as f64 - size.height() as f64 * ratio) / 2.0;
         let transform = Affine::translate((x, y)) * Affine::scale(ratio);
         anyrender_svg::render_svg_tree(&mut scene, &self.0, transform);
-        scene
+        Arc::new(scene)
     }
 }
 

@@ -359,7 +359,7 @@ impl Widget for View {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let started = Instant::now();
         let mut scene = Scene::new();
         let size = (
@@ -392,7 +392,7 @@ impl Widget for View {
             scene.pop_layer();
         }
         self.paint_times.record(started.elapsed());
-        scene
+        Arc::new(scene)
     }
 
     /// The wheel goes to the guest.

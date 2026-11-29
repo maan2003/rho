@@ -7,14 +7,17 @@
 //! of their own, so typing never waits: the places by name for each line
 //! typed come in first, and the rows for words in messages and notes come
 //! in under them. Until a line's places come in, the rows of the line
-//! before stay.
+//! before stay. A system with much to hand on, such as every thread once
+//! the mail is read, has the frame take it in while the window is idle
+//! (`Frame::places_moved`), so that opening finds little left to take.
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use dioxus_native::prelude::*;
 use jiff::Timestamp;
@@ -216,7 +219,10 @@ impl Open {
 /// they are.
 pub(crate) struct PlaceFinder {
     frame: Frame,
-    listing: Rc<RefCell<Listing>>,
+    /// The frame's listing, brought up to date when words are first
+    /// looked for: a `:` line with no words after a command that takes a
+    /// place never lists the places.
+    listing: OnceCell<Rc<RefCell<Listing>>>,
     /// What each words found, or found to be nothing.
     found: RefCell<HashMap<String, Option<Resolved>>>,
     /// The words asked for since the last look, to be scored.
@@ -229,11 +235,15 @@ impl PlaceFinder {
     pub(crate) fn new(frame: Frame) -> Rc<Self> {
         Rc::new(Self {
             frame,
-            listing: listed(frame),
+            listing: OnceCell::new(),
             found: RefCell::default(),
             asked: RefCell::default(),
             looking: RefCell::default(),
         })
+    }
+
+    fn listing(&self) -> &RefCell<Listing> {
+        self.listing.get_or_init(|| listed(self.frame))
     }
 
     /// The place `words` find, once they are found; until then nothing,
@@ -242,7 +252,7 @@ impl PlaceFinder {
         if let Some(place) = self.found.borrow().get(words) {
             return place.clone();
         }
-        let listing = self.listing.borrow();
+        let listing = self.listing().borrow();
         let folded = words.trim().to_lowercase();
         let query = TextQuery::parse(&folded);
         match listing.scoring(&query) {
@@ -277,7 +287,7 @@ impl PlaceFinder {
         if let Some(place) = self.found.borrow().get(words) {
             return place.clone();
         }
-        let listing = self.listing.borrow();
+        let listing = self.listing().borrow();
         let folded = words.trim().to_lowercase();
         let place = resolved(
             &listing,
@@ -319,7 +329,7 @@ impl PlaceFinder {
                 return;
             }
             finder.looking.take();
-            let listing = finder.listing.borrow();
+            let listing = finder.listing().borrow();
             let mut found = finder.found.borrow_mut();
             for (words, scored) in scored {
                 // Words scored in places that moved since are asked for
@@ -517,15 +527,17 @@ fn answer(choice: Choice<'_>, row: &Matched) -> Answer {
 /// The frame's listing of every place, brought up to what the systems
 /// list and the window says now: what the systems list, what the user
 /// visited, and what waits, each with its card. Each system hands on only
-/// what moved, so only that is folded again. The desk is `tab`'s, and
-/// found by name like any place.
+/// what moved, so only that is folded again, and what is left of a long
+/// listing ([`Finds::Part`]) is taken now. The desk is `tab`'s, and found
+/// by name like any place.
 fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     let kept = frame.kept_places();
     let mut listing = kept.listing.borrow_mut();
     let systems = frame.systems();
     for (from, system) in systems.iter().enumerate() {
-        listing.list(from, system.find());
+        while take(&mut listing, from, system.find()) {}
     }
+    kept.warming.through();
     // A visited place stays reachable by name, whether or not its system
     // lists it: a transcript, a terminal or a sent idea; so does a place a
     // card waits in. The frame lists them after the systems.
@@ -615,12 +627,120 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     kept.listing.clone()
 }
 
+/// Lists what a system found, and says whether it has more to hand on.
+fn take(listing: &mut Listing, from: usize, finds: Finds) -> bool {
+    let more = finds.more();
+    listing.list(from, finds);
+    more
+}
+
 /// What `Places` keeps from one opening to the next.
 #[derive(Default)]
 pub(crate) struct Kept {
     listing: Rc<RefCell<Listing>>,
     minded: RefCell<Minded>,
+    warming: Warming,
 }
+
+/// The listing taken in while the window is idle, a slice at a time: once
+/// through every system, each asked until it has no more to hand on, then
+/// the deal, which tells the rows the cards wait in.
+#[derive(Default)]
+struct Warming {
+    /// Where warming is; none while it is not under way.
+    at: Cell<Option<Warm>>,
+    /// Asked to warm again while warming: once through, through again.
+    again: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum Warm {
+    /// Asking the system at this index.
+    Asking(usize),
+    Dealing,
+    /// All is through: warming ends at its next slice, or begins again.
+    Through,
+}
+
+impl Warming {
+    /// All is through, as `Places` took it all, what warming was asked
+    /// again for too.
+    fn through(&self) {
+        if self.at.get().is_some() {
+            self.at.set(Some(Warm::Through));
+            self.again.set(false);
+        }
+    }
+}
+
+/// How long one slice of warming takes at most, give or take what one ask
+/// of a system takes: well under a millisecond, so a key that comes
+/// meanwhile waits no longer than that.
+const SLICE: Duration = Duration::from_micros(250);
+
+impl Frame {
+    /// Takes in what the systems list while the window is idle, a slice at
+    /// a time, rather than when `Places` or `:` next opens: a system says
+    /// so when it has much to hand on, such as every thread once the mail
+    /// is read ([`Finds::Part`]).
+    pub fn places_moved(&self) {
+        let warming = &self.kept_places().warming;
+        if warming.at.get().is_some() {
+            warming.again.set(true);
+            return;
+        }
+        warming.at.set(Some(Warm::Asking(0)));
+        let frame = *self;
+        spawn(async move {
+            while warm(frame) {
+                let _ = frame
+                    .runtime()
+                    .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await })
+                    .await;
+            }
+        });
+    }
+}
+
+/// One slice of warming; whether more are left.
+fn warm(frame: Frame) -> bool {
+    let kept = frame.kept_places();
+    let warming = &kept.warming;
+    // An open `Places` or `:` holds the listing and the rows it showed by
+    // their place in it: they stay until it closes.
+    if Rc::strong_count(&kept.listing) > 1 {
+        return true;
+    }
+    let started = Instant::now();
+    let systems = frame.systems();
+    let mut listing = kept.listing.borrow_mut();
+    let dealt = frame.published::<Dealt>();
+    while let Some(at) = warming.at.get() {
+        let next = match at {
+            Warm::Through if warming.again.take() => Some(Warm::Asking(0)),
+            Warm::Through => None,
+            _ if started.elapsed() >= SLICE => return true,
+            Warm::Asking(from) => Some(match systems.get(from) {
+                Some(system) if take(&mut listing, from, system.find()) => at,
+                Some(_) => Warm::Asking(from + 1),
+                None => Warm::Dealing,
+            }),
+            Warm::Dealing => {
+                let hand = dealt.as_ref().map(|Dealt(hand)| hand.peek());
+                let cards: &[Card] = hand.as_ref().map_or(&[], |hand| &hand.cards);
+                Some(match listing.deal(cards, DEALT) {
+                    true => at,
+                    false => Warm::Through,
+                })
+            }
+        };
+        warming.at.set(next);
+    }
+    false
+}
+
+/// How many cards one piece of the deal tells, a few microseconds each.
+const DEALT: usize = 32;
 
 /// The places the user muted or snoozed, followed through the marks as
 /// they move.
