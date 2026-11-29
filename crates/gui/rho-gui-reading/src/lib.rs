@@ -41,7 +41,8 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
-use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
+use rho_gui_editor::{Register, Registers, use_registers};
+use rho_gui_frame::{Frame, Keyed, Prompt, use_frame, use_here, use_shown_effect};
 
 /// The selection, and every `/` match: `design.search match`, under the
 /// text's own colour.
@@ -134,6 +135,8 @@ enum Pending {
     Object { around: bool },
     /// `z`: where the point's line goes in the window.
     View,
+    /// `"`: the key naming the register `y` keeps the letters in.
+    Register,
 }
 
 /// How far a scroll key moves the window over the page.
@@ -206,7 +209,8 @@ enum Act {
     },
     /// `*`: search for the selection.
     SearchSelection,
-    Yank,
+    /// `y`, into the register named before it or the clipboard.
+    Yank(Register),
     Quote,
     /// `escape`: the matches unlit, the selection back to the point.
     Clear,
@@ -280,6 +284,8 @@ struct State {
     /// A key waiting for the key after it.
     pending: Option<Pending>,
     count: Option<usize>,
+    /// The register `"` named for the next `y`; any other act drops it.
+    register: Option<Register>,
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
@@ -297,6 +303,9 @@ struct State {
     redraw_queued: bool,
     /// An [`Act::Hold`] waits in the queue.
     hold_queued: bool,
+    /// A redraw or a hold was asked for while the screen was hidden: both
+    /// are done as it comes back into view.
+    behind: bool,
     /// The region every act waits for ([`Reader::await_region`]).
     awaited: Option<String>,
     /// The region at the top of the window as last scrolled, and how far
@@ -322,6 +331,8 @@ pub struct Reader {
     /// are acted on, where the point will be is not known
     /// ([`Reader::busy`]).
     moving: Signal<usize>,
+    /// The window's registers, which `y` keeps the letters in.
+    registers: CopyValue<Registers>,
     frame: Frame,
 }
 
@@ -329,6 +340,8 @@ pub struct Reader {
 /// quotes; without it `>` is not the reader's.
 pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
     let frame = use_frame();
+    let here = use_here();
+    let registers = use_registers();
     let reader = use_hook(move || {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();
@@ -340,6 +353,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 column: None,
                 pending: None,
                 count: None,
+                register: None,
                 search: None,
                 before_search: None,
                 link: None,
@@ -349,6 +363,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 sets: Sets::new(),
                 redraw_queued: false,
                 hold_queued: false,
+                behind: false,
                 awaited: None,
                 held: None,
             }))),
@@ -358,11 +373,18 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             extending: Signal::new(false),
             at_top: Signal::new(true),
             moving: Signal::new(0),
+            registers: CopyValue::new(registers),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
         spawn(async move {
             while let Some(act) = queue.next().await {
+                // A hidden screen is not drawn: what follows its layout is
+                // done as it comes back into view.
+                if !act.moves() && !here.shown() {
+                    reader.set_aside(&act);
+                    continue;
+                }
                 // A screen just made or brought back into view is laid out
                 // on the next frame: its regions have no text until then.
                 for _ in 0..LAYOUT_WAITS {
@@ -386,6 +408,14 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             }
         });
         reader
+    });
+    use_shown_effect(move || {
+        let behind = std::mem::take(&mut reader.state.read().borrow_mut().behind);
+        if behind {
+            // Scrolled first, so the matches lit are those in the window.
+            reader.hold();
+            reader.redraw();
+        }
     });
     // The page keeps no highlight of a reader that is gone.
     use_drop(move || {
@@ -651,6 +681,12 @@ impl Reader {
                 (Pending::View, Some("t")) => Act::Align(Align::Top),
                 (Pending::View, Some("z")) => Act::Align(Align::Center),
                 (Pending::View, Some("b")) => Act::Align(Align::Bottom),
+                (Pending::Register, _) => {
+                    state.register = letter.and_then(Register::named);
+                    // The count goes on to the key after the register.
+                    state.count = pending;
+                    return Keyed::Handled;
+                }
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -732,7 +768,12 @@ impl Reader {
                     count,
                 },
                 "*" => Act::SearchSelection,
-                "y" => Act::Yank,
+                "y" => Act::Yank(state.register.take().unwrap_or(Register::Clipboard)),
+                "\"" if inside => {
+                    state.pending = Some(Pending::Register);
+                    state.count = pending;
+                    return Keyed::Handled;
+                }
                 ">" => Act::Quote,
                 "/" | "?" => {
                     drop(state);
@@ -743,8 +784,25 @@ impl Reader {
             },
             _ => return Keyed::Passed,
         };
+        state.register = None;
         drop(state);
         self.send(act, inside)
+    }
+
+    /// Leaves `act`, which follows the layout, until the screen is shown
+    /// again ([`State::behind`]).
+    fn set_aside(&self, act: &Act) {
+        let state = self.state.read().clone();
+        let mut state = state.borrow_mut();
+        match act {
+            Act::Redraw => state.redraw_queued = false,
+            Act::Hold => state.hold_queued = false,
+            _ => {}
+        }
+        // A hidden scroller noted nothing a hold needs.
+        if *act != Act::Note {
+            state.behind = true;
+        }
     }
 
     /// Queues `act`, to be acted on once the window is done with the key.
@@ -1177,10 +1235,16 @@ impl Reader {
                 state.search = Some((query, false));
                 Some(selection)
             }
-            Act::Yank => {
-                if let (Some(selection), Some(clipboard)) = (selection, clipboard) {
-                    let _ =
-                        clipboard.set_clipboard_text(page.text(selection.start(), selection.end()));
+            Act::Yank(register) => {
+                if let Some(selection) = selection
+                    && let Some(text) = self.registers.peek().write(
+                        register,
+                        vec![page.text(selection.start(), selection.end())],
+                        true,
+                    )
+                    && let Some(clipboard) = clipboard
+                {
+                    let _ = clipboard.set_clipboard_text(text);
                 }
                 selection
             }

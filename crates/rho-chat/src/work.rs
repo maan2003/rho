@@ -335,19 +335,14 @@ impl<M: Mail + ?Sized> Work<'_, M> {
             .unwrap_or_default()
     }
 
-    /// An agent as a prompt offers it: its label, and where and how it is.
+    /// An agent as a prompt offers it: its label, and where and what it
+    /// runs on.
     pub fn agent_choice(&self, agent: AgentId) -> Choice {
         let mut about = vec![self.host_name(agent)];
         about.extend(
             self.agents
                 .agent_spec(agent)
                 .map(|spec| spec.runtime_label()),
-        );
-        about.extend(
-            self.agents
-                .agent_facts(agent)
-                .runtime
-                .map(|heard| heard.state.activity().word().to_owned()),
         );
         Choice {
             label: self.name(agent).agent(),
