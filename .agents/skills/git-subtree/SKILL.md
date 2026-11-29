@@ -1,6 +1,6 @@
 ---
 name: git-subtree
-description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/brush, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
+description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/brush, vendor/parley, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
 ---
 
 # Git subtrees
@@ -14,6 +14,7 @@ across an upstream update, and avoid unrelated cleanup inside a subtree.
 | Path | Upstream | Branch |
 |---|---|---|
 | `vendor/anyrender` | https://github.com/DioxusLabs/anyrender.git | main |
+| `vendor/parley` | https://github.com/linebender/parley.git | main |
 | `vendor/brush` | https://github.com/reubeno/brush.git | main |
 | `vendor/iroh` | https://github.com/n0-computer/iroh.git | main |
 | `vendor/noq` | https://github.com/n0-computer/noq.git | main |
