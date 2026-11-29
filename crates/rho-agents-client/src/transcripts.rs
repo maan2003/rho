@@ -71,6 +71,22 @@ enum Order {
     Live,
 }
 
+/// Which block of a screen's merged blocks one is, however the blocks
+/// merged before it move: an agent's block by its place in the agent's
+/// transcript, or the heading over that block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockId {
+    Said { agent: AgentId, at: usize },
+    Heading { agent: AgentId, at: usize },
+}
+
+/// What a screen draws: its blocks merged, and which each is.
+pub struct Merged<'a> {
+    pub state: &'a UiAgentState,
+    /// Each of `state.blocks`'s.
+    pub ids: &'a [BlockId],
+}
+
 /// A screen's blocks: its agents' transcripts, merged.
 struct View {
     /// The agent whose work needs no heading: the one the screen is
@@ -79,6 +95,8 @@ struct View {
     /// The agents merged; equal places go to the one listed first.
     agents: Vec<AgentId>,
     state: UiAgentState,
+    /// Which block each of `state.blocks` is.
+    ids: Vec<BlockId>,
     /// Where each block of each agent stands in `state.blocks`.
     placed: HashMap<AgentId, Vec<usize>>,
     /// Where each heading stands in `state.blocks`, and whose it is.
@@ -101,6 +119,7 @@ impl View {
                 context_used: None,
                 usage: Default::default(),
             },
+            ids: Vec::new(),
             headings: Vec::new(),
             drawn: false,
         }
@@ -130,6 +149,7 @@ impl View {
         let from = from.min(self.state.blocks.len());
         let old_status = self.state.status;
         let old_tail = self.state.blocks.split_off(from);
+        self.ids.truncate(from);
         let kept = self.headings.partition_point(|(at, _)| *at < from);
         self.headings.truncate(kept);
         let mut speaker = self.headings.last().map_or(self.lead, |(_, agent)| *agent);
@@ -174,12 +194,20 @@ impl View {
                 self.state
                     .blocks
                     .push(Arc::new(UiBlock::AgentHeading { agent }));
+                self.ids.push(BlockId::Heading {
+                    agent,
+                    at: heads[rank],
+                });
                 speaker = agent;
             }
             if let Some(placed) = self.placed.get_mut(&agent) {
                 placed.push(self.state.blocks.len());
             }
             self.state.blocks.push(block.clone());
+            self.ids.push(BlockId::Said {
+                agent,
+                at: heads[rank],
+            });
             heads[rank] += 1;
             last = Some(agent);
         }
@@ -259,15 +287,13 @@ impl Transcripts {
             .retain(|agent_id| open.contains_key(&agent_id) || keep(agent_id));
     }
 
-    /// The agent whose block stands at `block` on the screen of `scope`,
-    /// and the workset row that told it; `None` for a heading, or what the
-    /// runtime is still saying.
-    pub fn told_at(&self, scope: &Scope, block: usize) -> Option<(AgentId, Wpos)> {
-        let view = self.views.get(scope)?;
-        view.placed.iter().find_map(|(agent, placed)| {
-            let index = placed.binary_search(&block).ok()?;
-            Some((*agent, self.open.get(agent)?.position(index)?))
-        })
+    /// The workset row that told the block `id`, and whose block it is;
+    /// `None` for a heading, or what the runtime is still saying.
+    pub fn told(&self, id: BlockId) -> Option<(AgentId, Wpos)> {
+        match id {
+            BlockId::Said { agent, at } => Some((agent, self.open.get(&agent)?.position(at)?)),
+            BlockId::Heading { .. } => None,
+        }
     }
 
     /// Whether every agent of `scope` is read to its log's end, as far as
@@ -285,9 +311,12 @@ impl Transcripts {
     /// the work as all of it. An agent joining a view drawn whole leaves
     /// it drawn as it opens: the joiner has next to nothing yet, and
     /// blanking would draw the whole transcript again.
-    pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
+    pub fn view(&self, scope: &Scope) -> Option<Merged<'_>> {
         let view = self.views.get(scope)?;
-        (view.drawn || self.whole(view)).then_some(&view.state)
+        (view.drawn || self.whole(view)).then_some(Merged {
+            state: &view.state,
+            ids: &view.ids,
+        })
     }
 
     fn whole(&self, view: &View) -> bool {
@@ -643,6 +672,7 @@ mod tests {
         transcripts
             .view(scope)
             .expect("a shown view")
+            .state
             .blocks
             .iter()
             .filter_map(|block| match &**block {
@@ -791,7 +821,7 @@ mod tests {
             Some(0),
             "a new view is drawn whole"
         );
-        let held = transcripts.view(&scope).unwrap().blocks.len();
+        let held = transcripts.view(&scope).unwrap().state.blocks.len();
         assert_eq!(
             transcripts.show(scope, lead, vec![lead]),
             FrameSummary::nothing(),
@@ -843,5 +873,50 @@ mod tests {
             ["plan", "# helper", "patch", "# lead", "merged"]
         );
         assert_eq!(moved.first_changed_block, Some(1));
+    }
+
+    /// A block merged in before others leaves them known as they were:
+    /// each is its agent's block, not a place among the merged.
+    #[test]
+    fn a_block_merged_in_before_others_leaves_their_ids() {
+        let (lead, helper) = (agent(), other());
+        let mut transcripts = Transcripts::default();
+        transcripts.seed_rows(lead, &[said(lead, 0, "plan"), said(lead, 9, "merged")]);
+        transcripts.show(workset(), lead, vec![lead]);
+        // Where the block saying `text` is, and which block it is.
+        let find = |transcripts: &Transcripts, text: &str| {
+            let view = transcripts.view(&workset()).expect("a shown view");
+            let at = view
+                .state
+                .blocks
+                .iter()
+                .position(|block| matches!(&**block, UiBlock::AssistantMessage { text: said, .. } if said == text))
+                .expect("the block is shown");
+            (at, view.ids[at])
+        };
+        let (was_at, was) = find(&transcripts, "merged");
+        transcripts.seed_rows(helper, &[said(helper, 5, "patch")]);
+        transcripts.show(workset(), lead, vec![lead, helper]);
+        let (at, now) = find(&transcripts, "merged");
+        assert_ne!(at, was_at, "blocks came before it");
+        assert_eq!(now, was);
+        assert!(matches!(was, BlockId::Said { agent, .. } if agent == lead));
+        let (patch_at, patch) = find(&transcripts, "patch");
+        let view = transcripts.view(&workset()).unwrap();
+        let BlockId::Said {
+            at: patch_in_helper,
+            ..
+        } = patch
+        else {
+            panic!("the helper's block is its own: {patch:?}");
+        };
+        assert_eq!(
+            view.ids[patch_at - 1],
+            BlockId::Heading {
+                agent: helper,
+                at: patch_in_helper
+            },
+            "the heading is over the helper's block"
+        );
     }
 }
