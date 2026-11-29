@@ -128,6 +128,7 @@ mod tests {
                 agent,
                 earlier: None,
             }),
+            tangent: None,
         }
     }
 

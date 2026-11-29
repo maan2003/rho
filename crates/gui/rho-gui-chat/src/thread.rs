@@ -12,7 +12,9 @@
 //! for those that leave it: `j` off its last line, `k` off its first,
 //! `gg`, `G` and the window's keys; from a message, `A`, `I`, `o` and `O`
 //! write at the draft's end as `i` does. On a link, `enter` opens it as a
-//! page instead.
+//! page instead. A message with a tangent under it has a quiet line below,
+//! `↳ 1 tangent · name · 2 messages · 14:02`, and `enter` on the line opens
+//! the tangent.
 //!
 //! An `html` block runs as an island. `gf` labels the targets of the
 //! islands in view, as rho-browser's hints do; typing a label clicks its
@@ -57,7 +59,7 @@ use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 use url::Url;
 
-use crate::view::{self, Shown, Standing};
+use crate::view::{self, Shown, Standing, Tangent};
 use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
@@ -102,6 +104,14 @@ const REPLY_REGION: &str = "private-";
 
 fn reply_region(note: NoteId) -> String {
     format!("{REPLY_REGION}{}", note.0)
+}
+
+/// A reader region's key for the tangent line under a message.
+const TANGENT_REGION: &str = "tangent-";
+
+/// The reader region of the tangent line under the message `key`.
+fn tangent_region(key: &str) -> String {
+    format!("{TANGENT_REGION}{key}")
 }
 
 /// What a private reply being written reads above its words.
@@ -357,12 +367,26 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let key = reader.point()?;
         flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
     };
+    // The message whose tangent line the point is on.
+    let on_tangent = move || -> Option<usize> {
+        let key = reader.point()?;
+        let message = key.strip_prefix(TANGENT_REGION)?;
+        let opened = opened.peek();
+        opened
+            .as_ref()?
+            .1
+            .iter()
+            .position(|shown| shown.key == message && shown.tangent.is_some())
+    };
     // The message under the cursor, its words, and the private reply
-    // under it the point is on.
+    // under it the point is on. A tangent line is its message's, as a
+    // private reply is.
     let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
         let (at, note) = match selected() {
             Some(at) => (at, None),
-            None => on_reply().map(|(at, note)| (at, Some(note)))?,
+            None => on_reply()
+                .map(|(at, note)| (at, Some(note)))
+                .or_else(|| on_tangent().map(|at| (at, None)))?,
         };
         let opened = opened.peek();
         let shown = opened.as_ref()?.1.get(at)?;
@@ -561,12 +585,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
     });
     // `enter` in a message (`chat.Thread` keys): a private reply is
-    // written in again; a link under the point opens as a page; a quote
+    // written in again; a tangent line opens the tangent; a link under
+    // the point opens as a page; a quote
     // opens whole, or folds again; elsewhere in a message an agent wrote,
     // the work that wrote it opens.
     let what_opens = move || -> Option<Opens> {
         if on_reply().is_some() {
             return Some(Opens::Reply);
+        }
+        if let Some(at) = on_tangent() {
+            let opened = opened.peek();
+            return Some(Opens::Tangent(opened.as_ref()?.1.get(at)?.id?));
         }
         if let Some(agent) = on_earlier() {
             return Some(Opens::Flashes(agent));
@@ -584,6 +613,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let open_under = move || -> bool {
         match what_opens() {
             Some(Opens::Reply) => return reply_privately(),
+            Some(Opens::Tangent(tangent)) => frame.open(tangent.address()),
             Some(Opens::Page(link)) => open_link(frame, &link),
             Some(Opens::Quote(key, index)) => {
                 let quote = (key.clone(), index);
@@ -877,6 +907,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
     let stuck = !reader.at_top();
     let earlier_at = on_earlier();
+    let tangent_at = on_tangent();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -966,6 +997,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
                                 earlier_at: !typing
                                     && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
+                                tangent_at: !typing && tangent_at == Some(index),
                                 writing: writing(message),
                                 edit,
                             }
@@ -1072,6 +1104,8 @@ fn MessageView(
     reply_at: Option<NoteId>,
     /// The point is on the fold line of earlier flashes under it.
     earlier_at: bool,
+    /// The point is on the line of the tangent under it.
+    tangent_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -1185,6 +1219,31 @@ fn MessageView(
                 div { "{PRIVATE_SEPARATOR}" }
                 Editor { editor, caret: true, class: "private-editor" }
             }
+        }
+        if let Some(tangent) = &shown.tangent {
+            TangentLine { message: shown.key.clone(), tangent: tangent.clone(), selected: tangent_at }
+        }
+    }
+}
+
+/// The quiet line under a message a tangent starts at, as rho-gui drew
+/// it; `enter` on it opens the tangent.
+#[component]
+fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
+    let reader = use_context::<Reader>();
+    let region = tangent_region(&message);
+    let Tangent {
+        name,
+        messages,
+        newest,
+    } = tangent;
+    let noun = if messages == 1 { "message" } else { "messages" };
+    let when = when(newest.0 as i64);
+    rsx! {
+        div {
+            class: if selected { "tangent selected" } else { "tangent" },
+            onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
+            "↳ 1 tangent · {name} · {messages} {noun} · {when}"
         }
     }
 }
