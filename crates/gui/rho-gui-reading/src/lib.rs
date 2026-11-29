@@ -28,9 +28,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use blitz_dom::CopyStyleGetters as _;
 use blitz_dom::util::ToColorColor as _;
-use blitz_dom::{BaseDocument, Node, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_dom::{
+    BaseDocument, CopyStyleGetters as _, Node, NodeId, ScrollBehavior, TextHighlight, local_name,
+};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -1651,5 +1652,4 @@ mod tests {
         assert_eq!(colour(3), Some(green.to_rgba8()));
         assert_eq!(colour(4), Some(red.to_rgba8()));
     }
-
 }
