@@ -2,12 +2,14 @@
 //! it passes over. Nothing here draws or keeps anything; [`crate::system`]
 //! holds the state and says what comes of it.
 
+use std::rc::Rc;
+
 use jiff::Zoned;
 use rho_dealer::rank::{CardKind, Hand, Sources};
 use rho_dealer::{Address, Card, Claim, Marks, Skips};
 
 /// The hand right now, from every system's claims and what the user said.
-pub(crate) fn rank(claims: &[Claim], marks: &Marks, skips: &Skips, now: &Zoned) -> Hand {
+pub(crate) fn rank(claims: &[Rc<Claim>], marks: &Marks, skips: &Skips, now: &Zoned) -> Hand {
     let claims = approvals_laid_over(claims);
     rho_dealer::rank::rank(
         &Sources {
@@ -25,10 +27,10 @@ pub(crate) fn rank(claims: &[Claim], marks: &Marks, skips: &Skips, now: &Zoned) 
 /// have seen and what the user's own words add. The cursor says both, so
 /// a skip ends when either moves on. Without another claim, the approval
 /// is the card on its own.
-fn approvals_laid_over(claims: &[Claim]) -> Vec<Claim> {
-    let approves = |claim: &&Claim| matches!(claim.kind, CardKind::Approve(_));
-    let approvals: Vec<&Claim> = claims.iter().filter(approves).collect();
-    let mut laid: Vec<Claim> = claims
+fn approvals_laid_over(claims: &[Rc<Claim>]) -> Vec<Rc<Claim>> {
+    let approves = |claim: &&Rc<Claim>| matches!(claim.kind, CardKind::Approve(_));
+    let approvals: Vec<&Rc<Claim>> = claims.iter().filter(approves).collect();
+    let mut laid: Vec<Rc<Claim>> = claims
         .iter()
         .filter(|claim| !approves(claim))
         .cloned()
@@ -42,6 +44,7 @@ fn approvals_laid_over(claims: &[Claim]) -> Vec<Claim> {
             .iter_mut()
             .filter(|claim| claim.address == approval.address)
         {
+            let claim = Rc::make_mut(claim);
             claim.curve = approval.curve;
             claim.kind = approval.kind;
             claim.cursor = format!("{}+{}", claim.cursor, approval.cursor);
@@ -201,7 +204,7 @@ mod tests {
             )
         };
         let hand = rank(
-            &[mail("flaky"), push("flaky"), mail("other"), push("alone")],
+            &[mail("flaky"), push("flaky"), mail("other"), push("alone")].map(Rc::new),
             &Marks::default(),
             &Skips::default(),
             &now,

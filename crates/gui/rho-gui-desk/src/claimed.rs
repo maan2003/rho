@@ -32,7 +32,7 @@ struct Held {
     watch: ReactiveContext,
     /// Set when anything the claims read moves; they are asked again.
     moved: Arc<AtomicBool>,
-    claims: Vec<Claim>,
+    claims: Vec<Rc<Claim>>,
 }
 
 impl Claimed {
@@ -48,7 +48,7 @@ impl Claimed {
     /// Every system's claims now, asking again only those whose reads
     /// moved since they last said them. The marks are read in each
     /// system's watch: every claim follows them.
-    pub(crate) fn claims(&mut self, frame: Frame) -> Vec<Claim> {
+    pub(crate) fn claims(&mut self, frame: Frame) -> Vec<Rc<Claim>> {
         if self.held.is_empty() {
             self.held = frame
                 .systems()
@@ -146,12 +146,12 @@ mod tests {
             None
         }
 
-        fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Claim> {
+        fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Rc<Claim>> {
             ASKED.with(|asked| asked[self.index].set(asked[self.index].get() + 1));
             let count = self.count.map_or(1, |count| *count.read());
             (0..count)
                 .map(|n| {
-                    Claim::new(
+                    Rc::new(Claim::new(
                         Address::new("stand-in", format!("{}-{n}", self.index)),
                         Curve::Waiting {
                             head_start: 1.0,
@@ -159,7 +159,7 @@ mod tests {
                         },
                         CardKind::Waits,
                         "",
-                    )
+                    ))
                 })
                 .collect()
         }

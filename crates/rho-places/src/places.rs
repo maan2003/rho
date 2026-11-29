@@ -3,11 +3,13 @@
 //! here; they are `:`'s (`window.Commands`).
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use memchr::memmem::Finder;
 use rho_agent_types::ThreadWork;
-use rho_dealer::Card;
+use rho_dealer::{Address, Card};
 
 use crate::matching::{Folded, Hit, best_hit, merge_marks, ordered_starts};
 use crate::text_search::{TextQuery, TextScope};
@@ -183,9 +185,13 @@ impl Choice {
 
 type FieldHit = (Hit, usize, Range<usize>);
 
+/// A place's words, folded for matching, and the words they were folded
+/// from.
 struct Named {
     fields: [Folded; 3],
     aliases: Vec<Folded>,
+    said: [String; 3],
+    also: Vec<String>,
 }
 
 impl Named {
@@ -197,7 +203,14 @@ impl Named {
                 .iter()
                 .map(|word| Folded::new(word))
                 .collect(),
+            said: choice.fields().map(str::to_owned),
+            also: choice.aliases().to_vec(),
         }
+    }
+
+    /// Whether these are `choice`'s words as it says them now.
+    fn names(&self, choice: &Choice) -> bool {
+        self.said == choice.fields() && self.also == choice.aliases()
     }
 
     fn hits(&self, finder: &Finder<'_>) -> (Option<Hit>, Option<FieldHit>) {
@@ -320,15 +333,39 @@ pub struct Matched {
 
 pub struct Listing {
     pub choices: Vec<Choice>,
-    named: Vec<Named>,
+    named: Vec<Rc<Named>>,
     now_ms: u64,
     pub desk: bool,
 }
 
+/// The places' words as the last listing folded them, by address: a
+/// window lists every place each time `Places` opens, and most say what
+/// they said the time before.
+#[derive(Default)]
+pub struct Folds(HashMap<Address, Rc<Named>>);
+
 impl Listing {
-    pub fn new(places: Vec<Place>) -> Self {
+    /// Lists `places`, folding only the words `folds` does not hold
+    /// already, and leaves `folds` holding these.
+    pub fn new(places: Vec<Place>, folds: &mut Folds) -> Self {
         let choices: Vec<_> = places.into_iter().map(Choice::Place).collect();
-        let named = choices.iter().map(Named::new).collect();
+        let mut kept = HashMap::with_capacity(choices.len());
+        let named = choices
+            .iter()
+            .map(|choice| {
+                let Choice::Place(place) = choice else {
+                    unreachable!("a listing starts with places only");
+                };
+                let address = &place.found.address;
+                let (address, named) = match folds.0.remove_entry(address) {
+                    Some((address, named)) if named.names(choice) => (address, named),
+                    _ => (address.clone(), Rc::new(Named::new(choice))),
+                };
+                kept.insert(address, named.clone());
+                named
+            })
+            .collect();
+        folds.0 = kept;
         Self {
             named,
             choices,
@@ -478,8 +515,6 @@ impl Strength {
 
 #[cfg(test)]
 mod tests {
-    use rho_dealer::Address;
-
     use super::*;
     use crate::SearchPoint;
 
@@ -523,12 +558,43 @@ mod tests {
         }
     }
 
+    fn listed(places: Vec<Place>) -> Listing {
+        Listing::new(places, &mut Folds::default())
+    }
+
     fn ids(listing: &Listing, query: &str) -> Vec<usize> {
         listing
             .rank(query)
             .into_iter()
             .map(|row| row.index)
             .collect()
+    }
+
+    /// Listing again folds anew a place whose words moved, and finds it
+    /// by its new words only, alias included.
+    #[test]
+    fn a_place_listed_again_is_found_by_the_words_it_says_now() {
+        let mut folds = Folds::default();
+        let mut pins = thread("Brass pins", "reef@lab", None, false, None);
+        pins.found.also = vec!["fasteners".into()];
+        let listing = Listing::new(
+            vec![pins, thread("Lock repair", "tide@lab", None, false, None)],
+            &mut folds,
+        );
+        assert_eq!(ids(&listing, "brass"), [0]);
+        assert_eq!(ids(&listing, "fasteners"), [0]);
+
+        let mut wire = thread("Copper wire", "reef@lab", None, false, None);
+        wire.found.also = vec!["cables".into()];
+        let listing = Listing::new(
+            vec![thread("Lock repair", "tide@lab", None, false, None), wire],
+            &mut folds,
+        );
+        assert_eq!(ids(&listing, "copper"), [1]);
+        assert_eq!(ids(&listing, "cables"), [1]);
+        assert!(ids(&listing, "brass").is_empty());
+        assert!(ids(&listing, "fasteners").is_empty());
+        assert_eq!(ids(&listing, "lock"), [0]);
     }
 
     /// Nothing typed: the places visited, most recent first, then what
@@ -542,7 +608,7 @@ mod tests {
             thread("waiting", "wave@lab", None, false, Some("asks · 1h")),
             thread("recent", "foam@lab", Some(0), false, None),
         ];
-        let mut listing = Listing::new(places);
+        let mut listing = listed(places);
         assert_eq!(ids(&listing, " "), [4, 0, 3]);
         listing.desk = true;
         assert_eq!(ids(&listing, ""), [4]);
@@ -551,7 +617,7 @@ mod tests {
 
     #[test]
     fn waiting_beats_the_most_recent_visit_on_equal_subjects() {
-        let listing = Listing::new(vec![
+        let listing = listed(vec![
             thread("Flaky clock", "ice@lab", Some(0), false, None),
             thread("Flaky clock", "wave@lab", None, false, Some("asks · 2h")),
             thread("Flaky clock", "reef@lab", Some(4), false, None),
@@ -569,7 +635,7 @@ mod tests {
     fn a_place_is_found_by_words_it_does_not_show() {
         let mut quiet = thread("Flaky clock", "tide", None, false, None);
         quiet.found.also = vec!["tide@lab".into()];
-        let listing = Listing::new(vec![
+        let listing = listed(vec![
             quiet,
             thread("Clock drift", "tide@box", None, false, None),
         ]);
@@ -588,7 +654,7 @@ mod tests {
 
     #[test]
     fn matching_marks_the_display_bytes_in_all_fields() {
-        let listing = Listing::new(vec![thread(
+        let listing = listed(vec![thread(
             "İstanbul clock",
             "wave@lab",
             None,
@@ -602,8 +668,7 @@ mod tests {
 
     #[test]
     fn scoped_results_find_unprinted_words_and_rank_older_draft_first() {
-        let mut listing =
-            Listing::new(vec![thread("Brass pins", "reef@lab", Some(0), false, None)]);
+        let mut listing = listed(vec![thread("Brass pins", "reef@lab", Some(0), false, None)]);
         let mut results = Vec::new();
         for point in [SearchPoint::Draft(2), SearchPoint::Line(19)] {
             results.push(FoundText {
@@ -626,7 +691,7 @@ mod tests {
 
     #[test]
     fn the_current_place_is_last_among_matches() {
-        let listing = Listing::new(vec![
+        let listing = listed(vec![
             thread("clock", "wave@lab", Some(0), true, Some("asks · 1h")),
             thread("Broken Clock Test", "ice@lab", None, false, None),
             thread("Clockwork Build", "reef@lab", None, false, None),
@@ -639,7 +704,7 @@ mod tests {
     /// place is called that.
     #[test]
     fn a_greater_than_sign_is_no_command_scope() {
-        let listing = Listing::new(vec![thread("Lock repair", "tide@lab", None, false, None)]);
+        let listing = listed(vec![thread("Lock repair", "tide@lab", None, false, None)]);
         assert!(ids(&listing, "> lock").is_empty());
         assert!(ids(&listing, "/ lock").is_empty(), "text only");
     }
@@ -654,7 +719,7 @@ mod tests {
             place.visited_ms = visit;
             place
         };
-        let mut listing = Listing::new(vec![
+        let mut listing = listed(vec![
             at("Check the lock later", week_ago, None),
             at("Airlock cleanup", week_ago, Some(now - 1)),
             at("Lock repair", week_ago, None),
@@ -679,7 +744,7 @@ mod tests {
         most_recent_visit.visited_ms = Some(95);
         newer_of_two_old_events.found.recency = 39;
         newer_of_two_old_events.visited_ms = Some(80);
-        let listing = Listing::new(vec![
+        let listing = listed(vec![
             newer_of_two_old_events,
             most_recent_mail,
             waiting,
@@ -690,7 +755,7 @@ mod tests {
 
     #[test]
     fn a_serial_word_start_cannot_begin_again_inside_the_same_word() {
-        let listing = Listing::new(vec![
+        let listing = listed(vec![
             thread("Fix notebook handling", "wave@lab", None, false, None),
             thread("Fix note bookkeeping", "reef@lab", None, false, None),
             thread("Fix Bookkeeping by note", "clock@lab", None, false, None),
@@ -721,14 +786,14 @@ mod tests {
             states: Vec::new(),
             away: None,
         };
-        let mut listing = Listing::new(vec![
+        let mut listing = listed(vec![
             chart("rate limit · 7d", None),
             chart("model usage share · 30d", Some(0)),
         ]);
         assert_eq!(ids(&listing, "usage"), [0, 1]);
         assert_eq!(ids(&listing, "usage 30d"), [1]);
         assert_eq!(ids(&listing, "rate"), [0]);
-        listing = Listing::new(vec![
+        listing = listed(vec![
             thread("Usage alerts for tide", "tide@lab", Some(0), false, None),
             chart("rate limit · 7d", None),
         ]);
@@ -765,7 +830,7 @@ mod tests {
         const WORKING: PlaceState = PlaceState::Working;
         let mut note = stated("Call the plumber", "", None, &[Snoozed], 5);
         note.found.thread = None;
-        Listing::new(vec![
+        listed(vec![
             stated("Flaky clock test", "tide", AT_WORK, &[WORKING], 10),
             stated("Clock drift", "reef", AT_WORK, &[WORKING, Muted], 30),
             stated("Retry window", "tide", Some(StoppedByYou), &[Stopped], 20),
@@ -869,7 +934,7 @@ mod tests {
             status: Some("working".into()),
             work: Some(ThreadWork::Working),
         });
-        let listing = Listing::new(vec![working, idle, waiting]);
+        let listing = listed(vec![working, idle, waiting]);
         let details: Vec<&str> = listing
             .choices
             .iter()
@@ -892,7 +957,7 @@ mod tests {
                 thread(&title, &format!("project-{index}@lab"), None, false, None)
             })
             .collect();
-        let listing = Listing::new(places);
+        let listing = listed(places);
         let mut bench = criterion::Criterion::default().without_plots();
         for query in ["c", "clock", "clock beh"] {
             bench.bench_function(&format!("places/rank-2000/{query}"), |b| {
