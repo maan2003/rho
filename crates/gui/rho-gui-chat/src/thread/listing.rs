@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
-use rho_gui_frame::{Item, ListWindow};
+use rho_gui_frame::{Item, Items, ListWindow};
 use rho_gui_reading::Listed;
 use rho_notes::note::NoteId;
 
@@ -291,7 +291,7 @@ pub(super) struct Listing {
     pub(super) regions: Rc<RefCell<Regions>>,
     /// The window's items, which follow the thread: read first, so the
     /// regions are the thread's as it is.
-    pub(super) items: Memo<Rc<[Item]>>,
+    pub(super) items: Memo<Items>,
     pub(super) window: ListWindow,
 }
 
