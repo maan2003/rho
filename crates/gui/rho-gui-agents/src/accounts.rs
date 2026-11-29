@@ -64,6 +64,7 @@ fn choose_host(frame: Frame, then: impl Fn(Frame, HostView) + 'static) {
                     word: String::new(),
                     keys: String::new(),
                     key: host.name.clone(),
+                    ..Default::default()
                 })
                 .collect();
             frame.ask(Prompt::new(
@@ -116,6 +117,7 @@ fn accounts(frame: Frame, model: Model, host: HostView, typed: Option<String>) {
                     word,
                     keys: String::new(),
                     key: account,
+                    ..Default::default()
                 })
                 .collect(),
         );
