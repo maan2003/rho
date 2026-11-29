@@ -3,7 +3,7 @@
 # workset runtime; `client` adds the dialing and the state fold.
 [package]
 edition.workspace = true
-license = "GPL-3.0-or-later"
+license = "MPL-2.0"
 name = "rho-shell-view"
 repository.workspace = true
 rust-version.workspace = true

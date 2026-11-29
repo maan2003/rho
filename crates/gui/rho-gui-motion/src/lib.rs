@@ -499,6 +499,23 @@ pub fn column(text: &str, at: usize, column: usize) -> usize {
         .map_or(last, |(i, _)| first + i)
 }
 
+/// `gg`: line `line` counted from 1, or the last when there are fewer,
+/// at `at`'s column in bytes, held to a letter and to the line's last,
+/// as Zed's `StartOfDocument` went in rho-gui.
+pub fn line_at_column(text: &str, at: usize, line: usize) -> usize {
+    let lines = lines(text);
+    let Some(last) = lines.len().checked_sub(1) else {
+        return 0;
+    };
+    let column = at - lines[line_index(&lines, at)].start;
+    let start = lines[line.saturating_sub(1).min(last)].start;
+    let mut to = (start + column).min(line_end(text, start));
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    to
+}
+
 /// `g_`: the last letter that is not a space of the line `count - 1`
 /// lines below `at`'s, or the line's start when it is all spaces.
 pub fn last_letter(text: &str, at: usize, count: usize) -> usize {
