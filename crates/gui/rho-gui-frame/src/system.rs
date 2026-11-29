@@ -96,7 +96,9 @@ pub trait System: 'static {
     /// frame joins them with the cards that wait and the places the user
     /// visited, and keeps them from one `Places` to the next. A system that
     /// keeps its rows too may hand on only those that moved since it was
-    /// last asked ([`Finds::Moved`]): the frame's listing is its one caller.
+    /// last asked ([`Finds::Moved`]), and a long listing a piece at a time
+    /// ([`Finds::Part`]), when it tells the frame (`Frame::places_moved`):
+    /// the frame's listing is its one caller.
     fn find(&self) -> Finds {
         Finds::Every(Vec::new())
     }
