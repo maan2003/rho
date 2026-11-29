@@ -5513,6 +5513,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rho-agent-hosts",
  "rho-agent-types",
+ "rho-db",
  "rho-rpc",
  "tempfile",
  "tokio",

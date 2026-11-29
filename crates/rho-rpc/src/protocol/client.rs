@@ -28,7 +28,8 @@ pub async fn connect(paths: &RuntimePaths) -> anyhow::Result<crate::Stream> {
 
 /// This process's connection to each local host it has reached, dialed
 /// again once it has closed. One identity and one handshake per host,
-/// however many calls.
+/// however many calls. The endpoint lives on the Tokio runtime that made
+/// the first call, so a process makes every call from that one runtime.
 #[cfg(feature = "native-client")]
 static LOCAL: Mutex<Vec<(RuntimePaths, iroh::endpoint::Connection)>> = Mutex::new(Vec::new());
 #[cfg(feature = "native-client")]

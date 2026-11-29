@@ -421,7 +421,22 @@ async fn run_ssh(
         }
         Ok::<Vec<u8>, anyhow::Error>(bytes)
     };
-    let ((), (), stderr) = tokio::try_join!(input, output, stderr)?;
+    // OpenSSH has ended once its output has, failed or not. The agent's
+    // Git, which may be waiting for the remote to speak first, holds its
+    // side open: what it sends from now on has nowhere to go, and it hears
+    // the end only when the transport closes.
+    let ((), stderr) = {
+        let ended = async { tokio::try_join!(output, stderr) };
+        tokio::pin!(input, ended);
+        tokio::select! {
+            sent = &mut input => {
+                sent?;
+                ended.await?
+            }
+            ended = &mut ended => ended?,
+        }
+    };
+    drop(ssh_stdin);
     let status = child.wait().await.context("wait for local OpenSSH")?;
     anyhow::ensure!(
         status.success(),
@@ -1123,6 +1138,61 @@ mod tests {
             ask.answer(GitDecision::Approve),
             Err(GitDecision::Approve),
             "nothing waits for an answer once the stream has gone"
+        );
+    }
+    /// An OpenSSH that fails, as when the user's login is refused, while
+    /// the agent's Git waits for the remote to speak first: OpenSSH is
+    /// reaped, the transport closes so that Git hears the end, and the
+    /// window hears why.
+    #[tokio::test]
+    async fn a_failed_ssh_is_reaped_and_ends_the_transport() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let ssh = directory.path().join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\necho $$ > \"$0.pid\"\necho 'Permission denied (publickey).' >&2\nexit 255\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut host = Host::connect(ssh.clone().into()).await;
+        host.ask(9, push_to(&[("refs/heads/main", created(&"1".repeat(40)))]))
+            .await;
+        let GitChange::Asked(ask) = host.change().await else {
+            panic!("asked nothing");
+        };
+        ask.answer(GitDecision::Approve).unwrap();
+        let (mut transport, _) = host.answer().await;
+        rho_rpc::protocol::write_frame(&mut transport, &GitProvided::Ready)
+            .await
+            .unwrap();
+        // Git sends nothing and keeps its side open.
+        let mut carried = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            transport.read_to_end(&mut carried),
+        )
+        .await
+        .expect("the transport outlived OpenSSH")
+        .unwrap();
+        assert!(carried.is_empty());
+        let change = tokio::time::timeout(std::time::Duration::from_secs(10), host.change())
+            .await
+            .expect("OpenSSH's end was never heard: it waits unreaped");
+        let GitChange::Failed { what, error } = change else {
+            panic!("no failure reported");
+        };
+        assert!(
+            what.starts_with("push to ssh://github.com:22/team/repo"),
+            "{what}"
+        );
+        assert!(error.contains("255"), "{error}");
+        assert!(error.contains("Permission denied (publickey)."), "{error}");
+        let pid = std::fs::read_to_string(ssh.with_extension("pid")).unwrap();
+        assert!(
+            !std::path::Path::new("/proc").join(pid.trim()).exists(),
+            "OpenSSH {} was not reaped",
+            pid.trim()
         );
     }
 }
