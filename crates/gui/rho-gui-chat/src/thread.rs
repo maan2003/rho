@@ -36,7 +36,8 @@
 //!
 //! Each message is a component of its own whose props are what it shows
 //! and whether the cursor is on it, so a move draws the two messages it
-//! changes and no other.
+//! changes and no other. Only the messages near the view are in the page
+//! ([`listing`]); a key that reaches another has it drawn first.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -62,7 +63,8 @@ use rho_gui_content::{
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
-    SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
+    SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
+    use_shown_memo,
 };
 use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -72,6 +74,7 @@ use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
 pub(crate) mod flashes;
+mod listing;
 
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
@@ -80,13 +83,6 @@ use commands::{
 /// A message whose words are taller than this is read as a strip: about
 /// twenty rows.
 const STRIP_FROM: f64 = 20.0 * 24.0;
-
-/// How many of a thread's newest messages it opens with: more than a
-/// window holds.
-const FIRST_MOUNTED: usize = 24;
-
-/// How many more messages each frame after the first mounts.
-const MOUNT_CHUNK: usize = 48;
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -130,12 +126,19 @@ struct Private {
 }
 
 /// A private reply as it hangs under its message.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Reply {
     note: NoteId,
     /// When it was written, as a thread says a time.
     when: String,
     body: String,
+}
+
+impl Reply {
+    /// The line above its words.
+    fn head(&self) -> String {
+        format!("🔒 you · {}", self.when)
+    }
 }
 
 /// Where the thread writes a private reply: which one is open, the
@@ -153,6 +156,15 @@ struct Tail {
 struct Writing {
     note: NoteId,
     editor: TextEditor,
+}
+
+/// The private replies hanging under `message`, of all of them by the
+/// node they are about.
+fn replies_of(all: &HashMap<rho_dealer::Address, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
+    message
+        .id
+        .and_then(|id| all.get(&id.address()).cloned())
+        .unwrap_or_default()
 }
 
 /// The agents system's command that opens the transcript at the step that
@@ -203,7 +215,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // The window serves the images messages attach; a window without
     // them shows each image as the link it is.
     let images = use_hook(try_consume_context::<Images>);
-    let opened = use_memo(move || {
+    // Hidden, the thread is not drawn again as its mail comes: it is, once
+    // it is in view.
+    let opened = use_shown_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
         if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
@@ -227,11 +241,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let open = open_flashes.read();
         opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
     });
-    // The project it is in, beside its name.
-    let project = use_memo(move || {
+    // The project it is in, beside its name: named again only as its
+    // name changes, not as the user types the draft, which the mailbox
+    // holds too. Hidden, it waits.
+    let project_name = use_memo(move || {
         let mailbox = mailbox.read();
-        let parent = mailbox.chat(id.host)?.message(id.message)?.parent?;
-        mailbox.project_address(ThreadId {
+        let chat = mailbox.chat(id.host)?;
+        let parent = chat.message(id.message)?.parent?;
+        Some((parent, chat.project(parent)?.name))
+    });
+    let project = use_shown_memo(move || {
+        let (parent, _) = project_name.read().clone()?;
+        mailbox.peek().project_address(ThreadId {
             host: id.host,
             message: parent,
         })
@@ -241,7 +262,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // read at the time of drawing, so an unsnooze, which ends it now,
     // takes it off at once.
     let minute = rho_gui_frame::use_minute(frame);
-    let markers = use_memo(move || {
+    let markers = use_shown_memo(move || {
         minute.read();
         markers(frame, &mailbox.read(), id, &Zoned::now())
     });
@@ -416,57 +437,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         _ => false,
     };
-    // How many of the newest messages are in the page. A long thread
-    // opened fresh mounts a window's worth and the rest a chunk a frame
-    // after, so opening it does not lay out the whole mail at once; one
-    // opened to land somewhere, or to be read where it was left, mounts
-    // them all, since the point goes among them.
-    let mut mounted = use_signal(move || {
-        let left = frame
-            .published::<Lefts>()
-            .is_some_and(|lefts| lefts.0.peek().contains_key(&id));
-        match here.at.peek().is_some() || left {
-            true => usize::MAX,
-            false => FIRST_MOUNTED,
-        }
-    });
-    use_effect(move || {
-        let count = opened
-            .read()
-            .as_ref()
-            .map_or(0, |(_, shown, _)| shown.len());
-        let now = mounted();
-        if now >= count {
-            return;
-        }
-        // Made on the runtime: a tokio timer needs one to exist. It most
-        // often fires after this frame is drawn, the window's thread being
-        // busy drawing it.
-        let frame_drawn = frame
-            .runtime()
-            .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
-        spawn(async move {
-            let _ = frame_drawn.await;
-            let next = now.saturating_add(MOUNT_CHUNK);
-            if *mounted.peek() < next {
-                mounted.set(next);
-            }
-        });
-    });
-    // Mounts every message, and holds the reader's next act until the
-    // oldest, the last to mount, is laid out.
-    let mount_all = move || {
-        let mut mounted = mounted;
-        if *mounted.peek() == usize::MAX {
-            return;
-        }
-        mounted.set(usize::MAX);
-        if let Some((_, shown, _)) = opened.peek().as_ref()
-            && let Some(oldest) = shown.first()
-        {
-            reader.await_region(oldest.key.clone());
-        }
-    };
     // Opened for a private reply under one of its messages (from
     // `Notes`), or a line `Places` found in one: the point lands on that
     // message. A line found in the draft opens the thread as it was.
@@ -492,7 +462,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .iter()
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
-            mount_all();
             reader.to(shown.key.clone());
         }
     });
@@ -557,7 +526,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some((seen, left)) = left()
                     && seen == through
                 {
-                    mount_all();
                     reader.back(left);
                 }
             }
@@ -567,7 +535,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
-                    mount_all();
                     reader.back(left);
                 }
             }
@@ -663,16 +630,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        // A key that reaches across the whole thread mounts all of it
-        // first, so it never sees only the newest messages.
-        if now == Mode::Normal
-            && !ctrl
-            && !alt
-            && let Key::Character(c) = key.key()
-            && ["G", "g", "/", "?", "n", "N", "*"].contains(&c.as_str())
-        {
-            mount_all();
-        }
         if now == Mode::Insert && in_island() {
             return Keyed::Passed;
         }
@@ -930,6 +887,30 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
             .collect::<HashMap<_, _>>()
     });
+    // Only the messages near the view are in the page; the reader reaches
+    // the rest through the model. A reply being written is the editor's,
+    // not a region.
+    let regions = use_memo(move || {
+        let opened = opened.read();
+        let all_replies = all_replies.read();
+        let open = *private.read();
+        let shown = opened.as_ref().map_or(&[][..], |(_, shown, _)| shown);
+        Rc::new(listing::Regions::of(shown, |message| {
+            replies_of(&all_replies, message)
+                .into_iter()
+                .filter(|reply| open.is_none_or(|open| open.note != reply.note))
+                .collect()
+        }))
+    });
+    let items = use_memo(move || regions.read().items.clone());
+    let window = use_list_window(items, move |at| regions.peek().estimate(at));
+    use_hook(|| {
+        reader.list(Rc::new(listing::Listing {
+            regions,
+            opened,
+            window,
+        }))
+    });
     // What the point says of the draft, the fold lines and the tangent
     // lines: a move of the point draws the thread again only when one of
     // these changes.
@@ -942,8 +923,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         opened.read();
         on_tangent()
     });
+    let thread = opened;
     let opened = opened.read();
-    let Some((name, shown, _)) = opened.as_ref() else {
+    let Some((name, _, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
             "no such thread"
         } else {
@@ -965,14 +947,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
     let open = *private.read();
-    let all_replies = all_replies.read();
-    let replies = |message: &Shown| -> Vec<Reply> {
-        message
-            .id
-            .and_then(|id| all_replies.get(&id.address()).cloned())
-            .unwrap_or_default()
-    };
-    let writing = |message: &Shown| {
+    let writing = move |message: &Shown| {
         open.filter(|open| message.id == Some(open.under))
             .map(|open| Writing {
                 note: open.note,
@@ -1017,24 +992,40 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.scroller(event.data());
                     scroller.set(Some(event.data()));
                 },
-                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
+                onscroll: move |event: ScrollEvent| {
+                    window.scrolled(event.scroll_top());
+                    reader.scrolled(event.scroll_top());
+                },
+                onresize: move |event: Event<ResizeData>| {
+                    if let Ok(size) = event.get_content_box_size() {
+                        window.viewed(size.height);
+                    }
+                },
                 div { class: "sheet",
                     // Below the draft, the mail newest first, as rho-gui
                     // reads a thread; what other systems show in the
                     // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
-                        for (index, message) in shown.iter().enumerate().rev().take(mounted()) {
-                            MessageView {
-                                key: "{message.key}",
-                                shown: message.clone(),
-                                replies: replies(message),
-                                earlier_at: !typing
-                                    && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
-                                tangent_at: !typing && tangent_at == Some(index),
-                                writing: writing(message),
-                                edit,
-                            }
+                        Windowed {
+                            window,
+                            item: move |at: usize| {
+                                let opened = thread.read();
+                                let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
+                                let index = shown.len() - 1 - at;
+                                let message = &shown[index];
+                                rsx! {
+                                    MessageView {
+                                        shown: message.clone(),
+                                        replies: replies_of(&all_replies.read(), message),
+                                        earlier_at: !typing
+                                            && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
+                                        tangent_at: !typing && tangent_at == Some(index),
+                                        writing: writing(message),
+                                        edit,
+                                    }
+                                }
+                            },
                         }
                     }
                 }
@@ -1341,7 +1332,7 @@ fn MessageView(
                         }
                     }
                 },
-                div { "🔒 you · {reply.when}" }
+                div { "{reply.head()}" }
                 div { class: "private-words", "{reply.body}" }
             }
         }
@@ -1364,20 +1355,28 @@ fn MessageView(
 fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
     let reader = use_context::<Reader>();
     let region = tangent_region(&message);
-    let Tangent {
-        name,
-        messages,
-        newest,
-    } = tangent;
-    let noun = if messages == 1 { "message" } else { "messages" };
-    let when = when(newest.0 as i64);
+    let line = tangent_line(&tangent);
     rsx! {
         div {
             class: if selected { "tangent selected" } else { "tangent" },
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
-            "↳ 1 tangent · {name} · {messages} {noun} · {when}"
+            "{line}"
         }
     }
+}
+
+/// What the line under a message a tangent starts at reads.
+fn tangent_line(tangent: &Tangent) -> String {
+    let noun = if tangent.messages == 1 {
+        "message"
+    } else {
+        "messages"
+    };
+    let when = when(tangent.newest.0 as i64);
+    format!(
+        "↳ 1 tangent · {} · {} {noun} · {when}",
+        tangent.name, tangent.messages
+    )
 }
 
 /// A message's words as the content renderer gives them: prose as HTML,
