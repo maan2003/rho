@@ -20,13 +20,16 @@ mod note;
 
 use std::rc::Rc;
 
-use dioxus_native::prelude::{Component, ReadableExt as _, Signal};
+use dioxus_native::prelude::{Component, CopyValue, ReadableExt as _, Signal, WritableExt as _};
 pub use list::NotesScreen;
 pub use model::Notes;
 pub use note::NoteScreen;
 use rho_dealer::{Address, Addressed as _, Claim, Marks};
-use rho_gui_frame::{Command, Found, Frame, ScreenProps, Spelling, System};
-use rho_notes::note::{NOTES, NoteId, Typing, notes_address, placed, reminder_claims};
+use rho_gui_frame::{
+    Command, Found, FoundText, Frame, ScreenProps, SearchPoint, Spelling, System, TextIndex,
+    TextKind, TextPresenter, TextSearch, TextTarget,
+};
+use rho_notes::note::{NOTES, NoteId, Typing, notes_address, placed, reminder_claims, title_of};
 
 pub static NEW_NOTE: Spelling = Spelling {
     name: "new note",
@@ -64,12 +67,21 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
     let notes = Notes::new(frame, typing);
     // The screens of this system read it from the root.
     frame.publish(notes);
-    Rc::new(NotesSystem { frame, notes })
+    Rc::new(NotesSystem {
+        frame,
+        notes,
+        index: CopyValue::new(TextIndex::default()),
+    })
 }
 
 struct NotesSystem {
     frame: Frame,
     notes: Notes,
+    /// Every note's words for `Places`, brought up to date with the notes
+    /// as each search starts. Kept between searches: a search that types
+    /// on narrows the last one's hits, and a hit is shown only if its
+    /// note's words are the ones it was found in.
+    index: CopyValue<TextIndex<NoteId>>,
 }
 
 impl System for NotesSystem {
@@ -132,5 +144,34 @@ impl System for NotesSystem {
 
     fn claims(&self, marks: &Marks, _now: jiff::Timestamp) -> Vec<Claim> {
         reminder_claims(marks, |note| self.notes.title(marks, note))
+    }
+
+    /// The words of every note, as the user is typing them.
+    fn text_sources(&self, search: &mut TextSearch, _current: Option<&Address>) {
+        if !search.includes(TextKind::Note) {
+            return;
+        }
+        let attention = self.frame.attention();
+        let mut index = self.index;
+        let mut index = index.write();
+        self.notes.index(&attention.peek().marks, &mut index);
+        search.add(index.clone(), |note| TextTarget::Note(note.address()));
+    }
+
+    /// A note's words are found in the note, on their line.
+    fn text_presenter(&self) -> Option<TextPresenter<'_>> {
+        let index = self.index.peek().clone();
+        Some(Box::new(move |hit| {
+            let TextTarget::Note(address) = &hit.target else {
+                return None;
+            };
+            let note = NoteId::from_address(address)?;
+            hit.is_from(&index, &note).then(|| FoundText {
+                address: address.clone(),
+                title: format!("Note · {}", title_of(hit.body())),
+                line: hit.line().to_owned(),
+                point: SearchPoint::Line(hit.row),
+            })
+        }))
     }
 }

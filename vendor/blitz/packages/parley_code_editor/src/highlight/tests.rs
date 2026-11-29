@@ -16,6 +16,7 @@ pub(crate) const COMMENT: SpanStyle = SpanStyle {
     bold: false,
     italic: true,
     underline: false,
+    strikethrough: false,
 };
 
 /// Highlights `/* ... */` block comments, counting how many lines it highlights

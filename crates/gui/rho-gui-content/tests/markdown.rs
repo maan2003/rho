@@ -168,3 +168,24 @@ fn a_quote_comes_folded_to_its_first_line_and_whole() {
         "<div class=\"rho-quote-folded\">\n<blockquote>\n<blockquote>\n<p>a …</p>\n</blockquote>\n</blockquote>\n"
     );
 }
+
+#[test]
+fn blocks_written_together_are_one_run_and_an_island_breaks_it() {
+    let (html, _) = render("## proof\nThe last command exited:\n\nrho-ok\n\nIntro:\n- a\n- b\n");
+    assert_eq!(
+        html,
+        "<div class=\"rho-run\">\n<h2>proof</h2>\n<p>The last command exited:</p>\n</div>\n\
+         <p>rho-ok</p>\n\
+         <div class=\"rho-run\">\n<p>Intro:</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</div>\n"
+    );
+    // A run inside a quote too.
+    let (html, _) = render("> ## head\n> text\n");
+    assert!(
+        html.contains("<div class=\"rho-run\">\n<h2>head</h2>\n<p>text</p>\n</div>"),
+        "{html}"
+    );
+    // The island splits the message; no run reaches across it.
+    let (html, islands) = render("before\n```html\n<b>x</b>\n```\nafter\n");
+    assert_eq!(islands.len(), 1);
+    assert!(!html.contains("rho-run"), "{html}");
+}
