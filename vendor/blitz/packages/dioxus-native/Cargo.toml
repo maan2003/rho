@@ -42,6 +42,8 @@ vello-cpu = ["vello-cpu-pixels"]
 vello-cpu-pixels = ["vello-cpu-base", "anyrender_vello_cpu/pixels_window_renderer"]
 vello-cpu-softbuffer = ["vello-cpu-base", "anyrender_vello_cpu/softbuffer_window_renderer"]
 vello-cpu-base = ["dep:anyrender_vello_cpu"]
+# Rasterize on a pool of threads (up to 8) instead of the event loop's thread alone.
+vello-cpu-multithreading = ["vello-cpu-base", "anyrender_vello_cpu/multithreading"]
 
 font-embolden = ["blitz-paint/font-embolden"]
 apple-font-embolden = ["blitz-paint/apple-font-embolden"]
