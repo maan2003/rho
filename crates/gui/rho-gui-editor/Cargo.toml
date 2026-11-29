@@ -27,6 +27,9 @@ parley_code_editor = { path = "../../../vendor/blitz/packages/parley_code_editor
 ] }
 peniko = "0.6"
 rho-gui-motion.workspace = true
+# The window: `/` asks what to find on its prompt line, and its echo line
+# says what was found.
+rho-gui-frame.workspace = true
 # The computed style of the editor's element: its font, colour and line
 # height are the page's CSS, read as Blitz reads them.
 style = { version = "0.24.0", package = "stylo" }
