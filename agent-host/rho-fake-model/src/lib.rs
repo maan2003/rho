@@ -151,6 +151,11 @@ pub struct FakeModelConfig {
     pub scenario: Scenario,
     pub real_tool_rounds: usize,
     pub report_allowance: bool,
+    /// The words of every final answer, in place of the scenario's: what
+    /// a native agent sends with `chat.send` and an Anthropic turn says.
+    /// The scenario still decides when the answer comes;
+    /// `ClarifyingQuestion` gives it at once.
+    pub reply: Option<String>,
     pub timing: StreamTiming,
     pub distribution: PersonaDistribution,
 }
@@ -163,6 +168,7 @@ impl FakeModelConfig {
             scenario: Scenario::Baseline,
             real_tool_rounds: REAL_TOOL_ROUNDS,
             report_allowance: false,
+            reply: None,
             timing: StreamTiming::default(),
             distribution: PersonaDistribution::default(),
         }
@@ -1014,6 +1020,9 @@ fn synthetic_result_bytes(scenario: Scenario, seed: u64, request_number: u64) ->
 }
 
 fn scenario_text(state: &AppState, request_number: u64, request: &OpenAiRequest) -> String {
+    if let Some(reply) = &state.config.reply {
+        return reply.clone();
+    }
     match state.config.scenario {
         Scenario::RealToolRounds => {
             format!(
