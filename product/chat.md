@@ -111,6 +111,13 @@ does:
 ## rule a message's markup never acts
 when a message's words hold HTML tags or a link to a script then the user sees the tags as typed text and the link as dead text; only a `Mock` runs, and only inside itself.
 
+## rule a long message reads as a strip of columns
+when a `Message` is taller than twenty rows, then its words are laid out across the window in columns 520 px wide, 32 px apart and 624 px (26 rows) high: on a 1280 px window two columns show and about 128 px of a third peeks at the right edge. The point reads through them in order, `j` off a column's last line going to the next column's first line and `k` back, and the strip scrolls sideways a column at a time to follow it, always resting on a column's left edge. A quiet line under the strip says which columns show, such as `columns 1–2 of 6`. A `Mock` goes across the two columns of the page it falls in, at their top; code wraps in its column like the words.
+why: a long message read down the window pushes the rest of the thread out of view; in a strip of readable columns it keeps one window's height, and the edge of the next column says there is more.
+rejected:
+- scrolling sideways only as far as shows the point's column · 2026-11-29 · it leaves part of a column at the left edge; resting on column edges shows whole columns
+- code going across the columns like a `Mock` · 2026-11-29 · it wraps in a column, and moving it to a page's top would take it out of the words that explain it
+
 ## concept Flash
 purpose: let an agent say what it is doing or about to do, for the user who happens to be there, without a card and without a trace.
 principle: an agent writes `I plan to drop the cache layer, say no in 20 min` and starts; the user who is in the thread replies `no`, and the agent changes course; the user who is away never sees it, and the thread does not grow.

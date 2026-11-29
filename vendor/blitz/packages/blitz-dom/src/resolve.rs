@@ -29,6 +29,7 @@ use crate::{
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
         inline::{build_inline_layout_into, inside_marker_owner},
+        multicol::MulticolLayout,
     },
     node::TextBrush,
 };
@@ -205,6 +206,11 @@ impl BaseDocument {
         let mut overflow = Rect::new(0.0, 0.0, w, h);
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
+        // A multicol container's children are in its single flow; its column
+        // boxes show them side by side, and that is where their ink is.
+        let columns = self.nodes[node_id]
+            .element_data()
+            .and_then(|data| data.multicol.clone());
 
         if let Some(ref children) = layout_children {
             for &child_id in children {
@@ -214,7 +220,13 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
+                let mut child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
+                if let Some(columns) = columns
+                    .as_deref()
+                    .filter(|columns| columns.fragments(&self.nodes[child_id]))
+                {
+                    child_rect_in_self = in_columns(columns, child_rect_in_self, scale);
+                }
                 overflow = overflow.union(child_rect_in_self);
             }
         }
@@ -484,4 +496,21 @@ impl BaseDocument {
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)
     }
+}
+
+/// Where the column boxes of `columns` show `rect`, a box in their flow in
+/// the container's border-box coordinates scaled by `scale`.
+fn in_columns(columns: &MulticolLayout, rect: Rect, scale: f64) -> Rect {
+    let shown = columns.map_rect(taffy::Rect {
+        left: (rect.x0 / scale) as f32,
+        right: (rect.x1 / scale) as f32,
+        top: (rect.y0 / scale) as f32,
+        bottom: (rect.y1 / scale) as f32,
+    });
+    Rect::new(
+        f64::from(shown.left) * scale,
+        f64::from(shown.top) * scale,
+        f64::from(shown.right) * scale,
+        f64::from(shown.bottom) * scale,
+    )
 }

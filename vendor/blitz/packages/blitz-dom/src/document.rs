@@ -2857,6 +2857,34 @@ impl BaseDocument {
         })
     }
 
+    /// Where `rect`, in `node_id`'s border-box coordinates, shows relative to
+    /// the viewport, as [`get_client_bounding_rect`](Self::get_client_bounding_rect)
+    /// places the border box: moved into the column box that shows it when a
+    /// multicol container lays the node out in columns. A line of a paragraph
+    /// that a column break cuts is then where its own column box shows it.
+    pub fn get_client_rect_in(&self, node_id: NodeId, rect: BoundingRect) -> Option<BoundingRect> {
+        let node = self.get_node(node_id)?;
+        // The box stays put when it scrolls its content, so its own scroll
+        // is undone, as for its bounding rect.
+        let own = node.scroll_offset();
+        let rect = taffy::Rect {
+            left: (rect.x + own.x) as f32,
+            right: (rect.x + rect.width + own.x) as f32,
+            top: (rect.y + own.y) as f32,
+            bottom: (rect.y + rect.height + own.y) as f32,
+        };
+        if let Some(rect) = self.unrounded_rect_in_columns(node_id, rect) {
+            return Some(self.viewport_rect(rect));
+        }
+        let (pos, _) = self.physical_unrounded_geometry(node_id);
+        Some(self.viewport_rect(taffy::Rect {
+            left: pos.x + rect.left,
+            right: pos.x + rect.right,
+            top: pos.y + rect.top,
+            bottom: pos.y + rect.bottom,
+        }))
+    }
+
     /// CSSOM View's `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight` as a single rect:
     /// the node's border box, positioned relative to the padding edge of its `offsetParent`
     /// (or to the initial containing block when the `offsetParent` is a non-positioned

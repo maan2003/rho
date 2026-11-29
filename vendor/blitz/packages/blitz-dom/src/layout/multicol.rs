@@ -251,6 +251,10 @@ struct SpannerInFlow {
     /// Flow range that the child occupies in the single flow; columns skip it.
     flow_start: f32,
     flow_end: f32,
+    /// The bottom of its border box. A page's column that has content above
+    /// the child goes on from here, keeping the margin under the child, so
+    /// that the content before and after it stays a margin apart.
+    border_end: f32,
     /// Margin-box height (laid out across a page).
     height: f32,
     margin_top: f32,
@@ -435,6 +439,7 @@ impl LayoutPassState<'_> {
                     node: child,
                     flow_start: layout.location.y - layout.margin.top,
                     flow_end: layout.location.y + layout.size.height + layout.margin.bottom,
+                    border_end: layout.location.y + layout.size.height,
                     height: layout.size.height + layout.margin.top + layout.margin.bottom,
                     margin_top: layout.margin.top,
                 }
@@ -961,12 +966,17 @@ fn fill_page(
         let mut used = reserve;
         let mut column_empty = true;
         loop {
-            // Step over spanner ranges.
+            // Step over spanner ranges: past the margin under one at the top
+            // of a column, as at any break, and up to it below content.
+            let past = |s: &SpannerInFlow| match column_empty {
+                true => s.flow_end,
+                false => s.border_end,
+            };
             while let Some(s) = spanners
                 .iter()
-                .find(|s| pos >= s.flow_start - EPS && pos < s.flow_end - EPS)
+                .find(|s| pos >= s.flow_start - EPS && pos < past(s) - EPS)
             {
-                pos = s.flow_end;
+                pos = past(s);
             }
             if pos >= flow.end - EPS || used >= height - EPS {
                 break;

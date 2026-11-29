@@ -28,8 +28,11 @@
 //! goes through the notes' one `Typing`, so the note reads the same from
 //! `Notes`, and opening the note from there lands here, on its message.
 //!
-//! A long message can be laid out as a strip of columns read sideways
-//! ([`STRIP`]); that is a later change to rho's look, so it is off.
+//! A message taller than twenty rows is read as a strip of columns
+//! (`chat.a long message reads as a strip of columns`): two columns side
+//! by side across the window and the edge of a third, scrolled sideways a
+//! column at a time as the point moves through them, with a quiet line
+//! under it saying which columns show.
 //!
 //! Each message is a component of its own whose props are what it shows
 //! and whether the cursor is on it, so a move draws the two messages it
@@ -39,6 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use jiff::Zoned;
@@ -76,10 +80,6 @@ use commands::{
 /// A message whose words are taller than this is read as a strip: about
 /// twenty rows.
 const STRIP_FROM: f64 = 20.0 * 24.0;
-
-/// Whether a message taller than [`STRIP_FROM`] reads as a strip of
-/// columns. Off until rho's look takes it.
-const STRIP: bool = false;
 
 /// How many of a thread's newest messages it opens with: more than a
 /// window holds.
@@ -1148,6 +1148,65 @@ fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
     Some(format!("snoozed {}", until_said(&until, now)))
 }
 
+/// Which of a strip's columns show whole, and how many it has
+/// (`columns 1–2 of 6`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StripPlace {
+    /// Counted from one.
+    first: usize,
+    last: usize,
+    count: usize,
+}
+
+impl StripPlace {
+    /// `count` columns `width` wide and `gap` apart, in a strip `view`
+    /// wide scrolled `left`. Where none shows whole, as in a window
+    /// narrower than a column, the one at the strip's left edge.
+    fn of(left: f32, view: f32, width: f32, gap: f32, count: usize) -> Self {
+        // Layout rounds an edge by up to half a pixel.
+        const SLOP: f32 = 0.5;
+        let pitch = width + gap;
+        let whole = |column: &usize| {
+            let x = *column as f32 * pitch;
+            x >= left - SLOP && x + width <= left + view + SLOP
+        };
+        let at_left = ((left / pitch).floor() as usize).min(count.saturating_sub(1));
+        let first = (0..count).find(whole).unwrap_or(at_left);
+        let last = (0..count).rev().find(whole).unwrap_or(at_left);
+        StripPlace {
+            first: first + 1,
+            last: last + 1,
+            count,
+        }
+    }
+}
+
+impl std::fmt::Display for StripPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let StripPlace { first, last, count } = *self;
+        match first == last {
+            true => write!(f, "column {first} of {count}"),
+            false => write!(f, "columns {first}–{last} of {count}"),
+        }
+    }
+}
+
+/// Where the strip whose columns are `columns` is, as laid out now; none
+/// before they are laid out in columns.
+fn strip_place(columns: &NodeHandle) -> Option<StripPlace> {
+    let doc = columns.doc();
+    let node = doc.get_node(columns.node_id())?;
+    let laid = node.element_data()?.multicol.as_deref()?;
+    let strip = doc.get_node(node.parent?)?;
+    Some(StripPlace::of(
+        strip.scroll_offset().x as f32,
+        strip.client_width(),
+        laid.column_width,
+        laid.column_gap,
+        laid.column_count,
+    ))
+}
+
 #[component]
 fn MessageView(
     shown: Shown,
@@ -1163,6 +1222,21 @@ fn MessageView(
     let here = use_here();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
+    // The strip's columns, and which of them show.
+    let mut columns = use_signal(|| None::<NodeHandle>);
+    let mut place = use_signal(|| None::<StripPlace>);
+    // Read once the window is done with the event, as layout can be read
+    // only then.
+    let measure_strip = move || {
+        if let Some(columns) = columns() {
+            spawn(async move {
+                let now = strip_place(&columns);
+                if *place.peek() != now {
+                    place.set(now);
+                }
+            });
+        }
+    };
     let mut slow = use_signal(|| false);
     let sending = shown.standing == Standing::Sending;
     let at = shown.at;
@@ -1223,14 +1297,23 @@ fn MessageView(
                 class: if strip() { "words strip" } else { "words" },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(size) = event.get_border_box_size()
-                        && STRIP
                         && size.height > STRIP_FROM
                         && !strip()
                     {
                         strip.set(true);
                     }
                 },
-                Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
+                onscroll: move |_| measure_strip(),
+                // The columns, when a strip; the strip scrolls over them.
+                div {
+                    class: "columns",
+                    onmounted: move |event: MountedEvent| columns.set(event.data().downcast::<NodeHandle>().cloned()),
+                    onresize: move |_| measure_strip(),
+                    Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
+                }
+            }
+            if let Some(place) = place().filter(|_| strip()) {
+                div { class: "quiet", "{place}" }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -1499,6 +1582,20 @@ fn when(at_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_says_which_columns_show_whole() {
+        // Six columns of 520 px, 32 apart, in the 1232 px strip of a
+        // 1280 px window: the third peeks in by 128 px but does not count.
+        let said = |left: f32, view: f32| StripPlace::of(left, view, 520.0, 32.0, 6).to_string();
+        assert_eq!(said(0.0, 1232.0), "columns 1–2 of 6");
+        // Resting on the third column's edge, as rounded by layout.
+        assert_eq!(said(1103.6, 1232.0), "columns 3–4 of 6");
+        // Scrolled to the end (3280 - 1232): the last two.
+        assert_eq!(said(2048.0, 1232.0), "columns 5–6 of 6");
+        // A window narrower than a column: the one at the left edge.
+        assert_eq!(said(600.0, 400.0), "column 2 of 6");
+    }
 
     #[test]
     fn a_quote_opens_by_its_place_in_the_whole_message() {
