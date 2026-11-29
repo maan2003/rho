@@ -465,8 +465,7 @@ impl LineCache {
         line: usize,
     ) -> (&TextLayout, &[StyledSpan]) {
         self.line(cx, buffer, line);
-        let spans = self.highlights.as_ref().map_or(&[][..], |h| h.spans(line));
-        (self.lines[line].as_ref().unwrap(), spans)
+        (self.lines[line].as_ref().unwrap(), self.spans(line))
     }
 
     pub(crate) fn number(&mut self, cx: &mut TextContext, number: usize) -> &TextLayout {
