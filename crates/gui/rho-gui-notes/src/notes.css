@@ -5,7 +5,7 @@
    line. */
 .notes { position: absolute; top: 0; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; padding: 0 24px; }
 .notes-sheet {
-  flex: 1; max-width: calc(129ch + 12px);
+  flex: 1; min-width: 0; max-width: calc(129ch + 12px);
   display: flex; flex-direction: column;
 }
 /* The title row beside the notch: from the words' left edge, cut a band
@@ -44,6 +44,7 @@
 /* The row the cursor is on, as an editor's active line. */
 .row.picked { background: oklch(24.5% 0.018 150); }
 .row .cursor { background: var(--reading-text); color: var(--reading-surface); }
-.row .left { flex: 1; min-width: 0; overflow: hidden; }
+/* Cut with `…` before the times, as rho-gui cut a row. */
+.row .left { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row .title { color: var(--reading-text); }
 .row .right { flex: none; padding-left: 2ch; }

@@ -36,13 +36,13 @@ use crate::steer::{self, Ask, Then, answered};
 pub static OPEN_SHELL: Spelling = Spelling {
     name: "open shell",
     aliases: &[("shell", 9), ("command line", 6), ("run command", 5)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 pub static CLOSE_SHELL: Spelling = Spelling {
     name: "close shell",
     aliases: &[("end shell", 8), ("exit shell", 8)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 /// `open shell` and `close shell`, on the workset in context.
@@ -75,8 +75,8 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     );
     let command = |spelling: &'static Spelling, then: Then| {
         let here = here.clone();
-        Command::new(spelling, move |frame, _, named| {
-            steer::choose(frame, model, &here.work, Ask::Workset, named, then.clone())
+        Command::new(spelling, move |frame, _, _| {
+            steer::choose(frame, model, &here.work, Ask::Workset, then.clone())
         })
         .target(row.clone())
     };

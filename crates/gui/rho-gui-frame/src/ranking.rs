@@ -8,6 +8,7 @@
 use std::cmp::Reverse;
 use std::ops::Range;
 
+use crate::Address;
 use crate::command::Spelling;
 
 /// How strongly the name itself means its command; an alias weighs less.
@@ -43,13 +44,51 @@ pub(crate) struct Ranked<'a> {
     pub here: bool,
     /// Its place among the commands the user ran last, most recent first.
     pub recent: Option<usize>,
+    /// Words typed after its name name a place to act from, in place of
+    /// the one in view: it acts on what is here and takes no value.
+    pub takes_place: bool,
 }
 
-/// A command the line picks, and the argument the line gives it.
+/// A place the words after a command's name found, as `Places` ranks it
+/// first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub address: Address,
+    /// What its row calls it: `Flaky clock test · tide`.
+    pub name: String,
+}
+
+/// What the line gives a command after the words that name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Inline {
+    /// A value, for a command that takes one: `sol-medium`.
+    Value(String),
+    /// A place to act from, for a command that acts on the place in view:
+    /// `stop agent clock`.
+    Place { words: String, place: Resolved },
+}
+
+impl Inline {
+    /// The words as typed, which the row shows apart from the name.
+    pub(crate) fn words(&self) -> &str {
+        match self {
+            Self::Value(words) | Self::Place { words, .. } => words,
+        }
+    }
+
+    pub(crate) fn value(self) -> Option<String> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Place { .. } => None,
+        }
+    }
+}
+
+/// A command the line picks, and what the line gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pick {
     pub index: usize,
-    pub argument: Option<String>,
+    pub inline: Option<Inline>,
     /// The bytes of the name the command words matched; none when an
     /// alias, which is not shown, found it.
     pub marks: Vec<Range<usize>>,
@@ -57,7 +96,13 @@ pub(crate) struct Pick {
 
 /// The commands `input` means among `commands`, best first. Nothing typed
 /// lists the commands run last, then every other command by name.
-pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
+/// `find_place` finds the place words after a command that takes one
+/// name; without it, as without the frame, no command takes a place.
+pub(crate) fn rank(
+    commands: &[Ranked<'_>],
+    input: &str,
+    find_place: Option<&dyn Fn(&str) -> Option<Resolved>>,
+) -> Vec<Pick> {
     let tokens: Vec<(usize, &str)> = input
         .split_whitespace()
         .map(|token| (token.as_ptr() as usize - input.as_ptr() as usize, token))
@@ -72,7 +117,7 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
             .into_iter()
             .map(|index| Pick {
                 index,
-                argument: None,
+                inline: None,
                 marks: Vec::new(),
             })
             .collect();
@@ -81,17 +126,20 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
         .iter()
         .map(|(_, token)| token.to_lowercase())
         .collect();
-    let mut rows: Vec<(usize, Tier, u8, usize, Option<String>, Vec<Range<usize>>)> = commands
+    let mut rows: Vec<(usize, Tier, u8, usize, Option<Inline>, Vec<Range<usize>>)> = commands
         .iter()
         .enumerate()
         .filter_map(|(index, command)| {
             let words = Words::new(command.spelling);
+            let takes_value = command.spelling.argument.is_some();
+            let find_place = find_place.filter(|_| command.takes_place && !takes_value);
             let searched =
                 searched(&words, &terms).map(|(tier, weight)| (tier, weight, terms.len(), None));
-            // The most words that name it outright, then its argument.
+            // The most words that name it outright, then what it is given:
+            // a value, or a place to act from that the words find.
             // Abbreviated words name it less surely than whole ones, so
             // `re ca` is a search before it is `rename` on `ca`.
-            let named = (command.spelling.argument.is_some() && terms.len() > 1)
+            let named = ((takes_value || find_place.is_some()) && terms.len() > 1)
                 .then(|| {
                     (1..terms.len()).rev().find_map(|used| {
                         let typed = &terms[..used];
@@ -110,12 +158,19 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
                                 })
                                 .min_by_key(|(tier, weight)| (*tier, Reverse(*weight)))?,
                         };
-                        let argument = input[tokens[used].0..].trim_end().to_owned();
-                        Some((tier, weight, used, Some(argument)))
+                        let words = input[tokens[used].0..].trim_end().to_owned();
+                        let inline = match find_place {
+                            Some(find_place) => Inline::Place {
+                                place: find_place(&words)?,
+                                words,
+                            },
+                            None => Inline::Value(words),
+                        };
+                        Some((tier, weight, used, Some(inline)))
                     })
                 })
                 .flatten();
-            let (tier, weight, naming, argument) =
+            let (tier, weight, naming, inline) =
                 [searched, named].into_iter().flatten().min_by_key(
                     |(tier, weight, naming, _)| (Reverse(*naming), *tier, Reverse(*weight)),
                 )?;
@@ -125,11 +180,12 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
                 }
                 Tier::Alias | Tier::AliasPrefix | Tier::AliasWords | Tier::InAlias => Vec::new(),
             };
-            Some((index, tier, weight, naming, argument, marks))
+            Some((index, tier, weight, naming, inline, marks))
         })
         .collect();
     // Command words first: the more of the line that names a command, the
-    // surer it is.
+    // surer it is, so `open term clock` opens a terminal from the `clock`
+    // thread before it opens a page at `term clock`.
     rows.sort_by_key(|(index, tier, weight, naming, _, _)| {
         let command = &commands[*index];
         (
@@ -142,9 +198,9 @@ pub(crate) fn rank(commands: &[Ranked<'_>], input: &str) -> Vec<Pick> {
         )
     });
     rows.into_iter()
-        .map(|(index, _, _, _, argument, marks)| Pick {
+        .map(|(index, _, _, _, inline, marks)| Pick {
             index,
-            argument,
+            inline,
             marks,
         })
         .collect()
@@ -164,11 +220,17 @@ pub fn rank_spellings(
             spelling,
             here: false,
             recent: None,
+            takes_place: false,
         })
         .collect();
-    rank(&commands, input)
+    rank(&commands, input, None)
         .into_iter()
-        .map(|pick| (spellings[pick.index].name, pick.argument))
+        .map(|pick| {
+            (
+                spellings[pick.index].name,
+                pick.inline.and_then(Inline::value),
+            )
+        })
         .collect()
 }
 
@@ -348,20 +410,27 @@ mod tests {
                 spelling,
                 here: here.contains(&spelling.name),
                 recent: recent.iter().position(|name| *name == spelling.name),
+                takes_place: false,
             })
             .collect()
     }
 
     fn names(commands: &[Ranked<'static>], input: &str) -> Vec<&'static str> {
-        rank(commands, input)
+        rank(commands, input, None)
             .into_iter()
             .map(|pick| commands[pick.index].spelling.name)
             .collect()
     }
 
     fn first(commands: &[Ranked<'static>], input: &str) -> (&'static str, Option<String>) {
-        let pick = rank(commands, input).into_iter().next().expect("a command");
-        (commands[pick.index].spelling.name, pick.argument)
+        let pick = rank(commands, input, None)
+            .into_iter()
+            .next()
+            .expect("a command");
+        (
+            commands[pick.index].spelling.name,
+            pick.inline.and_then(Inline::value),
+        )
     }
 
     /// Marks fall where the command words hit the name, as rho-gui drew
@@ -370,7 +439,7 @@ mod tests {
     fn marks_fall_on_the_name_the_words_matched() {
         let commands = ranked(&[], &[]);
         let marks = |input: &str| {
-            let pick = rank(&commands, input)
+            let pick = rank(&commands, input, None)
                 .into_iter()
                 .next()
                 .expect("a command");
@@ -438,9 +507,11 @@ mod tests {
                 "{line}"
             );
         }
-        assert!(rank(&commands, "quit now").iter().all(|pick| {
-            commands[pick.index].spelling.name != "quit" || pick.argument.is_none()
-        }));
+        assert!(
+            rank(&commands, "quit now", None).iter().all(|pick| {
+                commands[pick.index].spelling.name != "quit" || pick.inline.is_none()
+            })
+        );
     }
 
     /// The more of the line names a command the surer it is; a prefix of
@@ -607,9 +678,9 @@ mod tests {
         assert!(names(&commands, "quit please").is_empty());
         // `set` alone names none of the `set` commands.
         assert!(
-            rank(&commands, "set sol-high")
+            rank(&commands, "set sol-high", None)
                 .iter()
-                .all(|pick| pick.argument.is_none())
+                .all(|pick| pick.inline.is_none())
         );
         // The whole line naming the command is no argument.
         assert_eq!(
@@ -676,6 +747,7 @@ mod tests {
             spelling,
             here: false,
             recent: None,
+            takes_place: false,
         })
         .collect();
         assert_eq!(
@@ -697,5 +769,129 @@ mod tests {
             names(&commands, "rewind agent"),
             ["rewind agent", "rewind agent to here"]
         );
+    }
+
+    /// The catalogue, with the agent commands acting on the place in view,
+    /// and words after them finding a place among two threads.
+    fn placed() -> Vec<Ranked<'static>> {
+        let here = [
+            "stop agent",
+            "cancel agent request",
+            "open terminal",
+            "new terminal",
+        ];
+        catalogue()
+            .into_iter()
+            .map(|spelling| Ranked {
+                spelling,
+                here: false,
+                recent: None,
+                takes_place: here.contains(&spelling.name),
+            })
+            .collect()
+    }
+
+    fn find_place(words: &str) -> Option<Resolved> {
+        let words = words.to_lowercase();
+        [
+            ("lab/1", "Flaky clock test · tide"),
+            ("lab/2", "Retry window · reef"),
+        ]
+        .into_iter()
+        .find(|(_, name)| {
+            words
+                .split_whitespace()
+                .all(|word| name.to_lowercase().contains(word))
+        })
+        .map(|(key, name)| Resolved {
+            address: Address::new("thread", key),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Each row: its name, and what the line gives it.
+    fn inlines(commands: &[Ranked<'static>], input: &str) -> Vec<(&'static str, Option<Inline>)> {
+        rank(commands, input, Some(&find_place))
+            .into_iter()
+            .map(|pick| (commands[pick.index].spelling.name, pick.inline))
+            .collect()
+    }
+
+    /// `stop agent clock` stops the agent of the thread `clock` finds,
+    /// whatever is in view: the words after the name are a place.
+    #[test]
+    fn words_after_a_command_on_a_place_name_the_place() {
+        let commands = placed();
+        let rows = inlines(&commands, "stop agent clock");
+        let Some(Inline::Place { words, place }) = &rows[0].1 else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(rows[0].0, "stop agent");
+        assert_eq!(words, "clock");
+        assert_eq!(place.address, Address::new("thread", "lab/1"));
+        assert_eq!(place.name, "Flaky clock test · tide");
+        // Its words keep their case and inner spaces; an alias names it too.
+        let rows = inlines(&commands, "kill Retry  Window");
+        assert_eq!(
+            rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["stop agent", "cancel agent request"]
+        );
+        assert!(
+            matches!(&rows[0].1, Some(Inline::Place { words, place })
+                if words == "Retry  Window" && place.name == "Retry window · reef"),
+            "{rows:?}"
+        );
+        // With nothing after it, the place in view stays.
+        assert_eq!(inlines(&commands, "stop agent")[0], ("stop agent", None));
+    }
+
+    /// Words that find no place are no place: the line names no command,
+    /// rather than one acting on the place in view with words ignored.
+    #[test]
+    fn words_that_find_no_place_name_no_command() {
+        let commands = placed();
+        assert!(inlines(&commands, "stop agent zzz").is_empty());
+        // Without a way to find places, as without the frame, nothing does.
+        assert!(rank(&commands, "stop agent clock", None).is_empty());
+        // A command that acts on nothing in particular takes no place.
+        assert!(inlines(&commands, "quit clock").is_empty());
+        // A command that takes a value takes the words as its value, even
+        // where they would find a place, and even when it acts on what is
+        // here.
+        assert_eq!(
+            inlines(&commands, "rename clock")[0],
+            ("rename thread", Some(Inline::Value("clock".into())))
+        );
+        let mut valued = placed();
+        let rename = valued
+            .iter_mut()
+            .find(|command| command.spelling.name == "rename thread")
+            .unwrap();
+        rename.takes_place = true;
+        assert_eq!(
+            inlines(&valued, "rename clock")[0],
+            ("rename thread", Some(Inline::Value("clock".into())))
+        );
+    }
+
+    /// Command words match first: `open term clock` is a terminal opened
+    /// from the `clock` thread, and the page at `term clock` comes after.
+    #[test]
+    fn command_words_match_before_inline_words() {
+        let commands = placed();
+        let rows = inlines(&commands, "open term clock");
+        assert_eq!(rows[0].0, "open terminal");
+        assert!(matches!(&rows[0].1, Some(Inline::Place { words, .. }) if words == "clock"));
+        let page = rows
+            .iter()
+            .find(|(name, _)| *name == "open page")
+            .expect("the page still lists");
+        assert_eq!(page.1, Some(Inline::Value("term clock".into())));
+        // The marks fall on the name's words, never on the place.
+        let pick = &rank(&commands, "open term clock", Some(&find_place))[0];
+        assert_eq!(pick.marks, [0..4, 5..9]);
+        assert_eq!(pick.inline.as_ref().map(Inline::words), Some("clock"));
+        // `open term` alone is the terminal, from the place in view.
+        assert_eq!(inlines(&commands, "open term")[0], ("open terminal", None));
     }
 }

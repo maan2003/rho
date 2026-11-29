@@ -82,7 +82,7 @@ impl PaintTimes {
 /// opened ([`Here::opened`]), it goes live (`INS`) once `attached`. A
 /// place restored at start, shown again because the one in front closed,
 /// or attached again after a drop stays in the mode it is in, so keys
-/// typed after a restart reach no shell.
+/// typed after a restart reach no shell, app or site.
 pub fn use_live_when_opened(here: Here, attached: Memo<bool>) {
     let went_live = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
     use_effect(move || {

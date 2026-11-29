@@ -26,8 +26,17 @@
 /* thread: */
 .top-left .quiet { margin-left: 1ch; display: inline-block; }
 .marker.attention { color: var(--attention); }
-.chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-.chat-thread .scroll { position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0; overflow-y: auto; }
+.chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+/* From the window's top through one row below the draft: scrolled, the
+   one canopy that holds the heading and the stuck draft. */
+.chat-thread .canopy { flex: none; padding-top: calc(var(--top-row) + 14px); }
+.chat-thread .canopy.stuck { background: var(--command-strip); }
+.chat-thread .canopy .sheet { position: relative; padding-bottom: 0; }
+.chat-thread .canopy .news {
+  position: absolute; right: 24px; bottom: 0; height: var(--row); line-height: var(--row);
+  color: var(--attention);
+}
+.chat-thread .scroll { flex: 1; min-height: 0; overflow-y: auto; }
 /* The words start on the sheet's edge; a message's bar hangs left of it,
    as rho-gui's gutter did. */
 .chat-thread .sheet { max-width: 128ch; margin: 0 auto; padding: 0 24px 24px 24px; }
@@ -37,6 +46,12 @@
 .message.system { color: var(--quiet); }
 .message.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .voice { color: var(--quiet); }
+/* A flash is the now, quiet (`design.flash`); an agent's earlier ones
+   fold to one quiet line right under its newest. */
+.message.flash { color: var(--quiet); }
+.message.folds { margin-bottom: 0; }
+.earlier { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 10px; border-left: 2px solid transparent; color: var(--quiet); }
+.earlier.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .words { overflow-wrap: break-word; }
 /* A part's blocks are the words' own, so a strip breaks between them. */
 .message .words .part { display: contents; }
@@ -52,6 +67,8 @@
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.here { caret-color: var(--keys-in-motion); }
+/* In `NOR`, the point on the draft is a block as on the letters below. */
+.draft.here.reading { caret-color: var(--title); }
 /* A private reply: the user's own, under its message, seen by no agent. */
 .private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }

@@ -130,6 +130,19 @@ enum Pending {
     Object { around: bool },
 }
 
+/// How a [`Reader::search`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchEnd {
+    /// The point stays on the match.
+    OnMatch,
+    /// The point goes back to where it began, and `n` and `N` go on
+    /// from there: the screen found the first match outside the reader,
+    /// as a thread finds it in its draft.
+    Aside,
+    /// The point goes back to where it began, nothing lit.
+    Dropped,
+}
+
 /// What a key asks of the reader.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
@@ -150,8 +163,11 @@ enum Act {
     },
     /// The search was answered: it stays where it is.
     Commit,
-    /// The search was asked no more: back to where it started.
-    Restore,
+    /// The search was asked no more: back to where it started. `kept`
+    /// keeps the query, lit, for `n` and `N`.
+    Restore {
+        kept: bool,
+    },
     Next {
         backward: bool,
         count: usize,
@@ -245,6 +261,8 @@ pub struct Reader {
     point: Signal<Option<String>>,
     /// `v`: motions move the point and keep the anchor.
     extending: Signal<bool>,
+    /// The regions are scrolled to their top ([`Reader::at_top`]).
+    at_top: Signal<bool>,
     /// How many acts wait in `acts`: until they are acted on, where the
     /// point will be is not known.
     queued: CopyValue<Rc<Cell<usize>>>,
@@ -277,6 +295,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             acts: CopyValue::new(acts),
             point: Signal::new(None),
             extending: Signal::new(false),
+            at_top: Signal::new(true),
             queued: CopyValue::new(Rc::default()),
             frame,
         };
@@ -326,6 +345,21 @@ impl Reader {
     /// [`Reader::left`].
     pub fn scrolled(&self, top: f64) {
         self.state.read().borrow_mut().scrolled = top;
+        self.note_top(top);
+    }
+
+    /// Whether the regions are scrolled to their top. Reading it
+    /// subscribes to its changes.
+    pub fn at_top(&self) -> bool {
+        (self.at_top)()
+    }
+
+    fn note_top(&self, scrolled: f64) {
+        let at_top = scrolled <= 0.0;
+        if *self.at_top.peek() != at_top {
+            let mut signal = self.at_top;
+            signal.set(at_top);
+        }
     }
 
     /// Where the reader is now, for [`Reader::back`] on a later reader of
@@ -622,6 +656,34 @@ impl Reader {
         Keyed::Handled
     }
 
+    /// A search, as `/` (or `?`, `backward`) types it, for a screen that
+    /// asks for it itself: the matches of `query` lit and the point on
+    /// the one nearest after where the point was as the search began.
+    /// [`Reader::end_search`] ends it.
+    pub fn search(&self, query: &str, backward: bool) {
+        {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            if state.before_search.is_none() {
+                let selection = state.selection.clone();
+                state.before_search = Some(selection);
+            }
+        }
+        self.queue(Act::Search {
+            query: query.to_owned(),
+            backward,
+        });
+    }
+
+    /// Ends a [`Reader::search`].
+    pub fn end_search(&self, end: SearchEnd) {
+        self.queue(match end {
+            SearchEnd::OnMatch => Act::Commit,
+            SearchEnd::Aside => Act::Restore { kept: true },
+            SearchEnd::Dropped => Act::Restore { kept: false },
+        });
+    }
+
     /// `/` or `?`: asks what to find, lighting the matches as it is typed.
     fn ask_search(&self, backward: bool) {
         {
@@ -650,7 +712,7 @@ impl Reader {
                     reader.queue(Act::Commit);
                 },
             )
-            .on_cancel(move |_| reader.queue(Act::Restore)),
+            .on_cancel(move |_| reader.queue(Act::Restore { kept: false })),
         );
     }
 
@@ -859,9 +921,11 @@ impl Reader {
                 state.before_search = None;
                 selection
             }
-            Act::Restore => {
-                state.search = None;
-                found.clear();
+            Act::Restore { kept } => {
+                if !kept {
+                    state.search = None;
+                    found.clear();
+                }
                 state
                     .before_search
                     .take()
@@ -962,11 +1026,14 @@ impl Reader {
             }
         }
         // Programmatic scrolls are kept too, should the page not say so.
-        if let Some(node) = scroller.and_then(|scroller| doc.get_node(scroller)) {
-            let state = self.state.read().clone();
-            state.borrow_mut().scrolled = node.scroll_offset().y;
-        }
+        let scrolled = scroller
+            .and_then(|scroller| doc.get_node(scroller))
+            .map(|node| node.scroll_offset().y);
         drop(doc);
+        if let Some(scrolled) = scrolled {
+            self.state.read().borrow_mut().scrolled = scrolled;
+            self.note_top(scrolled);
+        }
         if let Some((quote, text)) = quoted {
             quote.call(text);
         }

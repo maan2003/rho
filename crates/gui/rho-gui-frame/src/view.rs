@@ -9,7 +9,7 @@ use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, Answer, DESK, FocusNote, Lamp, Mode, Shape};
+use crate::{Address, Answer, DESK, FocusNote, Lamp, Mode, Shape, Takes};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
@@ -114,7 +114,7 @@ pub fn FrameView() -> Element {
                     {
                         let answers = (open.prompt.answers)(&open.line);
                         let count = answers.len();
-                        let at = if count == 0 { 0 } else { open.chosen.min(count - 1) + 1 };
+                        let (counted, missing) = choice(&open.prompt, &open.line, count, open.chosen);
                         // The rows shown keep the chosen one among them.
                         let first = open.chosen.saturating_sub(SHOWN - 1);
                         rsx! {
@@ -124,9 +124,14 @@ pub fn FrameView() -> Element {
                                 span { class: "frame-caret" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
-                                if count > 0 && !open.prompt.completes_last_word {
-                                    span { class: "frame-count", "{at}/{count}" }
+                                if let Some(counted) = counted {
+                                    span { class: "frame-count", "{counted}" }
                                 }
+                            }
+                            // A choice no row answers says so, so an empty
+                            // list does not read as one still loading.
+                            if let Some(missing) = missing {
+                                div { class: "frame-missing", "{missing}" }
                             }
                             if answers.iter().any(|answer| matches!(answer.shape, Shape::Place { .. } | Shape::Found { .. })) {
                                 {places(&answers, first, open.chosen)}
@@ -157,6 +162,37 @@ pub fn FrameView() -> Element {
 
 /// How many answers the prompt shows at once, as rho-gui does.
 const SHOWN: usize = 8;
+
+/// For a prompt one of whose `count` rows answers it, as rho-gui drew it:
+/// which row is chosen of how many, `0/0` when none, and what the rows
+/// say when none answers the typed `line`. Nothing for a prompt the line
+/// answers.
+fn choice(
+    prompt: &crate::Prompt,
+    line: &str,
+    count: usize,
+    chosen: usize,
+) -> (Option<String>, Option<&'static str>) {
+    if prompt.takes != Takes::Row {
+        return (None, None);
+    }
+    let at = if count == 0 {
+        0
+    } else {
+        chosen.min(count - 1) + 1
+    };
+    let missing = (count == 0 && !line.trim().is_empty()).then(|| {
+        match prompt
+            .searching
+            .as_ref()
+            .is_some_and(|searching| searching())
+        {
+            true => "searching…",
+            false => "no match",
+        }
+    });
+    (Some(format!("{at}/{count}")), missing)
+}
 
 /// `Places`' rows, as rho-gui drew them: each place's name, detail and
 /// word in a column every shown place shares, so they line up; a column
@@ -332,8 +368,20 @@ mod tests {
 
     use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
 
-    /// A system whose places are empty screens.
+    /// A system whose places are empty screens, two of them found by
+    /// name, with a command that acts on the blank in view.
     struct Blank;
+
+    static STOP_BLANK: crate::Spelling = crate::Spelling {
+        name: "stop blank",
+        aliases: &[],
+        argument: None,
+    };
+
+    thread_local! {
+        /// Where `stop blank` ran, each time it did, and the card there.
+        static STOPPED: std::cell::RefCell<Vec<(Option<Address>, crate::CardHere)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     impl System for Blank {
         fn kinds(&self) -> &'static [&'static str] {
@@ -342,6 +390,41 @@ mod tests {
 
         fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
             Some(BlankScreen)
+        }
+
+        fn find(&self) -> Vec<crate::Found> {
+            [
+                ("clock", "Flaky clock test", "tide"),
+                ("bare", "Bare room", ""),
+            ]
+            .into_iter()
+            .map(|(key, title, description)| crate::Found {
+                address: Address::new("blank", key),
+                title: title.to_owned(),
+                description: description.to_owned(),
+                thread: None,
+                recency: 0,
+                also: Vec::new(),
+            })
+            .collect()
+        }
+
+        /// `stop blank` acts on any blank but `blank:bare`.
+        fn commands(&self, frame: Frame) -> Vec<crate::Command> {
+            let target = match frame.here() {
+                Some(here) if here != Address::new("blank", "bare") => {
+                    crate::Target::Here(here.to_string())
+                }
+                _ => crate::Target::Shown("nothing to stop".to_owned()),
+            };
+            vec![
+                crate::Command::new(&STOP_BLANK, |frame, _, _| {
+                    STOPPED.with(|stopped| {
+                        stopped.borrow_mut().push((frame.here(), frame.card_here()))
+                    });
+                })
+                .target(target),
+            ]
         }
     }
 
@@ -594,6 +677,44 @@ mod tests {
         });
     }
 
+    /// A choice among rows is counted, `0/0` included, and says when no
+    /// row answers what is typed, or that rows may still come; a line
+    /// typed whole is not counted, whatever rows it offers.
+    #[test]
+    fn a_choice_counts_its_rows_and_says_when_none_answers() {
+        let picker = crate::Prompt::new("places:", |_| Vec::new(), |_, _, _| {}).chooses_row();
+        assert_eq!(
+            super::choice(&picker, "zzz", 0, 0),
+            (Some("0/0".into()), Some("no match"))
+        );
+        assert_eq!(
+            super::choice(&picker, "  ", 0, 0),
+            (Some("0/0".into()), None)
+        );
+        assert_eq!(
+            super::choice(&picker, "clock", 3, 1),
+            (Some("2/3".into()), None)
+        );
+        assert_eq!(
+            super::choice(&picker, "clock", 3, 9),
+            (Some("3/3".into()), None)
+        );
+        let searching = crate::Prompt::new("places:", |_| Vec::new(), |_, _, _| {})
+            .chooses_row()
+            .searching(|| true);
+        assert_eq!(
+            super::choice(&searching, "clock", 0, 0),
+            (Some("0/0".into()), Some("searching…"))
+        );
+        for line in [
+            crate::Prompt::new("rename to:", |_| Vec::new(), |_, _, _| {}),
+            crate::Prompt::new("words:", |_| Vec::new(), |_, _, _| {}).completes_last_word(),
+        ] {
+            assert_eq!(super::choice(&line, "zzz", 0, 0), (None, None));
+            assert_eq!(super::choice(&line, "zzz", 4, 0), (None, None));
+        }
+    }
+
     /// `show messages` lists what the echo line said, newest first, a line
     /// each and the first of several, and typing narrows them; it keeps the
     /// last hundred.
@@ -653,6 +774,54 @@ mod tests {
             frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
             assert!(frame.notch_masked());
             assert_eq!(frame.echo_line().as_deref(), Some("notch mask on"));
+        });
+    }
+
+    /// `stop blank clock` runs `stop blank` at the place `clock` finds,
+    /// as rho-gui's inline places did, and the user stays where they are;
+    /// its row shows the words apart and the place they found. A place
+    /// with nothing of the kind to act on says so.
+    #[test]
+    fn a_place_typed_after_a_command_is_where_it_acts() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let (a, clock) = (Address::new("blank", "a"), Address::new("blank", "clock"));
+        dom.in_scope(ScopeId::APP, || {
+            let enter = |line: &str| {
+                frame.commands_prompt(line);
+                let asking = frame.asking().expect(": asks");
+                let answers = (asking.prompt.answers)(line);
+                (asking.prompt.answer)(frame, line.to_owned(), answers.first().cloned());
+                answers
+            };
+            let before = frame.recent();
+            assert_eq!(frame.here(), Some(a.clone()));
+            let answers = enter("stop blank clock");
+            assert_eq!(answers[0].text, "stop blank");
+            assert_eq!(answers[0].shape, crate::Shape::Given("clock".into()));
+            assert_eq!(answers[0].word, "Flaky clock test · tide");
+            // There, the place is its own card.
+            assert_eq!(
+                STOPPED.take(),
+                [(Some(clock.clone()), crate::CardHere::Itself)]
+            );
+            assert_eq!(frame.here(), Some(a.clone()), "the user stays");
+            assert_eq!(frame.recent(), before);
+            // Without words after it, it acts on the place in view.
+            enter("stop blank");
+            assert_eq!(STOPPED.take(), [(Some(a.clone()), crate::CardHere::None)]);
+            // Words that find no place name no command.
+            assert!(enter("stop blank zzz").is_empty());
+            assert_eq!(frame.echo_line().as_deref(), Some("no match"));
+            // The command there has nothing to act on.
+            enter("stop blank bare");
+            assert!(STOPPED.take().is_empty());
+            assert_eq!(
+                frame.echo_line().as_deref(),
+                Some("stop blank: nothing to act on at Bare room")
+            );
+            assert_eq!(frame.here(), Some(a.clone()));
         });
     }
 }
