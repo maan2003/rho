@@ -240,15 +240,59 @@ fn g_keys_go_along_the_line_and_to_its_ends() {
     assert_eq!(nor.selected(), (6, 6), "the last letter");
     nor.press("gg");
     assert_eq!(nor.selected(), (0, 0));
-    let mut nor = self::nor("ab\ncd\n");
+    let mut nor = self::nor(" ab\n  cd\n");
     nor.press("G");
-    assert_eq!(nor.selected(), (3, 3), "a last break starts no line");
+    assert_eq!(
+        nor.selected(),
+        (6, 6),
+        "the last line's first letter; a last break starts no line"
+    );
     nor.press("1G");
-    assert_eq!(nor.selected(), (0, 0));
+    assert_eq!(nor.selected(), (1, 1));
     nor.press("2G");
-    assert_eq!(nor.selected(), (3, 3));
+    assert_eq!(nor.selected(), (6, 6));
     nor.press("9G");
-    assert_eq!(nor.selected(), (3, 3), "past the last, the last");
+    assert_eq!(nor.selected(), (6, 6), "past the last, the last");
+    let mut nor = self::nor("  ab").at(3, 3);
+    nor.press("^");
+    assert_eq!(nor.selected(), (2, 2), "as gs");
+}
+
+/// `ctrl-<letter>` typed while writing.
+fn ctrl(nor: &mut Nor, letter: &str) {
+    nor.core
+        .input(EditorInput::Key(parley_code_editor::KeyInput {
+            key: parley_code_editor::Key::Character(letter.into()),
+            mods: parley_code_editor::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            text: Some(letter.into()),
+        }));
+}
+
+#[test]
+fn writing_ctrl_w_deletes_the_word_before_the_caret_and_ctrl_u_the_line() {
+    let mut nor = nor("one\ntwo three four").at(18, 18);
+    ctrl(&mut nor, "w");
+    assert_eq!(nor.text(), "one\ntwo three ");
+    ctrl(&mut nor, "u");
+    assert_eq!(
+        nor.text(),
+        "one\n",
+        "the line before the caret, not the one above"
+    );
+}
+
+#[test]
+fn ctrl_r_redoes_as_shift_u_does() {
+    let mut nor = nor("abc").at(0, 0);
+    nor.press("d");
+    assert_eq!(nor.text(), "bc");
+    nor.press("u");
+    assert_eq!(nor.text(), "abc");
+    nor.press("<C-r>");
+    assert_eq!(nor.text(), "bc");
 }
 
 #[test]

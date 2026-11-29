@@ -19,7 +19,9 @@
 .agents-brief .text { max-width: 80ch; white-space: pre-wrap; }
 /* rho-gui's transcript: one column of text, the steps packed, a blank
    line before each turn; gutter bars hang in the margin left of it. */
-.agents-step .head, .agents-step .body { white-space: pre-wrap; }
+/* A word longer than the line breaks where the line ends, as an
+   editor's soft wrap breaks it (a row of `x` from a tool). */
+.agents-step .head, .agents-step .body { white-space: pre-wrap; overflow-wrap: break-word; }
 .agents-step .body > .line { min-height: var(--row); }
 .agents-step.turn { margin-top: var(--row); }
 .agents-step.you, .agents-step.mail, .agents-step.doing { margin-bottom: var(--row); }
@@ -61,7 +63,7 @@
 .agents-shell .agents-scroll { top: var(--top-row); }
 .agents-shell .agents-column { width: auto; margin: 0; padding: 0 0.5ch 48px 0.5ch; }
 .agents-shell .agents-column > .input:first-child { margin-top: var(--row); }
-.agents-shell .out { white-space: pre-wrap; }
+.agents-shell .out { white-space: pre-wrap; overflow-wrap: break-word; }
 .agents-shell .ran { color: var(--marked); }
 .agents-shell .note { color: var(--quiet); }
 .agents-shell .input { display: flex; }
