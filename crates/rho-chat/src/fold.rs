@@ -118,12 +118,9 @@ impl HostChat {
                 }
                 // A root that becomes a project comes into the catalogue
                 // with what hangs under it.
-                let was = self.projects.insert(project.0, config.clone());
-                if was.is_none() {
+                if self.projects.insert(project.0, config.clone()).is_none() {
                     self.refresh_text_tree(project.0, true);
                 }
-                #[cfg(not(feature = "ui"))]
-                let _ = was;
                 Told::Thread(project.0)
             }
             ChatEvent::Standing { project, agent } => {

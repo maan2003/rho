@@ -7,8 +7,8 @@ use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
-    use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Keyed, Mode, ScreenProps, SearchPoint, Spelling, Target,
+    use_frame, use_here, use_screen,
 };
 use rho_ledger::attention::{Said, Write};
 use rho_notes::note::{NoteId, reminder, revision_of, title_of};
@@ -105,6 +105,19 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             editor.focus();
         }
     });
+    // Opened on a line `Places` found in the note: the caret lands on it.
+    use_effect(move || {
+        let mut at = here.at;
+        let Some(point) = at() else {
+            return;
+        };
+        at.set(None);
+        if let SearchPoint::Line(row) = point {
+            let start = line_start(&editor.text(), row);
+            let mut editor = editor;
+            editor.select(start, start);
+        }
+    });
     // The user typed: the model holds it until it is written.
     use_effect(move || {
         let text = editor.text();
@@ -173,6 +186,15 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
 }
 
 /// `snooze note` and `unsnooze note` on the note in view.
+/// Where line `row` of `text` starts, as a byte offset; the end of the
+/// text past its last line.
+fn line_start(text: &str, row: u32) -> usize {
+    text.split_inclusive('\n')
+        .take(row as usize)
+        .map(str::len)
+        .sum()
+}
+
 fn commands(frame: Frame, notes: Notes, note: NoteId) -> Vec<Command> {
     let attention = frame.attention();
     let marks = &attention.peek().marks;
@@ -260,4 +282,20 @@ fn remember(frame: Frame, spelling: &Spelling, address: Address, fact: Fact) {
         .write()
         .said
         .push(Said::facts(spelling.name, address, taken));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_start;
+
+    #[test]
+    fn a_row_starts_after_the_newlines_before_it() {
+        let text = "title\n\nthird é line\nlast";
+        assert_eq!(line_start(text, 0), 0);
+        assert_eq!(line_start(text, 1), 6);
+        assert_eq!(line_start(text, 2), 7);
+        assert_eq!(line_start(text, 3), 21);
+        assert_eq!(&text[line_start(text, 3)..], "last");
+        assert_eq!(line_start(text, 9), text.len());
+    }
 }

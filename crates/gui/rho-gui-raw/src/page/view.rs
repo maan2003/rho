@@ -394,6 +394,11 @@ impl Widget for View {
         scene
     }
 
+    /// The wheel goes to the guest.
+    fn takes_wheel(&self) -> bool {
+        true
+    }
+
     fn handle_event(&mut self, event: &UiEvent) {
         let mut browser = self.browsing.browser.borrow_mut();
         let mut guest = self.guest.borrow_mut();

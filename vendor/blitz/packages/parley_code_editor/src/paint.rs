@@ -283,6 +283,44 @@ fn draw_layout(
                 }),
                 AntiAliasing::Enabled,
             );
+
+            // Underlines and strikethroughs, where the font puts them unless the style says
+            let style = glyph_run.style();
+            let metrics = run.font_metrics();
+            let decorations = [
+                (
+                    &style.underline,
+                    metrics.underline_offset,
+                    metrics.underline_size,
+                ),
+                (
+                    &style.strikethrough,
+                    metrics.strikethrough_offset,
+                    metrics.strikethrough_size,
+                ),
+            ];
+            for (decoration, offset, size) in decorations {
+                let Some(decoration) = decoration else {
+                    continue;
+                };
+                // Offsets run up from the baseline
+                let top = (glyph_run.baseline() - decoration.offset.unwrap_or(offset)) as f64;
+                let x = glyph_run.offset() as f64;
+                let rect = Rect::new(
+                    x,
+                    top,
+                    x + glyph_run.advance() as f64,
+                    top + decoration.size.unwrap_or(size) as f64,
+                );
+                scene.fill(
+                    Fill::NonZero,
+                    transform,
+                    brush_override.unwrap_or(decoration.brush.0),
+                    None,
+                    &rect,
+                    AntiAliasing::Enabled,
+                );
+            }
         }
     }
 }

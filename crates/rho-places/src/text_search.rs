@@ -247,6 +247,15 @@ impl<K: Clone + Ord> TextIndex<K> {
         }
     }
 
+    /// Keeps only the documents whose key `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        if self.docs.keys().all(&mut keep) {
+            return;
+        }
+        Arc::make_mut(&mut self.docs).retain(|key, _| keep(key));
+        self.invalidate();
+    }
+
     pub fn contains(&self, key: &K) -> bool {
         self.docs.contains_key(key)
     }

@@ -23,7 +23,7 @@ use rho_places::places::{Choice, LISTED, Listing, Matched, Place, PlaceState};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
-use crate::system::{Found, FoundText, Project, SearchPoint};
+use crate::system::{Found, FoundText, Project};
 use crate::{Address, Answer, DESK, Dealt, Frame, Prompt};
 
 /// What `Places` holds while it is open.
@@ -110,21 +110,18 @@ impl Frame {
         }
     }
 
-    /// Opens the place a remembered line is in, on that line: the message
-    /// in its thread. A line in a note or a draft opens the note or the
-    /// thread.
+    /// Opens the place a remembered line is in, and its screen lands on
+    /// that line: the message in its thread, the line in a note.
     fn open_found(&self, found: FoundText) {
         self.open(found.address.clone());
-        if let SearchPoint::Message { message, .. } = found.point
-            && let Some(here) = self.here().and_then(|here| self.here_of(&here))
-        {
+        if let Some(here) = self.here().and_then(|here| self.here_of(&here)) {
             let mut at = here.at;
-            at.set(Some(message));
+            at.set(Some(found.point));
         }
     }
 
     /// The project `address` is in, by the system that holds it.
-    pub(crate) fn project_of(&self, address: &Address) -> Option<Project> {
+    pub fn project_of(&self, address: &Address) -> Option<Project> {
         self.system_of(address)?.project(address)
     }
 }

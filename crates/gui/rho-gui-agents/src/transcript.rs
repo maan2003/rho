@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dioxus_native::prelude::*;
@@ -22,6 +23,7 @@ use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
+use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
     use_screen,
@@ -62,6 +64,9 @@ struct Shown {
     landing: Option<Option<usize>>,
     /// Whose host the pictures in what is said come from.
     lead: Option<AgentId>,
+    /// The blocks the steps were read from, which say where a step went
+    /// when a rewind takes blocks away.
+    blocks: Vec<Arc<UiBlock>>,
 }
 
 /// The words the steps need from the directory and the mail.
@@ -105,6 +110,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
             waiting: Some(waiting.to_owned()),
             landing: None,
             lead: None,
+            blocks: Vec::new(),
         };
     };
     let runtime = map.agent_spec(lead).map(|spec| spec.runtime_label());
@@ -194,6 +200,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         waiting,
         landing,
         lead: Some(lead),
+        blocks: blocks.to_vec(),
     }
 }
 
@@ -207,7 +214,15 @@ fn away(names: &Names, hosts: &[HostView], lead: rho_agent_types::AgentId) -> Op
 /// The reader's region of a step: its block in the merged view, which
 /// stays as steps come after it.
 fn region(step: &Step) -> String {
-    step.block.to_string()
+    block_region(step.block)
+}
+
+fn block_region(block: usize) -> String {
+    block.to_string()
+}
+
+fn region_block(key: &str) -> Option<usize> {
+    key.parse().ok()
 }
 
 /// The step the point is in.
@@ -309,10 +324,30 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         });
     });
 
+    // A rewind takes blocks away: the point stays on its step, wherever
+    // that step now is, or goes to the nearest one before it that
+    // survived.
+    let mut before = use_hook(|| CopyValue::new(Vec::<Arc<UiBlock>>::new()));
+    use_effect(move || {
+        let shown = shown.read();
+        let old = std::mem::replace(&mut *before.write(), shown.blocks.clone());
+        let Some(at) = reader.point().and_then(|key| region_block(&key)) else {
+            return;
+        };
+        let shows = |block: usize| shown.steps.iter().any(|step| step.block == block);
+        if let Some(to) = lines::moved_point(&old, &shown.blocks, at, shows) {
+            reader.to(block_region(to));
+        }
+    });
+
     // Where it opens, once it has steps; a message it was opened at, as
     // soon as its step is read.
     use_effect(move || {
         let shown = shown.read();
+        // Only a screen in view lays out the steps a landing goes to.
+        if !here.shown() {
+            return;
+        }
         let steps = &shown.steps;
         match shown.landing {
             Some(Some(at)) => {
@@ -348,6 +383,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
 
     let shown = shown.read().clone();
     rsx! {
+        style { {rho_gui_content::CSS} }
         div { class: "agents-page",
             div { class: "agents-title",
                 span { class: "title", "{shown.title}" }
@@ -476,11 +512,31 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                             Visualization { key: "{id}", agent, id, rows }
                         },
                         (Piece::Visualization { .. }, None) => rsx! {},
-                        (Piece::Text(text), _) => rsx! { div { class: "body", "{text}" } },
+                        (Piece::Text(text), _) => rsx! { Words { text: text.to_owned() } },
                     }
                 }
             } else if !step.body.is_empty() {
                 div { class: "body", "{step.body}" }
+            }
+        }
+    }
+}
+
+/// What the agent said, as Markdown the way a thread shows a message.
+/// An `html` block stays code: a transcript runs nothing. Its own
+/// component, so a step rendered again does not parse its words again.
+#[component]
+fn Words(text: String) -> Element {
+    let parts = render_message(&text).parts;
+    rsx! {
+        for part in parts {
+            match part {
+                Part::Html(html) => rsx! { div { class: "words rho-message", dangerous_inner_html: html } },
+                Part::Island(block) => rsx! {
+                    div { class: "words rho-message",
+                        pre { "```html\n{block.source}```" }
+                    }
+                },
             }
         }
     }

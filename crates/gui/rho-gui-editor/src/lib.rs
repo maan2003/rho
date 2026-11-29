@@ -67,6 +67,9 @@ pub struct Options {
     /// types into it, and in `NOR` the keys that write start nothing but
     /// [`NormalKey::Insert`] for `i`, `a`, `I` and `A`.
     pub read_only: bool,
+    /// The caret's row is shaded across the editor, as the reading views
+    /// of rho-gui did: a terminal's copy in `NOR`.
+    pub current_line: bool,
 }
 
 impl Options {
@@ -76,12 +79,19 @@ impl Options {
             height,
             hanging_indent: height != Height::Line,
             read_only: false,
+            current_line: false,
         }
     }
 
     /// The same, to read only.
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// The same, shading the caret's row.
+    pub fn current_line(mut self) -> Self {
+        self.current_line = true;
         self
     }
 }
