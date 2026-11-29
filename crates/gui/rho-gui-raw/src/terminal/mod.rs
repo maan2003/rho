@@ -198,7 +198,8 @@ pub fn TerminalPlace(
                         }
                         Mode::Normal => {
                             let mut editor = editor;
-                            match reading_key(frame, &mut editor, &last_search, event) {
+                            let rows = live.borrow().screen.rows.len();
+                            match reading_key(frame, &mut editor, &last_search, rows, event) {
                                 Some(keyed) => keyed,
                                 None => match editor.normal_key(event) {
                                     NormalKey::Handled => Keyed::Handled,
@@ -330,12 +331,14 @@ pub fn TerminalPlace(
 }
 
 /// The keys `NOR` takes before the copy's editor does: `/` and `?` ask
-/// `search:`, `n` and `N` search again, `ctrl-d` and `ctrl-u` page, and
-/// `enter` does nothing. `None` for any other key.
+/// `search:`, `n` and `N` search again, `ctrl-d` and `ctrl-u` move half a
+/// page (the terminal's `rows`), and `enter` does nothing. `None` for any
+/// other key.
 fn reading_key(
     frame: Frame,
     editor: &mut TextEditor,
     last: &Rc<RefCell<Option<(String, bool)>>>,
+    rows: usize,
     event: &KeyboardData,
 ) -> Option<Keyed> {
     let modifiers = event.modifiers();
@@ -345,8 +348,16 @@ fn reading_key(
     let ctrl = modifiers.contains(Modifiers::CONTROL);
     match event.key() {
         Key::Character(c) if ctrl => match c.as_str() {
-            "d" => editor.run(Command::Move(Movement::PageDown)),
-            "u" => editor.run(Command::Move(Movement::PageUp)),
+            "d" | "u" => {
+                let movement = if c == "d" {
+                    Movement::Down
+                } else {
+                    Movement::Up
+                };
+                for _ in 0..(rows / 2).max(1) {
+                    editor.run(Command::Move(movement));
+                }
+            }
             _ => return None,
         },
         Key::Character(c) if c == "/" || c == "?" => {
