@@ -53,6 +53,8 @@ enum Pending {
     Resurround { old: Option<char> },
     /// `md`: the letter naming the pair to take away.
     Unsurround,
+    /// `]` (`forward`) and `[`: the object to go to, or `space`.
+    Next { forward: bool },
 }
 
 /// Where `zz`, `zt` and `zb` put the caret's row in the editor.
@@ -169,6 +171,12 @@ enum Motion {
     },
     /// `mm`: the bracket paired with the one at or after the point.
     Matching,
+    /// `]` and `[` with an object: the next one after the selection, or
+    /// the one before it.
+    NextObject {
+        object: Object,
+        forward: bool,
+    },
     Find {
         find: Find,
         target: char,
@@ -244,6 +252,9 @@ enum Act {
     Resurround { old: char, new: char },
     /// `md`: the pair the letter names around each point taken away.
     Unsurround(char),
+    /// `] space` (`below`) and `[ space`: a count of empty lines below or
+    /// above each selection's line, the selections where they were.
+    EmptyLines { below: bool, count: usize },
     /// `s`: the screen is to ask what to select within the selections.
     Select,
 }
@@ -288,7 +299,8 @@ impl Act {
             | Act::Join
             | Act::Surround(_)
             | Act::Resurround { .. }
-            | Act::Unsurround(_) => true,
+            | Act::Unsurround(_)
+            | Act::EmptyLines { .. } => true,
             Act::Wait
             | Act::Move(..)
             | Act::Line(_)
@@ -374,6 +386,14 @@ fn act(
             }
             (Pending::Resurround { old: Some(old) }, _, Some(new)) => Act::Resurround { old, new },
             (Pending::Unsurround, _, Some(letter)) => Act::Unsurround(letter),
+            (Pending::Next { forward }, Some(" "), _) if !read_only => Act::EmptyLines {
+                below: forward,
+                count,
+            },
+            (Pending::Next { forward }, Some(c), _) => match Object::of(c) {
+                Some(object) => Act::Move(Motion::NextObject { object, forward }, 1),
+                None => Act::Wait,
+            },
             (Pending::Match, Some("i" | "a"), _) => {
                 keys.pending = Some(Pending::Object {
                     around: character == Some("a"),
@@ -485,12 +505,14 @@ fn act(
                 keys.pending = Some(Pending::Goto);
                 Some(Act::Wait)
             }
-            "f" | "t" | "F" | "T" | "m" => {
+            "f" | "t" | "F" | "T" | "m" | "]" | "[" => {
                 keys.pending = Some(match c.as_str() {
                     "f" => Pending::Find(Find::To),
                     "t" => Pending::Find(Find::Till),
                     "F" => Pending::Find(Find::BackTo),
                     "T" => Pending::Find(Find::BackTill),
+                    "]" => Pending::Next { forward: true },
+                    "[" => Pending::Next { forward: false },
                     _ => Pending::Match,
                 });
                 // The count is for the key that ends it.
@@ -1228,6 +1250,21 @@ impl Core {
                 (false, self.resurround(&text, old, Some((open, close))))
             }
             Act::Unsurround(letter) => (false, self.resurround(&text, letter, None)),
+            Act::EmptyLines { below, count } => {
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let head = text.letter(selection.head, selection.head);
+                        let at = match below {
+                            true => text[head..].find('\n').map_or(text.len(), |end| head + end),
+                            false => text[..head].rfind('\n').map_or(0, |end| end + 1),
+                        };
+                        vec![(at..at, "\n".repeat(count))]
+                    },
+                    |_, selection, _| selection,
+                );
+                (false, changed)
+            }
             Act::KeepPrimary => {
                 self.set_selection(&text, selections.all[selections.primary]);
                 (false, false)
@@ -1553,6 +1590,7 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Matching => point(m::matching_bracket(text, head)?),
+        Motion::NextObject { object, forward } => m::next_object(text, selection, object, forward),
         Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),
         Motion::Paragraph { forward: false } => point(m::previous_paragraph(text, selection.head)),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
