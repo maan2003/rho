@@ -3,7 +3,7 @@
 //! below the top row, with the user's keys, clicks and wheel sent back.
 //!
 //! Opened by the user it is live (`INS`); restored at start it is not
-//! ([`crate::place::use_live_when_opened`]). Live, every key the frame passes
+//! (`crate::place::use_live_when_opened`). Live, every key the frame passes
 //! goes to the app by its physical position (`keys`), and the physical
 //! `escape` reaches the app as its `escape`. In `NOR` the window's keys work,
 //! the app goes on live but hears no keys, and `i` gives it the keys again; a
