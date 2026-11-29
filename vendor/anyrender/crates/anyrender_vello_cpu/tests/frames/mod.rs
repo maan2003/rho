@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use anyrender::damage::PixelRect;
 use anyrender::{AntiAliasing, BoxShadowKind, Glyph, PaintScene, Scene};
 use kurbo::{Affine, Rect, RoundedRect, Stroke, Vec2};
 use peniko::{Blob, Color, Fill, FontData, Mix};
@@ -200,10 +199,6 @@ pub fn scene(frame: &Frame, font: &FontData) -> Scene {
     );
     scene.pop_layer();
     scene
-}
-
-pub fn area(rects: &[PixelRect]) -> u32 {
-    rects.iter().map(|rect| rect.width() * rect.height()).sum()
 }
 
 /// The first pixel where `a` and `b` differ

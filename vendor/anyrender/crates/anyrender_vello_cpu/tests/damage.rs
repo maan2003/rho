@@ -6,7 +6,7 @@ mod frames;
 use anyrender::damage::{PixelRect, RetainedImage};
 use anyrender::{ImageRenderer, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use frames::{H, STEPS, W, area, first, first_difference, font, scene};
+use frames::{H, STEPS, W, first, first_difference, font, scene};
 use kurbo::Affine;
 
 fn renderer() -> VelloCpuImageRenderer {
@@ -24,6 +24,10 @@ fn whole(scene: &Scene, renderer: &mut VelloCpuImageRenderer) -> Vec<u8> {
     );
     renderer.reset();
     pixels
+}
+
+fn area(rects: &[PixelRect]) -> u32 {
+    rects.iter().map(|rect| rect.width() * rect.height()).sum()
 }
 
 #[test]

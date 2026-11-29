@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use kurbo::{Rect, Shape};
+use kurbo::{Affine, Rect, Shape};
 use peniko::{Compose, Style};
 use skrifa::MetadataProvider;
 
@@ -49,7 +49,8 @@ impl PixelRect {
         u64::from(self.width()) * u64::from(self.height())
     }
 
-    fn union(&self, other: &Self) -> Self {
+    /// The smallest rect that holds both
+    pub fn union(&self, other: &Self) -> Self {
         Self {
             x0: self.x0.min(other.x0),
             y0: self.y0.min(other.y0),
@@ -62,7 +63,8 @@ impl PixelRect {
         self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
     }
 
-    fn to_rect(self) -> Rect {
+    /// The rect as kurbo's, in pixels
+    pub fn to_rect(self) -> Rect {
         Rect::new(
             f64::from(self.x0),
             f64::from(self.y0),
@@ -155,12 +157,13 @@ impl FrameDiff {
         damage
     }
 
-    /// Draws the commands of the frame [`update`](Self::update) took last that touch `rect`
-    pub fn replay(&self, rect: PixelRect, painter: &mut impl PaintScene) {
+    /// Draws the commands of the frame [`update`](Self::update) took last that touch any of
+    /// `rects`, moved by `transform`
+    pub fn replay(&self, rects: &[PixelRect], transform: Affine, painter: &mut impl PaintScene) {
         let Some(frame) = &self.last else {
             return;
         };
-        let area = rect.to_rect();
+        let areas: Vec<Rect> = rects.iter().map(|rect| rect.to_rect()).collect();
         // Layers that are drawn, and how deep inside a layer that is skipped we are
         let mut skipped_depth = 0usize;
         let mut filter_depth = 0usize;
@@ -181,7 +184,7 @@ impl FrameDiff {
                 continue;
             }
             // Inside a filter everything is drawn, as the filter reads around what it writes
-            let culled = filter_depth == 0 && !bounds.overlaps(area);
+            let culled = filter_depth == 0 && !areas.iter().any(|area| bounds.overlaps(*area));
             if push && culled {
                 skipped_depth = 1;
                 continue;
@@ -201,7 +204,7 @@ impl FrameDiff {
                 _ if culled => continue,
                 _ => {}
             }
-            command.replay(painter, kurbo::Affine::IDENTITY);
+            command.replay(painter, transform);
         }
     }
 
@@ -594,11 +597,14 @@ impl<R: ImageRenderer> RetainedImage<R> {
         self.pixels.resize(width as usize * height as usize * 4, 0);
         let diff = &self.diff;
         if damage == [PixelRect::frame(width, height)] {
-            let draw = |painter: &mut R::ScenePainter<'_>| diff.replay(damage[0], painter);
+            let draw =
+                |painter: &mut R::ScenePainter<'_>| diff.replay(&damage, Affine::IDENTITY, painter);
             self.renderer.render(draw, &mut self.pixels);
             self.renderer.reset();
         } else {
-            let draw = |rect, painter: &mut R::ScenePainter<'_>| diff.replay(rect, painter);
+            let draw = |rect, painter: &mut R::ScenePainter<'_>| {
+                diff.replay(&[rect], Affine::IDENTITY, painter)
+            };
             (self.renderer).render_rects(&damage, draw, width, &mut self.pixels);
         }
         damage
