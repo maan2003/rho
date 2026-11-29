@@ -69,7 +69,9 @@ pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
 pub use rho_places::{TextHit, TextIndex, TextKind, TextSearch, TextTarget};
-pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
+pub use screen::{
+    Behaviour, CardHere, Here, ScreenProps, use_here, use_screen, use_shown_effect, use_shown_memo,
+};
 pub use system::{
     Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
 };

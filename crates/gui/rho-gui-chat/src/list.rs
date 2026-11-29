@@ -13,7 +13,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
 use rho_dealer::Addressed as _;
-use rho_gui_frame::{Behaviour, Keyed, Mode, ScreenProps, use_frame, use_screen};
+use rho_gui_frame::{Behaviour, Keyed, Mode, ScreenProps, use_frame, use_screen, use_shown_memo};
 
 use crate::use_mailbox;
 use crate::view::{self, ThreadRow};
@@ -26,7 +26,7 @@ const ROW: f64 = 24.0;
 pub fn Threads(_: ScreenProps) -> Element {
     let frame = use_frame();
     let mailbox = use_mailbox();
-    let rows = use_memo(move || {
+    let rows = use_shown_memo(move || {
         let mailbox = mailbox.read();
         mailbox.is_read().then(|| view::threads(&mailbox))
     });
