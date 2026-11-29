@@ -337,3 +337,7 @@ parley_data = { path = "../parley/parley_data" }
 parley_emoji = { path = "../parley/parley_emoji" }
 parley_engine = { path = "../parley/parley_engine" }
 
+# Rho vendors Taffy next to Blitz, so a multicol flow can be laid out in a
+# block formatting context seeded with exclusions.
+taffy = { path = "../taffy" }
+

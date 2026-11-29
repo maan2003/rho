@@ -9,6 +9,7 @@ exclude = [
   "vendor/noq",
   "vendor/parley",
   "vendor/ste_checker",
+  "vendor/taffy",
   "vendor/vello",
 ]
 members = [
@@ -355,6 +356,11 @@ parley = { path = "vendor/parley/parley" }
 parley_data = { path = "vendor/parley/parley_data" }
 parley_emoji = { path = "vendor/parley/parley_emoji" }
 parley_engine = { path = "vendor/parley/parley_engine" }
+
+# Taffy, Blitz's box layout, vendored so a multicol container can lay its
+# flow out in a block formatting context it seeds with exclusions (an image
+# hanging into the next column).
+taffy = { path = "vendor/taffy" }
 
 # Vello's sparse-strips renderers and glyph cache, which AnyRender paints
 # through, vendored so the CPU path's raster and glyph atlas are fixed where
