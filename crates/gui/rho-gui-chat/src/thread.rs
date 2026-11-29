@@ -41,14 +41,16 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
+use jiff::Zoned;
 use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
-use rho_dealer::facts::Seen;
+use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
+use rho_dealer::when::until_said;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -239,7 +241,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         })
     });
     // What the page is marked with, beside its name.
-    let markers = use_memo(move || markers(frame, &mailbox.read(), id));
+    // Drawn again each minute, so a snooze's marker goes when it ends;
+    // read at the time of drawing, so an unsnooze, which ends it now,
+    // takes it off at once.
+    let minute = rho_gui_frame::use_minute(frame);
+    let markers = use_memo(move || {
+        minute.read();
+        markers(frame, &mailbox.read(), id, &Zoned::now())
+    });
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
     // Since the mail was scrolled from its top, sticking the draft there,
@@ -1056,15 +1065,26 @@ fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward
 }
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
-/// what its card is an exception for, `approve push` or a stop, in the
-/// attention colour; and the page's own: a push or fetch that waits in
-/// it, muted or not, in the attention colour, or else what its work is
-/// doing, `working` or `stopped by you`.
-fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'static str)> {
+/// `snoozed until …` while a snooze holds it back; what its card is an
+/// exception for, `approve push` or a stop, in the attention colour; and the
+/// page's own: a push or fetch that waits in it, muted or not, in the attention
+/// colour, or else what its work is doing, `working` or `stopped by you`.
+fn markers(
+    frame: Frame,
+    mailbox: &Mailbox,
+    id: ThreadId,
+    now: &Zoned,
+) -> Vec<(String, &'static str)> {
     let address = id.address();
     let mut markers = Vec::new();
-    if frame.attention().read().marks.get(&address).facts().muted() {
+    let attention = frame.attention();
+    let facts = attention.read();
+    let facts = facts.marks.get(&address).facts();
+    if facts.muted() {
         markers.push(("muted".to_owned(), "quiet"));
+    }
+    if let Some(snoozed) = snoozed(facts.snooze(), now) {
+        markers.push((snoozed, "quiet"));
     }
     let kind = frame.published::<Dealt>().and_then(|dealt| {
         let hand = dealt.0.read();
@@ -1101,6 +1121,14 @@ fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'stat
         markers.push(page);
     }
     markers
+}
+
+/// `snoozed until …` while a snooze holds the thread back
+/// (`deal.Verdict.snooze`), on the user's clock; nothing once it is over.
+fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
+    let snooze = snooze.filter(|snooze| snooze.until > now.timestamp())?;
+    let until = snooze.until.to_zoned(now.time_zone().clone());
+    Some(format!("snoozed {}", until_said(&until, now)))
 }
 
 #[component]
@@ -1469,6 +1497,40 @@ mod tests {
             opened,
             r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
         );
+    }
+
+    #[test]
+    fn a_snooze_is_a_marker_until_it_ends() {
+        use jiff::tz::TimeZone;
+        let tz = TimeZone::fixed(jiff::tz::offset(2));
+        let now = jiff::civil::date(2026, 11, 29)
+            .at(10, 0, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap();
+        let at = |day: i8, hour: i8, minute: i8| {
+            jiff::civil::date(2026, 11, day)
+                .at(hour, minute, 0, 0)
+                .to_zoned(tz.clone())
+                .unwrap()
+        };
+        let snooze = |until: &Zoned| {
+            Some(Snooze {
+                set: at(29, 9, 0),
+                until: until.timestamp(),
+            })
+        };
+        assert_eq!(
+            snoozed(snooze(&at(29, 15, 30)), &now).as_deref(),
+            Some("snoozed until 15:30")
+        );
+        assert_eq!(
+            snoozed(snooze(&at(30, 9, 0)), &now).as_deref(),
+            Some("snoozed until Mon 30 Nov 09:00")
+        );
+        // Over, or ending this minute: the thread is back.
+        assert_eq!(snoozed(snooze(&at(29, 9, 59)), &now), None);
+        assert_eq!(snoozed(snooze(&now), &now), None);
+        assert_eq!(snoozed(None, &now), None);
     }
 
     #[test]

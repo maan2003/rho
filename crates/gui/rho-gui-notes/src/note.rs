@@ -165,7 +165,7 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         notes.leave(note);
     });
 
-    let minute = crate::clock::use_minute(frame);
+    let minute = rho_gui_frame::use_minute(frame);
     let text = editor.text();
     let title = title_of(&text);
     let attention = frame.attention();

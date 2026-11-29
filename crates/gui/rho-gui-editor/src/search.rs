@@ -1,5 +1,5 @@
-//! Finding text: what `/`, `?`, `n` and `N` select (`window.Every editor
-//! screen`), as rho-gui's frame found it.
+//! Finding text: what `/`, `?`, `n` and `N` select (`window.Screen`), as
+//! rho-gui's frame found it.
 
 use std::ops::Range;
 

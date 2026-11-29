@@ -31,8 +31,7 @@ use rho_gui_editor::{
     Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
 };
 use rho_gui_frame::{
-    Behaviour, CardHere, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here,
-    use_screen,
+    Behaviour, CardHere, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
@@ -167,15 +166,12 @@ pub fn TerminalPlace(
     // focused grid as a paste.
     let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
-    // `NOR`'s read-only copy, and the search `n` and `N` repeat.
+    // `NOR`'s read-only copy, which searches as every editor does.
     let editor = use_editor(|| Options::new("", Height::Fill).read_only().current_line());
-    let last_search = use_hook(|| Rc::new(RefCell::new(None::<(String, bool)>)));
 
     let here = use_screen({
         let shell = shell.clone();
-        let last_search = last_search.clone();
         move || {
-            let last_search = last_search.clone();
             Behaviour::new()
                 .card(|| CardHere::Inspected)
                 .selecting(move || editor.extending())
@@ -208,7 +204,7 @@ pub fn TerminalPlace(
                         Mode::Normal => {
                             let mut editor = editor;
                             let rows = live.borrow().screen.rows.len();
-                            match reading_key(frame, &mut editor, &last_search, rows, event) {
+                            match reading_key(&mut editor, rows, event) {
                                 Some(keyed) => keyed,
                                 None => match editor.normal_key(event) {
                                     NormalKey::Handled => Keyed::Handled,
@@ -343,77 +339,30 @@ pub fn TerminalPlace(
     }
 }
 
-/// The keys `NOR` takes before the copy's editor does: `/` and `?` ask
-/// `search:`, `n` and `N` search again, `ctrl-d` and `ctrl-u` move half a
-/// page (the terminal's `rows`), and `enter` does nothing. `None` for any
-/// other key.
-fn reading_key(
-    frame: Frame,
-    editor: &mut TextEditor,
-    last: &Rc<RefCell<Option<(String, bool)>>>,
-    rows: usize,
-    event: &KeyboardData,
-) -> Option<Keyed> {
+/// The keys `NOR` takes before the copy's editor does: `ctrl-d` and
+/// `ctrl-u` move half a page (the terminal's `rows`), and `enter` does
+/// nothing. `None` for any other key.
+fn reading_key(editor: &mut TextEditor, rows: usize, event: &KeyboardData) -> Option<Keyed> {
     let modifiers = event.modifiers();
     if modifiers.contains(Modifiers::ALT) || modifiers.contains(Modifiers::META) {
         return None;
     }
     let ctrl = modifiers.contains(Modifiers::CONTROL);
     match event.key() {
-        Key::Character(c) if ctrl => match c.as_str() {
-            "d" | "u" => {
-                let movement = if c == "d" {
-                    Movement::Down
-                } else {
-                    Movement::Up
-                };
-                for _ in 0..(rows / 2).max(1) {
-                    editor.run(Command::Move(movement));
-                }
-            }
-            _ => return None,
-        },
-        Key::Character(c) if c == "/" || c == "?" => {
-            let backwards = c == "?";
-            let question = if backwards { "search back:" } else { "search:" };
-            let (editor, last) = (*editor, last.clone());
-            frame.ask(Prompt::new(
-                question,
-                |_| Vec::new(),
-                move |frame, query, _| {
-                    if query.is_empty() {
-                        return;
-                    }
-                    *last.borrow_mut() = Some((query.clone(), backwards));
-                    search(frame, editor, &query, backwards);
-                },
-            ));
-        }
-        Key::Character(c) if c == "n" || c == "N" => {
-            let Some((query, backwards)) = last.borrow().clone() else {
-                frame.echo("search: nothing searched yet");
-                return Some(Keyed::Handled);
+        Key::Character(c) if ctrl && (c == "d" || c == "u") => {
+            let movement = if c == "d" {
+                Movement::Down
+            } else {
+                Movement::Up
             };
-            search(frame, *editor, &query, backwards != (c == "N"));
+            for _ in 0..(rows / 2).max(1) {
+                editor.run(Command::Move(movement));
+            }
         }
         Key::Named(NamedKey::Enter) => {}
         _ => return None,
     }
     Some(Keyed::Handled)
-}
-
-/// Selects the next match of `query` and says which it is, as every
-/// editor screen does.
-fn search(frame: Frame, mut editor: TextEditor, query: &str, backwards: bool) {
-    frame.echo(match editor.search(query, backwards) {
-        None => format!("search: no {query}"),
-        Some(found) if found.wrapped => format!(
-            "search: {} of {}, from the other end",
-            found.at + 1,
-            found.of
-        ),
-        Some(found) => format!("search: {} of {}", found.at + 1, found.of),
-    });
 }
 
 /// A colour as CSS.
