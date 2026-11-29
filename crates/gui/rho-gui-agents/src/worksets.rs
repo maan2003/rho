@@ -7,7 +7,7 @@ use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
 use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_gui_frame::{
-    Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_screen,
+    Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_here, use_screen,
 };
 
 use crate::model::Model;
@@ -95,14 +95,25 @@ pub fn WorksetsScreen(_: ScreenProps) -> Element {
             .published::<Model>()
             .expect("the agents model is published")
     });
+    let here = use_here();
+    let mut last = use_hook(|| CopyValue::new(None));
     let rows = use_memo(move || {
+        // Out of view, it reads nothing, so nothing it would read wakes
+        // it; it is read again when it comes back.
+        if !here.shown()
+            && let Some(last) = &*last.peek()
+        {
+            return Clone::clone(last);
+        }
         let map = model.map.read();
         let mail = crate::mailbox(frame);
         let mail = mail.as_ref().map(|mail| mail.read());
-        rows(&Names {
+        let rows = rows(&Names {
             map: &map,
             mail: mail.as_deref(),
-        })
+        });
+        last.set(Some(rows.clone()));
+        rows
     });
     let loading = use_memo(move || !model.map.read().unlisted_hosts().is_empty());
     let cursor = use_signal(|| 0usize);

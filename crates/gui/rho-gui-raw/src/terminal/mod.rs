@@ -173,6 +173,7 @@ pub fn TerminalPlace(
         let shell = shell.clone();
         move || {
             Behaviour::new()
+                .live()
                 .card(|| CardHere::Inspected)
                 .selecting(move || editor.extending())
                 .keys(move |event, keys_mode| {
@@ -264,20 +265,40 @@ pub fn TerminalPlace(
     // The host has sent a screen since the terminal attached.
     let screened = use_memo(move || attached() && generation() > 0);
     // Escaped, the copy is made from where the user was looking; restored
-    // in `NOR`, from the first screen the host sends.
+    // in `NOR`, from the first screen the host sends. It is the whole
+    // scrollback, so it is made off the window's thread from a copy of the
+    // screen that shares its lines; a copy asked for after it wins.
+    let copies = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
     use_effect(move || {
         if mode() != Mode::Normal || !screened() {
             return;
         }
-        if let State::Open { live, .. } = &*state.peek() {
+        let State::Open { live, .. } = &*state.peek() else {
+            return;
+        };
+        let (screen, offset) = {
             let live = live.borrow();
-            let reading = rho_terminal::reading::reading(&live.screen, live.viewport.offset());
+            (live.screen.clone(), live.viewport.offset())
+        };
+        let colors = TerminalColors::of(frame.theme());
+        let made = frame
+            .runtime()
+            .spawn_blocking(move || reader::ReaderCopy::of(&screen, offset, colors));
+        let copy = copies.get() + 1;
+        copies.set(copy);
+        let copies = copies.clone();
+        spawn(async move {
+            let Ok(mut made) = made.await else {
+                return;
+            };
+            if copies.get() != copy {
+                return;
+            }
             let mut editor = editor;
-            editor.set_text(&reading.text);
-            editor.set_highlighter(reader::painted(&reading, TerminalColors::of(frame.theme())));
-            let at = reader::line_start(&reading.text, reading.row);
-            editor.select(at, at);
-        }
+            editor.set_text(&made.text);
+            editor.set_highlighter(made.painted());
+            editor.select(made.at, made.at);
+        });
     });
     let typing = mode() == Mode::Insert;
     if let State::Open { live, .. } = &*state.read() {

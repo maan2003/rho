@@ -69,6 +69,9 @@ pub struct HostChat {
     /// The threads each agent joined, the latest join last: a standing
     /// agent joins each idea's thread as it takes it up.
     joins: BTreeMap<AgentId, Vec<MessageId>>,
+    /// The newest record that changed each message or anything under it
+    /// ([`Self::touched`]).
+    touched: HashMap<MessageId, ChatSeq>,
 }
 
 impl HostChat {
@@ -86,6 +89,7 @@ impl HostChat {
                 self.children.entry(*parent).or_default().push(id);
                 self.messages.insert(id, message);
                 self.refresh_text_tree(id, true);
+                self.touch(id, record.seq);
                 Told::Posted {
                     message: id,
                     thread: self.thread_of(id),
@@ -101,11 +105,15 @@ impl HostChat {
                 if let Some(siblings) = self.children.get_mut(&from) {
                     siblings.retain(|sibling| sibling != message);
                 }
+                if let Some(from) = from {
+                    self.touch(from, record.seq);
+                }
                 let siblings = self.children.entry(*parent).or_default();
                 let slot = siblings.partition_point(|id| id < message);
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
                 self.refresh_text_tree(*message, false);
+                self.touch(*message, record.seq);
                 Told::Moved {
                     message: *message,
                     from,
@@ -121,6 +129,7 @@ impl HostChat {
                 if self.projects.insert(project.0, config.clone()).is_none() {
                     self.refresh_text_tree(project.0, true);
                 }
+                self.touch(project.0, record.seq);
                 Told::Thread(project.0)
             }
             ChatEvent::Standing { project, agent } => {
@@ -128,10 +137,12 @@ impl HostChat {
                     Some(agent) => self.standing.insert(project.0, *agent),
                     None => self.standing.remove(&project.0),
                 };
+                self.touch(project.0, record.seq);
                 Told::Thread(project.0)
             }
             ChatEvent::Retired { project } => {
                 self.retired.insert(project.0);
+                self.touch(project.0, record.seq);
                 Told::Thread(project.0)
             }
             ChatEvent::Joined { thread, agent } => {
@@ -140,10 +151,12 @@ impl HostChat {
                 let joins = self.joins.entry(*agent).or_default();
                 joins.retain(|joined| joined != thread);
                 joins.push(*thread);
+                self.touch(*thread, record.seq);
                 Told::Thread(*thread)
             }
             ChatEvent::Left { thread, agent } => {
                 self.members.insert((*thread, *agent), false);
+                self.touch(*thread, record.seq);
                 Told::Thread(*thread)
             }
             ChatEvent::Edited { message, .. }
@@ -162,6 +175,7 @@ impl HostChat {
                 } else {
                     self.refresh_text(*message, true);
                 }
+                self.touch(*message, record.seq);
                 Told::Thread(self.subthread_of(*message))
             }
             ChatEvent::Named { thread, name } => {
@@ -174,6 +188,7 @@ impl HostChat {
                 } else {
                     self.names.insert(*thread, name);
                 }
+                self.touch(*thread, record.seq);
                 Told::Thread(*thread)
             }
         }
@@ -208,6 +223,25 @@ impl HostChat {
     }
 
     /// Applies the current ephemeral snapshot from the host, never from disk.
+    /// The newest record that changed `id` or anything under it, as the
+    /// log stands: what a view of its thread is drawn from moves only
+    /// when this does. Zero for one nothing touched.
+    pub fn touched(&self, id: MessageId) -> ChatSeq {
+        self.touched.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Notes that `seq` changed `id`, and so everything above it.
+    fn touch(&mut self, id: MessageId, seq: ChatSeq) {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if self.touched.insert(id, seq) == Some(seq) {
+                // Above here was noted already.
+                break;
+            }
+            at = self.messages.get(&id).and_then(|message| message.parent);
+        }
+    }
+
     pub fn set_work(&mut self, work: Vec<(MessageId, ThreadWork)>) {
         self.work = work.into_iter().collect();
     }
@@ -697,6 +731,55 @@ mod tests {
     /// its own, so a test keeps message ids equal to seqs.
     fn make_project(log: &mut HostChat, root: u64) {
         log.projects.insert(id(root), config());
+    }
+
+    #[test]
+    fn a_record_touches_its_message_and_everything_above_it_only() {
+        let mut log = HostChat::default();
+        // Two threads: 1 with 2 under it and 3 under 2, and 4 alone.
+        log.tell(&posted(1, None, Address::User, "one"));
+        log.tell(&posted(2, Some(1), Address::User, "two"));
+        log.tell(&posted(3, Some(2), Address::User, "three"));
+        log.tell(&posted(4, None, Address::User, "four"));
+        let touched = |log: &HostChat| [1, 2, 3, 4].map(|n| log.touched(id(n)).0);
+        assert_eq!(touched(&log), [3, 3, 3, 4]);
+        // An edit deep down: its whole line up, not the other thread.
+        log.tell(&record(
+            5,
+            ChatEvent::Edited {
+                message: id(3),
+                content: vec![ContentPart::Text { text: "3'".into() }],
+            },
+        ));
+        assert_eq!(touched(&log), [5, 5, 5, 4]);
+        // A name on the middle one: it and above, not what is under it.
+        log.tell(&record(
+            6,
+            ChatEvent::Named {
+                thread: id(2),
+                name: "middle".into(),
+            },
+        ));
+        assert_eq!(touched(&log), [6, 6, 5, 4]);
+        // 3 moves from under 2 to under 4: where it left and where it went.
+        log.tell(&record(
+            7,
+            ChatEvent::Reparented {
+                message: id(3),
+                parent: Some(id(4)),
+            },
+        ));
+        assert_eq!(touched(&log), [7, 7, 7, 7]);
+        // A record that changes nothing touches nothing.
+        log.tell(&record(
+            8,
+            ChatEvent::Reparented {
+                message: id(3),
+                parent: Some(id(4)),
+            },
+        ));
+        assert_eq!(touched(&log), [7, 7, 7, 7]);
+        assert_eq!(log.touched(id(9)).0, 0);
     }
 
     #[test]

@@ -67,10 +67,6 @@ pub static REMOVE_BOOKMARK: Spelling = Spelling {
     argument: Some("name"),
 };
 
-/// How often the extension's word on the tabs is read: their titles, and
-/// which are open.
-const TABS_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// A grace timer: dropping it cancels it, as [`Pages`] expects.
 struct Timer(dioxus_vdom::Task);
 
@@ -223,7 +219,7 @@ impl Browsing {
     /// Reads the extension's word on the tabs whenever it changes.
     async fn read_tabs(self) {
         loop {
-            self.sleep(TABS_EVERY).await;
+            rho_browser::native_host::page_metadata_changed().await;
             let revision = rho_browser::native_host::page_metadata_revision();
             if revision == *self.tabs.peek() {
                 continue;
@@ -604,7 +600,7 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
         let browsing = browsing.clone();
         move || {
             let browsing = browsing.clone();
-            Behaviour::new().keys(move |event, keys_mode| {
+            Behaviour::new().live().keys(move |event, keys_mode| {
                 let key = event.key();
                 match keys_mode {
                     // The physical `escape`: a literal `escape` for the

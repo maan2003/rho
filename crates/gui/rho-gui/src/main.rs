@@ -293,7 +293,9 @@ fn app() -> Element {
             .with(|fonts| fonts.borrow_mut().take())
             .expect("main sets the fonts before the window opens")
     });
-    let frame = use_frame_root(|| {
+    // In the window's fonts, so after them.
+    let line = rho_gui_editor::use_prompt_line();
+    let frame = use_frame_root(line, || {
         START
             .with(|start| start.borrow_mut().take())
             .expect("main sets the start before the window opens")

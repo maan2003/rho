@@ -54,6 +54,8 @@ pub(crate) struct Core {
     pub keys: crate::keys::Keys,
     /// Nothing writes into the text (`Options::read_only`).
     pub read_only: bool,
+    /// The frame hands the editor its keys (`Options::unfocused`).
+    unfocused: bool,
     /// The screen colours the text itself (`TextEditor::set_highlighter`):
     /// the look's slant leaves the highlighter alone.
     own_highlighter: bool,
@@ -88,6 +90,7 @@ impl Core {
             caret_shown: false,
             keys: Default::default(),
             read_only: options.read_only,
+            unfocused: options.unfocused,
             own_highlighter: false,
         };
         core.apply_look(Look::default());
@@ -169,10 +172,11 @@ impl Core {
         // Writing (`INS`) holds the DOM focus; the screen shows the caret
         // without it in `NOR`, where it covers a letter as rho's other
         // carets do.
-        self.editor.set_caret_shape(match self.dom_focused {
-            true => CaretShape::Bar,
-            false => CaretShape::Block,
-        });
+        self.editor
+            .set_caret_shape(match self.dom_focused || self.unfocused {
+                true => CaretShape::Bar,
+                false => CaretShape::Block,
+            });
         let focused = self.caret_shown || self.dom_focused;
         if self.editor.is_focused() != focused {
             // The IME follows the DOM focus (Widget::focus_changed), not this.
@@ -223,12 +227,30 @@ impl Core {
         self.shell.as_ref()?.request_clipboard_text().ok()
     }
 
+    /// A key handed over without the focus (`TextEditor::write_key`), as
+    /// the widget takes one with it; `None` when it would write into read
+    /// only text.
+    pub(crate) fn write_key(&mut self, input: KeyInput) -> Option<EditorResponse> {
+        let input = EditorInput::Key(input);
+        if self.read_only && writes(&input) {
+            return None;
+        }
+        let response = self.handle(input);
+        self.respond(&response);
+        Some(response)
+    }
+
     pub(crate) fn input(&mut self, input: EditorInput) {
-        let response = match writing_key(&input) {
+        let response = self.handle(input);
+        self.answered(&response);
+    }
+
+    /// What the editor does with `input`, with rho's own writing keys.
+    fn handle(&mut self, input: EditorInput) -> EditorResponse {
+        match writing_key(&input) {
             Some(command) => self.editor.run(&mut self.cx, command),
             None => self.editor.handle_input(&mut self.cx, input),
-        };
-        self.answered(&response);
+        }
     }
 
     /// Does what `response` asks, and tells the component how the text and

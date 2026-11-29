@@ -9,10 +9,12 @@
 //!
 //! In `INS` the keys are typed into the screen: the frame takes only
 //! `escape` (to `NOR`), the [`os`] gestures, `ctrl-shift-;` (`Commands`),
-//! `ctrl-alt-m` (`write idea`) and `ctrl-shift-backspace` (close); those
-//! work in `NOR` too. The rest goes to the screen, and a
-//! key it passes reaches the focused element's default action, such as a
-//! textarea typing it.
+//! `ctrl-alt-m` (`write idea`), and, while the user writes in an editor,
+//! `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace` (close); those work
+//! in `NOR` too. A raw place's live input sends those last three to its
+//! guest, as rho-gui did. The rest goes to the screen, and a key it passes
+//! reaches the focused element's default action, such as an editor typing
+//! it.
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{Key, Modifiers};
@@ -89,7 +91,9 @@ pub(crate) enum Route {
     Screen,
 }
 
-pub(crate) fn route(mode: Mode, armed: bool, key: &Key, modifiers: Modifiers) -> Route {
+/// Where `key` goes. `live` is a raw place's live input: the screen in
+/// view is one ([`crate::Behaviour::live`]) and in `INS`.
+pub(crate) fn route(mode: Mode, live: bool, armed: bool, key: &Key, modifiers: Modifiers) -> Route {
     let ctrl = modifiers.contains(Modifiers::CONTROL);
     let shift = modifiers.contains(Modifiers::SHIFT);
     let alt = modifiers.contains(Modifiers::ALT);
@@ -97,8 +101,15 @@ pub(crate) fn route(mode: Mode, armed: bool, key: &Key, modifiers: Modifiers) ->
         Key::Named(named) if *named == os::SPACE_J => return Route::Deal,
         Key::Named(named) if *named == os::SPACE_SHIFT_J => return Route::CloseAndDeal,
         Key::Character(c) if ctrl && shift && (c == ";" || c == ":") => return Route::Commands,
-        Key::Named(NamedKey::Backspace) if ctrl && shift => return Route::Close,
         Key::Character(c) if ctrl && alt && c.eq_ignore_ascii_case("m") => return Route::NewThread,
+        Key::Character(c) if ctrl && !alt && !live && c.eq_ignore_ascii_case("j") => {
+            return if shift {
+                Route::CloseAndDeal
+            } else {
+                Route::Deal
+            };
+        }
+        Key::Named(NamedKey::Backspace) if ctrl && shift && !live => return Route::Close,
         _ => {}
     }
     if mode == Mode::Insert {
@@ -121,13 +132,6 @@ pub(crate) fn route(mode: Mode, armed: bool, key: &Key, modifiers: Modifiers) ->
         };
     }
     match key {
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("j") => {
-            if shift {
-                Route::CloseAndDeal
-            } else {
-                Route::Deal
-            }
-        }
         Key::Character(c) if !ctrl => match c.as_str() {
             " " => Route::Arm,
             ":" => Route::Commands,
@@ -151,7 +155,7 @@ mod tests {
     fn typing_keeps_the_letters_the_window_binds_in_nor() {
         for c in [" ", ":", "q", "f", "j"] {
             assert_eq!(
-                route(Mode::Insert, false, &ch(c), Modifiers::empty()),
+                route(Mode::Insert, false, false, &ch(c), Modifiers::empty()),
                 Route::Screen,
                 "{c:?}"
             );
@@ -159,6 +163,7 @@ mod tests {
         assert_eq!(
             route(
                 Mode::Insert,
+                false,
                 false,
                 &Key::Named(NamedKey::Tab),
                 Modifiers::empty()
@@ -168,6 +173,7 @@ mod tests {
         assert_eq!(
             route(
                 Mode::Insert,
+                false,
                 false,
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
@@ -183,6 +189,7 @@ mod tests {
             route(
                 Mode::Insert,
                 false,
+                false,
                 &Key::Named(NamedKey::F20),
                 Modifiers::empty()
             ),
@@ -192,18 +199,20 @@ mod tests {
             route(
                 Mode::Insert,
                 false,
+                false,
                 &Key::Named(NamedKey::F16),
                 Modifiers::empty()
             ),
             Route::CloseAndDeal
         );
         assert_eq!(
-            route(Mode::Insert, false, &ch(":"), ctrl_shift),
+            route(Mode::Insert, false, false, &ch(":"), ctrl_shift),
             Route::Commands
         );
         assert_eq!(
             route(
                 Mode::Insert,
+                false,
                 false,
                 &Key::Named(NamedKey::Backspace),
                 ctrl_shift
@@ -213,6 +222,7 @@ mod tests {
         assert_eq!(
             route(
                 Mode::Insert,
+                false,
                 false,
                 &ch("m"),
                 Modifiers::CONTROL | Modifiers::ALT
@@ -224,6 +234,7 @@ mod tests {
             route(
                 Mode::Insert,
                 false,
+                false,
                 &Key::Named(NamedKey::F9),
                 Modifiers::empty()
             ),
@@ -234,20 +245,21 @@ mod tests {
     #[test]
     fn space_is_a_prefix_whose_letters_are_commands() {
         assert_eq!(
-            route(Mode::Normal, false, &ch(" "), Modifiers::empty()),
+            route(Mode::Normal, false, false, &ch(" "), Modifiers::empty()),
             Route::Arm
         );
         assert_eq!(
-            route(Mode::Normal, true, &ch("f"), Modifiers::empty()),
+            route(Mode::Normal, false, true, &ch("f"), Modifiers::empty()),
             Route::Places
         );
         assert_eq!(
-            route(Mode::Normal, true, &ch("j"), Modifiers::empty()),
+            route(Mode::Normal, false, true, &ch("j"), Modifiers::empty()),
             Route::Deal
         );
         assert_eq!(
             route(
                 Mode::Normal,
+                false,
                 true,
                 &Key::Named(NamedKey::Shift),
                 Modifiers::SHIFT
@@ -255,16 +267,17 @@ mod tests {
             Route::Pending
         );
         assert_eq!(
-            route(Mode::Normal, true, &ch("J"), Modifiers::SHIFT),
+            route(Mode::Normal, false, true, &ch("J"), Modifiers::SHIFT),
             Route::CloseAndDeal
         );
         assert_eq!(
-            route(Mode::Normal, true, &ch("d"), Modifiers::empty()),
+            route(Mode::Normal, false, true, &ch("d"), Modifiers::empty()),
             Route::Chord("d".into())
         );
         assert_eq!(
             route(
                 Mode::Normal,
+                false,
                 true,
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
@@ -273,11 +286,11 @@ mod tests {
         );
         // Unarmed, the same letters are the screen's.
         assert_eq!(
-            route(Mode::Normal, false, &ch("d"), Modifiers::empty()),
+            route(Mode::Normal, false, false, &ch("d"), Modifiers::empty()),
             Route::Screen
         );
         assert_eq!(
-            route(Mode::Normal, false, &ch("j"), Modifiers::empty()),
+            route(Mode::Normal, false, false, &ch("j"), Modifiers::empty()),
             Route::Screen
         );
     }
@@ -285,16 +298,17 @@ mod tests {
     #[test]
     fn the_window_keys_in_nor() {
         assert_eq!(
-            route(Mode::Normal, false, &ch(":"), Modifiers::SHIFT),
+            route(Mode::Normal, false, false, &ch(":"), Modifiers::SHIFT),
             Route::Commands
         );
         assert_eq!(
-            route(Mode::Normal, false, &ch("q"), Modifiers::empty()),
+            route(Mode::Normal, false, false, &ch("q"), Modifiers::empty()),
             Route::Close
         );
         assert_eq!(
             route(
                 Mode::Normal,
+                false,
                 false,
                 &Key::Named(NamedKey::Tab),
                 Modifiers::empty()
@@ -302,12 +316,13 @@ mod tests {
             Route::Desk
         );
         assert_eq!(
-            route(Mode::Normal, false, &ch("j"), Modifiers::CONTROL),
+            route(Mode::Normal, false, false, &ch("j"), Modifiers::CONTROL),
             Route::Deal
         );
         assert_eq!(
             route(
                 Mode::Normal,
+                false,
                 false,
                 &ch("J"),
                 Modifiers::CONTROL | Modifiers::SHIFT
@@ -318,10 +333,73 @@ mod tests {
             route(
                 Mode::Normal,
                 false,
+                false,
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
             ),
             Route::Screen
+        );
+    }
+
+    #[test]
+    fn writing_deals_and_closes_but_a_live_raw_place_gives_those_keys_to_its_guest() {
+        let ctrl = Modifiers::CONTROL;
+        let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        let backspace = Key::Named(NamedKey::Backspace);
+        // Writing in an editor, as rho-gui's `!RhoLive` bindings had it.
+        assert_eq!(
+            route(Mode::Insert, false, false, &ch("j"), ctrl),
+            Route::Deal
+        );
+        assert_eq!(
+            route(Mode::Insert, false, false, &ch("J"), ctrl_shift),
+            Route::CloseAndDeal
+        );
+        assert_eq!(
+            route(Mode::Insert, false, false, &backspace, ctrl_shift),
+            Route::Close
+        );
+        // A raw place's live input: the guest's.
+        for (key, modifiers) in [
+            (ch("j"), ctrl),
+            (ch("J"), ctrl_shift),
+            (backspace.clone(), ctrl_shift),
+        ] {
+            assert_eq!(
+                route(Mode::Insert, true, false, &key, modifiers),
+                Route::Screen,
+                "{key:?}"
+            );
+        }
+        // Plain `backspace` and `ctrl-backspace` delete, live or not.
+        assert_eq!(
+            route(Mode::Insert, false, false, &backspace, ctrl),
+            Route::Screen
+        );
+        // The gestures and `Commands` reach the window from a live place.
+        assert_eq!(
+            route(
+                Mode::Insert,
+                true,
+                false,
+                &Key::Named(NamedKey::F20),
+                Modifiers::empty()
+            ),
+            Route::Deal
+        );
+        assert_eq!(
+            route(Mode::Insert, true, false, &ch(":"), ctrl_shift),
+            Route::Commands
+        );
+        assert_eq!(
+            route(
+                Mode::Insert,
+                true,
+                false,
+                &Key::Named(NamedKey::Escape),
+                Modifiers::empty()
+            ),
+            Route::Normal
         );
     }
 }

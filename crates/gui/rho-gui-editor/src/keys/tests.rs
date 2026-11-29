@@ -872,6 +872,62 @@ fn percent_then_d_deletes_everything() {
 }
 
 #[test]
+fn mm_goes_to_the_bracket_paired_with_the_first_one_on() {
+    let mut nor = nor("f(a[b](c)) x");
+    nor.press("mm");
+    assert_eq!(nor.selected(), (9, 9));
+    nor.press("mm");
+    assert_eq!(nor.selected(), (1, 1));
+    nor.press("e");
+    nor.press("mm");
+    assert_eq!(nor.text(), "f(a[b](c)) x", "mm writes nothing");
+}
+
+#[test]
+fn ms_puts_a_pair_around_every_selection_and_selects_it_with_them() {
+    let mut nor = nor("foo bar").many(&[(4, 6)], 0);
+    nor.press("ms(");
+    assert_eq!(nor.text(), "foo (bar)");
+    assert_eq!(nor.selected(), (4, 8));
+    // Selected with the pair, the next surround goes outside it.
+    nor.press("ms\"");
+    assert_eq!(nor.text(), "foo \"(bar)\"");
+    assert_eq!(nor.selected(), (4, 10));
+    // A key with no pair pairs with itself; a backward selection stays
+    // backward; touching selections each get their own pair.
+    let mut nor = self::nor("ab").many(&[(0, 0), (1, 1)], 1);
+    nor.press("ms*");
+    assert_eq!(nor.text(), "*a**b*");
+    assert_eq!(nor.all_selected(), (vec![(0, 2), (3, 5)], 1));
+    let mut nor = self::nor("abc").many(&[(2, 0)], 0);
+    nor.press("ms]");
+    assert_eq!(nor.text(), "[abc]");
+    assert_eq!(nor.selected(), (4, 0));
+    let mut nor = self::nor("abc");
+    nor.press("ms<esc>");
+    assert_eq!(nor.text(), "abc", "escape writes no pair");
+}
+
+#[test]
+fn mr_and_md_change_the_pair_around_each_point_and_keep_the_selections() {
+    let mut nor = nor("x (a (b) c) y").many(&[(6, 6)], 0);
+    nor.press("mr([");
+    assert_eq!(nor.text(), "x (a [b] c) y", "the innermost pair");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("mrm'");
+    assert_eq!(nor.text(), "x (a 'b' c) y", "m: the nearest of any kind");
+    // Two points in one pair take it away once; one in none leaves its
+    // text alone.
+    let mut nor = self::nor("(ab) c (d)").many(&[(1, 1), (2, 2), (5, 5), (8, 8)], 3);
+    nor.press("md(");
+    assert_eq!(nor.text(), "ab c d");
+    assert_eq!(
+        nor.all_selected(),
+        (vec![(0, 0), (1, 1), (3, 3), (5, 5)], 3)
+    );
+}
+
+#[test]
 fn s_asks_the_screen_then_selects_each_match_within_the_selections() {
     let mut nor = nor("foo bar Foo\nfoo").at(0, 10);
     assert_eq!(nor.press("s"), NormalKey::Select);
@@ -921,4 +977,31 @@ fn a_count_past_the_edge_stops_on_the_edge_line() {
     assert_eq!(nor.selected(), (12, 12));
     nor.press("k");
     assert_eq!(nor.selected(), (7, 7));
+}
+
+#[test]
+fn the_new_objects_select_after_mi_and_ma() {
+    let mut nor = nor("f(one, two)").at(8, 8);
+    nor.press("mia");
+    assert_eq!(nor.selected(), (7, 9));
+    nor.press("maa");
+    assert_eq!(nor.selected(), (5, 9), "with the comma before");
+    let mut nor = self::nor("ab\ncd").at(4, 4);
+    nor.press("mie");
+    nor.press("d");
+    assert_eq!(nor.text(), "");
+}
+
+#[test]
+fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
+    let mut nor = nor("ab\ncd").at(1, 1);
+    nor.press("] ");
+    assert_eq!(nor.text(), "ab\n\ncd");
+    assert_eq!(nor.selected(), (1, 1));
+    let mut nor = self::nor("ab\ncd").at(4, 4);
+    nor.press("2[ ");
+    assert_eq!(nor.text(), "ab\n\n\ncd");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("](");
+    assert_eq!(nor.selected(), (6, 6), "no pair: it stays");
 }
