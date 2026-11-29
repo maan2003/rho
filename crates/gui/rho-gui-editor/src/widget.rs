@@ -15,6 +15,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
 };
 use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
+use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
     KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
@@ -67,10 +68,12 @@ impl Core {
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
         editor.set_caret_blink(None);
-        let mut cx = TextContext::new();
-        if let Some(crate::Fonts(fonts)) = fonts {
-            cx.font_cx = fonts;
-        }
+        // The window's fonts when it shares them: a context of its own
+        // scans the system's fonts.
+        let cx = TextContext {
+            font_cx: fonts.map_or_else(FontContext::new, |crate::Fonts(fonts)| fonts),
+            layout_cx: LayoutContext::new(),
+        };
         let mut core = Self {
             editor,
             cx,
