@@ -142,9 +142,10 @@ fn shown(
         matches!(scope, Scope::Agent(_)),
         runtime.as_deref(),
     );
+    let runtimes = model.runtimes.read();
     let activity = members
         .iter()
-        .filter_map(|agent| map.agent_facts(*agent).runtime)
+        .filter_map(|agent| runtimes.get(*agent))
         .map(|heard| heard.state.activity())
         .min_by_key(|activity| pressing(*activity));
     let view = agents.view(&scope);

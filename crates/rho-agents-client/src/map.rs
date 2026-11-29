@@ -91,51 +91,9 @@ pub struct Participant {
     pub code: String,
     pub runtime: Option<String>,
     pub created_at: Option<rho_agent_types::UnixMs>,
-    /// `None` while its host has said nothing of it.
-    pub doing: Option<rho_agent_types::Doing>,
-    /// Why it stopped, in its host's words, while a failure stopped it.
-    pub stopped_because: Option<String>,
     /// The agent that made it, for one another agent made: the user meets
     /// its work in the thread of the work it helps.
     pub parent: Option<AgentId>,
-}
-
-/// Uninterpreted chronology a view may read without folding the story
-/// itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentFacts {
-    /// What its host last said it is doing, `None` while it has said
-    /// nothing.
-    pub runtime: Option<Heard>,
-}
-
-/// What an agent's host last said it is doing, and since when.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Heard {
-    pub state: crate::protocol::transcript::RuntimeState,
-    /// When it started doing it, on the host's clock.
-    pub since: rho_agent_types::UnixMs,
-}
-
-impl Heard {
-    pub fn doing(&self) -> rho_agent_types::Doing {
-        rho_agent_types::Doing {
-            activity: self.state.activity(),
-            since: self.since,
-        }
-    }
-
-    /// Why it stopped, in its host's words, while it is stopped by a
-    /// failure: what the user reads to know what to do about it.
-    pub fn stopped_because(&self) -> Option<&str> {
-        use crate::protocol::transcript::InferenceState;
-        match &self.state.inference {
-            InferenceState::Failed { error, .. } | InferenceState::Lost { error, .. } => {
-                Some(error)
-            }
-            _ => None,
-        }
-    }
 }
 
 type TagAgents = BTreeMap<HostId, BTreeMap<&'static str, Vec<(String, AgentId)>>>;
@@ -150,8 +108,6 @@ type OrderKey = i64;
 #[derive(Default)]
 pub struct AgentMap {
     agents: BTreeMap<AgentId, AgentLife>,
-    /// Ephemeral snapshots, never part of the mirror or persisted filing.
-    runtime: BTreeMap<AgentId, Heard>,
     /// The mirror: what every agent is.
     mirror: BTreeMap<AgentId, MirroredAgent>,
     /// The user's filing, from the store: muted agents, and what the user
@@ -206,9 +162,6 @@ impl AgentMap {
         }
         let departed = self.by_host.get(&host).cloned().unwrap_or_default();
         self.forget_agents(&departed);
-        for agent_id in &departed {
-            self.runtime.remove(agent_id);
-        }
         departed
     }
 
@@ -288,7 +241,6 @@ impl AgentMap {
     pub fn forget_agents(&mut self, departed: &BTreeSet<AgentId>) {
         for agent_id in departed {
             self.unindex_agent(*agent_id);
-            self.runtime.remove(agent_id);
             self.agents.remove(agent_id);
             self.mirror.remove(agent_id);
             self.filing.remove(agent_id);
@@ -732,10 +684,9 @@ impl AgentMap {
     pub fn agent_last_active(&self, agent_id: AgentId) -> Option<rho_agent_types::UnixMs> {
         self.last_active.get(&agent_id).copied()
     }
-    /// What a thread of the host with this identity calls `agent` and
-    /// what it is doing, and `None` once the agent is gone. A host not
-    /// attached keeps every agent of its threads, by id, saying nothing
-    /// of what they do.
+    /// What a thread of the host with this identity calls `agent`, and
+    /// `None` once the agent is gone. A host not attached keeps every
+    /// agent of its threads, by id.
     pub fn participant(&self, endpoint: EndpointId, agent: AgentId) -> Option<Participant> {
         let attached = self
             .hosts()
@@ -747,37 +698,19 @@ impl AgentMap {
                 code: agent.encoded(),
                 runtime: None,
                 created_at: None,
-                doing: None,
-                stopped_because: None,
                 parent: None,
             });
         };
         let entry = self.mirrored(agent).filter(|entry| entry.host == host)?;
-        let heard = self.agent_facts(agent).runtime;
         Some(Participant {
             label: self.agent_display_label(agent),
             code: self.agent_code(agent),
             runtime: Some(entry.identity.entry.spec.runtime_label()),
             created_at: Some(entry.identity.entry.created_at),
-            doing: heard.as_ref().map(Heard::doing),
-            stopped_because: heard
-                .as_ref()
-                .and_then(Heard::stopped_because)
-                .map(str::to_owned),
             parent: entry.identity.parent(),
         })
     }
 
-    /// What the host last said of the agent; nothing for an agent the
-    /// directory has not named.
-    pub fn agent_facts(&self, agent_id: AgentId) -> AgentFacts {
-        if !self.mirror.contains_key(&agent_id) {
-            return AgentFacts::default();
-        }
-        AgentFacts {
-            runtime: self.runtime.get(&agent_id).cloned(),
-        }
-    }
     /// What the agent is called: the name the user gave it if they gave
     /// one, else what the runtime titled it. A name is the user saying
     /// which agent this is; a title is a guess from the first thing said
@@ -821,23 +754,11 @@ impl AgentMap {
             entry.insert(AgentLife::Known);
         }
     }
-    pub fn set_runtime(&mut self, agent_id: AgentId, heard: Heard) -> bool {
-        self.runtime.insert(agent_id, heard.clone()).as_ref() != Some(&heard)
-    }
-
-    pub fn clear_host_runtime(&mut self, host: HostId) {
-        let agents = self.by_host.get(&host).cloned().unwrap_or_default();
-        for agent_id in agents {
-            self.runtime.remove(&agent_id);
-        }
-    }
-
     pub fn mark_live(&mut self, agent_id: AgentId) -> bool {
         let previous = self.agents.insert(agent_id, AgentLife::Live);
         previous != Some(AgentLife::Live)
     }
     pub fn mark_not_live(&mut self, agent_id: AgentId) {
-        self.runtime.remove(&agent_id);
         self.agents.insert(agent_id, AgentLife::Known);
     }
     /// The agent `delta` steps from the one the user is in, through the
@@ -979,37 +900,6 @@ mod tests {
         map.forget_agents(&BTreeSet::from([agent(2)]));
         assert_eq!(map.workset_agents(workset), [agent(3), agent(1)]);
         assert_eq!(map.workset_lead(agent(1)), Some(agent(3)));
-    }
-
-    #[test]
-    fn runtime_status_is_live_and_disconnect_clears_it() {
-        use crate::protocol::transcript::RuntimeState;
-        let host = HostId::default();
-        let mut map = AgentMap::default();
-        map.told(vec![named(1, None, 1)]);
-        // No host has said anything yet.
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
-        // A connected host that says nothing of an agent says nothing.
-        map.set_host_data(host, 0, EndpointId([0; 32]), 1);
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
-        map.set_runtime(
-            agent(1),
-            Heard {
-                state: RuntimeState {
-                    running_tasks: 2,
-                    ..Default::default()
-                },
-                since: rho_agent_types::UnixMs(7),
-            },
-        );
-        assert_eq!(
-            map.agent_facts(agent(1))
-                .runtime
-                .map(|heard| (heard.state.running_tasks, heard.since)),
-            Some((2, rho_agent_types::UnixMs(7)))
-        );
-        map.clear_host_runtime(host);
-        assert!(map.agent_facts(agent(1)).runtime.is_none());
     }
 
     /// An agent is the user's unless another agent made it.
