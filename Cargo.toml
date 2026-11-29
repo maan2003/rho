@@ -1,5 +1,6 @@
 [workspace]
 exclude = [
+  "vendor/anyrender",
   "vendor/blitz",
   "vendor/brush",
   "vendor/devenv",
@@ -328,6 +329,20 @@ redb = { path = "vendor/redb" }
 # Later revisions change the TypeName of structs with user-defined fields.
 redb-derive = { git = "https://github.com/cberner/redb", rev = "f551b96f43d36314db076ad38a49c8eb6e8ee311" }
 tree-sitter-language = { path = "vendor/tree-sitter-language" }
+
+# AnyRender, the renderers Blitz paints through, vendored so a frame can be
+# changed where it is drawn. Every crate of it Rho builds is patched, so there
+# is one copy of each.
+anyrender = { path = "vendor/anyrender/crates/anyrender" }
+anyrender_skia = { path = "vendor/anyrender/crates/anyrender_skia" }
+anyrender_svg = { path = "vendor/anyrender/crates/anyrender_svg" }
+anyrender_vello = { path = "vendor/anyrender/crates/anyrender_vello" }
+anyrender_vello_cpu = { path = "vendor/anyrender/crates/anyrender_vello_cpu" }
+anyrender_vello_gpu = { path = "vendor/anyrender/crates/anyrender_vello_gpu" }
+image_filters_types = { path = "vendor/anyrender/crates/image_filters_types" }
+pixels_window_renderer = { path = "vendor/anyrender/crates/pixels_window_renderer" }
+softbuffer_window_renderer = { path = "vendor/anyrender/crates/softbuffer_window_renderer" }
+wgpu_context = { path = "vendor/anyrender/crates/wgpu_context" }
 
 # Share MoQ model primitives with its Iroh transport.
 kio = { path = "vendor/moq/rs/kio" }
