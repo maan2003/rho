@@ -111,7 +111,8 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                     } => {
                         frame.replace(&idea.address(), thread.address());
                         let idea = idea_title(&text);
-                        frame.echo(match mailbox.peek().project_address(project) {
+                        let project = mailbox.peek().project_address(project);
+                        frame.echo(match project {
                             Some(project) => format!("sent to {project}: {idea}"),
                             None => format!("sent: {idea}"),
                         });

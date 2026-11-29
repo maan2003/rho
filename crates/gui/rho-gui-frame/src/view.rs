@@ -126,7 +126,12 @@ pub fn FrameView() -> Element {
                             } else {
                                 for (index, answer) in answers.into_iter().enumerate().skip(first).take(SHOWN) {
                                     div { class: if index == open.chosen { "frame-answer frame-chosen" } else { "frame-answer" },
-                                        span { class: "frame-text", {marked(&answer.text, &answer.marks)} }
+                                        span { class: "frame-text",
+                                            if let Shape::Led(lead) = &answer.shape {
+                                                "{lead} "
+                                            }
+                                            {marked(&answer.text, &answer.marks)}
+                                        }
                                         if let Shape::Given(given) = &answer.shape {
                                             span { class: "frame-given", "{given}" }
                                         }
@@ -225,7 +230,7 @@ fn place_row(
             }
             div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
         },
-        Shape::Row | Shape::Given(_) => rsx! {
+        Shape::Row | Shape::Given(_) | Shape::Led(_) => rsx! {
             div { class, style: back }
             div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
             div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
