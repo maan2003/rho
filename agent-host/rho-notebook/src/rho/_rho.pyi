@@ -71,6 +71,9 @@ class Context(TypedDict):
 def workset_id() -> str: ...
 def workset_kind() -> Literal["isolated", "host"]:
     """An isolated workset has a private /src; a host one runs on the host."""
+def workset_state() -> str:
+    """The workset's state directory: rho's own, outside the workset's
+    files, at a path the workset's agents can read."""
 def workset_props() -> dict[str, str]:
     """The workset's props, empty until set."""
 def set_workset_props(props: dict[str, str]) -> None:
@@ -90,6 +93,9 @@ def skills_in(directory: str) -> list[Skill]:
     """The skills in one skills directory; none if it does not exist."""
 def builtin_skills() -> list[Skill]:
     """The skills this build of Rho bundles."""
+def typst() -> str | None:
+    """The directory of the Typst this build bundles, with `bin/typst` and
+    its packages at `lib/typst/packages`; None for a build without one."""
 def agents_file(path: str) -> AgentsFile | None:
     """One AGENTS.md-style file under a repository's size limit; None if
     there is none."""

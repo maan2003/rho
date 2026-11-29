@@ -347,6 +347,7 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(workset_id, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_kind, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_props, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(workset_state, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(set_workset_props, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(set_permissions, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_permissions, &module)?)?;
@@ -354,6 +355,7 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(repo_context, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(skills_in, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(builtin_skills, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(typst, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(agents_file, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(models, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(create_agent, &module)?)?;
@@ -428,6 +430,12 @@ fn workset_id() -> PyResult<String> {
 #[pyfunction]
 fn workset_kind() -> PyResult<&'static str> {
     Ok(if host()?.isolated { "isolated" } else { "host" })
+}
+
+/// The workset's state directory: rho's, outside the workset's files.
+#[pyfunction]
+fn workset_state() -> PyResult<String> {
+    Ok(host()?.state.to_string())
 }
 
 #[pyfunction]
@@ -571,6 +579,13 @@ fn builtin_skills(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
     });
     print_diagnostics(&diagnostics);
     skills_to_py(py, skills)
+}
+
+/// The bundled Typst's directory ([`rho_fs_view::typst`]); None for a build
+/// without one.
+#[pyfunction]
+fn typst() -> Option<String> {
+    rho_fs_view::typst().map(|directory| directory.to_string_lossy().into_owned())
 }
 
 /// One AGENTS.md-style file, under a repository's limits; None if absent.

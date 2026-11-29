@@ -14,6 +14,7 @@
   pythonSitePackages,
   findutils,
   cargoSharedCache,
+  rhoTypst,
   # What the binaries link: rho-gui's fontconfig and the host's VP8.
   libraries,
   # What rho-gui opens at run time rather than links: winit's and
@@ -53,6 +54,7 @@ stdenv.mkDerivation {
     ln -s ${pythonSitePackages} $out/share/rho/python-site-packages
     ln -s ${findutils}/bin $out/share/rho/find-bin
     ln -s ${cargoSharedCache}/bin $out/share/rho/shared-cargo-bin
+    ln -s ${rhoTypst} $out/share/rho/typst
     runHook postInstall
   '';
   # rho-devshell-builder's Nix, and what Nix loads, come in the archive.
