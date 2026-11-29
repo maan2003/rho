@@ -72,7 +72,7 @@ impl Reason {
 impl std::str::FromStr for Reason {
     type Err = String;
 
-    /// 1 to [`MAX_REASON_LEN`] bytes of `a-z`, `0-9` and `-`.
+    /// 1 to `MAX_REASON_LEN` bytes of `a-z`, `0-9` and `-`.
     fn from_str(reason: &str) -> Result<Self, String> {
         let valid = (1..=MAX_REASON_LEN).contains(&reason.len())
             && reason

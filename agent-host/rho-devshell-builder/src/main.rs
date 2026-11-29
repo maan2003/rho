@@ -6,9 +6,11 @@
 //! so rho runs it as a separate process rather than loading Nix into its
 //! own.
 //!
-//!     rho-devshell-builder shell <flake-dir> [--shell NAME] [--dir DIR]
-//! [--no-cache]     rho-devshell-builder activate <env-store-path> --dir DIR
-//!     rho-devshell-builder pin <store-path> <gc-root>
+//! ```text
+//! rho-devshell-builder shell <flake-dir> [--shell NAME] [--dir DIR] [--no-cache]
+//! rho-devshell-builder activate <env-store-path> --dir DIR
+//! rho-devshell-builder pin <store-path> <gc-root>
+//! ```
 //!
 //! `shell` finds the shell in the daemon's cache in `DIR` (by default
 //! `rho_devshell::devshell_dir`) unless `--no-cache`, pinning it, or evaluates

@@ -132,7 +132,7 @@ impl Behaviour {
 /// frame makes it when the place is opened, so what reads the screen in
 /// view (the mode word) follows it from the start. The frame lets go of
 /// it when the place is no longer kept; the screen's component gives it
-/// back when it leaves the document ([`Here::drop_all`]), so nothing it
+/// back when it leaves the document (`Here::drop_all`), so nothing it
 /// draws reads a hold that is gone. A place closed and opened again in
 /// one tick gets a new hold, and with it a new component.
 #[derive(Clone, Copy)]
