@@ -120,7 +120,7 @@ pub fn FrameView() -> Element {
                         rsx! {
                             div { class: "frame-line",
                                 span { class: "frame-question", "{open.prompt.question}" }
-                                span { "{open.line}" }
+                                span { class: "frame-typed", "{open.line}" }
                                 span { class: "frame-caret" }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
@@ -364,6 +364,10 @@ pub fn Insets(address: Address) -> Element {
 mod tests {
     use std::rc::Rc;
 
+    use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
+        Code, Location, NamedKey,
+    };
+    use dioxus_native::prelude::dioxus_html::{HasKeyboardData, ModifiersInteraction};
     use dioxus_native::prelude::*;
 
     use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
@@ -388,8 +392,11 @@ mod tests {
             &["blank"]
         }
 
-        fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
-            Some(BlankScreen)
+        fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
+            match *address == Address::new("blank", "busy") {
+                true => Some(BusyScreen),
+                false => Some(BlankScreen),
+            }
         }
 
         fn find(&self) -> Vec<crate::Found> {
@@ -433,6 +440,85 @@ mod tests {
         rsx! { div {} }
     }
 
+    /// Whether `blank:busy` still acts on the keys it took.
+    #[derive(Clone, Copy)]
+    struct Busy(Signal<bool>);
+
+    thread_local! {
+        /// The letters `blank:busy` took, each with the mode it was in.
+        static TAKEN: std::cell::RefCell<Vec<(String, crate::Mode)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Takes every letter: `i` writes, and `g` keeps it busy, as a reader
+    /// moving the point does, until the test says it is done.
+    #[allow(non_snake_case)]
+    fn BusyScreen(_: ScreenProps) -> Element {
+        let Busy(busy) = use_context::<Busy>();
+        let here = crate::use_here();
+        crate::use_screen(move || {
+            crate::Behaviour::new()
+                .keys(move |key, mode| {
+                    let Key::Character(letter) = key.key() else {
+                        return crate::Keyed::Passed;
+                    };
+                    TAKEN.with(|taken| taken.borrow_mut().push((letter.clone(), mode)));
+                    match letter.as_str() {
+                        "i" => {
+                            let mut mode = here.mode;
+                            mode.set(crate::Mode::Insert);
+                        }
+                        "g" => {
+                            let mut busy = busy;
+                            busy.set(true);
+                        }
+                        _ => {}
+                    }
+                    crate::Keyed::Handled
+                })
+                .busy(move || busy())
+        });
+        rsx! { div {} }
+    }
+
+    /// A key as the window gets it.
+    struct Pressed(Key);
+
+    impl ModifiersInteraction for Pressed {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl HasKeyboardData for Pressed {
+        fn key(&self) -> Key {
+            self.0.clone()
+        }
+
+        fn code(&self) -> Code {
+            Code::Unidentified
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn press(key: Key) -> Rc<KeyboardData> {
+        Rc::new(KeyboardData::new(Pressed(key)))
+    }
+
     fn window() -> Element {
         use_frame_root(|| Start {
             db: rho_db::RhoDb::in_memory(),
@@ -446,6 +532,7 @@ mod tests {
             },
             theme: Theme::OkSolarP3,
         });
+        use_context_provider(|| Busy(Signal::new(false)));
         rsx! { super::FrameView {} }
     }
 
@@ -823,5 +910,63 @@ mod tests {
             );
             assert_eq!(frame.here(), Some(a.clone()));
         });
+    }
+
+    /// Keys typed in `NOR` while the screen still acts on the ones before
+    /// them wait, frame keys too, and land in order once it is done: a
+    /// letter after `i` is typed, not taken as a `NOR` key, and one after
+    /// a key that keeps the screen busy waits again.
+    #[test]
+    fn keys_typed_while_the_screen_acts_land_in_order() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        dom.in_runtime(|| frame.open(Address::new("blank", "busy")));
+        // The place, then its screen.
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        let Busy(mut busy) = dom.in_scope(ScopeId::APP, consume_context);
+        // The pairing prompt a first start opens goes.
+        dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        let taken = || TAKEN.with(|taken| taken.borrow().clone());
+        let letter = |letter: &str| Key::Character(letter.to_owned());
+        let (normal, insert) = (crate::Mode::Normal, crate::Mode::Insert);
+        dom.in_runtime(|| {
+            busy.set(true);
+            for key in [
+                letter("g"),
+                letter("x"),
+                letter("i"),
+                letter("b"),
+                Key::Named(NamedKey::Escape),
+                letter("c"),
+            ] {
+                assert!(frame.take(&press(key)));
+            }
+        });
+        dom.render_immediate_to_vec();
+        assert_eq!(taken(), []);
+
+        // Done: `g` lands, and keeps it busy again.
+        dom.in_runtime(|| busy.set(false));
+        dom.render_immediate_to_vec();
+        assert_eq!(taken(), [("g".to_owned(), normal)]);
+
+        // Done again: the rest land as typed, `escape` back to `NOR`.
+        dom.in_runtime(|| busy.set(false));
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            taken(),
+            [
+                ("g".to_owned(), normal),
+                ("x".to_owned(), normal),
+                ("i".to_owned(), normal),
+                ("b".to_owned(), insert),
+                ("c".to_owned(), normal),
+            ]
+        );
+        // Nothing waits: a key goes straight to the screen.
+        dom.in_runtime(|| assert!(frame.take(&press(letter("d")))));
+        assert_eq!(taken().last(), Some(&("d".to_owned(), normal)));
     }
 }

@@ -18,7 +18,8 @@ fn nor(text: &str) -> Nor {
 
 fn nor_of(text: &str, height: Height) -> Nor {
     let (changes, _) = futures::channel::mpsc::unbounded();
-    let mut core = Core::new(&Options::new(text, height), None, None, changes);
+    let shell = std::sync::Arc::new(Clipboard::default());
+    let mut core = Core::new(&Options::new(text, height), Some(shell), None, changes);
     core.editor.set_size(Size::new(400.0, 400.0));
     core.select_letters(0, 0);
     Nor {
@@ -28,6 +29,12 @@ fn nor_of(text: &str, height: Height) -> Nor {
 }
 
 impl Core {
+    /// The primary selection, as Helix holds it.
+    fn selection(&self, text: &str) -> Selection<usize> {
+        let Selections { all, primary } = self.selections(text);
+        all[primary]
+    }
+
     fn select_letters(&mut self, anchor: usize, head: usize) {
         let text = self.editor.text();
         self.set_selection(&text, Selection { anchor, head });
@@ -82,6 +89,23 @@ impl Nor {
 
     fn text(&self) -> String {
         self.core.editor.text()
+    }
+
+    /// Selects each `(anchor, head)`, the one at `primary` primary.
+    fn many(mut self, all: &[(usize, usize)], primary: usize) -> Self {
+        let text = self.text();
+        let all: Vec<_> = all
+            .iter()
+            .map(|&(anchor, head)| Selection { anchor, head })
+            .collect();
+        self.core.set_selections(&text, &all, primary);
+        self
+    }
+
+    /// Every selection as `(anchor, head)`, and which is primary.
+    fn all_selected(&self) -> (Vec<(usize, usize)>, usize) {
+        let Selections { all, primary } = self.core.selections(&self.text());
+        (all.iter().map(|s| (s.anchor, s.head)).collect(), primary)
     }
 
     /// The selection as `(anchor, head)`.
@@ -477,13 +501,17 @@ fn typed_is_the_text_added_in_one_place() {
 /// `pasted` as the shell would.
 fn put(nor: &mut Nor, keys: &str, pasted: &str) {
     nor.press(keys);
-    assert!(
-        nor.core.keys.awaits_paste(),
-        "{keys} asks for the clipboard"
-    );
-    nor.core
-        .input(parley_code_editor::EditorInput::Paste(pasted.into()));
-    assert!(!nor.core.keys.awaits_paste());
+    let request = nor.core.keys.awaits_paste();
+    assert!(request.is_some(), "{keys} asks for the clipboard");
+    nor.core.paste(&pasted_text(pasted, request));
+    assert_eq!(nor.core.keys.awaits_paste(), None);
+}
+
+fn pasted_text(text: &str, request: Option<ClipboardRequest>) -> BlitzPasteEvent {
+    BlitzPasteEvent {
+        text: text.into(),
+        request,
+    }
 }
 
 #[test]
@@ -501,7 +529,7 @@ fn p_and_shift_p_put_the_clipboard_after_and_before_and_select_it() {
     assert_eq!(nor.text(), "axxb");
     // `.` asks again.
     nor.press(".");
-    assert!(nor.core.keys.awaits_paste());
+    assert!(nor.core.keys.awaits_paste().is_some());
 }
 
 #[test]
@@ -533,9 +561,35 @@ fn shift_r_puts_the_clipboard_in_the_selection_s_place() {
 #[test]
 fn a_paste_no_key_asked_for_is_typed_at_the_caret() {
     let mut nor = nor("ab").at(1, 1);
-    nor.core
-        .input(parley_code_editor::EditorInput::Paste("X".into()));
+    nor.core.paste(&pasted_text("X", None));
     assert_eq!(nor.text(), "aXb");
+}
+
+#[test]
+fn a_paste_answering_another_request_is_dropped_and_p_still_waits() {
+    let mut nor = nor("ab").at(0, 0);
+    nor.press("p");
+    let request = nor.core.keys.awaits_paste();
+    nor.core
+        .paste(&pasted_text("X", Some(ClipboardRequest::next())));
+    assert_eq!(nor.text(), "ab", "an answer to someone else's ask");
+    assert_eq!(nor.core.keys.awaits_paste(), request);
+    nor.core.paste(&pasted_text("Y", request));
+    assert_eq!(nor.text(), "aYb");
+}
+
+#[test]
+fn an_earlier_unanswered_p_does_not_take_a_later_ones_paste() {
+    let mut nor = nor("ab").at(0, 0);
+    nor.press("p");
+    let stale = nor.core.keys.awaits_paste();
+    nor.press("P");
+    let fresh = nor.core.keys.awaits_paste();
+    assert_ne!(stale, fresh);
+    nor.core.paste(&pasted_text("X", stale));
+    assert_eq!(nor.text(), "ab");
+    nor.core.paste(&pasted_text("Y", fresh));
+    assert_eq!(nor.text(), "Yab", "before, as P asked");
 }
 
 /// The shell's clipboard, as an editor's keys set it.
@@ -546,6 +600,12 @@ impl blitz_traits::shell::ShellProvider for Clipboard {
     fn set_clipboard_text(&self, text: String) -> Result<(), blitz_traits::shell::ClipboardError> {
         self.0.lock().unwrap().push(text);
         Ok(())
+    }
+
+    fn request_clipboard_text(
+        &self,
+    ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
+        Ok(ClipboardRequest::next())
     }
 }
 
@@ -581,4 +641,111 @@ fn y_d_and_c_put_the_letters_on_the_clipboard_and_alt_d_and_alt_c_do_not() {
     assert_eq!(nor.press("<A-c>"), NormalKey::Insert);
     assert_eq!(nor.text(), "b");
     assert!(clipboard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn c_copies_a_selection_onto_the_next_line_long_enough_and_makes_it_primary() {
+    // The line between is too short for the third letter.
+    let mut nor = nor("abcd\nx\nabcd").at(2, 2);
+    nor.press("C");
+    assert_eq!(nor.all_selected(), (vec![(2, 2), (9, 9)], 1));
+    let mut nor = self::nor("abcd\nx\nabcd").at(9, 9);
+    nor.press("<A-C>");
+    assert_eq!(nor.all_selected(), (vec![(2, 2), (9, 9)], 0));
+    // A selection of two lines is copied two lines on, anchor and head.
+    let mut nor = self::nor("ab\ncd\nef\ngh").at(4, 1);
+    nor.press("C");
+    assert_eq!(nor.all_selected(), (vec![(4, 1), (10, 7)], 1));
+    // A count makes as many copies; none past the last line.
+    let mut nor = self::nor("a\nb\nc").at(0, 0);
+    nor.press("5C");
+    assert_eq!(nor.all_selected(), (vec![(0, 0), (2, 2), (4, 4)], 2));
+}
+
+#[test]
+fn comma_keeps_the_primary_selection_alone() {
+    let mut nor = nor("a b c").many(&[(0, 0), (2, 2), (4, 4)], 1);
+    nor.press(",");
+    assert_eq!(nor.all_selected(), (vec![(2, 2)], 0));
+}
+
+#[test]
+fn d_deletes_at_every_selection_and_each_point_lands_where_its_letters_were() {
+    let mut nor = nor("a1b22c3").many(&[(1, 1), (3, 4), (6, 6)], 1);
+    nor.press("d");
+    assert_eq!(nor.text(), "abc");
+    assert_eq!(nor.all_selected(), (vec![(1, 1), (2, 2), (3, 3)], 1));
+}
+
+#[test]
+fn i_writes_at_the_start_of_every_selection() {
+    let mut nor = nor("ab\ncd").many(&[(1, 1), (3, 4)], 0);
+    assert_eq!(nor.press("i"), NormalKey::Insert);
+    nor.core.type_in("X".to_owned());
+    assert_eq!(nor.text(), "aXb\nXcd");
+}
+
+#[test]
+fn a_case_change_that_grows_the_text_moves_the_selections_after_it() {
+    // `ß` is two bytes and upper-cases to `SS`.
+    let mut nor = nor("ß x ß").many(&[(0, 0), (5, 5)], 0);
+    nor.press("<A-`>");
+    assert_eq!(nor.text(), "SS x SS");
+    // Each point stays on the start of what it wrote.
+    assert_eq!(nor.all_selected(), (vec![(0, 0), (5, 5)], 0));
+    let mut nor = self::nor("ßß x ßß").many(&[(0, 2), (7, 9)], 1);
+    nor.press("<A-`>");
+    assert_eq!(nor.text(), "SSSS x SSSS");
+    assert_eq!(nor.all_selected(), (vec![(0, 3), (7, 10)], 1));
+}
+
+#[test]
+fn ctrl_a_counts_up_every_number_selected_and_the_text_after_moves() {
+    let mut nor = nor("9 x 1").many(&[(0, 0), (4, 4)], 0);
+    nor.press("<C-a>");
+    assert_eq!(nor.text(), "10 x 2");
+    assert_eq!(nor.all_selected(), (vec![(1, 1), (5, 5)], 0));
+}
+
+#[test]
+fn underscore_trims_spaces_and_drops_a_selection_of_spaces_alone() {
+    let mut nor = nor("  ab  \ncd").many(&[(0, 5), (6, 6), (7, 8)], 1);
+    nor.press("_");
+    assert_eq!(nor.all_selected(), (vec![(2, 3), (7, 8)], 0));
+}
+
+#[test]
+fn alt_s_splits_each_selection_into_its_lines() {
+    let mut nor = nor("ab\ncd\n\nef").at(0, 8);
+    nor.press("<A-s>");
+    assert_eq!(nor.all_selected(), (vec![(0, 1), (3, 4), (7, 8)], 2));
+}
+
+#[test]
+fn v_then_j_moves_every_head_and_keeps_every_anchor() {
+    let mut nor = nor("ab\ncd\nef\ngh").many(&[(0, 0), (6, 6)], 0);
+    nor.press("vj");
+    assert_eq!(nor.all_selected(), (vec![(0, 3), (6, 9)], 0));
+}
+
+#[test]
+fn p_puts_at_every_selection() {
+    let mut nor = nor("ab").many(&[(0, 0), (1, 1)], 1);
+    put(&mut nor, "p", "Z");
+    assert_eq!(nor.text(), "aZbZ");
+    assert_eq!(nor.all_selected(), (vec![(1, 1), (3, 3)], 1));
+}
+
+#[test]
+fn j_with_two_selections_on_a_line_joins_it_once() {
+    let mut nor = nor("ab\nc\nd").many(&[(0, 0), (1, 1)], 0);
+    nor.press("J");
+    assert_eq!(nor.text(), "ab c\nd");
+}
+
+#[test]
+fn percent_then_d_deletes_everything() {
+    let mut nor = nor("one\ntwo").at(5, 5);
+    nor.press("%d");
+    assert_eq!(nor.text(), "");
 }

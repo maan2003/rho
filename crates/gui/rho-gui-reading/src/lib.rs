@@ -23,12 +23,15 @@
 mod motion;
 mod page;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use blitz_dom::{BaseDocument, Node, NodeId, ScrollBehavior, TextHighlight, local_name};
+use blitz_dom::util::ToColorColor as _;
+use blitz_dom::{
+    BaseDocument, CopyStyleGetters as _, Node, NodeId, ScrollBehavior, TextHighlight, local_name,
+};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -43,8 +46,9 @@ use rho_gui_frame::{Frame, Keyed, Prompt, use_frame};
 /// The selection, and every `/` match: `design.search match`, under the
 /// text's own colour.
 const MATCH: [f32; 3] = [0.35, 0.085, 85.0];
-/// The point: a block of `design.point` with its letter in the
-/// `design.reading surface`, as the editor draws its caret in `NOR`.
+/// The point: a block in the colour of the letter under it, as gpui's
+/// editors drew their cursor, with the letter in the `design.reading
+/// surface`; a block of `design.point` where it has no letter.
 const POINT: [f32; 3] = [0.78, 0.012, 95.0];
 const POINT_TEXT: [f32; 3] = [0.23, 0.018, 150.0];
 
@@ -207,6 +211,14 @@ enum Act {
     Hold,
 }
 
+impl Act {
+    /// Whether it can move the point. Those that follow the page as it is
+    /// laid out or scrolled do not.
+    fn moves(&self) -> bool {
+        !matches!(self, Self::Redraw | Self::Note | Self::Hold)
+    }
+}
+
 /// A letter as kept between keys: by its region's key, so it stays put
 /// as the page is drawn again.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,9 +287,10 @@ pub struct Reader {
     extending: Signal<bool>,
     /// The regions are scrolled to their top ([`Reader::at_top`]).
     at_top: Signal<bool>,
-    /// How many acts wait in `acts`: until they are acted on, where the
-    /// point will be is not known.
-    queued: CopyValue<Rc<Cell<usize>>>,
+    /// How many acts that can move the point wait in `acts`: until they
+    /// are acted on, where the point will be is not known
+    /// ([`Reader::busy`]).
+    moving: Signal<usize>,
     frame: Frame,
 }
 
@@ -311,7 +324,7 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             point: Signal::new(None),
             extending: Signal::new(false),
             at_top: Signal::new(true),
-            queued: CopyValue::new(Rc::default()),
+            moving: Signal::new(0),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
@@ -331,9 +344,12 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                 }
                 // Waited for, or waited on long enough.
                 reader.state.read().borrow_mut().awaited = None;
+                let moves = act.moves();
                 reader.act(act, quote, clipboard.as_deref());
-                let queued = reader.queued.read().clone();
-                queued.set(queued.get().saturating_sub(1));
+                if moves {
+                    let mut moving = reader.moving;
+                    moving -= 1;
+                }
             }
         });
         reader
@@ -376,6 +392,13 @@ impl Reader {
             return;
         }
         self.queue(Act::Hold);
+    }
+
+    /// Whether acts it was asked for, such as a key's, wait to be done:
+    /// until they are, where the point will be is not known. Reading it
+    /// subscribes to its changes.
+    pub fn busy(&self) -> bool {
+        (self.moving)() > 0
     }
 
     /// Whether the regions are scrolled to their top. Reading it
@@ -541,7 +564,7 @@ impl Reader {
         let alt = key.modifiers().contains(Modifiers::ALT);
         // A key typed before the ones ahead of it were acted on may find
         // the point inside by then.
-        let inside = self.point.peek().is_some() || self.queued.read().get() > 0;
+        let inside = self.point.peek().is_some() || *self.moving.peek() > 0;
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         let pending = state.count.take();
@@ -664,8 +687,10 @@ impl Reader {
 
     /// Queues `act`, to be acted on once the window is done with the key.
     fn queue(&self, act: Act) {
-        let queued = self.queued.read().clone();
-        queued.set(queued.get() + 1);
+        if act.moves() {
+            let mut moving = self.moving;
+            moving += 1;
+        }
         let _ = self.acts.read().unbounded_send(act);
     }
 
@@ -1083,7 +1108,7 @@ impl Reader {
             let mut signal = self.point;
             signal.set(point);
         }
-        let lights = lights(&page, shown, &found);
+        let lights = lights(&doc, &page, shown, &found);
         let head_line = next.map(|selection| {
             let head = selection.head;
             page.line_box((head.root, page.place(head).0))
@@ -1271,7 +1296,12 @@ struct Lights {
 }
 
 /// Lights `found`, the selection and the point on it.
-fn lights(page: &Page, selection: Option<Selection>, found: &[Selection]) -> Lights {
+fn lights(
+    doc: &BaseDocument,
+    page: &Page,
+    selection: Option<Selection>,
+    found: &[Selection],
+) -> Lights {
     let background = oklch(MATCH);
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
@@ -1291,14 +1321,29 @@ fn lights(page: &Page, selection: Option<Selection>, found: &[Selection]) -> Lig
             selected = lit(&selection);
         }
         let head = selection.head;
+        let node = page.roots[head.root].node;
         selected.push(TextHighlight {
-            node: page.roots[head.root].node,
+            node,
             range: page.letter(head).range.clone(),
-            background: oklch(POINT),
+            background: letter_colour(doc, node, head.offset).unwrap_or(oklch(POINT)),
             color: Some(oklch(POINT_TEXT)),
         });
     }
     Lights { found, selected }
+}
+
+/// The colour the letter at byte `offset` of the inline root `root` is
+/// drawn in.
+fn letter_colour(doc: &BaseDocument, root: NodeId, offset: usize) -> Option<Color> {
+    let layout = &doc
+        .get_node(root)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?
+        .layout;
+    let cluster = parley::Cluster::from_byte_index(layout, offset)?;
+    let styles = doc.get_node(cluster.style().brush.id)?.primary_styles()?;
+    Some(styles.clone_color().as_color_color())
 }
 
 fn paint(doc: &mut BaseDocument, sets: &Sets, lights: Lights) {
@@ -1360,7 +1405,7 @@ fn top_region(
         .iter()
         .filter_map(|(key, node)| {
             let rect = doc.get_client_bounding_rect(*node)?;
-            (rect.height > 0.0 && rect.y + rect.height > view.y).then(|| (key, rect.y - view.y))
+            (rect.height > 0.0 && rect.y + rect.height > view.y).then_some((key, rect.y - view.y))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(key, below)| (key.clone(), below))
@@ -1499,7 +1544,7 @@ mod tests {
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
 
-    use super::{At, Selection, hold, search_said, top_region};
+    use super::{At, Selection, hold, letter_colour, search_said, top_region};
 
     /// Mail newest first in a window 100 px tall, each message 30 px;
     /// the context's count of messages more lands above.
@@ -1593,5 +1638,39 @@ mod tests {
             "search: 2 of 3"
         );
         assert_eq!(search_said("x", &[], None, None, false), "search: no x");
+    }
+
+    /// A line in red with `cd` in green.
+    fn coloured() -> Element {
+        rsx! {
+            p { id: "line", style: "color: rgb(255, 0, 0)",
+                "ab"
+                span { style: "color: rgb(0, 128, 0)", "cd" }
+                "ef"
+            }
+        }
+    }
+
+    #[test]
+    fn the_point_is_in_the_colour_of_the_letter_under_it() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(coloured),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let line = doc.query_selector("#line").unwrap().unwrap();
+        let red = peniko::Color::from_rgb8(255, 0, 0);
+        let green = peniko::Color::from_rgb8(0, 128, 0);
+        let colour = |offset| letter_colour(&doc, line, offset).map(|colour| colour.to_rgba8());
+        // Either side of where the span starts and ends.
+        assert_eq!(colour(1), Some(red.to_rgba8()));
+        assert_eq!(colour(2), Some(green.to_rgba8()));
+        assert_eq!(colour(3), Some(green.to_rgba8()));
+        assert_eq!(colour(4), Some(red.to_rgba8()));
     }
 }

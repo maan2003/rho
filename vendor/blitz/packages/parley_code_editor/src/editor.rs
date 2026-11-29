@@ -253,7 +253,7 @@ impl CodeEditor {
         self.caret_shape = shape;
     }
 
-    /// The selected byte ranges, as `(anchor, caret)` pairs
+    /// The selected byte ranges, as `(anchor, caret)` pairs in order through the text
     pub fn selections(&self) -> Vec<(usize, usize)> {
         self.selection()
             .regions()
@@ -262,9 +262,49 @@ impl CodeEditor {
             .collect()
     }
 
+    /// Which of [`CodeEditor::selections`] is the primary one: the one scrolled to, and where
+    /// composition text goes
+    pub fn primary(&self) -> usize {
+        primary_index(&self.selection())
+    }
+
     /// The byte offset of the primary caret
     pub fn caret(&self) -> usize {
         self.selection().get_cursor_offset()
+    }
+
+    /// Selects each `(anchor, caret)` byte range, in any order, replacing every selection;
+    /// ranges that overlap merge into one. The range at index `primary` becomes the primary
+    /// selection, or the one it merged into. Offsets past the end are clamped to it.
+    ///
+    /// Panics when `primary` is not an index of `selections`.
+    pub fn set_selections(
+        &mut self,
+        cx: &mut TextContext,
+        selections: &[(usize, usize)],
+        primary: usize,
+    ) {
+        self.prepare(cx);
+        let len = self.buffer.len();
+        let region = |&(anchor, caret): &(usize, usize)| {
+            SelRegion::new(
+                anchor.min(len),
+                caret.min(len),
+                CursorAffinity::Backward,
+                None,
+            )
+        };
+        let mut selection = Selection::new();
+        for (index, range) in selections.iter().enumerate() {
+            if index != primary {
+                selection.add_region(region(range));
+            }
+        }
+        // Added last, so it is the last inserted: editor-core's primary.
+        selection.add_region(region(&selections[primary]));
+        self.buffer.reset_edit_type();
+        self.set_selection(selection);
+        self.scroll_to_caret(cx);
     }
 
     /// Selects from byte offset `anchor` to `caret` (a caret alone when they are equal),
@@ -300,12 +340,14 @@ impl CodeEditor {
                 (region, *text)
             })
             .collect();
-        let delta = self.buffer.edit(
-            edits.iter().map(|(region, text)| (region, *text)),
-            EditType::Other,
-        );
-        self.cursor.apply_delta(&delta.1);
-        self.apply_deltas(&[delta], &mut resp);
+        self.keeping_primary(|this| {
+            let delta = this.buffer.edit(
+                edits.iter().map(|(region, text)| (region, *text)),
+                EditType::Other,
+            );
+            this.cursor.apply_delta(&delta.1);
+            this.apply_deltas(&[delta], &mut resp);
+        });
         resp.handled = true;
         resp.redraw = true;
         self.scroll_to_caret(cx);
@@ -443,6 +485,20 @@ impl CodeEditor {
     /// selection in `history_selections`, which would otherwise grow on every caret move.
     fn set_selection(&mut self, selection: Selection) {
         self.cursor.mode = CursorMode::Insert(selection);
+    }
+
+    /// Runs `f`, which edits or moves every selection, and keeps the primary selection where
+    /// it was among them: editor-core makes the last one primary whenever it builds the
+    /// selection anew. When `f` merged selections or added some, editor-core's choice stands.
+    fn keeping_primary<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let before = self.selection();
+        let out = f(self);
+        let after = self.selection();
+        let primary = primary_index(&before);
+        if after.len() == before.len() && primary_index(&after) != primary {
+            self.set_selection(with_primary(&after, primary));
+        }
+        out
     }
 
     // --- Geometry
@@ -626,6 +682,14 @@ impl CodeEditor {
     }
 
     fn run_command(&mut self, cmd: EditCommand, resp: &mut EditorResponse) {
+        // Undo and redo bring back the selection the history holds, its primary too.
+        if matches!(cmd, EditCommand::Undo | EditCommand::Redo) {
+            return self.run_on_selections(cmd, resp);
+        }
+        self.keeping_primary(|this| this.run_on_selections(cmd, resp))
+    }
+
+    fn run_on_selections(&mut self, cmd: EditCommand, resp: &mut EditorResponse) {
         let mut clipboard = CapturedClipboard::default();
         let conf = self.edit_conf();
         let deltas = Action::do_edit(
@@ -641,28 +705,32 @@ impl CodeEditor {
     }
 
     fn insert(&mut self, text: &str, resp: &mut EditorResponse) {
-        let deltas = Action::insert(
-            &mut self.cursor,
-            &mut self.buffer,
-            text,
-            &|buffer, c, offset| WordCursor::new(buffer.text(), offset).previous_unmatched(c),
-            false,
-            false,
-        );
-        self.apply_deltas(&deltas, resp);
+        self.keeping_primary(|this| {
+            let deltas = Action::insert(
+                &mut this.cursor,
+                &mut this.buffer,
+                text,
+                &|buffer, c, offset| WordCursor::new(buffer.text(), offset).previous_unmatched(c),
+                false,
+                false,
+            );
+            this.apply_deltas(&deltas, resp);
+        })
     }
 
     fn paste(&mut self, content: String, resp: &mut EditorResponse) {
-        let mode = if content.ends_with('\n') {
-            VisualMode::Linewise
-        } else {
-            VisualMode::Normal
-        };
-        let data = RegisterData { content, mode };
-        let deltas = Action::do_paste(&mut self.cursor, &mut self.buffer, &data);
-        self.apply_deltas(&deltas, resp);
-        resp.handled = true;
-        resp.redraw = true;
+        self.keeping_primary(|this| {
+            let mode = if content.ends_with('\n') {
+                VisualMode::Linewise
+            } else {
+                VisualMode::Normal
+            };
+            let data = RegisterData { content, mode };
+            let deltas = Action::do_paste(&mut this.cursor, &mut this.buffer, &data);
+            this.apply_deltas(&deltas, resp);
+            resp.handled = true;
+            resp.redraw = true;
+        })
     }
 
     fn selection_spans_lines(&self) -> bool {
@@ -805,13 +873,15 @@ impl CodeEditor {
     }
 
     fn move_selection(&mut self, cx: &mut TextContext, movement: Movement, extend: bool) {
-        self.buffer.reset_edit_type();
-        let selection = self.selection();
-        let mut new_selection = Selection::new();
-        for region in selection.regions() {
-            new_selection.add_region(self.move_region(cx, region, movement, extend));
-        }
-        self.set_selection(new_selection);
+        self.keeping_primary(|this| {
+            this.buffer.reset_edit_type();
+            let selection = this.selection();
+            let mut new_selection = Selection::new();
+            for region in selection.regions() {
+                new_selection.add_region(this.move_region(cx, region, movement, extend));
+            }
+            this.set_selection(new_selection);
+        })
     }
 
     fn move_region(
@@ -1032,6 +1102,34 @@ impl CodeEditor {
         resp.redraw = true;
         self.scroll_to_caret(cx);
     }
+}
+
+/// The index of editor-core's primary selection, the last inserted, among its selections
+fn primary_index(selection: &Selection) -> usize {
+    selection
+        .last_inserted()
+        .and_then(|last| {
+            selection
+                .regions()
+                .iter()
+                .position(|region| std::ptr::eq(region, last))
+        })
+        .unwrap_or(0)
+}
+
+/// `selection` with the selection at `primary` as its primary one
+fn with_primary(selection: &Selection, primary: usize) -> Selection {
+    let regions = selection.regions();
+    let mut out = Selection::new();
+    for (index, region) in regions.iter().enumerate() {
+        if index != primary {
+            out.add_region(*region);
+        }
+    }
+    if let Some(region) = regions.get(primary) {
+        out.add_region(*region);
+    }
+    out
 }
 
 #[cfg(test)]

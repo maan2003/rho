@@ -4,11 +4,11 @@
 use rho_agent_types::{
     Address, AgentId, EndpointId, Message, Revision, ThreadWork, UnixMs, Voice, content_text,
 };
-use rho_chat::ThreadId;
 use rho_chat::mailbox::Mailbox;
 use rho_chat::names::ProjectNames;
 use rho_chat::outbox::OutgoingState;
 use rho_chat::voices::{short_tag, voices};
+use rho_chat::{HostChat, ThreadId};
 use rho_dealer::Addressed as _;
 
 use crate::thread::flashes::Flash;
@@ -119,6 +119,20 @@ pub struct Shown {
     pub standing: Standing,
     /// Set on an agent's flash (`chat.Flash`): the now, quiet.
     pub flash: Option<Flash>,
+    /// The tangent that starts at it, when messages were written under
+    /// it: a thread of its own, which [`Shown::id`] opens.
+    pub tangent: Option<Tangent>,
+}
+
+/// A tangent under a message, as the line under it says it:
+/// `↳ 1 tangent · name · 3 messages · 14:02`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tangent {
+    pub name: String,
+    /// How many messages were written right under the message.
+    pub messages: usize,
+    /// When anything in it was last written.
+    pub newest: UnixMs,
 }
 
 /// What the agents system says an agent of a host is called: its short
@@ -170,7 +184,7 @@ pub fn thread(
         .unwrap_or_default();
     let mut shown: Vec<Shown> = kept
         .iter()
-        .map(|mail| logged(id, mail, voices.remove(&mail.id)))
+        .map(|mail| logged(chat, id, mail, voices.remove(&mail.id)))
         .collect();
     shown.extend(mailbox.local_in(id).into_iter().map(|outgoing| Shown {
         key: format!("local-{}", outgoing.at.0),
@@ -184,11 +198,12 @@ pub fn thread(
             OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
         },
         flash: None,
+        tangent: None,
     }));
     Some((name, shown, through))
 }
 
-fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
+fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
     let voice = match mail.from {
         Address::System { stop, .. } => Some(format!("rho · {}", stop.word())),
         Address::StartFailed => Some("rho · start failed".to_owned()),
@@ -217,7 +232,22 @@ fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
             }),
             _ => None,
         },
+        tangent: tangent(chat, thread, mail),
     }
+}
+
+/// The tangent that starts at `mail`. The messages under the message a
+/// thread opens with are the thread itself, not a tangent.
+fn tangent(chat: &HostChat, thread: ThreadId, mail: &Message) -> Option<Tangent> {
+    let under = chat.children(Some(mail.id));
+    if mail.id == thread.message || under.is_empty() {
+        return None;
+    }
+    Some(Tangent {
+        name: chat.name(mail.id).unwrap_or_default(),
+        messages: under.len(),
+        newest: chat.newest_in(mail.id).map_or(mail.at, |(_, at)| at),
+    })
 }
 
 #[cfg(test)]
@@ -328,6 +358,64 @@ mod tests {
             ]
         );
         assert_eq!(through, 4);
+    }
+
+    /// A message with messages written under it starts a tangent, which
+    /// the line under it counts by the messages right under it and dates
+    /// by the newest anywhere in it; the message the thread opens with
+    /// starts none, its messages being the thread.
+    #[test]
+    fn a_message_with_messages_under_it_starts_a_tangent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records: vec![
+                posted(1, None, Voice::Message, "reef"),
+                project(2, 1),
+                posted(3, Some(1), Voice::Message, "the thread"),
+                posted(4, Some(3), Voice::Message, "a reply"),
+                posted(5, Some(3), Voice::Message, "another reply"),
+                posted(6, Some(4), Voice::Message, "aside one"),
+                posted(7, Some(4), Voice::Message, "aside two"),
+                // Deeper in the tangent: it dates the line, but is not
+                // right under the message.
+                posted(9, Some(6), Voice::Message, "aside deeper"),
+            ],
+        });
+        let id = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(3)),
+        };
+        let (_, shown, _) = thread(&mailbox, id, &|_, _| None).unwrap();
+        let tangents: Vec<_> = shown
+            .iter()
+            .map(|shown| (shown.text.as_str(), shown.tangent.clone()))
+            .collect();
+        assert_eq!(
+            tangents,
+            [
+                ("the thread", None),
+                (
+                    "a reply",
+                    Some(Tangent {
+                        name: "a reply".to_owned(),
+                        messages: 2,
+                        newest: UnixMs(9000),
+                    })
+                ),
+                ("another reply", None),
+            ]
+        );
     }
 
     /// Threads are listed by their newest words, not by when they began;

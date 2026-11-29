@@ -6,6 +6,20 @@ use cursor_icon::CursorIcon;
 // TODO: fill out with meaningful errors
 pub struct ClipboardError;
 
+/// One request for the clipboard's text ([`ShellProvider::request_clipboard_text`]). The
+/// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that answers it carries it, so the text
+/// goes to the node that asked and to no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClipboardRequest(u64);
+
+impl ClipboardRequest {
+    /// A request unlike any made before it.
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Abstraction over windowing / operating system ("shell") functionality that allows a Blitz document
 /// to access that functionality without depending on a specific shell environment.
 pub trait ShellProvider: Send + Sync + 'static {
@@ -25,9 +39,10 @@ pub trait ShellProvider: Send + Sync + 'static {
         let _ = width;
         let _ = height;
     }
-    /// Request clipboard text, delivered asynchronously to the document as a `UiEvent`.
-    /// The text is applied to whichever text input is focused when it arrives.
-    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
+    /// Request clipboard text, delivered asynchronously to the document as a
+    /// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that carries the returned request.
+    /// The text goes to the node that made the request, if it still waits on it.
+    fn request_clipboard_text(&self) -> Result<ClipboardRequest, ClipboardError> {
         Err(ClipboardError)
     }
     fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {

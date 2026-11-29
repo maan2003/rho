@@ -1,7 +1,7 @@
 use blitz_traits::{
     events::{BlitzImeEvent, BlitzKeyEvent},
     node_id::NodeId,
-    shell::ShellProvider,
+    shell::{ClipboardRequest, ShellProvider},
 };
 use keyboard_types::{Key, Modifiers, NamedKey};
 use parley::{BreakReason, ContentWidths, FontContext, InlineBoxKind, LayoutContext};
@@ -126,6 +126,9 @@ pub struct TextInputData {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// The request for the clipboard's text that `ctrl-v` made, which the paste answering it
+    /// carries: a paste that answers another goes elsewhere.
+    pub paste_request: Option<ClipboardRequest>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -143,6 +146,7 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
+            paste_request: None,
         }
     }
 
@@ -290,7 +294,7 @@ impl TextInputData {
                         driver.delete_selection()
                     }
                     "v" => {
-                        let _ = shell_provider.request_clipboard_text();
+                        self.paste_request = shell_provider.request_clipboard_text().ok();
                         return None;
                     }
                     _ => unreachable!(),

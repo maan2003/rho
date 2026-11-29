@@ -50,6 +50,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   border-bottom: 1px solid var(--soft-divider); color: var(--reading-text);
 }
 .frame-prompt .frame-question { margin-right: 0.5ch; }
+/* Typed as typed: a space at its end stays, before the caret. */
+.frame-prompt .frame-typed { white-space: pre; }
 /* The caret as rho-gui drew it, a line tall and a step brighter than the
    line; it does not blink, as no editor here does. */
 .frame-prompt .frame-caret { display: inline-block; width: 2px; height: var(--row); margin-top: 4px; background: var(--title); }
