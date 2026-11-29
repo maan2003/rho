@@ -29,6 +29,7 @@ use crate::{
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
         inline::{build_inline_layout_into, inside_marker_owner},
+        multicol::MulticolLayout,
     },
     node::TextBrush,
 };
@@ -205,6 +206,11 @@ impl BaseDocument {
         let mut overflow = Rect::new(0.0, 0.0, w, h);
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
+        // A multicol container's children are in its single flow; its column
+        // boxes show them side by side, and that is where their ink is.
+        let columns = self.nodes[node_id]
+            .element_data()
+            .and_then(|data| data.multicol.clone());
 
         if let Some(ref children) = layout_children {
             for &child_id in children {
@@ -214,7 +220,13 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
+                let mut child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
+                if let Some(columns) = columns
+                    .as_deref()
+                    .filter(|columns| columns.fragments(&self.nodes[child_id]))
+                {
+                    child_rect_in_self = in_columns(columns, child_rect_in_self, scale);
+                }
                 overflow = overflow.union(child_rect_in_self);
             }
         }
@@ -259,7 +271,17 @@ impl BaseDocument {
         fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
             // Anonymous blocks and pseudo-elements can be removed from the slab
             // between render passes. Bail out rather than panicking on a stale key.
-            if doc.nodes.get(node_id).is_none() {
+            let Some(node) = doc.nodes.get(node_id) else {
+                return;
+            };
+            // Skip subtrees which contain no damage, as `propagate_damage_flags` does: nothing in
+            // them needs constructing, and their `layout_parent`s are current. Anonymous boxes
+            // are never skipped, as damage marking walks the DOM parent chain, which bypasses
+            // them.
+            if node.damage().is_some_and(|damage| damage.is_empty())
+                && !node.has_damaged_descendants()
+                && !node.is_anonymous()
+            {
                 return;
             }
 
@@ -476,12 +498,31 @@ impl BaseDocument {
             }
         };
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        // Non-incremental mode rounds every box, as it lays out every box.
+        let round_all = !state.incremental_layout;
         #[cfg(feature = "writing-mode")]
-        state.physicalise_and_round_layout(root_element_id);
+        state.physicalise_and_round_layout(root_element_id, round_all);
         #[cfg(not(feature = "writing-mode"))]
-        taffy::round_layout(&mut state, root_element_id);
+        state.round_layout(root_element_id, round_all);
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)
     }
+}
+
+/// Where the column boxes of `columns` show `rect`, a box in their flow in
+/// the container's border-box coordinates scaled by `scale`.
+fn in_columns(columns: &MulticolLayout, rect: Rect, scale: f64) -> Rect {
+    let shown = columns.map_rect(taffy::Rect {
+        left: (rect.x0 / scale) as f32,
+        right: (rect.x1 / scale) as f32,
+        top: (rect.y0 / scale) as f32,
+        bottom: (rect.y1 / scale) as f32,
+    });
+    Rect::new(
+        f64::from(shown.left) * scale,
+        f64::from(shown.top) * scale,
+        f64::from(shown.right) * scale,
+        f64::from(shown.bottom) * scale,
+    )
 }

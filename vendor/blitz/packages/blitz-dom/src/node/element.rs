@@ -152,6 +152,14 @@ pub struct LayoutData {
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
     pub scrollable_overflow: KurboRect,
+    /// The box's position in the root's coordinates, unrounded, when its layout was last rounded
+    /// (NaN until then). Rounding re-rounds the subtree below a box that has moved.
+    pub(crate) rounded_position: taffy::Point<f32>,
+    /// The box's physical size, unrounded, when its layout was last rounded. A box's children are
+    /// placed in its size (`*-rl` modes mirror them within it), so they are re-rounded when it
+    /// changes.
+    #[cfg(feature = "writing-mode")]
+    pub(crate) rounded_size: taffy::Size<f32>,
     /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
     /// recorded by the layout pass for CSSOM geometry lookups.
     #[cfg(feature = "writing-mode")]
@@ -166,6 +174,15 @@ impl LayoutData {
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
+            rounded_position: taffy::Point {
+                x: f32::NAN,
+                y: f32::NAN,
+            },
+            #[cfg(feature = "writing-mode")]
+            rounded_size: taffy::Size {
+                width: f32::NAN,
+                height: f32::NAN,
+            },
             #[cfg(feature = "writing-mode")]
             writing_mode: stylo_taffy::WritingMode::empty(),
         }

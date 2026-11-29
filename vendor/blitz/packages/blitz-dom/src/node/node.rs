@@ -62,6 +62,11 @@ bitflags! {
         const IS_IN_DOCUMENT = 0b00000100;
         /// Whether the node is an inline box whose in-flow content is block-level only
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
+        /// Layout wrote this box's unrounded layout since it was last rounded
+        const LAYOUT_WRITTEN = 0b00010000;
+        /// Layout wrote the unrounded layout of a box below this one in the layout tree since it
+        /// was last rounded
+        const LAYOUT_WRITTEN_BELOW = 0b00100000;
     }
 }
 
