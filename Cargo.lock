@@ -11531,6 +11531,7 @@ dependencies = [
  "parley",
  "parley_code_editor",
  "peniko",
+ "rho-gui-motion",
  "stylo",
  "stylo_traits",
 ]
@@ -11556,6 +11557,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "rho-gui-motion"
+version = "0.1.0"
 
 [[package]]
 name = "rho-gui-notes"
@@ -11626,6 +11631,7 @@ dependencies = [
  "parley",
  "peniko",
  "rho-gui-frame",
+ "rho-gui-motion",
  "tokio",
 ]
 

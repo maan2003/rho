@@ -20,6 +20,7 @@ futures.workspace = true
 parley = { version = "0.13", default-features = false, features = ["std"] }
 peniko = "0.6"
 rho-gui-frame.workspace = true
+rho-gui-motion.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
