@@ -20,7 +20,7 @@ use rho_agents_client::steering::NOT_ATTACHED;
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, Command, Frame, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
+    Behaviour, Command, Frame, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
     use_screen,
 };
 use rho_shell_view::channel::{ShellChannel, ShellSubmission};
@@ -301,7 +301,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let terminal = session.state.terminal_output.clone();
     rsx! {
         div { class: "agents-page agents-shell",
-            div { class: "agents-title", span { class: "title", "{title}" } }
+            Heading { title }
             div { class: "agents-scroll",
                 onmounted: move |event| scroller.mounted(event.data()),
                 div { class: "agents-column",
@@ -335,7 +335,7 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
                     div { class: "input",
                         onmounted: move |event| scroller.item("input".to_owned(), event.data()),
                         span { class: "shell-prompt", "{prompt}" }
-                        Editor { editor, caret: typing, class: "line-editor" }
+                        Editor { editor, caret: typing || at.is_none(), class: "line-editor" }
                     }
                 }
             }
