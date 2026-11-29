@@ -13,9 +13,12 @@
 //! The editor has no `onkeydown` of its own: the frame's root takes every
 //! key first (`rho_gui_frame::keys`). In `INS` the element holds the DOM
 //! focus and a key the screen passes reaches the widget as its default
-//! action: typing, `ctrl-z`, `ctrl-shift-z`, `ctrl-c`/`x`/`v`, word moves on
-//! `ctrl-arrow`, selection on `shift`. In `NOR` the frame holds the focus,
-//! and the screen hands the editor its keys with [`TextEditor::normal_key`].
+//! action: typing, `ctrl-z`, `ctrl-shift-z`, word moves on `ctrl-arrow`,
+//! selection on `shift`, and rho-gui's insert keys: `ctrl-c` back to
+//! `NOR`, `ctrl-v` the next key as it is, `ctrl-shift-v` and
+//! `shift-insert` paste, `ctrl-w` and `ctrl-u` delete back, and `ctrl-x`
+//! nothing. In `NOR` the frame holds the focus, and the screen hands the
+//! editor its keys with [`TextEditor::normal_key`].
 //! The prompt's line ([`PromptLine`]) never takes the focus: the frame
 //! hands it every key, and the focus stays on the screen under the
 //! prompt.
@@ -46,7 +49,7 @@ pub use parley_code_editor::{
     Command, EditCommand, Movement, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
 use rho_gui_frame::{Frame, Prompt};
-use widget::{Core, EditorWidget};
+use widget::{Ask, Core, EditorWidget};
 
 /// How tall the editor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,11 +162,18 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let fonts = try_consume_context::<Fonts>();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
-        let core = Rc::new(RefCell::new(Core::new(&options, shell, fonts, changes)));
+        let core = Rc::new(RefCell::new(Core::new(
+            &options,
+            shell,
+            fonts,
+            rho_gui_frame::Literal::of_window(),
+            changes,
+        )));
         let mut version = Signal::new(0u64);
         // Before the first paint knows the width: a row per line.
         let first = core.borrow_mut().settle().unwrap_or_default();
         let mut height = Signal::new(first);
+        let frame = try_consume_context::<Frame>();
         let editor = TextEditor {
             core: CopyValue::new(core.clone()),
             version,
@@ -171,7 +181,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             mounted: Signal::new(None),
             focus_on_mount: Signal::new(false),
             extending: Signal::new(false),
-            frame: CopyValue::new(try_consume_context::<Frame>()),
+            frame: CopyValue::new(frame),
             searched: Signal::new(None),
         };
         // What the widget did while it had the keys or the mouse, told
@@ -185,6 +195,13 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
                     && *height.peek() != rows
                 {
                     height.set(rows);
+                }
+                if let Some(frame) = frame {
+                    match change.asks {
+                        Some(Ask::Normal) => frame.normal(),
+                        Some(Ask::Echo(words)) => frame.echo(words),
+                        None => {}
+                    }
                 }
             }
         });
@@ -360,11 +377,8 @@ impl TextEditor {
     /// focus, typing, moving, deleting, undoing or pasting. Returns whether
     /// it did; `alt` with a letter types nothing.
     fn write_key(&mut self, key: &KeyboardData) -> bool {
-        let Some(input) = widget::key_input(&key.key(), key.modifiers(), None) else {
-            return false;
-        };
         let core = self.core.read().clone();
-        let response = core.borrow_mut().write_key(input);
+        let response = core.borrow_mut().write_key(&key.key(), key.modifiers());
         let Some(response) = response else {
             return false;
         };

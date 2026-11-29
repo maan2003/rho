@@ -14,10 +14,15 @@
 //! in `NOR` too. A raw place's live input sends those last three to its
 //! guest, as rho-gui did. The rest goes to the screen, and a key it passes
 //! reaches the focused element's default action, such as an editor typing
-//! it.
+//! it. After an editor's `ctrl-v` the next key is none of the frame's: it
+//! goes to the screen, to be typed as itself ([`Literal`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
-use dioxus_native::prelude::{Key, Modifiers};
+use dioxus_native::prelude::dioxus_vdom::provide_root_context;
+use dioxus_native::prelude::{Key, Modifiers, try_consume_context};
 
 /// Where the keys go on the screen in view: what the status bar's mode
 /// word says.
@@ -36,6 +41,35 @@ impl Mode {
             Self::Normal => "NOR",
             Self::Insert => "INS",
         }
+    }
+}
+
+/// `ctrl-v` while writing: the next key is typed as itself, even
+/// `escape` or `ctrl-j`, as rho-gui's `vim::PushLiteral` took it. One for
+/// the window: the editor that took `ctrl-v` sets it and clears it as it
+/// types the key, and the frame hands that key to the screen meanwhile.
+#[derive(Clone, Default)]
+pub struct Literal(Rc<Cell<bool>>);
+
+impl Literal {
+    /// The window's, made by the first to ask for it.
+    pub fn of_window() -> Self {
+        try_consume_context().unwrap_or_else(|| provide_root_context(Self::default()))
+    }
+
+    /// The next key is to be typed as itself.
+    pub fn wait(&self) {
+        self.0.set(true);
+    }
+
+    /// Whether the next key is to be typed as itself.
+    pub fn pending(&self) -> bool {
+        self.0.get()
+    }
+
+    /// Whether the next key was to be typed as itself; it no longer is.
+    pub fn take(&self) -> bool {
+        self.0.replace(false)
     }
 }
 
