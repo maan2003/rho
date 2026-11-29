@@ -31,6 +31,7 @@ mod page;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2172,7 +2173,7 @@ impl Landing {
 }
 
 /// How long a frame counts a search's matches for.
-const COUNT_FOR: std::time::Duration = std::time::Duration::from_micros(500);
+const COUNT_FOR: std::time::Duration = std::time::Duration::from_micros(200);
 
 /// A search's matches in each region of a list, by the stamp of the
 /// region's words, counted off its model text: a region is counted again
@@ -2183,7 +2184,7 @@ struct Tally {
     query: String,
     exact: bool,
     /// Each stamp's count, and the last whole count that met it.
-    counts: HashMap<u64, (usize, u64)>,
+    counts: HashMap<u64, (usize, u64), BuildHasherDefault<StampHasher>>,
     /// How many whole counts there were.
     round: u64,
     /// A landing whose count was left for later frames.
@@ -2233,6 +2234,25 @@ impl Tally {
         self.counts.retain(|_, (_, met)| *met == round);
         self.round = round;
         Some(counts)
+    }
+}
+
+/// Hashes a stamp as itself: a stamp is a hash already, and `n` looks
+/// up every region's.
+#[derive(Default)]
+struct StampHasher(u64);
+
+impl Hasher for StampHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only stamps are hashed")
+    }
+
+    fn write_u64(&mut self, stamp: u64) {
+        self.0 = stamp;
     }
 }
 
