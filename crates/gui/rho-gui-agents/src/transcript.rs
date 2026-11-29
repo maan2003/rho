@@ -31,8 +31,8 @@ use rho_agents_client::transcripts::BlockId;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Heading, HostView, Item, Keyed, ListWindow, Mode, Newest,
-    ScreenProps, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Item, Items, Keyed, ListWindow, Mode,
+    Newest, ScreenProps, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
 };
 use rho_gui_reading::{Left, Listed, Reader, use_reader};
 
@@ -547,7 +547,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             now.insert(run.drawn(), of_run);
         }
         run_items.set(now);
-        Rc::<[Item]>::from(items)
+        Items::from([Rc::<[Item]>::from(items)])
     });
     let window = use_list_window(pieces, Newest::Bottom);
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));

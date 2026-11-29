@@ -15,6 +15,10 @@
 //! the window sums the heights again only from the first item that
 //! changed, so a list of thousands that grows by one costs one.
 //!
+//! A list hands its items in runs ([`Items`]): a run that is the same as
+//! last time is passed over whole, so a list whose newest run changes
+//! costs that run, not every item before it.
+//!
 //! An item's height is measured once it is drawn and kept by its key; one
 //! never drawn has the list's estimate ([`Item::estimate`]). An item
 //! measured taller or shorter than its estimate moves what is past it: a
@@ -52,6 +56,10 @@ pub struct Item {
     pub estimate: f64,
 }
 
+/// A list's items, oldest first, in runs: a run the same `Rc` as before
+/// is taken as the same items without looking at them.
+pub type Items = Rc<[Rc<[Item]>]>;
+
 /// Which end of a list its newest item is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Newest {
@@ -69,7 +77,7 @@ struct View {
 /// One list's window: which of its items are drawn. Cheap to copy.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ListWindow {
-    items: Memo<Rc<[Item]>>,
+    items: Memo<Items>,
     newest: Newest,
     sums: CopyValue<Rc<RefCell<Sums>>>,
     /// Moves each time [`Self::sums`] is summed again.
@@ -81,7 +89,7 @@ pub struct ListWindow {
 
 /// The window of a list whose items are `items`, oldest first, with its
 /// newest drawn at the `newest` end.
-pub fn use_list_window(items: Memo<Rc<[Item]>>, newest: Newest) -> ListWindow {
+pub fn use_list_window(items: Memo<Items>, newest: Newest) -> ListWindow {
     let measured = use_signal(HashMap::<Rc<str>, f64>::new);
     let view = use_signal(|| View {
         top: 0.0,
@@ -158,7 +166,7 @@ impl ListWindow {
         let sums = self.sums.peek().clone();
         let mut sums = sums.borrow_mut();
         // The item drawn may since have moved; then sum from the first.
-        let at = match sums.items.get(at) {
+        let at = match sums.item(at) {
             Some(item) if item.key == *key => at,
             _ => 0,
         };
@@ -173,7 +181,10 @@ impl ListWindow {
 #[derive(Default)]
 struct Sums {
     /// The items summed, oldest first.
-    items: Rc<[Item]>,
+    items: Items,
+    /// Where each run's first item is among all of them, and how many
+    /// items there are after them.
+    firsts: Vec<usize>,
     /// Where each item starts from the oldest end, and the list's height
     /// after them.
     starts: Vec<f64>,
@@ -186,25 +197,65 @@ impl Sums {
     /// Sums the heights of `items` again from the first that differs from
     /// those summed, or was measured anew: measured heights where they are
     /// known, estimates elsewhere.
-    fn follow(&mut self, items: &Rc<[Item]>, measured: &HashMap<Rc<str>, f64>) {
-        let same = self
-            .items
-            .iter()
-            .zip(items.iter())
-            .take_while(|(was, now)| was == now)
-            .count();
+    fn follow(&mut self, items: &Items, measured: &HashMap<Rc<str>, f64>) {
+        if self.firsts.is_empty() {
+            self.firsts.push(0);
+        }
+        // The runs the same `Rc` as before are passed over whole, the
+        // others looked at item by item, up to the first item that changed.
+        let (mut runs, mut same) = (0, 0);
+        for (was, now) in self.items.iter().zip(items.iter()) {
+            if !Rc::ptr_eq(was, now) {
+                let equal = was
+                    .iter()
+                    .zip(now.iter())
+                    .take_while(|(was, now)| was == now)
+                    .count();
+                same += equal;
+                if equal != was.len() || equal != now.len() {
+                    break;
+                }
+            } else {
+                same += now.len();
+            }
+            runs += 1;
+        }
         let from = self.moved.take().map_or(same, |moved| moved.min(same));
+        self.firsts.truncate(runs + 1);
+        for run in &items[runs..] {
+            self.firsts
+                .push(self.firsts[self.firsts.len() - 1] + run.len());
+        }
         self.starts.truncate(from + 1);
         if self.starts.is_empty() {
             self.starts.push(0.0);
         }
         let mut end = self.starts[from];
-        for item in &items[from..] {
+        let run = self.run_of(from);
+        let unsummed = items[run.min(items.len())..]
+            .iter()
+            .flat_map(|run| run.iter())
+            .skip(from - self.firsts[run]);
+        for item in unsummed {
             end += measured.get(&item.key).copied().unwrap_or(item.estimate);
             self.starts.push(end);
         }
         self.items = items.clone();
         self.summed += 1;
+    }
+
+    /// The run the item at `at` is in; past the last item, the number of
+    /// runs.
+    fn run_of(&self, at: usize) -> usize {
+        self.firsts
+            .partition_point(|first| *first <= at)
+            .saturating_sub(1)
+    }
+
+    /// The item at `at` among all of them.
+    fn item(&self, at: usize) -> Option<&Item> {
+        let run = self.run_of(at);
+        self.items.get(run)?.get(at - self.firsts.get(run)?)
     }
 }
 
@@ -247,23 +298,25 @@ pub fn Windowed(
 ) -> Element {
     let mounted = window.mounted();
     window.summed.read();
-    let items = window.items.read();
     let sums = window.sums.peek().clone();
     let sums = sums.borrow();
     let starts = &sums.starts;
     let height = starts[starts.len() - 1];
     let (before, after) = (starts[mounted.start], height - starts[mounted.end]);
-    let (above, below, drawn): (f64, f64, Vec<usize>) = match window.newest {
-        Newest::Bottom => (before, after, mounted.collect()),
-        Newest::Top => (after, before, mounted.rev().collect()),
+    let key = |at: usize| {
+        let item = sums.item(at).expect("a mounted item is among the items");
+        (at, item.key.clone())
+    };
+    let (above, below, drawn): (f64, f64, Vec<(usize, Rc<str>)>) = match window.newest {
+        Newest::Bottom => (before, after, mounted.map(key).collect()),
+        Newest::Top => (after, before, mounted.rev().map(key).collect()),
     };
     rsx! {
         div { style: "height: {above}px" }
-        for at in drawn {
+        for (at, key) in drawn {
             div {
-                key: "{items[at].key}",
+                key: "{key}",
                 onresize: {
-                    let key = items[at].key.clone();
                     move |event: Event<ResizeData>| {
                         if let Ok(size) = event.get_border_box_size() {
                             window.measure(at, &key, size.height);
@@ -284,13 +337,26 @@ pub fn Windowed(
 mod tests {
     use super::*;
 
-    fn items(heights: &[f64]) -> Rc<[Item]> {
+    fn items(heights: &[f64]) -> Items {
+        runs(&[heights])
+    }
+
+    /// Runs of items as tall as `heights`, each keyed by where it is among
+    /// all of them.
+    fn runs(heights: &[&[f64]]) -> Items {
+        let mut at = 0;
         heights
             .iter()
-            .enumerate()
-            .map(|(at, estimate)| Item {
-                key: at.to_string().into(),
-                estimate: *estimate,
+            .map(|run| {
+                run.iter()
+                    .map(|estimate| {
+                        at += 1;
+                        Item {
+                            key: (at - 1).to_string().into(),
+                            estimate: *estimate,
+                        }
+                    })
+                    .collect()
             })
             .collect()
     }
@@ -360,19 +426,67 @@ mod tests {
         sums.follow(&grown, &measured);
         assert_eq!(sums.starts, [0.0, 10.0, 30.0, 60.0, 100.0]);
         // The second is drawn 5 tall: from it on, the sums move.
-        measured.insert(grown[1].key.clone(), 5.0);
+        measured.insert(grown[0][1].key.clone(), 5.0);
         sums.moved = Some(1);
         sums.follow(&grown, &measured);
         assert_eq!(sums.starts, [0.0, 10.0, 15.0, 45.0, 85.0]);
         // A height that moved before the first change, untold, is not
         // summed again: the sums go only from what changed.
-        measured.insert(grown[0].key.clone(), 1.0);
+        measured.insert(grown[0][0].key.clone(), 1.0);
         let edited = items(&[10.0, 20.0, 30.0, 4.0]);
         sums.follow(&edited, &measured);
         assert_eq!(sums.starts, [0.0, 10.0, 15.0, 45.0, 49.0]);
         // The list renumbered from its start: summed whole.
         sums.follow(&items(&[7.0]), &measured);
         assert_eq!(sums.starts, [0.0, 1.0]);
+    }
+
+    /// In runs, a run the same `Rc` is passed over, one made again with
+    /// the same items is looked at item by item, and the sums go from the
+    /// first item that changed, in whichever run it is.
+    #[test]
+    fn sums_follow_runs_from_the_first_item_that_changed() {
+        let mut sums = Sums::default();
+        let mut measured = HashMap::new();
+        let first = runs(&[&[10.0, 20.0], &[], &[30.0, 40.0], &[50.0]]);
+        sums.follow(&first, &measured);
+        assert_eq!(sums.starts, [0.0, 10.0, 30.0, 60.0, 100.0, 150.0]);
+        assert_eq!(sums.item(2).map(|item| &*item.key), Some("2"));
+        assert_eq!(sums.item(4).map(|item| &*item.key), Some("4"));
+        assert_eq!(sums.item(5), None);
+        // Heights that moved untold show which items are summed again.
+        for key in ["0", "2", "3", "4"] {
+            measured.insert(Rc::from(key), 1.0);
+        }
+        // The first run kept, the third made again with its first item the
+        // same and its second changed: from that second item on.
+        let again = runs(&[&[10.0, 20.0], &[], &[30.0, 45.0], &[50.0]]);
+        let again: Items = [
+            first[0].clone(),
+            again[1].clone(),
+            again[2].clone(),
+            first[3].clone(),
+        ]
+        .into();
+        sums.follow(&again, &measured);
+        assert_eq!(sums.starts, [0.0, 10.0, 30.0, 60.0, 61.0, 62.0]);
+        // A run made again the same, before a run that grew: from the
+        // grown run's new item.
+        let same: Items = runs(&[&[10.0, 20.0], &[], &[30.0, 45.0], &[50.0, 60.0]]);
+        let same: Items = [
+            again[0].clone(),
+            again[1].clone(),
+            same[2].clone(),
+            same[3].clone(),
+        ]
+        .into();
+        sums.follow(&same, &measured);
+        assert_eq!(sums.starts, [0.0, 10.0, 30.0, 60.0, 61.0, 62.0, 122.0]);
+        assert_eq!(sums.item(5).map(|item| &*item.key), Some("5"));
+        // One run fewer at the end: the starts end with it.
+        sums.follow(&same[..3].into(), &measured);
+        assert_eq!(sums.starts, [0.0, 10.0, 30.0, 60.0, 61.0]);
+        assert_eq!(sums.item(4), None);
     }
 
     #[test]
