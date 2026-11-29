@@ -182,6 +182,9 @@ impl System for Chat {
         include_str!("chat.css")
     }
 
+    /// Reading the mail subscribes: a list that names a message, such as
+    /// `Notes` naming what a private reply is about, names it again once
+    /// the mail is read in.
     fn title(&self, address: &Address) -> Option<String> {
         if address.kind() == THREADS {
             return Some("threads".to_owned());
@@ -190,10 +193,10 @@ impl System for Chat {
             return Some("idea".to_owned());
         }
         if let Some(id) = PendingIdeaId::from_address(address) {
-            return pending::title(&self.mailbox.peek(), id);
+            return pending::title(&self.mailbox.read(), id);
         }
         let id = ThreadId::from_address(address)?;
-        self.mailbox.peek().chat(id.host)?.name(id.message)
+        self.mailbox.read().chat(id.host)?.name(id.message)
     }
 
     fn streams(
@@ -224,7 +227,7 @@ impl System for Chat {
     /// when it opens a thread of a project.
     fn shown_in(&self, address: &Address) -> Option<Address> {
         let id = ThreadId::from_address(address)?;
-        let mailbox = self.mailbox.peek();
+        let mailbox = self.mailbox.read();
         let chat = mailbox.chat(id.host)?;
         let parent = chat.message(id.message)?.parent?;
         let message = match chat.is_project(parent) {

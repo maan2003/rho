@@ -674,6 +674,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             search_draft_first(frame, editor, reader, c == "?");
             return Keyed::Handled;
         }
+        // `gg` goes to the draft's first letter, as rho-gui's did.
+        if reader.goto_pending() && key.key() == Key::Character("g".into()) && !ctrl && !alt {
+            editor.select(0, 0);
+        }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
         if reader.key(key) == Keyed::Handled {
@@ -813,7 +817,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
-    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    // Under a prompt the keys are the prompt's, and the draft shows no
+    // point, as rho-gui's unfocused editor did.
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
     let stuck = !reader.at_top();
     let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.

@@ -682,9 +682,10 @@ impl Frame {
         }
     }
 
-    /// Whether a prompt has the keys.
+    /// Whether a prompt has the keys. Reading it subscribes, so a screen
+    /// can hide its own point while one is open.
     pub fn is_asking(&self) -> bool {
-        self.asking.peek().is_some()
+        self.asking.read().is_some()
     }
 
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
