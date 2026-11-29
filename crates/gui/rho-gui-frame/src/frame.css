@@ -33,7 +33,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 /* The prompt as rho-gui draws it: a strip near the top, the line with
    its count, then the answers a row each. It is 104 characters of the
    window's font wide, and 24 px in from the window's edges when the
-   window is narrower (rho-window's PROMPT_MAX_CH). Every class the frame
+   window is narrower. Every class the frame
    draws is `frame-`, so no screen's rules reach it. */
 .frame-prompt {
   position: absolute; top: 92px; left: 50%; width: 104ch; max-width: calc(100% - 48px);

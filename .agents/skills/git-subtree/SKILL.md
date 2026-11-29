@@ -1,19 +1,18 @@
 ---
 name: git-subtree
-description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/zed, vendor/brush, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
+description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/brush, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
 ---
 
 # Git subtrees
 
 Rho vendors selected upstream projects as squashed git subtrees. Their
 source is in the tree and is first-class code: edit it directly when the
-behavior belongs there (editor/GPUI behavior belongs in `vendor/zed`, not
+behavior belongs there (shell behavior belongs in `vendor/brush`, not
 in a Rho-side adapter), keep Rho-specific changes focused so they carry
 across an upstream update, and avoid unrelated cleanup inside a subtree.
 
 | Path | Upstream | Branch |
 |---|---|---|
-| `vendor/zed` | https://github.com/zed-industries/zed.git | main |
 | `vendor/brush` | https://github.com/reubeno/brush.git | main |
 | `vendor/iroh` | https://github.com/n0-computer/iroh.git | main |
 | `vendor/noq` | https://github.com/n0-computer/noq.git | main |
