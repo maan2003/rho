@@ -15,6 +15,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
 };
 use futures::channel::mpsc::UnboundedSender;
 use kurbo::{Affine, Point, Size, Vec2};
+use parley::{FontContext, LayoutContext};
 use parley_code_editor::{
     CaretShape, CodeEditor, Command, EditorInput, EditorResponse, EditorStyle, ImeInput, Key,
     KeyInput, Modifiers, PointerButton, ScrollDelta, SyntaxHighlighter, TextContext,
@@ -37,6 +38,8 @@ pub(crate) struct Core {
     pub cx: TextContext,
     pub height: Height,
     hanging_indent: bool,
+    /// The caret's row is shaded (`Options::current_line`).
+    current_line: bool,
     shell: Option<Arc<dyn ShellProvider>>,
     changes: UnboundedSender<Change>,
     /// The page's look the editor was last painted with.
@@ -65,15 +68,18 @@ impl Core {
     ) -> Self {
         let mut editor = CodeEditor::new(&options.text);
         editor.set_caret_blink(None);
-        let mut cx = TextContext::new();
-        if let Some(crate::Fonts(fonts)) = fonts {
-            cx.font_cx = fonts;
-        }
+        // The window's fonts when it shares them: a context of its own
+        // scans the system's fonts.
+        let cx = TextContext {
+            font_cx: fonts.map_or_else(FontContext::new, |crate::Fonts(fonts)| fonts),
+            layout_cx: LayoutContext::new(),
+        };
         let mut core = Self {
             editor,
             cx,
             height: options.height,
             hanging_indent: options.hanging_indent,
+            current_line: options.current_line,
             shell,
             changes,
             look: None,
@@ -103,7 +109,7 @@ impl Core {
             text_margin: false,
             hanging_indent: self.hanging_indent,
         });
-        self.editor.set_theme(look.theme());
+        self.editor.set_theme(look.theme(self.current_line));
         if !self.own_highlighter && self.look.as_ref().map(|look| look.italic) != Some(look.italic)
         {
             if look.italic {
@@ -249,6 +255,12 @@ impl Widget for EditorWidget {
             return;
         }
         core.input(input);
+    }
+
+    /// An editor of a set height scrolls its text; one as tall as its text
+    /// leaves the wheel to the page around it.
+    fn takes_wheel(&self) -> bool {
+        self.core.borrow().height == Height::Fill
     }
 
     fn focus_changed(&mut self, focused: bool) -> bool {
@@ -434,6 +446,8 @@ pub(crate) fn key_input(key: &DomKey, mods: DomModifiers, text: Option<&str>) ->
 
 #[cfg(test)]
 mod tests {
+    use peniko::Color;
+
     use super::*;
 
     fn core(text: &str, height: Height) -> Core {
@@ -465,6 +479,15 @@ mod tests {
         assert_eq!(line.settle(), Some(row));
         let mut note = core("a\nb\nc", Height::Fill);
         assert_eq!(note.settle(), None);
+    }
+
+    #[test]
+    fn only_an_editor_of_a_set_height_takes_the_wheel_from_the_page() {
+        let takes =
+            |height| EditorWidget::new(Rc::new(RefCell::new(core("a\nb", height)))).takes_wheel();
+        assert!(takes(Height::Fill));
+        assert!(!takes(Height::Content));
+        assert!(!takes(Height::Line));
     }
 
     #[test]
@@ -528,6 +551,28 @@ mod tests {
             core.normal_key(&data(" "), DomModifiers::empty()).0,
             crate::NormalKey::Passed
         );
+    }
+
+    #[test]
+    fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
+        let (changes, _) = futures::channel::mpsc::unbounded();
+        let options = Options::new("a\nb", Height::Fill);
+        let plain = Core::new(&options, None, None, changes.clone());
+        assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
+
+        let mut shaded = Core::new(&options.current_line(), None, None, changes);
+        let green = Color::from_rgb8(0x20, 0xc0, 0x40);
+        shaded.apply_look(Look {
+            color: green,
+            ..Look::default()
+        });
+        let row = shaded.editor.theme().current_line;
+        assert_eq!(
+            row.to_rgba8().to_u8_array()[..3],
+            green.to_rgba8().to_u8_array()[..3]
+        );
+        let alpha = row.components[3];
+        assert!(alpha > 0.0 && alpha < 0.1, "a faint shade, not {alpha}");
     }
 
     #[test]

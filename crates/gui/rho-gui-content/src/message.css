@@ -1,12 +1,17 @@
 /* A message's words, as render_message writes them, read the way the
    thread has always shown a message's Markdown: one size and one left
-   edge, a blank row between blocks, list markers and `>` kept, and no
+   edge, a blank row between blocks where the source has a blank line
+   (render_message wraps blocks written together in .rho-run), list
+   markers and `>` kept, and no
    panels around code, quotes or tables. Every colour is a token. */
 .rho-message p, .rho-message ul, .rho-message ol, .rho-message pre,
-.rho-message blockquote, .rho-message .rho-quote, .rho-message table, .rho-message hr,
+.rho-message blockquote, .rho-message .rho-quote, .rho-message .rho-run,
+.rho-message table, .rho-message hr,
 .rho-message h1, .rho-message h2, .rho-message h3,
 .rho-message h4, .rho-message h5, .rho-message h6 { margin: 0 0 var(--row) 0; }
 .rho-message > :last-child { margin-bottom: 0; }
+/* Blocks written on consecutive lines read together, with no blank row. */
+.rho-message .rho-run > * { margin-bottom: 0; }
 .rho-message h1, .rho-message h2, .rho-message h3,
 .rho-message h4, .rho-message h5, .rho-message h6 { font-size: inherit; font-weight: inherit; }
 .rho-message strong { font-weight: 600; }
@@ -34,3 +39,11 @@
 .rho-island:not(:first-child), .rho-island-stopped:not(:first-child) { margin-top: var(--row); }
 .rho-island:not(:last-child), .rho-island-stopped:not(:last-child) { margin-bottom: var(--row); }
 .rho-island-stopped { color: var(--quiet); }
+/* A label over an island's target while picking by keys, as rho-browser's. */
+.rho-island { position: relative; }
+.rho-island-label {
+  position: absolute; padding: 1px 3px; border-radius: 2px;
+  background: var(--attention); color: var(--reading-surface);
+  font-size: 12px; line-height: 1.2; font-weight: 700; text-transform: uppercase;
+}
+.rho-island-label b { color: var(--failed); }

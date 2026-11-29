@@ -223,6 +223,7 @@ pub(crate) fn handle_dom_event(
         if let Some(ui_event) = &ui_event {
             widget_data.widget.handle_event(ui_event);
         }
+        let takes_wheel = widget_data.widget.takes_wheel();
 
         if let Some(UiEvent::DragOver(event)) = &ui_event {
             let mut data_transfer = event.data_transfer_mut();
@@ -232,6 +233,15 @@ pub(crate) fn handle_dom_event(
 
         if set_focus {
             doc.set_focus_to(target_node_id);
+        }
+
+        if let DomEventData::Wheel(data) = &event.data {
+            if takes_wheel {
+                // The widget scrolled; the gesture still has to see the event
+                doc.wheel_gesture.track(data);
+            } else {
+                handle_wheel(doc, target_node_id, data.clone());
+            }
         }
 
         return;

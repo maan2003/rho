@@ -26,6 +26,7 @@ pub struct SpanStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
 }
 
 /// A styled byte range within one line

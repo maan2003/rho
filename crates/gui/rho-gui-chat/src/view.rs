@@ -251,7 +251,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
-        mailbox.streams(HostId(0), "lab", &Link::detached());
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
         mailbox.heard(MailEvent::Hello {
             host: HostId(0),
             endpoint: ENDPOINT,

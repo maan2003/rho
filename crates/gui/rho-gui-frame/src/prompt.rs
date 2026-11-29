@@ -39,6 +39,9 @@ pub enum Shape {
     /// A command, with the words typed after its name, which it takes:
     /// drawn between its name and its word.
     Given(String),
+    /// The text, led by words that say what choosing it does, in the
+    /// text's colour: `new project kelp`. `tab` takes the text alone.
+    Led(String),
     /// A place in `Places`: its name, `detail` (its card or status words),
     /// then its word (where it is), each in a column every place shares.
     Place {

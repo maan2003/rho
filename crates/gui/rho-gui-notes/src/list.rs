@@ -43,15 +43,19 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
             .and_then(|(note, _)| rows.iter().position(|row| row.note == note))
             .unwrap_or(0)
     };
-    let pick = move |step: isize| {
+    // Picks the row `to`, held to the rows.
+    let pick_row = move |to: isize| {
         let mut picked = picked;
         let rows = rows.read();
         if rows.is_empty() {
             return;
         }
-        let to = (at() as isize + step).clamp(0, rows.len() as isize - 1) as usize;
+        let to = to.clamp(0, rows.len() as isize - 1) as usize;
         picked.set(Some((rows[to].note, query.version())));
     };
+    let pick = move |step: isize| pick_row(at() as isize + step);
+    // A `g` waiting for the `g` after it.
+    let after_g = use_signal(|| false);
     let open = move || {
         let note = rows.read().get(at()).map(|row| row.note);
         match note {
@@ -78,6 +82,9 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     use_screen(move || {
         Behaviour::new().keys(move |event, keys| {
             let ctrl = event.modifiers().contains(Modifiers::CONTROL);
+            let shift = matches!(event.key(), Key::Named(NamedKey::Shift));
+            let mut after_g = after_g;
+            let g = !shift && std::mem::take(&mut *after_g.write());
             let (mut query, mut mode) = (query, mode);
             match (keys, event.key()) {
                 (Mode::Insert, Key::Named(NamedKey::ArrowDown)) => pick(1),
@@ -111,10 +118,13 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
                 (Mode::Normal, Key::Character(c)) => match c.as_str() {
                     "j" => pick(1),
                     "k" => pick(-1),
+                    "g" if g => pick_row(0),
+                    "g" => after_g.set(true),
+                    "G" => pick_row(isize::MAX),
                     "/" => find(),
-                    "o" => notes.start(String::new()),
-                    "i" | "a" if listed_none(&frame) => notes.start(String::new()),
-                    "i" | "a" => find(),
+                    "o" | "O" => notes.start(String::new()),
+                    "i" | "a" | "I" | "A" if listed_none(&frame) => notes.start(String::new()),
+                    "i" | "a" | "I" | "A" => find(),
                     _ => return Keyed::Passed,
                 },
                 (Mode::Normal, _) => return Keyed::Passed,
@@ -152,7 +162,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         div { class: "notes-sheet",
             div { class: "heading", span { class: "title", "notes" } }
             div { class: "find",
-                span { class: "question", "find or start: " }
+                span { class: "question", onclick: move |_| find(), "find or start: " }
                 div { class: "query",
                     if asking {
                         div { class: "placeholder", "words from a note" }
@@ -167,7 +177,19 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
                     }
                 }
                 for (index, row) in rows.iter().enumerate() {
-                    Row { key: "{row.note.0}", row: row.clone(), picked: index == at, cursor, now: now.clone() }
+                    Row {
+                        key: "{row.note.0}",
+                        row: row.clone(),
+                        picked: index == at,
+                        cursor,
+                        now: now.clone(),
+                        // A click picks the row, as it puts rho-gui's cursor there.
+                        pick: move |_| {
+                            let mut mode = mode;
+                            mode.set(Mode::Normal);
+                            pick_row(index as isize);
+                        },
+                    }
                 }
             }
         }
@@ -211,14 +233,14 @@ fn listed_none(frame: &rho_gui_frame::Frame) -> bool {
 /// private reply is about, and flush right, when its reminder comes due
 /// and how long ago it was written.
 #[component]
-fn Row(row: Listed, picked: bool, cursor: bool, now: Zoned) -> Element {
+fn Row(row: Listed, picked: bool, cursor: bool, now: Zoned, pick: EventHandler<()>) -> Element {
     let reply = row.reply.as_ref().map(ReplyContext::said);
     let reminder = row
         .reminder
         .map(|until| reminder_said(&until.to_zoned(now.time_zone().clone()), &now));
     let written = age(row.written, now.timestamp());
     rsx! {
-        div { class: if picked { "row picked" } else { "row" },
+        div { class: if picked { "row picked" } else { "row" }, onclick: move |_| pick.call(()),
             span { class: "left",
                 span { class: "title", "{row.title}" }
                 if !row.preview.is_empty() {

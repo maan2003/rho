@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use dioxus_native::prelude::*;
+use rho_dealer::marks::NodeMarks;
 use rho_dealer::{Addressed as _, Marks};
-use rho_gui_frame::Frame;
+use rho_gui_frame::{Frame, TextIndex};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER};
 
 /// The notes as the user is writing them, at the window's root. Cheap to
@@ -42,6 +43,24 @@ impl Notes {
     /// else as written.
     pub fn title(&self, marks: &Marks, note: NoteId) -> String {
         self.typing.peek().title(marks, note)
+    }
+
+    /// Brings `index` up to every note's text as it is now: as the user
+    /// is typing it, else as written, each as new as its last revision.
+    pub(crate) fn index(&self, marks: &Marks, index: &mut TextIndex<NoteId>) {
+        let typing = self.typing.peek();
+        let notes: HashMap<NoteId, &NodeMarks> = marks
+            .notes()
+            .filter_map(|(address, held)| Some((NoteId::from_address(address)?, held)))
+            .collect();
+        index.retain(|note| notes.contains_key(note));
+        for (note, held) in notes {
+            let text = typing.text(marks, note);
+            if index.body(&note) != Some(text.as_str()) {
+                let time = held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64;
+                index.update(note, text, time);
+            }
+        }
     }
 
     /// Whether the user typed into `note` and it is not written yet.

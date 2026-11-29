@@ -98,7 +98,7 @@ rejected:
 Agents can search messages. A message written while the host is away waits on the device and goes out when the host is back. A newly started thread sent offline says `queued` and enters `window.Places` MRU immediately (using its first line until titled) until the host's thread takes its place.
 
 ## concept Mock
-status: not built yet · today a message shows an agent's HTML as code
+status: clarification needed · built, with two differences: the pick key is `g` then `f`, because `f` already finds a letter when reading a thread, and labels show only on the controls of mocks in view, not on the thread's links. Keep `f` and the links in the rule, or take the built behaviour?
 purpose: let an agent show a small working page inside its message, such as a form, a control or a chart, so the user tries it instead of imagining it.
 principle: an agent proposes a counter and puts it in the message as a mock; without touching the mouse, the user presses its `+` twice and types a name into its field, then replies with what felt wrong.
 sees: the page drawn in place between the message's words, as tall as its content, in the thread's colours and the user's font at the thread's size and rows unless the mock styles itself; once stopped, one quiet line in its place, `mock stopped: busy for more than 2 s`. A mock written inside a list or a quote shows as its code.
@@ -133,12 +133,12 @@ rejected:
 decided: 2026-11-28 · empty thread draft has zero placeholder text (just the 2px teal left gutter bar and cursor on row 1); new threads are drafted directly on the blank `desk.Desk` canvas with inline `:token` completion (no separate `Idea` screen or `to:`/`in:`/`on:` header)
 purpose: keep what the user wrote in a thread (or on the blank `desk.Desk` canvas) and has not sent, so leaving loses nothing.
 principle: the user is halfway through an answer (or a new thread on `desk.Desk`) when a card chimes; they deal it and answer it; later, on the same device, they return and the half-written draft is still waiting, even after a restart.
-sees: the unsent text in muted teal (`design.marked`), with a `2 px` teal bar in the left gutter, on row 1 at the top of a `Thread` (set apart from the newest message by space alone, no divider line) or directly on the blank `desk.Desk` canvas; when empty in a thread, shows no placeholder word at all — just the teal left gutter bar and cursor on a clean empty line. Inline `:tokens` carry a subtle highlight when recognized. When a thread draft's last line scrolls above the window, the draft becomes a `window.Edge-stuck excerpt` at the top edge, where the whole top zone of the window becomes one borderless canopy in its lifted tone (`design.Draft`); on the phone it is in the half above the keyboard.
+sees: the unsent text in muted teal (`design.marked`), with a `2 px` teal bar in the left gutter, on row 1 at the top of a `Thread` (set apart from the newest message by space alone, no divider line) or directly on the blank `desk.Desk` canvas; when empty in a thread, shows no placeholder word at all — just the teal left gutter bar and cursor on a clean empty line. Inline `:tokens` carry a subtle highlight when recognized. When a thread draft's last line scrolls above the window, the draft becomes a `window.Edge-stuck excerpt` at the top edge, where the whole top zone of the window becomes one borderless canopy in its lifted tone (`design.Draft`).
 does:
-- edit `i`, `A`, `o`, or a tap on the draft: write in place; `escape` returns to Normal with the cursor still in the draft
+- edit `i`, `A`, `o`: write in place; `escape` returns to Normal with the cursor still in the draft
 - quote `>` on a selection in one read-only message (or in `agents.Change`): insert those lines with `> ` in front, just above the last draft cursor; resume beneath the quote in Normal (inside the editable `Draft`, `>` stays normal Helix indent)
-- send `ctrl-enter`, or `send` on the phone bar while writing: in an open thread, the words become the newest message right below the empty draft with nothing scrolling; on `desk.Desk` (or a blank thread started via `ctrl-alt-m`), starts a new `Thread` as `Start a thread` and clears the draft immediately
-- undo `u`, redo `shift-u`: the editor's undo while writing; on the phone, `undo` on the bar
+- send `ctrl-enter`: in an open thread, the words become the newest message right below the empty draft with nothing scrolling; on `desk.Desk` (or a blank thread started via `ctrl-alt-m`), starts a new `Thread` as `Start a thread` and clears the draft immediately
+- undo `u`, redo `shift-u`: the editor's undo while writing
 rejected:
 - quoting on `enter` when selection width is `> 1` char · 2026-11-26 · Helix motions (`w`, `e`, `b`, `x`, `/`) leave multi-char selections, causing accidental quotes when pressing `enter` on links or messages; `>` is dedicated to quoting on read-only messages
 - move the point to the next pinging message after sending · 2026-11-21 · the user stays in the draft; the history moves as needed
@@ -149,6 +149,7 @@ rejected:
 A thread (and the `desk.Desk` new-thread canvas) has one draft on each device, not shared with other devices.
 
 ## screen Thread
+status: clarification needed · the built window shows no `snoozed until …` marker in a snoozed thread's title row; the thread shows only `snoozed` on its `window.Places` row (`design.Card's words`). Show the marker, or drop it from this list?
 decided: 2026-11-28 · subject and quiet tags/actors in Thread's top-left title row (no model name, no waits·age; muted / snoozed until … / approve push / working / stopped shown when active), Draft on row 1 with no placeholder, 128ch centered sheet with everything soft-wrapped at 80ch, Mono + Balanced, 0px square corners
 answers: what is this piece of work waiting for from the user?
 shows:
@@ -169,14 +170,14 @@ keys:
 - `enter` on a message/item always opens what is under the cursor regardless of Helix selection width: (1) `notes.Private reply` → edit in place; (2) tangent line (`↳ N tangents`) → open tangent; (3) link → `browser.Page.open`; (4) agent `Message` or `Flash` → `Message.look into the work` (workset transcript at that step)
 - `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
 - `ctrl-u`, `ctrl-d`: scroll history by half a window without moving the point out of the `Draft`
-- `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter` or `send`: `Draft.send`
+- `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
 - `alt-r` on a message: `notes.Private reply.reply privately`
 - `u`, `shift-u` in the draft: undo and redo the last edit
 - `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords when waiting — or `space a` approve / `space x` deny / `space s` → `:snooze thread ` when a push/fetch awaits), anywhere in Normal mode
 - `:`: `window.Commands` (including `open diff` on repo-backed threads)
 - `space-j` (`ctrl-j`), `tab`, `q`: `window.Screen`
 starts: `Answer a message`, `agents.Look into the work`, `agents.Review the change`, `agents.Approve a push or a fetch`, `notes.Reply privately`
-captures: [asking message on the laptop](design/laptop-card.png) and [on the phone](design/phone-card.png), [an outcome with its proof](design/laptop-proof.png), [an older thread with history](design/laptop-reading.png), and [the notice in a stuck phone draft](design/phone-reading-notice.png).
+captures: [asking message](design/laptop-card.png), [an outcome with its proof](design/laptop-proof.png), [an older thread with history](design/laptop-reading.png), and [the notice in a stuck draft](design/laptop-reading-notice.png).
 rejected:
 - the message that pings at the top of the window · 2026-11-21 · open on what has been said since the user's last word, with the next reply ready in either way of opening
 - oldest message first, the draft at the end · 2026-11-21 · with newest first and the draft leading, open is always the top and the user's own last message separates new from history

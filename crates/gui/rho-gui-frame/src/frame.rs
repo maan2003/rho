@@ -20,7 +20,7 @@ use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt, Shape};
 use crate::screen::{Behaviour, CardHere, Here};
-use crate::system::{Make, System};
+use crate::system::{Make, SearchPoint, System};
 use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
@@ -254,7 +254,10 @@ impl Frame {
             self.bring(screen.clone());
             if let Some(here) = self.here_of(&screen) {
                 let mut at = here.at;
-                at.set(Some(about));
+                at.set(Some(SearchPoint::Message {
+                    message: about,
+                    line: 0,
+                }));
             }
             return;
         }
@@ -333,6 +336,54 @@ impl Frame {
         });
         self.keep_heres();
         self.keep_place();
+    }
+
+    /// `address` was visited just now, though the user is still where
+    /// they were, such as an idea sent from its own screen: it is the most
+    /// recent place behind the one in view.
+    pub fn remember(&self, address: Address) {
+        let mut recent = self.recent;
+        recent.with_mut(|recent| {
+            if recent.first().is_some_and(|held| held.address == address) {
+                return;
+            }
+            recent.retain(|held| held.address != address);
+            let at = recent.len().min(1);
+            recent.insert(
+                at,
+                Place {
+                    address,
+                    from: None,
+                },
+            );
+        });
+        self.keep_heres();
+        self.keep_place();
+    }
+
+    /// `new` is `old` under another name and takes its place among the
+    /// places, in view or not, rather than adding one: a queued idea
+    /// becoming its thread. Nothing happens when `old` is not among them.
+    pub fn replace(&self, old: &Address, new: Address) {
+        let mut recent = self.recent;
+        let replaced = recent.with_mut(|recent| {
+            let Some(at) = recent.iter().position(|held| held.address == *old) else {
+                return false;
+            };
+            recent[at].address = new.clone();
+            // Where `new` was already, it is no longer.
+            let mut index = 0;
+            recent.retain(|held| {
+                let keep = index == at || held.address != new;
+                index += 1;
+                keep
+            });
+            true
+        });
+        if replaced {
+            self.keep_heres();
+            self.keep_place();
+        }
     }
 
     /// Writes the places down, for the next start.
@@ -552,6 +603,7 @@ impl Frame {
             return;
         }
         let name = spec.name.clone();
+        let endpoint = spec.target.endpoint();
         let systems = shared.systems.clone();
         let runtime = shared.runtime.clone();
         let mut link_of = None;
@@ -565,7 +617,7 @@ impl Frame {
                     .chain(
                         systems
                             .iter()
-                            .flat_map(|system| system.streams(host, &name, &link)),
+                            .flat_map(|system| system.streams(host, &name, endpoint, &link)),
                     )
                     .collect()
             },
@@ -607,7 +659,7 @@ impl Frame {
     }
 
     /// Whether a prompt has the keys.
-    pub(crate) fn is_asking(&self) -> bool {
+    pub fn is_asking(&self) -> bool {
         self.asking.peek().is_some()
     }
 
@@ -980,7 +1032,6 @@ impl Frame {
                         keys: command.keys.unwrap_or_default().to_owned(),
                         key: pick.index.to_string(),
                         shape,
-                        ..Default::default()
                     }
                 })
                 .collect()

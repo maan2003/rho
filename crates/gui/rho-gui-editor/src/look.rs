@@ -12,6 +12,10 @@ use style_traits::ToCss as _;
 /// match`, under the text's own colour.
 const SELECTION: [f32; 3] = [0.35, 0.085, 85.0];
 
+/// How strongly the text's colour shades the caret's row, when it is
+/// shaded: as faint as rho-gui's active line.
+const CURRENT_LINE_ALPHA: f32 = 0.02;
+
 /// The editor's font and colours, read off its element's computed style.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
@@ -75,7 +79,8 @@ impl Look {
         }
     }
 
-    pub fn theme(&self) -> Theme {
+    /// With `current_line`, the caret's row is shaded in the text's colour.
+    pub fn theme(&self, current_line: bool) -> Theme {
         let clear = Color::TRANSPARENT;
         Theme {
             background: clear,
@@ -83,7 +88,10 @@ impl Look {
             gutter_background: clear,
             gutter_foreground: clear,
             gutter_active_foreground: clear,
-            current_line: clear,
+            current_line: match current_line {
+                true => self.color.with_alpha(CURRENT_LINE_ALPHA),
+                false => clear,
+            },
             selection: oklch(SELECTION),
             caret: self.caret,
             caret_text: self.background,

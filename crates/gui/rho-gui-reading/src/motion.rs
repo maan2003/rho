@@ -149,7 +149,7 @@ pub(crate) fn text_line(page: &Page, at: At) -> (At, At) {
     let (line, letter) = root.place(end.saturating_sub(1));
     let last = At {
         root: at.root,
-        offset: root.lines[line].letters[letter].range.start,
+        offset: root.lines()[line].letters[letter].range.start,
     };
     (first.min(last), last)
 }
@@ -323,7 +323,7 @@ fn span(
         let (line, letter) = page.roots[root].place(offset);
         At {
             root,
-            offset: page.roots[root].lines[line].letters[letter].range.start,
+            offset: page.roots[root].lines()[line].letters[letter].range.start,
         }
     };
     Some(Selection {
@@ -417,22 +417,39 @@ fn word(page: &Page, at: At, big: bool, around: bool) -> Selection {
 /// `j`, `k`: `by` drawn lines down (or up), at `x` on the line or the
 /// letter nearest before it. `None` above the first line.
 pub(crate) fn vertical(page: &Page, at: At, by: isize, x: f32) -> Option<At> {
-    let here = (at.root, page.place(at).0);
-    let lines: Vec<(usize, usize)> = page.lines().collect();
-    let index = lines.iter().position(|&line| line == here)?;
-    let to = index.checked_add_signed(by)?;
-    let to = to.min(lines.len() - 1);
-    Some(page.at_x(lines[to], x))
+    let (mut root, mut line) = (at.root, page.place(at).0);
+    for _ in 0..by.unsigned_abs() {
+        if by > 0 {
+            if line + 1 < page.roots[root].lines().len() {
+                line += 1;
+            } else if root + 1 < page.roots.len() {
+                (root, line) = (root + 1, 0);
+            }
+        } else if line > 0 {
+            line -= 1;
+        } else {
+            // Above the first line: out of the regions.
+            root = root.checked_sub(1)?;
+            line = page.roots[root].lines().len() - 1;
+        }
+    }
+    Some(page.at_x((root, line), x))
 }
 
 /// The line whose top is nearest `y` (viewport pixels), as its letter at
-/// `x`.
+/// `x`. The roots run down the page in order, so only those around `y`
+/// are read.
 pub(crate) fn at_y(page: &Page, y: f32, x: f32) -> Option<At> {
-    let line = page.lines().min_by(|&a, &b| {
-        let a = (page.line_box(a).0 - y).abs();
-        let b = (page.line_box(b).0 - y).abs();
-        a.total_cmp(&b)
-    })?;
+    let below = page.roots.partition_point(|root| root.top() <= y);
+    // The root `y` is in, and those beside it, such as a quote's mark.
+    let near = below.saturating_sub(3)..(below + 2).min(page.roots.len());
+    let line = near
+        .flat_map(|root| (0..page.roots[root].lines().len()).map(move |line| (root, line)))
+        .min_by(|&a, &b| {
+            let a = (page.line_box(a).0 - y).abs();
+            let b = (page.line_box(b).0 - y).abs();
+            a.total_cmp(&b)
+        })?;
     Some(page.at_x(line, x))
 }
 
@@ -456,12 +473,12 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
             let (line, letter) = text.place(last);
             let head = At {
                 root,
-                offset: text.lines[line].letters[letter].range.start.max(start),
+                offset: text.lines()[line].letters[letter].range.start.max(start),
             };
             let (line, letter) = text.place(start);
             let anchor = At {
                 root,
-                offset: text.lines[line].letters[letter].range.start,
+                offset: text.lines()[line].letters[letter].range.start,
             };
             found.push(Selection { anchor, head });
         }
@@ -588,7 +605,7 @@ mod tests {
     fn a_click_lands_on_the_letter_under_it_in_the_region_clicked() {
         let mut page = Page::of(&[&[&["ab", "cd"]], &[&["efgh"]]]);
         // The second region's text starts 100 pixels in.
-        page.roots[1].left = 100.0;
+        page.roots[1].move_to(40.0, 100.0);
         assert_eq!(page.hit("r0", 15.0, 25.0), Some(at(0, 3)));
         // Below the region's last line, but in the region: that line, not
         // the next region's line under the click.
@@ -598,8 +615,7 @@ mod tests {
         assert_eq!(page.hit("r2", 0.0, 0.0), None);
         // A mark beside its words, on the same line: the one under x.
         let mut page = Page::of(&[&[&[">"], &["words"]]]);
-        page.roots[1].top = 0.0;
-        page.roots[1].left = 20.0;
+        page.roots[1].move_to(0.0, 20.0);
         assert_eq!(page.hit("r0", 45.0, 5.0), Some(at(1, 2)));
         assert_eq!(page.hit("r0", 0.0, 5.0), Some(at(0, 0)));
     }
@@ -660,6 +676,24 @@ mod tests {
         assert_eq!(vertical(&page, at(2, 4), 1, 40.0), Some(at(2, 4)));
         assert_eq!(vertical(&page, at(0, 3), -1, 30.0), None);
         assert_eq!(vertical(&page, at(2, 0), -3, 0.0), Some(at(0, 0)));
+    }
+
+    #[test]
+    fn the_line_nearest_a_height_is_found_among_the_roots_around_it() {
+        // Tops: root 0 at 0 (lines 0, 20), root 1 at 40, root 2 at 60
+        // (lines 60, 80, 100).
+        let page = Page::of(&[&[&["ab", "cd"], &["ef"]], &[&["gh", "ij", "kl"]]]);
+        assert_eq!(at_y(&page, 85.0, 0.0), Some(at(2, 2)));
+        assert_eq!(at_y(&page, 45.0, 15.0), Some(at(1, 1)));
+        assert_eq!(at_y(&page, -50.0, 0.0), Some(at(0, 0)));
+        assert_eq!(at_y(&page, 1000.0, 0.0), Some(at(2, 4)));
+        // Many roots: still the one at that height, not one of the first.
+        let lines: Vec<String> = (0..12).map(|n| format!("r{n}")).collect();
+        let roots: Vec<[&str; 1]> = lines.iter().map(|line| [line.as_str()]).collect();
+        let roots: Vec<&[&str]> = roots.iter().map(|root| root.as_slice()).collect();
+        let page = Page::of(&[roots.as_slice()]);
+        assert_eq!(at_y(&page, 7.0 * 20.0 + 6.0, 0.0), Some(at(7, 0)));
+        assert_eq!(at_y(&page, 11.0 * 20.0 + 15.0, 0.0), Some(at(11, 0)));
     }
 
     #[test]

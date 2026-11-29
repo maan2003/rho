@@ -7,7 +7,6 @@ exclude = [
   "vendor/moq",
   "vendor/noq",
   "vendor/ste_checker",
-  "vendor/zed",
 ]
 members = [
   "agent-host/google-server",
@@ -62,7 +61,6 @@ members = [
   "crates/rho-desktop-client",
   "crates/rho-desktop-media",
   "crates/rho-desktop-proto",
-  "crates/rho-frame",
   "crates/rho-iroh-auth",
   "crates/rho-journal",
   "crates/rho-ledger",
@@ -73,8 +71,6 @@ members = [
   "crates/rho-rtc",
   "crates/rho-shell-view",
   "crates/rho-terminal",
-  "crates/rho-transcript",
-  "crates/rho-window",
   "crates/senax-encoder",
   "crates/senax-encoder/derive",
 ]
@@ -98,13 +94,11 @@ bip39 = { version = "3", default-features = false, features = ["alloc"] }
 blake3 = "1.8.3"
 brush-builtins = { path = "vendor/brush/brush-builtins" }
 brush-core = { path = "vendor/brush/brush-core" }
-buffer_diff = { path = "vendor/zed/crates/buffer_diff" }
 bytes = "1"
 camino = "1"
 chacha20poly1305 = "0.11"
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
-clock = { path = "vendor/zed/crates/clock" }
 devenv-nix-backend = { path = "vendor/devenv/devenv-nix-backend" }
 dirs = { version = "7", default-features = false }
 fnv = "1"
@@ -157,7 +151,6 @@ rho-desktop-media = { path = "crates/rho-desktop-media" }
 rho-desktop-proto = { path = "crates/rho-desktop-proto", features = ["senax"] }
 rho-devshell = { path = "agent-host/rho-devshell" }
 rho-fake-model = { path = "agent-host/rho-fake-model" }
-rho-frame = { path = "crates/rho-frame" }
 rho-fs-view = { path = "agent-host/rho-fs-view" }
 rho-git = { path = "agent-host/rho-git" }
 rho-image = { path = "agent-host/rho-image" }
@@ -186,11 +179,9 @@ rho-shell = { path = "agent-host/rho-shell" }
 rho-shell-view = { path = "crates/rho-shell-view" }
 rho-terminal = { path = "crates/rho-terminal" }
 rho-tool-shell = { path = "agent-host/rho-tool-shell" }
-rho-transcript = { path = "crates/rho-transcript" }
 rho-visualizations = { path = "agent-host/rho-visualizations" }
 rho-watch = { path = "agent-host/rho-watch" }
 rho-web-search = { path = "agent-host/rho-web-search" }
-rho-window = { path = "crates/rho-window" }
 rustix-openpty = "0.2"
 rustls = { version = "0.23", default-features = false, features = [
   "aws_lc_rs",
@@ -206,7 +197,6 @@ serde_yaml = "0.9"
 sha2 = "0.11"
 slack-server = { path = "agent-host/slack-server" }
 tempfile = { version = "3", default-features = false }
-text = { path = "vendor/zed/crates/text" }
 tokio = { version = "1", features = [
   "fs",
   "io-util",

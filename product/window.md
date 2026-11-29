@@ -1,6 +1,6 @@
 # window
 
-The one window that every screen sits in: one screen at a time, the line at the top that says where the user is, and the ways to reach any place, any command, and the next waiting card by keys or by thumb.
+The one window that every screen sits in: one screen at a time, the line at the top that says where the user is, and the ways to reach any place, any command, and the next waiting card by keys.
 
 ## bet One window becomes the operating system
 instead of: rho beside a terminal, a browser, and other apps on the laptop.
@@ -9,6 +9,7 @@ because: everything the user does should be a place with the same keys and the s
 costs: what has no place yet is reached through a terminal, the browser, or an agent.
 
 ## concept Screen
+status: clarification needed · in the built window, `?` asks `rsearch:`, and a search on a screen the user reads wraps round the end without saying so. The lists do not take these keys: `notes.Notes` moves its pick with `j`, `k`, `gg`, and `G` and finds with `/`, and `usage.Chart` steps with `j` and `k`. Keep the rule for every screen, or narrow it to the screens that read and write text?
 purpose: show one thing at a time, so the user is never looking at two things that compete for them.
 principle: the user opens a `chat.Thread` from the desk; `tab` returns to the desk, and `space` then `f` + `enter` flips straight back to the place they were in before.
 sees: the screen's own content filling 100% of the window from `y = 0` (reserving space for the center `#000` notch mask and Top-Right Global Status Bar; raw guest surfaces like Terminal/Browser/Desktop start below the `32 px` top row with a quiet rho title row at top-left); nothing else around it.
@@ -25,7 +26,7 @@ Navigation has no linear back/forward history stack: the user moves purely by `P
 
 At the OS keyboard layer (`keyd`), logical gestures map to unused function keys so they work globally without colliding with typing: `space-j` (hold `space` + `j`) → `f20`, `space-shift-j` (hold `space` + `shift-j`) → `f16`, and `physical-escape` (physical `escape` key, forwarded as literal `escape` to a guest) → `f9`, while tapping `space` sends `space` (the `NOR` prefix key) and tapping `capslock` sends `escape` (rho `NOR`). Note on the user's keyboard setup: `keyd` uses a tuned `lettermod(movement, space, 95, 150)` home-layer hold that already handles typing rollover cleanly in daily use, so hold-`space` chords are intentional and reliable even in `INS`; reviewers should treat OS-level `keyd` rollover as solved. Code keeps one explicit constant table mapping these logical gestures to their key symbols so every binding stays readable. `space-j` and `space-shift-j` work globally, including from raw live places; other `space+` OS keys stay unbound.
 
-Every editor screen is text in an editor. Helix's selections, motions, search, and modes work on every editor screen, so the user moves through a list of threads the same way they move through a thread or a chart's numbers. `/` and `?` ask `search:`, `n` and `N` go on, a search wraps round the end and says so, and `G` goes to the end. A search selects the whole match, so `c` changes it and `d` deletes it.
+Every screen is text the user moves through with Helix's keys. A screen they read, such as a `chat.Thread` or an `agents.Transcript`, takes Helix's selections, motions, and search over its text as it is laid out; wherever they write, such as a `chat.Draft`, a `notes.Note`, or a prompt's line, the text is an editor with Helix's modes as well. So the user moves through a list of threads the same way they move through a thread or a chart's numbers. `/` and `?` ask `search:`, `n` and `N` go on, a search wraps round the end and says so, and `G` goes to the end. A search selects the whole match, so where the user writes, `c` changes it and `d` deletes it.
 
 Only screens that represent a waiting item (`chat.Thread` — including one with a pending push/fetch approval — a `Workset` transcript inspecting a waiting card, or a snoozed `notes.Note` reminder when dealt) accept card verdict chords (`space d`, `space s`, plus `space m` on any open thread and `space a` / `space x` on a push approval); non-card screens (`desk.Desk`, `browser.Page`, `usage.Chart`, `agents.Terminal`, `agents.Shell`, `agents.Desktop`) only accept `space f` and `space u` (and a standalone `notes.Note` accepts `space s` for `:snooze note `). Pressing an unavailable `space` chord echoes a crisp reason in the Top-Right Global Status Bar (such as `not waiting here`).
 rejected:
@@ -43,10 +44,11 @@ purpose: let the user keep working in one part of the text while reading the res
 principle: the user scrolls down to read an old `chat.Message` while typing a `chat.Draft`; the draft remains editable at the top edge, with history below it.
 sees: a designated excerpt as ordinary text while any of it is in the window; when it has left the window past one edge, the excerpt sits over that edge, the top for a `chat.Draft`. It can take up to half the window; if taller, its text scrolls inside that space.
 does:
-- scroll the rest `ctrl-u`, `ctrl-d`, or by thumb outside the excerpt: move the view, not the point
+- scroll the rest `ctrl-u`, `ctrl-d`: move the view, not the point
 - move and search: use the same motions as one buffer; `j` from the last line of a top excerpt moves into the text below it, `G` goes to the end
 
 ## concept Status line
+status: clarification needed · the built window shows no `snoozed until …` marker on a snoozed thread's title row (see `chat.Thread`); a `notes.Note` shows its reminder time there.
 decided: 2026-11-28 · no frame-owned left ear; active screen content fills 100% from y=0 and reserves space for only two global top overlays — center square `#000` notch mask and the borderless Top-Right Global Status Bar (echo, active focus, degraded host notices, quiet NOR / font-color-only teal INS — NO `●` waiting lamp) on the screen's own surface, so the top row is one seamless band split only by the notch; a prompt dims the status with the screen; no model name or waits·age on open Thread
 purpose: keep global rho status in the free top-right space next to the laptop's physical notch without adding a full-width chrome bar; each screen owns the entire canvas (including top-left beside the notch) as its own content.
 principle: the user opens a thread that asks for them; the thread itself renders its subject and quiet tags in the top-left content zone (`Fix the flaky retry clock test  :rho`), the center frames the physical M2 notch in square `#000`, and the Top-Right Global Status Bar stays calm with `NOR` on the thread's own surface; they say done, and for a few seconds the Top-Right Global Status Bar reads `done: Fix the flaky retry clock test  NOR` without touching the screen content.
@@ -58,8 +60,6 @@ sees:
 The chime stays off on `desk.Desk`, while dealer focus is `quiet`, for the card already in view, and for cards from `away` hosts. Elsewhere, a single gentle chime sounds only when a **live thread** (one the user wrote in within the last hour) answers or a **due `notes.Note` reminder** arrives — matching the priority boost so pressing `space-j` immediately opens what chimed. There are no cold-backlog chimes (`24m`/`38m`) and no always-on `●` waiting lamp.
 
 An `away` host is a normal everyday state: the window reconnects quietly in the background without flashing a red ticking counter across every screen. Only a host in `needs you` state (waiting for a security key touch, device enrollment, or refused trust), or an `away` host needed by the screen currently open, shows in red.
-
-On the phone, a long name is cut at a word so that the card's words stay whole.
 
 ## concept Places
 purpose: reach any place or remembered words in one prompt, and flip between recent places via pure MRU.
@@ -91,13 +91,13 @@ states:
 - loading: `searching…` if the text search is still running and no named rows match yet
 - partial: named matches appear while the text search is still running
 - error: not agreed
-- full: the rows that match the query; on a phone, tap `previous` or `next` below a long list to page through the matches, then tap a row to open it
+- full: the rows that match the query
 keys:
 - `enter` or click: `Places.open`
 - `up`, `down`, `ctrl-p`, `ctrl-n`: `Places.choose`
 - `escape`: `Prompt`
 starts: `Go to something by name`
-captures: [message search on laptop](design/laptop-prompt.png), [blank phone palette](design/phone-prompt.png), and the phone with [text only](design/phone-palette-text.png).
+captures: [message search](design/laptop-prompt.png).
 
 ## concept Commands
 decided: 2026-11-27 · upper-third floating 104ch square panel (0px corners, dimmed backdrop); complete directory of EVERY action in rho (including deal next, done, mute, snooze thread, snooze note, approve push, deny push, undo, open places, open desk, close screen) with its shortcut key shown quietly flush-right; replaces window.Menu
@@ -135,14 +135,13 @@ keys:
 - `up`, `down`, `ctrl-p`, `ctrl-n`: `Commands.choose`
 - `escape`: `Prompt`
 starts: `Run a command I rarely use`
-captures: [commands only on phone](design/phone-palette-commands.png).
 
 ## concept Prompt
 purpose: ask the user for one line of text, with completion, so a question never needs a dialog.
 principle: the user runs `detach host` from `Commands`; the prompt line reads `detach host:` and lists the hosts; they press tab to complete one and enter to detach it.
 sees: the question, such as `detach host:` or `runtime (sol-medium):`, the text typed so far, and below it the answers that fit, each with a word on what it is.
 does:
-- answer `enter`, or click/tap a row: take the highlighted answer, or the text typed
+- answer `enter`, or click a row: take the highlighted answer, or the text typed
 - next and previous `ctrl-n`, `ctrl-p`, or the arrows: move through the answers, wrapping at both ends
 - delete word `ctrl-w`: delete the word before the cursor
 - start of line `ctrl-a`: move to the start without changing the text
@@ -153,26 +152,6 @@ does:
 A prompt for a secret, such as the phrase that pairs devices, shows what is typed or pasted like any other prompt. Only rho's history of what was typed at prompts keeps nothing of it.
 
 A privileged action from a host, such as whether an agent may push to `main`/`master`, arrives asynchronously inside its `chat.Thread` card rather than interrupting an open prompt; see `agents.Approve a push or a fetch`.
-
-## concept Phone bar
-status: phone ergonomics and thread interaction on mobile are currently on hold while desktop settles.
-purpose: give the thumb what the keys give on the laptop.
-principle: on the phone, the user reads the waiting message and taps `done` on the bar along the bottom edge; the echo line says it is done.
-sees: one row of buttons along the bottom edge, each an icon and a word; which buttons show depends on the screen:
-- on `desk.Desk`: the bar reaches the desk's actions by thumb; the exact buttons are not agreed
-- with a card open in a thread: `places`, `menu`, `done`, `snooze`, and `more`; while writing, `undo` and `send` take their place
-- from the workset transcript belonging to an open card: `places`, `done`, `snooze`, `more`, and `menu`
-- reading elsewhere: `places`, `desk`, and `menu`; while writing, `undo` and `send` join
-- while a prompt is open: `cancel` and `enter`
-does:
-- flick up from the end of a screen: deal the next card, as `deal.Card.deal` does
-- flick down from the top of a screen: open the previous MRU place
-- `menu`: open `Commands`
-- `places`: open `Places`
-- `more`: open the menu of `deal.Verdict`, as `space` does
-- long press on a message: quote the pressed lines into the draft, as `chat.Draft.quote`
-
-The snooze button opens the snooze times as a sheet, the same rows as on the laptop, each with its time.
 
 ## flow Go to something by name
 runs: 100 a day
@@ -202,7 +181,7 @@ steps:
 4. if the command still needs a target or value, the user answers the `Prompt` that follows
 system: keeps commands globally available in `Commands`, ranks weighted aliases by intent, shows live targets and current values on rows, visually splits command from inline target/argument, and remembers recent commands at the top of an empty `:`.
 user: the command's name or alias, and any target or argument it needs.
-cases: running a thread or agent command from `desk.Desk`; typing `kill` and choosing between `stop agent` and `cancel agent request`; overriding context with `:stop agent clock`; passing `:rename Fix clock race` inline; on the phone, tapping a command below the first row.
+cases: running a thread or agent command from `desk.Desk`; typing `kill` and choosing between `stop agent` and `cancel agent request`; overriding context with `:stop agent clock`; passing `:rename Fix clock race` inline.
 
 ## rule a prompt takes the keys
 when a `Prompt` (`Places`, `Commands`, or a follow-up question) is open, then every key goes to it, and the `Screen` under it does not move until it closes.
