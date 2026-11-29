@@ -78,6 +78,16 @@ impl Claimed {
             .collect()
     }
 
+    /// Each system whose reads moved since it last said its claims, by
+    /// its kinds. None before the first rank, which asks them all.
+    pub(crate) fn moved(&self) -> Vec<&'static [&'static str]> {
+        self.held
+            .iter()
+            .filter(|held| held.moved.load(Ordering::Relaxed))
+            .map(|held| held.system.kinds())
+            .collect()
+    }
+
     /// `system`'s watch, which has it asked at the first rank.
     fn watch(&self, system: Rc<dyn System>) -> Held {
         let moved = Arc::new(AtomicBool::new(true));
@@ -142,7 +152,7 @@ mod tests {
             (0..count)
                 .map(|n| {
                     Claim::new(
-                        Address::new("stand-in", &format!("{}-{n}", self.index)),
+                        Address::new("stand-in", format!("{}-{n}", self.index)),
                         Curve::Waiting {
                             head_start: 1.0,
                             since: jiff::Timestamp::UNIX_EPOCH,

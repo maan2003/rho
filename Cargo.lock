@@ -11621,6 +11621,7 @@ dependencies = [
  "futures",
  "parley",
  "peniko",
+ "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-motion",
  "tokio",

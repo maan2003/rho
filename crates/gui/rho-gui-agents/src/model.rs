@@ -11,12 +11,13 @@ use rho_agent_hosts::git::GitStreams;
 use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId};
+use rho_agents_client::AgentMap;
 use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
 use rho_agents_client::quota::Quotas;
 use rho_agents_client::remote::AgentsLink;
+use rho_agents_client::runtimes::{Heard, Runtimes};
 use rho_agents_client::state::UiAgentState;
 use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
-use rho_agents_client::{AgentMap, Heard};
 use rho_chat::git::GitAsks;
 
 /// What the agents system keeps beside the directory.
@@ -63,6 +64,9 @@ pub struct Model {
     /// Each host's account and quota, as its session last said; the
     /// desk's usage chart reads it.
     pub quotas: Signal<Quotas>,
+    /// What each agent's runtime was last heard doing: apart from the
+    /// directory, as it changes on every step an agent takes.
+    pub runtimes: Signal<Runtimes>,
 }
 
 impl Model {
@@ -82,6 +86,7 @@ impl Model {
             map: Signal::new(AgentMap::default()),
             asks: Signal::new(GitAsks::new(streams)),
             quotas: Signal::new(Quotas::default()),
+            runtimes: Signal::new(Runtimes::default()),
         };
         spawn(async move {
             while let Some(ModelEvent { host, msg }) = events.next().await {
@@ -128,14 +133,16 @@ impl Model {
         let mut quotas = self.quotas;
         quotas.write().forget(host);
         let departed = map.write().detach_host(host);
-        for agent in departed {
-            agents.transcripts.forget(agent);
+        for agent in &departed {
+            agents.transcripts.forget(*agent);
         }
+        let mut runtimes = self.runtimes;
+        runtimes.write().forget(departed);
     }
 
     /// One thing the model thread heard from a host.
     fn heard(&self, host: HostId, msg: ModelMsg) {
-        let (mut agents, mut map) = (self.agents, self.map);
+        let (mut agents, mut map, mut runtimes) = (self.agents, self.map, self.runtimes);
         match msg {
             ModelMsg::Loaded { agents: loaded, .. } => {
                 let mut agents = agents.write();
@@ -143,7 +150,7 @@ impl Model {
                 for agent in map.host_agents(host) {
                     agents.transcripts.forget(agent);
                 }
-                map.reset_host(host);
+                runtimes.write().forget(map.reset_host(host));
                 map.restore(loaded);
                 agents.refresh(&map);
             }
@@ -160,6 +167,7 @@ impl Model {
                 }
                 map.write().forget_agents(&gone);
                 agents.refresh(&map.peek());
+                runtimes.write().forget(gone);
             }
             ModelMsg::Listed => map.write().set_listed(host),
             ModelMsg::Rows { agent_id, rows } => {
@@ -179,10 +187,10 @@ impl Model {
                 if agents.transcripts.seed(agent_id, fold, reading).is_none() {
                     return;
                 }
-                if let Some(heard) = map.peek().agent_facts(agent_id).runtime {
+                if let Some(heard) = runtimes.peek().get(agent_id) {
                     agents
                         .transcripts
-                        .apply(agent_id, TranscriptFrame::Runtime(heard.state));
+                        .apply(agent_id, TranscriptFrame::Runtime(heard.state.clone()));
                 }
             }
             ModelMsg::Read {
@@ -211,15 +219,17 @@ impl Model {
                 state,
                 since,
             } => {
-                {
-                    let mut agents = agents.write();
-                    if agents.transcripts.state(&agent_id).is_some() {
-                        agents
-                            .transcripts
-                            .apply(agent_id, TranscriptFrame::Runtime(state.clone()));
-                    }
+                if agents.peek().transcripts.state(&agent_id).is_some() {
+                    agents
+                        .write()
+                        .transcripts
+                        .apply(agent_id, TranscriptFrame::Runtime(state.clone()));
                 }
-                map.write().set_runtime(agent_id, Heard { state, since });
+                let heard = Heard { state, since };
+                // Most of what a runtime says it said before.
+                if runtimes.peek().get(agent_id) != Some(&heard) {
+                    runtimes.write().set(agent_id, heard);
+                }
             }
             ModelMsg::Live { agent_id, live } => {
                 agents

@@ -173,7 +173,7 @@ impl<M: Mail + ?Sized> Work<'_, M> {
     fn shares_workset(&self, agent: AgentId) -> bool {
         self.agents
             .agent_workset(agent)
-            .is_some_and(|workset| self.agents.workset_agents(workset).len() > 1)
+            .is_some_and(|workset| self.agents.workset_agent_count(workset) > 1)
     }
 
     /// The project whose standing agent leads the agent's workset.
@@ -335,19 +335,14 @@ impl<M: Mail + ?Sized> Work<'_, M> {
             .unwrap_or_default()
     }
 
-    /// An agent as a prompt offers it: its label, and where and how it is.
+    /// An agent as a prompt offers it: its label, and where and what it
+    /// runs on.
     pub fn agent_choice(&self, agent: AgentId) -> Choice {
         let mut about = vec![self.host_name(agent)];
         about.extend(
             self.agents
                 .agent_spec(agent)
                 .map(|spec| spec.runtime_label()),
-        );
-        about.extend(
-            self.agents
-                .agent_facts(agent)
-                .runtime
-                .map(|heard| heard.state.activity().word().to_owned()),
         );
         Choice {
             label: self.name(agent).agent(),
@@ -367,7 +362,7 @@ impl<M: Mail + ?Sized> Work<'_, M> {
         let agents = self
             .agents
             .agent_workset(lead)
-            .map_or(1, |workset| self.agents.workset_agents(workset).len());
+            .map_or(1, |workset| self.agents.workset_agent_count(workset));
         if agents > 1 {
             about.push(format!("{agents} agents"));
         }
