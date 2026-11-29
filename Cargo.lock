@@ -15446,6 +15446,7 @@ dependencies = [
  "jiff",
  "redb",
  "rho-agent-hosts",
+ "rho-agent-types",
  "rho-db",
  "rho-dealer",
  "rho-ledger",

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use dioxus_native::prelude::Component;
 use rho_agent_hosts::{HostId, HostStream, Link};
+use rho_agent_types::AgentId;
 
 use crate::{Address, Command, Frame, ScreenProps};
 
@@ -111,6 +112,12 @@ pub trait System: 'static {
     /// one: a message, the thread it is read in. A place about such a line
     /// (a private reply) opens there.
     fn shown_in(&self, _address: &Address) -> Option<Address> {
+        None
+    }
+
+    /// What the window calls an agent, such as `eng-b8os`, where a host
+    /// names it by its id; `None` from a system that does not hold it.
+    fn agent_name(&self, _agent: AgentId) -> Option<String> {
         None
     }
 
