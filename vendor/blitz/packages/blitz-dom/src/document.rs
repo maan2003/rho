@@ -352,6 +352,9 @@ pub struct BaseDocument {
     pub(crate) pending_events: EventQueue,
     /// Nodes being observed for layout size changes, refcounted per node.
     pub(crate) resize_observers: HashMap<NodeId, ResizeObserverEntry>,
+    /// Observed nodes whose size may have changed since resize observers were last checked: those
+    /// just observed and those whose final layout was written.
+    pub(crate) resize_checks: Vec<NodeId>,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
 
@@ -599,6 +602,7 @@ impl BaseDocument {
             scroll_animation: ScrollAnimationState::None,
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
+            resize_checks: Vec::new(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
             text_highlights: Vec::new(),
@@ -819,13 +823,18 @@ impl BaseDocument {
     /// A node stays observed while detached from the document, and is automatically unobserved
     /// when it is dropped.
     pub fn observe_resize(&mut self, node_id: NodeId) {
-        self.resize_observers
-            .entry(node_id)
-            .and_modify(|entry| entry.count = entry.count.saturating_add(1))
-            .or_insert(ResizeObserverEntry {
-                count: 1,
-                last_size: None,
-            });
+        match self.resize_observers.entry(node_id) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().count = entry.get().count.saturating_add(1);
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(ResizeObserverEntry {
+                    count: 1,
+                    last_size: None,
+                });
+                self.resize_checks.push(node_id);
+            }
+        }
     }
 
     /// Stop observing `node_id` for layout size changes (decrements its observer count and
@@ -842,23 +851,22 @@ impl BaseDocument {
         }
     }
 
-    /// Check all resize-observed nodes against their latest resolved layout and queue
-    /// `DomEventData::Resize` events for any whose size changed (or which have not yet reported).
+    /// Check the resize-observed nodes whose size may have changed (see `resize_checks`) against
+    /// their latest resolved layout and queue `DomEventData::Resize` events for any whose size
+    /// changed (or which have not yet reported).
     pub(crate) fn check_resize_observers(&mut self) {
-        if self.resize_observers.is_empty() {
-            return;
-        }
-
-        let nodes = &self.nodes;
-        let pending_events = &mut self.pending_events;
-        self.resize_observers.retain(|&node_id, entry| {
-            // The node was dropped: stop observing it
-            let Some(node) = nodes.get(node_id) else {
-                return false;
+        for node_id in std::mem::take(&mut self.resize_checks) {
+            let Some(entry) = self.resize_observers.get_mut(&node_id) else {
+                continue;
             };
-            // A detached node stays observed, as it may be re-attached
+            // The node was dropped before it was observed: stop observing it
+            let Some(node) = self.nodes.get(node_id) else {
+                self.resize_observers.remove(&node_id);
+                continue;
+            };
+            // A detached node stays observed, as it may be re-attached; layout writes it then.
             if !node.flags.is_in_document() {
-                return true;
+                continue;
             }
 
             let layout = node.final_layout();
@@ -893,10 +901,10 @@ impl BaseDocument {
 
             if entry.last_size != Some(current) {
                 entry.last_size = Some(current);
-                pending_events.push_ua_event(node_id, DomEventData::Resize(current));
+                self.pending_events
+                    .push_ua_event(node_id, DomEventData::Resize(current));
             }
-            true
-        });
+        }
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -1133,6 +1141,7 @@ impl BaseDocument {
     /// it so that stale NodeIds are never dereferenced after the slot is freed.
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
         self.clear_interaction_state_for_removed_node(node_id);
+        self.resize_observers.remove(&node_id);
         self.nodes.remove(node_id)
     }
 
