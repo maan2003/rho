@@ -22,7 +22,7 @@ use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::ThreadWork;
 use rho_dealer::Card;
 use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
-use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said};
+use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Scoring};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
@@ -210,32 +210,141 @@ impl Open {
 
 /// Finds the place words name, as `Places` would rank it first: how the
 /// words after a command that acts on a place name the place it acts on
-/// (`stop agent clock`). Each line is answered once.
-pub(crate) fn find_place(frame: Frame) -> impl Fn(&str) -> Option<Resolved> {
-    let listing = listed(frame);
-    let found = RefCell::new(HashMap::<String, Option<Resolved>>::new());
-    move |words| {
-        if let Some(place) = found.borrow().get(words) {
+/// (`stop agent clock`). Words looked for in every place's are looked for
+/// once, on a thread of their own, so typing never waits on them: until
+/// they are found they find nothing, and the prompt is drawn again when
+/// they are.
+pub(crate) struct PlaceFinder {
+    frame: Frame,
+    listing: Rc<RefCell<Listing>>,
+    /// What each words found, or found to be nothing.
+    found: RefCell<HashMap<String, Option<Resolved>>>,
+    /// The words asked for since the last look, to be scored.
+    asked: RefCell<Vec<(String, Scoring)>>,
+    /// Stops the look under way.
+    looking: RefCell<Option<Arc<AtomicBool>>>,
+}
+
+impl PlaceFinder {
+    pub(crate) fn new(frame: Frame) -> Rc<Self> {
+        Rc::new(Self {
+            frame,
+            listing: listed(frame),
+            found: RefCell::default(),
+            asked: RefCell::default(),
+            looking: RefCell::default(),
+        })
+    }
+
+    /// The place `words` find, once they are found; until then nothing,
+    /// and they are asked for ([`Self::look`]).
+    pub(crate) fn find(&self, words: &str) -> Option<Resolved> {
+        if let Some(place) = self.found.borrow().get(words) {
             return place.clone();
         }
-        let query = words.trim().to_lowercase();
-        let listing = listing.borrow();
-        let place = listing
-            .rank_query(&TextQuery::parse(&query))
-            .into_iter()
-            .next()
-            .and_then(|row| match listing.choice(row.index)? {
-                Choice::Place(place) => Some(Resolved {
-                    address: place.found.address.clone(),
-                    name: match place.found.description.is_empty() {
-                        true => place.found.title.clone(),
-                        false => format!("{} · {}", place.found.title, place.found.description),
-                    },
-                }),
-                Choice::Words(_) => None,
-            });
-        found.borrow_mut().insert(words.to_owned(), place.clone());
+        let listing = self.listing.borrow();
+        let folded = words.trim().to_lowercase();
+        let query = TextQuery::parse(&folded);
+        match listing.scoring(&query) {
+            Some(scoring) => {
+                let mut asked = self.asked.borrow_mut();
+                if !asked.iter().any(|(asked, _)| asked == words) {
+                    asked.push((words.to_owned(), scoring));
+                }
+                None
+            }
+            // Nothing to score: found at once.
+            None => {
+                let place = resolved(&listing, listing.rank_query(&query).first());
+                drop(listing);
+                self.found
+                    .borrow_mut()
+                    .insert(words.to_owned(), place.clone());
+                place
+            }
+        }
+    }
+
+    /// Whether some words asked for are not found yet: the rows drawn are
+    /// not yet the line's.
+    pub(crate) fn finding(&self) -> bool {
+        !self.asked.borrow().is_empty() || self.looking.borrow().is_some()
+    }
+
+    /// The place `words` find, found now if it is not yet: what `enter`
+    /// acts on, however fast it came.
+    pub(crate) fn find_now(&self, words: &str) -> Option<Resolved> {
+        if let Some(place) = self.found.borrow().get(words) {
+            return place.clone();
+        }
+        let listing = self.listing.borrow();
+        let folded = words.trim().to_lowercase();
+        let place = resolved(
+            &listing,
+            listing.rank_query(&TextQuery::parse(&folded)).first(),
+        );
+        drop(listing);
+        self.found
+            .borrow_mut()
+            .insert(words.to_owned(), place.clone());
         place
+    }
+
+    /// Looks for the words asked for since the last look, on a thread of
+    /// their own, stopping the look before; `moved` once they are found.
+    pub(crate) fn look(self: &Rc<Self>, moved: impl Fn() + 'static) {
+        let asked = self.asked.take();
+        if asked.is_empty() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(stopped) = self.looking.replace(Some(stop.clone())) {
+            stopped.store(true, Ordering::Relaxed);
+        }
+        let (done, scored) = futures::channel::oneshot::channel();
+        let stopped = stop.clone();
+        self.frame.runtime().spawn_blocking(move || {
+            let scored: Option<Vec<_>> = asked
+                .into_iter()
+                .map(|(words, scoring)| Some((words, scoring.score(&stopped)?)))
+                .collect();
+            let _ = done.send(scored);
+        });
+        let finder = self.clone();
+        spawn(async move {
+            let Ok(Some(scored)) = scored.await else {
+                return;
+            };
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            finder.looking.take();
+            let listing = finder.listing.borrow();
+            let mut found = finder.found.borrow_mut();
+            for (words, scored) in scored {
+                // Words scored in places that moved since are asked for
+                // again.
+                if let Some(rows) = listing.ranked(scored) {
+                    found.insert(words, resolved(&listing, rows.first()));
+                }
+            }
+            drop((listing, found));
+            moved();
+        });
+    }
+}
+
+/// The place a row of `Places` is, as a command's row names it.
+fn resolved(listing: &Listing, row: Option<&Matched>) -> Option<Resolved> {
+    match listing.choice(row?.index)? {
+        Choice::Place(place) => Some(Resolved {
+            address: place.found.address.clone(),
+            name: match place.found.description.is_empty() {
+                true => place.found.title.clone(),
+                false => format!("{} · {}", place.found.title, place.found.description),
+            },
+        }),
+        Choice::Words(_) => None,
     }
 }
 
