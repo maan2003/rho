@@ -212,6 +212,7 @@ fn run() -> Result<()> {
     QUIT.with(|slot| *slot.borrow_mut() = Some(quitting));
     let telemetry = telemetry::start(args.cpu_profile.clone())?;
     let renderer = renderer::choose()?;
+    telemetry::chose(&renderer);
     let settings = settings::load()?;
     let (font_ctx, font) = fonts::load(&settings)?;
     let look = IslandLook::new(
@@ -258,7 +259,7 @@ fn run() -> Result<()> {
             Config::new()
                 .with_window_attributes(window)
                 .with_font_ctx(font_ctx)
-                .with_renderer(renderer)
+                .with_renderer(renderer.renderer())
                 .with_navigation_provider(navigation),
         )],
     );
@@ -297,6 +298,7 @@ fn app() -> Element {
             .with(|start| start.borrow_mut().take())
             .expect("main sets the start before the window opens")
     });
+    use_effect(move || telemetry::shown(frame.here()));
     let window = dioxus_native::use_window();
     // A termination signal closes the window as the user would, so what
     // follows it in `run` settles the database.
