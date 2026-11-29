@@ -299,12 +299,16 @@ impl Frame {
             recent.insert(
                 0,
                 Place {
-                    address,
+                    address: address.clone(),
                     from: from.or(kept),
                 },
             );
         });
         self.keep_heres();
+        if let Some(here) = self.here_of(&address) {
+            let mut opened = here.opened;
+            opened += 1;
+        }
         self.keep_place();
     }
 

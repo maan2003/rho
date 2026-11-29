@@ -43,9 +43,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   transform: translateX(-50%);
   background: var(--command-strip); border: 1px solid var(--seam);
 }
-.frame-prompt .frame-line { display: flex; height: 36px; line-height: 36px; padding: 0 8px; color: var(--title); }
-.frame-prompt .frame-question { color: var(--reading-text); margin-right: 0.5ch; }
-.frame-prompt .frame-caret { display: inline-block; width: 2px; height: 18px; margin-top: 9px; background: var(--keys-in-motion); }
+.frame-prompt .frame-line { display: flex; height: 36px; line-height: 36px; padding: 0 8px; color: var(--reading-text); }
+.frame-prompt .frame-question { margin-right: 0.5ch; }
+/* The caret as rho-gui drew it, a step brighter than the line; it does
+   not blink, as no editor here does. */
+.frame-prompt .frame-caret { display: inline-block; width: 2px; height: 22px; margin-top: 7px; background: var(--title); }
 .frame-prompt .frame-count { margin-left: auto; color: var(--quiet); }
 .frame-prompt .frame-missing { height: var(--row); line-height: var(--row); padding: 0 8px; color: var(--quiet); }
 .frame-prompt .frame-answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::Link;
 use rho_agent_hosts::hosts::HostStatus;
-use rho_gui_frame::{Address, Frame};
+use rho_gui_frame::{Address, Frame, Here, Mode};
 
 /// The link to the host `address` lives on, once the system that owns the
 /// place names the host and the host is online: a link dials only then.
@@ -76,4 +76,21 @@ impl PaintTimes {
             *self = Self::new(self.what);
         }
     }
+}
+
+/// An open by the user is to use the guest: each time the place is
+/// opened ([`Here::opened`]), it goes live (`INS`) once `attached`. A
+/// place restored at start, shown again because the one in front closed,
+/// or attached again after a drop stays in the mode it is in, so keys
+/// typed after a restart reach no shell.
+pub fn use_live_when_opened(here: Here, attached: Memo<bool>) {
+    let went_live = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    use_effect(move || {
+        let opened = (here.opened)();
+        if attached() && opened > went_live.get() {
+            went_live.set(opened);
+            let mut mode = here.mode;
+            mode.set(Mode::Insert);
+        }
+    });
 }
