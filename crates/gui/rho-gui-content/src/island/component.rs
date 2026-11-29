@@ -75,7 +75,11 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
                         }
                     }
                     IslandUpdate::Stopped(reason) => {
-                        from_worker.borrow_mut().frame = None;
+                        // Its last frame stays, to be read; nothing in it
+                        // can be picked.
+                        if let Some(frame) = &mut from_worker.borrow_mut().frame {
+                            frame.targets.clear();
+                        }
                         stopped.set(Some(reason));
                     }
                 }
@@ -151,8 +155,8 @@ pub struct IslandProps {
     pub onblur: EventHandler<FocusEvent>,
 }
 
-/// The island in the page; once dropped, the reason as text in its place
-/// (class `rho-island-stopped`).
+/// The island in the page; once dropped, its last frame with the reason
+/// on a line under it (class `rho-island-stopped`).
 #[component]
 pub fn Island(props: IslandProps) -> Element {
     let IslandProps {
@@ -181,18 +185,15 @@ pub fn Island(props: IslandProps) -> Element {
             picker.remove(island);
         }
     });
-    if let Some(reason) = (island.stopped)() {
-        return rsx! {
-            div { class: "rho-island-stopped", "{reason}" }
-        };
-    }
+    let stopped = (island.stopped)();
+    let tabindex = if stopped.is_none() { "0" } else { "-1" };
     let height = (island.height)();
     let labels = picker.map_or_else(Vec::new, |picker| picker.labels_on(island));
     rsx! {
         div { class: "rho-island",
             object {
                 style: "display: block; width: 100%; height: {height}px;",
-                tabindex: "0",
+                tabindex,
                 "data": widget,
                 onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
                 onfocus: move |event| onfocus.call(event),
@@ -200,6 +201,9 @@ pub fn Island(props: IslandProps) -> Element {
                     island.shared.read().borrow().control.blur();
                     onblur.call(event);
                 },
+            }
+            if let Some(reason) = stopped {
+                div { class: "rho-island-stopped", "{reason}" }
             }
             for label in labels {
                 span {

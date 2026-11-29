@@ -10,6 +10,12 @@ codegen-backend = "cranelift"
 [profile.dev.package."*"]
 codegen-backend = "llvm"
 
+# Cranelift cannot unwind: under it `catch_unwind` catches nothing and a
+# panic on a thread it spawned aborts the process. An island's worker
+# catches its own panics so the window lives on; that needs LLVM here too.
+[profile.dev.package.rho-gui-content]
+codegen-backend = "llvm"
+
 # Test binaries are large; keep location-bearing panic messages, but omit
 # DWARF so compiling and linking the full workspace is affordable.
 [profile.test]

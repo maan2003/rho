@@ -202,6 +202,58 @@ fn click_event_listeners() {
 }
 
 #[test]
+fn event_handler_attributes_run_as_functions_of_event() {
+    let mut doc = doc_from_html(
+        r#"
+        <html><body>
+            <div id="outer" onclick="log('outer ' + event.currentTarget.id)">
+                <button id="btn" onclick="n += 1; log(this.id + ' ' + event.type + ' ' + n)">+</button>
+            </div>
+            <button id="replaced" onclick="log('attribute')">r</button>
+            <button id="broken" onclick="log(">b</button>
+            <div id="out"></div>
+            <script>
+                let n = 0;
+                const seen = [];
+                function log(line) {
+                    seen.push(line);
+                    document.getElementById("out").textContent = seen.join(", ");
+                }
+                document.getElementById("replaced").onclick = () => log("property");
+            </script>
+        </body></html>
+        "#,
+    );
+    let click = |doc: &mut ScriptDocument, selector: &str| {
+        let event = {
+            let inner = doc.inner();
+            let id = inner.query_selector(selector).unwrap().unwrap();
+            DomEvent::new(
+                id,
+                inner
+                    .get_node(id)
+                    .unwrap()
+                    .synthetic_click_event(Modifiers::empty()),
+                EventDispatchSource::UserAgent,
+            )
+        };
+        doc.dispatch_dom_event(event);
+    };
+
+    click(&mut doc, "#btn");
+    click(&mut doc, "#btn");
+    click(&mut doc, "#replaced");
+    click(&mut doc, "#broken");
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "btn click 1, outer outer, btn click 2, outer outer, property"
+    );
+    let errors = doc.take_js_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("event handler attribute"), "{errors:?}");
+}
+
+#[test]
 fn click_events_bubble_and_stop_propagation() {
     let mut doc = doc_from_html(
         r#"
