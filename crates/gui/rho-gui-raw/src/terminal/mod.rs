@@ -322,7 +322,7 @@ pub fn TerminalPlace(
         heading = format!("{heading} · {osc}");
     }
     rsx! {
-        div { class: "raw",
+        div { class: if typing { "raw raw-typing" } else { "raw" },
             Heading { title: heading }
             div { class: "raw-surface", {body} }
         }
