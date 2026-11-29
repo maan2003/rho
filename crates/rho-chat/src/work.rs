@@ -173,7 +173,7 @@ impl<M: Mail + ?Sized> Work<'_, M> {
     fn shares_workset(&self, agent: AgentId) -> bool {
         self.agents
             .agent_workset(agent)
-            .is_some_and(|workset| self.agents.workset_agents(workset).len() > 1)
+            .is_some_and(|workset| self.agents.workset_agent_count(workset) > 1)
     }
 
     /// The project whose standing agent leads the agent's workset.
@@ -367,7 +367,7 @@ impl<M: Mail + ?Sized> Work<'_, M> {
         let agents = self
             .agents
             .agent_workset(lead)
-            .map_or(1, |workset| self.agents.workset_agents(workset).len());
+            .map_or(1, |workset| self.agents.workset_agent_count(workset));
         if agents > 1 {
             about.push(format!("{agents} agents"));
         }
