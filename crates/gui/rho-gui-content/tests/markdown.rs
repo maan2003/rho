@@ -140,22 +140,31 @@ fn other_fences_stay_escaped_code() {
 }
 
 #[test]
-fn a_quote_folds_to_its_first_line() {
+fn a_quote_comes_folded_to_its_first_line_and_whole() {
     let (html, _) = render("> one *two*\n> three\n>\n> four\n\nafter\n\n> alone\n");
     assert_eq!(
         html,
-        "<blockquote>\n<p>one <em>two</em> …</p>\n</blockquote>\n<p>after</p>\n\
+        "<div class=\"rho-quote\"><div class=\"rho-quote-folded\">\n\
+         <blockquote>\n<p>one <em>two</em> …</p>\n</blockquote>\n\
+         </div><div class=\"rho-quote-whole\">\n\
+         <blockquote>\n<p>one <em>two</em><br />\nthree</p>\n<p>four</p>\n</blockquote>\n\
+         </div></div>\n\
+         <p>after</p>\n\
          <blockquote>\n<p>alone</p>\n</blockquote>\n"
     );
     // A quote that opens with a list or a quote folds to that first line.
-    let (html, _) = render("> - a\n> - b\n");
+    let folded = |source: &str| {
+        let (html, _) = render(source);
+        let start = html.find("<div class=\"rho-quote-folded\">").expect(&html);
+        let end = html.find("</div>").unwrap();
+        html[start..end].to_owned()
+    };
     assert_eq!(
-        html,
-        "<blockquote>\n<ul>\n<li>a …</li>\n</ul>\n</blockquote>\n"
+        folded("> - a\n> - b\n"),
+        "<div class=\"rho-quote-folded\">\n<blockquote>\n<ul>\n<li>a …</li>\n</ul>\n</blockquote>\n"
     );
-    let (html, _) = render("> > a\n> > b\n> c\n");
     assert_eq!(
-        html,
-        "<blockquote>\n<blockquote>\n<p>a …</p>\n</blockquote>\n</blockquote>\n"
+        folded("> > a\n> > b\n> c\n"),
+        "<div class=\"rho-quote-folded\">\n<blockquote>\n<blockquote>\n<p>a …</p>\n</blockquote>\n</blockquote>\n"
     );
 }

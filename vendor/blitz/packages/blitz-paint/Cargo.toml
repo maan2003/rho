@@ -16,6 +16,9 @@ svg = ["dep:anyrender_svg", "blitz-dom/svg"]
 custom-widget = ["blitz-dom/custom-widget"]
 font-embolden = []
 apple-font-embolden = []
+# Weigh glyphs like GPUI on Linux, which blends glyph coverage in linear light
+# after a contrast and gamma correction. Font embolden takes precedence.
+linear-light-text = []
 # Paint overlay scrollbar thumbs on scroll containers, and enable their
 # drag/hover interaction in blitz-dom (off by default while the feature
 # matures).
