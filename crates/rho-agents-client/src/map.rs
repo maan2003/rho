@@ -33,8 +33,8 @@
 //! walks every agent asking what it is called. It answers what the user
 //! typed in the minibuffer, once per completion, and it is honest to say
 //! so here rather than to index it before anything is slow.
-//! - `workset_agents`, `workset_lead` — the workset's agents, in the order they
-//!   started; a transcript asks on every step it heads.
+//! `workset_agents` reads only that workset, in creation order;
+//! `workset_lead` reads its first member without allocating the others.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,8 +128,7 @@ pub struct AgentMap {
     /// than walking every agent asking where it came from.
     by_host: BTreeMap<HostId, BTreeSet<AgentId>>,
     agent_hosts: BTreeMap<AgentId, HostId>,
-    /// Workset → its agents, the one it started with first. A transcript
-    /// names an agent by its workset on every step it heads.
+    /// Workset membership in creation order, also used for every work name.
     by_workset: BTreeMap<rho_agent_types::WorksetId, BTreeSet<(rho_agent_types::UnixMs, AgentId)>>,
     agent_worksets: BTreeMap<AgentId, (rho_agent_types::WorksetId, rho_agent_types::UnixMs)>,
     /// Parent → children, in agent-id order. `agent_subtree` runs on every
@@ -381,23 +380,21 @@ impl AgentMap {
         let identity = &mirrored.identity;
         let last_active = identity.entry.created_at;
         let now = (identity.parent(), identity.handle_prefix());
+        let workset = identity.entry.workset;
+        if self.agent_worksets.get(&agent_id) != Some(&(workset, last_active)) {
+            self.unindex_workset(agent_id);
+            self.by_workset
+                .entry(workset)
+                .or_default()
+                .insert((last_active, agent_id));
+            self.agent_worksets.insert(agent_id, (workset, last_active));
+        }
         self.agents.entry(agent_id).or_insert(AgentLife::Known);
         let active = self
             .last_active
             .entry(agent_id)
             .or_insert(rho_agent_types::UnixMs(0));
         *active = (*active).max(last_active);
-
-        let workset = (identity.entry.workset, identity.entry.created_at);
-        if let Some(was) = self.agent_worksets.insert(agent_id, workset)
-            && was != workset
-        {
-            self.unindex_workset(agent_id, was);
-        }
-        self.by_workset
-            .entry(workset.0)
-            .or_default()
-            .insert((workset.1, agent_id));
 
         let was = self.indexed_as.get(&agent_id).copied();
         let moved_host = self.agent_hosts.insert(agent_id, host) != Some(host);
@@ -455,9 +452,7 @@ impl AgentMap {
 
     /// Everything an agent is in, dropped: for one that has departed.
     fn unindex_agent(&mut self, agent_id: AgentId) {
-        if let Some(was) = self.agent_worksets.remove(&agent_id) {
-            self.unindex_workset(agent_id, was);
-        }
+        self.unindex_workset(agent_id);
         if let Some(host) = self.agent_hosts.remove(&agent_id)
             && let Some(agents) = self.by_host.get_mut(&host)
         {
@@ -479,14 +474,12 @@ impl AgentMap {
         }
     }
 
-    fn unindex_workset(
-        &mut self,
-        agent_id: AgentId,
-        (workset, created_at): (rho_agent_types::WorksetId, rho_agent_types::UnixMs),
-    ) {
-        if let Some(agents) = self.by_workset.get_mut(&workset) {
-            agents.remove(&(created_at, agent_id));
-            if agents.is_empty() {
+    fn unindex_workset(&mut self, agent_id: AgentId) {
+        if let Some((workset, created_at)) = self.agent_worksets.remove(&agent_id)
+            && let Some(members) = self.by_workset.get_mut(&workset)
+        {
+            members.remove(&(created_at, agent_id));
+            if members.is_empty() {
                 self.by_workset.remove(&workset);
             }
         }
@@ -611,16 +604,25 @@ impl AgentMap {
     pub fn workset_agents(&self, workset: rho_agent_types::WorksetId) -> Vec<AgentId> {
         self.by_workset
             .get(&workset)
-            .map(|agents| agents.iter().map(|(_, agent)| *agent).collect())
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|(_, agent)| *agent)
+            .collect()
+    }
+
+    /// How many agents share a workset, without copying its membership.
+    pub fn workset_agent_count(&self, workset: rho_agent_types::WorksetId) -> usize {
+        self.by_workset.get(&workset).map_or(0, BTreeSet::len)
     }
 
     /// The agent the agent's workset is named after: the one it started
     /// with.
     pub fn workset_lead(&self, agent_id: AgentId) -> Option<AgentId> {
-        let (workset, _) = self.agent_worksets.get(&agent_id)?;
-        let (_, lead) = self.by_workset.get(workset)?.first()?;
-        Some(*lead)
+        let workset = self.agent_workset(agent_id)?;
+        self.by_workset
+            .get(&workset)?
+            .first()
+            .map(|(_, agent)| *agent)
     }
 
     /// The agent a scope's transcript is headed by, and every agent it
@@ -872,6 +874,59 @@ mod tests {
                 kind: WorksetKind::Isolated,
             },
         )
+    }
+
+    #[test]
+    fn workset_members_follow_restore_changes_and_host_removal() {
+        let mut map = AgentMap::default();
+        let mut one = named(1, None, 20);
+        let mut two = named(2, None, 10);
+        let workset = one.identity.entry.workset;
+        let other = "abcdef012345".parse().unwrap();
+        two.host = HostId(1);
+        map.restore(vec![one.clone(), two.clone(), named(3, None, 10)]);
+        let mut tied = vec![agent(2), agent(3)];
+        tied.sort();
+        let mut expected = tied.clone();
+        expected.push(agent(1));
+        assert_eq!(map.workset_agents(workset), expected);
+        assert_eq!(map.workset_agent_count(workset), 3);
+        assert_eq!(map.workset_lead(agent(1)), Some(tied[0]));
+        one.identity.entry.created_at = UnixMs(5);
+        map.told(vec![one.clone()]);
+        assert_eq!(map.workset_lead(agent(2)), Some(agent(1)));
+        one.identity.entry.workset = other;
+        map.told(vec![one]);
+        assert_eq!(map.workset_agents(workset), tied);
+        assert_eq!(map.workset_agents(other), [agent(1)]);
+        map.reset_host(HostId(1));
+        assert_eq!(map.workset_lead(agent(3)), Some(agent(3)));
+        map.forget_agents(&BTreeSet::from([agent(1), agent(3)]));
+        assert!(map.workset_agents(workset).is_empty());
+        assert!(map.workset_agents(other).is_empty());
+        assert_eq!(map.workset_agent_count(workset), 0);
+        assert_eq!(map.workset_agent_count(other), 0);
+        assert_eq!(map.workset_lead(agent(1)), None);
+    }
+
+    #[test]
+    fn workset_name_lookup_with_a_large_directory() {
+        let mut map = AgentMap::default();
+        let mut rows = Vec::new();
+        for n in 1..=4000 {
+            let mut row = named(n, None, n);
+            row.identity.entry.workset = format!("{n:012x}").parse().unwrap();
+            rows.push(row);
+        }
+        map.restore(rows);
+        let started = std::time::Instant::now();
+        for n in 1..=4000 {
+            assert_eq!(map.workset_lead(agent(n)), Some(agent(n)));
+        }
+        eprintln!(
+            "4000 workset name lookups among 4000 agents: {:?}",
+            started.elapsed()
+        );
     }
 
     type Props = rho_agent_types::Props;
