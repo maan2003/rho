@@ -14,12 +14,15 @@ mod telemetry;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use blitz_traits::shell::ShellProvider;
 use clap::{Parser, Subcommand};
 use dioxus_native::prelude::*;
+use dioxus_native::winit::event::WindowEvent;
 use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use futures::StreamExt as _;
@@ -302,14 +305,28 @@ fn app() -> Element {
             });
         }
     });
-    // Back after a cold return, the desk is on screen.
-    use_hook(move || {
-        if let Some(mut returns) = RETURNED.with(|slot| slot.borrow_mut().take()) {
-            spawn(async move {
-                while let Some(away) = returns.next().await {
-                    frame.returned(away);
-                }
-            });
+    // Back after a cold return, the desk is on screen: back to the
+    // device, or back to the window.
+    let away = use_hook(|| Rc::new(RefCell::new(idle::Away::default())));
+    use_hook({
+        let away = away.clone();
+        move || {
+            if let Some(mut returns) = RETURNED.with(|slot| slot.borrow_mut().take()) {
+                spawn(async move {
+                    while let Some(idle) = returns.next().await {
+                        if let Some(idle) = away.borrow().resumed(idle) {
+                            frame.returned(idle);
+                        }
+                    }
+                });
+            }
+        }
+    });
+    dioxus_native::use_window_event(move |event, _| {
+        if let WindowEvent::Focused(focused) = event
+            && let Some(gone) = away.borrow_mut().focused(*focused, Instant::now())
+        {
+            frame.returned(gone);
         }
     });
     use_hook(
