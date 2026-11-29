@@ -41,7 +41,7 @@ class Tools(WorksetCase):
     def test_on_notebook_gives_tools_by_preset_and_enters_the_directory(self):
         ns, cwd = self.notebook(self.root)
         self.assertEqual(cwd, os.path.realpath(self.tmp))
-        self.assertEqual(sorted(ns), ["agents", "chat", "skills"])
+        self.assertEqual(sorted(ns), ["agents", "chat", "render_typst", "skills"])
         self.assertTrue(hasattr(ns["agents"], "spawn_user_owned_engineer"))
         child = add_agent(self.state, native(), preset="child", parent=self.root, cwd=self.tmp)
         ns, _ = self.notebook(child)
@@ -49,7 +49,7 @@ class Tools(WorksetCase):
         self.assertTrue(hasattr(ns["agents"], "spawn_new_engineer"))
         advisor = add_agent(self.state, native(), preset="advisor", parent=self.root, cwd=self.tmp)
         ns, _ = self.notebook(advisor)
-        self.assertEqual(sorted(ns), ["agents", "chat", "skills"])
+        self.assertEqual(sorted(ns), ["agents", "chat", "render_typst", "skills"])
 
     def test_spawn_new_engineer(self):
         ns, _ = self.notebook(self.root)

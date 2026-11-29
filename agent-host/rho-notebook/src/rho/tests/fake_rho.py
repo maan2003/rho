@@ -5,12 +5,14 @@ import asyncio
 import copy
 import itertools
 import os
+import tempfile
 import threading
 
 
 class State:
     def __init__(self):
         self.kind = "isolated"
+        self.state_dir = os.path.join(tempfile.gettempdir(), "fake-rho-workset-state")
         self.props = {}
         self.permissions = None
         self.agents = {}
@@ -57,6 +59,10 @@ def workset_kind():
     return STATE.kind
 
 
+def workset_state():
+    return STATE.state_dir
+
+
 def workset_props():
     return dict(STATE.props)
 
@@ -88,6 +94,11 @@ def skills_in(directory):
 
 def builtin_skills():
     return copy.deepcopy(STATE.builtin)
+
+
+def typst():
+    # The dev shell names the bundled Typst, as the build bakes it in.
+    return os.environ.get("RHO_TYPST")
 
 
 def agents_file(path):

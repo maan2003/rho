@@ -46,7 +46,9 @@ class Templates(unittest.TestCase):
                 "last output lines verbatim in a code block",
                 "a screenshot if the change is visible",
                 "An image in a message is `![alt](path)`, with a path you can read",
-                "An SVG file is drawn as a diagram, with its text in Rho Font",
+                "draw it with `render_typst(source)` and check it with `view_image` before you send it",
+                "the `visuals` skill shows how",
+                "An SVG file is drawn too, with its text in Rho Font",
                 "Another agent is reached with `agents.message`, never through chat.",
             ]:
                 self.assertIn(rule, acting, family)
