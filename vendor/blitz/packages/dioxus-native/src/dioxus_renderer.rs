@@ -151,7 +151,13 @@ impl DioxusNativeWindowRenderer {
                 if let Some(limits) = options.limits {
                     inner_options = inner_options.limits(limits);
                 }
+                #[cfg(not(feature = "vello"))]
+                {
+                    inner_options = inner_options.glyph_caching(true);
+                }
                 let inner_renderer = InnerRenderer::with_options(inner_options);
+            } else if #[cfg(all(feature = "vello-cpu-base", not(feature = "vello")))] {
+                let inner_renderer = vello_cpu_window_renderer(config);
             } else {
                 let inner_renderer = InnerRenderer::with_options(config);
             }
@@ -186,7 +192,22 @@ pub(crate) fn vello_gpu_renderer(
     if let Some(limits) = options.limits {
         inner_options = inner_options.limits(limits);
     }
+    // Glyphs are rasterized once into the atlas, not from their outlines on
+    // every frame.
+    inner_options = inner_options.glyph_caching(true);
     anyrender_vello_gpu::VelloGpuWindowRenderer::with_options(inner_options)
+}
+
+/// Vello's CPU renderer for a window, with glyphs rasterized once into its
+/// atlas rather than from their outlines on every frame.
+#[cfg(feature = "vello-cpu-base")]
+pub(crate) fn vello_cpu_window_renderer(
+    config: RendererConfig,
+) -> anyrender_vello_cpu::VelloCpuWindowRenderer {
+    use anyrender::ImageRenderer as _;
+    let mut renderer = anyrender_vello_cpu::VelloCpuImageRenderer::new(0, 0);
+    renderer.set_glyph_caching(true);
+    anyrender_vello_cpu::VelloCpuWindowRenderer::with_options_and_renderer(renderer, config)
 }
 
 #[cfg(all(
@@ -202,9 +223,7 @@ impl DioxusNativeWindowRenderer<anyrender_vello_cpu::VelloCpuWindowRenderer> {
         config.base_color = options.base_color;
         config.composite_alpha_mode = options.alpha_mode;
         Self {
-            inner: Rc::new(RefCell::new(
-                anyrender_vello_cpu::VelloCpuWindowRenderer::with_options(config),
-            )),
+            inner: Rc::new(RefCell::new(vello_cpu_window_renderer(config))),
         }
     }
 }
