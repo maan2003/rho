@@ -46,6 +46,7 @@ mod hit_test_dropped_nodes;
 mod hoisted_child_removal;
 mod hover_dom_ancestors;
 mod ime_preedit_underline;
+mod incremental_construction;
 mod incremental_oracle;
 mod incremental_rounding;
 mod inline_bfc_padding;

@@ -259,7 +259,17 @@ impl BaseDocument {
         fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
             // Anonymous blocks and pseudo-elements can be removed from the slab
             // between render passes. Bail out rather than panicking on a stale key.
-            if doc.nodes.get(node_id).is_none() {
+            let Some(node) = doc.nodes.get(node_id) else {
+                return;
+            };
+            // Skip subtrees which contain no damage, as `propagate_damage_flags` does: nothing in
+            // them needs constructing, and their `layout_parent`s are current. Anonymous boxes
+            // are never skipped, as damage marking walks the DOM parent chain, which bypasses
+            // them.
+            if node.damage().is_some_and(|damage| damage.is_empty())
+                && !node.has_damaged_descendants()
+                && !node.is_anonymous()
+            {
                 return;
             }
 

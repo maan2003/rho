@@ -786,6 +786,46 @@ fn moved_boxes_are_rerounded() {
     });
 }
 
+/// Inline content beside a block child sits in anonymous blocks, which damage marking (walking
+/// DOM parents) passes by.
+const ANONYMOUS_FIXTURE: &str = r#"<html><head><style>
+    body { margin: 0; font-size: 10px; line-height: 1; font-family: sans-serif; }
+</style></head><body>
+    <div id="host">
+        text <span id="outer"><span id="mid"><b id="deep">deep</b></span></span> more
+        <div id="block" style="height: 5px;"></div>
+        tail <span id="tail">tail</span>
+    </div>
+    <div id="after" style="height: 7px;"></div>
+</body></html>"#;
+
+#[test]
+fn changes_deep_under_an_anonymous_block_are_rebuilt() {
+    let mut oracle = Oracle::new(ANONYMOUS_FIXTURE);
+
+    for display in ["inline-block", "block", "none", "inline"] {
+        oracle.step(&format!("deep display:{display}"), |doc| {
+            set_style(doc, "#deep", &format!("display: {display}; width: 30px;"))
+        });
+    }
+    oracle.step("append under deep", |doc| {
+        let deep = id(doc, "#deep");
+        let mut m = doc.mutate();
+        let child = m.create_element(qname("div"), Vec::new());
+        m.set_attribute(child, attr("style"), "height: 9px;");
+        m.append_children(deep, &[child]);
+    });
+    oracle.step("deep text", |doc| {
+        let deep = id(doc, "#deep");
+        let mut m = doc.mutate();
+        let text = m.create_text_node("longer deep text");
+        m.append_children(deep, &[text]);
+    });
+    oracle.step("tail display:block", |doc| {
+        set_style(doc, "#tail", "display: block; height: 3px;")
+    });
+}
+
 #[test]
 fn non_incremental_resolve_clears_all_damage() {
     let mut doc = make_doc(FIXTURE, false);
