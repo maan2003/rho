@@ -760,13 +760,7 @@ impl Reader {
         self.frame.ask(
             Prompt::new(
                 question,
-                move |line| {
-                    reader.queue(Act::Search {
-                        query: line.to_owned(),
-                        backward,
-                    });
-                    Vec::new()
-                },
+                |_| Vec::new(),
                 move |_, line, _| {
                     reader.queue(Act::Search {
                         query: line,
@@ -775,6 +769,12 @@ impl Reader {
                     reader.queue(Act::Commit);
                 },
             )
+            .on_typed(move |_, line| {
+                reader.queue(Act::Search {
+                    query: line.to_owned(),
+                    backward,
+                })
+            })
             .on_cancel(move |_| reader.queue(Act::Restore { kept: false })),
         );
     }
@@ -898,11 +898,15 @@ impl Reader {
                 head: find(&page, &kept.head)?,
             })
         });
-        let mut found = state
-            .search
-            .as_ref()
-            .map(|(query, _)| motion::find(&page, query))
-            .unwrap_or_default();
+        // A search finds its own.
+        let mut found = match act {
+            Act::Search { .. } | Act::SearchSelection => Vec::new(),
+            _ => state
+                .search
+                .as_ref()
+                .map(|(query, _)| motion::find(&page, query))
+                .unwrap_or_default(),
+        };
         let extending = *self.extending.peek();
         let moved = |to: Selection| match extending {
             true => Selection {
