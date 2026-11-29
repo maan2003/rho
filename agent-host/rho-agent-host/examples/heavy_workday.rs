@@ -1216,7 +1216,11 @@ fn seed_device(rig: &Path, now: UnixMs, ids: &Ids, gpu_log: Vec<ChatRecord>) -> 
     // The copy the device kept of gpu-box before it went away, and the
     // reply the user started on the long thread.
     let cache = rho_chat::cache::Cache::open_on(db.clone())?;
-    cache.write_records(ids.endpoints["gpu-box"], gpu_log);
+    cache.fold(
+        ids.endpoints["gpu-box"],
+        &mut rho_chat::HostChat::default(),
+        &gpu_log,
+    );
     cache.write_draft(
         ids.endpoints["lab"],
         Some(ids.get("lab/flaky")),
@@ -1519,7 +1523,7 @@ fn scale(rig: &Path, scale: Scale) -> anyhow::Result<()> {
     let db = rho_db::client::open(&state)?;
     let cache = rho_chat::cache::Cache::open_on(db.clone())?;
     let copied = records.len();
-    cache.write_records(lab, records);
+    cache.fold(lab, &mut rho_chat::HostChat::default(), &records);
     cache.flush();
     drop(cache);
     let ledger = futures::executor::block_on(rho_ledger::Ledger::open(db.clone()));

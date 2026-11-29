@@ -1,35 +1,56 @@
-//! The client's own copy of every host's mail log, so a client comes up
-//! knowing the mail and asks a host only for what came after. Beside it,
-//! what the user wrote that no host has taken ([`crate::outbox`]) and what
-//! they are writing in each thread.
+//! The client's own copy of every host's mail as it stands, so a client
+//! comes up knowing the mail without reading the log again, and asks a
+//! host only for what came after. It keeps each message at its newest
+//! version, not the records that made it: what the fold holds
+//! ([`HostChat`]), written as each run of records is folded, in the same
+//! transaction as how far the log was read. Beside it, what the user wrote
+//! that no host has taken ([`crate::outbox`]) and what they are writing in
+//! each thread.
 //!
 //! Writes go to a thread of their own, batched into one transaction each:
-//! a frame never waits on a commit. Everything in the log tables is a copy
-//! the host still has, so a table whose shape changed is dropped and read
-//! again from the host.
+//! a frame never waits on a commit. Everything in the mail tables is a
+//! copy the host still has, so a table whose shape changed is dropped and
+//! read again from the host.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc;
 
 use redb::{TableDefinition, TableHandle as _};
 use rho_agent_types::{
-    Address, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId, MessageId, Voice,
-    content_text,
+    Address, AgentId, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId, Message, MessageId,
+    Revision, Voice, content_text,
 };
 use rho_db::{RhoDb, Sen, SenValue};
 use senax_encoder::{Decode, Encode};
 
 use crate::ThreadId;
-use crate::fold::HostChat;
+use crate::fold::{Facts, HostChat, Joins};
 use crate::outbox::{Kept, Outgoing};
 
 /// A host in a key: its iroh identity's bytes.
 type Host = [u8; 32];
 
-/// Every record, by the host and position.
-const LOG: TableDefinition<(Host, u64), Sen<ChatRecord>> = TableDefinition::new("chat7_log");
-/// Where this client stands in each host's log.
-const CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat7_cursor");
+/// Every message of each host's log as it stands, deleted ones as their
+/// mark, by the host and the message's id.
+const MAIL: TableDefinition<(Host, u64), Sen<Message>> = TableDefinition::new("chat8_mail");
+/// What the log says of a message beyond its words ([`Facts`]), for each
+/// that has any.
+const FACTS: TableDefinition<(Host, u64), Sen<Facts>> = TableDefinition::new("chat8_facts");
+/// The threads each agent joined.
+const JOINS: TableDefinition<(Host, AgentId), Sen<Joins>> = TableDefinition::new("chat8_joins");
+/// What a version of a message said once it is not the one the message
+/// shows, for a transcript's writing step that names it: by the host, the
+/// message and the version.
+const WRITTEN: TableDefinition<(Host, u64, u64), Sen<WrittenMail>> =
+    TableDefinition::new("chat8_written");
+/// How far this client read each host's log: what the mail tables hold.
+const CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat8_cursor");
+/// The copy older builds kept: each host's log, every record, and how far
+/// they read it. Temporary: folded once into the mail as it stands when
+/// the copy opens, until every device has run this build
+/// (`temp-migration`).
+const CHAT7_LOG: TableDefinition<(Host, u64), Sen<ChatRecord>> = TableDefinition::new("chat7_log");
+const CHAT7_CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat7_cursor");
 /// What the user wrote that no host has taken yet, by host and client id.
 const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> = TableDefinition::new("chat3_outbox");
 /// What the user is writing under each parent and has not sent, by host
@@ -75,11 +96,15 @@ pub struct Loaded {
 }
 
 enum Write {
-    /// A run of a host's log, and the cursor it moves to. One transaction,
-    /// so the cursor never claims records that are not there.
-    Records {
+    /// What a run of a host's log changed, and the cursor it moves to. One
+    /// transaction, so the cursor never claims records that are not in.
+    Folded {
         host: Host,
-        records: Vec<ChatRecord>,
+        through: ChatSeq,
+        mail: Vec<Message>,
+        facts: Vec<(MessageId, Facts)>,
+        joins: Vec<(AgentId, Joins)>,
+        written: Vec<((MessageId, ChatSeq), WrittenMail)>,
     },
     /// A host's log is not the one the copy holds: the copy starts over.
     Reset(Host),
@@ -112,12 +137,14 @@ pub struct Cache {
 }
 
 /// Whom the transcript should say these words reached, and the words at
-/// the writing step. These are read from the existing log, not stored again.
+/// the writing step, as its caption shows them: the first line, cut short.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct WrittenMail {
     pub audience: MailAudience,
     pub words: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum MailAudience {
     /// A message or a flash to the user.
     User,
@@ -134,11 +161,10 @@ impl WrittenMail {
             MailAudience::User => "wrote to you",
             MailAudience::Agent => "wrote to an agent",
         };
-        let words = rho_agents_client::steps::preview(&self.words);
-        if words.is_empty() {
+        if self.words.is_empty() {
             verb.to_owned()
         } else {
-            format!("{verb}: \"{words}\"")
+            format!("{verb}: \"{}\"", self.words)
         }
     }
 
@@ -150,7 +176,7 @@ impl WrittenMail {
         };
         Self {
             audience,
-            words: content_text(content),
+            words: rho_agents_client::steps::preview(&content_text(content)),
         }
     }
 }
@@ -164,13 +190,10 @@ impl Cache {
         let frame_idea = frame_idea_draft(&db);
         runtime.block_on(async {
             let mut write = db.write().await;
-            // Older copies hold posts before each had one voice. The host
-            // still has them: read the log again into new tables. Drafts and
-            // unsent mail are user state and keep their existing
-            // tables.
-            write.delete_table("mail6_log");
-            write.delete_table("mail6_cursor");
-            open_or_rebuild(&mut write, LOG);
+            open_or_rebuild(&mut write, MAIL);
+            open_or_rebuild(&mut write, FACTS);
+            open_or_rebuild(&mut write, JOINS);
+            open_or_rebuild(&mut write, WRITTEN);
             open_or_rebuild(&mut write, CURSOR);
             write.open_table(OUTBOX);
             write.open_table(DRAFTS);
@@ -200,11 +223,24 @@ impl Cache {
 
     pub fn load(&self) -> Loaded {
         let read = self.db.read();
+        let mut cursors: BTreeMap<Host, u64> = read
+            .open_table(CURSOR)
+            .iter()
+            .map(|(host, cursor)| (host.value(), cursor.value()))
+            .collect();
+        // An older build's copy is folded in when the mail is read
+        // ([`chat7_read`]); how far it read stands until then.
+        if read.has_table(CHAT7_LOG.name()) && read.has_table(CHAT7_CURSOR.name()) {
+            cursors.extend(
+                read.open_table(CHAT7_CURSOR)
+                    .iter()
+                    .map(|(host, cursor)| (host.value(), cursor.value())),
+            );
+        }
         Loaded {
-            cursors: read
-                .open_table(CURSOR)
-                .iter()
-                .map(|(host, cursor)| (EndpointId(host.value()), ChatSeq(cursor.value())))
+            cursors: cursors
+                .into_iter()
+                .map(|(host, cursor)| (EndpointId(host), ChatSeq(cursor)))
                 .collect(),
             outbox: read
                 .open_table(OUTBOX)
@@ -240,11 +276,8 @@ impl Cache {
         }
     }
 
-    /// A host's whole log in order.
-    pub fn read_log(&self, host: EndpointId) -> Vec<ChatRecord> {
-        read_log(&self.db, host)
-    }
-
+    /// What the versions in `writes` said that their messages no longer
+    /// show ([`WRITTEN`]).
     pub(crate) fn written_mail(
         &self,
         host: EndpointId,
@@ -254,38 +287,12 @@ impl Cache {
             return HashMap::new();
         }
         self.flush();
-        let log = self.db.read().open_table(LOG);
+        let written = self.db.read().open_table(WRITTEN);
         writes
             .iter()
             .filter_map(|&(message, version)| {
-                let record = |seq: ChatSeq| {
-                    log.get((host.0, seq.0))
-                        .map(|value| value.value().into_owned())
-                };
-                let ChatEvent::Posted {
-                    from,
-                    voice,
-                    content,
-                    ..
-                } = record(message.0)?.event
-                else {
-                    return None;
-                };
-                let words = if version == message.0 {
-                    content
-                } else {
-                    match record(version)?.event {
-                        ChatEvent::Edited {
-                            message: edited,
-                            content,
-                        } if edited == message => content,
-                        _ => return None,
-                    }
-                };
-                Some((
-                    (message, version),
-                    WrittenMail::from_content(from, voice, &words),
-                ))
+                let row = written.get((host.0, message.0.0, version.0))?;
+                Some(((message, version), row.value().into_owned()))
             })
             .collect()
     }
@@ -311,11 +318,14 @@ impl Cache {
         (outbox, drafts)
     }
 
-    pub fn write_records(&self, host: EndpointId, records: Vec<ChatRecord>) {
-        self.send(Write::Records {
-            host: host.0,
-            records,
-        });
+    /// Tells `chat`, `host`'s mail as this client holds it, each of
+    /// `records`, and writes what they changed: each message, fact and
+    /// join a record names, as `chat` holds it after the run, and the words
+    /// of each version a record put out of sight.
+    pub fn fold(&self, host: EndpointId, chat: &mut HostChat, records: &[ChatRecord]) {
+        if let Some(folded) = folded(host.0, chat, records) {
+            self.send(folded);
+        }
     }
 
     pub fn reset(&self, host: EndpointId) {
@@ -398,30 +408,81 @@ fn apply(
     flushed: &mut Vec<mpsc::SyncSender<()>>,
 ) {
     match write {
-        Write::Records { host, records } => {
-            let Some(last) = records.last() else {
-                return;
-            };
-            let through = last.seq.0;
-            let mut log = transaction.open_table(LOG);
-            for record in &records {
-                log.insert((host, record.seq.0), SenValue::borrowed(record));
+        Write::Folded {
+            host,
+            through,
+            mail,
+            facts,
+            joins,
+            written,
+        } => {
+            let mut table = transaction.open_table(MAIL);
+            for mail in &mail {
+                table.insert((host, mail.id.0.0), SenValue::borrowed(mail));
             }
-            drop(log);
+            drop(table);
+            let mut table = transaction.open_table(FACTS);
+            for (id, facts) in &facts {
+                match *facts == Facts::default() {
+                    true => table.remove((host, id.0.0)),
+                    false => table.insert((host, id.0.0), SenValue::borrowed(facts)),
+                };
+            }
+            drop(table);
+            let mut table = transaction.open_table(JOINS);
+            for (agent, joins) in &joins {
+                table.insert((host, *agent), SenValue::borrowed(joins));
+            }
+            drop(table);
+            let mut table = transaction.open_table(WRITTEN);
+            for ((message, version), words) in &written {
+                table.insert((host, message.0.0, version.0), SenValue::borrowed(words));
+            }
+            drop(table);
             let mut cursor = transaction.open_table(CURSOR);
             let held = cursor.get(host).map_or(0, |held| held.value());
-            cursor.insert(host, held.max(through));
+            cursor.insert(host, held.max(through.0));
         }
         Write::Reset(host) => {
-            let mut log = transaction.open_table(LOG);
-            let held: Vec<u64> = log
+            let mut table = transaction.open_table(MAIL);
+            let held: Vec<u64> = table
                 .range((host, 0)..=(host, u64::MAX))
                 .map(|(key, _)| key.value().1)
                 .collect();
-            for seq in held {
-                log.remove((host, seq));
+            for id in held {
+                table.remove((host, id));
             }
-            drop(log);
+            drop(table);
+            let mut table = transaction.open_table(FACTS);
+            let held: Vec<u64> = table
+                .range((host, 0)..=(host, u64::MAX))
+                .map(|(key, _)| key.value().1)
+                .collect();
+            for id in held {
+                table.remove((host, id));
+            }
+            drop(table);
+            let mut table = transaction.open_table(JOINS);
+            let held: Vec<AgentId> = table
+                .range((host, AgentId::MIN)..=(host, AgentId::MAX))
+                .map(|(key, _)| key.value().1)
+                .collect();
+            for agent in held {
+                table.remove((host, agent));
+            }
+            drop(table);
+            let mut table = transaction.open_table(WRITTEN);
+            let held: Vec<(u64, u64)> = table
+                .range((host, 0, 0)..=(host, u64::MAX, u64::MAX))
+                .map(|(key, _)| {
+                    let (_, message, version) = key.value();
+                    (message, version)
+                })
+                .collect();
+            for (message, version) in held {
+                table.remove((host, message, version));
+            }
+            drop(table);
             transaction.open_table(CURSOR).remove(host);
         }
         Write::Outbox(host, Kept::Put(id, outgoing), project) => {
@@ -478,9 +539,145 @@ fn frame_idea_draft(db: &RhoDb) -> Option<IdeaDraft> {
     })
 }
 
+/// Tells `chat`, `host`'s mail, each of `records`, and says what they
+/// changed for the copy to write ([`Cache::fold`]).
+fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Write> {
+    let last = records.last()?;
+    let mut mail = BTreeSet::new();
+    let mut facts = BTreeSet::new();
+    let mut joins = BTreeSet::new();
+    let mut written = Vec::new();
+    for record in records {
+        written.extend(put_away(chat, record));
+        chat.tell(record);
+        match &record.event {
+            ChatEvent::Posted { .. } => {
+                mail.insert(MessageId(record.seq));
+            }
+            ChatEvent::Reparented { message, .. }
+            | ChatEvent::Edited { message, .. }
+            | ChatEvent::Revised { message, .. }
+            | ChatEvent::TakenBack { message, .. }
+            | ChatEvent::Recovered { message, .. }
+            | ChatEvent::Deleted { message } => {
+                mail.insert(*message);
+            }
+            ChatEvent::Project { project, .. }
+            | ChatEvent::Standing { project, .. }
+            | ChatEvent::Retired { project } => {
+                facts.insert(project.0);
+            }
+            ChatEvent::Named { thread, .. } | ChatEvent::Left { thread, .. } => {
+                facts.insert(*thread);
+            }
+            ChatEvent::Joined { thread, agent } => {
+                facts.insert(*thread);
+                joins.insert(*agent);
+            }
+        }
+    }
+    Some(Write::Folded {
+        host,
+        through: last.seq,
+        mail: mail
+            .into_iter()
+            .filter_map(|id| chat.message(id).cloned())
+            .collect(),
+        facts: facts.into_iter().map(|id| (id, chat.facts(id))).collect(),
+        joins: joins
+            .into_iter()
+            .filter_map(|agent| Some((agent, chat.joins_of(agent)?)))
+            .collect(),
+        written,
+    })
+}
+
+/// Each host's mail from an older build's copy, the log itself: folded
+/// once, written as the mail as it stands with how far it was read, and
+/// the log dropped, in one transaction. `None` when there is none.
+/// Temporary, with [`CHAT7_LOG`].
+pub(crate) fn chat7_read(db: &RhoDb) -> Option<HashMap<EndpointId, HostChat>> {
+    let read = db.read();
+    if !read.has_table(CHAT7_LOG.name()) || !read.has_table(CHAT7_CURSOR.name()) {
+        return None;
+    }
+    let log = read.open_table(CHAT7_LOG);
+    let mut chats = HashMap::new();
+    let mut writes = Vec::new();
+    for (host, cursor) in read.open_table(CHAT7_CURSOR).iter() {
+        let host = host.value();
+        let records: Vec<ChatRecord> = log
+            .range((host, 0)..=(host, u64::MAX))
+            .map(|(_, record)| record.value().into_owned())
+            .collect();
+        let mut chat = HostChat::default();
+        writes.push((host, folded(host, &mut chat, &records), cursor.value()));
+        chats.insert(EndpointId(host), chat);
+    }
+    drop((log, read));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("build the mail copy's runtime");
+    runtime.block_on(async {
+        let mut write = db.write().await;
+        for (host, folded, cursor) in writes {
+            apply(&mut write, Write::Reset(host), &mut Vec::new());
+            if let Some(folded) = folded {
+                apply(&mut write, folded, &mut Vec::new());
+            }
+            write.open_table(CURSOR).insert(host, cursor);
+        }
+        write.delete_table(CHAT7_LOG.name());
+        write.delete_table(CHAT7_CURSOR.name());
+        write.commit();
+    });
+    Some(chats)
+}
+
+/// Whether `version` is what `mail` shows now: a write of it reads its
+/// words off the mail.
+fn shows(mail: &Message, version: Option<ChatSeq>) -> bool {
+    match mail.revision {
+        Revision::Original => version.unwrap_or(mail.id.0) == mail.id.0,
+        Revision::Edited { seq, .. } | Revision::Recovered { seq, .. } => version == Some(seq),
+        Revision::TakenBack { .. } | Revision::Deleted => false,
+    }
+}
+
+/// The words of each version `record` puts out of sight, for [`WRITTEN`]:
+/// the version `chat` shows of the mail it revises, when it shows another
+/// or none after, and an old edit's own words, which no version names.
+fn put_away(chat: &HostChat, record: &ChatRecord) -> Vec<((MessageId, ChatSeq), WrittenMail)> {
+    let mut away = Vec::new();
+    let (ChatEvent::Edited { message, .. }
+    | ChatEvent::Revised { message, .. }
+    | ChatEvent::TakenBack { message, .. }
+    | ChatEvent::Recovered { message, .. }
+    | ChatEvent::Deleted { message }) = &record.event
+    else {
+        return away;
+    };
+    let Some(mail) = chat.message(*message).filter(|_| record.seq > chat.head) else {
+        return away;
+    };
+    let mut after = mail.clone();
+    after.apply_revision(record);
+    let (version, _) = mail.version();
+    // A version taken back was put away when it was.
+    if shows(mail, Some(version)) && !shows(&after, Some(version)) {
+        let words = WrittenMail::from_content(mail.from, mail.voice, &mail.content);
+        away.push(((*message, version), words));
+    }
+    if let ChatEvent::Edited { content, .. } = &record.event {
+        let words = WrittenMail::from_content(mail.from, mail.voice, content);
+        away.push(((*message, record.seq), words));
+    }
+    away
+}
+
 /// What each write in `writes` said, and to whom: the words as `log`
 /// holds them now when the write is the message's current version, else
-/// as the copy recorded that version. A write the log no longer has is
+/// as the copy kept that version. A write the copy has no words for is
 /// left out.
 pub fn written_mail(
     log: &HostChat,
@@ -488,19 +685,13 @@ pub fn written_mail(
     endpoint: EndpointId,
     writes: &HashSet<(MessageId, Option<ChatSeq>)>,
 ) -> HashMap<(MessageId, Option<ChatSeq>), WrittenMail> {
-    use rho_agent_types::Revision;
     let mut result = HashMap::new();
     let mut historical = HashSet::new();
     for &(id, version) in writes {
         let Some(mail) = log.message(id) else {
             continue;
         };
-        let current = match mail.revision {
-            Revision::Original => version.unwrap_or(id.0) == id.0,
-            Revision::Edited { seq, .. } | Revision::Recovered { seq, .. } => version == Some(seq),
-            Revision::TakenBack { .. } | Revision::Deleted => false,
-        };
-        if current {
+        if shows(mail, version) {
             result.insert(
                 (id, version),
                 WrittenMail::from_content(mail.from, mail.voice, &mail.content),
@@ -518,13 +709,28 @@ pub fn written_mail(
     result
 }
 
-/// A host's whole log in order, from any thread.
-pub(crate) fn read_log(db: &RhoDb, host: EndpointId) -> Vec<ChatRecord> {
-    db.read()
-        .open_table(LOG)
-        .range((host.0, 0)..=(host.0, u64::MAX))
-        .map(|(_, value)| value.value().into_owned())
-        .collect()
+/// `host`'s mail as the copy in `db` holds it, read through `head`.
+pub(crate) fn read_mail(db: &RhoDb, host: EndpointId, head: ChatSeq) -> HostChat {
+    let read = db.read();
+    let mail = read.open_table(MAIL);
+    let facts = read.open_table(FACTS);
+    let joins = read.open_table(JOINS);
+    HostChat::from_heads(
+        head,
+        mail.range((host.0, 0)..=(host.0, u64::MAX))
+            .map(|(_, mail)| mail.value().into_owned()),
+        facts
+            .range((host.0, 0)..=(host.0, u64::MAX))
+            .map(|(key, facts)| {
+                (
+                    MessageId(ChatSeq(key.value().1)),
+                    facts.value().into_owned(),
+                )
+            }),
+        joins
+            .range((host.0, AgentId::MIN)..=(host.0, AgentId::MAX))
+            .map(|(key, joins)| (key.value().1, joins.value().into_owned())),
+    )
 }
 
 #[cfg(test)]
@@ -532,6 +738,7 @@ mod tests {
     use rho_agent_types::{Address, ChatEvent, ContentPart, UnixMs};
 
     use super::*;
+    use crate::random_log::{Dice, random_log};
 
     fn record(seq: u64) -> ChatRecord {
         ChatRecord {
@@ -553,84 +760,229 @@ mod tests {
     const H1: EndpointId = EndpointId([1; 32]);
     const H2: EndpointId = EndpointId([2; 32]);
 
-    #[test]
-    fn a_writing_step_uses_its_version_even_when_edits_share_a_clock_tick() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = Cache::open_on(rho_db::client::open(dir.path()).unwrap()).unwrap();
-        let id = MessageId(ChatSeq(12));
-        let edit = |seq, message, words: &str| ChatRecord {
-            seq: ChatSeq(seq),
-            at: UnixMs(31),
-            event: ChatEvent::Edited {
-                message,
-                content: vec![ContentPart::Text { text: words.into() }],
-            },
-        };
-        cache.write_records(
-            H1,
-            vec![
-                record(12),
-                record(13),
-                edit(15, id, "first edit"),
-                edit(16, id, "same clock, different words"),
-                edit(17, MessageId(ChatSeq(13)), "different mail"),
-            ],
-        );
-        let reads = HashSet::from([(id, ChatSeq(12)), (id, ChatSeq(15)), (id, ChatSeq(17))]);
-        let found = cache.written_mail(H1, &reads);
-        assert_eq!(found[&(id, ChatSeq(12))].words, "m12");
-        assert_eq!(found[&(id, ChatSeq(15))].words, "first edit");
-        assert!(!found.contains_key(&(id, ChatSeq(17))));
-        assert!(cache.written_mail(H2, &reads).is_empty());
-    }
-
-    #[test]
-    fn refreshing_the_copy_leaves_unsent_mail_and_drafts_in_place() {
+    fn open() -> (tempfile::TempDir, rho_db::RhoDb, Cache) {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
-        let outgoing = Outgoing {
-            at: UnixMs(3),
-            parent: Some(MessageId(ChatSeq(2))),
-            failed_start: None,
-            settles: None,
-            content: vec![ContentPart::Text {
-                text: "unsent".into(),
-            }],
-            delivery: crate::outbox::Delivery::Idea,
-            runtime: None,
-            mode: None,
-            state: crate::outbox::OutgoingState::Queued,
+        let cache = Cache::open_on(db.clone()).unwrap();
+        (dir, db, cache)
+    }
+
+    fn text(words: &str) -> Vec<ContentPart> {
+        vec![ContentPart::Text { text: words.into() }]
+    }
+
+    fn agent(n: u64) -> AgentId {
+        AgentId::from_counter(n, &rho_agent_types::AgentIdDomain(0)).unwrap()
+    }
+
+    /// A writing step reads the words of the version it names: off the
+    /// mail while it shows them, and from the copy once a revision, a
+    /// take-back or a deletion put them away. An old edit's step reads
+    /// the edit's own words, even when edits share a clock tick.
+    #[test]
+    fn a_writing_step_reads_the_words_of_its_version() {
+        let (_dir, _db, cache) = open();
+        let id = |seq| MessageId(ChatSeq(seq));
+        let at = |seq, event| ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(31),
+            event,
         };
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let mut write = db.write().await;
-                write
-                    .open_table(TableDefinition::<(Host, u64), Sen<ChatRecord>>::new(
-                        "mail6_log",
-                    ))
-                    .insert((H1.0, 2), SenValue::borrowed(&record(2)));
-                write
-                    .open_table(TableDefinition::<Host, u64>::new("mail6_cursor"))
-                    .insert(H1.0, 2);
-                write
-                    .open_table(OUTBOX)
-                    .insert((H1.0, 17), SenValue::borrowed(&outgoing));
-                write
-                    .open_table(DRAFTS)
-                    .insert((H2.0, 8), "keep this draft");
-                write.commit();
-            });
-        let cache = Cache::open_on(db).unwrap();
-        let loaded = cache.load();
-        assert!(loaded.cursors.is_empty(), "the host log must replay");
-        assert!(cache.read_log(H1).is_empty());
-        assert_eq!(loaded.outbox, [(H1, 17, outgoing)]);
-        assert_eq!(
-            loaded.drafts,
-            [(H2, Some(MessageId(ChatSeq(8))), "keep this draft".into())]
+        let mut chat = HostChat::default();
+        cache.fold(
+            H1,
+            &mut chat,
+            &[
+                record(12),
+                record(13),
+                at(
+                    15,
+                    ChatEvent::Edited {
+                        message: id(12),
+                        content: text("first edit"),
+                    },
+                ),
+                at(
+                    16,
+                    ChatEvent::Edited {
+                        message: id(12),
+                        content: text("same clock, different words"),
+                    },
+                ),
+                at(
+                    17,
+                    ChatEvent::Edited {
+                        message: id(13),
+                        content: text("different mail"),
+                    },
+                ),
+                // 13 is revised twice, then taken back; 1 is posted and
+                // deleted.
+                at(
+                    18,
+                    ChatEvent::Revised {
+                        message: id(13),
+                        author: agent(1),
+                        content: text("revised once"),
+                    },
+                ),
+                at(
+                    19,
+                    ChatEvent::Revised {
+                        message: id(13),
+                        author: agent(1),
+                        content: text("revised twice"),
+                    },
+                ),
+                at(
+                    20,
+                    ChatEvent::TakenBack {
+                        message: id(13),
+                        version: ChatSeq(19),
+                        author: agent(1),
+                    },
+                ),
+                record(21),
+                at(22, ChatEvent::Deleted { message: id(21) }),
+                // Deleted again: the words it had are not lost.
+                at(23, ChatEvent::Deleted { message: id(21) }),
+            ],
         );
+        let writes = HashSet::from([
+            (id(12), None),
+            (id(12), Some(ChatSeq(12))),
+            (id(12), Some(ChatSeq(15))),
+            (id(12), Some(ChatSeq(17))),
+            (id(13), Some(ChatSeq(13))),
+            (id(13), Some(ChatSeq(17))),
+            (id(13), Some(ChatSeq(18))),
+            (id(13), Some(ChatSeq(19))),
+            (id(21), Some(ChatSeq(21))),
+            (id(21), None),
+        ]);
+        let found = written_mail(&chat, &cache, H1, &writes);
+        let words = |message, version: Option<u64>| {
+            found
+                .get(&(id(message), version.map(ChatSeq)))
+                .map(|written| written.words.as_str())
+        };
+        assert_eq!(
+            words(12, None),
+            None,
+            "a step of an edited mail names its version"
+        );
+        assert_eq!(words(12, Some(12)), Some("same clock, different words"));
+        assert_eq!(words(12, Some(15)), Some("first edit"));
+        assert_eq!(words(12, Some(17)), None, "another mail's edit");
+        assert_eq!(words(13, Some(13)), Some("different mail"));
+        assert_eq!(words(13, Some(17)), Some("different mail"));
+        assert_eq!(words(13, Some(18)), Some("revised once"));
+        assert_eq!(words(13, Some(19)), Some("revised twice"));
+        assert_eq!(words(21, Some(21)), Some("m21"));
+        assert_eq!(words(21, None), None, "a step that names no version");
+        assert!(written_mail(&HostChat::default(), &cache, H2, &writes).is_empty());
+    }
+
+    /// An older build's copy, the log itself, is folded once into the
+    /// mail as it stands when the mail is read: the forest and how far it
+    /// was read are what the log folds to, nothing is read from a host
+    /// again, and unsent mail and drafts stay where they are.
+    #[test]
+    fn an_older_copy_of_the_log_opens_as_the_forest_it_folds_to() {
+        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+        for round in 0..10 {
+            let length = 20 + dice.roll(140);
+            let log = random_log(&mut dice, length);
+            let dir = tempfile::tempdir().unwrap();
+            let db = rho_db::client::open(dir.path()).unwrap();
+            let outgoing = Outgoing {
+                at: UnixMs(3),
+                parent: Some(MessageId(ChatSeq(2))),
+                failed_start: None,
+                settles: None,
+                content: text("unsent"),
+                delivery: crate::outbox::Delivery::Idea,
+                runtime: None,
+                mode: None,
+                state: crate::outbox::OutgoingState::Queued,
+            };
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut write = db.write().await;
+                    let mut chat7 = write.open_table(CHAT7_LOG);
+                    for record in &log {
+                        chat7.insert((H1.0, record.seq.0), SenValue::borrowed(record));
+                    }
+                    chat7.insert((H2.0, 2), SenValue::borrowed(&record(2)));
+                    drop(chat7);
+                    let mut cursor = write.open_table(CHAT7_CURSOR);
+                    cursor.insert(H1.0, length);
+                    cursor.insert(H2.0, 2);
+                    drop(cursor);
+                    write
+                        .open_table(OUTBOX)
+                        .insert((H1.0, 17), SenValue::borrowed(&outgoing));
+                    write
+                        .open_table(DRAFTS)
+                        .insert((H2.0, 8), "keep this draft");
+                    write.commit();
+                });
+            let cache = Cache::open_on(db.clone()).unwrap();
+            let mut loaded = cache.load();
+            loaded.cursors.sort();
+            assert_eq!(
+                loaded.cursors,
+                [(H1, ChatSeq(length)), (H2, ChatSeq(2))],
+                "round {round}: hosts attach from where the log was read"
+            );
+            let (replayed, versions) = replayed(&log);
+            let chats = chat7_read(&db).unwrap();
+            assert_eq!(
+                chats[&H1].clone().untouched(),
+                replayed.clone().untouched(),
+                "round {round}"
+            );
+            let mut cursors = cache.load().cursors;
+            cursors.sort();
+            assert_eq!(cursors, loaded.cursors, "round {round}");
+            assert!(chat7_read(&db).is_none(), "folded once");
+            assert!(!db.read().has_table(CHAT7_LOG.name()));
+            assert!(!db.read().has_table(CHAT7_CURSOR.name()));
+            assert_eq!(loaded.outbox, [(H1, 17, outgoing)]);
+            assert_eq!(
+                loaded.drafts,
+                [(H2, Some(MessageId(ChatSeq(8))), "keep this draft".into())]
+            );
+            let read = read_mail(&db, H1, ChatSeq(length));
+            assert_eq!(
+                read.clone().untouched(),
+                replayed.untouched(),
+                "round {round}"
+            );
+            let found = written_mail(&read, &cache, H1, &steps(&versions));
+            for ((message, version), words) in &versions {
+                assert_eq!(
+                    found.get(&(*message, Some(*version))),
+                    Some(words),
+                    "round {round}: {message:?} at {version:?}"
+                );
+            }
+            let other = read_mail(&db, H2, ChatSeq(2));
+            assert_eq!(
+                other.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>(),
+                [2]
+            );
+            drop(cache);
+            // Opened again: there is nothing to fold.
+            let cache = Cache::open_on(db.clone()).unwrap();
+            assert_eq!(cache.load().cursors.len(), 2);
+            assert_eq!(
+                read_mail(&db, H1, ChatSeq(length)).untouched(),
+                read.untouched()
+            );
+        }
     }
 
     /// The idea draft the frame kept moves into the copy once, as written.
@@ -685,16 +1037,17 @@ mod tests {
         }
     }
 
-    /// The log, cursor, outbox and drafts come back as written; a reset
-    /// drops one host's log and cursor and leaves the other's.
+    /// The mail, cursor, outbox and drafts come back as written; a reset
+    /// drops one host's mail and cursor and leaves the other's.
     #[test]
     fn the_copy_reads_back_what_was_written() {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let cache = Cache::open_on(db.clone()).unwrap();
-        cache.write_records(H1, vec![record(1), record(2)]);
-        cache.write_records(H2, vec![record(1)]);
-        cache.write_records(H1, vec![record(3)]);
+        let (mut one, mut two) = (HostChat::default(), HostChat::default());
+        cache.fold(H1, &mut one, &[record(1), record(2)]);
+        cache.fold(H2, &mut two, &[record(1)]);
+        cache.fold(H1, &mut one, &[record(3)]);
         let outgoing = Outgoing {
             at: UnixMs(5),
             parent: Some(MessageId(ChatSeq(2))),
@@ -753,24 +1106,99 @@ mod tests {
             (vec![(7, outgoing)], vec![(None, "a root".to_owned())])
         );
         assert_eq!(cache.load_host(H2), (Vec::new(), Vec::new()));
-        assert_eq!(
-            cache
-                .read_log(H1)
-                .iter()
-                .map(|record| record.seq.0)
-                .collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
+        let ids = |chat: HostChat| chat.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>();
+        assert_eq!(ids(read_mail(&db, H1, ChatSeq(3))), [1, 2, 3]);
 
         cache.reset(H1);
         cache.flush();
-        assert!(cache.read_log(H1).is_empty());
+        assert!(ids(read_mail(&db, H1, ChatSeq(3))).is_empty());
         assert_eq!(cache.load().cursors, [(H2, ChatSeq(1))]);
-        assert_eq!(cache.read_log(H2).len(), 1);
+        assert_eq!(ids(read_mail(&db, H2, ChatSeq(1))), [1]);
         drop(cache);
         // Opened again on the same file: the tables are the same shape, so
         // nothing is dropped.
-        let cache = Cache::open_on(db).unwrap();
-        assert_eq!(cache.read_log(H2).len(), 1);
+        let _cache = Cache::open_on(db.clone()).unwrap();
+        assert_eq!(ids(read_mail(&db, H2, ChatSeq(1))), [1]);
+    }
+    /// The mail the copy kept, read back without the log, is the forest
+    /// the log folds to, however the log came in runs and whatever was in
+    /// it; and a writing step finds the words of every version it could
+    /// name, as they were when it was the newest.
+    #[test]
+    fn the_mail_read_back_is_what_the_log_folds_to() {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+        for round in 0..60 {
+            let length = 20 + dice.roll(140);
+            let log = random_log(&mut dice, length);
+            let (_dir, db, cache) = open();
+            let mut kept = HostChat::default();
+            let mut at = 0;
+            while at < log.len() {
+                let run = (1 + dice.roll(12) as usize).min(log.len() - at);
+                cache.fold(H1, &mut kept, &log[at..at + run]);
+                at += run;
+            }
+            let (replayed, versions) = replayed(&log);
+            cache.flush();
+            let head = cache.load().cursors[0].1;
+            assert_eq!(head, ChatSeq(log.len() as u64), "round {round}");
+            let read = read_mail(&db, H1, head);
+            assert_eq!(
+                read.clone().untouched(),
+                replayed.clone().untouched(),
+                "round {round}"
+            );
+            assert_eq!(
+                kept.untouched(),
+                replayed.clone().untouched(),
+                "round {round}"
+            );
+            let found = written_mail(&read, &cache, H1, &steps(&versions));
+            for ((message, version), words) in &versions {
+                assert_eq!(
+                    found.get(&(*message, Some(*version))),
+                    Some(words),
+                    "round {round}: {message:?} at {version:?}"
+                );
+            }
+        }
+    }
+
+    /// `log` folded, and every version each message showed on the way,
+    /// with its words then, and each old edit's own words.
+    fn replayed(log: &[ChatRecord]) -> (HostChat, HashMap<(MessageId, ChatSeq), WrittenMail>) {
+        let mut chat = HostChat::default();
+        let mut versions = HashMap::new();
+        for record in log {
+            chat.tell(record);
+            if let ChatEvent::Edited { message, content } = &record.event
+                && let Some(mail) = chat.message(*message)
+            {
+                versions.insert(
+                    (*message, record.seq),
+                    WrittenMail::from_content(mail.from, mail.voice, content),
+                );
+            }
+            for mail in chat.messages() {
+                let (version, _) = mail.version();
+                if shows(mail, Some(version)) {
+                    versions.insert(
+                        (mail.id, version),
+                        WrittenMail::from_content(mail.from, mail.voice, &mail.content),
+                    );
+                }
+            }
+        }
+        (chat, versions)
+    }
+
+    /// A writing step for each version in `versions`.
+    fn steps(
+        versions: &HashMap<(MessageId, ChatSeq), WrittenMail>,
+    ) -> HashSet<(MessageId, Option<ChatSeq>)> {
+        versions
+            .keys()
+            .map(|&(message, version)| (message, Some(version)))
+            .collect()
     }
 }

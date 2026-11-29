@@ -491,6 +491,7 @@ impl<Rend: ShellRenderer> View<Rend> {
         let resolved = observer.map(|_| Instant::now());
 
         let mut inner = self.doc.inner_mut();
+        let resolve = inner.take_resolve_timing();
 
         // Unregister resources (e.g. textures) from dropped custom widget nodes
         #[cfg(feature = "custom-widget")]
@@ -512,7 +513,8 @@ impl<Rend: ShellRenderer> View<Rend> {
             inner.clear_changes();
         }
 
-        if !is_blocked && is_visible {
+        let painted = !is_blocked && is_visible;
+        if painted {
             self.renderer.paint(PaintDoc {
                 doc: &mut inner,
                 scale,
@@ -530,12 +532,14 @@ impl<Rend: ShellRenderer> View<Rend> {
                 requested: self.frame_requested.take(),
                 start,
                 resolved,
+                resolve,
                 end: Instant::now(),
-                painted: !is_blocked && is_visible,
+                painted,
+                paint: painted.then(|| self.renderer.paint_timing()).flatten(),
             });
         }
 
-        if !is_blocked && is_visible && is_animating {
+        if painted && is_animating {
             self.request_redraw();
             // The animation asks for its next frame itself; nothing waits on it.
             self.frame_requested.set(None);

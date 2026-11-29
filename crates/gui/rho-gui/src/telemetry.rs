@@ -416,9 +416,33 @@ struct FrameRecord {
     latency_ms: Option<f64>,
     /// Styles and layout.
     resolve_ms: f64,
+    /// Of `resolve_ms`, restyling.
+    style_ms: f64,
+    /// Of `resolve_ms`, box construction and layout.
+    layout_ms: f64,
     paint_ms: f64,
+    /// Of `paint_ms`, by stage, from a renderer that measures it.
+    paint: Option<PaintRecord>,
     /// A hidden window, or a document waiting on a resource, only resolves.
     painted: bool,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct PaintRecord {
+    record_ms: f64,
+    raster_ms: f64,
+    /// None when the frame changed nothing, so nothing was presented.
+    shown: Option<ShownRecord>,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct ShownRecord {
+    /// Waiting for a buffer, which the compositor may hold.
+    buffer_ms: f64,
+    copy_ms: f64,
+    present_ms: f64,
+    damage_rects: u32,
+    damage_pixels: u64,
 }
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -465,7 +489,20 @@ fn frame_record(frame: &FrameTiming, started: Instant) -> FrameRecord {
             .requested
             .map(|requested| ms(frame.end.saturating_duration_since(requested))),
         resolve_ms: ms(frame.resolved.saturating_duration_since(frame.start)),
+        style_ms: ms(frame.resolve.style),
+        layout_ms: ms(frame.resolve.layout),
         paint_ms: ms(frame.end.saturating_duration_since(frame.resolved)),
+        paint: frame.paint.map(|paint| PaintRecord {
+            record_ms: ms(paint.record),
+            raster_ms: ms(paint.raster),
+            shown: paint.shown.map(|shown| ShownRecord {
+                buffer_ms: ms(shown.buffer),
+                copy_ms: ms(shown.copy),
+                present_ms: ms(shown.present),
+                damage_rects: shown.damage_rects,
+                damage_pixels: shown.damage_pixels,
+            }),
+        }),
         painted: frame.painted,
     }
 }
@@ -489,7 +526,14 @@ struct FrameProfile {
     over_16ms: usize,
     latency_ms: Distribution,
     resolve_ms: Distribution,
+    style_ms: Distribution,
+    layout_ms: Distribution,
     paint_ms: Distribution,
+    /// Of the painted frames that measured it.
+    raster_ms: Distribution,
+    /// Of the frames presented.
+    buffer_ms: Distribution,
+    present_ms: Distribution,
     frames: Vec<FrameRecord>,
 }
 
@@ -514,9 +558,24 @@ fn frame_profile(frames: &[FrameTiming], started: Instant) -> FrameProfile {
             .count(),
         latency_ms: distribution(records.iter().filter_map(|frame| frame.latency_ms)),
         resolve_ms: distribution(records.iter().map(|frame| frame.resolve_ms)),
+        style_ms: distribution(records.iter().map(|frame| frame.style_ms)),
+        layout_ms: distribution(records.iter().map(|frame| frame.layout_ms)),
         paint_ms: distribution(records.iter().map(|frame| frame.paint_ms)),
+        raster_ms: distribution(
+            records
+                .iter()
+                .filter_map(|frame| Some(frame.paint.as_ref()?.raster_ms)),
+        ),
+        buffer_ms: distribution(shown_frames(&records).map(|shown| shown.buffer_ms)),
+        present_ms: distribution(shown_frames(&records).map(|shown| shown.present_ms)),
         frames: records,
     }
+}
+
+fn shown_frames(records: &[FrameRecord]) -> impl Iterator<Item = &ShownRecord> {
+    records
+        .iter()
+        .filter_map(|frame| frame.paint.as_ref()?.shown.as_ref())
 }
 
 fn distribution(values: impl Iterator<Item = f64>) -> Distribution {
@@ -553,6 +612,21 @@ fn spans(frames: &[FrameTiming], work: &[WorkTiming], tid: u64) -> Vec<rho_profi
         spans.push(span(GuiSpanKind::Resolve, frame.start, frame.resolved));
         if frame.painted {
             spans.push(span(GuiSpanKind::Paint, frame.resolved, frame.end));
+        }
+        // A paint's stages run one after another from its start.
+        if let Some(paint) = frame.paint {
+            let mut at = frame.resolved;
+            let mut stage = |kind, took| {
+                spans.push(span(kind, at, at + took));
+                at += took;
+            };
+            stage(GuiSpanKind::Record, paint.record);
+            stage(GuiSpanKind::Raster, paint.raster);
+            if let Some(shown) = paint.shown {
+                stage(GuiSpanKind::Buffer, shown.buffer);
+                stage(GuiSpanKind::Copy, shown.copy);
+                stage(GuiSpanKind::Present, shown.present);
+            }
         }
     }
     for work in work {
@@ -651,6 +725,8 @@ fn upload(frame: Frame) {
 
 #[cfg(test)]
 mod tests {
+    use blitz_shell::timing::{PaintTiming, ResolveTiming, ShownTiming};
+
     use super::*;
 
     fn at(start: Instant, ms: u64) -> Instant {
@@ -664,8 +740,13 @@ mod tests {
             requested: Some(at(t, 100)),
             start: at(t, 104),
             resolved: at(t, 110),
+            resolve: ResolveTiming {
+                style: Duration::from_millis(2),
+                layout: Duration::from_millis(3),
+            },
             end: at(t, 113),
             painted: true,
+            paint: None,
         };
         assert_eq!(
             frame_record(&frame, t),
@@ -673,9 +754,80 @@ mod tests {
                 at_ms: 104.0,
                 latency_ms: Some(13.0),
                 resolve_ms: 6.0,
+                style_ms: 2.0,
+                layout_ms: 3.0,
                 paint_ms: 3.0,
                 painted: true,
+                paint: None,
             }
+        );
+    }
+
+    /// A paint's stages follow one another from its start; a frame that
+    /// changed nothing was drawn but has no stages of showing.
+    #[test]
+    fn a_paint_reads_as_its_stages_one_after_another() {
+        let t = Instant::now();
+        let paint = |shown| FrameTiming {
+            requested: None,
+            start: at(t, 10),
+            resolved: at(t, 12),
+            resolve: ResolveTiming::default(),
+            end: at(t, 30),
+            painted: true,
+            paint: Some(PaintTiming {
+                record: Duration::from_millis(1),
+                raster: Duration::from_millis(4),
+                shown,
+            }),
+        };
+        let shown = ShownTiming {
+            buffer: Duration::from_millis(6),
+            copy: Duration::from_millis(2),
+            present: Duration::from_millis(3),
+            damage_rects: 2,
+            damage_pixels: 5000,
+        };
+        let stages = |frame| -> Vec<_> {
+            spans(&[frame], &[], 9)
+                .into_iter()
+                .filter(|span| {
+                    !matches!(
+                        span.kind,
+                        rho_profiling::GuiSpanKind::Resolve | rho_profiling::GuiSpanKind::Paint
+                    )
+                })
+                .map(|span| (span.kind, ms(span.start - t), ms(span.end - span.start)))
+                .collect()
+        };
+        use rho_profiling::GuiSpanKind::*;
+        assert_eq!(
+            stages(paint(Some(shown))),
+            [
+                (Record, 12.0, 1.0),
+                (Raster, 13.0, 4.0),
+                (Buffer, 17.0, 6.0),
+                (Copy, 23.0, 2.0),
+                (Present, 25.0, 3.0),
+            ]
+        );
+        assert_eq!(
+            stages(paint(None)),
+            [(Record, 12.0, 1.0), (Raster, 13.0, 4.0)]
+        );
+        assert_eq!(
+            frame_record(&paint(Some(shown)), t).paint,
+            Some(PaintRecord {
+                record_ms: 1.0,
+                raster_ms: 4.0,
+                shown: Some(ShownRecord {
+                    buffer_ms: 6.0,
+                    copy_ms: 2.0,
+                    present_ms: 3.0,
+                    damage_rects: 2,
+                    damage_pixels: 5000,
+                }),
+            })
         );
     }
 
@@ -687,15 +839,19 @@ mod tests {
                 requested: None,
                 start: at(t, 10),
                 resolved: at(t, 12),
+                resolve: ResolveTiming::default(),
                 end: at(t, 15),
                 painted: true,
+                paint: None,
             },
             FrameTiming {
                 requested: Some(at(t, 20)),
                 start: at(t, 30),
                 resolved: at(t, 31),
+                resolve: ResolveTiming::default(),
                 end: at(t, 31),
                 painted: false,
+                paint: None,
             },
         ];
         let work = [
@@ -748,8 +904,10 @@ mod tests {
                 requested: None,
                 start: at(t, n),
                 resolved: at(t, n),
+                resolve: ResolveTiming::default(),
                 end: at(t, n),
                 painted: true,
+                paint: None,
             });
         }
         assert_eq!(record.frames.len(), KEPT_FRAMES);
@@ -869,8 +1027,10 @@ mod tests {
             requested: Some(t),
             start: at(t, 1),
             resolved: at(t, 3),
+            resolve: ResolveTiming::default(),
             end: at(t, 7),
             painted: true,
+            paint: None,
         });
         Observer.work(&WorkTiming {
             kind: WorkKind::Poll,

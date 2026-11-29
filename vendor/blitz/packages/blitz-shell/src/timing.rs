@@ -4,6 +4,8 @@
 
 use std::sync::OnceLock;
 
+pub use anyrender::{PaintTiming, ShownTiming};
+pub use blitz_dom::ResolveTiming;
 use web_time::Instant;
 
 /// One frame: from what asked for it, through resolving the document
@@ -17,12 +19,17 @@ pub struct FrameTiming {
     pub requested: Option<Instant>,
     pub start: Instant,
     pub resolved: Instant,
+    /// What resolving took by stage, between `start` and `resolved`.
+    pub resolve: ResolveTiming,
     /// When painting returned: the scene is built and handed to the
     /// renderer, which for a GPU is submitted, not yet on screen.
     pub end: Instant,
     /// Whether it was painted: a hidden window, or a document waiting on a
     /// stylesheet or font, only resolves.
     pub painted: bool,
+    /// What painting took by stage, between `resolved` and `end`, from a
+    /// renderer that measures it.
+    pub paint: Option<PaintTiming>,
 }
 
 /// Work the shell does on its thread between frames.

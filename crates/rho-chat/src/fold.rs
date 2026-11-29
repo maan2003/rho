@@ -2,8 +2,9 @@
 //! what each thread is named, and who is a member of what.
 //!
 //! The fold is told each record once, oldest first, and answers what the
-//! record changed ([`Told`]) so a screen refreshes only that. It is the
-//! same fold whether the records come from the disk copy or the host.
+//! record changed ([`Told`]) so a screen refreshes only that. A client
+//! that starts reads the forest from its copy instead of the records
+//! ([`crate::cache`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
@@ -12,6 +13,7 @@ use rho_agent_types::{
     Address, AgentId, ChatEvent, ChatRecord, ChatSeq, Message, MessageId, ProjectConfig, ProjectId,
     Revision, ThreadWork, UnixMs, Voice, one_line,
 };
+use senax_encoder::{Decode, Encode};
 
 /// Whether a message's words count towards its thread's status: not
 /// deleted or taken back.
@@ -54,6 +56,28 @@ pub struct Thread {
     pub members: Vec<AgentId>,
 }
 
+/// What the log says of a message beyond its words, kept beside it in
+/// the client's copy ([`crate::cache`]): what names it, whether it is a
+/// project, and who is a member of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Facts {
+    pub name: Option<String>,
+    pub project: Option<ProjectConfig>,
+    pub standing: Option<AgentId>,
+    pub retired: bool,
+    /// What each agent last said about it: joined or left.
+    pub members: Vec<(AgentId, bool)>,
+}
+
+/// The threads an agent joined, for the client's copy.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Joins {
+    /// The first it joined, where a stop it did not choose draws the user.
+    pub first: MessageId,
+    /// Each thread it joined, the latest join last.
+    pub joined: Vec<MessageId>,
+}
+
 /// One host's forest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostChat {
@@ -87,20 +111,121 @@ pub struct HostChat {
     /// What each thread's mail says of it ([`Self::thread_activity`]),
     /// kept as each record changes it.
     activity: HashMap<MessageId, Activity>,
+    /// What the mail right under each thread asks of the user
+    /// ([`Self::asks`]), kept the same way.
+    asks: HashMap<MessageId, Asks>,
 }
 
 /// The mail of a thread that says its status: itself and what hangs right
-/// under it, as [`HostChat::reading_order`] reads them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// under it, as [`HostChat::reading_order`] reads them. Each message's
+/// part is kept, so one that goes leaves the next newest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Activity {
-    /// The project's newest words to the user, by the version shown.
-    latest: Option<MessageId>,
-    /// The user's last words, in reading order.
-    latest_user: Option<MessageId>,
-    /// When the project last wrote to the user.
-    project_at: Option<UnixMs>,
-    /// The newest flash, by when it was first posted.
-    flash: Option<MessageId>,
+    /// The project's words to the user, by the version shown.
+    said: BTreeSet<(ChatSeq, MessageId)>,
+    /// The same, by when each version was written.
+    written: BTreeSet<(UnixMs, MessageId)>,
+    /// The user's words, by where they read: the thread's own first, then
+    /// what hangs under it.
+    user: BTreeSet<(bool, MessageId)>,
+    /// The flashes, by when each was first posted.
+    flashes: BTreeSet<MessageId>,
+}
+
+/// What the mail right under a thread asks of the user, for the thread's
+/// card ([`crate::cards`]), kept as each record changes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asks {
+    /// Each message that pings the user ([`Message::pings_user`]).
+    pub(crate) pings: BTreeSet<MessageId>,
+    /// The same, by the version each shows.
+    pub(crate) versions: BTreeSet<(ChatSeq, MessageId)>,
+    /// Those of them that show another version than their post.
+    pub(crate) revised: BTreeSet<MessageId>,
+    /// The user's posts, whatever became of them.
+    pub(crate) user: BTreeSet<MessageId>,
+    /// How far each of those read the thread ([`replied_through`]).
+    pub(crate) replied: BTreeSet<(ChatSeq, MessageId)>,
+}
+
+impl Asks {
+    fn count(&mut self, id: MessageId, part: Part, add: bool) {
+        if let Some(version) = part.ping {
+            put(&mut self.pings, id, add);
+            put(&mut self.versions, (version, id), add);
+            if version != id.0 {
+                put(&mut self.revised, id, add);
+            }
+        }
+        if let Some(replied) = part.user_post {
+            put(&mut self.user, id, add);
+            if let Some(replied) = replied {
+                put(&mut self.replied, (replied, id), add);
+            }
+        }
+    }
+}
+
+/// How far a user's post read its thread. A reply records it. An older
+/// post that does not, addressed or not, was written with everything
+/// before it in view.
+pub(crate) fn replied_through(post: &Message) -> Option<ChatSeq> {
+    match post.thread_reply {
+        Some(reply) => reply.settles.map(|seen| seen.version),
+        None => Some(post.id.0),
+    }
+}
+
+/// Adds `item` to `set`, or takes it away.
+fn put<T: Ord>(set: &mut BTreeSet<T>, item: T, add: bool) {
+    match add {
+        true => set.insert(item),
+        false => set.remove(&item),
+    };
+}
+
+/// What one message adds to a thread's [`Activity`] and [`Asks`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Part {
+    said: Option<(ChatSeq, UnixMs)>,
+    user: bool,
+    flash: bool,
+    /// The version it shows, when it pings the user.
+    ping: Option<ChatSeq>,
+    /// How far it read the thread, when the user posted it.
+    user_post: Option<Option<ChatSeq>>,
+}
+
+impl Part {
+    fn of(mail: &Message) -> Self {
+        let counted = counts(mail);
+        Part {
+            // The project's words: a message or a flash, never one agent's
+            // words to another.
+            said: (counted && mail.from != Address::User && mail.to_user()).then(|| mail.version()),
+            user: counted && mail.from == Address::User,
+            flash: mail.flash_deadline().is_some(),
+            ping: mail.pings_user().then(|| mail.version().0),
+            user_post: (mail.from == Address::User).then(|| replied_through(mail)),
+        }
+    }
+}
+
+impl Activity {
+    /// Adds `part`, `id`'s, or takes it away; `under` when `id` hangs
+    /// under the thread rather than being it.
+    fn count(&mut self, id: MessageId, under: bool, part: Part, add: bool) {
+        if let Some((version, at)) = part.said {
+            put(&mut self.said, (version, id), add);
+            put(&mut self.written, (at, id), add);
+        }
+        if part.user {
+            put(&mut self.user, (under, id), add);
+        }
+        if part.flash {
+            put(&mut self.flashes, id, add);
+        }
+    }
 }
 
 impl HostChat {
@@ -119,11 +244,7 @@ impl HostChat {
                 self.messages.insert(id, message);
                 self.refresh_text_tree(id, true);
                 self.touch(id, record.seq);
-                self.rescan_activity(id);
-                if let Some(parent) = parent {
-                    // The newest child: last in its parent's reading order.
-                    self.fold_in_activity(*parent, id, true);
-                }
+                self.count_activity(id, true);
                 Told::Posted {
                     message: id,
                     thread: self.thread_of(id),
@@ -136,8 +257,12 @@ impl HostChat {
                 if from == *parent || self.is_above_or_self(*message, *parent) {
                     return Told::Nothing;
                 }
+                self.count_activity(*message, false);
                 if let Some(siblings) = self.children.get_mut(&from) {
                     siblings.retain(|sibling| sibling != message);
+                    if siblings.is_empty() {
+                        self.children.remove(&from);
+                    }
                 }
                 if let Some(from) = from {
                     self.touch(from, record.seq);
@@ -146,13 +271,8 @@ impl HostChat {
                 let slot = siblings.partition_point(|id| id < message);
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
+                self.count_activity(*message, true);
                 self.refresh_text_tree(*message, false);
-                if let Some(from) = from {
-                    self.rescan_activity(from);
-                }
-                if let Some(parent) = parent {
-                    self.rescan_activity(*parent);
-                }
                 // Each message under it is somewhere else now too.
                 let mut moved = vec![*message];
                 while let Some(id) = moved.pop() {
@@ -210,21 +330,13 @@ impl HostChat {
             | ChatEvent::Recovered { message, .. }
             | ChatEvent::Deleted { message } => {
                 let was_agent_only = self.agent_only(*message);
-                let Some(mail) = self.messages.get_mut(message) else {
+                if !self.messages.contains_key(message) {
                     return Told::Nothing;
-                };
-                let was = (counts(mail), mail.from);
-                mail.apply_revision(record);
-                // Words edited only show newer: folded in. Mail that comes or
-                // goes, or changes hands, is read again where it is.
-                let same = was == (counts(mail), mail.from);
-                let parent = mail.parent;
-                for thread in std::iter::once(*message).chain(parent) {
-                    match same {
-                        true => self.fold_in_activity(thread, *message, false),
-                        false => self.rescan_activity(thread),
-                    }
                 }
+                self.count_activity(*message, false);
+                let mail = self.messages.get_mut(message).expect("checked");
+                mail.apply_revision(record);
+                self.count_activity(*message, true);
                 if was_agent_only != self.agent_only(*message) && self.root_of(*message) == *message
                 {
                     self.refresh_text_tree(*message, true);
@@ -317,74 +429,155 @@ impl HostChat {
         self.work = work.into_iter().collect();
     }
 
+    /// The forest the client's copy kept ([`crate::cache`]), read through
+    /// `head`: every message as it stands, the facts of each message that
+    /// has any, and each agent's joins. What the fold keeps beside them is
+    /// made from them, so it is the forest the log they came from folds to.
+    pub(crate) fn from_heads(
+        head: ChatSeq,
+        mail: impl IntoIterator<Item = Message>,
+        facts: impl IntoIterator<Item = (MessageId, Facts)>,
+        joins: impl IntoIterator<Item = (AgentId, Joins)>,
+    ) -> Self {
+        let mut chat = HostChat {
+            head,
+            messages: mail.into_iter().map(|mail| (mail.id, mail)).collect(),
+            ..HostChat::default()
+        };
+        // In order of their ids, which is the order each parent keeps.
+        for (id, mail) in &chat.messages {
+            chat.children.entry(mail.parent).or_default().push(*id);
+        }
+        for (id, facts) in facts {
+            let Facts {
+                name,
+                project,
+                standing,
+                retired,
+                members,
+            } = facts;
+            if let Some(name) = name {
+                chat.names.insert(id, name);
+            }
+            if let Some(project) = project {
+                chat.projects.insert(id, project);
+            }
+            if let Some(standing) = standing {
+                chat.standing.insert(id, standing);
+            }
+            if retired {
+                chat.retired.insert(id);
+            }
+            for (agent, joined) in members {
+                chat.members.insert((id, agent), joined);
+            }
+        }
+        for (agent, Joins { first, joined }) in joins {
+            chat.first_joined.insert(agent, first);
+            chat.joins.insert(agent, joined);
+        }
+        let ids: Vec<MessageId> = chat.messages.keys().copied().collect();
+        for id in ids {
+            chat.refresh_text(id, false);
+            chat.count_activity(id, true);
+            chat.touched.insert(id, head);
+            chat.by_touch.insert((head, id));
+        }
+        chat
+    }
+
+    /// The forest as it reads, whatever touched it when: what a forest
+    /// read from the copy is to equal.
+    #[cfg(test)]
+    pub(crate) fn untouched(mut self) -> Self {
+        self.touched.clear();
+        self.by_touch.clear();
+        self
+    }
+
+    /// What the log says of `id` beyond its words ([`Facts`]).
+    pub(crate) fn facts(&self, id: MessageId) -> Facts {
+        Facts {
+            name: self.names.get(&id).cloned(),
+            project: self.projects.get(&id).cloned(),
+            standing: self.standing.get(&id).copied(),
+            retired: self.retired.contains(&id),
+            members: self
+                .members
+                .range((id, AgentId::MIN)..=(id, AgentId::MAX))
+                .map(|(&(_, agent), &joined)| (agent, joined))
+                .collect(),
+        }
+    }
+
+    /// The threads `agent` joined, if it joined any.
+    pub(crate) fn joins_of(&self, agent: AgentId) -> Option<Joins> {
+        Some(Joins {
+            first: *self.first_joined.get(&agent)?,
+            joined: self.joins.get(&agent).cloned().unwrap_or_default(),
+        })
+    }
+
     /// First post order chooses a flash, even if an earlier one was edited.
     pub(crate) fn latest_flash(&self, thread: MessageId) -> Option<&Message> {
-        self.message_of(self.activity.get(&thread)?.flash)
+        let flash = self.activity.get(&thread)?.flashes.last()?;
+        self.message(*flash)
     }
 
     /// The status words and the latest time the project wrote to this
     /// thread. A new user idea can change the status to `working` without
     /// changing when the project last wrote.
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
-        let activity = self.activity.get(&thread).copied().unwrap_or_default();
-        let message = |id: Option<MessageId>| id.and_then(|id| self.message(id));
-        let latest = message(activity.latest);
+        let Some(activity) = self.activity.get(&thread) else {
+            return (None, None);
+        };
+        let latest = self.message_of(activity.said.last().map(|(_, id)| *id));
+        let latest_user = self.message_of(activity.user.last().map(|(_, id)| *id));
         let words = if let Some(flash) = self.latest_flash(thread) {
             Some(flash.headline())
         } else if self.work.get(&thread) == Some(&ThreadWork::Working)
-            && message(activity.latest_user)
+            && latest_user
                 .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
         {
             Some("working".into())
         } else {
             latest.map(Message::headline)
         };
-        (words, activity.project_at)
+        (words, activity.written.last().map(|(at, _)| *at))
     }
 
-    /// `thread`'s activity read again from all its mail.
-    fn rescan_activity(&mut self, thread: MessageId) {
-        let mut activity = Activity::default();
-        let order: Vec<MessageId> = self.reading_order(thread).map(|mail| mail.id).collect();
-        for id in order {
-            self.fold_in(&mut activity, id, true);
-        }
-        self.activity.insert(thread, activity);
-    }
-
-    /// Folds `id`, which changed, into `thread`'s activity; `last` when it
-    /// is last in the thread's reading order.
-    fn fold_in_activity(&mut self, thread: MessageId, id: MessageId, last: bool) {
-        let mut activity = self.activity.get(&thread).copied().unwrap_or_default();
-        self.fold_in(&mut activity, id, last);
-        self.activity.insert(thread, activity);
-    }
-
-    fn fold_in(&self, activity: &mut Activity, id: MessageId, last: bool) {
-        let Some(mail) = self.message(id) else {
+    /// Adds `id`'s part to the activity of its own thread and of the one it
+    /// hangs under, as it is now, or takes it away: a record that changes
+    /// it takes away what it was and adds what it is.
+    fn count_activity(&mut self, id: MessageId, add: bool) {
+        let Some(mail) = self.messages.get(&id) else {
             return;
         };
-        if mail.flash_deadline().is_some() {
-            activity.flash = activity.flash.max(Some(id));
-        }
-        if !counts(mail) {
+        let part = Part::of(mail);
+        if part == Part::default() {
             return;
         }
-        if mail.from == Address::User {
-            if last {
-                activity.latest_user = Some(id);
-            }
-        } else if mail.to_user() {
-            // The project's words: a message or a flash, never one
-            // agent's words to another.
-            activity.project_at = activity.project_at.max(Some(mail.version().1));
-            let newer = self
-                .message_of(activity.latest)
-                .is_none_or(|old| old.version().0 < mail.version().0);
-            if newer {
-                activity.latest = Some(id);
+        for (thread, under) in
+            std::iter::once((id, false)).chain(mail.parent.map(|parent| (parent, true)))
+        {
+            let activity = self.activity.entry(thread).or_default();
+            activity.count(id, under, part, add);
+            if *activity == Activity::default() {
+                self.activity.remove(&thread);
             }
         }
+        if let Some(parent) = mail.parent {
+            let asks = self.asks.entry(parent).or_default();
+            asks.count(id, part, add);
+            if *asks == Asks::default() {
+                self.asks.remove(&parent);
+            }
+        }
+    }
+
+    /// What the mail right under `thread` asks of the user.
+    pub(crate) fn asks(&self, thread: MessageId) -> Option<&Asks> {
+        self.asks.get(&thread)
     }
 
     fn message_of(&self, id: Option<MessageId>) -> Option<&Message> {
@@ -854,6 +1047,49 @@ mod tests {
         }
         // The checks saw something: the thread's newest project words.
         assert_eq!(log.thread_activity(id(13)).0.as_deref(), Some("working"));
+    }
+
+    /// Folding a log costs what each record changes: flashes posted and
+    /// deleted by the thousand in a big thread, under a project with
+    /// threads of its own, fold in a moment. Reading a thread's whole mail
+    /// again on each deletion took most of a minute.
+    #[test]
+    fn many_deletions_in_big_threads_fold_in_a_moment() {
+        let flashes: u64 = 20_000;
+        let mut log = HostChat::default();
+        log.tell(&posted(1, None, Address::User, "project"));
+        make_project(&mut log, 1);
+        let threads = [3, 4, 5];
+        for thread in threads {
+            log.tell(&posted(thread, Some(1), Address::User, "idea"));
+        }
+        let start = std::time::Instant::now();
+        let mut seq = 10;
+        for (at, thread) in (0..flashes).zip(threads.into_iter().cycle()) {
+            let flash = posted(seq + at, Some(thread), Address::Agent(agent(3)), "flash");
+            log.tell(&voiced(flash, Voice::Flash));
+        }
+        seq += flashes;
+        for at in 0..flashes {
+            log.tell(&record(
+                seq + at,
+                ChatEvent::Deleted {
+                    message: id(10 + at),
+                },
+            ));
+        }
+        let took = start.elapsed();
+        for thread in [1].into_iter().chain(threads) {
+            assert_eq!(
+                log.thread_activity(id(thread)),
+                scanned_activity(&log, id(thread))
+            );
+        }
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "{} records took {took:?}",
+            2 * flashes
+        );
     }
 
     #[test]

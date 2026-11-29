@@ -43,7 +43,7 @@
 
 use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrushRef, StyleRef};
-use std::{any::Any, sync::Arc};
+use std::{any::Any, sync::Arc, time::Duration};
 
 pub mod filters;
 pub use filters::Filter;
@@ -57,6 +57,7 @@ mod box_shadow;
 pub use box_shadow::*;
 mod null_backend;
 pub use null_backend::*;
+pub mod damage;
 pub mod recording;
 pub use recording::Scene;
 mod pattern;
@@ -161,6 +162,40 @@ pub trait WindowRenderer: RenderContext {
     }
     fn set_size(&mut self, width: u32, height: u32);
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F);
+
+    /// What the last [`render`](Self::render) took, stage by stage; `None` from a renderer
+    /// that does not measure it.
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        None
+    }
+}
+
+/// What one [`WindowRenderer::render`] took, stage by stage. The stages run one after another
+/// in this order, from when `render` was called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintTiming {
+    /// Recording the scene: the base fill and the caller's drawing.
+    pub record: Duration,
+    /// Drawing the frame's pixels where it changed.
+    pub raster: Duration,
+    /// What it took to show the frame; `None` when the frame changed nothing, so nothing was
+    /// presented.
+    pub shown: Option<ShownTiming>,
+}
+
+/// What showing one frame on the window took, stage by stage, after it was drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownTiming {
+    /// Getting a buffer to show it in, which waits while the compositor holds them all.
+    pub buffer: Duration,
+    /// Bringing the buffer up to date with the frame.
+    pub copy: Duration,
+    /// Handing the buffer to the compositor.
+    pub present: Duration,
+    /// The rectangles the frame changed, as presented.
+    pub damage_rects: u32,
+    /// The pixels in them.
+    pub damage_pixels: u64,
 }
 
 /// Abstraction for rendering a scene to an image buffer.
@@ -181,6 +216,30 @@ pub trait ImageRenderer: RenderContext {
         vec: &mut Vec<u8>,
     );
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, buffer: &mut [u8]);
+
+    /// Draws the part inside `rect` of the frame `draw_fn` paints, which is as big as the
+    /// renderer and `frame_width` pixels wide, into `buffer`, which holds only `rect`'s pixels,
+    /// row by row.
+    ///
+    /// By default the whole frame is drawn and `rect` copied out of it; a renderer that can
+    /// draw part of a frame by itself should do so.
+    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
+        &mut self,
+        draw_fn: F,
+        frame_width: u32,
+        rect: damage::PixelRect,
+        buffer: &mut [u8],
+    ) {
+        let mut frame = Vec::new();
+        self.render_to_vec(draw_fn, &mut frame);
+        let frame_row = frame_width as usize * 4;
+        let row = rect.width() as usize * 4;
+        let rows = frame.chunks_exact(frame_row).skip(rect.y0 as usize);
+        for (src, dest) in rows.zip(buffer.chunks_exact_mut(row)) {
+            let start = rect.x0 as usize * 4;
+            dest.copy_from_slice(&src[start..start + row]);
+        }
+    }
 }
 
 /// Draw a scene to a buffer using an `ImageRenderer`

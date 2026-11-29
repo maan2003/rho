@@ -94,3 +94,12 @@ web-sys = "0.3"
 
 # Dev-dependencies
 winit = { version = "0.30.2", features = ["rwh_06"] }
+
+# Rho vendors Vello's sparse-strips crates next to AnyRender, with the CPU
+# glyph atlas maintained once per scene.
+[patch.crates-io]
+glifo = { path = "../vello/glifo" }
+vello_common = { path = "../vello/vello_common" }
+vello_cpu = { path = "../vello/vello_cpu" }
+vello_gpu = { path = "../vello/vello_gpu" }
+vello_gpu_shaders = { path = "../vello/vello_gpu_shaders" }

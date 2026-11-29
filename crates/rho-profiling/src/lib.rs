@@ -58,6 +58,16 @@ pub enum GuiSpanKind {
     Event = 3,
     /// Polling the document.
     Poll = 4,
+    /// Of a paint, recording the scene.
+    Record = 5,
+    /// Of a paint, drawing the frame's pixels where it changed.
+    Raster = 6,
+    /// Of a paint, waiting for a buffer to show the frame in.
+    Buffer = 7,
+    /// Of a paint, bringing that buffer up to date.
+    Copy = 8,
+    /// Of a paint, handing the buffer to the compositor.
+    Present = 9,
 }
 
 #[derive(TraceEvent)]

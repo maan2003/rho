@@ -27,6 +27,8 @@ pub mod mailbox;
 pub mod names;
 #[cfg(feature = "client")]
 pub mod outbox;
+#[cfg(all(test, feature = "client"))]
+mod random_log;
 #[cfg(feature = "client")]
 mod reading;
 #[cfg(feature = "client")]

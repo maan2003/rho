@@ -287,4 +287,8 @@ impl<R: WindowRenderer + 'static> WindowRenderer for DioxusNativeWindowRenderer<
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F) {
         self.inner.borrow_mut().render(draw_fn)
     }
+
+    fn paint_timing(&self) -> Option<anyrender::PaintTiming> {
+        self.inner.borrow().paint_timing()
+    }
 }
