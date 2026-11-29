@@ -369,8 +369,11 @@ impl WireScreen {
                     self.appended += 1;
                 }
                 self.appended += lines.len() as u64;
-                self.scrollback
-                    .extend(lines.into_iter().map(|line| ScrollbackItem::Line(Arc::new(line))));
+                self.scrollback.extend(
+                    lines
+                        .into_iter()
+                        .map(|line| ScrollbackItem::Line(Arc::new(line))),
+                );
                 while self.scrollback.len() > self.history_limit {
                     self.scrollback.pop_front();
                 }
