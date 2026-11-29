@@ -95,12 +95,12 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
             .commands(move || commands(frame, notes, note))
             .card(|| CardHere::Reminder)
     });
-    // Only a note just started opens in `INS`.
+    // A note opens with the point after its last word, as rho-gui's
+    // did; only one just started opens in `INS`.
     use_hook(move || {
-        if let Some(text) = &started {
-            // After the words that started it.
-            let mut editor = editor;
-            editor.select(text.len(), text.len());
+        let mut editor = editor;
+        editor.select(first.len(), first.len());
+        if started.is_some() {
             mode.set(Mode::Insert);
             editor.focus();
         }

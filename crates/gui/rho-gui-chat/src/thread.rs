@@ -216,6 +216,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let markers = use_memo(move || markers(frame, &mailbox.read(), id));
     // The draft, as the mailbox keeps it; every change is written back.
     let editor = use_editor(move || Options::new(mailbox.peek().draft(id), Height::Content));
+    // Since the mail was scrolled from its top, sticking the draft there,
+    // an agent wrote, which the user has not seen yet.
+    let mut news = use_signal(|| false);
+    // A thread opens with the point after the draft's last letter.
+    use_hook(move || {
+        let (mut editor, end) = (editor, mailbox.peek().draft(id).len());
+        editor.select(end, end);
+    });
     use_effect(move || {
         let text = editor.text();
         if mailbox.peek().draft(id) != text {
@@ -386,11 +394,37 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             reader.to(shown.key.clone());
         }
     });
+    // An agent's message lands below the draft while the draft is stuck:
+    // it shows `↑ new` until the mail is scrolled back to the top
+    // (`chat.new messages land below the draft`).
+    let mut newest = use_signal(|| None::<String>);
+    use_effect(move || {
+        let opened = opened.read();
+        let Some(last) = opened.as_ref().and_then(|(_, shown, _)| shown.last()) else {
+            return;
+        };
+        let before = newest.peek().clone();
+        if before.as_ref() == Some(&last.key) {
+            return;
+        }
+        newest.set(Some(last.key.clone()));
+        if before.is_some() && !reader.at_top() && last.from != Address::User {
+            news.set(true);
+        }
+    });
+    use_effect(move || {
+        if reader.at_top() && *news.peek() {
+            news.set(false);
+        }
+    });
     // `chat.Thread.open`: brought back into view after news, the thread
     // opens at the draft; otherwise as the reader left it, even when its
     // screen went in between.
     let lefts = use_hook(move || frame.published::<Lefts>());
     let mut viewed = use_signal(|| None::<Viewed>);
+    // Hidden, the page is not laid out and loses its scroll: where the
+    // reader was as it hid, to be back there.
+    let mut hid = use_hook(|| CopyValue::new(None::<Left>));
     use_effect(move || {
         let shown = here.shown();
         let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
@@ -399,6 +433,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let before = *viewed.peek();
         if !shown {
             if let Some(before) = before.filter(|before| before.shown) {
+                hid.set(Some(reader.left()));
                 viewed.set(Some(Viewed {
                     shown: false,
                     ..before
@@ -423,7 +458,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     reader.back(left);
                 }
             }
-            Some(before) if !before.shown && before.through != through => reader.leave(),
+            Some(before) if !before.shown && before.through != through => {
+                hid.set(None);
+                reader.leave();
+            }
+            Some(before) if !before.shown => {
+                if let Some(left) = hid.write().take() {
+                    reader.back(left);
+                }
+            }
             Some(_) => {}
         }
     });
@@ -657,6 +700,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    let stuck = !reader.at_top();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -695,6 +740,27 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
+            // The draft stays at the top while the mail scrolls below it;
+            // scrolled, it is stuck there under one canopy with the
+            // heading (`design.Draft`, stuck).
+            div { class: if stuck { "canopy stuck" } else { "canopy" },
+                div { class: "sheet",
+                    Editor {
+                        editor,
+                        // Writing a private reply, the caret is there; in
+                        // `NOR` it shows where the point is on the draft.
+                        caret: open.is_none() && (typing || on_draft),
+                        class: match (typing, on_draft) {
+                            (true, _) => "draft here",
+                            (false, true) => "draft here reading",
+                            (false, false) => "draft",
+                        },
+                    }
+                    if stuck && news() {
+                        div { class: "news", "↑ new" }
+                    }
+                }
+            }
             Heading { title: name.clone(), class: if open.is_some() { "slanted" } else { "" },
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
@@ -711,15 +777,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 },
                 onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
                 div { class: "sheet",
-                    // The draft above the mail, newest first, as rho-gui
+                    // Below the draft, the mail newest first, as rho-gui
                     // reads a thread; what other systems show in the
-                    // thread, such as a push to approve, right below it.
-                    Editor {
-                        editor,
-                        // Writing a private reply, the caret is there.
-                        caret: typing && open.is_none(),
-                        class: if typing || at.is_none() { "draft here" } else { "draft" },
-                    }
+                    // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
                         for (index, message) in shown.iter().enumerate().rev() {
