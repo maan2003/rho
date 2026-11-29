@@ -383,12 +383,19 @@ fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
     Some(Drawn { top, left, lines })
 }
 
-/// Whether `layout` draws a letter, as [`lines`] would find one: a run
-/// with text has a cluster with text, its runs' clusters dividing it.
+/// Whether `layout` draws a letter, as [`lines`] finds one: a cluster
+/// with text in a glyph run. A line with only an inline box, such as an
+/// image, has a run with text, its U+FFFC, but no glyph run.
 fn has_letter(layout: &Layout<TextBrush>) -> bool {
-    layout
-        .lines()
-        .any(|line| line.runs().any(|run| !run.text_range().is_empty()))
+    layout.lines().any(|line| {
+        line.items().any(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => run
+                .run()
+                .visual_clusters()
+                .any(|cluster| !cluster.text_range().is_empty()),
+            PositionedLayoutItem::InlineBox(_) => false,
+        })
+    })
 }
 
 /// The lines of `layout` that have a letter, each letter where it is
@@ -507,6 +514,37 @@ mod tests {
                 "aaa bbb ccc ddd eee fff"
             }
         }
+    }
+
+    /// A message with an image on a line of its own between its words.
+    fn pictured() -> Element {
+        rsx! {
+            div { id: "m",
+                p { "before" }
+                p { img { style: "display: inline-block; width: 100px; height: 50px" } }
+                p { "after" }
+            }
+        }
+    }
+
+    /// An image alone on its line has no letter: the page has no root
+    /// for it, and the point steps from the words above it to the words
+    /// below.
+    #[test]
+    fn an_image_alone_on_its_line_is_not_a_root() {
+        let mut doc = DioxusDocument::new(VirtualDom::new(pictured), DocumentConfig::default());
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let m = doc.query_selector("#m").unwrap().unwrap();
+        let page = Page::read(&doc, &[("m".to_owned(), m)]);
+        let texts: Vec<&str> = page.roots.iter().map(|root| root.text).collect();
+        assert_eq!(texts, ["before", "after"]);
+        let end = page.root_end(0);
+        assert_eq!(
+            page.text(page.next(end).unwrap(), page.root_end(1)),
+            "after"
+        );
     }
 
     #[test]
