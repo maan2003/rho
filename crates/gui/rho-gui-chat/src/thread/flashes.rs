@@ -5,7 +5,7 @@
 //! ones in their places and the line reads `−2 earlier`; again folds them.
 //! The point steps over the line as over any other, a line of its own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use dioxus_native::prelude::*;
@@ -39,55 +39,86 @@ pub(crate) fn earlier_region(agent: AgentId) -> String {
 }
 
 /// The agent whose fold line the region `key` is, of those in `shown`.
-pub(crate) fn earlier_at(shown: &[Rc<Shown>], key: &str) -> Option<AgentId> {
+pub(crate) fn earlier_at<'a>(
+    shown: impl IntoIterator<Item = &'a Rc<Shown>>,
+    key: &str,
+) -> Option<AgentId> {
     key.strip_prefix(EARLIER_REGION)?;
     shown
-        .iter()
+        .into_iter()
         .filter_map(|shown| shown.flash)
         .find(|flash| flash.earlier.is_some() && earlier_region(flash.agent) == key)
         .map(|flash| flash.agent)
 }
 
-/// The thread's messages in reading order as it shows them: every one
-/// that is not a flash; each agent's newest flash, which carries the
-/// fold of that agent's earlier ones; and those earlier flashes only
-/// while their agent is `open`.
-pub fn fold(shown: Vec<Rc<Shown>>, open: &HashSet<AgentId>) -> Vec<Rc<Shown>> {
-    // In reading order, an agent's last flash is its newest.
-    let mut flashes = HashMap::<AgentId, (usize, usize)>::new();
-    for (at, flash) in shown
-        .iter()
-        .enumerate()
-        .filter_map(|(at, shown)| Some((at, shown.flash?)))
-    {
-        let (newest, count) = flashes.entry(flash.agent).or_insert((at, 0));
-        *newest = at;
-        *count += 1;
+/// A thread's flashes as it shows them, kept as its messages come and
+/// go: each agent's flashes by their places `P` in reading order, and
+/// the agents whose earlier flashes are open. Every message that is not
+/// a flash is shown; so is each agent's newest flash, which carries the
+/// fold of that agent's earlier ones; those earlier flashes are shown
+/// only while their agent is open.
+pub(crate) struct Fold<P> {
+    flashes: HashMap<AgentId, BTreeSet<P>>,
+    open: HashSet<AgentId>,
+}
+
+impl<P> Default for Fold<P> {
+    fn default() -> Self {
+        Fold {
+            flashes: HashMap::new(),
+            open: HashSet::new(),
+        }
     }
-    shown
-        .into_iter()
-        .enumerate()
-        .filter_map(|(at, mut shown)| {
-            let Some(flash) = shown.flash else {
-                return Some(shown);
-            };
-            let (newest, count) = flashes[&flash.agent];
-            let opened = open.contains(&flash.agent);
-            if at == newest {
-                let earlier = (count > 1).then_some(Earlier {
-                    count: count - 1,
-                    open: opened,
-                });
-                if flash.earlier != earlier {
-                    let flash = Rc::make_mut(&mut shown).flash.as_mut().expect("a flash");
-                    flash.earlier = earlier;
-                }
-                Some(shown)
-            } else {
-                opened.then_some(shown)
+}
+
+impl<P: Ord> Fold<P> {
+    /// Notes that `agent`'s flash at `place` came (`true`) or went.
+    pub(crate) fn put(&mut self, agent: AgentId, place: P, came: bool) {
+        let places = self.flashes.entry(agent).or_default();
+        if came {
+            places.insert(place);
+        } else {
+            places.remove(&place);
+            if places.is_empty() {
+                self.flashes.remove(&agent);
             }
+        }
+    }
+
+    /// Opens the earlier flashes of the agents `open` and folds every
+    /// other's; says whose moved.
+    pub(crate) fn open(&mut self, open: &HashSet<AgentId>) -> Vec<AgentId> {
+        let moved: Vec<AgentId> = self.open.symmetric_difference(open).copied().collect();
+        if !moved.is_empty() {
+            self.open = open.clone();
+        }
+        moved
+    }
+
+    /// Where `agent`'s newest flash is.
+    pub(crate) fn newest(&self, agent: AgentId) -> Option<&P> {
+        self.flashes.get(&agent)?.last()
+    }
+
+    /// Where each of `agent`'s flashes is.
+    pub(crate) fn places(&self, agent: AgentId) -> impl Iterator<Item = &P> {
+        self.flashes.get(&agent).into_iter().flatten()
+    }
+
+    /// What `agent`'s flash at `place` folds under it: on its newest, its
+    /// earlier ones, when it has any.
+    pub(crate) fn earlier(&self, agent: AgentId, place: &P) -> Option<Earlier> {
+        let places = self.flashes.get(&agent)?;
+        (places.len() > 1 && places.last() == Some(place)).then(|| Earlier {
+            count: places.len() - 1,
+            open: self.open.contains(&agent),
         })
-        .collect()
+    }
+
+    /// Whether `agent`'s flash at `place` is shown.
+    pub(crate) fn shows(&self, agent: AgentId, place: &P) -> bool {
+        self.open.contains(&agent) || self.newest(agent) == Some(place)
+    }
 }
 
 /// The quiet line under an agent's newest flash: how many earlier ones
@@ -138,6 +169,31 @@ mod tests {
             }),
             tangent: None,
         })
+    }
+
+    /// `thread` as its fold shows it, each message at its place in it.
+    fn fold(thread: Vec<Rc<Shown>>, open: &HashSet<AgentId>) -> Vec<Rc<Shown>> {
+        let mut fold = Fold::default();
+        for (at, shown) in thread.iter().enumerate() {
+            if let Some(flash) = shown.flash {
+                fold.put(flash.agent, at, true);
+            }
+        }
+        fold.open(open);
+        thread
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, mut shown)| {
+                let Some(flash) = shown.flash else {
+                    return Some(shown);
+                };
+                Rc::make_mut(&mut shown).flash = Some(Flash {
+                    agent: flash.agent,
+                    earlier: fold.earlier(flash.agent, &at),
+                });
+                fold.shows(flash.agent, &at).then_some(shown)
+            })
+            .collect()
     }
 
     fn keys(shown: &[Rc<Shown>]) -> Vec<(&str, Option<Earlier>)> {

@@ -20,7 +20,7 @@ use rho_notes::note::NoteId;
 
 use super::flashes::{self, Earlier};
 use super::{Reply, reply_region, tangent_line, tangent_region};
-use crate::view::{Shown, Standing, text_rows};
+use crate::view::{Messages, Shown, Standing, text_rows};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
 const ROW: f64 = 24.0;
@@ -29,6 +29,9 @@ const ROW: f64 = 24.0;
 /// reads in columns no taller than the thread's visible height
 /// (`chat.css`), about this in a laptop's window.
 const COLUMNS_AT_MOST: f64 = 26.0 * ROW;
+
+/// How many items a run of the window's holds.
+const RUN: usize = 64;
 
 /// Every private reply, by the message it is written under.
 pub(super) type Replies = Rc<HashMap<ThreadId, Vec<Reply>>>;
@@ -40,7 +43,7 @@ pub(super) type Replies = Rc<HashMap<ThreadId, Vec<Reply>>>;
 #[derive(Default)]
 pub(super) struct Regions {
     /// The messages they are made of, oldest first.
-    shown: Vec<Rc<Shown>>,
+    shown: Messages,
     /// The stamp of each message's words ([`Listed::stamp`]).
     stamps: Vec<u64>,
     /// The lines under each message.
@@ -53,6 +56,10 @@ pub(super) struct Regions {
     /// The window's items: each message, with how tall it is thought to be
     /// with the lines under it.
     items: Vec<Item>,
+    /// The same, in runs of [`RUN`] for the window: a change makes again
+    /// the run it is in and those after it, and leaves the rest the same
+    /// `Rc`, which the window passes over.
+    runs: Vec<Rc<[Item]>>,
     /// The replies they were made with, and the one being written, which
     /// is the editor's, not a region.
     replied: Option<(Replies, Option<NoteId>)>,
@@ -69,12 +76,7 @@ impl Regions {
     /// Follows the messages `shown`, in reading order, with the private
     /// replies under them but the one being `written`: those that came
     /// or changed are made again. New replies make every message again.
-    pub(super) fn follow(
-        &mut self,
-        shown: &[Rc<Shown>],
-        replies: &Replies,
-        written: Option<NoteId>,
-    ) {
+    pub(super) fn follow(&mut self, shown: &Messages, replies: &Replies, written: Option<NoteId>) {
         let replied = Some((replies.clone(), written));
         let same_replies = matches!(
             (&self.replied, &replied),
@@ -83,37 +85,35 @@ impl Regions {
         );
         self.replied = replied;
         let kept = self.shown.len();
+        let len = shown.len();
         // The messages the same at the start and at the end.
         let (start, end) = match same_replies {
             true => {
-                let start = self
-                    .shown
-                    .iter()
-                    .zip(shown)
-                    .take_while(|(was, now)| Rc::ptr_eq(was, now))
-                    .count();
-                let end = self.shown[start..]
-                    .iter()
-                    .rev()
-                    .zip(shown[start..].iter().rev())
-                    .take_while(|(was, now)| Rc::ptr_eq(was, now))
-                    .count();
+                let start = same_start(&self.shown, shown);
+                let end = same_end(&self.shown, shown).min(kept.min(len) - start);
                 (start, end)
             }
             false => (0, 0),
         };
-        if start == kept && start == shown.len() {
+        if start == kept && start == len {
+            self.shown = shown.clone();
             return;
         }
         // What is made again leaves the index first: a line can move from
         // one message made again to another.
-        for at in start..kept - end {
-            self.index.remove(&self.shown[at].key);
-            for line in &self.lines[at] {
+        for (message, lines) in self
+            .shown
+            .iter()
+            .skip(start)
+            .zip(&self.lines[start..kept - end])
+        {
+            self.index.remove(&message.key);
+            for line in lines {
                 self.index.remove(&line.key);
             }
         }
-        let made: Vec<(Vec<Line>, Item)> = shown[start..shown.len() - end]
+        let now: Vec<&Rc<Shown>> = shown.iter().skip(start).take(len - start - end).collect();
+        let made: Vec<(Vec<Line>, Item)> = now
             .iter()
             .map(|message| {
                 let replies = super::replies_of(replies, message)
@@ -123,26 +123,21 @@ impl Regions {
             })
             .collect();
         let (lines, items): (Vec<_>, Vec<_>) = made.into_iter().unzip();
-        self.shown.splice(
-            start..kept - end,
-            shown[start..shown.len() - end].iter().cloned(),
-        );
         self.stamps.splice(
             start..kept - end,
-            shown[start..shown.len() - end]
-                .iter()
-                .map(|message| message_stamp(message)),
+            now.iter().map(|message| message_stamp(message)),
         );
         self.lines.splice(start..kept - end, lines);
         self.items.splice(start..kept - end, items);
+        self.shown = shown.clone();
         // Those made again join the index, and those after them move by as
         // many messages as came or went.
-        let upto = match shown.len() == kept {
-            true => shown.len() - end,
-            false => shown.len(),
+        let upto = match len == kept {
+            true => len - end,
+            false => len,
         };
-        for at in start..upto {
-            self.index.insert(self.shown[at].key.clone(), at);
+        for (at, message) in self.shown.iter().enumerate().take(upto).skip(start) {
+            self.index.insert(message.key.clone(), at);
             for line in &self.lines[at] {
                 self.index.insert(line.key.clone(), at);
             }
@@ -156,11 +151,25 @@ impl Regions {
             before += 1 + lines.len();
             self.before.push(before);
         }
+        self.runs.truncate(start / RUN);
+        while let Some(run) = self
+            .items
+            .get(self.runs.len() * RUN..)
+            .filter(|rest| !rest.is_empty())
+        {
+            let run: Rc<[Item]> = run[..run.len().min(RUN)].into();
+            self.runs.push(run);
+        }
     }
 
     /// The window's items, oldest first.
-    pub(super) fn items(&self) -> Rc<[Item]> {
-        self.items.iter().cloned().collect()
+    pub(super) fn items(&self) -> Items {
+        self.runs.iter().cloned().collect()
+    }
+
+    /// The message `item` from the top.
+    fn message(&self, item: usize) -> &Rc<Shown> {
+        self.shown.get(item).expect("every item is a message")
     }
 
     /// How many regions there are.
@@ -178,14 +187,14 @@ impl Regions {
 
     fn key(&self, index: usize) -> String {
         match self.locate(index) {
-            (item, 0) => self.shown[item].key.clone(),
+            (item, 0) => self.message(item).key.clone(),
             (item, line) => self.lines[item][line - 1].key.clone(),
         }
     }
 
     fn index(&self, key: &str) -> Option<usize> {
         let item = *self.index.get(key)?;
-        let line = match self.shown[item].key == key {
+        let line = match self.message(item).key == key {
             true => 0,
             false => 1 + self.lines[item].iter().position(|line| line.key == key)?,
         };
@@ -195,7 +204,7 @@ impl Regions {
     fn text(&self, index: usize) -> String {
         match self.locate(index) {
             (item, 0) => {
-                let message = &self.shown[item];
+                let message = self.message(item);
                 match &message.voice {
                     Some(voice) => format!("{voice}\n{}", message.text),
                     None => message.text.clone(),
@@ -216,6 +225,46 @@ impl Regions {
             }
         }
     }
+}
+
+/// How many messages `was` and `now` start with, the same `Rc` each; a
+/// run the same `Rc` is passed over whole.
+fn same_start(was: &Messages, now: &Messages) -> usize {
+    let whole: usize = was
+        .runs()
+        .iter()
+        .zip(now.runs())
+        .take_while(|(was, now)| Rc::ptr_eq(was, now))
+        .map(|(run, _)| run.len())
+        .sum();
+    whole
+        + was
+            .iter()
+            .skip(whole)
+            .zip(now.iter().skip(whole))
+            .take_while(|(was, now)| Rc::ptr_eq(was, now))
+            .count()
+}
+
+/// How many messages `was` and `now` end with, the same `Rc` each; a run
+/// the same `Rc` is passed over whole.
+fn same_end(was: &Messages, now: &Messages) -> usize {
+    let whole: usize = was
+        .runs()
+        .iter()
+        .rev()
+        .zip(now.runs().iter().rev())
+        .take_while(|(was, now)| Rc::ptr_eq(was, now))
+        .map(|(run, _)| run.len())
+        .sum();
+    whole
+        + was
+            .iter()
+            .rev()
+            .skip(whole)
+            .zip(now.iter().rev().skip(whole))
+            .take_while(|(was, now)| Rc::ptr_eq(was, now))
+            .count()
 }
 
 /// The stamp of a message region's words: which message, at which
@@ -353,9 +402,29 @@ mod tests {
         }
     }
 
+    /// `shown` in runs of two, each run the same `Rc` as the one of `was`
+    /// that holds the same messages.
+    fn runs(was: &Messages, shown: &[Rc<Shown>]) -> Messages {
+        Messages::new(
+            shown
+                .chunks(2)
+                .map(|now| {
+                    was.runs()
+                        .iter()
+                        .find(|was| {
+                            was.len() == now.len()
+                                && was.iter().zip(now).all(|(was, now)| Rc::ptr_eq(was, now))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| now.into())
+                })
+                .collect(),
+        )
+    }
+
     fn followed(shown: &[Rc<Shown>], replies: &Replies) -> Regions {
         let mut regions = Regions::default();
-        regions.follow(shown, replies, None);
+        regions.follow(&runs(&Messages::default(), shown), replies, None);
         regions
     }
 
@@ -379,7 +448,14 @@ mod tests {
             version: 1,
             ..(*c).clone()
         });
-        regions.follow(&[a.clone(), b.clone(), edited.clone()], &replies, None);
+        regions.follow(
+            &runs(
+                &regions.shown.clone(),
+                &[a.clone(), b.clone(), edited.clone()],
+            ),
+            &replies,
+            None,
+        );
         let stamps: Vec<u64> = (0..regions.len()).map(|at| regions.stamp(at)).collect();
         let newest_first = [&edited, &b, &a].map(|message| message_stamp(message));
         assert_eq!(stamps, newest_first);
@@ -441,6 +517,7 @@ mod tests {
         let keys: Vec<_> = regions
             .items()
             .iter()
+            .flat_map(|run| run.iter())
             .map(|item| item.key.to_string())
             .collect();
         assert_eq!(keys, ["a", "b", "c"]);
@@ -451,7 +528,7 @@ mod tests {
         assert_eq!(regions.text(0), "three");
         // The reply being written is the editor's, not a region.
         let mut written = Regions::default();
-        written.follow(&shown, &replies, Some(note));
+        written.follow(&runs(&Messages::default(), &shown), &replies, Some(note));
         assert_eq!(written.index(&reply), None);
         assert_eq!(written.len(), 5);
     }
@@ -494,13 +571,21 @@ mod tests {
             vec![a.clone(), c.clone(), f2.clone()],
             // One comes between: those after it move.
             vec![a.clone(), b.clone(), c.clone(), f2.clone()],
+            // The first is edited: the run at the end is the same, and
+            // so is the message before it.
+            vec![
+                Rc::new(message("a", "one, edited")),
+                b.clone(),
+                c.clone(),
+                f2.clone(),
+            ],
             // One goes between.
             vec![a.clone(), c.clone(), f2.clone()],
             vec![],
         ];
         let mut kept = Regions::default();
         for (step, shown) in steps.iter().enumerate() {
-            kept.follow(shown, &replies, None);
+            kept.follow(&runs(&kept.shown.clone(), shown), &replies, None);
             let fresh = followed(shown, &replies);
             assert_eq!(read(&kept), read(&fresh), "step {step}");
             assert_eq!(kept.items(), fresh.items(), "step {step}");
@@ -542,6 +627,7 @@ mod tests {
         let rows: Vec<f64> = regions
             .items()
             .iter()
+            .flat_map(|run| run.iter())
             .map(|item| item.estimate / ROW)
             .collect();
         // 200 letters wrap to 3 rows of 80.
