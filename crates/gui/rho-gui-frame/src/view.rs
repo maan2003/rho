@@ -1320,6 +1320,12 @@ mod tests {
             frame.take(&press(Key::Named(NamedKey::Escape)));
         });
         assert_eq!(mode(&dom), insert);
+        // `ctrl-r` in `INS`: `escape` only stops it, in `INS`.
+        dom.in_runtime(|| {
+            next_key.set(crate::Next::Register);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+        });
+        assert_eq!(mode(&dom), insert);
         // Back in `NOR` some other way, a `ctrl-v` left over is spent.
         dom.in_runtime(|| {
             next_key.set(crate::Next::Any);

@@ -227,7 +227,7 @@ impl Core {
             let _ = shell.set_clipboard_text(text);
         }
         if response.request_clipboard {
-            self.ask_clipboard(None);
+            self.ask_clipboard(crate::keys::Paste::Typed);
         }
     }
 
@@ -283,6 +283,14 @@ impl Core {
                 None => handled,
             });
         }
+        if !is_modifier(key) && self.next_key.get() == Next::Register {
+            self.next_key.take();
+            // Any key but a letter, `escape` too, puts nothing and stays.
+            return Some(match register_name(key, mods, text) {
+                Some(name) => self.type_register(name),
+                None => handled,
+            });
+        }
         if let Some(writing) = writing(key, mods) {
             if self.read_only && writing != Writing::Leave {
                 return None;
@@ -291,6 +299,10 @@ impl Core {
                 Writing::Run(command) => self.editor.run(&mut self.cx, command),
                 Writing::Literal => {
                     self.next_key.set(Next::Literal);
+                    handled
+                }
+                Writing::Register => {
+                    self.next_key.set(Next::Register);
                     handled
                 }
                 Writing::Leave => {
@@ -502,6 +514,8 @@ enum Writing {
     Run(Command),
     /// `ctrl-v`: the next key is typed as it is.
     Literal,
+    /// `ctrl-r`: the next key names a register to type.
+    Register,
     /// `ctrl-c`: back to `NOR`, as `escape`.
     Leave,
     /// `ctrl-x`: nothing, rather than the editor's cut.
@@ -521,12 +535,25 @@ fn writing(key: &DomKey, mods: DomModifiers) -> Option<Writing> {
             ("u", false) => Writing::Run(Command::Edit(EditCommand::DeleteToBeginningOfLine)),
             ("v", true) => Writing::Run(Command::Paste),
             ("v", false) => Writing::Literal,
+            ("r", false) => Writing::Register,
             ("c", false) => Writing::Leave,
             ("x", false) => Writing::Nothing,
             _ => return None,
         }),
         _ => None,
     }
+}
+
+/// The register a key typed after `ctrl-r` names: the letter it types.
+fn register_name(key: &DomKey, mods: DomModifiers, text: Option<&str>) -> Option<char> {
+    if mods.intersects(DomModifiers::CONTROL | DomModifiers::ALT | DomModifiers::META) {
+        return None;
+    }
+    let DomKey::Character(c) = key else {
+        return None;
+    };
+    let mut letters = text.unwrap_or(c).chars();
+    letters.next().filter(|_| letters.next().is_none())
 }
 
 /// What a key typed after `ctrl-v` types, as rho-gui's vim did: the
@@ -862,6 +889,86 @@ mod tests {
         );
         let second = core.keys.awaits_paste();
         assert!(second.is_some() && second != first, "shift-insert pastes");
+    }
+
+    /// `ctrl-r` and a register's name type what it holds at each caret, a
+    /// piece each when the pieces match the carets; `escape`, `_` or a
+    /// name no register has type nothing, and the key after is typed.
+    #[test]
+    fn ctrl_r_types_the_register_its_next_key_names() {
+        let (changes, _changed) = futures::channel::mpsc::unbounded();
+        let registers = Registers::default();
+        let piece = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect();
+        let named = |name| crate::Register::named(name).unwrap();
+        registers.write(named('a'), piece(&["one"]), true);
+        registers.write(named('b'), piece(&["L", "R"]), true);
+        registers.write(named('c'), piece(&["p", "q", "r"]), true);
+        let shell = Arc::new(Clipboard::default());
+        let mut core = Core::new(
+            &Options::new("x-y", Height::Content),
+            Some(shell),
+            None,
+            registers,
+            NextKey::default(),
+            changes,
+        );
+        let ctrl = DomModifiers::CONTROL;
+        let none = DomModifiers::empty();
+        let letter = |c: &str| DomKey::Character(c.into());
+        let press = |core: &mut Core, key: DomKey, mods, text: Option<&str>| {
+            if let Some(response) = core.key(&key, mods, text) {
+                core.answered(&response);
+            }
+        };
+        let carets = |core: &mut Core, at: &[usize]| {
+            let carets: Vec<_> = at.iter().map(|&at| (at, at)).collect();
+            core.editor.set_selections(&mut core.cx, &carets, 0);
+        };
+        carets(&mut core, &[1, 3]);
+        press(&mut core, letter("r"), ctrl, None);
+        press(&mut core, letter("b"), none, Some("b"));
+        assert_eq!(core.editor.text(), "xL-yR");
+        assert_eq!(core.editor.selections(), [(2, 2), (5, 5)]);
+        // Three pieces for two carets: all of them at each.
+        carets(&mut core, &[0, 5]);
+        press(&mut core, letter("r"), ctrl, None);
+        press(&mut core, letter("c"), none, Some("c"));
+        assert_eq!(core.editor.text(), "p\nq\nrxL-yRp\nq\nr");
+
+        core.editor.set_text("");
+        carets(&mut core, &[0]);
+        // A capital names its letter; the caret goes after what it typed.
+        press(&mut core, letter("r"), ctrl, None);
+        press(&mut core, letter("A"), none, Some("A"));
+        press(&mut core, letter("!"), none, Some("!"));
+        assert_eq!(core.editor.text(), "one!");
+        for stop in [
+            (DomKey::Named(NamedKey::Escape), None),
+            (letter("_"), Some("_")),
+            (letter("%"), Some("%")),
+            (letter("z"), Some("z")),
+        ] {
+            press(&mut core, letter("r"), ctrl, None);
+            press(&mut core, stop.0, none, stop.1);
+            assert_eq!(core.next_key.get(), Next::Any);
+        }
+        press(&mut core, letter("a"), none, Some("a"));
+        assert_eq!(core.editor.text(), "one!a", "nothing typed, then `a`");
+
+        // `"` waits on the clipboard: what this window put there comes
+        // back a piece per caret.
+        core.registers
+            .write(crate::Register::Clipboard, piece(&["1", "2"]), true);
+        carets(&mut core, &[0, 5]);
+        press(&mut core, letter("r"), ctrl, None);
+        press(&mut core, letter("\""), none, Some("\""));
+        let request = core.keys.awaits_paste();
+        assert!(request.is_some(), "the clipboard is asked for");
+        core.paste(&blitz_traits::events::BlitzPasteEvent {
+            request,
+            text: Some("1\n2".into()),
+        });
+        assert_eq!(core.editor.text(), "1one!a2");
     }
 
     /// A shell whose clipboard keeps what is set on it.
