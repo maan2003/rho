@@ -15,6 +15,7 @@
 //! they are in.
 
 mod list;
+mod projects;
 mod thread;
 mod view;
 
@@ -78,7 +79,16 @@ pub static OPEN_THREADS: Spelling = Spelling {
 
 /// Every command the chat system spells, for a test that ranks all systems'
 /// together.
-pub static SPELLINGS: &[&Spelling] = &[&OPEN_THREADS, &thread::REPLY_PRIVATELY];
+pub static SPELLINGS: &[&Spelling] = &[
+    &OPEN_THREADS,
+    &thread::REPLY_PRIVATELY,
+    &projects::NEW_PROJECT,
+    &projects::RENAME_PROJECT,
+    &projects::RETIRE_PROJECT,
+    &projects::SET_PROJECT_MODE,
+    &projects::SET_PROJECT_PLACE,
+    &projects::SET_PROJECT_RUNTIME,
+];
 
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
@@ -154,10 +164,12 @@ impl System for Chat {
         self.mailbox.peek().host_of(id.host)
     }
 
-    fn commands(&self, _frame: Frame) -> Vec<Command> {
-        vec![Command::new(&OPEN_THREADS, |frame, _, _| {
+    fn commands(&self, frame: Frame) -> Vec<Command> {
+        let mut commands = vec![Command::new(&OPEN_THREADS, |frame, _, _| {
             frame.open(threads())
-        })]
+        })];
+        commands.extend(projects::commands(self.mailbox, frame));
+        commands
     }
 
     fn find(&self) -> Vec<Found> {
