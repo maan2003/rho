@@ -469,6 +469,13 @@ impl Frame {
         self.system_of(address)?.title(address)
     }
 
+    /// What the window calls `agent`, by the system that holds it.
+    pub fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
+        self.systems()
+            .iter()
+            .find_map(|system| system.agent_name(agent))
+    }
+
     /// The screen that shows `address` as one of its lines, if one does
     /// ([`crate::System::shown_in`]): the thread a message is read in.
     pub fn shown_in(&self, address: &Address) -> Option<Address> {
@@ -724,6 +731,7 @@ impl Frame {
         let mut commands = own_commands();
         commands.extend(crate::hosts::commands(*self));
         commands.extend(crate::devices::commands());
+        commands.extend(crate::gccp::commands());
         commands.extend(crate::pairing::commands(*self));
         for system in self.systems() {
             commands.extend(system.commands(*self));
@@ -1147,6 +1155,9 @@ pub static SPELLINGS: &[&Spelling] = &[
     &crate::hosts::LIST_HOSTS,
     &crate::devices::LIST_DEVICES,
     &crate::devices::REVOKE_DEVICE,
+    &crate::gccp::LIST_GCCP,
+    &crate::gccp::APPROVE_GCCP,
+    &crate::gccp::REMOVE_GCCP,
     &crate::pairing::PAIR_DEVICE,
     &crate::pairing::SHOW_SECRET_PHRASE,
 ];
