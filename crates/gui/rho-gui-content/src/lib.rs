@@ -27,8 +27,8 @@ pub const CSS: &str = include_str!("message.css");
 
 pub use images::{Attached, Images};
 pub use island::{
-    HtmlBlock, Island, IslandHandle, IslandLook, IslandPicker, IslandTarget, TargetAction,
-    use_island, use_island_picker,
+    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandPicker, IslandTarget,
+    TargetAction, island_key, use_island, use_island_picker,
 };
 
 /// A message rendered for the thread: its parts in order.

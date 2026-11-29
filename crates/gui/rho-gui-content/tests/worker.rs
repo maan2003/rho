@@ -8,7 +8,7 @@ use blitz_traits::events::{
 use blitz_traits::shell::{ColorScheme, Viewport};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use rho_gui_content::island::{
-    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TargetRect, spawn_island,
+    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TargetAction, TargetRect, spawn_island,
 };
 use rho_gui_content::{HtmlBlock, IslandLook};
 
@@ -260,4 +260,111 @@ fn a_tab_that_hides_a_pane_takes_a_click_and_a_pick_and_the_island_lives_on() {
     assert_eq!(again.targets.len(), 4);
     assert_eq!(again.height, counter.height);
     assert_eq!(again.targets[2].rect, counter.targets[2].rect);
+}
+
+
+/// A key typed on the keyboard, as the window forwards it.
+fn type_text(control: &rho_gui_content::island::IslandControl, text: &str) {
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    use keyboard_types::{Code, Key, Location, Modifiers};
+    for c in text.chars() {
+        control.event(UiEvent::KeyDown(BlitzKeyEvent {
+            key: Key::Character(c.to_string()),
+            code: Code::Unidentified,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: Some(c.to_string().into()),
+        }));
+    }
+}
+
+/// A field that grows the island by 10 px a character it holds, and a
+/// button that grows it by 100 px a press.
+const FORM: &str = r#"<input id="field" style="display: block; height: 20px">
+<button id="grow">grow</button><div id="by" style="height: 0px"></div><div id="len" style="height: 0px"></div>
+<script>
+  let n = 0;
+  document.getElementById("grow").addEventListener("click", () => {
+    n += 1;
+    document.getElementById("by").style.height = (100 * n) + "px";
+  });
+  document.getElementById("field").addEventListener("input", (e) => {
+    document.getElementById("len").style.height = (10 * e.target.value.length) + "px";
+  });
+</script>"#;
+
+#[test]
+fn a_clicked_button_holds_the_focus_and_a_press_runs_it_again() {
+    let (control, mut updates) = start(FORM);
+    let first = next_frame(&mut updates);
+    assert_eq!(first.focused, None);
+    assert!(!first.pressed);
+    click(&control, first.targets[1].rect);
+    let clicked = next_frame(&mut updates);
+    assert_eq!(clicked.height, first.height + 100.0);
+    assert!(clicked.pressed);
+    assert_eq!(clicked.focused, Some(TargetAction::Click));
+
+    // `enter` in `NOR` presses what holds the focus.
+    control.press();
+    let pressed = next_frame(&mut updates);
+    assert_eq!(pressed.height, first.height + 200.0);
+}
+
+#[test]
+fn a_press_with_a_field_focused_types_nothing_and_runs_nothing() {
+    let (control, mut updates) = start(FORM);
+    let first = next_frame(&mut updates);
+    control.activate(first.generation, 0);
+    let picked = next_frame(&mut updates);
+    assert_eq!(picked.focused, Some(TargetAction::Focus));
+    assert!(picked.pressed);
+    control.press();
+    type_text(&control, "ab");
+    let typed = next_frame(&mut updates);
+    assert!(!typed.pressed, "typing is no press");
+    assert_eq!(typed.height, first.height + 20.0);
+}
+
+#[test]
+fn a_field_clicked_into_takes_typing_until_it_loses_the_focus() {
+    let (control, mut updates) = start(FORM);
+    let first = next_frame(&mut updates);
+    click(&control, first.targets[0].rect);
+    let clicked = next_frame(&mut updates);
+    assert_eq!(clicked.focused, Some(TargetAction::Focus));
+    assert!(clicked.pressed);
+    type_text(&control, "abc");
+    let typed = next_frame(&mut updates);
+    assert_eq!(typed.height, first.height + 30.0);
+    control.blur();
+    let left = next_frame(&mut updates);
+    assert_eq!(left.focused, None);
+}
+
+
+#[test]
+fn tab_in_a_field_moves_the_focus_to_the_next_control() {
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
+    let (control, mut updates) = start(FORM);
+    let first = next_frame(&mut updates);
+    click(&control, first.targets[0].rect);
+    assert_eq!(next_frame(&mut updates).focused, Some(TargetAction::Focus));
+    control.event(UiEvent::KeyDown(BlitzKeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        code: Code::Tab,
+        modifiers: Modifiers::empty(),
+        location: Location::Standard,
+        is_auto_repeating: false,
+        is_composing: false,
+        state: KeyState::Pressed,
+        text: None,
+    }));
+    let tabbed = next_frame(&mut updates);
+    assert_eq!(tabbed.focused, Some(TargetAction::Click));
+    assert!(!tabbed.pressed, "a tab is no press");
 }

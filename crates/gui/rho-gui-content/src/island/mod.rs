@@ -69,7 +69,7 @@ use blitz_dom::{
 use blitz_traits::events::{DomEvent, EventDispatchSource};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 pub use component::{Island, IslandHandle, IslandProps, use_island};
-use keyboard_types::Modifiers;
+use keyboard_types::{Key, Modifiers, NamedKey};
 pub use pick::{IslandPicker, use_island_picker};
 use url::Url;
 pub use worker::{ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, spawn_island};
@@ -186,6 +186,35 @@ pub fn island_document(
     document
 }
 
+/// What a key in `NOR` does to the island the reader last pressed in,
+/// by what holds its focus. Every other key is the thread's: an island
+/// takes no letter, motion or command in `NOR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandKey {
+    /// `enter` on a focused control presses it, as a click would.
+    Press,
+    /// `enter`, `i` or `a` on a focused field: the keys go to it, in `INS`.
+    Type,
+    /// `escape`: nothing in the island keeps the focus.
+    Leave,
+}
+
+/// What `key` does to an island whose focus is on `focused`; `None` when
+/// it is the thread's.
+pub fn island_key(focused: Option<TargetAction>, key: &Key, modifiers: Modifiers) -> Option<IslandKey> {
+    let focused = focused?;
+    if !modifiers.is_empty() {
+        return None;
+    }
+    match (key, focused) {
+        (Key::Named(NamedKey::Enter), TargetAction::Click) => Some(IslandKey::Press),
+        (Key::Named(NamedKey::Enter), TargetAction::Focus) => Some(IslandKey::Type),
+        (Key::Character(c), TargetAction::Focus) if c == "i" || c == "a" => Some(IslandKey::Type),
+        (Key::Named(NamedKey::Escape), _) => Some(IslandKey::Leave),
+        _ => None,
+    }
+}
+
 /// What activating a target does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetAction {
@@ -258,6 +287,33 @@ pub fn island_targets(document: &mut ScriptDocument) -> Vec<IslandTarget> {
         }
     }
     targets
+}
+
+/// The control that holds the island's focus, as a target; `None` when
+/// nothing does, the page itself does, or it has no box.
+pub fn focused_target(document: &mut ScriptDocument) -> Option<IslandTarget> {
+    let doc = document.inner();
+    let id = doc.get_focussed_node_id()?;
+    if id == doc.root_element().id || body(&doc) == Some(id) {
+        return None;
+    }
+    let element = doc.get_node(id)?.element_data()?;
+    let action = if is_text_entry(element) {
+        TargetAction::Focus
+    } else {
+        TargetAction::Click
+    };
+    let bounds = doc.get_client_bounding_rect(id)?;
+    Some(IslandTarget {
+        node: id,
+        action,
+        rect: TargetRect {
+            x: bounds.x as f32,
+            y: bounds.y as f32,
+            width: bounds.width as f32,
+            height: bounds.height as f32,
+        },
+    })
 }
 
 fn body(doc: &BaseDocument) -> Option<NodeId> {
