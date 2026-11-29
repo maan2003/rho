@@ -473,6 +473,45 @@ impl Mailbox {
         }
     }
 
+    /// `fork thread` on `tangent`, a message: its thread's draft quotes
+    /// it, unless the user already wrote there.
+    pub fn start_tangent(&mut self, tangent: ThreadId) {
+        if !self.draft(tangent).is_empty() {
+            return;
+        }
+        let Some(mail) = self
+            .chat(tangent.host)
+            .and_then(|chat| chat.message(tangent.message))
+        else {
+            return;
+        };
+        let mut quote = String::new();
+        for line in crate::reading::body(&mail.content).trim_end().split('\n') {
+            quote.push_str("> ");
+            quote.push_str(line);
+            quote.push('\n');
+        }
+        self.set_draft(tangent, quote);
+    }
+
+    /// Whether a reply in `thread` was refused by its host and waits to
+    /// be written again.
+    pub fn has_refused_reply(&self, thread: ThreadId) -> bool {
+        self.outbox.refused_reply(thread.host, thread.message).is_some()
+    }
+
+    /// `write reply again`: the newest reply in `thread` its host refused
+    /// leaves the outbox, so the thread no longer shows it as not sent,
+    /// and its words become the thread's draft, returned.
+    pub fn write_reply_again(&mut self, thread: ThreadId) -> Option<String> {
+        let (id, outgoing) = self.outbox.refused_reply(thread.host, thread.message)?;
+        let text = rho_agent_types::content_text(&outgoing.content);
+        let (endpoint, kept) = self.outbox.withdraw_refused(id)?;
+        self.cache.write_outbox(endpoint, kept, None);
+        self.set_draft(thread, text.clone());
+        Some(text)
+    }
+
     /// What the user wrote in `thread` that its host has not logged yet,
     /// oldest first.
     pub fn local_in(&self, thread: ThreadId) -> Vec<&Outgoing> {
@@ -1239,6 +1278,65 @@ mod tests {
             .map(|(id, project, outgoing)| (id, project, outgoing.mode))
             .collect();
         assert_eq!(held, [(sent, PROJECT, Some(ProjectMode::PerIdea))]);
+    }
+
+    /// `write reply again` takes the refused reply back into the draft:
+    /// it leaves the outbox, on disk too, and the reply still queued
+    /// stays.
+    #[test]
+    fn a_refused_reply_written_again_is_the_draft_and_leaves_the_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut mailbox = attached(dir.path());
+            assert_eq!(mailbox.write_reply_again(THREAD), None, "nothing refused");
+            mailbox.reply(THREAD, "no".into(), None);
+            mailbox.reply(THREAD, "yes".into(), None);
+            mailbox.delivered(
+                ENDPOINT,
+                Ok(Answer::Failed {
+                    reason: "thread is closed".into(),
+                }),
+            );
+            assert!(mailbox.has_refused_reply(THREAD));
+            assert_eq!(mailbox.write_reply_again(THREAD), Some("no".to_owned()));
+            assert_eq!(mailbox.draft(THREAD), "no");
+            assert!(!mailbox.has_refused_reply(THREAD));
+            assert_eq!(
+                local(&mailbox),
+                [("yes".to_owned(), OutgoingState::Queued)]
+            );
+            mailbox.cache.flush();
+        }
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mailbox, _events) = Mailbox::open(db).unwrap();
+        assert_eq!(
+            local(&mailbox),
+            [("yes".to_owned(), OutgoingState::Queued)],
+            "the copy forgot it too"
+        );
+    }
+
+    /// `fork thread` on a message: the tangent's draft quotes it, every
+    /// line, once; a draft the user wrote there stays.
+    #[test]
+    fn a_tangent_draft_quotes_its_message_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(4, Some(2), Address::User, "two\nlines\n")],
+        });
+        let tangent = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(4)),
+        };
+        mailbox.start_tangent(tangent);
+        assert_eq!(mailbox.draft(tangent), "> two\n> lines\n");
+        mailbox.start_tangent(tangent);
+        assert_eq!(mailbox.draft(tangent), "> two\n> lines\n", "quoted once");
+        mailbox.set_draft(tangent, "mine".into());
+        mailbox.start_tangent(tangent);
+        assert_eq!(mailbox.draft(tangent), "mine");
     }
 
     /// What is unsent and what is drafted survive a restart: the copy

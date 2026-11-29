@@ -20,7 +20,7 @@ use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
 use crate::prompt::{Answer, Prompt, Shape};
 use crate::screen::{Behaviour, CardHere, Here};
-use crate::system::{Make, System};
+use crate::system::{Make, SearchPoint, System};
 use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
@@ -254,7 +254,10 @@ impl Frame {
             self.bring(screen.clone());
             if let Some(here) = self.here_of(&screen) {
                 let mut at = here.at;
-                at.set(Some(about));
+                at.set(Some(SearchPoint::Message {
+                    message: about,
+                    line: 0,
+                }));
             }
             return;
         }

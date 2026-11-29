@@ -46,14 +46,20 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, Spelling, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, SearchPoint,
+    Spelling, Target, use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
+
+pub(crate) mod commands;
+
+use commands::{
+    FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
+};
 
 /// A message whose words are taller than this is read as a strip: about
 /// twenty rows.
@@ -76,6 +82,14 @@ pub static REPLY_PRIVATELY: Spelling = Spelling {
     ],
     argument: None,
 };
+
+/// What the key of a private reply's region starts with: the point moves
+/// through replies as through messages.
+const REPLY_REGION: &str = "private-";
+
+fn reply_region(note: NoteId) -> String {
+    format!("{REPLY_REGION}{}", note.0)
+}
 
 /// What a private reply being written reads above its words.
 const PRIVATE_SEPARATOR: &str = "── private · only you see this · escape keeps it";
@@ -265,12 +279,40 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let opened = opened.peek();
         opened.as_ref()?.1.iter().position(|shown| shown.key == key)
     };
-    // The message under the cursor.
-    let under = move || -> Option<(ThreadId, String)> {
-        let at = selected()?;
+    // The private reply the point is on, and the message it hangs
+    // under, as an index into reading order.
+    let on_reply = move || -> Option<(usize, NoteId)> {
+        let key = reader.point()?;
+        if !key.starts_with(REPLY_REGION) {
+            return None;
+        }
+        let opened = opened.peek();
+        let attention = frame.attention();
+        let marks = &attention.peek().marks;
+        opened
+            .as_ref()?
+            .1
+            .iter()
+            .enumerate()
+            .find_map(|(at, shown)| {
+                let note = marks
+                    .replies_to(&shown.id?.address())
+                    .into_iter()
+                    .filter_map(|(address, _)| NoteId::from_address(address))
+                    .find(|note| reply_region(*note) == key)?;
+                Some((at, note))
+            })
+    };
+    // The message under the cursor, its words, and the private reply
+    // under it the point is on.
+    let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
+        let (at, note) = match selected() {
+            Some(at) => (at, None),
+            None => on_reply().map(|(at, note)| (at, Some(note)))?,
+        };
         let opened = opened.peek();
         let shown = opened.as_ref()?.1.get(at)?;
-        Some((shown.id?, excerpt(shown.text.split_whitespace())))
+        Some((shown.id?, excerpt(shown.text.split_whitespace()), note))
     };
     // An agent wrote the message under the cursor, or rho said it for one.
     let under_agent = move || {
@@ -283,18 +325,27 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .and_then(|(_, shown, _)| shown.get(at))
             .is_some_and(|shown| matches!(shown.from, Address::Agent(_) | Address::System { .. }))
     };
+    // On a private reply, it is written in again.
     let reply_privately = move || match (under(), typed_notes) {
-        (Some((message, _)), Some(typing)) => {
-            tail.open(frame, typing, mode, message, None);
+        (Some((message, _, note)), Some(typing)) => {
+            tail.open(frame, typing, mode, message, note);
             true
         }
         _ => false,
     };
     // Opened for a private reply under one of its messages (from
-    // `Notes`): the point lands on that message.
+    // `Notes`), or a line `Places` found in one: the point lands on that
+    // message. A line found in the draft opens the thread as it was.
     use_effect(move || {
         let mut at = here.at;
-        let Some(address) = at() else {
+        let Some(point) = at() else {
+            return;
+        };
+        let SearchPoint::Message {
+            message: address, ..
+        } = point
+        else {
+            at.set(None);
             return;
         };
         let opened = opened.read();
@@ -356,35 +407,61 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
         }
     });
-    // `enter` in a message (`chat.Thread` keys): a link under the point
-    // opens as a page; a quote opens whole, or folds again; elsewhere in
-    // a message an agent wrote, the work that wrote it opens. Whether
-    // anything opened.
+    // `enter` in a message (`chat.Thread` keys): a private reply is
+    // written in again; a link under the point opens as a page; a quote
+    // opens whole, or folds again; elsewhere in a message an agent wrote,
+    // the work that wrote it opens.
+    let what_opens = move || -> Option<Opens> {
+        if on_reply().is_some() {
+            return Some(Opens::Reply);
+        }
+        let key = reader.point()?;
+        if let Some(link) = reader.link() {
+            return Some(Opens::Page(link));
+        }
+        if let Some(index) = reader.enclosing(QUOTE) {
+            return Some(Opens::Quote(key, index));
+        }
+        under_agent().then_some(Opens::Transcript)
+    };
+    // Whether anything opened.
     let open_under = move || -> bool {
-        if reader.point().is_some()
-            && let Some(link) = reader.link()
-        {
-            frame.run_named(OPEN_PAGE, Some(link));
-            return true;
-        }
-        if let (Some(key), Some(index)) = (reader.point(), reader.enclosing(QUOTE)) {
-            let quote = (key.clone(), index);
-            let mut open_quotes = open_quotes;
-            let mut open = open_quotes.write();
-            if !open.remove(&quote) {
-                open.insert(quote);
+        match what_opens() {
+            Some(Opens::Reply) => return reply_privately(),
+            Some(Opens::Page(link)) => frame.run_named(OPEN_PAGE, Some(link)),
+            Some(Opens::Quote(key, index)) => {
+                let quote = (key.clone(), index);
+                let mut open_quotes = open_quotes;
+                let mut open = open_quotes.write();
+                if !open.remove(&quote) {
+                    open.insert(quote);
+                }
+                reader.to_enclosed(key, QUOTE, index);
             }
-            reader.to_enclosed(key, QUOTE, index);
-            return true;
+            Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
+            None => return false,
         }
-        if under_agent() {
-            frame.run_named(OPEN_TRANSCRIPT, None);
-            return true;
+        true
+    };
+    // `ctrl-enter` in the draft, or `send message`: the draft goes, and
+    // the keys come back to the thread with the point on the draft.
+    let send = move || {
+        let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
+        let text = mailbox.peek().draft(id).trim().to_owned();
+        if text.is_empty() {
+            return;
         }
-        false
+        let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
+        let delivery = mailbox.write().reply(id, text, Some(Seen::Topic(through)));
+        if let Some(delivery) = delivery {
+            deliver(mailbox, delivery);
+        }
+        editor.set_text("");
+        reader.leave();
+        mode.set(Mode::Normal);
     };
     let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
-        let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
+        let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
         if now == Mode::Insert && in_island() {
@@ -404,17 +481,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         if now == Mode::Insert {
             if key.key() == Key::Named(NamedKey::Enter) && ctrl {
-                let text = mailbox.peek().draft(id).trim().to_owned();
-                if !text.is_empty() {
-                    let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
-                    let delivery = mailbox.write().reply(id, text, Some(Seen::Topic(through)));
-                    if let Some(delivery) = delivery {
-                        deliver(mailbox, delivery);
-                    }
-                    editor.set_text("");
-                    reader.leave();
-                    mode.set(Mode::Normal);
-                }
+                send();
                 return Keyed::Handled;
             }
             // Typed on straight after `i`, before the draft has the
@@ -473,11 +540,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .keys(keys)
             .card(|| CardHere::Itself)
             .commands(move || {
-                let target = match under() {
-                    Some((_, words)) => words,
+                let message = under();
+                let target = match &message {
+                    Some((_, words, _)) => words.clone(),
                     None => "no message here".to_owned(),
                 };
-                vec![
+                let mut commands = vec![
                     Command::new(&REPLY_PRIVATELY, move |frame, _, _| {
                         if !reply_privately() {
                             frame.echo(format!("{}: no message here", REPLY_PRIVATELY.name));
@@ -486,16 +554,51 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .keys("alt-r")
                     .target(Target::Shown(target))
                     .here(),
-                ]
+                ];
+                if message.is_some() {
+                    commands.push(
+                        Command::new(&QUOTE_MESSAGE, move |_, _, _| reader.quote())
+                            .keys(">")
+                            .here(),
+                    );
+                }
+                // A message other than the one the thread opens with can
+                // open a tangent of its own.
+                if let Some((tangent, _, _)) = message.filter(|(message, _, _)| *message != id) {
+                    commands.push(
+                        Command::new(&FORK_THREAD, move |frame, _, _| {
+                            commands::fork(frame, mailbox, tangent)
+                        })
+                        .here(),
+                    );
+                }
+                if mailbox.peek().has_refused_reply(id) {
+                    commands.push(
+                        Command::new(&WRITE_REPLY_AGAIN, move |frame, _, _| {
+                            commands::write_reply_again(frame, mailbox, id, editor)
+                        })
+                        .here(),
+                    );
+                }
+                if !mailbox.peek().draft(id).trim().is_empty() {
+                    commands.push(
+                        Command::new(&SEND_MESSAGE, move |_, _, _| send())
+                            .keys("ctrl-enter")
+                            .here(),
+                    );
+                }
+                if what_opens().is_some() {
+                    commands.push(
+                        Command::new(&OPEN_UNDER_CURSOR, move |_, _, _| {
+                            open_under();
+                        })
+                        .keys("enter")
+                        .here(),
+                    );
+                }
+                commands
             })
-            .point(move || {
-                let at = selected()?;
-                opened
-                    .peek()
-                    .as_ref()
-                    .and_then(|(_, shown, _)| shown.get(at).and_then(|shown| shown.id))
-                    .map(|message| message.address())
-            })
+            .point(move || under().map(|(message, _, _)| message.address()))
             .selecting(move || reader.extending())
             .draft(move || {
                 Some(mailbox.peek().draft(id).to_owned()).filter(|draft| !draft.is_empty())
@@ -516,6 +619,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         };
     };
     let at = selected();
+    let reply_at = on_reply();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -588,6 +692,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 shown: message.clone(),
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
+                                reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
                                 writing: writing(message),
                                 // A tap on a reply writes in it.
                                 edit: move |(message, note)| {
@@ -657,6 +762,8 @@ fn MessageView(
     shown: Shown,
     selected: bool,
     replies: Vec<Reply>,
+    /// The reply the point is on.
+    reply_at: Option<NoteId>,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -731,7 +838,11 @@ fn MessageView(
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
                 key: "{reply.note.0}",
-                class: "private",
+                class: if reply_at == Some(reply.note) { "private selected" } else { "private" },
+                onmounted: {
+                    let region = reply_region(reply.note);
+                    move |event: MountedEvent| reader.region(region.clone(), event.data())
+                },
                 onclick: {
                     let note = reply.note;
                     move |_| {
