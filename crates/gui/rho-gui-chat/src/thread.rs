@@ -30,6 +30,7 @@ use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, Name
 use dioxus_native::prelude::*;
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
+use rho_chat::git::GitAsks;
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
@@ -457,8 +458,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
 /// what its card is an exception for, `approve push` or a stop, in the
-/// attention colour; and what its work is doing, `working` or `stopped by
-/// you`.
+/// attention colour; and the page's own: a push or fetch that waits in
+/// it, muted or not, in the attention colour, or else what its work is
+/// doing, `working` or `stopped by you`.
 fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'static str)> {
     let address = id.address();
     let mut markers = Vec::new();
@@ -477,10 +479,27 @@ fn markers(frame: Frame, mailbox: &Mailbox, id: ThreadId) -> Vec<(String, &'stat
         Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
         _ => {}
     }
-    if let Some(work) = mailbox.chat(id.host).and_then(|chat| chat.work(id.message))
-        && markers.iter().all(|(marker, _)| marker != work.words())
+    // The page's own marker, muted or not: a request that waits in it, or
+    // else what its work is doing.
+    let asking = frame
+        .published::<Signal<GitAsks>>()
+        .zip(frame.published::<Signal<AgentMap>>())
+        .and_then(|(asks, map)| {
+            let asks = asks.read();
+            let waiting = asks.waiting_in(&map.read(), mailbox, id);
+            waiting.first().map(|(_, waiting)| waiting.action())
+        });
+    let page = match asking {
+        Some(action) => Some((format!("approve {action}"), "attention")),
+        None => mailbox
+            .chat(id.host)
+            .and_then(|chat| chat.work(id.message))
+            .map(|work| (work.words().to_owned(), "quiet")),
+    };
+    if let Some(page) = page
+        && markers.iter().all(|(marker, _)| *marker != page.0)
     {
-        markers.push((work.words().to_owned(), "quiet"));
+        markers.push(page);
     }
     markers
 }
