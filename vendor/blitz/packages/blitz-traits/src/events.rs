@@ -1026,7 +1026,9 @@ pub struct BlitzKeyEvent {
 /// Text pasted into the document
 #[derive(Debug, Clone)]
 pub struct BlitzPasteEvent {
-    pub text: String,
+    /// The clipboard's text; `None` when the shell could not read any, so that the node that
+    /// asked can say so rather than wait
+    pub text: Option<String>,
     /// The request for the clipboard it answers; `None` for a paste that answers no request
     pub request: Option<crate::shell::ClipboardRequest>,
 }
