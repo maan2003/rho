@@ -3,6 +3,8 @@
 //! Blocks that show nothing (reasoning, a response's end) are no step,
 //! and nothing the work was given is shortened.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,9 +45,51 @@ pub struct Step {
     pub block: usize,
     pub kind: Kind,
     /// The line above the words: who, or the call.
-    pub head: String,
-    pub body: String,
+    pub head: Arc<str>,
+    pub body: Body,
 }
+
+/// A step's words. A call's are read off its output only when the step
+/// is drawn: most of a long transcript's calls never are.
+#[derive(Clone, Debug)]
+pub enum Body {
+    Text(Arc<str>),
+    Call {
+        tool: Arc<UiBlock>,
+        /// What it ran, as its heading read it.
+        source: Arc<str>,
+    },
+}
+
+impl Body {
+    fn text(text: impl Into<Arc<str>>) -> Self {
+        Self::Text(text.into())
+    }
+
+    /// The words, as drawn.
+    pub fn words(&self) -> Cow<'_, str> {
+        match self {
+            Self::Text(text) => Cow::Borrowed(text),
+            Self::Call { tool, source } => match &**tool {
+                UiBlock::Tool(tool) => Cow::Owned(steps::tool_detail(tool, source).unwrap_or_default()),
+                _ => Cow::Borrowed(""),
+            },
+        }
+    }
+}
+
+/// A call's words are the same while its block is.
+impl PartialEq for Body {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Call { tool: a, .. }, Self::Call { tool: b, .. }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Body {}
 
 impl Step {
     /// A step that went wrong, which `]e` and `[e` move between.
@@ -72,29 +116,93 @@ pub trait Captions {
 }
 
 /// The steps of `blocks`, at `now_ms` for what still runs.
+#[cfg(test)]
 pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> Vec<Step> {
-    blocks
-        .iter()
-        .enumerate()
-        .filter_map(|(block, value)| step(block, value, now_ms, captions))
-        .collect()
+    Read::default().steps(blocks, now_ms, captions)
 }
 
-fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) -> Option<Step> {
-    let step = |kind, head: String, body: String| {
+/// The steps of the blocks read before, by the block: a block keeps its
+/// `Arc` while it is unchanged, so a transcript read again as it grows,
+/// or as a call's time counts up, reads only what is new.
+#[derive(Default)]
+pub struct Read {
+    /// The blocks read last time, in order, with their steps.
+    kept: Vec<(Arc<UiBlock>, Option<Step>)>,
+}
+
+impl Read {
+    /// The steps of `blocks`, at `now_ms` for what still runs. Only the
+    /// blocks read last time are kept for the next.
+    pub fn steps(
+        &mut self,
+        blocks: &[Arc<UiBlock>],
+        now_ms: u64,
+        captions: &impl Captions,
+    ) -> Vec<Step> {
+        let mut was = std::mem::take(&mut self.kept);
+        // Blocks most often stay where they were; a rewind or a merge
+        // moves them, and then they are found by their address.
+        let mut moved: Option<HashMap<*const UiBlock, usize>> = None;
+        let mut steps = Vec::with_capacity(blocks.len());
+        for (at, value) in blocks.iter().enumerate() {
+            let read = if !lasting(value) {
+                // Words from the directory or the mail, or a running
+                // call's time, are read each time.
+                step(at, value, now_ms, captions)
+            } else {
+                let found = match was.get(at) {
+                    Some((block, _)) if Arc::ptr_eq(block, value) => Some(at),
+                    _ => moved
+                        .get_or_insert_with(|| {
+                            was.iter()
+                                .enumerate()
+                                .map(|(at, (block, _))| (Arc::as_ptr(block), at))
+                                .collect()
+                        })
+                        .get(&Arc::as_ptr(value))
+                        .copied(),
+                };
+                match found.and_then(|found| was[found].1.take()) {
+                    Some(step) => Some(Step { block: at, ..step }),
+                    None => step(at, value, now_ms, captions),
+                }
+            };
+            if let Some(read) = &read {
+                steps.push(read.clone());
+            }
+            self.kept.push((value.clone(), read));
+        }
+        steps
+    }
+}
+
+/// Whether a block's step is the same however long after it is read.
+fn lasting(block: &UiBlock) -> bool {
+    match block {
+        UiBlock::Delivered { .. }
+        | UiBlock::MessageDraft { .. }
+        | UiBlock::AgentHeading { .. }
+        | UiBlock::MailWritten { .. } => false,
+        UiBlock::Tool(tool) => tool.status != UiToolStatus::Running,
+        _ => true,
+    }
+}
+
+fn step(block: usize, value: &Arc<UiBlock>, now_ms: u64, captions: &impl Captions) -> Option<Step> {
+    let step = |kind, head: String, body: Body| {
         Some(Step {
             block,
             kind,
-            head,
+            head: head.into(),
             body,
         })
     };
     let nonempty = |text: &str| (!text.is_empty()).then_some(());
-    match value {
+    match &**value {
         UiBlock::Reasoning { .. } | UiBlock::Responded => None,
         UiBlock::UserMessage { text } => {
             nonempty(text)?;
-            step(Kind::You, String::new(), text.clone())
+            step(Kind::You, String::new(), Body::text(text.as_str()))
         }
         UiBlock::Delivered { message, text } => {
             nonempty(text)?;
@@ -103,26 +211,31 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
                 .delivery(*message)
                 .or_else(|| fallback.map(str::to_owned))
                 .unwrap_or_default();
-            step(Kind::Mail, head, body.to_owned())
+            step(Kind::Mail, head, Body::text(body))
         }
         UiBlock::AssistantMessage { text, .. } => {
             nonempty(text)?;
-            step(Kind::Said, String::new(), text.trim_end().to_owned())
+            step(Kind::Said, String::new(), Body::text(text.trim_end()))
         }
         UiBlock::MessageDraft { from, text } => {
             nonempty(text)?;
             step(
                 Kind::Writing,
                 format!("{} · writing…", captions.agent(*from)),
-                text.trim_end().to_owned(),
+                Body::text(text.trim_end()),
             )
         }
-        UiBlock::AgentHeading { agent } => step(Kind::Agent, captions.agent(*agent), String::new()),
+        UiBlock::AgentHeading { agent } => {
+            step(Kind::Agent, captions.agent(*agent), Body::text(""))
+        }
         UiBlock::Tool(tool) => {
             let (source, verb) = steps::tool_label(&tool.name, &tool.arguments, tool.format);
             let head = steps::tool_heading(tool, &source);
             let took = took(tool, now_ms);
-            let body = steps::tool_detail(tool, &source).unwrap_or_default();
+            let body = Body::Call {
+                tool: value.clone(),
+                source: source.into(),
+            };
             step(
                 Kind::Call {
                     verb,
@@ -139,7 +252,7 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
             if *times > 1 {
                 text.push_str(&format!(" ×{times}"));
             }
-            step(Kind::Notice, String::new(), text)
+            step(Kind::Notice, String::new(), Body::text(text))
         }
         UiBlock::Failure {
             kind,
@@ -150,18 +263,20 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
         } => step(
             Kind::Failure,
             String::new(),
-            steps::failure_summary(kind, text, *times, &crate::clock(*since)),
+            Body::text(steps::failure_summary(kind, text, *times, &crate::clock(*since))),
         ),
         UiBlock::MailWritten { message, version } => step(
             Kind::Wrote,
             String::new(),
-            captions
-                .write(*message, *version)
-                .unwrap_or_else(|| "wrote a message".to_owned()),
+            Body::text(
+                captions
+                    .write(*message, *version)
+                    .unwrap_or_else(|| "wrote a message".to_owned()),
+            ),
         ),
         UiBlock::Status { text } => {
             nonempty(text)?;
-            step(Kind::Status, String::new(), text.clone())
+            step(Kind::Status, String::new(), Body::text(text.as_str()))
         }
     }
 }
@@ -351,12 +466,12 @@ mod tests {
         );
         let at: Vec<_> = shown.iter().map(|step| step.block).collect();
         assert_eq!(at, [1, 3, 4, 5]);
-        assert_eq!(shown[0].head, "you · 12:22");
-        assert_eq!(shown[0].body, long, "nothing is shortened");
-        assert_eq!(shown[1].body, "Looking.");
-        assert_eq!(shown[2].body, "wrote to you: \"done\"");
+        assert_eq!(&*shown[0].head, "you · 12:22");
+        assert_eq!(shown[0].body.words(), long, "nothing is shortened");
+        assert_eq!(shown[1].body.words(), "Looking.");
+        assert_eq!(shown[2].body.words(), "wrote to you: \"done\"");
         assert_eq!(
-            shown[3].body, "wrote a message",
+            shown[3].body.words(), "wrote a message",
             "a write mail does not know"
         );
         assert_eq!(at_block(&shown, 2), Some(1), "lands on the next step");
@@ -390,7 +505,7 @@ mod tests {
             72_000,
             &Fixed,
         );
-        assert_eq!(shown[0].head, "$ cargo test");
+        assert_eq!(&*shown[0].head, "$ cargo test");
         assert_eq!(
             shown[0].kind,
             Kind::Call {
@@ -399,11 +514,11 @@ mod tests {
                 took: "3s".into()
             }
         );
-        assert_eq!(shown[0].body, "  ok\n  failed: clock");
+        assert_eq!(shown[0].body.words(), "  ok\n  failed: clock");
         assert!(matches!(&shown[1].kind, Kind::Call { took, .. } if took == "200ms"));
         assert!(matches!(&shown[4].kind, Kind::Call { took, .. } if took == "1m2s"));
-        assert_eq!(shown[2].body, "retrying ×3");
-        assert!(shown[3].body.starts_with("failed: bad request · since "));
+        assert_eq!(shown[2].body.words(), "retrying ×3");
+        assert!(shown[3].body.words().starts_with("failed: bad request · since "));
         let errors: Vec<_> = shown.iter().map(Step::is_error).collect();
         assert_eq!(errors, [false, true, false, true, false]);
         assert_eq!(seek(&shown, 0, false, Step::is_error), Some(1));
@@ -415,6 +530,40 @@ mod tests {
         );
         assert_eq!(seek(&shown, 3, true, Step::is_error), Some(1));
         assert_eq!(seek(&shown, 1, true, Step::is_error), None);
+    }
+
+    /// Read again, a transcript keeps the steps of its unchanged blocks
+    /// where they now stand, reads a block replaced in place anew, and
+    /// counts a running call's time on.
+    #[test]
+    fn a_transcript_read_again_reads_what_changed() {
+        let said = Arc::new(UiBlock::AssistantMessage {
+            text: "one".into(),
+            phase: None,
+        });
+        let done = Arc::new(UiBlock::Tool(tool(UiToolStatus::Success, 0, Some(1_000))));
+        let running = Arc::new(UiBlock::Tool(tool(UiToolStatus::Running, 0, None)));
+        let mut read = Read::default();
+        let first = read.steps(&[said.clone(), done.clone(), running.clone()], 2_000, &Fixed);
+        assert_eq!(first[0].body.words(), "one");
+        assert!(matches!(&first[2].kind, Kind::Call { took, .. } if took == "2s"));
+
+        let mut replaced = tool(UiToolStatus::Success, 0, Some(1_000));
+        replaced.output = Some("changed".into());
+        let again = read.steps(
+            &[
+                Arc::new(UiBlock::UserMessage { text: "new".into() }),
+                said.clone(),
+                Arc::new(UiBlock::Tool(replaced)),
+                running.clone(),
+            ],
+            5_000,
+            &Fixed,
+        );
+        assert_eq!(again[1].block, 1, "a kept step is where its block now is");
+        assert_eq!(again[1].body.words(), "one");
+        assert_eq!(again[2].body.words(), "  changed", "a replaced block is read anew");
+        assert!(matches!(&again[3].kind, Kind::Call { took, .. } if took == "5s"));
     }
 
     /// A call the runtime timed reads in its phases, not its whole run;
@@ -461,10 +610,10 @@ mod tests {
         );
         assert_eq!(shown[0].kind, Kind::Writing);
         assert_eq!(
-            shown[0].head,
+            &*shown[0].head,
             format!("agent {} · writing…", writer.encoded())
         );
-        assert_eq!(shown[0].body, "Hello");
+        assert_eq!(shown[0].body.words(), "Hello");
     }
 
     /// A rewind keeps the point on the step it was on, wherever that step
