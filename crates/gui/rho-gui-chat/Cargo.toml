@@ -11,6 +11,9 @@ version.workspace = true
 
 [dependencies]
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
+  # An image hanging into the next column of a message's strip pushes that
+  # column's lines aside as a float would.
+  "floats",
   # Message bodies go in as HTML.
   "html",
   "prelude",

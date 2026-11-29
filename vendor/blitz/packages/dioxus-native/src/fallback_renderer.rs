@@ -179,4 +179,11 @@ impl ShellRenderer for GpuOrCpuRenderer {
             Backend::Cpu(renderer) => WindowRenderer::paint_timing(renderer),
         }
     }
+
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        match &mut *self.backend.borrow_mut() {
+            Backend::Gpu(renderer) => WindowRenderer::on_present(renderer, notify),
+            Backend::Cpu(renderer) => WindowRenderer::on_present(renderer, notify),
+        }
+    }
 }

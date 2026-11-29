@@ -62,9 +62,9 @@ use rho_gui_content::{
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Items, Keyed, Mode, Newest,
-    Prompt, ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here,
-    use_list_window, use_screen, use_shown_memo,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Newest, Prompt,
+    ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window,
+    use_screen, use_shown_memo,
 };
 use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -201,8 +201,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // What the thread is drawn from: the newest record under it, and the
     // user's own words on their way. Every mail event, from any host and
     // for any thread, reads only this; the thread is drawn again once it
-    // moves.
-    let drawn_from = use_memo(move || {
+    // moves. Hidden, it waits too.
+    let drawn_from = use_shown_memo(move || {
         let mailbox = mailbox.read();
         let touched = mailbox.chat(id.host).map(|chat| chat.touched(id.message));
         let local: Vec<Outgoing> = mailbox.local_in(id).into_iter().cloned().collect();
@@ -228,7 +228,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         };
         let mut thread_view = thread_view.borrow_mut();
-        let opened = match agents {
+        let open = open_flashes.read();
+        match agents {
             Some(agents) => {
                 let agents = agents.read();
                 let participants = |host, agent| {
@@ -236,12 +237,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         .participant(host, agent)
                         .map(|participant| (participant.code, participant.label))
                 };
-                thread_view.read(&mailbox, id, &participants, offer)
+                thread_view.read(&mailbox, id, &participants, &open, offer)
             }
-            None => thread_view.read(&mailbox, id, &|_, _| None, offer),
-        };
-        let open = open_flashes.read();
-        opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
+            None => thread_view.read(&mailbox, id, &|_, _| None, &open, offer),
+        }
     });
     // The project it is in, beside its name: named again only as its
     // name changes, not as the user types the draft, which the mailbox
@@ -290,7 +289,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let waiting = asks.waiting_in(&map.read(), &mailbox.read(), id);
         waiting.first().map(|(_, waiting)| waiting.action())
     });
-    let work = use_memo(move || {
+    let work = use_shown_memo(move || {
         let mailbox = mailbox.read();
         mailbox
             .chat(id.host)?
@@ -441,7 +440,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // The agent whose fold line of earlier flashes the point is on.
     let on_earlier = move || -> Option<AgentId> {
         let key = reader.point()?;
-        flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
+        flashes::earlier_at(opened.peek().as_ref()?.1.iter(), &key)
     };
     // The message whose tangent line the point is on.
     let on_tangent = move || -> Option<usize> {
@@ -982,11 +981,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let regions = regions.clone();
         move || {
             let opened = opened.read();
-            let shown = opened.as_ref().map_or(&[][..], |(_, shown, _)| shown);
+            let empty = view::Messages::default();
+            let shown = opened.as_ref().map_or(&empty, |(_, shown, _)| shown);
             let written = (*private.read()).map(|open| open.note);
             let mut regions = regions.borrow_mut();
             regions.follow(shown, &all_replies.read(), written);
-            Items::from([regions.items()])
+            regions.items()
         }
     });
     let window = use_list_window(items, Newest::Top);
@@ -1000,9 +1000,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Whether the point is off the mail, on the draft: a move of the
     // point draws the thread again only when this changes.
     let off_the_mail = use_memo(move || reader.point().is_none());
-    let thread = opened;
-    let opened = opened.read();
-    let Some((name, _, _)) = opened.as_ref() else {
+    // Its name, read apart: mail that moves only its messages draws the
+    // window's items again, not the thread around them.
+    let name = use_memo(move || opened.read().as_ref().map(|(name, _, _)| name.clone()));
+    let Some(name) = name() else {
         let words = if mailbox.read().is_read() {
             "no such thread"
         } else {
@@ -1053,7 +1054,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     }
                 }
             }
-            Heading { title: name.clone(), class: if open.is_some() { "slanted" } else { "" },
+            Heading { title: name, class: if open.is_some() { "slanted" } else { "" },
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
@@ -1084,14 +1085,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     div { class: "messages",
                         Windowed {
                             window,
+                            // Peeked: a row is drawn again as its item's
+                            // stamp says, so mail draws only the rows it
+                            // changed.
                             item: move |at: usize| {
-                                let opened = thread.read();
+                                let opened = opened.peek();
                                 let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
-                                let message = &shown[at];
+                                let message = shown.get(at).expect("an item is a message");
                                 rsx! {
                                     MessageView {
                                         shown: message.clone(),
-                                        replies: replies_of(&all_replies.read(), message),
+                                        replies: replies_of(&all_replies.peek(), message),
                                         writing: writing(message),
                                         edit,
                                     }

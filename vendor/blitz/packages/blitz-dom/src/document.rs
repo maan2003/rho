@@ -1,5 +1,5 @@
 use crate::NodeTree;
-use crate::events::{DragMode, EventQueue, WheelGesture, handle_dom_event};
+use crate::events::{ColumnSnap, DragMode, EventQueue, WheelGesture, handle_dom_event};
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::mutator::ViewportMut;
@@ -361,6 +361,8 @@ pub struct BaseDocument {
     pub(crate) resize_checks: Vec<NodeId>,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
+    /// The strip of columns the wheel moved sideways, waiting to settle on columns' edges
+    pub(crate) column_snap: Option<ColumnSnap>,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -609,6 +611,7 @@ impl BaseDocument {
             resize_observers: HashMap::new(),
             resize_checks: Vec::new(),
             wheel_gesture: WheelGesture::default(),
+            column_snap: None,
             text_selection: TextSelection::default(),
             text_highlights: Vec::new(),
             scratch: DocumentScratch::default(),
@@ -2578,6 +2581,7 @@ impl BaseDocument {
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
+            | self.column_snap_waits()
             | self.scrollbars_animating()
     }
 

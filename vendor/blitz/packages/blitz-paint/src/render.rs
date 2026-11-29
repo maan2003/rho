@@ -1111,6 +1111,11 @@ impl ElementCx<'_, '_> {
     /// not have. A custom property, as Stylo parses only standard ones. Inside an opacity or
     /// filter layer, the box's border box clips them.
     fn draw_scroll_marks(&self, scene: &mut impl PaintScene) {
+        // The property is inherited; a box inside the container whose content goes past its
+        // edge does not scroll, so it shows none.
+        if !self.node.is_scroll_container() {
+            return;
+        }
         let Some(styles) = self.node.primary_styles() else {
             return;
         };

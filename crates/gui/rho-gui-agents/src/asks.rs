@@ -20,6 +20,7 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::{Addressed as _, Claim};
 use rho_gui_frame::{
     Address, Command, DEAL_NEXT, DESK, Frame, ScreenProps, Spelling, Target, Via, use_frame,
+    use_shown_memo,
 };
 
 use crate::model::Model;
@@ -327,38 +328,46 @@ pub fn Waiting(ScreenProps { address }: ScreenProps) -> Element {
             .published::<Model>()
             .expect("the agents system publishes its model at the root")
     });
-    let Some(thread) = ThreadId::from_address(&address) else {
-        return rsx! {};
-    };
-    let asks = model.asks.read();
-    let map = model.map.read();
-    let mail = crate::mailbox(frame);
-    let mail = mail.as_ref().map(|mail| mail.read());
-    let names = Names {
-        map: &map,
-        mail: mail.as_deref(),
-    };
-    let shown: Vec<(u64, Vec<(String, bool)>)> = asks_in(&names, &asks, thread)
-        .into_iter()
-        .map(|(id, waiting)| {
-            let asker = waiting
-                .ask
-                .request
-                .agent
-                .map(|agent| {
-                    map.participant(thread.host, agent)
-                        .map_or_else(|| map.agent_code(agent), |participant| participant.label)
-                })
-                .unwrap_or_default();
-            let asked = crate::clock(rho_agent_types::UnixMs(waiting.ask.requested_at_ms));
-            let lines = waiting
-                .text(&asker, &asked)
-                .split('\n')
-                .map(|line| (line.to_owned(), line == HINT))
-                .collect();
-            (id, lines)
-        })
-        .collect();
+    // Read apart from drawing them: mail that moves nothing that waits
+    // here, as most does, does not draw them again, and a hidden thread
+    // reads them once it is in view. A screen's place is the same for as
+    // long as it is mounted.
+    let thread = ThreadId::from_address(&address);
+    let shown = use_shown_memo(move || -> Vec<(u64, Vec<(String, bool)>)> {
+        let Some(thread) = thread else {
+            return Vec::new();
+        };
+        let asks = model.asks.read();
+        let map = model.map.read();
+        let mail = crate::mailbox(frame);
+        let mail = mail.as_ref().map(|mail| mail.read());
+        let names = Names {
+            map: &map,
+            mail: mail.as_deref(),
+        };
+        asks_in(&names, &asks, thread)
+            .into_iter()
+            .map(|(id, waiting)| {
+                let asker = waiting
+                    .ask
+                    .request
+                    .agent
+                    .map(|agent| {
+                        map.participant(thread.host, agent)
+                            .map_or_else(|| map.agent_code(agent), |participant| participant.label)
+                    })
+                    .unwrap_or_default();
+                let asked = crate::clock(rho_agent_types::UnixMs(waiting.ask.requested_at_ms));
+                let lines = waiting
+                    .text(&asker, &asked)
+                    .split('\n')
+                    .map(|line| (line.to_owned(), line == HINT))
+                    .collect();
+                (id, lines)
+            })
+            .collect()
+    });
+    let shown = shown.read().clone();
     rsx! {
         for (id, lines) in shown {
             div { key: "{id}", class: "agents-ask",

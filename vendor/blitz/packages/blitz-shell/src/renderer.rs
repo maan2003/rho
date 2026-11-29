@@ -33,6 +33,7 @@ pub trait ShellRenderer: RenderContext {
     fn set_size(&mut self, width: u32, height: u32);
     fn paint(&mut self, paint: impl ScenePaint);
     fn paint_timing(&self) -> Option<PaintTiming>;
+    fn on_present(&mut self, notify: Box<dyn Fn()>);
 }
 
 impl<R: WindowRenderer> ShellRenderer for R {
@@ -72,5 +73,9 @@ impl<R: WindowRenderer> ShellRenderer for R {
 
     fn paint_timing(&self) -> Option<PaintTiming> {
         WindowRenderer::paint_timing(self)
+    }
+
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        WindowRenderer::on_present(self, notify)
     }
 }

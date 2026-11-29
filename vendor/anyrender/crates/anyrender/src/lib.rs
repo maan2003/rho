@@ -168,6 +168,15 @@ pub trait WindowRenderer: RenderContext {
     fn paint_timing(&self) -> Option<PaintTiming> {
         None
     }
+
+    /// Has `notify` called right before each frame is presented, for a window system that
+    /// paces redraws by the frames shown, such as winit's `Window::pre_present_notify` on
+    /// Wayland. A frame callback asked for without a frame presented after it would never
+    /// come, so it is called only when one is. By default it is never called, and redraws are
+    /// not paced.
+    fn on_present(&mut self, notify: Box<dyn Fn()>) {
+        let _ = notify;
+    }
 }
 
 /// What one [`WindowRenderer::render`] took, stage by stage. The stages run one after another
@@ -217,27 +226,30 @@ pub trait ImageRenderer: RenderContext {
     );
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, buffer: &mut [u8]);
 
-    /// Draws the part inside `rect` of the frame `draw_fn` paints, which is as big as the
-    /// renderer and `frame_width` pixels wide, into `buffer`, which holds only `rect`'s pixels,
-    /// row by row.
+    /// Draws `rects` of a frame into `frame`, its pixels row by row, `frame_width` wide, and
+    /// keeps the rest of `frame`. `draw_fn` paints the frame, given the rect it is drawn for;
+    /// the frame is as big as the renderer. The rects are one frame, so the renderer's caches
+    /// age once.
     ///
-    /// By default the whole frame is drawn and `rect` copied out of it; a renderer that can
-    /// draw part of a frame by itself should do so.
-    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
+    /// By default each rect is drawn with the whole frame and copied out of it; a renderer that
+    /// can draw part of a frame by itself should do so.
+    fn render_rects<F: FnMut(damage::PixelRect, &mut Self::ScenePainter<'_>)>(
         &mut self,
-        draw_fn: F,
+        rects: &[damage::PixelRect],
+        mut draw_fn: F,
         frame_width: u32,
-        rect: damage::PixelRect,
-        buffer: &mut [u8],
+        frame: &mut [u8],
     ) {
-        let mut frame = Vec::new();
-        self.render_to_vec(draw_fn, &mut frame);
+        let mut whole = Vec::new();
         let frame_row = frame_width as usize * 4;
-        let row = rect.width() as usize * 4;
-        let rows = frame.chunks_exact(frame_row).skip(rect.y0 as usize);
-        for (src, dest) in rows.zip(buffer.chunks_exact_mut(row)) {
-            let start = rect.x0 as usize * 4;
-            dest.copy_from_slice(&src[start..start + row]);
+        for &rect in rects {
+            self.render_to_vec(|painter| draw_fn(rect, painter), &mut whole);
+            self.reset();
+            let (start, end) = (rect.x0 as usize * 4, rect.x1 as usize * 4);
+            let rows = (rect.y0 as usize..rect.y1 as usize).map(|y| y * frame_row);
+            for row in rows {
+                frame[row + start..row + end].copy_from_slice(&whole[row + start..row + end]);
+            }
         }
     }
 }

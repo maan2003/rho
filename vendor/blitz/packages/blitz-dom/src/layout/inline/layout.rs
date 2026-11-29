@@ -15,7 +15,7 @@ use taffy::{
 };
 
 #[cfg(feature = "floats")]
-use parley::{BreakerState, LineBreakData, YieldData};
+use parley::{BreakLines, BreakerState, LineBreakData, YieldData};
 #[cfg(feature = "floats")]
 use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 
@@ -120,17 +120,54 @@ fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack
     state.set_line_y((slot.y * scale) as f64);
 }
 
+/// How many lines ahead [`set_next_line_slots`] looks.
+#[cfg(feature = "floats")]
+const LINES_AHEAD: usize = 64;
+
+/// Tells `breaker` how wide the lines after the one in `slot` will be beside the floats, so that
+/// `text-wrap-style: pretty` plans them in their own widths. Each line is taken to be
+/// `line_height` (CSS px) tall, the root's `line-height`: the breaker plans again wherever a line
+/// turns out otherwise. The widths go only as far as floats narrow the lines, and as long as a line
+/// is not moved down past them.
+#[cfg(feature = "floats")]
+fn set_next_line_slots<B: parley::Brush>(
+    breaker: &mut BreakLines<'_, B>,
+    block_ctx: &BlockContext,
+    slot: &ContentSlot,
+    line_height: f32,
+    scale: f32,
+    slack: f32,
+    advances: &mut Vec<f32>,
+) {
+    advances.clear();
+    if slot.segment_id.is_some() && line_height > 0.0 {
+        let layout_max_advance = breaker.state().layout_max_advance();
+        let mut y = slot.y + line_height;
+        while advances.len() < LINES_AHEAD {
+            let next = block_ctx.find_content_slot(y, line_height, Clear::None, None);
+            if next.segment_id.is_none() || next.y > y + FIT_TOLERANCE {
+                break;
+            }
+            advances.push((next.width * scale + slack).min(layout_max_advance));
+            y += line_height;
+        }
+    }
+    breaker.set_next_line_max_advances(advances);
+}
+
 /// The slot to retry a just-broken line in if it doesn't fit the slot it was laid out into
 /// (CSS 2.1 §9.5): a line taller than its slot is retried in the slot narrowed by the floats
-/// beside its full height, and a line whose content overflows its slot is moved down to the
-/// next slot (or below the floats if there is none). Like browsers, content that can't wrap
-/// (`text-wrap-mode: nowrap`) is left to overflow its slot instead of being moved down.
+/// beside its full height, and a line whose content overflows its slot, shortened by floats, is
+/// moved down to the next slot (or below the floats if there is none). Like browsers, content
+/// that can't wrap (`text-wrap-mode: nowrap`) is left to overflow its slot instead of being moved
+/// down, as is content wider than the slot unshortened (`full_width` wide).
 #[cfg(feature = "floats")]
 fn retry_line_slot(
     block_ctx: &BlockContext,
     slot: &ContentSlot,
     line: &LineBreakData,
     wraps: bool,
+    full_width: f32,
     scale: f32,
 ) -> Option<ContentSlot> {
     let segment_id = slot.segment_id?;
@@ -138,7 +175,8 @@ fn retry_line_slot(
     let line_height = ((line.line_y_end - line.line_y_start) / scale as f64) as f32;
     let advance = (line.metrics.advance - line.metrics.hanging_advance) / scale;
 
-    if wraps && advance > slot.width + FIT_TOLERANCE {
+    let shortened = slot.width + FIT_TOLERANCE < full_width;
+    if wraps && shortened && advance > slot.width + FIT_TOLERANCE {
         let next_slot =
             block_ctx.find_content_slot(line_y, line_height, Clear::None, Some(segment_id));
         if next_slot.segment_id.is_some() {
@@ -857,6 +895,10 @@ impl LayoutPassState<'_> {
             let wraps = self.nodes[node_id].primary_styles().is_none_or(|s| {
                 s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
             });
+            let line_height = self.nodes[node_id]
+                .primary_styles()
+                .map_or(0.0, |s| stylo_to_parley::line_height(&s));
+            let mut next_advances = Vec::new();
             let mut breaker = inline_layout.layout.break_lines();
             let mut line_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
             let mut has_active_floats = line_slot.segment_id.is_some();
@@ -864,6 +906,15 @@ impl LayoutPassState<'_> {
             let state = breaker.state_mut();
             state.set_layout_max_advance(max_advance);
             set_line_slot(state, &line_slot, scale, slack);
+            set_next_line_slots(
+                &mut breaker,
+                &block_ctx,
+                &line_slot,
+                line_height,
+                scale,
+                slack,
+                &mut next_advances,
+            );
 
             // The state at the start of the current line, which is reverted to when the line
             // needs to be retried lower down (or narrower) to avoid floats.
@@ -880,6 +931,7 @@ impl LayoutPassState<'_> {
                                 &line_slot,
                                 &line_break_data,
                                 wraps,
+                                width / scale,
                                 scale,
                             )
                         {
@@ -889,6 +941,15 @@ impl LayoutPassState<'_> {
                             has_active_floats = line_slot.segment_id.is_some();
                             breaker.revert_to(saved_state);
                             set_line_slot(breaker.state_mut(), &line_slot, scale, slack);
+                            set_next_line_slots(
+                                &mut breaker,
+                                &block_ctx,
+                                &line_slot,
+                                line_height,
+                                scale,
+                                slack,
+                                &mut next_advances,
+                            );
                             line_start_state = has_active_floats.then(|| breaker.state().clone());
                             continue;
                         }
@@ -921,6 +982,15 @@ impl LayoutPassState<'_> {
                             state.set_line_x(0.0);
                             state.set_line_max_advance(max_advance);
                         }
+                        set_next_line_slots(
+                            &mut breaker,
+                            &block_ctx,
+                            &line_slot,
+                            line_height,
+                            scale,
+                            slack,
+                            &mut next_advances,
+                        );
 
                         line_start_state = has_active_floats.then(|| breaker.state().clone());
                         continue;
@@ -998,6 +1068,15 @@ impl LayoutPassState<'_> {
                             box_break_data.advance,
                             f32::NEG_INFINITY,
                             f32::NEG_INFINITY,
+                        );
+                        set_next_line_slots(
+                            &mut breaker,
+                            &block_ctx,
+                            &line_slot,
+                            line_height,
+                            scale,
+                            slack,
+                            &mut next_advances,
                         );
 
                         // if float.is_floated() {

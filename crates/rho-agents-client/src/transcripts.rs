@@ -9,10 +9,13 @@
 //! agents this client asks the model thread for rows about, so it is
 //! answered here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::hash::Hash;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use rho_agent_types::{AgentId, WorksetId, Wpos};
+use rho_agent_types::{AgentId, ChatSeq, MessageId, WorksetId, Wpos};
 
 use crate::TranscriptFold;
 use crate::protocol::transcript::Draft;
@@ -71,6 +74,14 @@ enum Order {
     Live,
 }
 
+/// Where `agent`'s block `index` stands among the workset's rows.
+fn order(folds: &HashMap<AgentId, TranscriptFold>, agent: AgentId, index: usize) -> Order {
+    folds
+        .get(&agent)
+        .and_then(|fold| fold.position(index))
+        .map_or(Order::Live, Order::Told)
+}
+
 /// Which block of a screen's merged blocks one is, however the blocks
 /// merged before it move: an agent's block by its place in the agent's
 /// transcript, or the heading over that block.
@@ -85,6 +96,91 @@ pub struct Merged<'a> {
     pub state: &'a UiAgentState,
     /// Each of `state.blocks`'s.
     pub ids: &'a [BlockId],
+    pub mentions: &'a Mentions,
+}
+
+/// What a screen's blocks mention from the directory and the mail: the
+/// agents they head or draft for, the messages handed over, and the mail
+/// written. Each is counted by the blocks that mention it, so a merge
+/// counts only the blocks it moved.
+#[derive(Debug, Default)]
+pub struct Mentions {
+    agents: HashMap<AgentId, usize>,
+    delivered: HashMap<MessageId, usize>,
+    writes: HashMap<(MessageId, Option<ChatSeq>), usize>,
+    /// Which change this is: it moves, to a number no other has, each
+    /// time something is mentioned first or no longer.
+    changed: u64,
+}
+
+/// The changes of every screen's mentions, numbered apart.
+static MENTIONS_CHANGED: AtomicU64 = AtomicU64::new(1);
+
+impl Mentions {
+    /// What `blocks` mention.
+    pub fn of(blocks: &[Arc<UiBlock>]) -> Self {
+        let mut mentions = Self::default();
+        for block in blocks {
+            mentions.count(block, true);
+        }
+        mentions
+    }
+
+    pub fn agents(&self) -> impl Iterator<Item = AgentId> + '_ {
+        self.agents.keys().copied()
+    }
+
+    pub fn delivered(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.delivered.keys().copied()
+    }
+
+    pub fn writes(&self) -> impl Iterator<Item = (MessageId, Option<ChatSeq>)> + '_ {
+        self.writes.keys().copied()
+    }
+
+    /// Which change this is: the same number, the same mentions.
+    pub fn changed(&self) -> u64 {
+        self.changed
+    }
+
+    /// Counts what `block` mentions in, or out.
+    fn count(&mut self, block: &UiBlock, mentioned: bool) {
+        let moved = match block {
+            UiBlock::AgentHeading { agent } | UiBlock::MessageDraft { from: agent, .. } => {
+                tally(&mut self.agents, *agent, mentioned)
+            }
+            UiBlock::Delivered { message, .. } => tally(&mut self.delivered, *message, mentioned),
+            UiBlock::MailWritten { message, version } => {
+                tally(&mut self.writes, (*message, *version), mentioned)
+            }
+            _ => false,
+        };
+        if moved {
+            self.changed = MENTIONS_CHANGED.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+    }
+}
+
+/// Counts `key` in or out of `counts`; answers whether it was mentioned
+/// first or no longer.
+fn tally<K: Hash + Eq>(counts: &mut HashMap<K, usize>, key: K, mentioned: bool) -> bool {
+    if mentioned {
+        let count = counts.entry(key).or_default();
+        *count += 1;
+        *count == 1
+    } else {
+        match counts.get_mut(&key) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                counts.remove(&key);
+                true
+            }
+            None => unreachable!("a block counted out was counted in"),
+        }
+    }
 }
 
 /// A screen's blocks: its agents' transcripts, merged.
@@ -101,6 +197,8 @@ struct View {
     placed: HashMap<AgentId, Vec<usize>>,
     /// Where each heading stands in `state.blocks`, and whose it is.
     headings: Vec<(usize, AgentId)>,
+    /// What `state.blocks` mention.
+    mentions: Mentions,
     /// It was drawn whole before an agent joined it: it stays drawn while
     /// the one joining opens, rather than blanking the screen.
     drawn: bool,
@@ -121,21 +219,52 @@ impl View {
             },
             ids: Vec::new(),
             headings: Vec::new(),
+            mentions: Mentions::default(),
             drawn: false,
         }
     }
 
     /// The first block that can move when `agent`'s blocks move from
-    /// `from` on: the one after its last block that did not. Every block
-    /// before it was placed without looking at the blocks that moved.
-    fn start_of(&self, agent: AgentId, from: usize) -> Option<usize> {
+    /// `from` on. Every block before it was placed without looking at the
+    /// blocks that moved: those before the agent's first block that
+    /// moved, and after them the others' blocks that stand before where
+    /// that block now stands, with whatever heading is over them.
+    fn start_of(
+        &self,
+        agent: AgentId,
+        from: usize,
+        store: &AgentStore,
+        folds: &HashMap<AgentId, TranscriptFold>,
+    ) -> Option<usize> {
         let placed = self.placed.get(&agent)?;
-        Some(match from.checked_sub(1) {
+        let kept = match from.checked_sub(1) {
             None => 0,
             Some(kept) => placed
                 .get(kept)
                 .map_or(self.state.blocks.len(), |at| at + 1),
-        })
+        };
+        let rank = |agent: AgentId| self.agents.iter().position(|merged| *merged == agent);
+        // Where the agent's first block that moved now stands; with none,
+        // after everything.
+        let moved = store
+            .get(&agent)
+            .filter(|state| from < state.blocks.len())
+            .map(|_| (order(folds, agent, from), rank(agent)));
+        let mut start = kept;
+        while let Some(id) = self.ids.get(start) {
+            if let BlockId::Said { agent: other, at } = *id
+                && (other == agent
+                    || moved.is_some_and(|moved| (order(folds, other, at), rank(other)) >= moved))
+            {
+                break;
+            }
+            start += 1;
+        }
+        // The heading over the first block merged again goes with it.
+        while start > kept && matches!(self.ids[start - 1], BlockId::Heading { .. }) {
+            start -= 1;
+        }
+        Some(start)
     }
 
     /// Merges again from block `from` on, keeping the blocks before it as
@@ -149,6 +278,9 @@ impl View {
         let from = from.min(self.state.blocks.len());
         let old_status = self.state.status;
         let old_tail = self.state.blocks.split_off(from);
+        for block in &old_tail {
+            self.mentions.count(block, false);
+        }
         self.ids.truncate(from);
         let kept = self.headings.partition_point(|(at, _)| *at < from);
         self.headings.truncate(kept);
@@ -170,23 +302,16 @@ impl View {
                 held
             })
             .collect();
-        let order = |agent: &AgentId, index: usize| {
-            folds
-                .get(agent)
-                .and_then(|fold| fold.position(index))
-                .map_or(Order::Live, Order::Told)
-        };
+        // Each agent with blocks left, by where its next block stands;
+        // equal places go to the one listed first.
+        let mut next: BinaryHeap<Reverse<(Order, usize)>> = sources
+            .iter()
+            .enumerate()
+            .filter(|(rank, (_, blocks))| heads[*rank] < blocks.len())
+            .map(|(rank, (agent, _))| Reverse((order(folds, *agent, heads[rank]), rank)))
+            .collect();
         let mut last = None;
-        loop {
-            let next = sources
-                .iter()
-                .enumerate()
-                .filter(|(rank, (_, blocks))| heads[*rank] < blocks.len())
-                .min_by_key(|(rank, (agent, _))| (order(agent, heads[*rank]), *rank))
-                .map(|(rank, _)| rank);
-            let Some(rank) = next else {
-                break;
-            };
+        while let Some(Reverse((_, rank))) = next.pop() {
             let (agent, blocks) = sources[rank];
             let block = &blocks[heads[rank]];
             if agent != speaker && block_visible(block) {
@@ -209,6 +334,9 @@ impl View {
                 at: heads[rank],
             });
             heads[rank] += 1;
+            if heads[rank] < blocks.len() {
+                next.push(Reverse((order(folds, agent, heads[rank]), rank)));
+            }
             last = Some(agent);
         }
         // The screen is as busy as whoever spoke last; with nothing said
@@ -229,6 +357,9 @@ impl View {
         } else {
             self.state.status = UiAgentStatus::Idle;
             self.state.runtime = None;
+        }
+        for block in &self.state.blocks[from..] {
+            self.mentions.count(block, true);
         }
         let mut summary = summarize(&old_tail, &self.state.blocks[from..]);
         if let Some(index) = &mut summary.first_changed_block {
@@ -316,6 +447,7 @@ impl Transcripts {
         (view.drawn || self.whole(view)).then_some(Merged {
             state: &view.state,
             ids: &view.ids,
+            mentions: &view.mentions,
         })
     }
 
@@ -440,7 +572,7 @@ impl Transcripts {
                 .views
                 .iter_mut()
                 .filter_map(|(scope, view)| {
-                    let start = view.start_of(agent_id, from)?;
+                    let start = view.start_of(agent_id, from, &self.store, &self.open)?;
                     Some((*scope, view.merge_from(start, &self.store, &self.open)))
                 })
                 .collect(),
@@ -917,6 +1049,99 @@ mod tests {
                 at: patch_in_helper
             },
             "the heading is over the helper's block"
+        );
+    }
+
+    /// However the agents' rows come, each telling merged from where it
+    /// can first move what was shown equals the whole merged afresh: the
+    /// same blocks, ids and headings.
+    #[test]
+    fn a_telling_merged_in_place_is_the_whole_merged_afresh() {
+        let third =
+            AgentId::from_counter(3, &rho_agent_types::AgentIdDomain(0)).expect("an agent id");
+        let agents = [agent(), other(), third];
+        // Each agent's rows in its own order, the agents' interleaved in
+        // the workset, told to the client in another order.
+        let mut seed = 7u64;
+        let mut random = |below: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let mut rows: Vec<Vec<(Wpos, LogEvent)>> = vec![Vec::new(); 3];
+        for pos in 0..90 {
+            let who = random(3) as usize;
+            rows[who].push(said(agents[who], pos, &format!("{pos}")));
+        }
+        let mut transcripts = Transcripts::default();
+        for (agent, rows) in agents.iter().zip(&rows) {
+            transcripts.seed_rows(*agent, &rows[..1]);
+        }
+        transcripts.show(workset(), agents[0], agents.to_vec());
+        let mut told = [1, 1, 1];
+        while told
+            .iter()
+            .zip(&rows)
+            .any(|(told, rows)| *told < rows.len())
+        {
+            let who = random(3) as usize;
+            let upto = (told[who] + 1 + random(3) as usize).min(rows[who].len());
+            if told[who] == upto {
+                continue;
+            }
+            tell(
+                &mut transcripts,
+                &workset(),
+                agents[who],
+                &rows[who][told[who]..upto],
+            );
+            told[who] = upto;
+            let mut fresh = View::new(agents[0], agents.to_vec());
+            fresh.merge_from(0, &transcripts.store, &transcripts.open);
+            let view = &transcripts.views[&workset()];
+            assert_eq!(view.ids, fresh.ids, "told {told:?}");
+            assert_eq!(view.state.blocks, fresh.state.blocks);
+            assert_eq!(view.headings, fresh.headings);
+            assert_eq!(view.placed, fresh.placed);
+            assert_eq!(view.mentions.agents, fresh.mentions.agents);
+        }
+    }
+
+    /// A mention is counted by the blocks that make it: it goes when the
+    /// last of them does, and the change number moves only when what is
+    /// mentioned does.
+    #[test]
+    fn mentions_go_with_the_last_block_that_makes_them() {
+        let delivered = UiBlock::Delivered {
+            message: MessageId(ChatSeq(3)),
+            text: "handed over".to_owned(),
+        };
+        let written = UiBlock::MailWritten {
+            message: MessageId(ChatSeq(4)),
+            version: None,
+        };
+        let mut mentions = Mentions::default();
+        mentions.count(&delivered, true);
+        let first = mentions.changed();
+        mentions.count(&delivered, true);
+        mentions.count(&UiBlock::Responded, true);
+        assert_eq!(mentions.changed(), first, "mentioned again, not anew");
+        mentions.count(&written, true);
+        let second = mentions.changed();
+        assert_ne!(second, first);
+        mentions.count(&delivered, false);
+        assert_eq!(
+            mentions.delivered().collect::<Vec<_>>(),
+            [MessageId(ChatSeq(3))]
+        );
+        assert_eq!(mentions.changed(), second);
+        mentions.count(&delivered, false);
+        assert_eq!(mentions.delivered().count(), 0);
+        assert_ne!(mentions.changed(), second);
+        assert_eq!(
+            mentions.writes().collect::<Vec<_>>(),
+            [(MessageId(ChatSeq(4)), None)]
         );
     }
 }

@@ -25,7 +25,13 @@
 .rho-message { text-wrap-style: pretty; hyphens: auto; }
 .rho-message code, .rho-message a { hyphens: manual; }
 .rho-message pre { text-wrap-style: auto; hyphens: manual; }
-.rho-message a { color: var(--answer); text-decoration: underline; }
+/* A link reads in its words' own colour, its one mark a thin quiet
+   underline a little below them (`design.link`). */
+.rho-message a {
+  color: inherit;
+  text-decoration: underline var(--quiet) 1px;
+  text-underline-offset: 3px;
+}
 /* Items hang under their words, after the marker. */
 .rho-message ul, .rho-message ol { padding: 0 0 0 2ch; list-style-position: outside; }
 .rho-message ul { list-style-type: "- "; }
@@ -43,7 +49,8 @@
 .rho-message th, .rho-message td { padding: 0 1ch; border: 1px solid var(--seam); font-weight: inherit; text-align: left; }
 .rho-message hr { border: none; border-top: 1px solid var(--seam); height: 0; margin-top: calc(var(--row) / 2); margin-bottom: calc(var(--row) / 2); }
 .rho-message del { text-decoration: line-through; }
-/* An attached image is as wide as it is drawn, at most the column. */
+/* An attached image is as wide as it is drawn, at most the column (in a
+   strip of columns, it may hang into the next one: chat.css). */
 .rho-message img { max-width: 100%; height: auto; }
 /* An island sits a blank row away from the words around it. */
 .rho-island:not(:first-child) { margin-top: var(--row); }
