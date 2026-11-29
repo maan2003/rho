@@ -941,15 +941,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let open = *private.read();
     let attention = frame.attention();
     let attention = attention.read();
+    // Every private reply, by its message, in one walk of the notes: not
+    // one walk per message of a long thread.
+    let all_replies = attention.marks.replies();
     let replies = |message: &Shown| -> Vec<Reply> {
         let Some(id) = message.id else {
             return Vec::new();
         };
-        attention
-            .marks
-            .replies_to(&id.address())
+        all_replies
+            .get(&id.address())
             .into_iter()
-            .filter_map(|(address, held)| {
+            .flatten()
+            .filter_map(|&(address, held)| {
                 Some(Reply {
                     note: NoteId::from_address(address)?,
                     when: held.written_ms.map_or_else(|| "now".to_owned(), when),
