@@ -305,7 +305,7 @@ pub fn TerminalPlace(
                     div {
                         class: "raw-reader",
                         style: "background: {css(colors.background)}; color: {css(colors.foreground)};",
-                        Editor { editor, caret: true, class: "raw-guest" }
+                        Editor { editor, caret: true, class: "raw-guest raw-copy" }
                     }
                 }
                 if let Some(ended) = ended {
