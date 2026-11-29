@@ -7,9 +7,12 @@
 //! message, with Helix's motions, selections, `/` search and `y`; `>`
 //! quotes the lines selected in one message into the draft. `i`, `a`, `r`
 //! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back; `A`, `I`, `o` and `O` are the draft's
-//! Helix keys, and `u` and `U` undo and redo it with the point on it. On a
-//! link, `enter` opens it as a page instead.
+//! `escape` gives the keys back. With the point on the draft, `NOR`'s
+//! keys are the draft's own Helix keys, as in rho-gui's one editor, but
+//! for those that leave it: `j` off its last line, `k` off its first,
+//! `gg`, `G` and the window's keys; from a message, `A`, `I`, `o` and `O`
+//! write at the draft's end as `i` does. On a link, `enter` opens it as a
+//! page instead.
 //!
 //! An `html` block runs as an island. `gf` labels the targets of the
 //! islands in view, as rho-browser's hints do; typing a label clicks its
@@ -699,6 +702,44 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if reader.goto_pending() && key.key() == Key::Character("g".into()) && !ctrl && !alt {
             editor.select(0, 0);
         }
+        // With the point on the draft, the draft is a text in `NOR` as
+        // rho-gui's one editor was: its Helix keys are the editor's. Only
+        // the keys that leave it are the reader's: `j` down off its last
+        // line or `k` up off its first, `gg` and `G`, and what the editor does
+        // not take, such as `ctrl-d` and the window's keys.
+        if reader.point().is_none() && !reader.goto_pending() && !ctrl && !alt {
+            let on_first_line = || !editor.text()[..editor.caret()].contains('\n');
+            let on_last_line = || !editor.text()[editor.caret()..].contains('\n');
+            let leaves = match key.key() {
+                Key::Character(c) => {
+                    c == "g"
+                        || c == "G"
+                        || (c == "k" && on_first_line())
+                        || (c == "j" && on_last_line())
+                }
+                Key::Named(NamedKey::ArrowUp) => on_first_line(),
+                Key::Named(NamedKey::ArrowDown) => on_last_line(),
+                // What opens under the point, or writing in the draft.
+                Key::Named(NamedKey::Enter) => true,
+                _ => false,
+            };
+            if !leaves || editor.waiting() {
+                match editor.normal_key(key) {
+                    NormalKey::Insert => {
+                        mode.set(Mode::Insert);
+                        editor.focus();
+                        return Keyed::Handled;
+                    }
+                    NormalKey::Handled => return Keyed::Handled,
+                    NormalKey::Passed => {}
+                }
+            } else if key.key() != Key::Character("g".into()) {
+                // Off the draft, its selection goes, as a text's does
+                // when the cursor leaves it.
+                let caret = editor.caret();
+                editor.select(caret, caret);
+            }
+        }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
         if reader.key(key) == Keyed::Handled {
@@ -706,20 +747,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
-            // The draft's own Helix keys (`chat.Draft` edit and undo): from
-            // a message, the editing ones write at the draft's end as `i`
-            // does; `u` and `U` undo only with the point on the draft.
-            Key::Character(c)
-                if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O" | "u" | "U") =>
-            {
-                if reader.point().is_some() {
-                    if c == "u" || c == "U" {
-                        return Keyed::Passed;
-                    }
-                    reader.leave();
-                    let end = editor.text().len();
-                    editor.select(end, end);
-                }
+            // From a message, the draft's other writing keys write at its
+            // end as `i` does (`chat.Draft` edit).
+            Key::Character(c) if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O") => {
+                reader.leave();
+                let end = editor.text().len();
+                editor.select(end, end);
                 return match editor.normal_key(key) {
                     NormalKey::Insert => {
                         mode.set(Mode::Insert);
@@ -1089,8 +1122,16 @@ fn MessageView(
             class,
             onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
             // Its words drawn again, such as a quote opened: the point
-            // and the matches go on the text as it is now.
-            onresize: move |_| reader.redraw(),
+            // and the matches go on the text as it is now. Grown above a
+            // scrolled window, as an island reporting its height, it
+            // leaves the window on what it showed (`chat.new messages
+            // land below the draft`).
+            onresize: move |_| {
+                reader.redraw();
+                if !reader.at_top() {
+                    reader.hold();
+                }
+            },
             if let Some(voice) = &shown.voice {
                 div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
