@@ -24,7 +24,7 @@ use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
-use crate::system::{Found, FoundText, Project};
+use crate::system::{Found, FoundText, Project, System};
 use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt};
 
 /// What `Places` holds while it is open.
@@ -329,12 +329,17 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
                         .is_some_and(|project| project.address == scope.address)
             })
     };
-    let mut found: Vec<Found> = frame
-        .systems()
-        .iter()
-        .flat_map(|system| system.find())
-        .collect();
-    found.retain(|place| in_scope(&place.address));
+    // Each row with the system it is from, which says what host it is on.
+    let mut found: Vec<(Rc<Found>, Option<Rc<dyn System>>)> = Vec::new();
+    for system in frame.systems() {
+        found.extend(
+            system
+                .find()
+                .into_iter()
+                .filter(|place| in_scope(&place.address))
+                .map(|place| (place, Some(system.clone()))),
+        );
+    }
     // A visited place stays reachable by name, whether or not its system
     // lists it: a transcript, a terminal or a sent idea; so does a place a
     // card waits in.
@@ -345,7 +350,7 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         .unwrap_or_default();
     let mut more = Vec::new();
     {
-        let mut known: HashSet<&Address> = found.iter().map(|place| &place.address).collect();
+        let mut known: HashSet<&Address> = found.iter().map(|(place, _)| &place.address).collect();
         for address in &recent {
             if in_scope(address)
                 && !known.contains(address)
@@ -366,25 +371,25 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
         }
     }
     if scope.is_none() {
-        found.push(named(
-            desk.clone(),
-            frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
-            String::new(),
-        ));
+        more.insert(
+            0,
+            named(
+                desk.clone(),
+                frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
+                String::new(),
+            ),
+        );
     }
-    found.extend(more);
+    found.extend(more.into_iter().map(|place| {
+        let system = frame.system_of(&place.address);
+        (Rc::new(place), system)
+    }));
     let cards: HashMap<&Address, (usize, &Card)> = hand
         .cards
         .iter()
         .enumerate()
         .map(|(rank, card)| (&card.address, (rank, card)))
         .collect();
-    // With nothing typed, waiting places keep the deal's own order.
-    found.sort_by_cached_key(|place| {
-        cards
-            .get(&place.address)
-            .map_or(usize::MAX, |(rank, _)| *rank)
-    });
     let visits: HashMap<&Address, usize> = recent
         .iter()
         .enumerate()
@@ -400,36 +405,45 @@ fn place_rows(frame: Frame, scope: Option<&Project>) -> Vec<Place> {
     let attention = frame.attention();
     let attention = attention.peek();
     let now = Timestamp::now();
-    found
-        .into_iter()
-        .map(|found| {
-            let card = cards.get(&found.address).map(|(_, card)| (*card).clone());
-            let away = (!away_hosts.is_empty())
-                .then(|| frame.system_of(&found.address)?.host(&found.address))
-                .flatten()
-                .and_then(|host| away_hosts.iter().find(|view| view.id == host))
-                .map(|host| format!("{} away", host.name));
-            let facts = attention.marks.get(&found.address).facts();
-            let work = found.thread.as_ref().and_then(|thread| thread.work);
-            let states = states(
-                work,
-                card.as_ref(),
-                away.is_some(),
-                facts.muted(),
-                facts.snooze().is_some_and(|snooze| now < snooze.until),
-            );
-            Place {
-                key: (found.address == desk).then_some("tab"),
-                visit: visits.get(&found.address).copied(),
-                visited_ms: None,
-                current: here.as_ref() == Some(&found.address),
-                card,
-                found,
-                states,
-                away,
-            }
-        })
-        .collect()
+    // With nothing typed, waiting places keep the deal's own order, ahead
+    // of the rest in the order their systems gave them.
+    let mut waiting = Vec::new();
+    let mut rest = Vec::with_capacity(found.len());
+    for (found, system) in found {
+        let card = cards.get(&found.address).copied();
+        // A host away matters only to a place it says is at work.
+        let working = found.thread.as_ref().and_then(|thread| thread.work) == Some(ThreadWork::Working);
+        let away = (working && !away_hosts.is_empty())
+            .then(|| system?.host(&found.address))
+            .flatten()
+            .and_then(|host| away_hosts.iter().find(|view| view.id == host))
+            .map(|host| format!("{} away", host.name));
+        let facts = attention.marks.get(&found.address).facts();
+        let work = found.thread.as_ref().and_then(|thread| thread.work);
+        let states = states(
+            work,
+            card.map(|(_, card)| card),
+            away.is_some(),
+            facts.muted(),
+            facts.snooze().is_some_and(|snooze| now < snooze.until),
+        );
+        let place = Place {
+            key: (found.address == desk).then_some("tab"),
+            visit: visits.get(&found.address).copied(),
+            visited_ms: None,
+            current: here.as_ref() == Some(&found.address),
+            card: card.map(|(_, card)| card.clone()),
+            found,
+            states,
+            away,
+        };
+        match card {
+            Some((rank, _)) => waiting.push((rank, place)),
+            None => rest.push(place),
+        }
+    }
+    waiting.sort_by_key(|(rank, _)| *rank);
+    waiting.into_iter().map(|(_, place)| place).chain(rest).collect()
 }
 
 fn named(address: Address, title: String, description: String) -> Found {

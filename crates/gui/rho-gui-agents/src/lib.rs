@@ -184,15 +184,15 @@ impl System for Agents {
     /// The list of worksets is a place by name; a transcript or a shell
     /// is reached from its work and kept among the recent places, never
     /// listed by name.
-    fn find(&self) -> Vec<Found> {
-        vec![Found {
+    fn find(&self) -> Vec<Rc<Found>> {
+        vec![Rc::new(Found {
             address: worksets::address(),
             title: worksets::TITLE.to_owned(),
             description: String::new(),
             thread: None,
             recency: 0,
             also: vec!["agents".to_owned()],
-        }]
+        })]
     }
 
     fn inset(&self, address: &Address) -> Option<Component<ScreenProps>> {

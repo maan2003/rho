@@ -117,7 +117,7 @@ impl System for NotesSystem {
 
     /// `notes` itself, and every note: a private reply as one, a note
     /// about nothing as a note, each as new as its last revision.
-    fn find(&self) -> Vec<Found> {
+    fn find(&self) -> Vec<Rc<Found>> {
         let attention = self.frame.attention();
         let marks = &attention.peek().marks;
         let list = Found {
@@ -138,7 +138,7 @@ impl System for NotesSystem {
                 recency: placed.recency,
                 also: Vec::new(),
             });
-        std::iter::once(list).chain(notes).collect()
+        std::iter::once(list).chain(notes).map(Rc::new).collect()
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Claim> {

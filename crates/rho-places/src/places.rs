@@ -5,11 +5,12 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use memchr::memmem::Finder;
 use rho_agent_types::ThreadWork;
-use rho_dealer::{Address, Card};
+use rho_dealer::Card;
 
 use crate::matching::{Folded, Hit, best_hit, merge_marks, ordered_starts};
 use crate::text_search::{TextQuery, TextScope};
@@ -20,7 +21,7 @@ pub const LISTED: usize = 100;
 const DAY_MS: u64 = 86_400_000;
 
 pub struct Place {
-    pub found: Found,
+    pub found: Rc<Found>,
     /// The key that reaches it without `Places`, shown flush right: `tab`
     /// for Desk.
     pub key: Option<&'static str>,
@@ -336,13 +337,26 @@ pub struct Listing {
     named: Vec<Rc<Named>>,
     now_ms: u64,
     pub desk: bool,
+    /// The places the last words typed found, every one: words that only
+    /// add letters or words to them find no place they did not, so they
+    /// are looked for among these.
+    found: RefCell<Option<Narrowed>>,
 }
 
-/// The places' words as the last listing folded them, by address: a
-/// window lists every place each time `Places` opens, and most say what
-/// they said the time before.
+struct Narrowed {
+    scope: TextScope,
+    text: String,
+    places: Vec<usize>,
+}
+
+/// The places' words as the last listing folded them, by the row each was
+/// folded for: a window lists every place each time `Places` opens, and a
+/// system that keeps its rows hands on the same row while its words stand.
+/// Each row is held, so no other row takes its place in memory while its
+/// fold is kept; a fold is taken again only if it names the place as it is
+/// listed now.
 #[derive(Default)]
-pub struct Folds(HashMap<Address, Rc<Named>>);
+pub struct Folds(HashMap<*const Found, (Rc<Found>, Rc<Named>)>);
 
 impl Listing {
     /// Lists `places`, folding only the words `folds` does not hold
@@ -356,12 +370,12 @@ impl Listing {
                 let Choice::Place(place) = choice else {
                     unreachable!("a listing starts with places only");
                 };
-                let address = &place.found.address;
-                let (address, named) = match folds.0.remove_entry(address) {
-                    Some((address, named)) if named.names(choice) => (address, named),
-                    _ => (address.clone(), Rc::new(Named::new(choice))),
+                let row = Rc::as_ptr(&place.found);
+                let named = match folds.0.remove(&row) {
+                    Some((_, named)) if named.names(choice) => named,
+                    _ => Rc::new(Named::new(choice)),
                 };
-                kept.insert(address, named.clone());
+                kept.insert(row, (place.found.clone(), named.clone()));
                 named
             })
             .collect();
@@ -371,6 +385,7 @@ impl Listing {
             choices,
             desk: false,
             now_ms: jiff::Timestamp::now().as_millisecond().max(0) as u64,
+            found: RefCell::new(None),
         }
     }
 
@@ -462,9 +477,25 @@ impl Listing {
                 })
                 .collect();
         }
-        let mut rows: Vec<_> = choices()
+        // Typing on narrows: a place must hold every word typed, and a
+        // longer word only in a place that holds the shorter.
+        let narrowed = self.found.borrow_mut().take().filter(|narrowed| {
+            narrowed.scope == query.scope && query.text.starts_with(&narrowed.text)
+        });
+        let candidates: Box<dyn Iterator<Item = (usize, &Choice)>> = match &narrowed {
+            Some(narrowed) => Box::new(
+                narrowed
+                    .places
+                    .iter()
+                    .map(|&index| (index, &self.choices[index])),
+            ),
+            None => Box::new(choices()),
+        };
+        let mut found = Vec::new();
+        let mut rows: Vec<_> = candidates
             .filter_map(|(index, choice)| {
                 let (strength, score) = self.named[index].score(query)?;
+                found.push(index);
                 let active = choice.activity();
                 let effective = strength
                     .with_recency(active.is_some_and(|at| self.now_ms.saturating_sub(at) < DAY_MS));
@@ -482,6 +513,11 @@ impl Listing {
                 ))
             })
             .collect();
+        *self.found.borrow_mut() = Some(Narrowed {
+            scope: query.scope,
+            text: query.text.to_owned(),
+            places: found,
+        });
         keep_best(&mut rows);
         rows.into_iter()
             .map(|(group, _, _, _, _, _, index)| Matched {
@@ -516,6 +552,7 @@ impl Strength {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rho_dealer::Address;
     use crate::SearchPoint;
 
     fn thread(
@@ -527,7 +564,7 @@ mod tests {
     ) -> Place {
         let address = Address::new("thread", project);
         Place {
-            found: Found {
+            found: Rc::new(Found {
                 address: address.clone(),
                 title: title.into(),
                 description: project.into(),
@@ -537,7 +574,7 @@ mod tests {
                 }),
                 recency: 0,
                 also: Vec::new(),
-            },
+            }),
             key: None,
             card: card.map(|words| Card {
                 address,
@@ -576,7 +613,7 @@ mod tests {
     fn a_place_listed_again_is_found_by_the_words_it_says_now() {
         let mut folds = Folds::default();
         let mut pins = thread("Brass pins", "reef@lab", None, false, None);
-        pins.found.also = vec!["fasteners".into()];
+        Rc::make_mut(&mut pins.found).also = vec!["fasteners".into()];
         let listing = Listing::new(
             vec![pins, thread("Lock repair", "tide@lab", None, false, None)],
             &mut folds,
@@ -585,7 +622,7 @@ mod tests {
         assert_eq!(ids(&listing, "fasteners"), [0]);
 
         let mut wire = thread("Copper wire", "reef@lab", None, false, None);
-        wire.found.also = vec!["cables".into()];
+        Rc::make_mut(&mut wire.found).also = vec!["cables".into()];
         let listing = Listing::new(
             vec![thread("Lock repair", "tide@lab", None, false, None), wire],
             &mut folds,
@@ -634,7 +671,7 @@ mod tests {
     #[test]
     fn a_place_is_found_by_words_it_does_not_show() {
         let mut quiet = thread("Flaky clock", "tide", None, false, None);
-        quiet.found.also = vec!["tide@lab".into()];
+        Rc::make_mut(&mut quiet.found).also = vec!["tide@lab".into()];
         let listing = listed(vec![
             quiet,
             thread("Clock drift", "tide@box", None, false, None),
@@ -715,7 +752,7 @@ mod tests {
         let week_ago = now - DAY_MS * 7;
         let at = |title, mail, visit| {
             let mut place = thread(title, "tide@lab", None, false, None);
-            place.found.recency = mail;
+            Rc::make_mut(&mut place.found).recency = mail;
             place.visited_ms = visit;
             place
         };
@@ -737,12 +774,12 @@ mod tests {
         let mut most_recent_mail = thread("Clock check", "tide@lab", None, false, None);
         let mut most_recent_visit = thread("Clock check", "reef@lab", None, false, None);
         let mut newer_of_two_old_events = thread("Clock check", "wave@lab", None, false, None);
-        waiting.found.recency = 1;
-        most_recent_mail.found.recency = 93;
+        Rc::make_mut(&mut waiting.found).recency = 1;
+        Rc::make_mut(&mut most_recent_mail.found).recency = 93;
         most_recent_mail.visited_ms = Some(8);
-        most_recent_visit.found.recency = 3;
+        Rc::make_mut(&mut most_recent_visit.found).recency = 3;
         most_recent_visit.visited_ms = Some(95);
-        newer_of_two_old_events.found.recency = 39;
+        Rc::make_mut(&mut newer_of_two_old_events.found).recency = 39;
         newer_of_two_old_events.visited_ms = Some(80);
         let listing = listed(vec![
             newer_of_two_old_events,
@@ -768,16 +805,40 @@ mod tests {
     /// system lists them: `rate limit · 7d` first, even after another
     /// chart was visited.
     #[test]
+    fn typing_on_finds_what_a_fresh_listing_finds() {
+        let names = [
+            "Mail test 01", "mail test 10", "Soak log of 4300 runs", "tide", "Tidy up the tests",
+            "lamp", "Maple", "a mail", "test mail", "café table",
+        ];
+        let places = || {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| thread(name, &format!("p{i}"), (i % 3 == 0).then_some(i), false, None))
+                .collect::<Vec<_>>()
+        };
+        let typing = listed(places());
+        // Typing on, back to a shorter line, and over again.
+        for query in [
+            "m", "ma", "mai", "mail", "mail ", "mail t", "mail te", "mail tes", "t", "ti",
+            "tid", "tidy", "", "ta", "tab", "caf", "café", "mail", "mails", "mai",
+        ] {
+            let fresh = listed(places());
+            assert_eq!(ids(&typing, query), ids(&fresh, query), "{query:?}");
+        }
+    }
+
+    #[test]
     fn usage_finds_the_charts_with_rate_limit_first() {
         let chart = |title: &str, visit| Place {
-            found: Found {
+            found: Rc::new(Found {
                 address: Address::new("usage", title),
                 title: title.into(),
                 description: String::new(),
                 thread: None,
                 recency: 0,
                 also: vec!["usage".into()],
-            },
+            }),
             key: None,
             card: None,
             visit,
@@ -813,12 +874,12 @@ mod tests {
         recency: u64,
     ) -> Place {
         let mut place = thread(title, project, None, false, None);
-        place.found.address = Address::new("thread", format!("{project}/{title}"));
-        place.found.thread = Some(FoundThread {
+        Rc::make_mut(&mut place.found).address = Address::new("thread", format!("{project}/{title}"));
+        Rc::make_mut(&mut place.found).thread = Some(FoundThread {
             status: work.map(|work| work.words().to_owned()),
             work,
         });
-        place.found.recency = recency;
+        Rc::make_mut(&mut place.found).recency = recency;
         place.states = states.to_vec();
         place
     }
@@ -829,7 +890,7 @@ mod tests {
         const AT_WORK: Option<ThreadWork> = Some(ThreadWork::Working);
         const WORKING: PlaceState = PlaceState::Working;
         let mut note = stated("Call the plumber", "", None, &[Snoozed], 5);
-        note.found.thread = None;
+        Rc::make_mut(&mut note.found).thread = None;
         listed(vec![
             stated("Flaky clock test", "tide", AT_WORK, &[WORKING], 10),
             stated("Clock drift", "reef", AT_WORK, &[WORKING, Muted], 30),
@@ -923,14 +984,14 @@ mod tests {
         );
         working.away = Some("lab away".into());
         let mut idle = stated("Lint the docs", "tide", None, &[], 1);
-        idle.found.thread = Some(FoundThread {
+        Rc::make_mut(&mut idle.found).thread = Some(FoundThread {
             status: Some("Docs pass".into()),
             work: None,
         });
         idle.away = Some("lab away".into());
         let mut waiting = thread("Retry window", "tide", None, false, Some("waits · 2h"));
         waiting.away = Some("lab away".into());
-        waiting.found.thread = Some(FoundThread {
+        Rc::make_mut(&mut waiting.found).thread = Some(FoundThread {
             status: Some("working".into()),
             work: Some(ThreadWork::Working),
         });

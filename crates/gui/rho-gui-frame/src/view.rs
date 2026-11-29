@@ -416,19 +416,21 @@ mod tests {
             }
         }
 
-        fn find(&self) -> Vec<crate::Found> {
+        fn find(&self) -> Vec<Rc<crate::Found>> {
             [
                 ("clock", "Flaky clock test", "tide"),
                 ("bare", "Bare room", ""),
             ]
             .into_iter()
-            .map(|(key, title, description)| crate::Found {
-                address: Address::new("blank", key),
-                title: title.to_owned(),
-                description: description.to_owned(),
-                thread: None,
-                recency: 0,
-                also: Vec::new(),
+            .map(|(key, title, description)| {
+                Rc::new(crate::Found {
+                    address: Address::new("blank", key),
+                    title: title.to_owned(),
+                    description: description.to_owned(),
+                    thread: None,
+                    recency: 0,
+                    also: Vec::new(),
+                })
             })
             .collect()
         }

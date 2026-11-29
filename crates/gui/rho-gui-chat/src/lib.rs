@@ -25,7 +25,7 @@ mod view;
 
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -287,7 +287,7 @@ impl System for Chat {
         commands
     }
 
-    fn find(&self) -> Vec<Found> {
+    fn find(&self) -> Vec<Rc<Found>> {
         find(&self.mailbox.peek(), &mut self.rows.borrow_mut())
     }
 
@@ -388,7 +388,7 @@ impl System for Chat {
 /// Every thread and project `Places` lists, as rho-gui listed them: a
 /// thread with its status words and where it is, a project with where
 /// and how its agents work. `tide@lab` finds what shows as `tide`.
-fn find(mailbox: &Mailbox, rows: &mut Rows) -> Vec<Found> {
+fn find(mailbox: &Mailbox, rows: &mut Rows) -> Vec<Rc<Found>> {
     let hosts = mailbox.hosts();
     rows.start(held_projects(mailbox, &hosts));
     let names = ProjectNames::new(
@@ -397,7 +397,7 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Vec<Found> {
             .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
     );
     // An idea the outbox holds, under the project it goes to.
-    let mut found: Vec<Found> = mailbox
+    let mut found: Vec<Rc<Found>> = mailbox
         .pending_ideas()
         .map(|(id, project, outgoing)| Found {
             address: id.address(),
@@ -410,16 +410,17 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Vec<Found> {
             recency: outgoing.at.0,
             also: Vec::new(),
         })
+        .map(Rc::new)
         .collect();
     for (host, alias) in &hosts {
         let Some(chat) = mailbox.chat(*host) else {
             continue;
         };
-        let mut seen = BTreeSet::new();
+        // A root has no parent, so no id comes twice.
         let ids = chat.roots().iter().flat_map(|&root| {
             std::iter::once(root).chain(chat.children(Some(root)).iter().copied())
         });
-        for id in ids.filter(|id| seen.insert(*id)) {
+        for id in ids {
             let thread = ThreadId {
                 host: *host,
                 message: id,
@@ -428,7 +429,7 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Vec<Found> {
             // with no message under it: there are few, so each is made
             // anew.
             if chat.is_project(id) {
-                found.extend(row(&names, chat, alias, thread));
+                found.extend(row(&names, chat, alias, thread).map(Rc::new));
                 continue;
             }
             let made = rows.row(chat, thread, || row(&names, chat, alias, thread));
@@ -518,7 +519,7 @@ struct Row {
     touched: ChatSeq,
     work: Option<ThreadWork>,
     /// None for a thread `Places` does not list.
-    found: Option<Found>,
+    found: Option<Rc<Found>>,
     /// The listing that last asked for it.
     listing: u64,
 }
@@ -541,7 +542,7 @@ impl Rows {
         chat: &HostChat,
         thread: ThreadId,
         make: impl FnOnce() -> Option<Found>,
-    ) -> Option<&Found> {
+    ) -> Option<&Rc<Found>> {
         let (touched, work) = (chat.touched(thread.message), chat.work(thread.message));
         let row = match self.threads.entry(thread) {
             Entry::Occupied(entry) => {
@@ -550,7 +551,7 @@ impl Rows {
                     *row = Row {
                         touched,
                         work,
-                        found: make(),
+                        found: make().map(Rc::new),
                         listing: 0,
                     };
                 }
@@ -559,7 +560,7 @@ impl Rows {
             Entry::Vacant(entry) => entry.insert(Row {
                 touched,
                 work,
-                found: make(),
+                found: make().map(Rc::new),
                 listing: 0,
             }),
         };

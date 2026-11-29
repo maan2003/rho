@@ -714,7 +714,7 @@ impl System for DeskSystem {
 
     /// The eight charts, each found by `usage` too, as rho-gui listed
     /// them: in order, so typing `usage` puts `rate limit · 7d` first.
-    fn find(&self) -> Vec<Found> {
+    fn find(&self) -> Vec<Rc<Found>> {
         UsageChart::all()
             .map(|chart| Found {
                 address: chart.address(),
@@ -724,6 +724,7 @@ impl System for DeskSystem {
                 recency: 0,
                 also: vec!["usage".to_owned()],
             })
+            .map(Rc::new)
             .collect()
     }
 }

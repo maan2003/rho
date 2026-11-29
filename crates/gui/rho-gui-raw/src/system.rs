@@ -165,8 +165,8 @@ impl System for Raw {
         self.browsing.commands(frame)
     }
 
-    fn find(&self) -> Vec<rho_gui_frame::Found> {
-        self.browsing.find()
+    fn find(&self) -> Vec<std::rc::Rc<rho_gui_frame::Found>> {
+        self.browsing.find().into_iter().map(std::rc::Rc::new).collect()
     }
 
     /// Read, not peeked: a place restored before its agent is known dials

@@ -93,8 +93,9 @@ pub trait System: 'static {
     /// Every place of its own that `Places` lists by name: threads,
     /// projects, pages, bookmarks, notes and charts, never a command. The
     /// frame joins them with the cards that wait and the places the user
-    /// visited.
-    fn find(&self) -> Vec<Found> {
+    /// visited. A row is shared, so a system that keeps its rows between
+    /// listings hands them on without copying them.
+    fn find(&self) -> Vec<Rc<Found>> {
         Vec::new()
     }
 
