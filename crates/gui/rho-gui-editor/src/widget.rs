@@ -45,13 +45,13 @@ pub(crate) struct Core {
     /// The page's look the editor was last painted with.
     look: Option<Look>,
     /// The element's size in logical pixels, as last painted.
-    size: Size,
+    pub size: Size,
     /// The element has the DOM focus: the keys and the IME reach it.
     dom_focused: bool,
     /// The screen wants the caret shown even without the focus (`NOR`).
     caret_shown: bool,
-    /// `g` was pressed in `NOR`: a second `g` goes to the top.
-    pub pending_g: bool,
+    /// The keys of `NOR` typed so far that wait for more: a count, `g`.
+    pub keys: crate::keys::Keys,
     /// Nothing writes into the text (`Options::read_only`).
     pub read_only: bool,
     /// The screen colours the text itself (`TextEditor::set_highlighter`):
@@ -86,7 +86,7 @@ impl Core {
             size: Size::ZERO,
             dom_focused: false,
             caret_shown: false,
-            pending_g: false,
+            keys: Default::default(),
             read_only: options.read_only,
             own_highlighter: false,
         };
@@ -206,7 +206,7 @@ impl Core {
     }
 
     /// Does what the editor asks of the shell: the clipboard.
-    fn respond(&self, response: &EditorResponse) {
+    pub(crate) fn respond(&self, response: &EditorResponse) {
         let Some(shell) = &self.shell else {
             return;
         };
@@ -534,21 +534,23 @@ mod tests {
         let mut core = core("ab", Height::Content);
         let data = |key: &str| DomKey::Character(key.to_owned());
         assert_eq!(
-            core.normal_key(&data("a"), DomModifiers::empty()).0,
+            core.normal_key(&data("a"), DomModifiers::empty(), &mut false)
+                .0,
             crate::NormalKey::Insert
         );
         assert_eq!(core.editor.caret(), 1);
-        let (answer, changed) = core.normal_key(&data("o"), DomModifiers::empty());
+        let (answer, changed) = core.normal_key(&data("o"), DomModifiers::empty(), &mut false);
         assert_eq!(answer, crate::NormalKey::Insert);
         assert!(changed);
         assert_eq!(core.editor.text(), "ab\n");
         assert_eq!(
-            core.normal_key(&data("u"), DomModifiers::empty()),
+            core.normal_key(&data("u"), DomModifiers::empty(), &mut false),
             (crate::NormalKey::Handled, true)
         );
         assert_eq!(core.editor.text(), "ab");
         assert_eq!(
-            core.normal_key(&data(" "), DomModifiers::empty()).0,
+            core.normal_key(&data(" "), DomModifiers::empty(), &mut false)
+                .0,
             crate::NormalKey::Passed
         );
     }

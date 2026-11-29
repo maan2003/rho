@@ -22,7 +22,11 @@ const MAX_CACHED_LINES: usize = 1000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Metrics {
     pub line_height: f64,
+    /// The advance of `0`: a digit, for the gutter and the margins.
     pub char_width: f64,
+    /// The advance of `m`: how wide a block caret is where no letter is
+    /// under it, as Zed draws one.
+    pub em_width: f64,
 }
 
 impl Metrics {
@@ -33,14 +37,16 @@ impl Metrics {
             metrics: Metrics {
                 line_height,
                 char_width: 0.0,
+                em_width: 0.0,
             },
             color: Color::BLACK,
             wrap_width: None,
         };
-        let layout = build_layout(cx, &config, "0", &[]);
+        let mut width = |text: &str| build_layout(cx, &config, text, &[]).full_width() as f64;
         Self {
             line_height,
-            char_width: layout.full_width() as f64,
+            char_width: width("0"),
+            em_width: width("m"),
         }
     }
 }

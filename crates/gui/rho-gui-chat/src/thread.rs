@@ -7,8 +7,9 @@
 //! message, with Helix's motions, selections, `/` search and `y`; `>`
 //! quotes the lines selected in one message into the draft. `i`, `a`, `r`
 //! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back. On a link, `enter` opens it as a page
-//! instead.
+//! `escape` gives the keys back; `A`, `I`, `o` and `O` are the draft's
+//! Helix keys, and `u` and `U` undo and redo it with the point on it. On a
+//! link, `enter` opens it as a page instead.
 //!
 //! An `html` block runs as an island. `gf` labels the targets of the
 //! islands in view, as rho-browser's hints do; typing a label clicks its
@@ -44,7 +45,7 @@ use rho_dealer::Addressed as _;
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
-use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
+use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
     SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
@@ -541,6 +542,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             Some(_) => {}
         }
     });
+    // Mail that lands or grows above the window, scrolled, leaves the
+    // window on what it showed (`chat.new messages land below the
+    // draft`).
+    use_effect(move || {
+        opened.read();
+        let shown = viewed.peek().is_some_and(|viewed| viewed.shown);
+        if shown && !reader.at_top() {
+            reader.hold();
+        }
+    });
     use_drop(move || {
         if let (Some(mut lefts), Some(viewed)) = (lefts, *viewed.peek()) {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
@@ -684,6 +695,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             search_draft_first(frame, editor, reader, c == "?");
             return Keyed::Handled;
         }
+        // `gg` goes to the draft's first letter, as rho-gui's did.
+        if reader.goto_pending() && key.key() == Key::Character("g".into()) && !ctrl && !alt {
+            editor.select(0, 0);
+        }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
         if reader.key(key) == Keyed::Handled {
@@ -691,6 +706,30 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         match key.key() {
             Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
+            // The draft's own Helix keys (`chat.Draft` edit and undo): from
+            // a message, the editing ones write at the draft's end as `i`
+            // does; `u` and `U` undo only with the point on the draft.
+            Key::Character(c)
+                if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O" | "u" | "U") =>
+            {
+                if reader.point().is_some() {
+                    if c == "u" || c == "U" {
+                        return Keyed::Passed;
+                    }
+                    reader.leave();
+                    let end = editor.text().len();
+                    editor.select(end, end);
+                }
+                return match editor.normal_key(key) {
+                    NormalKey::Insert => {
+                        mode.set(Mode::Insert);
+                        editor.focus();
+                        Keyed::Handled
+                    }
+                    NormalKey::Handled => Keyed::Handled,
+                    NormalKey::Passed => Keyed::Passed,
+                };
+            }
             Key::Named(NamedKey::Enter) => {
                 // Anywhere nothing opens, `enter` writes in the draft.
                 if open_under() {
@@ -799,7 +838,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     };
     let at = selected();
     let reply_at = on_reply();
-    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
+    // Under a prompt the keys are the prompt's, and the draft shows no
+    // point, as rho-gui's unfocused editor did.
+    let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
     let stuck = !reader.at_top();
     let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.

@@ -44,6 +44,7 @@ members = [
   "crates/gui/rho-gui-desk",
   "crates/gui/rho-gui-editor",
   "crates/gui/rho-gui-frame",
+  "crates/gui/rho-gui-motion",
   "crates/gui/rho-gui-notes",
   "crates/gui/rho-gui-raw",
   "crates/gui/rho-gui-reading",
@@ -159,6 +160,7 @@ rho-gui-content = { path = "crates/gui/rho-gui-content" }
 rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
 rho-gui-editor = { path = "crates/gui/rho-gui-editor" }
 rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
+rho-gui-motion = { path = "crates/gui/rho-gui-motion" }
 rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
 rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
 rho-gui-reading = { path = "crates/gui/rho-gui-reading" }

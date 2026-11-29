@@ -25,7 +25,7 @@ use style::dom::OpaqueNode;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::position::computed_value::T as Position;
-use style::selector_parser::RestyleDamage;
+use style::selector_parser::{PseudoElement, RestyleDamage};
 use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::SharedRwLock;
 use style::stylesheets::UrlExtraData;
@@ -1133,6 +1133,20 @@ impl Node {
 
     pub fn is_anonymous(&self) -> bool {
         matches!(self.data, NodeData::AnonymousBlock { .. })
+    }
+
+    /// The block container whose `overflow` and `text-overflow` apply to the lines of this inline
+    /// root: the root itself, or, for an anonymous block box, the block container that wraps it
+    /// (whose `text-overflow` the anonymous box does not inherit). Pseudo-elements are anonymous
+    /// blocks with styles of their own, so they are their own block containers.
+    pub fn text_overflow_block(&self) -> NodeId {
+        let is_anonymous_box = self
+            .primary_styles()
+            .is_some_and(|style| style.pseudo() == Some(PseudoElement::ServoAnonymousBox));
+        match self.parent {
+            Some(parent) if is_anonymous_box => parent,
+            _ => self.id,
+        }
     }
 
     pub fn is_text_node(&self) -> bool {
