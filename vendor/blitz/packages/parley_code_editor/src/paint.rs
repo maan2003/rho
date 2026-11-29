@@ -79,6 +79,8 @@ impl CodeEditor {
         ink: &dyn TextInk,
     ) {
         self.prepare(cx);
+        // Every change of the labels or of the layout settings clears `label_paint`, so a
+        // length that differs is the only way it can be out of date
         if self.label_paint.len() != self.labels.len() {
             self.label_paint = (0..self.labels.len())
                 .map(|index| self.label_paint(cx, index))

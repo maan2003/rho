@@ -93,7 +93,10 @@ pub fn FrameView() -> Element {
         && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
     // A screen set in its own face, such as a terminal's, sets the window
-    // in it while it is in view.
+    // in it while it is in view: the status bar and the prompt here, the
+    // screen in its slot. Not the root: the kept screens are laid out
+    // while hidden, and a face there would restyle and relay every one of
+    // them each time the mode changes it.
     let face = frame
         .face()
         .map(|face| format!("font-family: {face};"))
@@ -106,7 +109,6 @@ pub fn FrameView() -> Element {
         div {
             class,
             lang: "en",
-            style: face,
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
@@ -116,7 +118,7 @@ pub fn FrameView() -> Element {
             if frame.notch_masked() {
                 div { class: "frame-notch" }
             }
-            div { class: "frame-status",
+            div { class: "frame-status", style: face.clone(),
                 {status}
                 if lit {
                     span { class: "frame-lamp", "●" }
@@ -126,7 +128,7 @@ pub fn FrameView() -> Element {
             }
             if let Some(open) = asking {
                 div { class: "frame-dim" }
-                div { class: "frame-prompt",
+                div { class: "frame-prompt", style: face.clone(),
                     {
                         let line = frame.line();
                         let answers = (open.prompt.answers)(&line);
@@ -354,8 +356,14 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
         }
     });
     let screen = frame.screen_of(&address);
+    let face = here
+        .shown()
+        .then(|| frame.face())
+        .flatten()
+        .map(|face| format!("font-family: {face};"))
+        .unwrap_or_default();
     rsx! {
-        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" },
+        div { class: if here.shown() { "frame-screen" } else { "frame-screen frame-hidden" }, style: face,
             match screen {
                 Some(Screen) => rsx! { Screen { address: address.clone() } },
                 None => rsx! { div { class: "frame-gone", "nothing is at {address}" } },
@@ -380,11 +388,14 @@ pub fn Insets(address: Address) -> Element {
 mod tests {
     use std::rc::Rc;
 
+    use blitz_dom::Document as _;
+    use blitz_traits::shell::{ColorScheme, Viewport};
     use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
         Code, Location, NamedKey,
     };
     use dioxus_native::prelude::dioxus_html::{HasKeyboardData, ModifiersInteraction};
     use dioxus_native::prelude::*;
+    use dioxus_native::{DioxusDocument, DocumentConfig};
 
     use crate::{Address, Font, Frame, ScreenProps, Start, System, Theme, use_frame_root};
 
@@ -437,6 +448,12 @@ mod tests {
                 })
                 .collect(),
             )
+        }
+
+        /// `blank:faced` is set in its own face while read in `NOR`.
+        fn face(&self, address: &Address, mode: crate::Mode) -> Option<&'static str> {
+            (*address == Address::new("blank", "faced") && mode == crate::Mode::Normal)
+                .then_some("Faced Mono")
         }
 
         /// `stop blank` acts on any blank but `blank:bare`.
@@ -970,6 +987,50 @@ mod tests {
             assert_eq!(all.len(), 100);
             assert_eq!((all[0].as_str(), all[99].as_str()), ("echo 149", "echo 50"));
         });
+    }
+
+    /// A screen's face sets the screen in view and the status bar in it,
+    /// and never a kept screen behind it, so the mode changing the face
+    /// restyles none of those.
+    #[test]
+    fn a_face_sets_the_screen_in_view_and_not_the_kept_ones() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let faced = Address::new("blank", "faced");
+        doc.vdom.in_runtime(|| frame.open(faced.clone()));
+        // The family each of the shown screen, the kept one and the status
+        // bar is set in.
+        let families = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let family = |selector: &str| {
+                let node = inner.query_selector(selector).unwrap().unwrap();
+                let styles = inner.get_node(node).unwrap().primary_styles().unwrap();
+                format!("{:?}", styles.get_font().font_family)
+            };
+            [
+                family(".frame-screen:not(.frame-hidden)"),
+                family(".frame-hidden"),
+                family(".frame-status"),
+            ]
+            .map(|family| family.contains("Faced Mono"))
+        };
+        assert_eq!(families(&mut doc), [true, false, true], "read in NOR");
+        doc.vdom.in_runtime(|| {
+            let mut mode = frame.here_of(&faced).expect("the place is kept").mode;
+            mode.set(crate::Mode::Insert);
+        });
+        assert_eq!(families(&mut doc), [false, false, false], "typed into");
     }
 
     /// `toggle notch mask` takes the mask off the notch and puts it back,

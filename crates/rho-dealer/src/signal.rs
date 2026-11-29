@@ -3,7 +3,7 @@
 //! most, of those that may signal, is past the lamp's line; the chime
 //! rings once for a card that crosses the chime's line.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use crate::Address;
 use crate::curve::{CHIME_THRESHOLD, LAMP_THRESHOLD};
@@ -14,24 +14,17 @@ use crate::rank::{Card, Hand};
 #[derive(Debug, Default)]
 pub struct Signals {
     /// `None` before the first hearing, which rings for nothing.
-    above_chime: Option<BTreeSet<Address>>,
+    above_chime: Option<HashSet<Address>>,
 }
 
 /// What one hearing of the hand comes to.
 #[derive(Debug)]
 pub struct Heard<'a> {
-    /// The card that presses most of those that may signal.
-    pub top: Option<&'a Card>,
+    /// Whether the lamp is lit: a card that may signal is past its line.
+    pub lamp: bool,
     /// The card, of those that may signal, that crossed the chime's line
     /// since the last hearing; the one that presses most, when several did.
     pub crossed: Option<&'a Card>,
-}
-
-impl Heard<'_> {
-    /// Whether the lamp is lit.
-    pub fn lamp(&self) -> bool {
-        self.top.is_some_and(|card| card.priority >= LAMP_THRESHOLD)
-    }
 }
 
 impl Signals {
@@ -46,26 +39,48 @@ impl Signals {
         chime_hand: &Hand,
         signals: impl Fn(&Card) -> bool,
     ) -> Heard<'a> {
-        let signalling: Vec<&Card> = hand.cards.iter().filter(|card| signals(card)).collect();
-        let above_chime: BTreeSet<Address> = chime_hand
-            .cards
-            .iter()
-            .filter(|card| card.priority >= CHIME_THRESHOLD)
-            .map(|card| card.address.clone())
-            .collect();
-        let crossed = self.above_chime.as_ref().and_then(|before| {
-            signalling
+        // `signals` is asked only of the cards that could light the lamp
+        // or ring, and the line is kept rather than drawn again: a hand
+        // holds thousands, mostly above it hearing after hearing.
+        let above = || {
+            chime_hand
+                .cards
                 .iter()
-                .copied()
-                .filter(|card| above_chime.contains(&card.address))
-                .filter(|card| !before.contains(&card.address))
+                .filter(|card| card.priority >= CHIME_THRESHOLD)
+                .map(Card::address)
+        };
+        let first = self.above_chime.is_none();
+        let before = self.above_chime.get_or_insert_with(HashSet::new);
+        let mut still = 0;
+        let mut risen = HashSet::new();
+        for address in above() {
+            if before.contains(address) {
+                still += 1;
+            } else {
+                risen.insert(address);
+            }
+        }
+        // Most hearings, every card above the line was above it before.
+        if still < before.len() {
+            let above: HashSet<&Address> = above().collect();
+            before.retain(|address| above.contains(address));
+        }
+        before.extend(risen.iter().map(|address| (*address).clone()));
+        let crossed = if first || risen.is_empty() {
+            None
+        } else {
+            hand.cards
+                .iter()
+                .filter(|card| risen.contains(card.address()))
+                .filter(|card| signals(card))
                 .max_by(|a, b| a.priority.total_cmp(&b.priority))
-        });
-        self.above_chime = Some(above_chime);
+        };
         Heard {
-            top: signalling
-                .into_iter()
-                .max_by(|a, b| a.priority.total_cmp(&b.priority)),
+            lamp: hand
+                .cards
+                .iter()
+                .filter(|card| card.priority >= LAMP_THRESHOLD)
+                .any(signals),
             crossed,
         }
     }
@@ -74,20 +89,23 @@ impl Signals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Claim;
+    use crate::curve::Curve;
     use crate::rank::CardKind;
 
     fn card(key: &str, priority: f64) -> Card {
-        Card {
-            address: Address::new("thread", key),
-            title: key.to_owned(),
-            context: String::new(),
-            label: String::new(),
-            kind: CardKind::Waits,
-            priority,
-            cursor: String::new(),
-            seen: Default::default(),
-            skipped: false,
-        }
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let mut claim = Claim::new(
+            Address::new("thread", key),
+            Curve::Waiting {
+                head_start: 1.0,
+                since: now,
+            },
+            CardKind::Waits,
+            "",
+        );
+        claim.title = key.to_owned();
+        Card::new(std::rc::Rc::new(claim), priority, now)
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
@@ -109,7 +127,7 @@ mod tests {
         let hand = hand(vec![card("a", CHIME_THRESHOLD + 1.0)]);
         let heard = signals.hear(&hand, &hand, everywhere);
         assert!(heard.crossed.is_none());
-        assert!(heard.lamp());
+        assert!(heard.lamp);
     }
 
     /// A card rings once, when it crosses; heard again above the line it
@@ -121,7 +139,7 @@ mod tests {
         signals.hear(&before, &before, everywhere);
         let after = hand(vec![card("a", CHIME_THRESHOLD + 0.1)]);
         let heard = signals.hear(&after, &after, everywhere);
-        assert_eq!(heard.crossed.map(|card| card.title.as_str()), Some("a"));
+        assert_eq!(heard.crossed.map(|card| card.title()), Some("a"));
         let heard = signals.hear(&after, &after, everywhere);
         assert!(heard.crossed.is_none());
     }
@@ -136,10 +154,10 @@ mod tests {
         let after = hand(vec![card("a", CHIME_THRESHOLD + 0.1)]);
         let heard = signals.hear(&after, &after, |_| false);
         assert!(heard.crossed.is_none());
-        assert!(!heard.lamp(), "nothing may signal, so nothing lights");
+        assert!(!heard.lamp, "nothing may signal, so nothing lights");
         let heard = signals.hear(&after, &after, everywhere);
         assert!(heard.crossed.is_none());
-        assert!(heard.lamp());
+        assert!(heard.lamp);
     }
 
     /// The chime's line is read on the hand as if the window had not
@@ -154,7 +172,7 @@ mod tests {
         let awake = hand(vec![card("a", LAMP_THRESHOLD)]);
         let heard = signals.hear(&after, &awake, everywhere);
         assert!(heard.crossed.is_none());
-        assert!(heard.lamp());
+        assert!(heard.lamp);
     }
 
     /// Of two cards crossing at once the one that presses most rings; the
@@ -164,12 +182,47 @@ mod tests {
         let mut signals = Signals::default();
         let quiet = hand(vec![card("a", 0.0), card("b", 0.0)]);
         let heard = signals.hear(&quiet, &quiet, everywhere);
-        assert!(!heard.lamp());
+        assert!(!heard.lamp);
         let loud = hand(vec![
             card("a", CHIME_THRESHOLD + 0.5),
             card("b", CHIME_THRESHOLD + 0.9),
         ]);
         let heard = signals.hear(&loud, &loud, everywhere);
-        assert_eq!(heard.crossed.map(|card| card.title.as_str()), Some("b"));
+        assert_eq!(heard.crossed.map(|card| card.title()), Some("b"));
+    }
+
+    /// A card that fell back below the line, or left the hand, rings again
+    /// when it next crosses, while one that stayed above rings no more.
+    #[test]
+    fn a_card_that_fell_back_rings_again_as_it_crosses_again() {
+        let mut signals = Signals::default();
+        let above = |key| card(key, CHIME_THRESHOLD + 0.1);
+        let below = |key| card(key, CHIME_THRESHOLD - 0.1);
+        let crossed = |signals: &mut Signals, cards: Vec<Card>| {
+            let hand = hand(cards);
+            let heard = signals.hear(&hand, &hand, everywhere);
+            heard.crossed.map(|card| card.title().to_owned())
+        };
+        assert_eq!(
+            crossed(&mut signals, vec![above("a"), above("b"), above("c")]),
+            None
+        );
+        assert_eq!(crossed(&mut signals, vec![above("a"), below("b")]), None);
+        assert_eq!(
+            crossed(&mut signals, vec![above("a"), above("b"), above("c")]).as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            crossed(&mut signals, vec![above("a"), above("b"), above("c")]),
+            None
+        );
+        assert_eq!(
+            crossed(&mut signals, vec![above("a"), below("b"), above("c")]),
+            None
+        );
+        assert_eq!(
+            crossed(&mut signals, vec![above("a"), above("b"), above("c")]).as_deref(),
+            Some("b")
+        );
     }
 }

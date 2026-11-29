@@ -216,7 +216,13 @@ impl CodeEditor {
     }
 
     pub fn text(&self) -> String {
-        self.buffer.text().to_string()
+        // Sized once and filled chunk by chunk: `to_string` grows it through a formatter
+        let rope = self.buffer.text();
+        let mut text = String::with_capacity(rope.len());
+        for chunk in rope.iter_chunks(..) {
+            text.push_str(chunk);
+        }
+        text
     }
 
     /// Replaces the whole text, clearing the undo history and selection
