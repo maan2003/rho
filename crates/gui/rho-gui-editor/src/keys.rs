@@ -92,6 +92,14 @@ enum Case {
     Upper,
 }
 
+impl Keys {
+    /// Whether the next key ends one that waits, such as the letter
+    /// after `f`.
+    pub(crate) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 /// Where a motion goes from the head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Motion {
