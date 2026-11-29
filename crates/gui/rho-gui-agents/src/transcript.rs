@@ -9,6 +9,11 @@
 //! comes next. `]e`/`[e` go to the next or previous error. A transcript
 //! opened at a message lands on the step that wrote it, else on the last
 //! error when the work is in trouble, else on the newest step.
+//!
+//! Only the steps near the view are in the page: they are drawn in runs,
+//! and a [`ListWindow`] mounts the runs within a view and a half of it. A
+//! key that reaches further, such as `G` or a search, finds its step in
+//! the model and has its run mounted first ([`Listed`]).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -25,10 +30,10 @@ use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target,
-    use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, ListWindow, Mode, ScreenProps,
+    Target, Windowed, use_frame, use_here, use_list_window, use_screen,
 };
-use rho_gui_reading::{Left, Reader, use_reader};
+use rho_gui_reading::{Left, Listed, Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
 use crate::model::{Model, Reread};
@@ -53,9 +58,12 @@ struct Shown {
     marker: Option<(String, Tone)>,
     brief: Option<String>,
     steps: Vec<Step>,
-    /// The steps in runs of [`RUN`], from the first: a run is drawn as
-    /// one, and one whose steps did not move is the one drawn before.
-    runs: Vec<Rc<[Step]>>,
+    /// The steps in runs, by their blocks: a run is drawn as one, and one
+    /// whose steps did not move is the one drawn before.
+    runs: Vec<StepsRun>,
+    /// Blocks are left to read: the steps are the newest and those read
+    /// before, and the next pass reads more.
+    partial: bool,
     /// Some call still runs, so its time counts up.
     running: bool,
     /// The work is in trouble: it opens on its last error.
@@ -127,6 +135,7 @@ fn shown(
             brief: None,
             steps: Vec::new(),
             runs: Vec::new(),
+            partial: false,
             running: false,
             trouble: false,
             read: false,
@@ -189,7 +198,7 @@ fn shown(
         written,
         agents: Default::default(),
     };
-    let steps = read.steps(blocks, now_ms, &said);
+    let (steps, partial) = read.steps(blocks, now_ms, &said, READ_FOR);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -199,7 +208,8 @@ fn shown(
             }
         )
     });
-    let landing = model.landing(scope).and_then(|landing| {
+    // A mail's step may be among those not read yet.
+    let landing = (!partial).then(|| model.landing(scope)).flatten().and_then(|landing| {
         let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
         match steps::mail_block(blocks, mail) {
             Some(block) => Some(lines::at_block(&steps, block)),
@@ -220,6 +230,7 @@ fn shown(
         marker,
         brief: names.brief(lead),
         runs: runs(&steps, was.map_or(&[], |was| &was.runs)),
+        partial,
         steps,
         running,
         trouble,
@@ -231,22 +242,62 @@ fn shown(
     }
 }
 
-/// How many steps are drawn as one: a step that comes or changes draws its
-/// run again, not every step.
+/// How long a pass reads blocks it has not read before; the rest wait for
+/// the next.
+const READ_FOR: Duration = Duration::from_micros(500);
+
+/// How many blocks' steps are drawn as one: a step that comes or changes
+/// draws its run again, not every step.
 const RUN: usize = 32;
 
-/// `steps` in runs of [`RUN`], each the run drawn before (`was`) where it
-/// holds the same steps.
-fn runs(steps: &[Step], was: &[Rc<[Step]>]) -> Vec<Rc<[Step]>> {
+/// Steps drawn as one, the item the transcript's [`ListWindow`] mounts.
+#[derive(Clone, Debug, PartialEq)]
+struct StepsRun {
+    /// Its blocks' first, over [`RUN`].
+    key: usize,
+    steps: Rc<[Step]>,
+    /// About how many rows it takes, until it is drawn and measured.
+    rows: usize,
+}
+
+/// `steps` in runs, each of the steps of [`RUN`] blocks and keyed by the
+/// first of them, so a run stays as steps come before or after it: the
+/// run drawn before (`was`) where it holds the same steps.
+fn runs(steps: &[Step], was: &[StepsRun]) -> Vec<StepsRun> {
+    let drawn: HashMap<usize, &StepsRun> = was.iter().map(|run| (run.key, run)).collect();
     steps
-        .chunks(RUN)
-        .enumerate()
-        .map(|(at, run)| match was.get(at) {
-            Some(drawn) if **drawn == *run => drawn.clone(),
-            _ => Rc::from(run),
+        .chunk_by(|a, b| a.block / RUN == b.block / RUN)
+        .map(|run| {
+            let key = run[0].block / RUN;
+            match drawn.get(&key) {
+                Some(drawn) if *drawn.steps == *run => (*drawn).clone(),
+                _ => StepsRun {
+                    key,
+                    steps: Rc::from(run),
+                    rows: run.iter().map(rows).sum(),
+                },
+            }
         })
         .collect()
 }
+
+/// About how many rows a step takes: its head, a row for each line of
+/// its words, and one for the space around a turn. A call's words are
+/// counted off its output, not made.
+fn rows(step: &Step) -> usize {
+    let lines = |text: &str| text.trim_end().lines().count();
+    let body = match &step.body {
+        lines::Body::Text(text) => lines(text),
+        lines::Body::Call { tool, .. } => match &**tool {
+            UiBlock::Tool(tool) => tool.output.as_deref().or(tool.error.as_deref()).map_or(0, lines),
+            _ => 0,
+        },
+    };
+    usize::from(!step.head.is_empty()) + body + 1
+}
+
+/// A row's height: the frame's `--row`.
+const ROW: f64 = 24.0;
 
 /// `lab away` while the work's host is not online.
 fn away(names: &Names, hosts: &[HostView], lead: rho_agent_types::AgentId) -> Option<String> {
@@ -285,9 +336,8 @@ fn go(reader: Reader, steps: &[Step], at: usize) {
 /// Puts the point at the start of a step once it is laid out on the
 /// page: a landing comes before the steps are, so it tries again for a
 /// moment until the point is there.
-fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize, mut settled: Signal<bool>) {
+fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
     let Some(key) = steps.get(at).map(region) else {
-        settled.set(true);
         return;
     };
     spawn(async move {
@@ -301,55 +351,7 @@ fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize, mut settled: Si
                 break;
             }
         }
-        settled.set(true);
     });
-}
-
-/// How many of a transcript's newest steps it opens with: more than a
-/// window holds.
-const FIRST_MOUNTED: usize = 24;
-
-/// How many more steps each frame after the first mounts.
-const MOUNT_CHUNK: usize = 64;
-
-/// How many of the newest steps are in the page. A long transcript opens
-/// with a window's worth and mounts the rest a chunk a frame after, so
-/// opening it does not lay out every step at once (as rho-gui-chat's
-/// thread does).
-#[derive(Clone, Copy)]
-struct Mounting {
-    count: Signal<usize>,
-    shown: Memo<Rc<Shown>>,
-    reader: Reader,
-}
-
-impl Mounting {
-    /// The steps in the page, as indices into all of them.
-    fn first(&self) -> usize {
-        self.shown.read().steps.len().saturating_sub((self.count)())
-    }
-
-    /// Mounts every step, and holds the reader's next act until the
-    /// oldest, the last to mount, is laid out: for whatever goes among
-    /// them all.
-    fn all(&self) {
-        let mut count = self.count;
-        if *count.peek() == usize::MAX {
-            return;
-        }
-        count.set(usize::MAX);
-        if let Some(oldest) = self.shown.peek().steps.first() {
-            self.reader.await_region(region(oldest));
-        }
-    }
-
-    /// Mounts every step when `at` is not in the page yet.
-    fn reach(&self, at: usize) {
-        let len = self.shown.peek().steps.len();
-        if at < len.saturating_sub(*self.count.peek()) {
-            self.all();
-        }
-    }
 }
 
 #[allow(non_snake_case)]
@@ -407,46 +409,39 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // The newest step's region, while the point is on it: the point
     // follows what comes after.
     let mut newest = use_signal(|| None::<String>);
-    let mounting = Mounting {
-        count: use_signal(|| FIRST_MOUNTED),
-        shown,
-        reader,
-    };
-    // Whether the point has gone where the transcript opens: the rest
-    // mounts after, so the landing is not held behind it.
-    let settled = use_signal(|| false);
+    // A move to the newest step is waiting for the frame to be drawn.
+    let mut follow_queued = use_hook(|| CopyValue::new(false));
+    // Only the runs near the view are in the page; the reader reaches the
+    // rest through the model.
+    let run_keys = use_memo(move || {
+        shown
+            .read()
+            .runs
+            .iter()
+            .map(|run| run.key.to_string())
+            .collect::<Rc<[String]>>()
+    });
+    let window = use_list_window(run_keys, move |at| {
+        shown
+            .peek()
+            .runs
+            .get(at)
+            .map_or(ROW, |run| run.rows as f64 * ROW)
+    });
+    use_hook(|| reader.list(Rc::new(Listing { shown, window })));
+
+    // Blocks are left to read: the next pass reads more, after this one is
+    // drawn.
     use_effect(move || {
-        if !settled() {
+        if !shown.read().partial {
             return;
         }
-        let len = shown.read().steps.len();
-        let now = (mounting.count)();
-        if now >= len {
-            return;
-        }
-        // Made on the runtime: a tokio timer needs one to exist. It most
-        // often fires after this frame is drawn.
         let frame_drawn = frame
             .runtime()
             .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
         spawn(async move {
             let _ = frame_drawn.await;
-            let mut count = mounting.count;
-            if *count.peek() != now {
-                return;
-            }
-            let next = now.saturating_add(MOUNT_CHUNK);
-            let oldest = {
-                let steps = &shown.peek().steps;
-                steps.get(steps.len().saturating_sub(next)).map(region)
-            };
-            count.set(next);
-            // The steps come in above the window: what it shows stays,
-            // once the oldest of them is laid out.
-            if let Some(oldest) = oldest {
-                reader.await_region(oldest);
-            }
-            reader.hold();
+            tick += 1;
         });
     });
 
@@ -457,7 +452,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 if mode != Mode::Normal {
                     return Keyed::Passed;
                 }
-                keys(frame, key, shown, reader, bracket, mounting)
+                keys(frame, key, shown, reader, bracket)
             })
             .busy(move || reader.busy())
             .card(|| CardHere::Inspected)
@@ -489,7 +484,6 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         };
         let shows = |block: usize| shown.steps.iter().any(|step| step.block == block);
         if let Some(to) = lines::moved_point(&old, &shown.blocks, at, shows) {
-            mounting.all();
             reader.to(block_region(to));
         }
     });
@@ -521,8 +515,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             Some(Some(at)) => {
                 model.landed(scope);
                 landed.set(true);
-                mounting.reach(at);
-                land(frame, reader, steps, at, settled);
+                land(frame, reader, steps, at);
                 return;
             }
             Some(None) => {
@@ -536,8 +529,9 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         };
         if !*landed.peek() {
             // Until every log is read, what shows is the copy: where the
-            // work ends is not known yet.
-            if !shown.read {
+            // work ends is not known yet. Its last error may be among the
+            // blocks still to read.
+            if !shown.read || (shown.trouble && shown.partial) {
                 return;
             }
             landed.set(true);
@@ -546,19 +540,32 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 .then(|| steps.iter().rposition(Step::is_error))
                 .flatten();
             let at = error.unwrap_or(steps.len() - 1);
-            mounting.reach(at);
-            land(frame, reader, steps, at, settled);
-        } else if newest.peek().as_ref() != Some(&last)
+            land(frame, reader, steps, at);
+        } else if !*follow_queued.peek()
             && newest.peek().is_some()
+            && newest.peek().as_ref() != Some(&last)
             && reader.point() == *newest.peek()
         {
-            reader.to(last.clone());
+            // Once a frame, to the newest step then: steps can come
+            // faster than frames, and each move reads the page. A move
+            // already waiting goes to the newest when it goes.
+            follow_queued.set(true);
+            let frame_drawn = frame
+                .runtime()
+                .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+            spawn(async move {
+                let _ = frame_drawn.await;
+                follow_queued.set(false);
+                if let Some(newest) = newest.peek().clone() {
+                    reader.to(newest);
+                }
+            });
         }
         newest.set(Some(last));
     });
 
+    let steps = shown;
     let shown = shown.read().clone();
-    let first = mounting.first();
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
@@ -579,7 +586,15 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
             div { class: "agents-scroll",
                 onmounted: move |event| reader.scroller(event.data()),
-                onscroll: move |event: ScrollEvent| reader.scrolled(event.scroll_top()),
+                onscroll: move |event: ScrollEvent| {
+                    window.scrolled(event.scroll_top());
+                    reader.scrolled(event.scroll_top());
+                },
+                onresize: move |event: Event<ResizeData>| {
+                    if let Ok(size) = event.get_content_box_size() {
+                        window.viewed(size.height);
+                    }
+                },
                 div { class: "agents-column",
                     if let Some(brief) = &shown.brief {
                         div { class: "agents-brief",
@@ -590,15 +605,30 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     if let Some(words) = &shown.waiting {
                         div { class: "agents-quiet", "{words}" }
                     }
-                    for (at, run) in shown.runs.iter().enumerate().skip(first / RUN) {
-                        StepRun {
-                            key: "{at}",
-                            steps: Run(run.clone()),
-                            from: if at == first / RUN { first % RUN } else { 0 },
-                            before: (at * RUN).checked_sub(1).map(|before| shown.steps[before].kind.clone()),
-                            reader: Reading(reader),
-                            lead: shown.lead,
-                        }
+                    Windowed {
+                        window,
+                        item: move |at: usize| {
+                            let shown = steps.read();
+                            let run = &shown.runs[at];
+                            rsx! {
+                                StepRun {
+                                    steps: Run(run.steps.clone()),
+                                    before: at
+                                        .checked_sub(1)
+                                        .and_then(|before| shown.runs[before].steps.last())
+                                        .map(|step| step.kind.clone()),
+                                    reader: Reading(reader),
+                                    lead: shown.lead,
+                                }
+                            }
+                        },
+                        // A run drawn taller or shorter than it was thought
+                        // to be, above the view, leaves the view on what it
+                        // showed; the point is drawn on its text as it is.
+                        resized: move |_| {
+                            reader.redraw();
+                            reader.hold();
+                        },
                     }
                 }
             }
@@ -617,6 +647,48 @@ impl PartialEq for Reading {
     }
 }
 
+/// Every step, for the reader: those in runs the window has not
+/// mounted are reached through it.
+struct Listing {
+    shown: Memo<Rc<Shown>>,
+    window: ListWindow,
+}
+
+impl Listed for Listing {
+    fn len(&self) -> usize {
+        self.shown.peek().steps.len()
+    }
+
+    fn key(&self, index: usize) -> String {
+        region(&self.shown.peek().steps[index])
+    }
+
+    fn index(&self, key: &str) -> Option<usize> {
+        let block = region_block(key)?;
+        self.shown
+            .peek()
+            .steps
+            .binary_search_by_key(&block, |step| step.block)
+            .ok()
+    }
+
+    fn text(&self, index: usize) -> String {
+        let shown = self.shown.peek();
+        let step = &shown.steps[index];
+        format!("{}\n{}", step.head, step.body.words())
+    }
+
+    fn mount(&self, index: usize) -> Option<f64> {
+        let shown = self.shown.peek();
+        let step = shown.steps.get(index)?;
+        let run = shown
+            .runs
+            .binary_search_by_key(&(step.block / RUN), |run| run.key)
+            .ok()?;
+        self.window.around(run)
+    }
+}
+
 /// A run of steps as a prop: the same run while it is the same `Rc`, as
 /// [`runs`] keeps one whose steps did not move.
 #[derive(Clone)]
@@ -628,18 +700,17 @@ impl PartialEq for Run {
     }
 }
 
-/// A run of steps, from `from` on; `before` is the step before the run.
+/// A run of steps; `before` is the step before the run.
 #[component]
 fn StepRun(
     steps: Run,
-    from: usize,
     before: Option<Kind>,
     reader: Reading,
     lead: Option<AgentId>,
 ) -> Element {
     let steps = &steps.0;
     rsx! {
-        for (at, step) in steps.iter().enumerate().skip(from) {
+        for (at, step) in steps.iter().enumerate() {
             StepView {
                 key: "{step.block}",
                 step: step.clone(),
@@ -779,20 +850,11 @@ fn keys(
     shown: Memo<Rc<Shown>>,
     reader: Reader,
     mut bracket: Signal<Option<char>>,
-    mounting: Mounting,
 ) -> Keyed {
     let typed = match key.key() {
         Key::Character(c) if !key.modifiers().ctrl() && !key.modifiers().alt() => Some(c),
         _ => None,
     };
-    // A key that reaches across the whole transcript mounts all of it
-    // first, so it never sees only the newest steps.
-    if typed
-        .as_deref()
-        .is_some_and(|c| ["G", "g", "/", "?", "n", "N", "*"].contains(&c))
-    {
-        mounting.all();
-    }
     if let Some(open) = bracket.take() {
         if typed.as_deref() == Some("e") {
             let steps = &shown.peek().steps;
@@ -800,10 +862,7 @@ fn keys(
             let back = open == '[';
             let errors = steps.iter().filter(|step| step.is_error()).count();
             match lines::seek(steps, from, back, Step::is_error) {
-                Some(at) => {
-                    mounting.reach(at);
-                    go(reader, steps, at);
-                }
+                Some(at) => go(reader, steps, at),
                 None => frame.echo(match (errors, back) {
                     (0, _) => "no errors",
                     (_, false) => "last error",
@@ -870,19 +929,52 @@ mod tests {
     }
 
     /// A run whose steps did not move is the same run, so it is not drawn
-    /// again; the run a step changed in, and a run that grew, are new.
+    /// again, also when older steps are read in before it; the run a step
+    /// changed in, and a run that grew, are new.
     #[test]
     fn only_the_runs_that_moved_are_new() {
-        let mut steps: Vec<Step> = (0..2 * RUN + 3).map(|at| said(at, "x")).collect();
-        let first = runs(&steps, &[]);
-        assert_eq!(first.len(), 3);
+        let all: Vec<Step> = (0..2 * RUN + 3).map(|at| said(at, "x")).collect();
+        // The newest read first: the oldest run's blocks are not read yet.
+        let first = runs(&all[RUN..], &[]);
+        assert_eq!(first.iter().map(|run| run.key).collect::<Vec<_>>(), [1, 2]);
+        let mut steps = all.clone();
         steps[RUN + 1] = said(RUN + 1, "changed");
         steps.push(said(2 * RUN + 3, "new"));
         let again = runs(&steps, &first);
-        assert!(Rc::ptr_eq(&first[0], &again[0]), "untouched");
-        assert!(!Rc::ptr_eq(&first[1], &again[1]), "a step changed in it");
-        assert!(!Rc::ptr_eq(&first[2], &again[2]), "it grew");
-        assert_eq!(again[2].len(), 4);
-        assert_eq!(again.concat(), steps);
+        assert_eq!(again.len(), 3);
+        assert_eq!(again[0].key, 0, "the oldest, read in before the rest");
+        assert!(!Rc::ptr_eq(&first[0].steps, &again[1].steps), "a step changed in it");
+        assert!(!Rc::ptr_eq(&first[1].steps, &again[2].steps), "it grew");
+        assert_eq!(again[2].steps.len(), 4);
+        let unchanged = runs(&steps, &again);
+        assert!(
+            unchanged
+                .iter()
+                .zip(&again)
+                .all(|(now, was)| Rc::ptr_eq(&now.steps, &was.steps)),
+            "nothing moved, nothing is new"
+        );
+        let mut reread = all.clone();
+        reread.drain(..RUN);
+        let before = runs(&reread, &[]);
+        let filled = runs(&all, &before);
+        assert!(
+            Rc::ptr_eq(&before[0].steps, &filled[1].steps),
+            "older steps came before it"
+        );
+        assert_eq!(
+            filled.iter().flat_map(|run| run.steps.iter().cloned()).collect::<Vec<_>>(),
+            all
+        );
+    }
+
+    /// A run is thought as tall as its steps' heads and lines, a turn's
+    /// space each, before it is drawn.
+    #[test]
+    fn a_run_is_estimated_by_its_lines() {
+        let mut steps = vec![said(0, "one\ntwo\nthree\n"), said(1, "")];
+        steps[1].head = "ran".into();
+        // 3 lines and a space; a head and a space.
+        assert_eq!(runs(&steps, &[])[0].rows, 4 + 2);
     }
 }
