@@ -137,4 +137,12 @@ pub trait System: 'static {
     fn host(&self, _address: &Address) -> Option<HostId> {
         None
     }
+
+    /// The font family `address` is set in when it is not the window's, as
+    /// CSS names it, such as a terminal's monospace: while it is in view
+    /// the whole window is, its heading, the status bar and the prompt
+    /// too, as rho-gui's were.
+    fn face(&self, _address: &Address) -> Option<&'static str> {
+        None
+    }
 }

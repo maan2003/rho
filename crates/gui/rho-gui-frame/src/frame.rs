@@ -784,6 +784,13 @@ impl Frame {
             .unwrap_or_default()
     }
 
+    /// The font family the place in view is set in, when it is not the
+    /// window's ([`System::face`]).
+    pub(crate) fn face(&self) -> Option<&'static str> {
+        let here = self.here()?;
+        self.system_of(&here)?.face(&here)
+    }
+
     /// The kept places and their holds, which the window mounts a screen
     /// for each of.
     pub(crate) fn kept(&self) -> Vec<(Address, Here)> {

@@ -79,12 +79,19 @@ pub fn FrameView() -> Element {
     let lit = frame.here().is_none_or(|here| here.kind() != DESK)
         && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
+    // A screen set in its own face, such as a terminal's, sets the window
+    // in it while it is in view.
+    let face = frame
+        .face()
+        .map(|face| format!("font-family: {face};"))
+        .unwrap_or_default();
     rsx! {
         style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
         div {
             class,
+            style: face,
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),

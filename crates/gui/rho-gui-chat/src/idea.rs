@@ -30,7 +30,7 @@ use rho_chat::names::{self, ProjectNames};
 use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Address, Answer, Behaviour, Frame, Keyed, Mode, Prompt, ScreenProps, Shape, use_frame,
+    Address, Answer, Behaviour, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, Shape, use_frame,
     use_here, use_screen,
 };
 
@@ -801,7 +801,7 @@ pub fn Idea(_: ScreenProps) -> Element {
         .map(|project| project.runtime.to_string());
     rsx! {
         div { class: "chat-idea",
-            div { class: "top-left sheet-aligned", span { class: "heading", "idea" } }
+            Heading { title: "idea" }
             div { class: "idea-sheet",
                 div { class: "idea-line",
                     span { class: "quiet idea-label", "to:" }

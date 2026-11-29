@@ -46,8 +46,8 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Insets, Keyed, Mode, ScreenProps, SearchPoint,
-    Spelling, Target, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, ScreenProps,
+    SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Quote, Reader, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -658,8 +658,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "chat-thread",
-            div { class: "top-left sheet-aligned",
-                span { class: if open.is_some() { "heading slanted" } else { "heading" }, "{name}" }
+            Heading { title: name.clone(), class: if open.is_some() { "slanted" } else { "" },
                 if let Some(project) = project {
                     span { class: "quiet", "{project}" }
                 }
