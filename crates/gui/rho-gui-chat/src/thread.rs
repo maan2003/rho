@@ -47,6 +47,7 @@ use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
 use rho_chat::mailbox::Mailbox;
+use rho_chat::outbox::Outgoing;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
@@ -215,8 +216,19 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
     // The agents whose earlier flashes are shown in their places.
     let open_flashes = use_signal(HashSet::<AgentId>::new);
-    let opened = use_memo(move || {
+    // What the thread is drawn from: the newest record under it, and the
+    // user's own words on their way. Every mail event, from any host and
+    // for any thread, reads only this; the thread is drawn again once it
+    // moves.
+    let drawn_from = use_memo(move || {
         let mailbox = mailbox.read();
+        let touched = mailbox.chat(id.host).map(|chat| chat.touched(id.message));
+        let local: Vec<Outgoing> = mailbox.local_in(id).into_iter().cloned().collect();
+        (touched, local)
+    });
+    let opened = use_memo(move || {
+        drawn_from.read();
+        let mailbox = mailbox.peek();
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
@@ -909,7 +921,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         };
     };
-    let at = selected();
     // Under a prompt the keys are the prompt's, and the draft shows no
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none() && !frame.is_asking();
@@ -1000,7 +1011,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             MessageView {
                                 key: "{message.key}",
                                 shown: message.clone(),
-                                selected: Some(index) == at && !typing,
                                 replies: replies(message),
                                 earlier_at: !typing
                                     && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
@@ -1124,7 +1134,6 @@ fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
 #[component]
 fn MessageView(
     shown: Shown,
-    selected: bool,
     replies: Vec<Reply>,
     /// The point is on the fold line of earlier flashes under it.
     earlier_at: bool,
@@ -1162,7 +1171,6 @@ fn MessageView(
             matches!(shown.from, Address::System { .. } | Address::StartFailed),
             " system",
         ),
-        (selected, " selected"),
         (sending && slow(), " slow"),
         (shown.flash.is_some(), " flash"),
         (
