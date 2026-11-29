@@ -102,8 +102,10 @@ pub fn FrameView() -> Element {
         style { {frame.theme().tokens()} }
         style { {CSS} }
         style { {css} }
+        // rho's words are English, and message prose hyphenates by it.
         div {
             class,
+            lang: "en",
             style: face,
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
