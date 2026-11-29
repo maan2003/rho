@@ -15,7 +15,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - There is no phone build today. index.md keeps the phone as a `todo:`; the area modules no longer describe it. — deliberate design
 - One-line text that overflows ends in `…` through CSS `text-overflow`, cut at the visible edge when the box scrolls. — bug fix
 - A title cut before the notch reads `checks on …` where rho-gui gave `checks on…`, because Blitz cuts after the space. — Blitz limit
-- The CPU renderer redraws the whole window each frame, on up to 8 threads. Key-to-frame is about 10–15 ms for j/k, typing and prompts, and 50–70 ms to open a 320-message thread (8 cores, 2560×1664). The GPU renderer is unmeasured. — Blitz limit
+- The CPU renderer draws a frame again only where it differs from the last, on up to 8 threads; a frame that scrolls the thread or a strip is drawn whole. Key-to-frame is about 2 ms at the median for j/k with mail arriving, and up to 25 ms for whole frames, and 50–70 ms to open a 320-message thread (8 cores, 2560×1664). The GPU renderer is unmeasured. — Blitz limit
 
 ### Window: title row, prompts, `:`
 - In `:`, words after any command that acts on what is here and takes no value name a place: the desk's mute, unmute, unsnooze and done, raw page and desktop, open transcript, and the agent commands. In gpui only the agent commands did this. — deliberate design (`Target::Here` in gui2)
@@ -33,11 +33,12 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - `set project mode` has no inline validator: an answer that is not a mode echoes `choose one or per idea` rather than blocking enter. — deliberate design
 
 ### Thread
+- The sheet starts 36 px from the window's left edge, the user's bars in a 12 px gutter left of the words, rather than 128 ch centered as in rho-gui: on a wide window the centered margin left the words far from the left while long messages ran to the right edge. — deliberate design (design.md `sheet edge`, user 2026-11-29)
 - On a message, `r` and `enter` (where nothing opens) start writing at the end of the draft. In rho-gui, `r` was Helix replace and `enter` on plain text did nothing. On the draft, `r` is Helix replace as in rho-gui, and `enter` writes in it. — deliberate design
 - `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end; rho-gui moved to the draft's start and ran the key there. With the point on the draft, every Normal key is the draft editor's own Helix key, as in rho-gui's one editor. Only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`/`ctrl-d` and the window's keys act on the thread. — deliberate design (the from-a-message half)
 - `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
 - A long thread draws only the messages near the view. A key that reaches a message not drawn yet (`G`, `gg`, `/`, `n`, a Places jump, back) draws it first, then acts on it. Nothing draws the whole thread. — deliberate design (open-time speed)
-- A message too tall for the thread's visible height reads in columns, which Blitz lays out from the thread's CSS: two balanced columns filling the words' box when it fits in two, else a strip of such columns up to the thread's view high, lowered to even out its last column, that scrolls sideways a column at a time with the point, with a quiet mark in the margin on each side that has more columns; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
+- A message too tall for the thread's visible height reads in columns, which Blitz lays out from the thread's CSS: two balanced columns filling the words' box when it fits in two, else a strip of such columns up to the thread's view high, lowered to even out its last column, that scrolls sideways a column at a time with the point, with a chevron and a bar in `attention` in the margin on each side that has more columns; rho-gui showed every message in one column. — deliberate design (chat.md `rule a long message reads as a strip of columns`)
 - `ctrl-e`/`ctrl-y`, `ctrl-f`/`ctrl-b` and `zt`/`zz`/`zb` keep the point flush with the window's edge, as the reader's `j`/`k` already did; rho-gui kept Zed's 3-line scroll margin. — deliberate design
 
 ### Message body and links (Thread, Transcript)
