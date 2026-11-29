@@ -132,7 +132,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
 }
 
 /// `claims` ranked against what the user said.
-fn rank_claims(frame: Frame, claims: &[Claim], now: &Zoned) -> Hand {
+fn rank_claims(frame: Frame, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
     let attention = frame.attention();
     let attention = attention.read();
     deal::rank(claims, &attention.marks, &attention.skips, now)
@@ -225,7 +225,7 @@ impl Desk {
     }
 
     /// Every system's claims now ([`Claimed`]).
-    fn claims(self) -> Vec<Claim> {
+    fn claims(self) -> Vec<Rc<Claim>> {
         let mut claimed = self.claimed;
         claimed.write().claims(self.frame)
     }
@@ -247,17 +247,17 @@ impl Desk {
         signals: &mut Signals,
         awake: &mut Awake,
         hand: &Hand,
-        claims: &[Claim],
+        claims: &[Rc<Claim>],
         now: &Zoned,
     ) -> bool {
         awake.observe_now();
         let awake_hand = awake.has_slept().then(|| {
-            let claims: Vec<Claim> = claims
+            let claims: Vec<Rc<Claim>> = claims
                 .iter()
-                .cloned()
-                .map(|mut claim| {
+                .map(|claim| {
+                    let mut claim = Claim::clone(claim);
                     claim.curve = claim.curve.awake(|since| awake.slept_since(since));
-                    claim
+                    Rc::new(claim)
                 })
                 .collect();
             rank_claims(self.frame, &claims, now)

@@ -46,6 +46,7 @@ mod heading;
 mod hosts;
 pub mod keys;
 mod link;
+mod macros;
 mod pairing;
 mod place;
 mod places;

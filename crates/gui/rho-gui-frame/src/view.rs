@@ -16,6 +16,19 @@ pub const CSS: &str = include_str!("frame.css");
 
 /// The whole window; the binary's root component renders it once, under
 /// [`crate::use_frame_root`].
+/// `recording @a` before the mode while `Q` records, as Zed's mode
+/// indicator said: a component of its own, as each recorded key changes
+/// what it reads.
+#[component]
+fn Recording() -> Element {
+    let frame = use_frame();
+    rsx! {
+        if let Some(register) = frame.recording() {
+            span { class: "frame-quiet", "recording @{register}" }
+        }
+    }
+}
+
 #[component]
 pub fn FrameView() -> Element {
     let frame = use_frame();
@@ -106,6 +119,7 @@ pub fn FrameView() -> Element {
                 if lit {
                     span { class: "frame-lamp", "●" }
                 }
+                Recording {}
                 span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
             if let Some(open) = asking {
