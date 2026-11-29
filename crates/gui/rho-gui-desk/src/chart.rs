@@ -3,9 +3,10 @@
 //! words come first, each account's allowance on its own row; the picture
 //! is under them, with its values at the left and the days below.
 //!
-//! The chart asks every attached host for what it draws when it opens,
-//! when it switches to another picture or window, and when a host comes
-//! back; each answer lands as it comes (`rho_agents_client::charts`).
+//! The chart asks every attached host for what it draws when it opens
+//! and when it switches to another picture or window, a host that is away
+//! saying so on the echo line, and asks a host again when it comes back;
+//! each answer lands as it comes (`rho_agents_client::charts`).
 
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
@@ -192,13 +193,30 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
             .hosts()
             .into_iter()
             .filter(|host| host.status == HostStatus::Online)
-            .map(|host| (host.id, host.name))
+            .map(|host| host.id)
             .collect::<Vec<_>>()
     });
+    // What was asked last: a new picture or window asks every attached
+    // host, so one that is away says so on the echo line, as rho-gui's
+    // chart did; otherwise only a host that has come back is asked.
+    let asked = use_hook(|| Rc::new(std::cell::RefCell::new(None::<(UsageChart, Vec<HostId>)>)));
     use_effect(move || {
         let chart = chart();
         let online = online();
-        ask(desk, chart, &online);
+        let before = asked.replace(Some((chart, online.clone())));
+        let hosts: Vec<(HostId, String)> = desk
+            .frame
+            .hosts()
+            .into_iter()
+            .filter(|host| match &before {
+                Some((was, answered)) if *was == chart => {
+                    online.contains(&host.id) && !answered.contains(&host.id)
+                }
+                _ => true,
+            })
+            .map(|host| (host.id, host.name))
+            .collect();
+        ask(desk, chart, &hosts);
     });
     let chart = chart();
     let at = at();

@@ -1,7 +1,7 @@
 # Review: Blitz migration — differences from rho-gui
 
 - **Date:** 2026-11-29
-- **Commit:** `367b3a7a9` (gui2)
+- **Commit:** `367b3a7a9` (gui2), kept current since
 - **Compared against:** gpui rho-gui at `6041bc727^` (build `d08fbdfb0`), heavy-workday rig at 1280×832
 - **Sources:** the engineers who ported each screen (rla2, 893fq, jwff, ijzb, wu0, c7o1, gft5, 4sr5)
 
@@ -18,6 +18,7 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 ### Window: title row, prompts, `:`
 - In `:`, words after any command that acts on what is here and takes no value name a place: the desk's mute, unmute, unsnooze and done, raw page and desktop, open transcript, and the agent commands. In gpui only the agent commands did this. — deliberate design (`Target::Here` in gui2)
 - A command run at a place it was typed with sees that place as its own card, with no screen point. — deliberate design (gpui's `Subject::Own`)
+- The prompt's caret is drawn still; rho-gui's blinked. No editor in gui2 blinks. — deliberate design (caret decided 2026-11-29)
 - While a Terminal is in view, the whole window (title row, status bar, prompt) is set in the terminal's monospace face. — deliberate design (window.md "A terminal's face")
 
 ### Desk and Usage
@@ -30,9 +31,9 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - `set project mode` has no inline validator: an answer that is not a mode echoes `choose one or per idea` rather than blocking enter. — deliberate design
 
 ### Thread
-- `r` and `enter` (where nothing opens) start writing at the end of the draft. In rho-gui, `r` was Helix replace and `enter` on plain text did nothing. — deliberate design
-- `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end. rho-gui moved to the draft's start and ran the key there. With the point on the draft, these keys and `u`/`U` run the draft editor's own Helix keys, as in rho-gui. — deliberate design (the draft keys were a bug fix, 73b14b3fa)
-- `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. There is no `search: n of m` echo. — deliberate design (gui2's reader)
+- On a message, `r` and `enter` (where nothing opens) start writing at the end of the draft. In rho-gui, `r` was Helix replace and `enter` on plain text did nothing. On the draft, `r` is Helix replace as in rho-gui, and `enter` writes in it. — deliberate design
+- `i`, `a`, `A`, `I`, `o` and `O` pressed on a message write at the draft's end; rho-gui moved to the draft's start and ran the key there. With the point on the draft, every Normal key is the draft editor's own Helix key, as in rho-gui's one editor. Only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`/`ctrl-d` and the window's keys act on the thread. — deliberate design (the from-a-message half)
+- `/` from the draft lights matches as it is typed, and the mail's matches stay lit after enter. — deliberate design (gui2's reader)
 - A long thread mounts its newest 24 messages first, then 48 a frame. `G`, `g`, `/`, `?`, `n`, `N`, `*` and jumps from Places or back mount the rest first. — deliberate design (open-time speed)
 - Long messages are not laid out as a strip of columns (the strip is off). — deliberate design
 
@@ -64,15 +65,14 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 
 ### Window: title row, prompts, `:`
 - On a narrow window, a heading's context and marker run flush against the notch, not 12px before it. The shared Heading clips into its right padding.
-- `tab` in `:` always adds a space after the name. gpui added one only for a command that takes a value or a place.
+- A trailing space on the prompt's line (after `tab` completes `stop agent `) is not drawn, so the caret sits against the last letter.
 - If a command run at a typed place opens a prompt, that prompt's answer runs at the place in view. For the agent commands the result is the same, because the prompt holds its agents.
 
 ### Desk and Usage
 - The desk's phone layout (two-line rows that keep their order) is not built; gui2 has no phone layout yet.
-- Opening the chart while a host is away echoes nothing. gpui echoed `gpu-box: not connected to an agent host`. (See usage.md under clarification needed.)
 
 ### Thread
-- There is no `↳ N tangents` line under a message, so nothing opens a tangent from the thread. `fork thread` still starts one.
+- There is no `↳ N tangents` line under a message, so nothing opens a tangent from the thread. `fork thread` still starts one. (Being built.)
 - A message whose html island reports its height after a quick `G` can push the oldest message below the window.
 - `/` pressed right after `j`, before the reader has moved, searches the draft.
 - `enter` on a link whose target was dropped echoes `nothing opens this link`, but a click on it does nothing and says nothing.
@@ -92,11 +92,9 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 ## Clarification needed
 - Window: `?` asks `rsearch:`, and a search on a screen the user reads wraps round the end without saying so. The lists (Notes, Usage) take other keys. Keep the rule for every screen, or narrow it to screens that read and write text? (window.md `concept Screen`)
 - Window, Thread, Deal: a snoozed thread shows no `snoozed until …` marker in its title row; a note shows its reminder time there. Show the marker on threads, or drop it? (window.md `concept Status line`, chat.md `screen Thread`, deal.md `concept Verdict`)
-- Places and `:` prompts: gui2 draws a still text caret after the query. rho-gui's caret blinks, but the sweep's captures show none. Which is it?
 - Deal: should `undo` open the card it brings back, or leave the user where they are? (deal.md)
 - Usage: should a host's failed answer go to the echo line, or into the chart's words? (usage.md)
 - Thread, Mock: the pick key is `g f`, because `f` already finds a letter when reading, and labels go only on mock controls, not the thread's links. Keep `f` and the links in the rule, or take the built behaviour? (chat.md `concept Mock`)
-- Thread: the tangents line above is missing. Bring it back, or drop it from the record? (chat.md `screen Thread`)
 - Thread: should long messages be laid out as a strip of columns? (chat.md)
 - Notes: the Notes list opens on its last row, as rho-gui's did. Should it open on the first?
 - Notes: `unsnooze note` exists only in code. Keep it beside `space d`, or drop it? `space s` on a note with no text yet is refused (`the note is empty`), where gpui set a reminder no card could carry; is that right? (notes.md `concept Note`)

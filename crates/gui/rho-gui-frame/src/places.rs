@@ -293,6 +293,7 @@ fn answer(choice: &Choice, row: &Matched) -> Answer {
     };
     Answer {
         text: name.to_owned(),
+        more: false,
         marks: name_marks,
         word: beside.to_owned(),
         keys: choice.key().unwrap_or_default().to_owned(),
