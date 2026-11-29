@@ -379,6 +379,17 @@ impl GlyphInk {
     }
 }
 
+#[cfg(feature = "custom-widget")]
+impl blitz_dom::TextInk for GlyphInk {
+    fn hint(&self) -> bool {
+        GlyphInk::hint(*self)
+    }
+
+    fn embolden(&self, font_size: f64, color: Color, transform: Affine) -> kurbo::Vec2 {
+        GlyphInk::embolden(*self, font_size, color, transform)
+    }
+}
+
 /// Draw a glyph run's glyphs in a single colour.
 pub(crate) fn draw_glyph_run(
     scene: &mut impl PaintScene,

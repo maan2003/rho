@@ -355,6 +355,7 @@ impl Widget for View {
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &blitz_dom::node::ComputedStyles,
+        _ink: &dyn blitz_dom::node::TextInk,
         width: u32,
         height: u32,
         scale: f64,

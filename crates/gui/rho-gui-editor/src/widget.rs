@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyrender::{RenderContext, Scene};
 use blitz_dom::Widget;
-use blitz_dom::node::ComputedStyles;
+use blitz_dom::node::{ComputedStyles, TextInk};
 use blitz_traits::events::{BlitzImeEvent, BlitzWheelDelta, KeyState, MouseEventButton, UiEvent};
 use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
@@ -298,6 +298,7 @@ impl Widget for EditorWidget {
         &mut self,
         _render_ctx: &mut dyn RenderContext,
         styles: &ComputedStyles,
+        ink: &dyn TextInk,
         width: u32,
         height: u32,
         scale: f64,
@@ -324,8 +325,21 @@ impl Widget for EditorWidget {
         }
         let mut scene = Scene::new();
         let Core { editor, cx, .. } = &mut *core;
-        editor.paint(cx, &mut scene, Affine::scale(scale));
+        editor.paint(cx, &mut scene, Affine::scale(scale), &DocumentInk(ink));
         scene
+    }
+}
+
+/// The document's text ink, for the editor's glyphs.
+struct DocumentInk<'a>(&'a dyn TextInk);
+
+impl parley_code_editor::TextInk for DocumentInk<'_> {
+    fn hint(&self) -> bool {
+        self.0.hint()
+    }
+
+    fn embolden(&self, font_size: f64, color: peniko::Color, transform: Affine) -> Vec2 {
+        self.0.embolden(font_size, color, transform)
     }
 }
 
