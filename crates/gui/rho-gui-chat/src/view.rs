@@ -91,7 +91,7 @@ pub fn project(
 }
 
 /// Where a shown message stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Standing {
     Logged,
     TakenBack,
