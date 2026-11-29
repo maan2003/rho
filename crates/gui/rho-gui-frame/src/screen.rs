@@ -46,6 +46,7 @@ pub struct Behaviour {
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl Behaviour {
@@ -93,6 +94,15 @@ impl Behaviour {
         self
     }
 
+    /// Whether the screen still acts on keys it took, as a reader moves
+    /// the point a frame later. While it does, the frame holds the keys
+    /// typed in `NOR` and gives them on in order once it is done, so each
+    /// lands where the ones before left the screen. Reading it follows it.
+    pub fn busy(mut self, busy: impl Fn() -> bool + 'static) -> Self {
+        self.busy = Some(Rc::new(busy));
+        self
+    }
+
     /// Each part, run in `scope`: the frame asks from its own, but what a
     /// part reads and writes (the screen's signals) belongs to the screen.
     fn in_scope(self, scope: ScopeId) -> Self {
@@ -106,6 +116,7 @@ impl Behaviour {
             point,
             draft,
             selecting,
+            busy,
         } = self;
         Self {
             keys: keys
@@ -124,6 +135,7 @@ impl Behaviour {
             selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
                 Rc::new(move || run(scope, || selecting()))
             }),
+            busy: busy.map(|busy| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || busy())) }),
         }
     }
 }
@@ -223,6 +235,15 @@ pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {
     use_hook(move || {
         let mut slot = here.behaviour;
         *slot.write() = behaviour().in_scope(dioxus_vdom::current_scope_id());
+    });
+    // The keys held while it acted on the ones before them, once it is
+    // done.
+    let frame = crate::use_frame();
+    use_effect(move || {
+        let busy = here.behaviour.peek().busy.clone();
+        if here.shown() && !busy.is_some_and(|busy| busy()) {
+            frame.hand_on();
+        }
     });
     // The keys typed while it was coming, once it is in the document.
     use_effect(move || {

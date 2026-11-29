@@ -81,6 +81,9 @@ struct Shared {
     ran: Vec<String>,
     /// What the echo line said lately, oldest first, for `show messages`.
     said: VecDeque<Said>,
+    /// Keys typed while the screen in view still acted on the ones before
+    /// them ([`Behaviour::busy`](crate::Behaviour::busy)), oldest first.
+    held: VecDeque<Rc<KeyboardData>>,
 }
 
 /// How many echoes `show messages` keeps.
@@ -171,6 +174,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
                     ran,
                     place,
                     said: VecDeque::new(),
+                    held: VecDeque::new(),
                 }),
                 window,
             ),
@@ -926,15 +930,64 @@ impl Frame {
             .borrow()
             .place
             .write(place::Write::Input(Timestamp::now()));
-        if self.asking.peek().is_some() {
-            self.prompt_key(event);
+        if self.take(&event.data()) {
             event.prevent_default();
             event.stop_propagation();
-            return;
+        }
+    }
+
+    /// A key, held or acted on; whether it was taken, so that no default
+    /// action (such as typing it) follows.
+    pub(crate) fn take(&self, key: &Rc<KeyboardData>) -> bool {
+        self.holds(key) || self.key(key)
+    }
+
+    /// Holds `key` while the screen in view still acts on the keys before
+    /// it ([`Behaviour::busy`](crate::Behaviour::busy)) in `NOR`, where
+    /// what a key does depends on where they left the screen, or while
+    /// keys before it are held; [`Frame::hand_on`] gives them on in order.
+    /// Whether it held it.
+    fn holds(&self, key: &Rc<KeyboardData>) -> bool {
+        let waiting = !self.shared.read().borrow().held.is_empty();
+        if !waiting && !self.busy() {
+            return false;
+        }
+        self.shared.read().borrow_mut().held.push_back(key.clone());
+        true
+    }
+
+    /// Whether the keys wait for the screen in view: it is in `NOR`, with
+    /// no prompt open, and still acting on keys it took.
+    fn busy(&self) -> bool {
+        self.mode() == Mode::Normal
+            && self.asking.peek().is_none()
+            && self.behaviour().busy.is_some_and(|busy| busy())
+    }
+
+    /// The keys held while the screen acted, in order, until it is busy
+    /// again. Its screen calls it as it stops being busy.
+    pub(crate) fn hand_on(&self) {
+        loop {
+            if self.busy() {
+                return;
+            }
+            let key = self.shared.read().borrow_mut().held.pop_front();
+            let Some(key) = key else {
+                return;
+            };
+            self.key(&key);
+        }
+    }
+
+    /// Acts on `key`; whether it was taken.
+    fn key(&self, key: &Rc<KeyboardData>) -> bool {
+        if self.asking.peek().is_some() {
+            self.prompt_key(key);
+            return true;
         }
         let mode = self.mode();
         let mut armed = self.armed;
-        let route = keys::route(mode, armed(), &event.key(), event.modifiers());
+        let route = keys::route(mode, armed(), &key.key(), key.modifiers());
         if route != Route::Arm && route != Route::Pending && armed() {
             armed.set(false);
         }
@@ -944,19 +997,15 @@ impl Frame {
                 let Some(keys) = keys else {
                     // The screen just opened and has not said how it takes
                     // keys: it gets this one when it does.
-                    if let Some(here) = self.current() {
-                        here.hold(event.data());
-                        event.prevent_default();
-                        event.stop_propagation();
-                    }
-                    return;
+                    return match self.current() {
+                        Some(here) => {
+                            here.hold(key.clone());
+                            true
+                        }
+                        None => false,
+                    };
                 };
-                let keyed = keys(&event.data(), mode);
-                if keyed == crate::Keyed::Handled {
-                    event.prevent_default();
-                    event.stop_propagation();
-                }
-                return;
+                return keys(key, mode) == crate::Keyed::Handled;
             }
             Route::Arm => armed.set(true),
             Route::Pending | Route::Disarm => {}
@@ -994,13 +1043,11 @@ impl Frame {
                     Mode::Normal => self
                         .behaviour()
                         .keys
-                        .map_or(crate::Keyed::Passed, |keys| keys(&event.data(), mode)),
+                        .map_or(crate::Keyed::Passed, |keys| keys(key, mode)),
                     Mode::Insert => crate::Keyed::Passed,
                 };
                 if keyed == crate::Keyed::Handled {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    return;
+                    return true;
                 }
                 if let Some(here) = self.current() {
                     let mut mode = here.mode;
@@ -1008,8 +1055,7 @@ impl Frame {
                 }
             }
         }
-        event.prevent_default();
-        event.stop_propagation();
+        true
     }
 
     /// Runs `command`, and keeps it among the commands run last, which an
@@ -1131,7 +1177,7 @@ impl Frame {
         );
     }
 
-    fn prompt_key(&self, event: &Event<KeyboardData>) {
+    fn prompt_key(&self, event: &KeyboardData) {
         let mut asking = self.asking;
         let Some(mut open) = asking.peek().clone() else {
             return;
