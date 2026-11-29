@@ -20,10 +20,11 @@
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
 //! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
 
+use super::round::MARKED;
 use super::{BlockContext, LayoutPassState, resolve_calc_value};
 use crate::document::BaseDocument;
 use crate::dom_node_id;
-use crate::node::Node;
+use crate::node::{Node, NodeFlags};
 use stylo_taffy::WritingMode;
 use stylo_taffy::WritingModeExt;
 use taffy::{
@@ -223,15 +224,16 @@ impl LayoutPassState<'_> {
     /// Convert every `unrounded_layout` (written in the writing mode of the box that placed it) to
     /// physical coordinates and round it into `final_layout`. Mirrors `taffy::round_layout`,
     /// which it replaces: rounding is applied to cumulative physical positions so that adjacent
-    /// boxes never gain gaps or overlaps.
-    pub(crate) fn physicalise_and_round_layout(&mut self, root: NodeId) {
+    /// boxes never gain gaps or overlaps. As in `layout::round`, only the boxes layout wrote and
+    /// those whose placer moved, resized or changed writing mode are visited, unless `all`.
+    pub(crate) fn physicalise_and_round_layout(&mut self, root: NodeId, all: bool) {
         let viewport = self.stylist.device().au_viewport_size();
         let viewport = Size {
             width: viewport.width.to_f32_px(),
             height: viewport.height.to_f32_px(),
         };
         let root_wm = self.layout_wm_of(dom_node_id(root));
-        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, Point::ZERO);
+        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, Point::ZERO, all);
     }
 
     fn physicalise_and_round_inner(
@@ -241,8 +243,11 @@ impl LayoutPassState<'_> {
         placer_size: Size<f32>,
         parent_pos: Point<f32>,
         rounded_parent_pos: Point<f32>,
+        all: bool,
     ) {
-        let node = &self.doc.nodes[dom_node_id(node_id)];
+        let node = &mut self.doc.nodes[dom_node_id(node_id)];
+        let flags = node.flags;
+        node.flags.remove(MARKED);
         let overflow = node.layout_style().overflow();
         let is_scroll_container =
             overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
@@ -264,6 +269,25 @@ impl LayoutPassState<'_> {
             x: pos.x.round(),
             y: pos.y.round(),
         };
+        let wm = self.layout_wm_of(dom_node_id(node_id));
+        let data = self.node_from_id(node_id).layout_data();
+        let moved =
+            data.rounded_position != pos || data.rounded_size != size || data.writing_mode != wm;
+        if !all && !moved && !flags.contains(NodeFlags::LAYOUT_WRITTEN) {
+            if flags.contains(NodeFlags::LAYOUT_WRITTEN_BELOW) {
+                self.physicalise_and_round_children(
+                    node_id,
+                    wm,
+                    size,
+                    pos,
+                    rounded_pos,
+                    false,
+                    all,
+                );
+            }
+            return;
+        }
+
         let rounded_end = Point {
             x: (pos.x + size.width).round(),
             y: (pos.y + size.height).round(),
@@ -317,9 +341,11 @@ impl LayoutPassState<'_> {
         // this node on a later layout, and only `final_layout` is read downstream.
         self.set_final_layout(node_id, &layout);
 
-        let wm = self.layout_wm_of(dom_node_id(node_id));
         let node = self.node_from_id_mut(node_id);
-        node.layout_data_mut().writing_mode = wm;
+        let data = node.layout_data_mut();
+        data.writing_mode = wm;
+        data.rounded_position = pos;
+        data.rounded_size = size;
         if let Some(element) = node.element_data_mut() {
             if let Some(inline_layout) = element.inline_layout_data.as_mut() {
                 inline_layout.content_box_subpixel_offset = content_box_subpixel_offset;
@@ -331,15 +357,44 @@ impl LayoutPassState<'_> {
                 text_input.content_box_subpixel_offset = content_box_subpixel_offset;
             }
         }
+        if all || moved || flags.contains(NodeFlags::LAYOUT_WRITTEN_BELOW) {
+            let every_child = all || moved;
+            self.physicalise_and_round_children(
+                node_id,
+                wm,
+                size,
+                pos,
+                rounded_pos,
+                every_child,
+                all,
+            );
+        }
+    }
+
+    /// Round the children of a box placed at `pos` that are marked, or every child.
+    #[allow(clippy::too_many_arguments)]
+    fn physicalise_and_round_children(
+        &mut self,
+        node_id: NodeId,
+        wm: WritingMode,
+        size: Size<f32>,
+        pos: Point<f32>,
+        rounded_pos: Point<f32>,
+        every_child: bool,
+        all: bool,
+    ) {
+        let marked = |state: &Self, child| state.node_from_id(child).flags.intersects(MARKED);
         for index in 0..self.child_count(node_id) {
             let child = self.get_child_id(node_id, index);
-            if !self.is_out_of_flow(child) {
-                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+            if !self.is_out_of_flow(child) && (every_child || marked(self, child)) {
+                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos, all);
             }
         }
         for index in 0..self.hoisted_child_count(node_id) {
             let child = self.get_hoisted_child_id(node_id, index);
-            self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+            if every_child || marked(self, child) {
+                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos, all);
+            }
         }
     }
 }

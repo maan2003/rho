@@ -23,6 +23,7 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 futures.workspace = true
 keyboard-types = "0.8"
+rho-chat.workspace = true
 url.workspace = true
 
 [dev-dependencies]

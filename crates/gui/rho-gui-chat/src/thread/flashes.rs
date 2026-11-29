@@ -91,12 +91,12 @@ pub fn fold(shown: Vec<Shown>, open: &HashSet<AgentId>) -> Vec<Shown> {
 pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier, selected: bool) -> Element {
     let reader = use_context::<Reader>();
     let region = earlier_region(agent);
-    let sign = if earlier.open { "−" } else { "+" };
+    let line = super::listing::earlier_line(earlier);
     rsx! {
         div {
             class: if selected { "earlier selected" } else { "earlier" },
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
-            "{sign}{earlier.count} earlier"
+            "{line}"
         }
     }
 }
@@ -123,6 +123,7 @@ mod tests {
             },
             at: UnixMs(0),
             text: key.to_owned(),
+            images: Vec::new(),
             standing: Standing::Logged,
             flash: flash.map(|agent| Flash {
                 agent,

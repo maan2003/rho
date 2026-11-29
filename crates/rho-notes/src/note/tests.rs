@@ -57,6 +57,73 @@ impl World {
     }
 }
 
+/// The rows `Notes` shows of `marks`, read whole.
+fn listed(marks: &Marks, query: &str, place: impl Fn(&Address) -> ReplyContext) -> Vec<Listed> {
+    let mut list = NotesList::default();
+    list.follow(marks);
+    list.listed(query, place)
+}
+
+/// A list kept as the marks move reads as one read whole after each
+/// mark: a note written, written again, given a reminder, made a reply,
+/// deleted and back, and a mark on a node that is no note.
+#[test]
+fn a_kept_list_is_what_the_marks_say_after_each_mark() {
+    let mut world = World::default();
+    let mut kept = NotesList::default();
+    let place = |about: &Address| ReplyContext {
+        mail: Some(about.to_string()),
+        thread: None,
+    };
+    let mut check = |world: &World, step: &str| {
+        kept.follow(&world.marks);
+        for query in ["", "lease"] {
+            assert_eq!(
+                kept.listed(query, place),
+                listed(&world.marks, query, place),
+                "after {step}, {query:?}"
+            );
+        }
+        kept.listed("", place)
+    };
+    check(&world, "nothing");
+    let lease = world.note("Renew lease");
+    check(&world, "a note");
+    let dentist = world.note("Call the dentist\nabout the lease");
+    check(&world, "another");
+    world.write(lease, "Renewed\nthe old one", false);
+    check(&world, "a note written again");
+    world.say(snooze(dentist, Until::In(SignedDuration::from_hours(2))));
+    check(&world, "a reminder");
+    world.say(Fact::About {
+        node: dentist.address(),
+        about: Some(thread(4)),
+    });
+    check(&world, "a reply");
+    world.say(Fact::Settled {
+        node: thread(4),
+        seen: Seen::Whole,
+    });
+    check(&world, "a mark on a thread");
+    world.write(dentist, "Call the dentist", true);
+    check(&world, "a note deleted");
+    world.write(dentist, "Call the dentist again", false);
+    check(&world, "a note written after it was deleted");
+    world.write(lease, "", false);
+    assert_eq!(
+        check(&world, "a note emptied")
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Call the dentist again"]
+    );
+    // Marks it never followed, such as the ledger's replaced whole: read
+    // whole again.
+    let mut other = World::default();
+    other.note("Elsewhere");
+    check(&other, "other marks");
+}
+
 /// The instant `minute` minutes after the test worlds' start, in UTC.
 fn minute(minute: i64) -> Zoned {
     Timestamp::from_second(1_800_000_000 + minute * 60)

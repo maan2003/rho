@@ -53,7 +53,7 @@ pub struct Said {
 pub struct Waits {
     pub rank: usize,
     pub card: Card,
-    /// The card's words, as of the rank ([`Card::label`]).
+    /// The card's words, as of its rank ([`Card::label`]).
     pub label: String,
 }
 
@@ -407,8 +407,10 @@ pub struct Listing {
     rows: Vec<Row>,
     /// Each row by its place's address.
     at: HashMap<Address, usize>,
-    /// The rows the window says something of ([`Self::say`]).
-    said: Vec<usize>,
+    /// The rows the window says something of beside the deal, and those
+    /// a card waits in ([`Self::say`]).
+    said: HashSet<usize>,
+    dealt: HashSet<usize>,
     /// The words found in messages and notes for the line typed, after
     /// the rows.
     words: Vec<FoundText>,
@@ -504,10 +506,10 @@ impl Listing {
         // What the window said of it went with it; the row moved into its
         // place keeps its own.
         let last = self.rows.len();
-        self.said.retain(|&said| said != index);
-        for said in &mut self.said {
-            if *said == last {
-                *said = index;
+        for said in [&mut self.said, &mut self.dealt] {
+            said.remove(&index);
+            if said.remove(&last) {
+                said.insert(index);
             }
         }
     }
@@ -524,25 +526,65 @@ impl Listing {
         self.rows.iter().map(|row| &row.place)
     }
 
-    /// What the window says of each place it says anything of, as
-    /// `Places` opens; the rest have nothing said. A place not listed is
-    /// passed over.
-    pub fn say(&mut self, said: HashMap<Address, Said>) {
+    /// What the window says of each place, as `Places` opens: `said` of
+    /// the few it says anything of beside the deal, and `cards` in the
+    /// deal's order. The rest have nothing said, and a place not listed
+    /// is passed over. A place is touched only if what is said of it
+    /// moved.
+    pub fn say(&mut self, said: HashMap<Address, Said>, cards: &[Card]) {
         self.found.take();
         self.now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
         let mut now = HashSet::with_capacity(said.len());
         for (address, said) in said {
             if let Some(&index) = self.at.get(&address) {
                 now.insert(index);
-                self.rows[index].tell(said);
+                self.rows[index].tell(|was| {
+                    *was = Said {
+                        waits: was.waits.take(),
+                        ..said
+                    }
+                });
             }
         }
-        for index in std::mem::take(&mut self.said) {
-            if !now.contains(&index) {
-                self.rows[index].tell(Said::default());
+        for &index in self.said.difference(&now) {
+            self.rows[index].tell(|was| {
+                *was = Said {
+                    waits: was.waits.take(),
+                    ..Said::default()
+                }
+            });
+        }
+        self.said = now;
+        let mut dealt = HashSet::with_capacity(cards.len());
+        for (rank, card) in cards.iter().enumerate() {
+            let Some(&index) = self.at.get(card.address()) else {
+                continue;
+            };
+            // A place's first card is the one that waits in it.
+            if !dealt.insert(index) {
+                continue;
+            }
+            let row = &mut self.rows[index];
+            // A row says the card's words and kind at its rank; the
+            // card's priority and time of rank move every rank.
+            let label = card.label();
+            let same = row.place.said.waits.as_ref().is_some_and(|waits| {
+                waits.rank == rank && waits.label == label && waits.card.kind() == card.kind()
+            });
+            if !same {
+                row.tell(|was| {
+                    was.waits = Some(Waits {
+                        rank,
+                        card: card.clone(),
+                        label,
+                    })
+                });
             }
         }
-        self.said = now.into_iter().collect();
+        for &index in self.dealt.difference(&dealt) {
+            self.rows[index].tell(|was| was.waits = None);
+        }
+        self.dealt = dealt;
     }
 
     /// The places for which `keep` holds, as this listing says them.
@@ -555,8 +597,15 @@ impl Listing {
         for row in self.rows.iter().filter(|row| keep(&row.place)) {
             let index = within.rows.len();
             within.at.insert(row.place.found.address.clone(), index);
-            if row.place.said != Said::default() {
-                within.said.push(index);
+            if row.place.said.waits.is_some() {
+                within.dealt.insert(index);
+            }
+            if (Said {
+                waits: None,
+                ..row.place.said.clone()
+            }) != Said::default()
+            {
+                within.said.insert(index);
             }
             within.rows.push(Row {
                 place: row.place.clone(),
@@ -652,6 +701,7 @@ impl Listing {
             let mut rows: Vec<_> = self
                 .said
                 .iter()
+                .chain(self.dealt.difference(&self.said))
                 .filter_map(|&index| {
                     let place = &self.rows[index].place;
                     Some((place.blank(self.desk)?, place.tie(), index))
@@ -718,13 +768,11 @@ impl Listing {
 }
 
 impl Row {
-    /// Says `said` of its place, folding its words again if that moved
-    /// them.
-    fn tell(&mut self, said: Said) {
-        if self.place.said != said {
-            self.place.said = said;
-            self.fold();
-        }
+    /// Says of its place what `say` does, folding its words again if that
+    /// moved them.
+    fn tell(&mut self, say: impl FnOnce(&mut Said)) {
+        say(&mut self.place.said);
+        self.fold();
     }
 
     /// Folds its words again, unless they are the words folded already.
@@ -764,6 +812,33 @@ mod tests {
     use super::*;
     use crate::SearchPoint;
 
+    /// A card at `address` whose words are `words`, as `asks · 1h` or
+    /// `asks`: `waits` is a card that waits, any other word one that stops.
+    fn saying(address: &Address, title: &str, project: &str, words: &str) -> Card {
+        let ranked_at = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
+        let (word, age) = words.split_once(" · ").unwrap_or((words, "0h"));
+        let (count, unit) = age.split_at(age.len() - 1);
+        let hours: i64 = count.parse().unwrap();
+        let hours = if unit == "d" { hours * 24 } else { hours };
+        let kind = match word {
+            "waits" => CardKind::Waits,
+            word => CardKind::Stop(Box::leak(word.to_owned().into_boxed_str())),
+        };
+        let since = ranked_at - jiff::SignedDuration::from_hours(hours);
+        let mut claim = Claim::new(
+            address.clone(),
+            Curve::Waiting {
+                head_start: 1.0,
+                since,
+            },
+            kind,
+            "",
+        );
+        claim.title = title.into();
+        claim.context = project.into();
+        Card::new(Rc::new(claim), 1., ranked_at)
+    }
+
     fn thread(
         title: &str,
         project: &str,
@@ -785,24 +860,10 @@ mod tests {
                 also: Vec::new(),
             }),
             said: Said {
-                waits: card.map(|words| {
-                    let at = jiff::Timestamp::UNIX_EPOCH;
-                    let mut claim = Claim::new(
-                        address,
-                        Curve::Waiting {
-                            head_start: 1.0,
-                            since: at,
-                        },
-                        CardKind::Other,
-                        "",
-                    );
-                    claim.title = title.into();
-                    claim.context = project.into();
-                    Waits {
-                        rank: 0,
-                        card: Card::new(Rc::new(claim), 1., at),
-                        label: words.into(),
-                    }
+                waits: card.map(|words| Waits {
+                    rank: 0,
+                    label: words.into(),
+                    card: saying(&address, title, project, words),
                 }),
                 visit,
                 visited_ms: visit.map(|rank| 100 - rank as u64),
@@ -817,21 +878,28 @@ mod tests {
     fn listed(places: Vec<Place>) -> Listing {
         let mut listing = Listing::default();
         let mut said = HashMap::new();
+        let mut cards = Vec::new();
         let found = places
             .into_iter()
             .enumerate()
             .map(|(index, mut place)| {
                 let address = Address::new("thread", format!("{index:03}"));
                 Rc::make_mut(&mut place.found).address = address.clone();
-                if let Some(waits) = &mut place.said.waits {
-                    waits.rank = index;
+                if let Some(waits) = place.said.waits.take() {
+                    let found = &place.found;
+                    cards.push(saying(
+                        &address,
+                        &found.title,
+                        &found.description,
+                        &waits.label,
+                    ));
                 }
                 said.insert(address, place.said);
                 place.found
             })
             .collect();
         listing.list(0, Finds::Every(found));
-        listing.say(said);
+        listing.say(said, &cards);
         listing
     }
 
@@ -854,11 +922,8 @@ mod tests {
         })
     }
 
-    fn waits(address: &str, rank: usize, label: &str) -> (Address, Said) {
-        let mut place = thread("", address, None, false, Some(label));
-        let waits = place.said.waits.as_mut().unwrap();
-        waits.rank = rank;
-        (Address::new("thread", address), place.said)
+    fn card(address: &str, words: &str) -> Card {
+        saying(&Address::new("thread", address), "", address, words)
     }
 
     /// A place listed again at its address is found by the words it says
@@ -900,10 +965,7 @@ mod tests {
                 row("c", "Cleat"),
             ]),
         );
-        listing.say(HashMap::from([
-            waits("a", 1, "asks"),
-            waits("c", 0, "waits"),
-        ]));
+        listing.say(HashMap::new(), &[card("c", "waits"), card("a", "asks")]);
         listing.list(
             0,
             Finds::Moved {
@@ -926,7 +988,7 @@ mod tests {
         );
         assert_eq!(titles(&listing, "cl"), ["Cleat hitch"]);
         assert_eq!(titles(&listing, "b"), ["Buoy"]);
-        listing.say(HashMap::new());
+        listing.say(HashMap::new(), &[]);
         assert!(titles(&listing, "").is_empty());
         assert!(
             titles(&listing, "waits").is_empty(),
@@ -952,15 +1014,46 @@ mod tests {
         assert_eq!(all, ["Anchor", "Cleat"]);
     }
 
+    /// A visited place a card waits in is listed once; when the deal
+    /// moves on, its card goes and its visit stays.
+    #[test]
+    fn the_deal_and_the_visits_are_said_apart() {
+        let mut listing = Listing::default();
+        listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("b", "Buoy")]));
+        let visited = |visit| {
+            HashMap::from([(
+                Address::new("thread", "a"),
+                Said {
+                    visit: Some(visit),
+                    ..Said::default()
+                },
+            )])
+        };
+        listing.say(
+            visited(0),
+            &[card("a", "asks"), card("a", "again"), card("b", "waits")],
+        );
+        assert_eq!(titles(&listing, ""), ["Anchor", "Buoy"]);
+        assert_eq!(
+            titles(&listing, "asks"),
+            ["Anchor"],
+            "a place's first card waits in it"
+        );
+        assert!(titles(&listing, "again").is_empty());
+        listing.say(visited(0), &[]);
+        assert_eq!(titles(&listing, ""), ["Anchor"]);
+        assert!(
+            titles(&listing, "asks").is_empty(),
+            "its card's words went with the card"
+        );
+    }
+
     /// Within a project, the places it keeps say what they said.
     #[test]
     fn a_listing_within_keeps_what_was_said() {
         let mut listing = Listing::default();
         listing.list(0, Finds::Every(vec![row("a", "Anchor"), row("b", "Buoy")]));
-        listing.say(HashMap::from([
-            waits("a", 0, "asks"),
-            waits("b", 1, "waits"),
-        ]));
+        listing.say(HashMap::new(), &[card("a", "asks"), card("b", "waits")]);
         let within = listing.within(|place| place.found.title == "Buoy");
         assert_eq!(titles(&within, ""), ["Buoy"]);
         assert_eq!(titles(&within, "waits"), ["Buoy"]);
@@ -1021,6 +1114,45 @@ mod tests {
         );
     }
 
+    /// A card ranked again with the same words leaves its row as it was;
+    /// one whose age reads on is said anew.
+    #[test]
+    fn a_card_ranked_again_touches_its_row_only_when_its_words_move() {
+        let mut listing = listed(vec![thread("Clock", "wave@lab", None, false, None)]);
+        let base = jiff::Timestamp::UNIX_EPOCH;
+        let claim = Rc::new(Claim::new(
+            Address::new("thread", "000"),
+            Curve::Waiting {
+                head_start: 1.0,
+                since: base - jiff::SignedDuration::from_hours(1),
+            },
+            CardKind::Stop("asks"),
+            "",
+        ));
+        let ranked = |minutes: i64, priority: f64| {
+            let at = base + jiff::SignedDuration::from_mins(minutes);
+            Card::new(Rc::clone(&claim), priority, at)
+        };
+        let first = ranked(0, 1.);
+        let again = |minutes: i64| ranked(minutes, 2.);
+        listing.say(HashMap::new(), &[first.clone()]);
+        let named = Rc::clone(&listing.rows[0].named);
+        listing.say(HashMap::new(), &[again(1)]);
+        assert!(
+            Rc::ptr_eq(&named, &listing.rows[0].named),
+            "the words did not move"
+        );
+        listing.say(HashMap::new(), &[again(120)]);
+        assert_eq!(
+            listing.rows[0].place.said.waits.as_ref().unwrap().label,
+            "asks · 3.0h"
+        );
+        assert!(
+            !Rc::ptr_eq(&named, &listing.rows[0].named),
+            "the age read on"
+        );
+    }
+
     #[test]
     fn matching_marks_the_display_bytes_in_all_fields() {
         let listing = listed(vec![thread(
@@ -1030,9 +1162,9 @@ mod tests {
             false,
             Some("asks · 2h"),
         )]);
-        let rows = listing.rank("la 2h I clo lock");
+        let rows = listing.rank("la 2.0h I clo lock");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..10], vec![5..7]]);
+        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..12], vec![5..7]]);
     }
 
     #[test]
@@ -1346,7 +1478,7 @@ mod tests {
         let details: Vec<&str> = (0..3)
             .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
-        assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
+        assert_eq!(details, ["lab away", "Docs pass", "waits · 2.0h"]);
     }
 
     #[test]

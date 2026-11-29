@@ -1,6 +1,7 @@
 //! Agent-host lifecycle, subprocess supervision, and shared service handlers.
 
 mod agent_client;
+pub mod images;
 pub mod pool;
 mod process;
 pub(crate) mod services;

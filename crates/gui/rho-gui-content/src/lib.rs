@@ -9,19 +9,23 @@
 //! a quote stays code, since a part of the message cannot sit inside
 //! another.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use comrak::html::ChildRendering;
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options, create_formatter, parse_document};
 
 pub mod hints;
+pub mod images;
 pub mod island;
 
 /// How a message's words read: the rules for [`render_message`]'s HTML,
 /// inside an element of class `rho-message`, in the frame's tokens.
 pub const CSS: &str = include_str!("message.css");
 
+pub use images::{Attached, Images};
 pub use island::{
     HtmlBlock, Island, IslandHandle, IslandLook, IslandPicker, IslandTarget, TargetAction,
     use_island, use_island_picker,
@@ -46,20 +50,32 @@ pub enum Part {
 /// produce it: every `<` from the source is escaped.
 const SPLIT: &str = "<!--rho-island-->";
 
-/// Renders one message's source text.
-pub fn render_message(source: &str) -> Rendered {
+/// Renders one message's source text, with the images it `attached`.
+pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
     let arena = Arena::new();
-    let options = markdown_options();
+    let mut options = markdown_options();
     let root = parse_document(&arena, source, &options);
-    // An image would load its URL from the network when the thread draws
+    // An image the message attached draws from its bytes ([`images`]).
+    // Any other would load its URL from the network when the thread draws
     // it, at the request of whoever wrote the message. It shows as a link
     // to that URL instead, its alt text as the link's words.
     for node in root.descendants() {
         let mut data = node.data_mut();
-        if let NodeValue::Image(link) = &data.value {
+        if let NodeValue::Image(link) = &data.value
+            && !attached.iter().any(|image| image.name == link.url)
+        {
             data.value = NodeValue::Link(link.clone());
         }
     }
+    let srcs: HashMap<String, String> = attached
+        .iter()
+        .map(|image| (image.name.clone(), image.src.clone()))
+        .collect();
+    options.extension.image_url_rewriter = Some(Arc::new(move |name: &str| {
+        srcs.get(name)
+            .cloned()
+            .expect("every image left is attached")
+    }));
     // Blocks written on consecutive lines read together, with no blank
     // row between them, as the thread has always shown a message.
     let containers: Vec<_> = root
@@ -210,16 +226,11 @@ fn fold<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
     }
 }
 
-/// CommonMark with the GitHub extensions agents write: tables,
-/// strikethrough, footnotes and bare-URL autolinks. A task list item
-/// keeps its `[x]` as text, and every line of the source stays a line, as
-/// the thread has always shown a message's Markdown.
+/// A message's Markdown ([`rho_chat::markdown::options`]). A task list
+/// item keeps its `[x]` as text, and every line of the source stays a
+/// line, as the thread has always shown a message's Markdown.
 fn markdown_options() -> Options<'static> {
-    let mut options = Options::default();
-    options.extension.table = true;
-    options.extension.strikethrough = true;
-    options.extension.footnotes = true;
-    options.extension.autolink = true;
+    let mut options = rho_chat::markdown::options();
     options.render.hardbreaks = true;
     // Raw HTML in the source is shown as text, never parsed as markup.
     options.render.escape = true;
@@ -243,4 +254,48 @@ create_formatter!(MessageFormatter<Vec<HtmlBlock>>, {
         }
         return comrak::html::format_node_default(context, node, entering);
     },
+    // Copied, an attached image is its Markdown again (the reader's
+    // `data-copy`), as its alt text was when it showed as a link.
+    NodeValue::Image(ref link) => |context, node, entering| {
+        if !entering {
+            context.write_str("\" data-copy=\"")?;
+            context.escape(&image_markdown(&plain_text(node), &link.url))?;
+        }
+        return comrak::html::format_node_default(context, node, entering);
+    },
 });
+
+/// The words of `node`'s inlines, as an image's alt text has them.
+fn plain_text<'a>(node: &'a AstNode<'a>) -> String {
+    let mut text = String::new();
+    for inline in node.descendants() {
+        match &inline.data().value {
+            NodeValue::Text(words) => text.push_str(words),
+            NodeValue::Code(code) => text.push_str(&code.literal),
+            NodeValue::SoftBreak | NodeValue::LineBreak => text.push(' '),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// `![alt](name)`, written so it reads back as the same image.
+fn image_markdown(alt: &str, name: &str) -> String {
+    let mut markdown = String::from("![");
+    for c in alt.chars() {
+        if matches!(c, '[' | ']' | '\\') {
+            markdown.push('\\');
+        }
+        markdown.push(c);
+    }
+    markdown.push_str("](");
+    if name.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>')) {
+        markdown.push('<');
+        markdown.push_str(name);
+        markdown.push('>');
+    } else {
+        markdown.push_str(name);
+    }
+    markdown.push(')');
+    markdown
+}

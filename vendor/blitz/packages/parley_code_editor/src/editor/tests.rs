@@ -1273,3 +1273,79 @@ fn an_italic_style_slants_every_line() {
     // An italic face, or the upright one skewed.
     assert_ne!(slant(true), slant(false));
 }
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn a_label_is_drawn_in_its_colour_over_the_letters_it_hides_until_an_edit() {
+    let (mut editor, mut cx) = editor("ab cd\nef");
+    editor.set_labels(vec![crate::Label {
+        at: 3,
+        text: "zq".into(),
+        shift: 2.0,
+        scale: 1.0,
+        color: RED,
+        covers: 3..5,
+    }]);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    let text_x = editor.text_x();
+    let lh = editor.line_height(&mut cx);
+    let layout = editor.cache.line(&mut cx, &editor.buffer, 0);
+    let col = |col| super::caret_point(layout, col).x + text_x;
+    // The letters the label hides are left out of the text, and only those.
+    let drawn: Vec<f64> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) if run.brush != anyrender::Paint::Solid(RED) => Some(
+                run.glyphs
+                    .iter()
+                    .map(|glyph| run.transform * Point::new(glyph.x as f64, glyph.y as f64)),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .filter(|point| point.y < lh)
+        .map(|point| point.x)
+        .collect();
+    let shows = |at: usize| drawn.iter().any(|x| (x - col(at)).abs() < 0.5);
+    assert!(shows(0) && shows(1), "ab shows: {drawn:?}");
+    assert!(!shows(3) && !shows(4), "cd is hidden: {drawn:?}");
+    // The label, in red, two pixels left of `c`.
+    let reds: Vec<f64> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) if run.brush == anyrender::Paint::Solid(RED) => {
+                Some(run.transform.translation().x)
+            }
+            _ => None,
+        })
+        .collect();
+    let [x] = reds[..] else {
+        panic!("one red run, not {reds:?}");
+    };
+    assert!((x - (col(3) - 2.0)).abs() < 0.5, "{x} vs {}", col(3));
+    // An edit drops it.
+    editor.select(&mut cx, 0, 0);
+    type_text(&mut editor, &mut cx, "x");
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
+    assert!(!scene.commands.iter().any(|command| matches!(
+        command,
+        RenderCommand::GlyphRun(run) if run.brush == anyrender::Paint::Solid(RED)
+    )));
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn the_visible_range_is_the_lines_in_view() {
+    let text = (0..100).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+    let (mut editor, mut cx) = editor(&text);
+    let lh = editor.line_height(&mut cx);
+    editor.set_size(Size::new(400.0, lh * 5.0));
+    editor.set_scroll_offset(Vec2::new(0.0, lh * 10.0));
+    let range = editor.visible_range(&mut cx);
+    assert_eq!(&text[range], "l10\nl11\nl12\nl13\nl14");
+    assert!((editor.text_width(&mut cx, "ab") - 2.0 * editor.text_width(&mut cx, "a")).abs() < 0.5);
+}

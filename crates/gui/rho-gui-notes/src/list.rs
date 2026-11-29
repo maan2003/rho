@@ -1,6 +1,9 @@
 //! The `Notes` screen: `Find or start` at the top, then every note, last
 //! written first.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
@@ -9,8 +12,10 @@ use rho_dealer::Addressed as _;
 use rho_dealer::curve::age;
 use rho_dealer::when::reminder_said;
 use rho_gui_editor::{Command, EditCommand, Editor, Height, Movement, Options, use_editor};
-use rho_gui_frame::{Behaviour, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen};
-use rho_notes::note::{Listed, NoteId, ReplyContext, listed};
+use rho_gui_frame::{
+    Behaviour, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen, use_shown_memo,
+};
+use rho_notes::note::{Listed, NoteId, NotesList, ReplyContext};
 
 use crate::Notes;
 
@@ -20,11 +25,16 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
     let minute = rho_gui_frame::use_minute(frame);
     let notes: Notes = use_hook(|| frame.published().expect("rho_gui_notes::make publishes it"));
     let query = use_editor(|| Options::new("", Height::Line));
-    let rows = use_memo(move || {
+    // Hidden, the list stands as it was; in view, it follows the marks,
+    // reading again only the notes among the nodes that moved.
+    let list = use_hook(|| Rc::new(RefCell::new(NotesList::default())));
+    let rows = use_shown_memo(move || {
         let words = query.text();
         let attention = frame.attention();
         let attention = attention.read();
-        listed(&attention.marks, &words, |about| ReplyContext {
+        let mut list = list.borrow_mut();
+        list.follow(&attention.marks);
+        list.listed(&words, |about| ReplyContext {
             // The words of the message and the name of the thread it is
             // read in, as the systems that show them name them.
             mail: frame.title(about),
@@ -65,7 +75,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         }
     };
     // The rows scroll the least that keeps the picked one in view.
-    let mut scroller = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut scroller = use_signal(|| None::<Rc<MountedData>>);
     use_effect(move || {
         let (at, count) = (at(), rows.read().len());
         if let Some(scroller) = scroller() {
@@ -202,7 +212,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
 
 /// Scrolls `scroller`, which holds `count` rows of one height, the least
 /// that shows row `at`, as `scrollIntoView({block: "nearest"})` would.
-async fn reveal(scroller: std::rc::Rc<MountedData>, at: usize, count: usize) {
+async fn reveal(scroller: Rc<MountedData>, at: usize, count: usize) {
     let (Ok(view), Ok(size), Ok(offset)) = (
         scroller.get_client_rect().await,
         scroller.get_scroll_size().await,

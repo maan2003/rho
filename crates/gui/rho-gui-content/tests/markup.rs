@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::net::{NetHandler, NetProvider, Request};
-use rho_gui_content::{Part, render_message};
+use rho_gui_content::{Attached, Images, Part, render_message};
 
 /// Every URL the page asked for.
 #[derive(Default)]
@@ -57,7 +57,11 @@ fn put_in_page(html: &str) -> (Vec<String>, Vec<(String, Vec<(String, String)>)>
 }
 
 fn rendered(source: &str) -> String {
-    render_message(source)
+    rendered_with(source, &[])
+}
+
+fn rendered_with(source: &str, attached: &[Attached]) -> String {
+    render_message(source, attached)
         .parts
         .into_iter()
         .map(|part| match part {
@@ -162,4 +166,61 @@ fn the_page_would_load_and_hold_the_markup_if_the_message_did_not_escape_it() {
             .any(|(_, attrs)| attrs.iter().any(|(name, _)| name == "onclick")),
         "{elements:?}"
     );
+}
+
+/// A 3×2 PNG, as a host prepares one.
+const PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0,
+    0, 0, 157, 116, 102, 26, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 56, 161, 161, 241, 31, 134,
+    25, 144, 57, 0, 161, 45, 12, 139, 63, 134, 202, 182, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
+#[test]
+fn an_attached_image_is_the_one_thing_a_hostile_message_fetches() {
+    let attached = [Attached::new("chart.png".to_owned(), "host/7/9/1")];
+    let source =
+        format!("{HOSTILE}\n![chart](chart.png) ![chart](https://rho.example/chart.png)\n");
+    let (fetched, elements) = put_in_page(&rendered_with(&source, &attached));
+    assert_eq!(fetched, ["rho-image:host/7/9/1"]);
+    let images: Vec<_> = elements.iter().filter(|(tag, _)| tag == "img").collect();
+    assert_eq!(images.len(), 1, "{images:?}");
+}
+
+/// The window's provider hands the page the bytes the message attached,
+/// and the page draws them.
+#[test]
+fn an_attached_image_is_drawn_from_the_bytes_offered() {
+    let images = Images::default();
+    let attached = Attached::new("chart.png".to_owned(), "host/7/9/1");
+    images.offer(&attached, PNG);
+    let config = DocumentConfig {
+        net_provider: Some(Arc::new(images.clone())),
+        html_parser_provider: Some(Arc::new(HtmlProvider)),
+        ..Default::default()
+    };
+    let mut document = HtmlDocument::from_html(
+        "<html><body><div id=\"message\"></div></body></html>",
+        config,
+    );
+    let mut doc = document.inner_mut();
+    let message = doc.query_selector("#message").unwrap().unwrap();
+    let html = rendered_with("![chart](chart.png)", std::slice::from_ref(&attached));
+    doc.mutate().set_inner_html(message, &html);
+    doc.resolve(0.0);
+    let img = doc.query_selector("img").unwrap().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let size = loop {
+        doc.handle_messages();
+        let element = doc.get_node(img).unwrap().element_data().unwrap();
+        if let Some(raster) = element.raster_image_data() {
+            break (raster.width, raster.height);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the image never loaded"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(size, (3, 2));
 }
