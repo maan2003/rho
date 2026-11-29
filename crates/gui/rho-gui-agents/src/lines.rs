@@ -5,9 +5,11 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Index, Range};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rho_agent_types::{AgentId, ChatSeq, MessageId};
@@ -162,12 +164,19 @@ pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> 
 /// draws its run again, not every step.
 pub const RUN: usize = 32;
 
+/// How many runs were drawn anew, in every transcript.
+static DRAWN: AtomicU64 = AtomicU64::new(0);
+
 /// The steps of [`RUN`] blocks, drawn as one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepsRun {
     /// Its blocks' first, over [`RUN`].
     pub key: usize,
     pub steps: Rc<[Step]>,
+    /// Which drawing of a run it is: each run drawn anew, in any
+    /// transcript, has the next ([`DRAWN`]), so its steps' words are the
+    /// same while it is.
+    drawn: u64,
     /// How its steps are laid out, by where they are in the run.
     pieces: Rc<[(Range<usize>, usize)]>,
 }
@@ -251,6 +260,15 @@ impl Steps {
     /// The run step `at` is in.
     pub fn run_of(&self, at: usize) -> Option<usize> {
         (at < self.len()).then(|| self.starts.partition_point(|start| *start <= at) - 1)
+    }
+
+    /// A stamp of step `at`'s words: another step has it only if their
+    /// words are the same, and a step drawn anew has another.
+    pub fn stamp(&self, at: usize) -> Option<u64> {
+        let run = self.run_of(at)?;
+        let mut stamp = DefaultHasher::new();
+        (self.runs[run].drawn, at - self.starts[run]).hash(&mut stamp);
+        Some(stamp.finish())
     }
 
     pub fn get(&self, at: usize) -> Option<&Step> {
@@ -589,6 +607,7 @@ impl Read {
                 Some(before) if *before.steps == *steps => before.clone(),
                 _ => StepsRun {
                     key,
+                    drawn: DRAWN.fetch_add(1, Ordering::Relaxed),
                     pieces: pieces(&steps),
                     steps: steps.into(),
                 },

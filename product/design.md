@@ -96,11 +96,11 @@ captures: [matched palette row](design/laptop-prompt.png).
 purpose: identify who wrote the message and when, before the user reads its words.
 looks: the name in `marked` with `emphasis`, then a centered dot and `quiet` time, on a line above the message in `editor text`.
 states:
-- delivered: `you` or the agent/actor name, and the time; an edited message adds `edited`.
+- delivered: `you` or the agent/actor name, and the time. An edit adds no mark.
 - sending: the header reads `you · sending…` in `quiet` until the host has the message.
 - private reply: `🔒 you ·` and time in `quiet` with `private aside`, like the words below it.
 used on: `agents.Transcript`. In `chat.Thread` the voice is told by colour, see `Message`.
-form: `you · 2m` or `clock@lab · 1m · edited` above the words; see `Message` for the separate thread form.
+form: `you · 2m` or `clock@lab · 1m` above the words; see `Message` for the separate thread form.
 
 ## part Message
 decided: 2026-11-27 · agent is primary unmarked reading voice in one calm `reading text` (no unread/read split); user is muted teal with 2px left gutter bar and 10px of air; no ages on messages or flashes (2026-11-28: the user does not use them); 128ch centered sheet, everything soft-wrapped at 80ch (code, diffs and tables too, 2026-11-28); no date separators, no history folding
