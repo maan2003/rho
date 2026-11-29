@@ -34,19 +34,14 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         })
     });
     // The row picked, by its note, so it stays picked as rows move, and
-    // the words it was picked under: once they change, the first row is.
-    // Nothing picked yet, the list opens on its last row, as rho-gui's
-    // did.
+    // the words it was picked under. Nothing picked, or the words changed
+    // since, the first row is: the note last written.
     let picked = use_signal(|| None::<(NoteId, u64)>);
     let at = move || {
-        let rows = rows.read();
-        match picked() {
-            None => rows.len().saturating_sub(1),
-            Some((note, words)) => (words == query.version())
-                .then(|| rows.iter().position(|row| row.note == note))
-                .flatten()
-                .unwrap_or(0),
-        }
+        picked()
+            .filter(|&(_, words)| words == query.version())
+            .and_then(|(note, _)| rows.read().iter().position(|row| row.note == note))
+            .unwrap_or(0)
     };
     // Picks the row `to`, held to the rows.
     let pick_row = move |to: isize| {
@@ -142,7 +137,7 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         if !here.shown() {
             return;
         }
-        if let Some(note) = notes.take_left() {
+        if let Some(note) = notes.take_viewed() {
             let (mut query, mut picked) = (query, picked);
             query.set_text("");
             picked.set(Some((note, query.version())));
