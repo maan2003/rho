@@ -321,6 +321,20 @@ mod tests {
     }
 
     #[test]
+    fn a_click_lands_on_the_letter_under_it_in_the_region_clicked() {
+        let mut page = Page::of(&[&[&["ab", "cd"]], &[&["efgh"]]]);
+        // The second region's text starts 100 pixels in.
+        page.roots[1].left = 100.0;
+        assert_eq!(page.hit("r0", 15.0, 25.0), Some(at(0, 3)));
+        // Below the region's last line, but in the region: that line, not
+        // the next region's line under the click.
+        assert_eq!(page.hit("r0", 5.0, 55.0), Some(at(0, 2)));
+        assert_eq!(page.hit("r1", 115.0, 50.0), Some(at(1, 1)));
+        assert_eq!(page.hit("r1", 50.0, 50.0), Some(at(1, 0)));
+        assert_eq!(page.hit("r2", 0.0, 0.0), None);
+    }
+
+    #[test]
     fn w_selects_the_word_and_the_space_after_it_then_the_next_word() {
         let page = Page::of(&[&[&["one two"]]]);
         let first = next_word_start(&page, at(0, 0), false).unwrap();

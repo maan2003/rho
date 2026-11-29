@@ -128,6 +128,12 @@ enum Act {
     Show(bool),
     /// [`Reader::back`].
     Back(Left),
+    /// [`Reader::click`].
+    Click {
+        region: String,
+        x: f32,
+        y: f32,
+    },
 }
 
 /// A letter as kept between keys: by its region's key, so it stays put
@@ -275,6 +281,15 @@ impl Reader {
     /// Reading it subscribes to its changes.
     pub fn point(&self) -> Option<String> {
         (self.point)()
+    }
+
+    /// A click at `(x, y)`, in viewport pixels, in the region `key`: the
+    /// point goes to the letter there.
+    pub fn click(&self, key: String, x: f32, y: f32) {
+        let _ = self
+            .acts
+            .read()
+            .unbounded_send(Act::Click { region: key, x, y });
     }
 
     /// Puts the point at the start of the region `key`.
@@ -545,6 +560,10 @@ impl Reader {
                 None
             }
             Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
+            Act::Click { region, x, y } => {
+                reveal = false;
+                page.hit(&region, x, y).map(Selection::point).or(selection)
+            }
             Act::Back(left) => {
                 reveal = false;
                 let back = match &left.selection {

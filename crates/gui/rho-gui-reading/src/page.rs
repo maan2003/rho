@@ -37,6 +37,7 @@ pub(crate) struct Root {
     pub text: String,
     /// Where the text's layout starts, in viewport pixels.
     pub top: f32,
+    pub left: f32,
     pub lines: Vec<Line>,
 }
 
@@ -191,6 +192,26 @@ impl Page {
         }
     }
 
+    /// The letter of region `key` drawn at `(x, y)` in viewport pixels:
+    /// on the line there, or else the nearest line of the region.
+    pub fn hit(&self, key: &str, x: f32, y: f32) -> Option<At> {
+        let region = self.regions.iter().find(|region| region.key == key)?;
+        let distance = |line| {
+            let (top, bottom) = self.line_box(line);
+            match y {
+                y if y < top => top - y,
+                y if y >= bottom => y - bottom,
+                _ => 0.0,
+            }
+        };
+        let line = region
+            .roots
+            .clone()
+            .flat_map(|root| (0..self.roots[root].lines.len()).map(move |line| (root, line)))
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
+        Some(self.at_x(line, x - self.roots[line.0].left))
+    }
+
     /// The top and bottom of `line` of `root`, in viewport pixels.
     pub fn line_box(&self, (root, line): (usize, usize)) -> (f32, f32) {
         let text = &self.roots[root];
@@ -302,11 +323,16 @@ fn root(doc: &BaseDocument, node: NodeId, region: usize) -> Option<Root> {
         + layout.padding.top
         + text.block_offset
         + text.content_box_subpixel_offset.y;
+    let left = rect.x as f32
+        + layout.border.left
+        + layout.padding.left
+        + text.content_box_subpixel_offset.x;
     Some(Root {
         node,
         region,
         text: text.text.clone(),
         top,
+        left,
         lines,
     })
 }
@@ -378,6 +404,7 @@ impl Page {
                     region,
                     text,
                     top,
+                    left: 0.0,
                     lines,
                 });
                 top += height;

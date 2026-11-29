@@ -545,6 +545,7 @@ fn MessageView(
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
     let reader = use_context::<Reader>();
+    let here = use_here();
     let frame = use_frame();
     let mut strip = use_signal(|| false);
     let mut slow = use_signal(|| false);
@@ -586,7 +587,7 @@ fn MessageView(
             class,
             onmounted: move |event: MountedEvent| reader.region(key.clone(), event.data()),
             if let Some(voice) = &shown.voice {
-                div { class: "voice", "{voice}" }
+                div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
             div {
                 class: if strip() { "words strip" } else { "words" },
@@ -599,7 +600,7 @@ fn MessageView(
                         strip.set(true);
                     }
                 },
-                Words { text: shown.text.clone() }
+                Words { text: shown.text.clone(), region: shown.key.clone() }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -638,15 +639,35 @@ fn MessageView(
 /// and each `html` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
-fn Words(text: String) -> Element {
+fn Words(text: String, region: String) -> Element {
     let parts = render_message(&text).parts;
+    let point = point_at(use_context::<Reader>(), use_here().mode, region);
     rsx! {
         for part in parts {
             match part {
-                Part::Html(html) => rsx! { div { class: "part rho-message", dangerous_inner_html: html } },
+                Part::Html(html) => rsx! {
+                    div { class: "part rho-message", onmousedown: point.clone(), dangerous_inner_html: html }
+                },
                 Part::Island(block) => rsx! { Mock { block } },
             }
         }
+    }
+}
+
+/// A press of the main button on a message's words puts the point on
+/// the letter under it, in `NOR`.
+fn point_at(
+    reader: Reader,
+    mut mode: Signal<Mode>,
+    region: String,
+) -> impl FnMut(Event<MouseData>) + Clone {
+    move |event: Event<MouseData>| {
+        if event.trigger_button() != Some(dioxus_html::input_data::MouseButton::Primary) {
+            return;
+        }
+        let at = event.client_coordinates();
+        mode.set(Mode::Normal);
+        reader.click(region.clone(), at.x as f32, at.y as f32);
     }
 }
 
