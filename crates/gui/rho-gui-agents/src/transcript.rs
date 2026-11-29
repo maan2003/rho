@@ -35,7 +35,7 @@ use rho_gui_frame::{
 };
 use rho_gui_reading::{Left, Listed, Reader, use_reader};
 
-use crate::lines::{self, Captions, Kind, Step};
+use crate::lines::{self, Captions, Kind, Step, Steps};
 use crate::model::{Model, Reread};
 use crate::naming::Names;
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
@@ -57,10 +57,9 @@ struct Shown {
     /// `working · 2 errors`.
     marker: Option<(String, Tone)>,
     brief: Option<String>,
-    steps: Vec<Step>,
-    /// The steps in runs, by their blocks: a run is drawn as one, and one
-    /// whose steps did not move is the one drawn before.
-    runs: Vec<StepsRun>,
+    /// In runs, by their blocks: a run is drawn as one, and one whose
+    /// steps did not change is the one drawn before.
+    steps: Steps,
     /// Blocks are left to read: the steps are the newest and those read
     /// before, and the next pass reads more.
     partial: bool,
@@ -80,7 +79,7 @@ struct Shown {
     lead: Option<AgentId>,
     /// The blocks the steps were read from, which say where a step went
     /// when a rewind takes blocks away.
-    blocks: Vec<Arc<UiBlock>>,
+    blocks: Rc<[Arc<UiBlock>]>,
 }
 
 /// The words the steps need from the directory and the mail.
@@ -118,7 +117,7 @@ fn shown(
     scope: Scope,
     now_ms: u64,
     read: &mut lines::Read,
-    was: Option<&Shown>,
+    captioned: u64,
 ) -> Shown {
     let map = names.map;
     let agents = model.agents.read();
@@ -133,8 +132,7 @@ fn shown(
             context: Vec::new(),
             marker: None,
             brief: None,
-            steps: Vec::new(),
-            runs: Vec::new(),
+            steps: Steps::default(),
             partial: false,
             running: false,
             trouble: false,
@@ -142,7 +140,7 @@ fn shown(
             waiting: Some(waiting.to_owned()),
             landing: None,
             lead: None,
-            blocks: Vec::new(),
+            blocks: Rc::new([]),
         };
     };
     let runtime = map.agent_spec(lead).map(|spec| spec.runtime_label());
@@ -198,7 +196,7 @@ fn shown(
         written,
         agents: Default::default(),
     };
-    let (steps, partial) = read.steps(blocks, now_ms, &said, READ_FOR);
+    let (steps, partial) = read.steps(blocks, now_ms, &said, captioned, READ_FOR);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -232,7 +230,6 @@ fn shown(
         context: heading.context,
         marker,
         brief: names.brief(lead),
-        runs: runs(&steps, was.map_or(&[], |was| &was.runs)),
         partial,
         steps,
         running,
@@ -241,67 +238,13 @@ fn shown(
         waiting,
         landing,
         lead: Some(lead),
-        blocks: blocks.to_vec(),
+        blocks: blocks.into(),
     }
 }
 
 /// How long a pass reads blocks it has not read before; the rest wait for
 /// the next.
 const READ_FOR: Duration = Duration::from_micros(500);
-
-/// How many blocks' steps are drawn as one: a step that comes or changes
-/// draws its run again, not every step.
-const RUN: usize = 32;
-
-/// Steps drawn as one, the item the transcript's [`ListWindow`] mounts.
-#[derive(Clone, Debug, PartialEq)]
-struct StepsRun {
-    /// Its blocks' first, over [`RUN`].
-    key: usize,
-    steps: Rc<[Step]>,
-    /// About how many rows it takes, until it is drawn and measured.
-    rows: usize,
-}
-
-/// `steps` in runs, each of the steps of [`RUN`] blocks and keyed by the
-/// first of them, so a run stays as steps come before or after it: the
-/// run drawn before (`was`) where it holds the same steps.
-fn runs(steps: &[Step], was: &[StepsRun]) -> Vec<StepsRun> {
-    let drawn: HashMap<usize, &StepsRun> = was.iter().map(|run| (run.key, run)).collect();
-    steps
-        .chunk_by(|a, b| a.block / RUN == b.block / RUN)
-        .map(|run| {
-            let key = run[0].block / RUN;
-            match drawn.get(&key) {
-                Some(drawn) if *drawn.steps == *run => (*drawn).clone(),
-                _ => StepsRun {
-                    key,
-                    steps: Rc::from(run),
-                    rows: run.iter().map(rows).sum(),
-                },
-            }
-        })
-        .collect()
-}
-
-/// About how many rows a step takes: its head, a row for each line of
-/// its words, and one for the space around a turn. A call's words are
-/// counted off its output, not made.
-fn rows(step: &Step) -> usize {
-    let lines = |text: &str| text.trim_end().lines().count();
-    let body = match &step.body {
-        lines::Body::Text(text) => lines(text),
-        lines::Body::Call { tool, .. } => match &**tool {
-            UiBlock::Tool(tool) => tool
-                .output
-                .as_deref()
-                .or(tool.error.as_deref())
-                .map_or(0, lines),
-            _ => 0,
-        },
-    };
-    usize::from(!step.head.is_empty()) + body + 1
-}
 
 /// A row's height: the frame's `--row`.
 const ROW: f64 = 24.0;
@@ -328,13 +271,12 @@ fn region_block(key: &str) -> Option<usize> {
 }
 
 /// The step the point is in.
-fn at_point(reader: Reader, steps: &[Step]) -> Option<usize> {
-    let key = reader.point()?;
-    steps.iter().position(|step| region(step) == key)
+fn at_point(reader: Reader, steps: &Steps) -> Option<usize> {
+    steps.of_block(region_block(&reader.point()?)?)
 }
 
 /// Puts the point at the start of a step.
-fn go(reader: Reader, steps: &[Step], at: usize) {
+fn go(reader: Reader, steps: &Steps, at: usize) {
     if let Some(step) = steps.get(at) {
         reader.to(region(step));
     }
@@ -343,7 +285,7 @@ fn go(reader: Reader, steps: &[Step], at: usize) {
 /// Puts the point at the start of a step once it is laid out on the
 /// page: a landing comes before the steps are, so it tries again for a
 /// moment until the point is there.
-fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
+fn land(frame: Frame, reader: Reader, steps: &Steps, at: usize) {
     let Some(key) = steps.get(at).map(region) else {
         return;
     };
@@ -380,6 +322,18 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // The steps of the blocks read before, so a transcript read again
     // reads only its new and changed blocks.
     let mut read = use_hook(|| CopyValue::new(lines::Read::default()));
+    // Moves on as the directory or the mail changes: the steps captioned
+    // from them are read again then, and only then.
+    let mut captions_read = use_hook(|| CopyValue::new(0u64));
+    let captioned = use_memo(move || {
+        let _ = model.map.read();
+        if let Some(mail) = crate::mailbox(frame) {
+            let _ = mail.read();
+        }
+        let mut read = captions_read.write();
+        *read += 1;
+        *read
+    });
     let mut last = use_hook(|| CopyValue::new(None::<Rc<Shown>>));
     let shown = use_memo(move || {
         // Out of view, it reads nothing, so nothing it would read wakes
@@ -397,7 +351,6 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
-        let was = last.peek().clone();
         let shown = Rc::new(shown(
             model,
             &names,
@@ -405,7 +358,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             scope,
             rho_agents_client::now_ms(),
             &mut read.write(),
-            was.as_deref(),
+            captioned(),
         ));
         last.set(Some(shown.clone()));
         shown
@@ -423,7 +376,8 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let run_keys = use_memo(move || {
         shown
             .read()
-            .runs
+            .steps
+            .runs()
             .iter()
             .map(|run| run.key.to_string())
             .collect::<Rc<[String]>>()
@@ -431,7 +385,8 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let window = use_list_window(run_keys, move |at| {
         shown
             .peek()
-            .runs
+            .steps
+            .runs()
             .get(at)
             .map_or(ROW, |run| run.rows as f64 * ROW)
     });
@@ -482,7 +437,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // A rewind takes blocks away: the point stays on its step, wherever
     // that step now is, or goes to the nearest one before it that
     // survived.
-    let mut before = use_hook(|| CopyValue::new(Vec::<Arc<UiBlock>>::new()));
+    let mut before = use_hook(|| CopyValue::new(Rc::<[Arc<UiBlock>]>::from([])));
     use_effect(move || {
         let shown = shown.read();
         let old = std::mem::replace(&mut *before.write(), shown.blocks.clone());
@@ -544,7 +499,10 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             landed.set(true);
             let error = shown
                 .trouble
-                .then(|| steps.iter().rposition(Step::is_error))
+                .then(|| {
+                    let back = steps.iter().rev().position(Step::is_error)?;
+                    Some(steps.len() - 1 - back)
+                })
                 .flatten();
             let at = error.unwrap_or(steps.len() - 1);
             land(frame, reader, steps, at);
@@ -616,13 +574,14 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                         window,
                         item: move |at: usize| {
                             let shown = steps.read();
-                            let run = &shown.runs[at];
+                            let runs = shown.steps.runs();
+                            let run = &runs[at];
                             rsx! {
                                 StepRun {
                                     steps: Run(run.steps.clone()),
                                     before: at
                                         .checked_sub(1)
-                                        .and_then(|before| shown.runs[before].steps.last())
+                                        .and_then(|before| runs[before].steps.last())
                                         .map(|step| step.kind.clone()),
                                     reader: Reading(reader),
                                     lead: shown.lead,
@@ -671,12 +630,7 @@ impl Listed for Listing {
     }
 
     fn index(&self, key: &str) -> Option<usize> {
-        let block = region_block(key)?;
-        self.shown
-            .peek()
-            .steps
-            .binary_search_by_key(&block, |step| step.block)
-            .ok()
+        self.shown.peek().steps.of_block(region_block(key)?)
     }
 
     fn text(&self, index: usize) -> String {
@@ -686,13 +640,7 @@ impl Listed for Listing {
     }
 
     fn mount(&self, index: usize) -> Option<f64> {
-        let shown = self.shown.peek();
-        let step = shown.steps.get(index)?;
-        let run = shown
-            .runs
-            .binary_search_by_key(&(step.block / RUN), |run| run.key)
-            .ok()?;
-        self.window.around(run)
+        self.window.around(self.shown.peek().steps.run_of(index)?)
     }
 }
 
@@ -915,74 +863,4 @@ fn here_commands(
         .target(Target::Here(label))
         .here(),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn said(block: usize, text: &str) -> Step {
-        Step {
-            block,
-            kind: Kind::Said,
-            head: "".into(),
-            body: lines::Body::Text(text.into()),
-        }
-    }
-
-    /// A run whose steps did not move is the same run, so it is not drawn
-    /// again, also when older steps are read in before it; the run a step
-    /// changed in, and a run that grew, are new.
-    #[test]
-    fn only_the_runs_that_moved_are_new() {
-        let all: Vec<Step> = (0..2 * RUN + 3).map(|at| said(at, "x")).collect();
-        // The newest read first: the oldest run's blocks are not read yet.
-        let first = runs(&all[RUN..], &[]);
-        assert_eq!(first.iter().map(|run| run.key).collect::<Vec<_>>(), [1, 2]);
-        let mut steps = all.clone();
-        steps[RUN + 1] = said(RUN + 1, "changed");
-        steps.push(said(2 * RUN + 3, "new"));
-        let again = runs(&steps, &first);
-        assert_eq!(again.len(), 3);
-        assert_eq!(again[0].key, 0, "the oldest, read in before the rest");
-        assert!(
-            !Rc::ptr_eq(&first[0].steps, &again[1].steps),
-            "a step changed in it"
-        );
-        assert!(!Rc::ptr_eq(&first[1].steps, &again[2].steps), "it grew");
-        assert_eq!(again[2].steps.len(), 4);
-        let unchanged = runs(&steps, &again);
-        assert!(
-            unchanged
-                .iter()
-                .zip(&again)
-                .all(|(now, was)| Rc::ptr_eq(&now.steps, &was.steps)),
-            "nothing moved, nothing is new"
-        );
-        let mut reread = all.clone();
-        reread.drain(..RUN);
-        let before = runs(&reread, &[]);
-        let filled = runs(&all, &before);
-        assert!(
-            Rc::ptr_eq(&before[0].steps, &filled[1].steps),
-            "older steps came before it"
-        );
-        assert_eq!(
-            filled
-                .iter()
-                .flat_map(|run| run.steps.iter().cloned())
-                .collect::<Vec<_>>(),
-            all
-        );
-    }
-
-    /// A run is thought as tall as its steps' heads and lines, a turn's
-    /// space each, before it is drawn.
-    #[test]
-    fn a_run_is_estimated_by_its_lines() {
-        let mut steps = vec![said(0, "one\ntwo\nthree\n"), said(1, "")];
-        steps[1].head = "ran".into();
-        // 3 lines and a space; a head and a space.
-        assert_eq!(runs(&steps, &[])[0].rows, 4 + 2);
-    }
 }

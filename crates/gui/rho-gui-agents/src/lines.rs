@@ -5,6 +5,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Index;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,10 +121,117 @@ pub trait Captions {
 
 /// The steps of `blocks`, at `now_ms` for what still runs.
 #[cfg(test)]
-pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> Vec<Step> {
+pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> Steps {
     Read::default()
-        .steps(blocks, now_ms, captions, Duration::MAX)
+        .steps(blocks, now_ms, captions, 0, Duration::MAX)
         .0
+}
+
+/// How many blocks' steps are drawn as one: a step that comes or changes
+/// draws its run again, not every step.
+pub const RUN: usize = 32;
+
+/// The steps of [`RUN`] blocks, drawn as one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepsRun {
+    /// Its blocks' first, over [`RUN`].
+    pub key: usize,
+    pub steps: Rc<[Step]>,
+    /// About how many rows it takes, until it is drawn and measured.
+    pub rows: usize,
+}
+
+/// A transcript's steps, in runs: a run whose blocks did not change is
+/// the run read before, so a pass costs what changed, not every step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Steps {
+    runs: Vec<StepsRun>,
+    /// Where each run's first step is among all of them, and how many
+    /// there are last.
+    starts: Vec<usize>,
+}
+
+impl Steps {
+    fn new(runs: Vec<StepsRun>) -> Self {
+        let mut starts = Vec::with_capacity(runs.len() + 1);
+        let mut at = 0;
+        for run in &runs {
+            starts.push(at);
+            at += run.steps.len();
+        }
+        starts.push(at);
+        Self { runs, starts }
+    }
+
+    pub fn runs(&self) -> &[StepsRun] {
+        &self.runs
+    }
+
+    pub fn len(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The run step `at` is in.
+    pub fn run_of(&self, at: usize) -> Option<usize> {
+        (at < self.len()).then(|| self.starts.partition_point(|start| *start <= at) - 1)
+    }
+
+    pub fn get(&self, at: usize) -> Option<&Step> {
+        let run = self.run_of(at)?;
+        self.runs[run].steps.get(at - self.starts[run])
+    }
+
+    pub fn last(&self) -> Option<&Step> {
+        self.runs.last()?.steps.last()
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Step> {
+        self.runs.iter().flat_map(|run| run.steps.iter())
+    }
+
+    /// The step of `block`, by a search: steps are in block order.
+    pub fn of_block(&self, block: usize) -> Option<usize> {
+        let run = self
+            .runs
+            .binary_search_by_key(&(block / RUN), |run| run.key)
+            .ok()?;
+        let within = self.runs[run]
+            .steps
+            .binary_search_by_key(&block, |step| step.block)
+            .ok()?;
+        Some(self.starts[run] + within)
+    }
+}
+
+impl Index<usize> for Steps {
+    type Output = Step;
+
+    fn index(&self, at: usize) -> &Step {
+        self.get(at).expect("a step within the transcript")
+    }
+}
+
+/// About how many rows a step takes: its head, a row for each line of
+/// its words, and one for the space around a turn. A call's words are
+/// counted off its output, not made.
+fn rows(step: &Step) -> usize {
+    let lines = |text: &str| text.trim_end().lines().count();
+    let body = match &step.body {
+        Body::Text(text) => lines(text),
+        Body::Call { tool, .. } => match &**tool {
+            UiBlock::Tool(tool) => tool
+                .output
+                .as_deref()
+                .or(tool.error.as_deref())
+                .map_or(0, lines),
+            _ => 0,
+        },
+    };
+    usize::from(!step.head.is_empty()) + body + 1
 }
 
 /// The steps of the blocks read before, by the block: a block keeps its
@@ -132,12 +241,18 @@ pub fn steps(blocks: &[Arc<UiBlock>], now_ms: u64, captions: &impl Captions) -> 
 pub struct Read {
     /// The blocks read last time, in order, with their steps.
     kept: Vec<(Arc<UiBlock>, Option<Step>)>,
+    /// The runs read last time.
+    runs: Vec<StepsRun>,
+    /// What the captions were read at last time: a step captioned from
+    /// the directory or the mail is read again when it moves on.
+    captioned: Option<u64>,
 }
 
 impl Read {
     /// The steps of `blocks`, at `now_ms` for what still runs, and whether
     /// any are left to read. Only the blocks read last time are kept for
-    /// the next.
+    /// the next. `captioned` moves on when the directory or the mail
+    /// changes, which the captions read.
     ///
     /// A block not read before is read only while `budget` lasts, newest
     /// first: a transcript opened, or shown again after it missed many
@@ -148,22 +263,108 @@ impl Read {
         blocks: &[Arc<UiBlock>],
         now_ms: u64,
         captions: &impl Captions,
+        captioned: u64,
         budget: Duration,
-    ) -> (Vec<Step>, bool) {
-        let started = std::time::Instant::now();
+    ) -> (Steps, bool) {
+        let recaption = self.captioned.replace(captioned) != Some(captioned);
+        // The runs whose steps are not those read last time.
+        let mut changed = vec![false; blocks.len().div_ceil(RUN)];
+        let read = Reading {
+            blocks,
+            now_ms,
+            captions,
+            recaption,
+            budget,
+            started: std::time::Instant::now(),
+        };
+        let more = match self.replaced(blocks) {
+            Some(replaced) => self.read_in_place(&read, &replaced, &mut changed),
+            None => self.read_moved(&read, &mut changed),
+        };
+        self.draw(&changed);
+        (Steps::new(self.runs.clone()), more)
+    }
+
+    /// The places whose block is not the one read there last time, when
+    /// they are few: a block written into, as a reply as it streams. Many
+    /// mean blocks moved, as a rewind or a merge moves them.
+    fn replaced(&self, blocks: &[Arc<UiBlock>]) -> Option<Vec<usize>> {
+        let mut replaced = Vec::new();
+        for (at, ((kept, _), block)) in self.kept.iter().zip(blocks).enumerate() {
+            if !Arc::ptr_eq(kept, block) {
+                replaced.push(at);
+                if replaced.len() > IN_PLACE {
+                    return None;
+                }
+            }
+        }
+        Some(replaced)
+    }
+
+    /// Reads the blocks `replaced` in their places, those read every time,
+    /// and the blocks after those read last time, leaving the rest as they
+    /// are: a pass costs what changed. Answers whether any are left.
+    fn read_in_place(
+        &mut self,
+        read: &Reading<'_, impl Captions>,
+        replaced: &[usize],
+        changed: &mut [bool],
+    ) -> bool {
+        let blocks = read.blocks;
+        let old = self.kept.len();
+        if blocks.len() != old {
+            self.kept.truncate(blocks.len());
+            // Blocks taken off the end leave the last run short of them.
+            if let Some(last) = changed.last_mut() {
+                *last = true;
+            }
+        }
+        for (at, value) in blocks.iter().enumerate().take(old) {
+            if read.again(value) && !replaced.contains(&at) {
+                self.kept[at].1 = read.step(at, value);
+                changed[at / RUN] = true;
+            }
+        }
+        // The blocks not read before, newest first, while the budget lasts.
+        let mut more = false;
+        let mut read_new = 0;
+        let mut read_or_not = |at: usize, value: &Arc<UiBlock>| {
+            if read.again(value) || read_new == 0 || read.started.elapsed() < read.budget {
+                read_new += 1;
+                (value.clone(), read.step(at, value))
+            } else {
+                more = true;
+                (unread(), None)
+            }
+        };
+        let mut added = Vec::with_capacity(blocks.len().saturating_sub(old));
+        for (at, value) in blocks.iter().enumerate().skip(old).rev() {
+            changed[at / RUN] = true;
+            added.push(read_or_not(at, value));
+        }
+        for &at in replaced.iter().rev() {
+            changed[at / RUN] = true;
+            self.kept[at] = read_or_not(at, &blocks[at]);
+        }
+        added.reverse();
+        self.kept.extend(added);
+        more
+    }
+
+    /// Reads `blocks` afresh, taking each block's step read last time
+    /// from wherever it was. Answers whether any are left.
+    fn read_moved(&mut self, read: &Reading<'_, impl Captions>, changed: &mut [bool]) -> bool {
+        let blocks = read.blocks;
         let mut was = std::mem::take(&mut self.kept);
-        // Blocks most often stay where they were; a rewind or a merge
-        // moves them, and then they are found by their address.
+        // Found by their address.
         let mut moved: Option<HashMap<*const UiBlock, usize>> = None;
-        let mut steps = Vec::with_capacity(blocks.len());
         let mut more = false;
         // At least one a pass, however short the budget.
         let mut read_new = 0;
         for (at, value) in blocks.iter().enumerate().rev() {
-            let read = if !lasting(value) {
-                // Words from the directory or the mail, or a running
-                // call's time, are read each time.
-                step(at, value, now_ms, captions)
+            let step = if read.again(value) {
+                changed[at / RUN] = true;
+                read.step(at, value)
             } else {
                 let found = match was.get(at) {
                     Some((block, _)) if Arc::ptr_eq(block, value) => Some(at),
@@ -177,38 +378,118 @@ impl Read {
                         .get(&Arc::as_ptr(value))
                         .copied(),
                 };
+                if found != Some(at) {
+                    changed[at / RUN] = true;
+                }
                 match found {
                     Some(found) => was[found].1.take().map(|step| Step { block: at, ..step }),
-                    None if read_new == 0 || started.elapsed() < budget => {
+                    None if read_new == 0 || read.started.elapsed() < read.budget => {
                         read_new += 1;
-                        step(at, value, now_ms, captions)
+                        read.step(at, value)
                     }
                     None => {
                         more = true;
+                        // Kept in its place unread: the next pass reads it.
+                        self.kept.push((unread(), None));
                         continue;
                     }
                 }
             };
-            if let Some(read) = &read {
-                steps.push(read.clone());
-            }
-            self.kept.push((value.clone(), read));
+            self.kept.push((value.clone(), step));
         }
-        steps.reverse();
         self.kept.reverse();
-        (steps, more)
+        if blocks.len() != was.len()
+            && let Some(last) = changed.last_mut()
+        {
+            *last = true;
+        }
+        more
+    }
+
+    /// The runs of the steps kept: those `changed` anew, the rest as
+    /// they were.
+    fn draw(&mut self, changed: &[bool]) {
+        let was = std::mem::take(&mut self.runs);
+        let mut drawn = was.iter().peekable();
+        for (key, kept) in self.kept.chunks(RUN).enumerate() {
+            while drawn.next_if(|run| run.key < key).is_some() {}
+            let before = drawn.next_if(|run| run.key == key);
+            if !changed[key] {
+                // Its blocks are those read last time, so is its run.
+                self.runs.extend(before.cloned());
+                continue;
+            }
+            let steps: Vec<Step> = kept.iter().filter_map(|(_, step)| step.clone()).collect();
+            if steps.is_empty() {
+                continue;
+            }
+            self.runs.push(match before {
+                Some(before) if *before.steps == *steps => before.clone(),
+                _ => StepsRun {
+                    key,
+                    rows: steps.iter().map(rows).sum(),
+                    steps: steps.into(),
+                },
+            });
+        }
     }
 }
 
-/// Whether a block's step is the same however long after it is read.
-fn lasting(block: &UiBlock) -> bool {
+/// How many blocks a pass reads anew in their places before it takes them
+/// for moved and looks for each by its address.
+const IN_PLACE: usize = 4;
+
+/// One pass's blocks and what it reads them with.
+struct Reading<'a, C> {
+    blocks: &'a [Arc<UiBlock>],
+    now_ms: u64,
+    captions: &'a C,
+    recaption: bool,
+    budget: Duration,
+    started: std::time::Instant,
+}
+
+impl<C: Captions> Reading<'_, C> {
+    /// Whether the block is read this pass however it was before: a
+    /// running call's time, or words from the directory or the mail that
+    /// moved on.
+    fn again(&self, block: &UiBlock) -> bool {
+        match lasts(block) {
+            Lasts::Not => true,
+            Lasts::Captioned => self.recaption,
+            Lasts::Yes => false,
+        }
+    }
+
+    fn step(&self, at: usize, value: &Arc<UiBlock>) -> Option<Step> {
+        step(at, value, self.now_ms, self.captions)
+    }
+}
+
+/// A block not read yet, kept in its place: no block's `Arc` is it, so
+/// the next pass reads the block there.
+fn unread() -> Arc<UiBlock> {
+    Arc::new(UiBlock::Responded)
+}
+
+/// How long a block's step stays as read.
+enum Lasts {
+    /// However long after.
+    Yes,
+    /// Until the directory or the mail its words come from changes.
+    Captioned,
+    /// Not past this pass: a running call's time counts up.
+    Not,
+}
+
+fn lasts(block: &UiBlock) -> Lasts {
     match block {
         UiBlock::Delivered { .. }
         | UiBlock::MessageDraft { .. }
         | UiBlock::AgentHeading { .. }
-        | UiBlock::MailWritten { .. } => false,
-        UiBlock::Tool(tool) => tool.status != UiToolStatus::Running,
-        _ => true,
+        | UiBlock::MailWritten { .. } => Lasts::Captioned,
+        UiBlock::Tool(tool) if tool.status == UiToolStatus::Running => Lasts::Not,
+        _ => Lasts::Yes,
     }
 }
 
@@ -398,7 +679,7 @@ fn took(tool: &UiTool, now_ms: u64) -> String {
 
 /// The step at or after `block`, for a landing on a block that shows
 /// nothing itself.
-pub fn at_block(steps: &[Step], block: usize) -> Option<usize> {
+pub fn at_block(steps: &Steps, block: usize) -> Option<usize> {
     steps
         .iter()
         .position(|step| step.block >= block)
@@ -407,7 +688,7 @@ pub fn at_block(steps: &[Step], block: usize) -> Option<usize> {
 
 /// The next (or, `back`, the previous) step from `from` that `wanted`.
 pub fn seek(
-    steps: &[Step],
+    steps: &Steps,
     from: usize,
     back: bool,
     wanted: impl Fn(&Step) -> bool,
@@ -507,7 +788,7 @@ mod tests {
         assert_eq!(at_block(&shown, 2), Some(1), "lands on the next step");
         assert_eq!(at_block(&shown, 0), Some(0));
         assert_eq!(at_block(&shown, 99), Some(3), "past the end, the last");
-        assert_eq!(at_block(&[], 0), None);
+        assert_eq!(at_block(&Steps::default(), 0), None);
     }
 
     /// A call reads as it ran, with how it went and how long it took; a
@@ -583,6 +864,7 @@ mod tests {
             &[said.clone(), done.clone(), running.clone()],
             2_000,
             &Fixed,
+            0,
             Duration::MAX,
         );
         assert_eq!(first[0].body.words(), "one");
@@ -599,6 +881,7 @@ mod tests {
             ],
             5_000,
             &Fixed,
+            0,
             Duration::MAX,
         );
         assert!(!more);
@@ -625,21 +908,141 @@ mod tests {
         };
         let blocks = [said("old"), said("middle"), said("new")];
         let mut read = Read::default();
-        let words = |steps: &[Step]| -> Vec<String> {
+        let words = |steps: &Steps| -> Vec<String> {
             steps
                 .iter()
                 .map(|step| step.body.words().into_owned())
                 .collect()
         };
-        let (steps, more) = read.steps(&blocks, 0, &Fixed, Duration::ZERO);
+        let (steps, more) = read.steps(&blocks, 0, &Fixed, 0, Duration::ZERO);
         assert_eq!((words(&steps), more), (vec!["new".to_owned()], true));
         assert_eq!(steps[0].block, 2);
-        let (steps, more) = read.steps(&blocks, 0, &Fixed, Duration::ZERO);
+        let (steps, more) = read.steps(&blocks, 0, &Fixed, 0, Duration::ZERO);
         assert_eq!(words(&steps), ["middle", "new"]);
         assert!(more);
-        let (steps, more) = read.steps(&blocks, 0, &Fixed, Duration::ZERO);
+        let (steps, more) = read.steps(&blocks, 0, &Fixed, 0, Duration::ZERO);
         assert_eq!(words(&steps), ["old", "middle", "new"]);
         assert!(!more, "all read");
+    }
+
+    fn said(text: &str) -> Arc<UiBlock> {
+        Arc::new(UiBlock::AssistantMessage {
+            text: text.into(),
+            phase: None,
+        })
+    }
+
+    /// A pass keeps the run of every [`RUN`] blocks that did not change,
+    /// the same `Rc`, and makes anew only the run a block changed in or
+    /// was added to; a run whose blocks are new but whose steps are the
+    /// same is kept too.
+    #[test]
+    fn a_pass_keeps_the_runs_whose_blocks_did_not_change() {
+        let mut blocks: Vec<Arc<UiBlock>> =
+            (0..2 * RUN + 3).map(|at| said(&at.to_string())).collect();
+        let mut read = Read::default();
+        let (first, _) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
+        assert_eq!(
+            first.runs().iter().map(|run| run.key).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(first.len(), 2 * RUN + 3);
+        blocks[RUN + 1] = said("changed");
+        blocks.push(said("new"));
+        let (again, _) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
+        let same = |a: &Steps, b: &Steps, run: usize| {
+            Rc::ptr_eq(&a.runs()[run].steps, &b.runs()[run].steps)
+        };
+        assert!(same(&first, &again, 0), "nothing changed in it");
+        assert!(!same(&first, &again, 1), "a block changed in it");
+        assert!(!same(&first, &again, 2), "a block was added to it");
+        assert_eq!(again[RUN + 1].body.words(), "changed");
+        assert_eq!(again.last().map(|step| step.block), Some(2 * RUN + 3));
+        // The same words in a new block: the run drawn before.
+        blocks[RUN + 1] = said("changed");
+        let (third, _) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
+        assert!(same(&again, &third, 1));
+        // Taken off the end: the last run is short of it.
+        blocks.pop();
+        let (fourth, _) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
+        assert_eq!(fourth.len(), 2 * RUN + 3);
+        assert_eq!(fourth.of_block(2 * RUN + 2), Some(2 * RUN + 2));
+        assert_eq!(fourth.of_block(2 * RUN + 3), None);
+    }
+
+    /// Blocks that moved, as a block put before them moves them all, keep
+    /// their steps, each now at its block's new place.
+    #[test]
+    fn moved_blocks_keep_their_steps_where_they_now_are() {
+        let old: Vec<Arc<UiBlock>> = (0..IN_PLACE + 3).map(|at| said(&at.to_string())).collect();
+        let mut read = Read::default();
+        read.steps(&old, 0, &Fixed, 0, Duration::MAX);
+        let mut blocks = vec![said("first")];
+        blocks.extend(old.iter().cloned());
+        let (steps, more) = read.steps(&blocks, 0, &Fixed, 0, Duration::MAX);
+        assert!(!more);
+        let read: Vec<(usize, String)> = steps
+            .iter()
+            .map(|step| (step.block, step.body.words().into_owned()))
+            .collect();
+        let mut expected = vec![(0, "first".to_owned())];
+        expected.extend((0..IN_PLACE + 3).map(|at| (at + 1, at.to_string())));
+        assert_eq!(read, expected);
+    }
+
+    /// A heading named from the directory is read again only when the
+    /// captions move on, not on every pass.
+    #[test]
+    fn a_captioned_step_is_read_again_when_the_captions_move_on() {
+        struct Counted(std::cell::Cell<usize>);
+        impl Captions for Counted {
+            fn agent(&self, agent: AgentId) -> String {
+                self.0.set(self.0.get() + 1);
+                Fixed.agent(agent)
+            }
+            fn delivery(&self, message: MessageId) -> Option<String> {
+                Fixed.delivery(message)
+            }
+            fn write(&self, message: MessageId, version: Option<ChatSeq>) -> Option<String> {
+                Fixed.write(message, version)
+            }
+        }
+        let heading = Arc::new(UiBlock::AgentHeading {
+            agent: AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap(),
+        });
+        let blocks = [heading, said("work")];
+        let captions = Counted(std::cell::Cell::new(0));
+        let mut read = Read::default();
+        let (first, _) = read.steps(&blocks, 0, &captions, 0, Duration::MAX);
+        let (again, _) = read.steps(&blocks, 0, &captions, 0, Duration::MAX);
+        assert_eq!(captions.0.get(), 1, "named once while the captions stay");
+        assert!(Rc::ptr_eq(&first.runs()[0].steps, &again.runs()[0].steps));
+        let (third, _) = read.steps(&blocks, 0, &captions, 1, Duration::MAX);
+        assert_eq!(captions.0.get(), 2, "named again as they move on");
+        assert!(
+            Rc::ptr_eq(&first.runs()[0].steps, &third.runs()[0].steps),
+            "the same words: the run drawn before"
+        );
+    }
+
+    /// Steps are found by their place among all and by their block.
+    #[test]
+    fn steps_are_found_across_runs() {
+        let blocks: Vec<Arc<UiBlock>> = (0..RUN + 2)
+            .map(|at| match at {
+                3 => Arc::new(UiBlock::Responded),
+                _ => said(&at.to_string()),
+            })
+            .collect();
+        let steps = steps(&blocks, 0, &Fixed);
+        assert_eq!(steps.len(), RUN + 1, "the response's end is no step");
+        assert_eq!(steps[3].block, 4);
+        assert_eq!(steps[RUN].block, RUN + 1);
+        assert_eq!(steps.run_of(RUN - 2), Some(0));
+        assert_eq!(steps.run_of(RUN - 1), Some(1), "block 32 is the next run's");
+        assert_eq!(steps.of_block(4), Some(3));
+        assert_eq!(steps.of_block(3), None);
+        assert_eq!(steps.get(RUN + 1), None);
     }
 
     /// A call the runtime timed reads in its phases, not its whole run;
