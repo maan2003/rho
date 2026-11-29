@@ -145,27 +145,27 @@ pub fn idea_title(text: &str) -> String {
         .to_owned()
 }
 
-/// The logs on disk, not yet folded.
+/// The mail on disk, not yet read.
 pub struct Unread {
     db: rho_db::RhoDb,
-    hosts: Vec<EndpointId>,
+    /// Each host, and how far the copy read its log.
+    hosts: Vec<(EndpointId, ChatSeq)>,
 }
 
-/// Every host's log, folded.
+/// Every host's mail, read.
 pub struct Logs(HashMap<EndpointId, HostChat>);
 
 impl Unread {
-    /// Folds every host's log: the slow part of opening, for any thread.
+    /// Reads every host's mail: the slow part of opening, for any thread.
     pub fn read(self) -> Logs {
-        let mut logs = HashMap::new();
-        for endpoint in self.hosts {
-            let mut chat = HostChat::default();
-            for record in crate::cache::read_log(&self.db, endpoint) {
-                chat.tell(&record);
-            }
-            logs.insert(endpoint, chat);
-        }
-        Logs(logs)
+        Logs(
+            self.hosts
+                .into_iter()
+                .map(|(endpoint, head)| {
+                    (endpoint, crate::cache::read_mail(&self.db, endpoint, head))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -200,11 +200,7 @@ impl Mailbox {
         let loaded = cache.load();
         let unread = Unread {
             db,
-            hosts: loaded
-                .cursors
-                .iter()
-                .map(|(endpoint, _)| *endpoint)
-                .collect(),
+            hosts: loaded.cursors.clone(),
         };
         let drafts = loaded
             .drafts
@@ -310,13 +306,10 @@ impl Mailbox {
             MailEvent::Records { host, records } => {
                 let endpoint = self.endpoint_of(host)?;
                 let chat = self.logs.entry(endpoint).or_default();
-                for record in &records {
-                    chat.tell(record);
-                }
+                self.cache.fold(endpoint, chat, &records);
                 if let Some(last) = records.last() {
                     self.cursors.advance(endpoint, last.seq);
                 }
-                self.cache.write_records(endpoint, records);
                 self.finish_posted(endpoint)
             }
             MailEvent::Work { host, threads } => {
@@ -1104,6 +1097,7 @@ mod tests {
             host: HOST,
             records: vec![
                 posted(1, None, Address::User, "reef"),
+                posted(2, Some(1), Address::User, "a thread"),
                 record(
                     3,
                     ChatEvent::Project {
@@ -1115,7 +1109,6 @@ mod tests {
                         },
                     },
                 ),
-                posted(2, Some(1), Address::User, "a thread"),
             ],
         });
         mailbox

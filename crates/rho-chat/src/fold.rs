@@ -2,8 +2,9 @@
 //! what each thread is named, and who is a member of what.
 //!
 //! The fold is told each record once, oldest first, and answers what the
-//! record changed ([`Told`]) so a screen refreshes only that. It is the
-//! same fold whether the records come from the disk copy or the host.
+//! record changed ([`Told`]) so a screen refreshes only that. A client
+//! that starts reads the forest from its copy instead of the records
+//! ([`crate::cache`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
@@ -12,6 +13,7 @@ use rho_agent_types::{
     Address, AgentId, ChatEvent, ChatRecord, ChatSeq, Message, MessageId, ProjectConfig, ProjectId,
     Revision, ThreadWork, UnixMs, Voice, one_line,
 };
+use senax_encoder::{Decode, Encode};
 
 /// Whether a message's words count towards its thread's status: not
 /// deleted or taken back.
@@ -52,6 +54,28 @@ pub struct Thread {
     /// From the root down to this thread: each thread's id and name.
     pub path: Vec<(MessageId, String)>,
     pub members: Vec<AgentId>,
+}
+
+/// What the log says of a message beyond its words, kept beside it in
+/// the client's copy ([`crate::cache`]): what names it, whether it is a
+/// project, and who is a member of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Facts {
+    pub name: Option<String>,
+    pub project: Option<ProjectConfig>,
+    pub standing: Option<AgentId>,
+    pub retired: bool,
+    /// What each agent last said about it: joined or left.
+    pub members: Vec<(AgentId, bool)>,
+}
+
+/// The threads an agent joined, for the client's copy.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct Joins {
+    /// The first it joined, where a stop it did not choose draws the user.
+    pub first: MessageId,
+    /// Each thread it joined, the latest join last.
+    pub joined: Vec<MessageId>,
 }
 
 /// One host's forest.
@@ -181,6 +205,9 @@ impl HostChat {
                 self.count_activity(*message, false);
                 if let Some(siblings) = self.children.get_mut(&from) {
                     siblings.retain(|sibling| sibling != message);
+                    if siblings.is_empty() {
+                        self.children.remove(&from);
+                    }
                 }
                 if let Some(from) = from {
                     self.touch(from, record.seq);
@@ -347,6 +374,95 @@ impl HostChat {
         self.work = work.into_iter().collect();
     }
 
+    /// The forest the client's copy kept ([`crate::cache`]), read through
+    /// `head`: every message as it stands, the facts of each message that
+    /// has any, and each agent's joins. What the fold keeps beside them is
+    /// made from them, so it is the forest the log they came from folds to.
+    pub(crate) fn from_heads(
+        head: ChatSeq,
+        mail: impl IntoIterator<Item = Message>,
+        facts: impl IntoIterator<Item = (MessageId, Facts)>,
+        joins: impl IntoIterator<Item = (AgentId, Joins)>,
+    ) -> Self {
+        let mut chat = HostChat {
+            head,
+            messages: mail.into_iter().map(|mail| (mail.id, mail)).collect(),
+            ..HostChat::default()
+        };
+        // In order of their ids, which is the order each parent keeps.
+        for (id, mail) in &chat.messages {
+            chat.children.entry(mail.parent).or_default().push(*id);
+        }
+        for (id, facts) in facts {
+            let Facts {
+                name,
+                project,
+                standing,
+                retired,
+                members,
+            } = facts;
+            if let Some(name) = name {
+                chat.names.insert(id, name);
+            }
+            if let Some(project) = project {
+                chat.projects.insert(id, project);
+            }
+            if let Some(standing) = standing {
+                chat.standing.insert(id, standing);
+            }
+            if retired {
+                chat.retired.insert(id);
+            }
+            for (agent, joined) in members {
+                chat.members.insert((id, agent), joined);
+            }
+        }
+        for (agent, Joins { first, joined }) in joins {
+            chat.first_joined.insert(agent, first);
+            chat.joins.insert(agent, joined);
+        }
+        let ids: Vec<MessageId> = chat.messages.keys().copied().collect();
+        for id in ids {
+            chat.refresh_text(id, false);
+            chat.count_activity(id, true);
+            chat.touched.insert(id, head);
+            chat.by_touch.insert((head, id));
+        }
+        chat
+    }
+
+    /// The forest as it reads, whatever touched it when: what a forest
+    /// read from the copy is to equal.
+    #[cfg(test)]
+    pub(crate) fn untouched(mut self) -> Self {
+        self.touched.clear();
+        self.by_touch.clear();
+        self
+    }
+
+    /// What the log says of `id` beyond its words ([`Facts`]).
+    pub(crate) fn facts(&self, id: MessageId) -> Facts {
+        Facts {
+            name: self.names.get(&id).cloned(),
+            project: self.projects.get(&id).cloned(),
+            standing: self.standing.get(&id).copied(),
+            retired: self.retired.contains(&id),
+            members: self
+                .members
+                .range((id, AgentId::MIN)..=(id, AgentId::MAX))
+                .map(|(&(_, agent), &joined)| (agent, joined))
+                .collect(),
+        }
+    }
+
+    /// The threads `agent` joined, if it joined any.
+    pub(crate) fn joins_of(&self, agent: AgentId) -> Option<Joins> {
+        Some(Joins {
+            first: *self.first_joined.get(&agent)?,
+            joined: self.joins.get(&agent).cloned().unwrap_or_default(),
+        })
+    }
+
     /// First post order chooses a flash, even if an earlier one was edited.
     pub(crate) fn latest_flash(&self, thread: MessageId) -> Option<&Message> {
         let flash = self.activity.get(&thread)?.flashes.last()?;
@@ -389,10 +505,11 @@ impl HostChat {
         for (thread, under) in
             std::iter::once((id, false)).chain(mail.parent.map(|parent| (parent, true)))
         {
-            self.activity
-                .entry(thread)
-                .or_default()
-                .count(id, under, part, add);
+            let activity = self.activity.entry(thread).or_default();
+            activity.count(id, under, part, add);
+            if *activity == Activity::default() {
+                self.activity.remove(&thread);
+            }
         }
     }
 
