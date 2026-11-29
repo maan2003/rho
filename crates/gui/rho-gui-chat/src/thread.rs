@@ -39,6 +39,7 @@
 //! changes and no other. Only the messages near the view are in the page
 //! ([`listing`]); a key that reaches another has it drawn first.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -160,10 +161,10 @@ struct Writing {
 
 /// The private replies hanging under `message`, of all of them by the
 /// node they are about.
-fn replies_of(all: &HashMap<rho_dealer::Address, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
+fn replies_of(all: &HashMap<ThreadId, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
     message
         .id
-        .and_then(|id| all.get(&id.address()).cloned())
+        .and_then(|id| all.get(&id).cloned())
         .unwrap_or_default()
 }
 
@@ -217,26 +218,32 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let images = use_hook(try_consume_context::<Images>);
     // Hidden, the thread is not drawn again as its mail comes: it is, once
     // it is in view.
+    // Kept as the host's log grows: mail coming in makes again only the
+    // messages it touched.
+    let thread_view = use_hook(|| Rc::new(RefCell::new(view::ThreadView::default())));
     let opened = use_shown_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
-        if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
-            for mail in chat.reading_order(id.message) {
+        // A message made again serves the images it attaches.
+        let offer = |mail: &rho_agent_types::Message| {
+            if let Some(images) = &images {
                 for (image, data) in view::attached(id.host, mail) {
                     images.offer(&image, data);
                 }
             }
-        }
+        };
+        let mut thread_view = thread_view.borrow_mut();
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
-                view::thread(&mailbox, id, &|host, agent| {
+                let participants = |host, agent| {
                     agents
                         .participant(host, agent)
                         .map(|participant| (participant.code, participant.label))
-                })
+                };
+                thread_view.read(&mailbox, id, &participants, offer)
             }
-            None => view::thread(&mailbox, id, &|_, _| None),
+            None => thread_view.read(&mailbox, id, &|_, _| None, offer),
         };
         let open = open_flashes.read();
         opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
@@ -867,7 +874,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .marks
             .replies()
             .into_iter()
-            .map(|(about, under)| {
+            // Replies are written about messages, each its own thread.
+            .filter_map(|(about, under)| {
+                let about = ThreadId::from_address(about)?;
                 let under = under
                     .into_iter()
                     .filter_map(|(address, held)| {
@@ -883,7 +892,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         })
                     })
                     .collect::<Vec<_>>();
-                (about.clone(), under)
+                Some((about, under))
             })
             .collect::<HashMap<_, _>>()
     });
@@ -1200,7 +1209,7 @@ fn strip_place(columns: &NodeHandle) -> Option<StripPlace> {
 
 #[component]
 fn MessageView(
-    shown: Shown,
+    shown: Rc<Shown>,
     replies: Vec<Reply>,
     /// The point is on the fold line of earlier flashes under it.
     earlier_at: bool,
@@ -1326,8 +1335,9 @@ fn MessageView(
                 },
                 onclick: {
                     let note = reply.note;
+                    let message = shown.id;
                     move |_| {
-                        if let Some(message) = shown.id {
+                        if let Some(message) = message {
                             edit.call((message, note));
                         }
                     }

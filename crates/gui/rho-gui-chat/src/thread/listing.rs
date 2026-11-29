@@ -12,13 +12,10 @@ use rho_gui_reading::Listed;
 
 use super::flashes::{self, Earlier};
 use super::{Reply, STRIP_FROM, reply_region, tangent_line, tangent_region};
-use crate::view::{Shown, Standing};
+use crate::view::{Opened, Shown, Standing, text_rows};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
 const ROW: f64 = 24.0;
-
-/// About how many letters a row of a message holds: its measure is 80ch.
-const ROW_LETTERS: usize = 80;
 
 /// A strip's height (`chat.css`), and the quiet line under it.
 const STRIP: f64 = 624.0 + ROW;
@@ -66,7 +63,7 @@ enum Words {
 impl Regions {
     /// The regions of the messages `shown` in reading order, each with
     /// the private replies that hang under it.
-    pub(super) fn of(shown: &[Shown], replies: impl Fn(&Shown) -> Vec<Reply>) -> Self {
+    pub(super) fn of(shown: &[Rc<Shown>], replies: impl Fn(&Shown) -> Vec<Reply>) -> Self {
         let mut regions = Vec::new();
         let mut items = Vec::with_capacity(shown.len());
         let mut estimates = Vec::with_capacity(shown.len());
@@ -133,7 +130,7 @@ pub(super) fn earlier_line(earlier: Earlier) -> String {
 /// wrapped at its measure, or a strip when they are taller than
 /// [`STRIP_FROM`].
 fn message_height(message: &Shown) -> f64 {
-    let words = match text_rows(&message.text) as f64 * ROW {
+    let words = match message.rows as f64 * ROW {
         tall if tall > STRIP_FROM => STRIP,
         words => words,
     };
@@ -150,21 +147,13 @@ fn message_height(message: &Shown) -> f64 {
     voice + words + standing + below
 }
 
-/// How many rows `text` wraps to at a message's measure.
-fn text_rows(text: &str) -> usize {
-    text.lines()
-        .map(|line| line.chars().count().div_ceil(ROW_LETTERS).max(1))
-        .sum::<usize>()
-        .max(1)
-}
-
 /// The thread's regions for the reader, those the window has not drawn
 /// reached through it.
 pub(super) struct Listing {
     pub(super) regions: Memo<Rc<Regions>>,
     /// The thread's name, its messages in reading order, oldest first,
     /// and how far it read: what `regions` is made of.
-    pub(super) opened: Memo<Option<(String, Vec<Shown>, u64)>>,
+    pub(super) opened: Memo<Option<Opened>>,
     pub(super) window: ListWindow,
 }
 
@@ -222,6 +211,7 @@ mod tests {
             from: Address::User,
             at: UnixMs(0),
             text: text.to_owned(),
+            rows: text_rows(text),
             images: Vec::new(),
             standing: Standing::Logged,
             flash: None,
@@ -249,7 +239,7 @@ mod tests {
             messages: 3,
             newest: UnixMs(0),
         });
-        let shown = [message("a", "one"), middle, message("c", "three")];
+        let shown = [message("a", "one"), middle, message("c", "three")].map(Rc::new);
         let regions = Regions::of(&shown, |message| match message.key.as_str() {
             "a" => vec![Reply {
                 note,
@@ -307,7 +297,8 @@ mod tests {
             message("wraps", &long),
             message("tall", &"line\n".repeat(30)),
             tangent,
-        ];
+        ]
+        .map(Rc::new);
         let regions = Regions::of(&shown, |_| Vec::new());
         // Top to bottom: newest first. Each has the row under it.
         let rows: Vec<f64> = (0..4).map(|at| regions.estimate(at) / ROW).collect();
