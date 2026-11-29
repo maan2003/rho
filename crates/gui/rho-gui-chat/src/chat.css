@@ -58,6 +58,7 @@
 /* A private reply: the user's own, under its message, seen by no agent. */
 .private { max-width: 80ch; padding-left: 4px; margin-bottom: var(--row); color: var(--quiet); font-style: italic; }
 .private .private-words { white-space: pre-wrap; overflow-wrap: break-word; }
+.private.selected { background: var(--current-answer); }
 
 /* chat:idea, and pending-idea: an idea not yet a thread. */
 .chat-idea, .chat-pending { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
@@ -90,4 +91,3 @@
   font: inherit; line-height: var(--row); outline: none;
 }
 .chat-pending .idea-editor { color: var(--reading-text); border-left: none; margin-left: 0; padding-left: 0; }
-.private.selected { background: var(--current-answer); }
