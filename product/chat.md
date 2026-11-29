@@ -168,10 +168,11 @@ states:
 keys:
 - `enter` on a message/item always opens what is under the cursor regardless of Helix selection width: (1) `notes.Private reply` → edit in place; (2) tangent line (`↳ N tangents`) → open tangent; (3) link → `browser.Page.open`; (4) agent `Message` or `Flash` → `Message.look into the work` (workset transcript at that step); a folded quote, or a `Flash`'s `+2 earlier` line, opens in place and folds again on a second `enter`
 - `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
-- `ctrl-u`, `ctrl-d`: scroll history by half a window without moving the point out of the `Draft`
+- `ctrl-u`, `ctrl-d` half a window, `ctrl-b`, `ctrl-f` a window, `ctrl-y`, `ctrl-e` a line: scroll history without moving the point out of the `Draft`; a point on a message the window leaves goes to the nearest line still in it
+- `zt`, `zz`, `zb` on a message: scroll its line to the window's top, middle or foot
 - `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
 - `alt-r` on a message: `notes.Private reply.reply privately`
-- in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, `ctrl-u`, `ctrl-d` and the window's keys act on the thread
+- in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, the scroll keys and the window's keys act on the thread
 - `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords when waiting — or `space a` approve / `space x` deny / `space s` → `:snooze thread ` when a push/fetch awaits), anywhere in Normal mode
 - `:`: `window.Commands` (including `open diff` on repo-backed threads)
 - `space-j` (`ctrl-j`), `tab`, `q`: `window.Screen`
