@@ -6,7 +6,6 @@
 
 use std::rc::Rc;
 
-use peniko::Color;
 use rho_gui_editor::{SpanStyle, StyledSpan, SyntaxHighlighter};
 use rho_terminal::protocol::TermCellFlags;
 use rho_terminal::reading::{CellPaint, Reading};
@@ -65,25 +64,31 @@ pub(crate) fn painted(reading: &Reading, colors: &TerminalColors) -> Painted {
     }
 }
 
-/// How a run paints in the editor, which draws no backgrounds: its
-/// colour (an inverse run keeps it, so it can still be read), bold,
-/// italic and underline. `None` for the default look.
+/// How a run paints in the editor, as the grid paints it: its colours
+/// (swapped when inverse, the text faded when dim, hidden as its
+/// background), bold, italic and underline. `None` for the default look.
 fn span_style(paint: CellPaint, colors: &TerminalColors) -> Option<SpanStyle> {
-    let hidden = paint.flags & TermCellFlags::HIDDEN != 0;
-    let foreground: Option<Color> = match hidden {
-        true => Some(colors.bg(paint.bg).unwrap_or(colors.background)),
-        false => {
-            (paint.fg != rho_terminal::protocol::TermColor::Foreground).then(|| colors.fg(paint.fg))
-        }
-    };
+    let mut fg = colors.fg(paint.fg);
+    let mut bg = colors.bg(paint.bg);
+    if paint.flags & TermCellFlags::INVERSE != 0 {
+        let old = fg;
+        fg = bg.unwrap_or(colors.background);
+        bg = Some(old);
+    }
+    if paint.flags & TermCellFlags::DIM != 0 {
+        fg = fg.multiply_alpha(0.7);
+    }
+    if paint.flags & TermCellFlags::HIDDEN != 0 {
+        fg = bg.unwrap_or(colors.background);
+    }
     let style = SpanStyle {
-        foreground,
+        foreground: (fg != colors.foreground).then_some(fg),
+        background: bg,
         bold: paint.flags & TermCellFlags::BOLD != 0,
         italic: paint.flags & TermCellFlags::ITALIC != 0,
         underline: paint.flags & TermCellFlags::UNDERLINE != 0,
     };
-    let plain = style.foreground.is_none() && !style.bold && !style.italic && !style.underline;
-    (!plain).then_some(style)
+    (style != SpanStyle::default()).then_some(style)
 }
 
 /// Where the caret starts: at the start of line `row`.
@@ -146,6 +151,28 @@ mod tests {
             Some(colors.fg(TermColor::Indexed(1)))
         );
         assert!(painted.lines[2][0].style.bold && painted.lines[2][0].style.foreground.is_none());
+    }
+
+    #[test]
+    fn a_run_has_the_grid_s_background_and_inverse_swaps_it() {
+        let colors = TerminalColors::of(rho_gui_frame::Theme::OkSolarP3);
+        let blue = TermColor::Indexed(4);
+        // On blue: the text keeps the default colour, the run is blue.
+        let on_blue = CellPaint {
+            fg: TermColor::Foreground,
+            bg: blue,
+            flags: 0,
+        };
+        let style = span_style(on_blue, colors).expect("a background");
+        assert_eq!(style.foreground, None);
+        assert_eq!(style.background, Some(colors.fg(blue)));
+        // Inverse on the default colours: the surface's colour on the text's.
+        let inverse = paint(TermColor::Foreground, TermCellFlags::INVERSE);
+        let style = span_style(inverse, colors).expect("inverse");
+        assert_eq!(style.foreground, Some(colors.background));
+        assert_eq!(style.background, Some(colors.foreground));
+        // Plain text is left to the editor.
+        assert_eq!(span_style(paint(TermColor::Foreground, 0), colors), None);
     }
 
     #[test]

@@ -16,8 +16,8 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_types::{AgentId, UnixMs};
 use rho_agents_client::address::AgentAddress;
-use rho_dealer::Addressed as _;
 use rho_agents_client::steering::NOT_ATTACHED;
+use rho_dealer::Addressed as _;
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
     Behaviour, Command, Frame, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
@@ -122,10 +122,14 @@ impl Session {
         if self.phase != Phase::Live {
             return None;
         }
-        self.state.executions.iter().rev().find_map(|execution| match execution.state {
-            ShellExecutionState::Running { since } => Some(since),
-            _ => None,
-        })
+        self.state
+            .executions
+            .iter()
+            .rev()
+            .find_map(|execution| match execution.state {
+                ShellExecutionState::Running { since } => Some(since),
+                _ => None,
+            })
     }
 
     /// What the prompt before the line reads.
@@ -210,7 +214,9 @@ fn pager_lines(state: &ShellState) -> Vec<String> {
 fn recall(state: &ShellState, old: Option<u64>, previous: bool) -> Option<Option<(u64, String)>> {
     let mut commands = ran(state).filter(|execution| !execution.command.is_empty());
     if previous {
-        let found = commands.rev().find(|execution| old.is_none_or(|id| execution.execution < id))?;
+        let found = commands
+            .rev()
+            .find(|execution| old.is_none_or(|id| execution.execution < id))?;
         return Some(Some((found.execution, found.command.clone())));
     }
     let old = old?;
@@ -224,7 +230,11 @@ fn recall(state: &ShellState, old: Option<u64>, previous: bool) -> Option<Option
 #[allow(non_snake_case)]
 pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
-    let model = use_hook(|| frame.published::<Model>().expect("the agents model is published"));
+    let model = use_hook(|| {
+        frame
+            .published::<Model>()
+            .expect("the agents model is published")
+    });
     let agent = use_hook(|| AgentAddress::from_address(&address).map(|at| at.agent));
     let Some(agent) = agent else {
         return rsx! { div { class: "gone", "nothing is at {address}" } };
@@ -247,9 +257,8 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
 
     let held = use_here();
     let here = use_screen(move || {
-        Behaviour::new().keys(move |key, mode| {
-            keys(key, mode, held.mode, session, editor, cursor, scroller)
-        })
+        Behaviour::new()
+            .keys(move |key, mode| keys(key, mode, held.mode, session, editor, cursor, scroller))
     });
     use_hook(move || {
         spawn(async move {
@@ -336,7 +345,13 @@ pub fn ShellScreen(ScreenProps { address }: ScreenProps) -> Element {
 
 /// Attaches to the agent's shell, starting it when none runs, and folds
 /// in what the host says of it until it ends or the host drops.
-fn attach(frame: Frame, model: Model, agent: AgentId, mut session: Signal<Session>, scroller: Scroller) {
+fn attach(
+    frame: Frame,
+    model: Model,
+    agent: AgentId,
+    mut session: Signal<Session>,
+    scroller: Scroller,
+) {
     let Some(link) = model.host_link(agent) else {
         return;
     };
@@ -429,7 +444,11 @@ fn submit(mut session: Signal<Session>, mut editor: rho_gui_editor::TextEditor) 
 }
 
 /// Puts an earlier (or later) command on the line.
-fn step_recall(mut session: Signal<Session>, mut editor: rho_gui_editor::TextEditor, previous: bool) {
+fn step_recall(
+    mut session: Signal<Session>,
+    mut editor: rho_gui_editor::TextEditor,
+    previous: bool,
+) {
     let mut held = session.write();
     if held.phase != Phase::Live {
         return;
@@ -499,7 +518,9 @@ fn keys(
     if matches!(key.key(), Key::Named(NamedKey::Enter)) {
         // `enter` on an earlier command puts it on the line, unrun.
         if let Some(at) = cursor() {
-            let command = ran(&session.peek().state).nth(at).map(|execution| execution.command.clone());
+            let command = ran(&session.peek().state)
+                .nth(at)
+                .map(|execution| execution.command.clone());
             if let Some(command) = command {
                 editor.set_text(&command);
             }
@@ -601,12 +622,25 @@ mod tests {
             executions: vec![ran(1, "ls"), ran(2, ""), ran(3, "git status"), queued],
             ..Default::default()
         };
-        assert_eq!(recall(&state, None, true), Some(Some((3, "git status".into()))));
+        assert_eq!(
+            recall(&state, None, true),
+            Some(Some((3, "git status".into())))
+        );
         assert_eq!(recall(&state, Some(3), true), Some(Some((1, "ls".into()))));
         assert_eq!(recall(&state, Some(1), true), None, "nothing older");
-        assert_eq!(recall(&state, Some(1), false), Some(Some((3, "git status".into()))));
-        assert_eq!(recall(&state, Some(3), false), Some(None), "back to the line");
-        assert_eq!(recall(&state, None, false), None, "down on the line does nothing");
+        assert_eq!(
+            recall(&state, Some(1), false),
+            Some(Some((3, "git status".into())))
+        );
+        assert_eq!(
+            recall(&state, Some(3), false),
+            Some(None),
+            "back to the line"
+        );
+        assert_eq!(
+            recall(&state, None, false),
+            None,
+            "down on the line does nothing"
+        );
     }
 }
-

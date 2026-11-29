@@ -54,7 +54,6 @@ members = [
   "crates/rho-agent-hosts",
   "crates/rho-agent-types",
   "crates/rho-agents-client",
-  "crates/rho-agents-view",
   "crates/rho-browser",
   "crates/rho-browser-wayland",
   "crates/rho-chat",
@@ -145,7 +144,6 @@ rho-agent-host = { path = "agent-host/rho-agent-host" }
 rho-agent-hosts = { path = "crates/rho-agent-hosts" }
 rho-agent-types = { path = "crates/rho-agent-types" }
 rho-agents-client = { path = "crates/rho-agents-client" }
-rho-agents-view = { path = "crates/rho-agents-view" }
 rho-browser = { path = "crates/rho-browser" }
 rho-browser-wayland = { path = "crates/rho-browser-wayland" }
 rho-chat = { path = "crates/rho-chat" }

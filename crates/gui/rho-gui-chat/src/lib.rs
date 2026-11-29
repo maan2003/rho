@@ -19,6 +19,7 @@
 mod idea;
 mod list;
 mod pending;
+mod projects;
 mod thread;
 mod view;
 
@@ -59,6 +60,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
     frame.publish(mailbox);
     let wanted = idea::Wanted(Signal::new(None));
     frame.publish(wanted);
+    frame.publish(thread::Lefts::default());
     let (folded, logs) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("rho-gui mail".into())
@@ -142,6 +144,12 @@ pub static SPELLINGS: &[&Spelling] = &[
     &OPEN_THREADS,
     &thread::REPLY_PRIVATELY,
     &pending::WRITE_IDEA_AGAIN,
+    &projects::NEW_PROJECT,
+    &projects::RENAME_PROJECT,
+    &projects::RETIRE_PROJECT,
+    &projects::SET_PROJECT_MODE,
+    &projects::SET_PROJECT_PLACE,
+    &projects::SET_PROJECT_RUNTIME,
 ];
 
 impl System for Chat {
@@ -245,15 +253,17 @@ impl System for Chat {
         mailbox.host_of(endpoint)
     }
 
-    fn commands(&self, _frame: Frame) -> Vec<Command> {
+    fn commands(&self, frame: Frame) -> Vec<Command> {
         let (mailbox, wanted) = (self.mailbox, self.wanted);
-        vec![
+        let mut commands = vec![
             Command::new(&OPEN_THREADS, |frame, _, _| frame.open(threads())),
             Command::new(&WRITE_IDEA, move |frame, _, _| {
                 idea::write(frame, mailbox, wanted)
             })
             .keys("ctrl-alt-m"),
-        ]
+        ];
+        commands.extend(projects::commands(self.mailbox, frame));
+        commands
     }
 
     fn find(&self) -> Vec<Found> {

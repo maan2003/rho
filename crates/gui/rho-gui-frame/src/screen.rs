@@ -45,6 +45,7 @@ pub struct Behaviour {
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
+    pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl Behaviour {
@@ -83,6 +84,47 @@ impl Behaviour {
     pub fn draft(mut self, draft: impl Fn() -> Option<String> + 'static) -> Self {
         self.draft = Some(Rc::new(draft));
         self
+    }
+
+    /// Whether the keys in `NOR` extend the selection, as Helix's `v`
+    /// does: the mode word says `SEL`.
+    pub fn selecting(mut self, selecting: impl Fn() -> bool + 'static) -> Self {
+        self.selecting = Some(Rc::new(selecting));
+        self
+    }
+
+    /// Each part, run in `scope`: the frame asks from its own, but what a
+    /// part reads and writes (the screen's signals) belongs to the screen.
+    fn in_scope(self, scope: ScopeId) -> Self {
+        fn run<T>(scope: ScopeId, f: impl FnOnce() -> T) -> T {
+            dioxus_vdom::Runtime::current().in_scope(scope, f)
+        }
+        let Self {
+            keys,
+            commands,
+            card,
+            point,
+            draft,
+            selecting,
+        } = self;
+        Self {
+            keys: keys
+                .map(|keys| -> Keys { Rc::new(move |key, mode| run(scope, || keys(key, mode))) }),
+            commands: commands.map(|commands| -> Rc<dyn Fn() -> Vec<Command>> {
+                Rc::new(move || run(scope, || commands()))
+            }),
+            card: card
+                .map(|card| -> Rc<dyn Fn() -> CardHere> { Rc::new(move || run(scope, || card())) }),
+            point: point.map(|point| -> Rc<dyn Fn() -> Option<Address>> {
+                Rc::new(move || run(scope, || point()))
+            }),
+            draft: draft.map(|draft| -> Rc<dyn Fn() -> Option<String>> {
+                Rc::new(move || run(scope, || draft()))
+            }),
+            selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
+                Rc::new(move || run(scope, || selecting()))
+            }),
+        }
     }
 }
 
@@ -172,7 +214,7 @@ pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {
     let here = use_here();
     use_hook(move || {
         let mut slot = here.behaviour;
-        *slot.write() = behaviour();
+        *slot.write() = behaviour().in_scope(dioxus_vdom::current_scope_id());
     });
     // The keys typed while it was coming, once it is in the document.
     use_effect(move || {

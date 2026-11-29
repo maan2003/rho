@@ -56,13 +56,22 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     vec![
         command(
             &OPEN_TERMINAL,
-            steer::reached(model, Rc::new(move |frame, agent| terminal(frame, model, agent, false))),
+            steer::reached(
+                model,
+                Rc::new(move |frame, agent| terminal(frame, model, agent, false)),
+            ),
         ),
         command(
             &NEW_TERMINAL,
-            steer::reached(model, Rc::new(move |frame, agent| terminal(frame, model, agent, true))),
+            steer::reached(
+                model,
+                Rc::new(move |frame, agent| terminal(frame, model, agent, true)),
+            ),
         ),
-        command(&OPEN_DESKTOP, Rc::new(move |frame, agent| desktop(frame, model, agent))),
+        command(
+            &OPEN_DESKTOP,
+            Rc::new(move |frame, agent| desktop(frame, model, agent)),
+        ),
     ]
 }
 
@@ -82,34 +91,40 @@ fn terminal(frame: Frame, model: Model, agent: AgentId, new: bool) {
         frame.echo(NOT_ATTACHED);
         return;
     };
-    answered(frame, rho_terminal::channel::list(&link, None), move |running| {
-        let running = match running {
-            Ok(running) => running,
-            Err(error) => return frame.echo(format!("terminal: {error:#}")),
-        };
-        let in_workset = {
-            let map = model.map.peek();
-            running
-                .into_iter()
-                .filter_map(|info| Some((workset_owner(&map, agent, &info.agent)?, info)))
-                .collect()
-        };
-        match rho_terminal::channel::pick_terminal(agent, in_workset, new) {
-            TerminalPick::Start(terminal) => {
-                frame.open(AgentAddress::terminal(agent, terminal).address())
-            }
-            TerminalPick::Open(owner, terminal) => {
-                frame.open(AgentAddress::terminal(owner, terminal).address())
-            }
-            TerminalPick::Ask(running) => {
-                let tools = running
+    answered(
+        frame,
+        rho_terminal::channel::list(&link, None),
+        move |running| {
+            let running = match running {
+                Ok(running) => running,
+                Err(error) => return frame.echo(format!("terminal: {error:#}")),
+            };
+            let in_workset = {
+                let map = model.map.peek();
+                running
                     .into_iter()
-                    .map(|(owner, info)| (AgentAddress::terminal(owner, info.terminal_id), info.title))
-                    .collect();
-                ask(frame, model, "terminal:", tools);
+                    .filter_map(|info| Some((workset_owner(&map, agent, &info.agent)?, info)))
+                    .collect()
+            };
+            match rho_terminal::channel::pick_terminal(agent, in_workset, new) {
+                TerminalPick::Start(terminal) => {
+                    frame.open(AgentAddress::terminal(agent, terminal).address())
+                }
+                TerminalPick::Open(owner, terminal) => {
+                    frame.open(AgentAddress::terminal(owner, terminal).address())
+                }
+                TerminalPick::Ask(running) => {
+                    let tools = running
+                        .into_iter()
+                        .map(|(owner, info)| {
+                            (AgentAddress::terminal(owner, info.terminal_id), info.title)
+                        })
+                        .collect();
+                    ask(frame, model, "terminal:", tools);
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 /// Opens the workset's one desktop, or asks which of its desktops.
