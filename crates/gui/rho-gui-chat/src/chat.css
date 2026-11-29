@@ -79,10 +79,10 @@
 .message .words .part { display: contents; }
 /* In one column, the words keep the sheet's measure; in columns, each is
    a column's width. */
-.message .words .part > *, .message .words > .rho-island, .message .words > .rho-island-stopped { max-width: 80ch; }
+.message .words .part > *, .message .words > .rho-island { max-width: 80ch; }
 /* A mock is drawn for a window's width: in columns, it goes across its
    page of them, which go on under it. */
-.message .words .rho-island, .message .words .rho-island-stopped { column-span: all; }
+.message .words .rho-island { column-span: all; }
 .draft {
   display: block; width: 80ch; max-width: 100%; min-height: var(--row); margin: 0 0 var(--row) -12px;
   background: transparent; color: var(--marked);
