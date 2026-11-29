@@ -2,11 +2,12 @@
 //! host-owned terminal, filling the window below the top row, painted by
 //! [`grid::Grid`] from the screen the host sends.
 //!
-//! It opens typing (`INS`): every key the frame passes goes to the pty,
-//! and the physical `escape` reaches the program as its `escape`; the
-//! wheel moves through the scrollback, or reaches a program that asks for
-//! it. In `NOR` the window's keys work over a read-only copy of the screen
-//! and its scrollback ([`reader`]): the Helix moves, `/` and `?` search,
+//! Opened by the user it is typing (`INS`); restored at start it is not
+//! ([`crate::place::use_live_when_opened`]). Typing, every key the frame passes
+//! goes to the pty, and the physical `escape` reaches the program as its
+//! `escape`; the wheel moves through the scrollback, or reaches a program that
+//! asks for it. In `NOR` the window's keys work over a read-only copy of the
+//! screen and its scrollback ([`reader`]): the Helix moves, `/` and `?` search,
 //! `n` and `N`, `y`; `i` or `a` types again, back on the live screen.
 //!
 //! The screen holds no stream to the host while it is not mounted: it
@@ -157,7 +158,7 @@ pub fn TerminalPlace(
     let mut state = use_signal(|| State::Dialing);
     // Bumped whenever the screen changes: the grid paints again.
     let generation = use_signal(|| 0u64);
-    let mut mode = use_here().mode;
+    let mode = use_here().mode;
     // The clipboard: `ctrl-shift-v` asks for it, and it comes back to the
     // focused grid as a paste.
     let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
@@ -235,14 +236,8 @@ pub fn TerminalPlace(
         });
     }
 
-    // An explicit open is to type: the place opens, or comes back into
-    // view, in `INS` once the terminal is attached.
-    let open = use_memo(move || matches!(*state.read(), State::Open { .. }));
-    use_effect(move || {
-        if here.shown() && open() {
-            mode.set(Mode::Insert);
-        }
-    });
+    let attached = use_memo(move || matches!(*state.read(), State::Open { .. }));
+    crate::place::use_live_when_opened(here, attached);
     // Typing, the keys come from the grid: the frame's root hears them as
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
@@ -256,9 +251,12 @@ pub fn TerminalPlace(
             });
         }
     });
-    // Escaped, the copy is made from where the user was looking.
+    // The host has sent a screen since the terminal attached.
+    let screened = use_memo(move || attached() && generation() > 0);
+    // Escaped, the copy is made from where the user was looking; restored
+    // in `NOR`, from the first screen the host sends.
     use_effect(move || {
-        if mode() != Mode::Normal {
+        if mode() != Mode::Normal || !screened() {
             return;
         }
         if let State::Open { live, .. } = &*state.peek() {
