@@ -143,20 +143,19 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         synced.set(written);
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
+    // Shown, it is the note `Notes` picks next: a note made in the
+    // background, as the window restores its places, was not viewed.
     use_effect(move || {
         let shown = here.shown();
         if !shown || mode() == Mode::Normal {
             notes.save(note);
         }
-        if !shown {
-            notes.leave(note);
+        if shown {
+            notes.viewed(note);
         }
     });
     // Closed (`q`), it is gone before it is hidden.
-    use_drop(move || {
-        notes.save(note);
-        notes.leave(note);
-    });
+    use_drop(move || notes.save(note));
 
     let minute = crate::clock::use_minute(frame);
     let text = editor.text();
