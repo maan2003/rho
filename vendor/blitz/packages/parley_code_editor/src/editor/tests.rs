@@ -1,10 +1,10 @@
 use anyrender::recording::RenderCommand;
-use kurbo::{Affine, Point, Rect, Shape, Size};
+use kurbo::{Affine, Point, Rect, Shape, Size, Vec2};
 use peniko::Color;
 
 use crate::{
-    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PointerButton, SpanStyle,
-    StyledSpan, SyntaxHighlighter, TextContext,
+    CodeEditor, EditorInput, ImeInput, Key, KeyInput, Modifiers, PlainInk, PointerButton,
+    SpanStyle, StyledSpan, SyntaxHighlighter, TextContext, TextInk,
 };
 
 fn editor(text: &str) -> (CodeEditor, TextContext) {
@@ -289,7 +289,7 @@ fn drag_extends_the_selection() {
 fn edits_keep_the_line_cache_in_sync() {
     let (mut editor, mut cx) = editor("a\nb\nc");
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     assert_eq!(editor.cache.len(), 3);
 
     key(&mut editor, &mut cx, Key::Enter, Modifiers::default());
@@ -299,7 +299,7 @@ fn edits_keep_the_line_cache_in_sync() {
     key(&mut editor, &mut cx, Key::Character("a".into()), primary());
     key(&mut editor, &mut cx, Key::Backspace, Modifiers::default());
     assert_eq!(editor.cache.len(), 1);
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     assert_eq!(editor.cache.cached().0, 1);
 }
 
@@ -311,7 +311,7 @@ fn paints_empty_and_tabbed_text() {
         let mut editor = CodeEditor::new(text);
         editor.set_size(Size::new(400.0, 300.0));
         editor.handle_input(&mut cx, EditorInput::Focus(true));
-        editor.paint(&mut cx, &mut scene, Affine::scale(2.0));
+        editor.paint(&mut cx, &mut scene, Affine::scale(2.0), &PlainInk);
     }
 }
 
@@ -533,7 +533,7 @@ fn scrolling_through_a_long_file_drops_off_screen_layouts() {
     let (mut editor, mut cx) = editor(&text);
     let mut scene = anyrender::Scene::new();
     for _ in 0..200 {
-        editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+        editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
         editor.handle_input(
             &mut cx,
             EditorInput::Wheel {
@@ -572,12 +572,12 @@ fn highlighting_restyles_cached_lines_after_an_edit_above() {
         calls: Default::default(),
     });
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     let plain = editor.theme().foreground;
     assert_eq!(line_colors(&mut editor, &mut cx, 2), vec![plain]);
 
     type_text(&mut editor, &mut cx, "/*");
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     assert_eq!(
         line_colors(&mut editor, &mut cx, 2),
         vec![COMMENT.foreground.unwrap()]
@@ -598,7 +598,7 @@ fn wrapping_editor(text: &str, columns: f64) -> (CodeEditor, TextContext) {
     let cw = editor.metrics.char_width;
     editor.set_size(Size::new(editor.text_x() + (columns + 1.5) * cw, 600.0));
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     (editor, cx)
 }
 
@@ -671,7 +671,7 @@ fn resizing_rewraps() {
     let cw = editor.metrics.char_width;
     editor.set_size(Size::new(editor.text_x() + 31.5 * cw, 600.0));
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     assert_eq!(editor.cache.rows().of(0), 2);
 }
 
@@ -702,7 +702,7 @@ fn hanging_editor(text: &str, hanging_indent: bool) -> (CodeEditor, TextContext)
     let cw = editor.metrics.char_width;
     editor.set_size(Size::new(editor.text_x() + 21.5 * cw, 600.0));
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     (editor, cx)
 }
 
@@ -797,7 +797,7 @@ fn a_caret_placed_before_the_editor_has_a_size_shows_once_it_has_one() {
     editor.select(&mut cx, at, at);
     editor.set_size(Size::new(800.0, 600.0));
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     // Scrolled from the top as far as needed: line 80 is the last row in
     // view, not the first.
     let lh = editor.line_height(&mut cx);
@@ -814,7 +814,7 @@ fn a_scroll_wins_over_a_caret_still_waiting_for_a_size() {
     editor.set_scroll_offset(kurbo::Vec2::new(0.0, 0.0));
     editor.set_size(Size::new(800.0, 600.0));
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     assert_eq!(editor.scroll_offset().y, 0.0);
 }
 
@@ -854,7 +854,7 @@ fn underlines_sit_below_the_baseline_and_strikethroughs_above_it() {
     let (mut editor, mut cx) = editor("ab cd ef");
     editor.set_highlighter(Decorations);
     let mut scene = anyrender::Scene::new();
-    editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+    editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
     let text_x = editor.text_x();
     let layout = editor.cache.line(&mut cx, &editor.buffer, 0);
     let col = |col| super::caret_point(layout, col).x + text_x;
@@ -917,7 +917,7 @@ fn a_caret_is_in_its_letter_s_colour_and_the_theme_s_at_a_line_end() {
     let mut caret = |offset: usize| -> Color {
         editor.select(&mut cx, offset, offset);
         let mut scene = anyrender::Scene::new();
-        editor.paint(&mut cx, &mut scene, Affine::IDENTITY);
+        editor.paint(&mut cx, &mut scene, Affine::IDENTITY, &PlainInk);
         let carets: Vec<Color> = scene
             .commands
             .iter()
@@ -948,6 +948,64 @@ fn a_caret_is_in_its_letter_s_colour_and_the_theme_s_at_a_line_end() {
     assert_eq!(caret(0), RED);
     assert_eq!(caret(7), text);
     assert_eq!(caret(8), theme);
+}
+
+/// Emboldens a run by its font size plus its colour's red, across, and by
+/// the vertical offset of the transform it is drawn through, down: what it
+/// was asked about shows in what it answers.
+struct ProbeInk;
+
+impl TextInk for ProbeInk {
+    fn hint(&self) -> bool {
+        true
+    }
+
+    fn embolden(&self, font_size: f64, color: Color, transform: Affine) -> Vec2 {
+        Vec2::new(
+            font_size + f64::from(color.components[0]),
+            transform.translation().y,
+        )
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts for line metrics")]
+fn glyphs_take_the_ink_for_their_own_colour_and_transform() {
+    let (mut editor, mut cx) = editor("ab cd ef\nsecond");
+    editor.set_highlighter(Decorations);
+    let mut scene = anyrender::Scene::new();
+    editor.paint(&mut cx, &mut scene, Affine::scale(2.0), &ProbeInk);
+    let runs: Vec<_> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) => Some(run),
+            _ => None,
+        })
+        .collect();
+    let mut reds = Vec::new();
+    let mut tops = Vec::new();
+    for run in &runs {
+        let anyrender::Paint::Solid(color) = run.brush else {
+            panic!("a solid brush, not {:?}", run.brush);
+        };
+        assert!(run.hint);
+        assert_eq!(
+            run.embolden,
+            Vec2::new(
+                f64::from(run.font_size) + f64::from(color.components[0]),
+                run.transform.translation().y,
+            )
+        );
+        reds.push(color.components[0]);
+        tops.push(run.transform.translation().y);
+    }
+    // The red `ab` and the rest of the first line, and the second line below
+    assert!(
+        reds.contains(&1.0) && reds.iter().any(|&red| red < 1.0),
+        "{reds:?}"
+    );
+    assert!(tops.iter().any(|&top| top > tops[0]), "{tops:?}");
 }
 
 #[test]

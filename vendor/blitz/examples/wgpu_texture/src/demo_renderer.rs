@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 use crate::Color;
 use anyrender::{AntiAliasing, PaintRef, PaintScene, ResourceId};
-use blitz_dom::node::ComputedStyles;
 use blitz_dom::Widget;
+use blitz_dom::node::{ComputedStyles, TextInk};
 use peniko::kurbo::{Affine, Rect};
 use peniko::{Fill, ImageBrush, ImageSampler};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use wgpu_context::DeviceHandle;
 
@@ -49,6 +49,7 @@ impl Widget for DemoWidget {
         &mut self,
         render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &ComputedStyles,
+        _ink: &dyn TextInk,
         width: u32,
         height: u32,
         _scale: f64,

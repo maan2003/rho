@@ -80,6 +80,7 @@ impl Widget for FpsWidget {
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &blitz_dom::node::ComputedStyles,
+        _ink: &dyn blitz_dom::node::TextInk,
         _width: u32,
         _height: u32,
         _scale: f64,
