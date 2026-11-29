@@ -31,7 +31,7 @@ use rho_gui_editor::{
     Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
 };
 use rho_gui_frame::{
-    Behaviour, CardHere, Heading, Keyed, Mode, ScreenProps, use_frame, use_here, use_screen,
+    Behaviour, CardHere, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
@@ -209,6 +209,13 @@ pub fn TerminalPlace(
                                 None => match editor.normal_key(event) {
                                     NormalKey::Handled => Keyed::Handled,
                                     NormalKey::Passed => Keyed::Passed,
+                                    NormalKey::Select => {
+                                        frame.ask(Prompt::select_within(move |text| {
+                                            let mut editor = editor;
+                                            editor.select_within(text)
+                                        }));
+                                        Keyed::Handled
+                                    }
                                     NormalKey::Insert => {
                                         live.borrow_mut().viewport.show_live();
                                         let mut mode = mode;

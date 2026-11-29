@@ -62,7 +62,8 @@ fn app() -> Element {
                 insert.set(true);
                 editor.focus();
             }
-            NormalKey::Passed => {}
+            // No minibuffer here to ask what to select.
+            NormalKey::Passed | NormalKey::Select => {}
         }
     };
 
