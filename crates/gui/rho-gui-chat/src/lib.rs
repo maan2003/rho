@@ -12,9 +12,10 @@
 //!
 //! The mail copy on disk can be hundreds of megabytes; folding it takes
 //! seconds. So the mailbox opens with what hosts need to attach
-//! (`Mailbox::start`), the window draws at once, the logs are folded on a
-//! thread of their own, and the screens say `reading the mail…` until
-//! they are in.
+//! (`Mailbox::start`) as soon as the database does ([`read`]), the logs
+//! are folded on a thread of their own while the window opens, with each
+//! host's catch-up that arrived meanwhile, and the screens say `reading
+//! the mail…` until they are in.
 
 mod idea;
 mod list;
@@ -38,7 +39,7 @@ use rho_agent_types::{
     ChatSeq, EndpointId, MessageId, ProjectConfig, ProjectMode, Revision, ThreadWork,
 };
 use rho_chat::fold::HostChat;
-use rho_chat::mailbox::{Delivery, Mailbox, Said, idea_title};
+use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, idea_title};
 use rho_chat::names::ProjectNames;
 use rho_chat::stream::MailEvent;
 use rho_chat::{PendingIdeaId, ThreadId};
@@ -57,15 +58,19 @@ pub fn threads() -> Address {
     Address::new(THREADS, "")
 }
 
-/// Makes the chat system; a [`rho_gui_frame::Make`].
-pub fn make(frame: Frame) -> Rc<dyn System> {
-    let (mailbox, unread, events) =
-        Mailbox::start(frame.db()).expect("the mail copy opens: the database is the window's");
-    let mailbox = Signal::new(mailbox);
-    frame.publish(mailbox);
-    let wanted = idea::Wanted(Signal::new(None));
-    frame.publish(wanted);
-    frame.publish(thread::Lefts::default());
+/// The mail copy being read, for [`make`]: begun as soon as the database
+/// opens ([`read`]), as on a long history it is the slowest part of a
+/// start.
+pub struct Reading {
+    mailbox: Mailbox,
+    logs: futures::channel::oneshot::Receiver<Logs>,
+}
+
+/// Opens the mail copy in `db`, the window's database, and folds its logs
+/// on a thread of their own.
+pub fn read(db: rho_db::RhoDb) -> Reading {
+    let (mailbox, unread) =
+        Mailbox::start(db).expect("the mail copy opens: the database is the window's");
     let (folded, logs) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("rho-gui mail".into())
@@ -76,6 +81,17 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
             let _ = folded.send(read);
         })
         .expect("a thread to fold the mail on");
+    Reading { mailbox, logs }
+}
+
+/// Makes the chat system from the mail [`read`] began; a
+/// [`rho_gui_frame::Make`] once the binary hands it that.
+pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> {
+    let mailbox = Signal::new(mailbox);
+    frame.publish(mailbox);
+    let wanted = idea::Wanted(Signal::new(None));
+    frame.publish(wanted);
+    frame.publish(thread::Lefts::default());
     let rows = Rc::new(RefCell::new(Rows::default()));
     let pumped = rows.clone();
     spawn(async move {
@@ -83,7 +99,10 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
             return;
         };
         let mut held = mailbox;
-        held.write().read_in(logs);
+        let (events, deliveries) = held.write().read_in(logs);
+        for delivery in deliveries {
+            deliver(mailbox, delivery);
+        }
         pump(frame, mailbox, &pumped, events).await;
     });
     spawn(tell(frame, mailbox));
@@ -543,10 +562,10 @@ fn held_projects(mailbox: &Mailbox, hosts: &[(EndpointId, String)]) -> HeldProje
 /// thread's messages for its status, thousands in a long one, for every
 /// thread on every `space f`; so a listing makes again only the rows of
 /// threads something moved under since ([`HostChat::touched_since`]: a
-/// message, a name, a move) and of those whose work moved, which the host
-/// says whole ([`HostChat::works`]). Every row is made again when the
-/// projects rows are named under move, or a host's log is read again from
-/// the start; tens of thousands of rows take tens of milliseconds, so they
+/// message, a name, a move, a project's config) and of those whose work moved,
+/// which the host says whole ([`HostChat::works`]). Every row is made again
+/// when the projects rows are named under move, or a host's log is read again
+/// from the start; tens of thousands of rows take tens of milliseconds, so they
 /// are made a piece at a time.
 #[derive(Default)]
 pub(crate) struct Rows {
@@ -698,9 +717,6 @@ impl HostRows {
             again.extend(self.work.keys().filter(|id| !work.contains_key(id)));
             self.work = work;
         }
-        // A project's row says how its agents work, which moves with no
-        // message under it: there are few, so each is made anew.
-        again.extend(chat.projects().map(|project| project.id.0));
         for id in again {
             let thread = ThreadId { host, message: id };
             // A thread is listed if it is a root or under one.
@@ -904,11 +920,7 @@ mod tests {
             );
             made
         };
-        assert_eq!(
-            step(&chat, "nothing moved"),
-            ["tide"],
-            "only the project's row"
-        );
+        assert!(step(&chat, "nothing moved").is_empty());
         chat.tell(&posted(6, Some(3), From::User, "second word"));
         assert_eq!(step(&chat, "a message"), ["tide", "clock drift"]);
         chat.tell(&posted(7, Some(5), From::User, "deep down"));
@@ -922,9 +934,9 @@ mod tests {
         ));
         step(&chat, "a name");
         chat.set_work(vec![(id(4), ThreadWork::Working)]);
-        assert_eq!(step(&chat, "work starts"), ["tide", "Lint the docs again"]);
+        assert_eq!(step(&chat, "work starts"), ["Lint the docs again"]);
         chat.set_work(Vec::new());
-        assert_eq!(step(&chat, "work ends"), ["tide", "Lint the docs again"]);
+        assert_eq!(step(&chat, "work ends"), ["Lint the docs again"]);
         chat.tell(&record(
             9,
             ChatEvent::Reparented {
@@ -943,6 +955,18 @@ mod tests {
         step(&chat, "and comes back");
         chat.tell(&record(11, ChatEvent::Deleted { message: id(3) }));
         step(&chat, "a deleted thread goes");
+        chat.tell(&record(
+            12,
+            ChatEvent::Project {
+                project: ProjectId(id(1)),
+                config: ProjectConfig {
+                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
+                    mode: ProjectMode::PerIdea,
+                    runtime: rho_agent_types::RuntimeLabel::default(),
+                },
+            },
+        ));
+        assert!(step(&chat, "how a project's agents work").contains(&"tide".to_owned()));
     }
 
     /// Rows made anew a piece at a time end where making every row at once

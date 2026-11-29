@@ -20,9 +20,12 @@ use winit::keyboard::PhysicalKey;
 
 use atomic_refcell::AtomicRefCell;
 use std::any::Any;
+use std::cell::Cell;
+use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Waker;
-use web_time::Instant;
+use web_time::{Duration, Instant};
 use winit::event::{ButtonSource, ElementState, MouseButton, PointerKind};
 use winit::event_loop::{ActiveEventLoop, DndAction};
 use winit::window::{Theme, WindowAttributes, WindowId};
@@ -114,6 +117,9 @@ pub struct View<Rend: ShellRenderer> {
     /// When the document next needs a frame though nothing it shows changes before
     /// then, as of its last frame (see `BaseDocument::wakes_at`).
     pub wakes_at: Option<Instant>,
+    /// Whether the renderer presented a frame since this was last cleared, as it says
+    /// through `ShellRenderer::on_present`.
+    presented: Rc<Cell<bool>>,
     pub is_visible: bool,
     pub safe_area_insets: PhysicalInsets<u32>,
 
@@ -254,6 +260,7 @@ impl<Rend: ShellRenderer> View<Rend> {
             waker: None,
             animation_timer: None,
             wakes_at: None,
+            presented: Rc::default(),
             keyboard_modifiers: Default::default(),
             incoming_drag: None,
             proxy: proxy.clone(),
@@ -364,8 +371,11 @@ impl<Rend: ShellRenderer> View<Rend> {
         // Redraws wait for the compositor to take the frame presented last, rather than the
         // renderer waiting for it inside a paint
         let window = self.window.clone();
-        self.renderer
-            .on_present(Box::new(move || window.pre_present_notify()));
+        let presented = self.presented.clone();
+        self.renderer.on_present(Box::new(move || {
+            window.pre_present_notify();
+            presented.set(true);
+        }));
 
         // Polled renderers finish their setup in `complete_resume`, which `redraw` calls.
         if self.renderer.is_pending() {
@@ -490,8 +500,9 @@ impl<Rend: ShellRenderer> View<Rend> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.refresh_safe_area();
 
+        let begun = Instant::now();
         let observer = timing::observer();
-        let start = observer.map(|_| Instant::now());
+        let start = observer.map(|_| begun);
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
 
@@ -524,6 +535,7 @@ impl<Rend: ShellRenderer> View<Rend> {
         }
 
         let painted = !is_blocked && is_visible;
+        self.presented.set(false);
         if painted {
             self.renderer.paint(PaintDoc {
                 doc: &mut inner,
@@ -550,10 +562,28 @@ impl<Rend: ShellRenderer> View<Rend> {
         }
 
         if painted && is_animating {
-            self.request_redraw();
+            if self.presented.get() {
+                // The window system holds the redraw until the frame presented is taken
+                self.request_redraw();
+            } else {
+                // No frame was presented, so nothing paces the next one but time: it is due a
+                // refresh after this one began
+                let next = begun + self.refresh_interval();
+                self.wakes_at = Some(self.wakes_at.map_or(next, |at| at.min(next)));
+            }
             // The animation asks for its next frame itself; nothing waits on it.
             self.frame_requested.set(None);
         }
+    }
+
+    /// How long the monitor shows each frame; 60 Hz on a window system that does not say.
+    fn refresh_interval(&self) -> Duration {
+        let millihertz = self
+            .window
+            .current_monitor()
+            .and_then(|monitor| monitor.current_video_mode())
+            .and_then(|mode| mode.refresh_rate_millihertz());
+        Duration::from_secs(1000) / millihertz.map_or(60_000, NonZeroU32::get)
     }
 
     pub fn pointer_coords(&self, position: PhysicalPosition<f64>) -> PointerCoords {

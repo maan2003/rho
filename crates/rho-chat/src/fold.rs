@@ -78,6 +78,42 @@ pub(crate) struct Joins {
     pub joined: Vec<MessageId>,
 }
 
+/// The threads a long history is read on: one a core, but one left for
+/// the window, which draws its first frames meanwhile. Asked once: the
+/// asking reads the process's CPU limits.
+pub(crate) fn cores() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1, |cores| cores.get().saturating_sub(1).max(1))
+    })
+}
+
+/// `make` of each run of `items`, in order, a run on each core: how much
+/// mail is read and claimed at once. A run is at least `least` long, as
+/// a thread is not worth starting for less; a single run is made here.
+pub(crate) fn on_cores<I: Sync, T: Send>(
+    items: &[I],
+    least: usize,
+    make: impl Fn(&[I]) -> T + Sync,
+) -> Vec<T> {
+    if items.len() <= least {
+        return vec![make(items)];
+    }
+    let run = items.len().div_ceil(cores()).max(least).max(1);
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = items
+            .chunks(run)
+            .map(|items| scope.spawn(|| make(items)))
+            .collect();
+        runs.into_iter()
+            .map(|run| {
+                run.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
 /// One host's forest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostChat {
@@ -374,20 +410,85 @@ impl HostChat {
     }
 
     fn refresh_text(&mut self, id: MessageId, changed: bool) {
-        let visible = self.messages.get(&id).filter(|mail| {
+        let Some(mail) = self.searchable(id) else {
+            self.text.remove(&id);
+            return;
+        };
+        if changed || !self.text.contains(&id) {
+            let (words, time) = (crate::reading::body(&mail.content), mail.version().1.0);
+            self.text.update(id, words, time);
+        }
+    }
+
+    /// `id`, when a search finds it: what shows to the user.
+    fn searchable(&self, id: MessageId) -> Option<&Message> {
+        self.messages.get(&id).filter(|mail| {
             mail.revision != Revision::Deleted
                 && !self.is_project(id)
                 && !self.agent_only(id)
                 && !self.agent_only(self.root_of(id))
-        });
-        match visible {
-            Some(mail) if changed || !self.text.contains(&id) => {
-                self.text
-                    .update(id, crate::reading::body(&mail.content), mail.version().1.0)
+        })
+    }
+
+    /// The words of every message a search finds, made on every core:
+    /// on a long history, much of reading it in.
+    fn text_of_all(&self) -> rho_places::TextIndex<MessageId> {
+        let ids: Vec<MessageId> = self.messages.keys().copied().collect();
+        on_cores(&ids, 1, |ids| {
+            let mut text = rho_places::TextIndex::default();
+            for &id in ids {
+                if let Some(mail) = self.searchable(id) {
+                    let words = crate::reading::body(&mail.content);
+                    text.update(id, words, mail.version().1.0);
+                }
             }
-            None => self.text.remove(&id),
-            _ => {}
+            text
+        })
+        .into_iter()
+        .collect()
+    }
+
+    /// What every thread's mail says of it and asks of the user
+    /// ([`Self::count_activity`] of every message), made on every core:
+    /// each counts the threads of its own share, so a thread's mail is
+    /// counted in the order it is posted, as the log folds it.
+    fn activity_of_all(&self) -> (HashMap<MessageId, Activity>, HashMap<MessageId, Asks>) {
+        let mail: Vec<&Message> = self.messages.values().collect();
+        let parts: Vec<(MessageId, Option<MessageId>, Part)> = on_cores(&mail, 1, |mail| {
+            mail.iter()
+                .map(|mail| (mail.id, mail.parent, Part::of(mail)))
+                .filter(|(.., part)| *part != Part::default())
+                .collect::<Vec<_>>()
+        })
+        .concat();
+        let shares: Vec<usize> = (0..cores()).collect();
+        let share_of = |thread: MessageId| thread.0.0 as usize % shares.len();
+        let counted = on_cores(&shares, 1, |share| {
+            let mut activity: HashMap<MessageId, Activity> = HashMap::new();
+            let mut asks: HashMap<MessageId, Asks> = HashMap::new();
+            for &(id, parent, part) in &parts {
+                if share_of(id) == share[0] {
+                    activity.entry(id).or_default().count(id, false, part, true);
+                }
+                if let Some(parent) = parent.filter(|parent| share_of(*parent) == share[0]) {
+                    activity
+                        .entry(parent)
+                        .or_default()
+                        .count(id, true, part, true);
+                    asks.entry(parent).or_default().count(id, part, true);
+                }
+            }
+            activity.retain(|_, activity| *activity != Activity::default());
+            asks.retain(|_, asks| *asks != Asks::default());
+            (activity, asks)
+        });
+        let mut activity = HashMap::with_capacity(counted.iter().map(|(a, _)| a.len()).sum());
+        let mut asks = HashMap::with_capacity(counted.iter().map(|(_, a)| a.len()).sum());
+        for (counted_activity, counted_asks) in counted {
+            activity.extend(counted_activity);
+            asks.extend(counted_asks);
         }
+        (activity, asks)
     }
 
     /// The newest record that changed `id`, anything under it, or where
@@ -435,13 +536,13 @@ impl HostChat {
     /// made from them, so it is the forest the log they came from folds to.
     pub(crate) fn from_heads(
         head: ChatSeq,
-        mail: impl IntoIterator<Item = Message>,
+        mail: impl IntoIterator<Item = (MessageId, Message)>,
         facts: impl IntoIterator<Item = (MessageId, Facts)>,
         joins: impl IntoIterator<Item = (AgentId, Joins)>,
     ) -> Self {
         let mut chat = HostChat {
             head,
-            messages: mail.into_iter().map(|mail| (mail.id, mail)).collect(),
+            messages: mail.into_iter().collect(),
             ..HostChat::default()
         };
         // In order of their ids, which is the order each parent keeps.
@@ -476,13 +577,11 @@ impl HostChat {
             chat.first_joined.insert(agent, first);
             chat.joins.insert(agent, joined);
         }
+        chat.text = chat.text_of_all();
+        (chat.activity, chat.asks) = chat.activity_of_all();
         let ids: Vec<MessageId> = chat.messages.keys().copied().collect();
-        for id in ids {
-            chat.refresh_text(id, false);
-            chat.count_activity(id, true);
-            chat.touched.insert(id, head);
-            chat.by_touch.insert((head, id));
-        }
+        chat.touched = ids.iter().map(|&id| (id, head)).collect();
+        chat.by_touch = ids.iter().map(|&id| (head, id)).collect();
         chat
     }
 

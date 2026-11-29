@@ -16,13 +16,14 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, current_scope_id};
 use dioxus_native::prelude::*;
+use futures::StreamExt as _;
 use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
-use rho_agent_types::ThreadWork;
 use rho_dealer::Card;
 use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
 use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Scoring};
@@ -539,14 +540,11 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     }
     kept.warming.through();
     // A visited place stays reachable by name, whether or not its system
-    // lists it: a transcript, a terminal or a sent idea; so does a place a
-    // card waits in. The frame lists them after the systems.
+    // lists it: a transcript, a terminal or a sent idea. The frame lists
+    // them after the systems; the deal lists the places cards wait in.
     let own = systems.len();
     let desk = Address::new(DESK, "");
     let recent = frame.recent();
-    let dealt = frame.published::<Dealt>();
-    let hand = dealt.as_ref().map(|Dealt(hand)| hand.peek());
-    let cards: &[Card] = hand.as_ref().map_or(&[], |hand| &hand.cards);
     let mut more = vec![named(
         desk.clone(),
         frame.title(&desk).unwrap_or_else(|| DESK.to_owned()),
@@ -561,16 +559,8 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
             more.push(named(address.clone(), title, String::new()));
         }
     }
-    for card in cards {
-        if !listing.lists(card.address(), own) && known.insert(card.address()) {
-            more.push(named(
-                card.address().clone(),
-                card.title().to_owned(),
-                card.context().to_owned(),
-            ));
-        }
-    }
     listing.list(own, Finds::Every(more.into_iter().map(Rc::new).collect()));
+    kept.deal(frame, &mut listing, usize::MAX);
 
     let mut said: HashMap<Address, Said> = HashMap::new();
     said.entry(desk).or_default().key = Some("tab");
@@ -585,7 +575,7 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         let attention = frame.attention();
         let marks = &attention.peek().marks;
         let mut minded = kept.minded.borrow_mut();
-        minded.follow(marks);
+        minded.follow(marks, usize::MAX);
         let now = Timestamp::now();
         for address in &minded.muted {
             said.entry(address.clone()).or_default().muted = true;
@@ -604,16 +594,10 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
         .collect();
     if !away_hosts.is_empty() {
-        for place in listing.places() {
-            let working = place.found.thread.as_ref().and_then(|thread| thread.work)
-                == Some(ThreadWork::Working);
-            if let Some(host) = working
-                .then(|| {
-                    frame
-                        .system_of(&place.found.address)?
-                        .host(&place.found.address)
-                })
-                .flatten()
+        for place in listing.working() {
+            if let Some(host) = frame
+                .system_of(&place.found.address)
+                .and_then(|system| system.host(&place.found.address))
                 .and_then(|host| away_hosts.iter().find(|view| view.id == host))
             {
                 said.entry(place.found.address.clone()).or_default().away =
@@ -622,7 +606,7 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
         }
     }
     listing.desk = here.is_some_and(|here| here.kind() == DESK);
-    listing.say(said, cards);
+    listing.say(said);
     drop(listing);
     kept.listing.clone()
 }
@@ -640,24 +624,94 @@ pub(crate) struct Kept {
     listing: Rc<RefCell<Listing>>,
     minded: RefCell<Minded>,
     warming: Warming,
+    /// How many times the hand moved ([`follow_the_deal`]).
+    hand: Arc<AtomicU64>,
+    /// The hand the listing's deal is of.
+    dealt: Cell<Option<Deal>>,
 }
 
-/// The listing taken in while the window is idle, a slice at a time: once
+/// How far the listing dealt the hand as it was when it moved the n-th
+/// time.
+#[derive(Clone, Copy, PartialEq)]
+enum Deal {
+    Dealing(u64),
+    Dealt(u64),
+}
+
+impl Kept {
+    /// Deals the hand as it is now, `left` cards at most, unless the
+    /// listing dealt it already, and says whether cards are left.
+    fn deal(&self, frame: Frame, listing: &mut Listing, left: usize) -> bool {
+        let hand = self.hand.load(Ordering::Relaxed);
+        match self.dealt.get() {
+            Some(Deal::Dealt(dealt)) if dealt == hand => return false,
+            Some(Deal::Dealing(dealing)) if dealing == hand => {}
+            _ => listing.deal_anew(),
+        }
+        let dealt = frame.published::<Dealt>();
+        let held = dealt.as_ref().map(|Dealt(hand)| hand.peek());
+        let cards: &[Card] = held.as_ref().map_or(&[], |hand| &hand.cards);
+        // The deal lists its places after the frame's own.
+        let more = listing.deal(cards, left, frame.systems().len() + 1);
+        self.dealt.set(Some(match more {
+            true => Deal::Dealing(hand),
+            false => Deal::Dealt(hand),
+        }));
+        more
+    }
+}
+
+/// Follows the hand: each time it moves, the count in [`Kept`] moves at
+/// once, so that an open in the same tick deals it, and the listing deals
+/// it again while the window is idle, so that `Places` finds it dealt.
+pub(crate) fn follow_the_deal(frame: Frame) {
+    let Some(Dealt(hand)) = frame.published::<Dealt>() else {
+        return;
+    };
+    let count = frame.kept_places().hand.clone();
+    let (tell, mut moved) = futures::channel::mpsc::unbounded();
+    let watch = ReactiveContext::new_with_callback(
+        move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            let _ = tell.unbounded_send(());
+        },
+        current_scope_id(),
+        std::panic::Location::caller(),
+    );
+    // The watch stays subscribed: a write keeps its subscribers.
+    watch.run_in(|| {
+        hand.read();
+    });
+    spawn(async move {
+        let _watch = watch;
+        while moved.next().await.is_some() {
+            frame.warm_from(Warm::Dealing);
+        }
+    });
+}
+
+/// The listing taken in while the window is idle, a slice at a time:
 /// through every system, each asked until it has no more to hand on, then
-/// the deal, which tells the rows the cards wait in.
+/// the deal, which tells the rows the cards wait in, then what the user
+/// muted and snoozed. What moved says where it starts: a system that
+/// moved, at the systems; the hand, at the deal.
 #[derive(Default)]
 struct Warming {
     /// Where warming is; none while it is not under way.
     at: Cell<Option<Warm>>,
-    /// Asked to warm again while warming: once through, through again.
-    again: Cell<bool>,
+    /// Asked to warm again while warming: once through, again from the
+    /// earliest step asked for.
+    again: Cell<Option<Warm>>,
 }
 
-#[derive(Clone, Copy)]
+/// The steps of warming, in their order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Warm {
     /// Asking the system at this index.
     Asking(usize),
     Dealing,
+    /// Reading what the user muted and snoozed.
+    Minding,
     /// All is through: warming ends at its next slice, or begins again.
     Through,
 }
@@ -668,7 +722,7 @@ impl Warming {
     fn through(&self) {
         if self.at.get().is_some() {
             self.at.set(Some(Warm::Through));
-            self.again.set(false);
+            self.again.set(None);
         }
     }
 }
@@ -684,12 +738,18 @@ impl Frame {
     /// so when it has much to hand on, such as every thread once the mail
     /// is read ([`Finds::Part`]).
     pub fn places_moved(&self) {
+        self.warm_from(Warm::Asking(0));
+    }
+
+    /// Warms from `step`, now or once what is under way is through.
+    fn warm_from(&self, step: Warm) {
         let warming = &self.kept_places().warming;
         if warming.at.get().is_some() {
-            warming.again.set(true);
+            let again = warming.again.get().map_or(step, |again| again.min(step));
+            warming.again.set(Some(again));
             return;
         }
-        warming.at.set(Some(Warm::Asking(0)));
+        warming.at.set(Some(step));
         let frame = *self;
         spawn(async move {
             while warm(frame) {
@@ -714,21 +774,23 @@ fn warm(frame: Frame) -> bool {
     let started = Instant::now();
     let systems = frame.systems();
     let mut listing = kept.listing.borrow_mut();
-    let dealt = frame.published::<Dealt>();
     while let Some(at) = warming.at.get() {
         let next = match at {
-            Warm::Through if warming.again.take() => Some(Warm::Asking(0)),
-            Warm::Through => None,
+            Warm::Through => warming.again.take(),
             _ if started.elapsed() >= SLICE => return true,
             Warm::Asking(from) => Some(match systems.get(from) {
                 Some(system) if take(&mut listing, from, system.find()) => at,
                 Some(_) => Warm::Asking(from + 1),
                 None => Warm::Dealing,
             }),
-            Warm::Dealing => {
-                let hand = dealt.as_ref().map(|Dealt(hand)| hand.peek());
-                let cards: &[Card] = hand.as_ref().map_or(&[], |hand| &hand.cards);
-                Some(match listing.deal(cards, DEALT) {
+            Warm::Dealing => Some(match kept.deal(frame, &mut listing, DEALT) {
+                true => at,
+                false => Warm::Minding,
+            }),
+            Warm::Minding => {
+                let attention = frame.attention();
+                let marks = &attention.peek().marks;
+                Some(match kept.minded.borrow_mut().follow(marks, MINDED) {
                     true => at,
                     false => Warm::Through,
                 })
@@ -742,35 +804,53 @@ fn warm(frame: Frame) -> bool {
 /// How many cards one piece of the deal tells, a few microseconds each.
 const DEALT: usize = 32;
 
+/// How many nodes one piece reads of what the user muted and snoozed,
+/// under a microsecond each.
+const MINDED: usize = 256;
+
 /// The places the user muted or snoozed, followed through the marks as
 /// they move.
 #[derive(Default)]
 struct Minded {
-    /// Where the marks stood when these were read; none before the first.
+    /// Where the marks stood when these were read, or began to be read
+    /// anew; none before the first.
     revision: Option<MarksRevision>,
+    /// While every node is read anew a piece at a time: those not read
+    /// yet, as the marks held them when it began.
+    unread: Vec<Address>,
     muted: HashSet<Address>,
     /// Until when each is snoozed.
     snoozed: HashMap<Address, Timestamp>,
 }
 
 impl Minded {
-    /// Reads again what the user said of the nodes that moved since.
-    fn follow(&mut self, marks: &Marks) {
+    /// Reads again what the user said of the nodes that moved since, or of
+    /// every node when the marks cannot say which moved: `left` nodes at
+    /// most of those, and says whether some are left.
+    fn follow(&mut self, marks: &Marks, left: usize) -> bool {
         match self.revision.map(|revision| marks.moved_since(revision)) {
-            Some(Moved::Nodes(nodes)) => {
+            Some(Moved::Nodes(nodes)) if self.unread.is_empty() => {
                 for node in nodes {
                     self.read(node, marks.get(node));
                 }
+                self.revision = Some(marks.revision());
+                return false;
             }
+            Some(Moved::Nodes(_)) => {}
             Some(Moved::Everything) | None => {
                 self.muted.clear();
                 self.snoozed.clear();
-                for (node, held) in marks.nodes() {
-                    self.read(node, held);
-                }
+                self.unread = marks.nodes().map(|(node, _)| node.clone()).collect();
+                self.revision = Some(marks.revision());
             }
         }
-        self.revision = Some(marks.revision());
+        let read = self.unread.len().saturating_sub(left);
+        for node in self.unread.split_off(read) {
+            self.read(&node, marks.get(&node));
+        }
+        // Once every node is read, those that moved meanwhile are read
+        // again.
+        !self.unread.is_empty() || self.follow(marks, left)
     }
 
     fn read(&mut self, node: &Address, held: &NodeMarks) {

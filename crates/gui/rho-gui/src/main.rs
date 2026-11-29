@@ -110,9 +110,20 @@ thread_local! {
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
     static FONTS: RefCell<Option<rho_gui_editor::Fonts>> = const { RefCell::new(None) };
+    /// The mail copy, being read since the database opened; set and taken
+    /// as [`START`] is, by [`chat`].
+    static MAIL: RefCell<Option<rho_gui_chat::Reading>> = const { RefCell::new(None) };
     /// The links clicked in the window ([`links`]); set and taken as
     /// [`START`] is.
     static CLICKS: RefCell<Option<mpsc::UnboundedReceiver<String>>> = const { RefCell::new(None) };
+}
+
+/// Chat, with the mail `main` began reading.
+fn chat(frame: Frame) -> std::rc::Rc<dyn System> {
+    let reading = MAIL
+        .with(|slot| slot.borrow_mut().take())
+        .expect("main reads the mail before the window makes its systems, once");
+    rho_gui_chat::make(frame, reading)
 }
 
 /// The desk, with the chime this device sounds, telling the performance
@@ -177,6 +188,8 @@ fn run() -> Result<()> {
     // everything that keeps a cache is handed it now. A second rho stops
     // at the door rather than running on with none of its own state.
     let db = rho_db::client::open_shared(&state_dir).context("open the client database")?;
+    let mail = rho_gui_chat::read(db.clone());
+    MAIL.with(|slot| *slot.borrow_mut() = Some(mail));
     if let Err(error) = rho_journal::init(db.clone()) {
         tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
     }
@@ -194,6 +207,10 @@ fn run() -> Result<()> {
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
+    // SVG text's fonts are loaded once, scanning the system's fonts twice
+    // (fontdb's, then fontique's names for the generic families): loaded
+    // here, the first SVG laid out does not wait on them.
+    runtime.spawn_blocking(blitz_dom::util::load_svg_fonts);
     let (quit, quitting) = oneshot::channel();
     runtime.spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
@@ -229,7 +246,7 @@ fn run() -> Result<()> {
             db: db.clone(),
             runtime: runtime.handle().clone(),
             systems: vec![
-                rho_gui_chat::make,
+                chat,
                 desk,
                 rho_gui_raw::make,
                 rho_gui_agents::make,

@@ -30,7 +30,7 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved};
 use rho_rpc::protocol::Answer;
 
-use crate::cache::{Cache, IdeaDraft};
+use crate::cache::{Cache, IdeaDraft, Writes};
 use crate::fold::HostChat;
 use crate::names::ProjectNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingState};
@@ -156,25 +156,89 @@ pub fn idea_title(text: &str) -> String {
         .to_owned()
 }
 
-/// The mail on disk, not yet read.
+/// The threads a core makes claims for at the least: a thread is not
+/// worth starting for fewer, a few microseconds each.
+const CLAIMS_RUN: usize = 256;
+
+/// The mail on disk, not yet read, and what the sessions say meanwhile.
 pub struct Unread {
     db: rho_db::RhoDb,
     /// Each host, and how far the copy read its log.
     hosts: Vec<(EndpointId, ChatSeq)>,
+    cursors: Cursors,
+    incoming: UnboundedReceiver<MailEvent>,
 }
 
-/// Every host's mail, read.
-pub struct Logs(HashMap<EndpointId, HostChat>);
+/// Every host's mail, read, with what the sessions sent while it was.
+pub struct Logs {
+    chats: HashMap<EndpointId, HostChat>,
+    /// What the folds wrote, for the copy.
+    writes: Writes,
+    /// What the sessions said besides their records, in order, for the
+    /// mailbox to hear.
+    heard: Vec<MailEvent>,
+    incoming: UnboundedReceiver<MailEvent>,
+}
 
 impl Unread {
     /// Reads every host's mail: the slow part of opening, for any thread.
-    pub fn read(self) -> Logs {
-        let mut logs = crate::cache::chat7_read(&self.db).unwrap_or_default();
+    /// A host's catch-up arrives meanwhile, page after page, and waits for
+    /// it; it is folded here too, so the window starts with the mail as
+    /// the host has it and folds none of that backlog itself.
+    pub fn read(mut self) -> Logs {
+        let mut chats = crate::cache::chat7_read(&self.db).unwrap_or_default();
         for (endpoint, head) in self.hosts {
-            logs.entry(endpoint)
+            chats
+                .entry(endpoint)
                 .or_insert_with(|| crate::cache::read_mail(&self.db, endpoint, head));
         }
-        Logs(logs)
+        let mut writes = Writes::default();
+        let mut heard = Vec::new();
+        // Whose log each session carries: its hello comes first.
+        let mut endpoints = HashMap::new();
+        while let Ok(event) = self.incoming.try_recv() {
+            match event {
+                MailEvent::Hello {
+                    host,
+                    endpoint,
+                    head,
+                    fresh,
+                    runtimes,
+                } => {
+                    endpoints.insert(host, endpoint);
+                    if fresh {
+                        writes.reset(endpoint);
+                        chats.insert(endpoint, HostChat::default());
+                    }
+                    // The copy it did not hold is dropped already.
+                    heard.push(MailEvent::Hello {
+                        host,
+                        endpoint,
+                        head,
+                        fresh: false,
+                        runtimes,
+                    });
+                }
+                MailEvent::Records { host, records } => match endpoints.get(&host) {
+                    // Nothing is sent before the mailbox hears the hello, so
+                    // no reply waits on these records.
+                    Some(&endpoint) => {
+                        writes.fold(endpoint, chats.entry(endpoint).or_default(), &records);
+                        if let Some(last) = records.last() {
+                            self.cursors.advance(endpoint, last.seq);
+                        }
+                    }
+                    None => heard.push(MailEvent::Records { host, records }),
+                },
+                event => heard.push(event),
+            }
+        }
+        Logs {
+            chats,
+            writes,
+            heard,
+            incoming: self.incoming,
+        }
     }
 }
 
@@ -190,8 +254,9 @@ impl Mailbox {
     /// host's session reports to: each of its events goes to
     /// [`Self::heard`].
     pub fn open(db: rho_db::RhoDb) -> std::io::Result<(Self, UnboundedReceiver<MailEvent>)> {
-        let (mut mailbox, unread, incoming) = Self::start(db)?;
-        mailbox.read_in(unread.read());
+        let (mut mailbox, unread) = Self::start(db)?;
+        // No host is attached yet, so no session said anything.
+        let (incoming, _) = mailbox.read_in(unread.read());
         Ok((mailbox, incoming))
     }
 
@@ -199,27 +264,27 @@ impl Mailbox {
     /// the logs are folded, which takes seconds on a long history. The
     /// mailbox starts with the cursors, drafts and outbox, so hosts can
     /// attach with their streams at once; [`Unread::read`] folds the logs
-    /// on any thread, and [`Self::read_in`] hands them in. Until then it
-    /// holds no thread, and the caller keeps the session's events (they
-    /// wait in the receiver) for after.
-    pub fn start(
-        db: rho_db::RhoDb,
-    ) -> std::io::Result<(Self, Unread, UnboundedReceiver<MailEvent>)> {
+    /// and what the sessions sent meanwhile on any thread, and
+    /// [`Self::read_in`] hands them in. Until then it holds no thread.
+    pub fn start(db: rho_db::RhoDb) -> std::io::Result<(Self, Unread)> {
         let cache = Cache::open_on(db.clone())?;
         let loaded = cache.load();
+        let cursors = Cursors::new(loaded.cursors.clone());
+        let (events, incoming) = unbounded();
         let unread = Unread {
             db,
-            hosts: loaded.cursors.clone(),
+            hosts: loaded.cursors,
+            cursors: cursors.clone(),
+            incoming,
         };
         let drafts = loaded
             .drafts
             .into_iter()
             .map(|(endpoint, parent, text)| ((endpoint, parent), text))
             .collect();
-        let (events, incoming) = unbounded();
         let mailbox = Self {
             cache,
-            cursors: Cursors::new(loaded.cursors),
+            cursors,
             logs: HashMap::new(),
             hosts: HashMap::new(),
             outbox: Outbox::load(Vec::new()),
@@ -232,17 +297,28 @@ impl Mailbox {
             claimed: RefCell::default(),
             names: RefCell::default(),
         };
-        Ok((mailbox, unread, incoming))
+        Ok((mailbox, unread))
     }
 
     /// Takes the logs [`Unread::read`] folded, and the replies the outbox
-    /// kept, which name the messages they answer as those logs do.
-    pub fn read_in(&mut self, Logs(logs): Logs) {
+    /// kept, which name the messages they answer as those logs do; then
+    /// hears what else the sessions said meanwhile. Gives back the
+    /// receiver every session reports to from now on, for
+    /// [`Self::heard`], and the posts to deliver.
+    pub fn read_in(
+        &mut self,
+        Logs {
+            chats,
+            writes,
+            heard,
+            incoming,
+        }: Logs,
+    ) -> (UnboundedReceiver<MailEvent>, Vec<Delivery>) {
         let Some(unsent) = self.unsent.take() else {
-            debug_assert!(false, "the logs were read in twice");
-            return;
+            unreachable!("the logs are read in once: they come from the one `Unread`");
         };
-        self.logs = logs;
+        self.cache.write(writes);
+        self.logs = chats;
         let logs = &self.logs;
         self.outbox = Outbox::load(
             unsent
@@ -257,6 +333,11 @@ impl Mailbox {
                 })
                 .collect(),
         );
+        let deliveries = heard
+            .into_iter()
+            .filter_map(|event| self.heard(event))
+            .collect();
+        (incoming, deliveries)
     }
 
     /// Whether the logs are in ([`Self::read_in`]).
@@ -683,27 +764,29 @@ impl Mailbox {
                 }
             }
             dirty.extend(under);
-            for thread in dirty {
-                let claim = cards::is_head(chat, thread)
-                    .then(|| {
-                        let id = ThreadId {
-                            host: *endpoint,
-                            message: thread,
-                        };
-                        let address = id.address();
-                        let facts = marks.get(&address).facts();
-                        let mut claim = cards::thread_claim(
-                            chat,
-                            thread,
-                            address,
-                            facts,
-                            kept.replied.get(&thread).copied(),
-                            None,
-                        )?;
-                        claim.context = kept.roots[&chat.root_of(thread)].0.clone();
-                        Some(claim)
-                    })
-                    .flatten();
+            let (replied, roots) = (&kept.replied, &kept.roots);
+            let claim = |thread: MessageId| {
+                if !cards::is_head(chat, thread) {
+                    return None;
+                }
+                let address = ThreadId {
+                    host: *endpoint,
+                    message: thread,
+                }
+                .address();
+                let facts = marks.get(&address).facts();
+                let replied = replied.get(&thread).copied();
+                let mut claim = cards::thread_claim(chat, thread, address, facts, replied, None)?;
+                claim.context = roots[&chat.root_of(thread)].0.clone();
+                Some(claim)
+            };
+            // Every thread, on the first call: on a long history, more
+            // than a frame's worth.
+            let made = crate::fold::on_cores(&dirty, CLAIMS_RUN, |threads| {
+                let made: Vec<_> = threads.iter().map(|&thread| claim(thread)).collect();
+                made
+            });
+            for (thread, claim) in dirty.into_iter().zip(made.into_iter().flatten()) {
                 match claim {
                     Some(claim) => kept.threads.insert(thread, Rc::new(claim)),
                     None => kept.threads.remove(&thread),
@@ -1603,13 +1686,14 @@ mod tests {
             mailbox.cache.flush();
         }
         let db = rho_db::client::open(dir.path()).unwrap();
-        let (mut mailbox, unread, _events) = Mailbox::start(db).unwrap();
+        let (mut mailbox, unread) = Mailbox::start(db).unwrap();
         assert!(!mailbox.is_read());
         assert_eq!(mailbox.draft(THREAD), "half written");
         assert!(mailbox.chat(ENDPOINT).is_none(), "no log before it is read");
         assert!(local(&mailbox).is_empty());
         let logs = std::thread::spawn(move || unread.read()).join().unwrap();
-        mailbox.read_in(logs);
+        let (_events, deliveries) = mailbox.read_in(logs);
+        assert!(deliveries.is_empty(), "no host said hello");
         assert!(mailbox.is_read());
         assert_eq!(
             mailbox
@@ -1621,6 +1705,146 @@ mod tests {
             local(&mailbox),
             [("kept".to_owned(), OutgoingState::Queued)]
         );
+    }
+
+    /// A host's catch-up that arrives while the logs are read is folded
+    /// with them, off the window: the mailbox starts with the mail as the
+    /// host has it, the copy and the cursor hold it, the hello is heard
+    /// (the kept reply goes), and what comes after waits for the window.
+    #[test]
+    fn a_catch_up_sent_while_the_logs_are_read_is_folded_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut mailbox = attached(dir.path());
+            mailbox.reply(THREAD, "kept".into(), None);
+            mailbox.cache.flush();
+        }
+        let start = || {
+            let db = rho_db::client::open(dir.path()).unwrap();
+            let (mut mailbox, unread) = Mailbox::start(db).unwrap();
+            mailbox.streams(HOST, "lab", None, &Link::detached());
+            (mailbox, unread)
+        };
+        let hello = |fresh| MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(9),
+            fresh,
+            runtimes: RuntimeCatalogue::host(),
+        };
+        let text = |mailbox: &Mailbox, seq| {
+            mailbox
+                .chat(ENDPOINT)
+                .and_then(|chat| chat.message(MessageId(ChatSeq(seq))))
+                .map(|mail| mail.text())
+        };
+
+        let (mut mailbox, unread) = start();
+        let send = |event| mailbox.events.unbounded_send(event).unwrap();
+        send(hello(false));
+        send(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(8, Some(2), Address::User, "caught up")],
+        });
+        send(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(9, Some(2), Address::User, "and more")],
+        });
+        let logs = std::thread::spawn(move || unread.read()).join().unwrap();
+        mailbox
+            .events
+            .unbounded_send(MailEvent::Closed { host: HOST })
+            .unwrap();
+        let (mut events, deliveries) = mailbox.read_in(logs);
+        assert_eq!(
+            deliveries.len(),
+            1,
+            "the hello was heard: the kept reply goes"
+        );
+        assert_eq!(
+            text(&mailbox, 2).as_deref(),
+            Some("a thread"),
+            "from the copy"
+        );
+        assert_eq!(text(&mailbox, 9).as_deref(), Some("and more"));
+        assert_eq!(mailbox.cursors.get(ENDPOINT), ChatSeq(9));
+        assert!(
+            matches!(events.try_recv(), Ok(MailEvent::Closed { .. })),
+            "what came after is the window's"
+        );
+        mailbox.cache.flush();
+        drop((mailbox, events));
+
+        // The copy holds the catch-up; a hello that drops the copy drops
+        // what the copy held, and the records after it are the log.
+        let (mut mailbox, unread) = start();
+        let send = |event| mailbox.events.unbounded_send(event).unwrap();
+        send(hello(true));
+        send(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(1, None, Address::User, "another log")],
+        });
+        let logs = std::thread::spawn(move || unread.read()).join().unwrap();
+        mailbox.read_in(logs);
+        assert_eq!(text(&mailbox, 1).as_deref(), Some("another log"));
+        assert_eq!(text(&mailbox, 9), None, "the dropped copy");
+        mailbox.cache.flush();
+        drop(mailbox);
+        let (mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
+        assert_eq!(text(&mailbox, 1).as_deref(), Some("another log"));
+        assert_eq!(text(&mailbox, 9), None);
+    }
+
+    /// A first call on a long history makes its threads' claims on
+    /// several cores: each thread's claim is the one it makes afresh, its
+    /// own marks read, whichever core made it.
+    #[test]
+    fn a_long_history_is_claimed_on_every_core_as_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let threads = 3 * CLAIMS_RUN as u64;
+        let records = (0..threads)
+            .flat_map(|n| {
+                let thread = 10 + 2 * n;
+                [
+                    posted(thread, Some(1), Address::User, &format!("thread {n}")),
+                    posted(thread + 1, Some(thread), Address::Agent(agent), "may I?"),
+                ]
+            })
+            .collect();
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records,
+        });
+        // Every third thread is done, so the claims differ thread by thread.
+        let mut marks = Marks::default();
+        for claim in claimed_afresh(&mailbox, &Marks::default())
+            .into_iter()
+            .step_by(3)
+        {
+            let at = marks.next_at(&jiff::Zoned::now());
+            marks.apply([rho_dealer::facts::Entry {
+                device: rho_dealer::facts::Device([0; 16]),
+                at,
+                fact: rho_dealer::facts::Fact::Settled {
+                    node: claim.address,
+                    seen: claim.seen,
+                },
+            }]);
+        }
+        let claims = mailbox.claims(&marks);
+        let afresh: Vec<Rc<Claim>> = claimed_afresh(&mailbox, &marks)
+            .into_iter()
+            .map(Rc::new)
+            .collect();
+        assert_eq!(
+            claims.len(),
+            2 * CLAIMS_RUN,
+            "a claim for each thread not done"
+        );
+        assert_eq!(claims, afresh);
     }
 
     /// An agent's ask in the thread is a claim; the user's reply, still

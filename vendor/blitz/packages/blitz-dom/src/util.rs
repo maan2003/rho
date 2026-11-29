@@ -51,6 +51,15 @@ pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 
+/// Loads the system fonts SVG text is drawn in. Otherwise the first SVG
+/// parsed loads them, on the thread that parses it, which for an SVG in the
+/// document is the one that lays it out: a window calls this on a thread of
+/// its own as it starts.
+#[cfg(feature = "svg")]
+pub fn load_svg_fonts() {
+    LazyLock::force(&FONT_DB);
+}
+
 /// fontdb names Microsoft's fonts for the generic families (Times New Roman,
 /// Arial, ...), which most systems lack. usvg then draws no text set in a
 /// generic family, nor any whose family is missing, which falls back to
