@@ -148,6 +148,9 @@ pub struct CodeEditor {
     pub(crate) caret_shape: CaretShape,
     /// Whether the caret is in the visible half of its blink cycle
     pub(crate) caret_visible: bool,
+    /// The caret was to be brought into view before the editor had a size:
+    /// the first paint with one does it.
+    pub(crate) reveal_caret: bool,
 }
 
 impl CodeEditor {
@@ -172,6 +175,7 @@ impl CodeEditor {
             caret_blink: Some(DEFAULT_CARET_BLINK),
             caret_shape: CaretShape::Bar,
             caret_visible: true,
+            reveal_caret: false,
         }
     }
 
@@ -507,6 +511,13 @@ impl CodeEditor {
     }
 
     fn scroll_to_offset(&mut self, cx: &mut TextContext, offset: usize) {
+        // Without a size nothing is in view, and any scroll would be a
+        // guess: the caret is brought into view once there is one.
+        if self.size.is_zero_area() {
+            self.reveal_caret = true;
+            return;
+        }
+        self.reveal_caret = false;
         let lh = self.metrics.line_height;
         let Point { x, y: top } = self.offset_point(cx, offset);
         if top < self.scroll.y {
@@ -525,7 +536,7 @@ impl CodeEditor {
         self.clamp_scroll();
     }
 
-    fn scroll_to_caret(&mut self, cx: &mut TextContext) {
+    pub(crate) fn scroll_to_caret(&mut self, cx: &mut TextContext) {
         self.scroll_to_offset(cx, self.caret());
     }
 
