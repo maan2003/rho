@@ -622,7 +622,6 @@ fn here_commands(
                 model,
                 &rho_chat::work::Target::One(agent),
                 Ask::Agent,
-                None,
                 steer::reached(model, rewind),
             )
         })

@@ -23,19 +23,19 @@ use crate::steer::{self, Ask, Then, answered};
 pub static OPEN_TERMINAL: Spelling = Spelling {
     name: "open terminal",
     aliases: &[("terminal", 9), ("term", 8), ("console", 5)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 pub static NEW_TERMINAL: Spelling = Spelling {
     name: "new terminal",
     aliases: &[("another terminal", 8), ("start terminal", 7)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 pub static OPEN_DESKTOP: Spelling = Spelling {
     name: "open desktop",
     aliases: &[("desktop", 9), ("screen", 6), ("browser window", 4)],
-    argument: Some("workset"),
+    argument: None,
 };
 
 /// `open terminal`, `new terminal` and `open desktop`, on the workset in
@@ -48,8 +48,8 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     });
     let command = |spelling: &'static Spelling, then: Then| {
         let here = here.clone();
-        Command::new(spelling, move |frame, _, named| {
-            steer::choose(frame, model, &here.work, Ask::Workset, named, then.clone())
+        Command::new(spelling, move |frame, _, _| {
+            steer::choose(frame, model, &here.work, Ask::Workset, then.clone())
         })
         .target(row.clone())
     };
