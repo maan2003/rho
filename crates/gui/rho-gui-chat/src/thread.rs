@@ -71,6 +71,13 @@ const STRIP_FROM: f64 = 20.0 * 24.0;
 /// columns. Off until rho's look takes it.
 const STRIP: bool = false;
 
+/// How many of a thread's newest messages it opens with: more than a
+/// window holds.
+const FIRST_MOUNTED: usize = 24;
+
+/// How many more messages each frame after the first mounts.
+const MOUNT_CHUNK: usize = 48;
+
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
 const SLOW_SEND: Duration = Duration::from_secs(2);
@@ -376,6 +383,43 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         _ => false,
     };
+    // How many of the newest messages are in the page. A long thread
+    // opened fresh mounts a window's worth and the rest a chunk a frame
+    // after, so opening it does not lay out the whole mail at once; one
+    // opened to land somewhere, or to be read where it was left, mounts
+    // them all, since the point goes among them.
+    let mut mounted = use_signal(move || {
+        let left = frame
+            .published::<Lefts>()
+            .is_some_and(|lefts| lefts.0.peek().contains_key(&id));
+        match here.at.peek().is_some() || left {
+            true => usize::MAX,
+            false => FIRST_MOUNTED,
+        }
+    });
+    use_effect(move || {
+        let count = opened
+            .read()
+            .as_ref()
+            .map_or(0, |(_, shown, _)| shown.len());
+        let now = mounted();
+        if now >= count {
+            return;
+        }
+        // Made on the runtime: a tokio timer needs one to exist. It most
+        // often fires after this frame is drawn, the window's thread being
+        // busy drawing it.
+        let frame_drawn = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await });
+        spawn(async move {
+            let _ = frame_drawn.await;
+            let next = now.saturating_add(MOUNT_CHUNK);
+            if *mounted.peek() < next {
+                mounted.set(next);
+            }
+        });
+    });
     // Opened for a private reply under one of its messages (from
     // `Notes`), or a line `Places` found in one: the point lands on that
     // message. A line found in the draft opens the thread as it was.
@@ -401,6 +445,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .iter()
             .find(|shown| shown.id.is_some_and(|id| id.address() == address))
         {
+            // The reader's act runs after the render mounting the rest has
+            // registered its regions, and waits until the newest is laid
+            // out: it relies on that order.
+            mounted.set(usize::MAX);
             reader.to(shown.key.clone());
         }
     });
@@ -465,6 +513,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if let Some((seen, left)) = left()
                     && seen == through
                 {
+                    mounted.set(usize::MAX);
                     reader.back(left);
                 }
             }
@@ -474,6 +523,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
+                    mounted.set(usize::MAX);
                     reader.back(left);
                 }
             }
@@ -706,6 +756,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
     });
 
+    // A tap on a reply writes in it. One callback for every message, so a
+    // message whose words did not change is not drawn again.
+    let edit = use_callback(move |(message, note): (ThreadId, NoteId)| {
+        if let Some(typing) = typed_notes {
+            tail.open(frame, typing, mode, message, Some(note));
+        }
+    });
     let opened = opened.read();
     let Some((name, shown, _)) = opened.as_ref() else {
         let words = if mailbox.read().is_read() {
@@ -804,7 +861,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     // thread, such as a push to approve, first.
                     Insets { address: address.clone() }
                     div { class: "messages",
-                        for (index, message) in shown.iter().enumerate().rev() {
+                        for (index, message) in shown.iter().enumerate().rev().take(mounted()) {
                             MessageView {
                                 key: "{message.key}",
                                 shown: message.clone(),
@@ -814,12 +871,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 earlier_at: !typing
                                     && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
-                                // A tap on a reply writes in it.
-                                edit: move |(message, note)| {
-                                    if let Some(typing) = typed_notes {
-                                        tail.open(frame, typing, mode, message, Some(note));
-                                    }
-                                },
+                                edit,
                             }
                         }
                     }
