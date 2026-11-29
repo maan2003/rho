@@ -12,6 +12,7 @@
 //! [`Mailbox::claims`]; what came of what the user sent, for the window
 //! to say, is [`Mailbox::take_said`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,8 +20,8 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{
-    ContentPart, EndpointId, MessageId, ProjectConfig, ProjectId, ProjectMode, RuntimeCatalogue,
-    RuntimeLabel, UnixMs,
+    ChatSeq, ContentPart, EndpointId, MessageId, ProjectConfig, ProjectId, ProjectMode,
+    RuntimeCatalogue, RuntimeLabel, UnixMs,
 };
 use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
 use rho_dealer::facts::Seen;
@@ -64,6 +65,21 @@ pub struct Mailbox {
     /// What came of what the user sent, until the window says it.
     said: Vec<Said>,
     events: UnboundedSender<MailEvent>,
+    /// Each thread's claim as [`Self::claims`] last made it, by what it
+    /// was made from: a rank makes again only the threads whose mail or
+    /// marks moved since.
+    made: RefCell<HashMap<ThreadId, Made>>,
+}
+
+/// A thread's claim and what it was made from.
+struct Made {
+    address: rho_dealer::Address,
+    touched: ChatSeq,
+    /// Whether the thread is its own, not mail in its parent's.
+    own: bool,
+    replied: Option<ChatSeq>,
+    facts: Vec<rho_dealer::facts::Entry>,
+    made: Option<cards::Made>,
 }
 
 /// An idea for its project's host.
@@ -181,6 +197,7 @@ impl Mailbox {
             last_project: loaded.last_project,
             said: Vec::new(),
             events,
+            made: RefCell::default(),
         };
         Ok((mailbox, unread, incoming))
     }
@@ -538,6 +555,8 @@ impl Mailbox {
                 .iter()
                 .filter_map(|(endpoint, _)| self.chat(*endpoint)),
         );
+        let mut made = self.made.borrow_mut();
+        let mut kept = HashMap::with_capacity(made.len());
         let mut claims = Vec::new();
         for (endpoint, name) in &hosts {
             let Some(chat) = self.chat(*endpoint) else {
@@ -549,13 +568,56 @@ impl Mailbox {
                 name,
                 names: &names,
             };
-            claims.extend(cards::claims(
-                &host,
-                marks,
-                None,
-                self.outbox.settlements(*endpoint),
-            ));
+            let replied = cards::local_replied(chat, self.outbox.settlements(*endpoint));
+            let mut contexts = cards::Contexts::default();
+            for thread in cards::heads(chat) {
+                let id = ThreadId {
+                    host: *endpoint,
+                    message: thread,
+                };
+                let (touched, own, replied) = (
+                    chat.touched(thread),
+                    chat.subthread_of(thread) == thread,
+                    replied.get(&thread).copied(),
+                );
+                let address = match made.remove(&id) {
+                    Some(was) => {
+                        let facts = &marks.get(&was.address).facts;
+                        if was.touched == touched
+                            && was.own == own
+                            && was.replied == replied
+                            && was.facts == *facts
+                        {
+                            if let Some(made) = &was.made {
+                                claims.push(made.claim(contexts.of(&host, thread)));
+                            }
+                            kept.insert(id, was);
+                            continue;
+                        }
+                        was.address
+                    }
+                    None => id.address(),
+                };
+                let node = marks.get(&address);
+                let thread_made =
+                    cards::thread_claim(chat, thread, address.clone(), node.facts(), replied, None);
+                if let Some(made) = &thread_made {
+                    claims.push(made.claim(contexts.of(&host, thread)));
+                }
+                kept.insert(
+                    id,
+                    Made {
+                        address,
+                        touched,
+                        own,
+                        replied,
+                        facts: node.facts.clone(),
+                        made: thread_made,
+                    },
+                );
+            }
         }
+        *made = kept;
         claims.extend(self.refused_idea_claims());
         claims
     }
@@ -1504,6 +1566,129 @@ mod tests {
         assert_eq!(mailbox.claims(&marks).len(), 1, "it saw nothing");
         mailbox.reply(clock, "yes".into(), Some(seen));
         assert_eq!(mailbox.claims(&marks), [], "the reply answers the ask");
+    }
+
+    /// Claims as [`Mailbox::claims`] makes them, made afresh every time.
+    fn claimed_afresh(mailbox: &Mailbox, marks: &Marks) -> Vec<Claim> {
+        let hosts = mailbox.hosts();
+        let names = ProjectNames::new(
+            hosts
+                .iter()
+                .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
+        );
+        let mut claims = Vec::new();
+        for (endpoint, name) in &hosts {
+            let Some(chat) = mailbox.chat(*endpoint) else {
+                continue;
+            };
+            let host = cards::Host {
+                endpoint: *endpoint,
+                chat,
+                name,
+                names: &names,
+            };
+            claims.extend(cards::claims(
+                &host,
+                marks,
+                None,
+                mailbox.outbox.settlements(*endpoint),
+            ));
+        }
+        claims.extend(mailbox.refused_idea_claims());
+        claims
+    }
+
+    /// A claim kept from the last rank is made again once its thread's
+    /// mail, the user's marks on it or its project's name move: each
+    /// claim after each move is the one made afresh.
+    #[test]
+    fn a_kept_claim_follows_its_mail_its_marks_and_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let clock = MessageId(ChatSeq(4));
+        let other = MessageId(ChatSeq(6));
+        let tell = |mailbox: &mut Mailbox, records| {
+            mailbox.heard(MailEvent::Records {
+                host: HOST,
+                records,
+            });
+        };
+        tell(
+            &mut mailbox,
+            vec![
+                posted(4, Some(1), Address::User, "Flaky clock test"),
+                posted(
+                    5,
+                    Some(4),
+                    Address::Agent(agent),
+                    "may I use a second clock?",
+                ),
+                posted(6, Some(1), Address::User, "Another"),
+                posted(7, Some(6), Address::Agent(agent), "and here?"),
+            ],
+        );
+        let mut marks = Marks::default();
+        let check = |mailbox: &Mailbox, marks: &Marks, what: &str| {
+            let claims = mailbox.claims(marks);
+            assert_eq!(claims, claimed_afresh(mailbox, marks), "{what}");
+            claims
+        };
+        let first = check(&mailbox, &marks, "first");
+        assert_eq!(first.len(), 2, "{first:?}");
+
+        // A newer ask in one thread: its card moves on, the other stays.
+        tell(
+            &mut mailbox,
+            vec![posted(8, Some(4), Address::Agent(agent), "or a third?")],
+        );
+        let asked = check(&mailbox, &marks, "a newer ask");
+        assert_ne!(asked[0].cursor, first[0].cursor);
+        assert_eq!(asked[1], first[1]);
+
+        // Done on it: the card goes.
+        let at = marks.next_at(&jiff::Zoned::now());
+        marks.apply([rho_dealer::facts::Entry {
+            device: rho_dealer::facts::Device([0; 16]),
+            at,
+            fact: rho_dealer::facts::Fact::Settled {
+                node: ThreadId {
+                    host: ENDPOINT,
+                    message: clock,
+                }
+                .address(),
+                seen: asked[0].seen,
+            },
+        }]);
+        let done = check(&mailbox, &marks, "done");
+        assert_eq!(done.len(), 1, "{done:?}");
+
+        // The project is named anew: where the card is says so.
+        tell(
+            &mut mailbox,
+            vec![record(
+                9,
+                ChatEvent::Named {
+                    thread: MessageId(ChatSeq(1)),
+                    name: "tide".into(),
+                },
+            )],
+        );
+        let named = check(&mailbox, &marks, "renamed");
+        assert_ne!(named[0].context, done[0].context, "{named:?}");
+
+        // The claim says when the user last wrote; the ranking weighs it
+        // at its own time.
+        assert!(named[0].spoke.is_some(), "{named:?}");
+        assert_eq!(
+            named[0].address,
+            ThreadId {
+                host: ENDPOINT,
+                message: other
+            }
+            .address()
+        );
     }
 }
 

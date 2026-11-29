@@ -240,6 +240,53 @@ pub fn use_here() -> Here {
     use_hook(consume_context::<Here>)
 }
 
+/// A memo for a screen's data that does no work while the screen is
+/// hidden: in view it follows what `f` reads, as `use_memo` does; hidden,
+/// it keeps the value it had and follows only whether the screen is in
+/// view, and when the screen comes back it runs `f` once. Use it for what
+/// grows with the data (a thread's messages, a transcript, a list), so a
+/// kept screen costs nothing while another is in view.
+///
+/// A screen first opened hidden (restored behind another) runs `f` once,
+/// for its first value.
+#[track_caller]
+pub fn use_shown_memo<T: Clone + PartialEq + 'static>(
+    mut f: impl FnMut() -> T + 'static,
+) -> Memo<T> {
+    let shown = use_shown();
+    // The memo itself, once made: hidden, it gives back what it holds.
+    let made = use_hook(|| Rc::new(std::cell::Cell::new(None::<Memo<T>>)));
+    let memo = use_memo({
+        let made = made.clone();
+        move || match made.get() {
+            Some(memo) if !shown() => memo.peek().clone(),
+            _ => f(),
+        }
+    });
+    made.set(Some(memo));
+    memo
+}
+
+/// An effect that does no work while the screen is hidden: in view it
+/// reruns when what `f` reads changes, as `use_effect` does; hidden, it
+/// waits, and runs once when the screen comes back into view.
+#[track_caller]
+pub fn use_shown_effect(mut f: impl FnMut() + 'static) {
+    let shown = use_shown();
+    use_effect(move || {
+        if shown() {
+            f();
+        }
+    });
+}
+
+/// Whether the screen this is in is the one in view, as a memo: it
+/// changes only when that does, not with every place the frame opens.
+fn use_shown() -> Memo<bool> {
+    let here = use_here();
+    use_memo(move || here.shown())
+}
+
 /// Says once how the screen behaves; call it at the top of the screen
 /// component.
 pub fn use_screen(behaviour: impl FnOnce() -> Behaviour) -> Here {

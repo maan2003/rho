@@ -437,6 +437,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         brush_override: Some(Color::BLACK),
                         backdrop: Backdrop::Ancestors,
                     },
+                    None,
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
                 );
@@ -601,6 +602,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         } else {
             clip_rect
         };
+        cx.visible = Some(child_clip_rect + Vec2::new(self.initial_x, self.initial_y));
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_shape = cx.clip_path_shape();
@@ -877,6 +879,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             list_item: element.list_item_data.as_deref(),
             devtools: self.dom.devtools(),
             custom_widget_scene,
+            visible: None,
         }
     }
 }
@@ -931,6 +934,10 @@ struct ElementCx<'dom, 'a> {
     devtools: &'dom DevtoolSettings,
     #[cfg_attr(not(feature = "custom-widget"), expect(unused))]
     custom_widget_scene: Option<&'a Scene>,
+    /// What of its content can show, in the device space `transform` maps
+    /// into: the viewport narrowed by every clip around it and its own.
+    /// `None` when everything it draws is kept, as in a text mask.
+    visible: Option<Rect>,
 }
 
 /// The lines of an inline root that `text-overflow` cuts (see [`crate::text::overflow_cuts`]),
@@ -1161,6 +1168,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     backdrop: Backdrop::Ancestors,
                 },
+                None,
                 self.node.id,
                 &mut draw_text_context,
             );
@@ -1230,6 +1238,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     backdrop: Backdrop::Ancestors,
                 },
+                self.visible,
                 self.node.id,
                 &mut draw_text_context,
             );
@@ -1268,6 +1277,7 @@ impl ElementCx<'_, '_> {
                             brush_override: Some(color),
                             backdrop: Backdrop::Over(highlight.background),
                         },
+                        None,
                         self.node.id,
                         &mut draw_text_context,
                     );
@@ -1344,6 +1354,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     backdrop: Backdrop::Ancestors,
                 },
+                self.visible,
                 self.node.id,
                 &mut draw_text_context,
             );
@@ -1404,6 +1415,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     backdrop: Backdrop::Ancestors,
                 },
+                None,
                 self.node.id,
                 &mut draw_text_context,
             );

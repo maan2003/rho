@@ -144,7 +144,10 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
         }
     });
 
-    let now = minute();
+    // Drawn again each minute, and against the time it is drawn: a
+    // reminder `unsnooze note` ended is due now, not at the minute.
+    minute.read();
+    let now = Zoned::now();
     let rows = rows.read();
     let at = at();
     let finding = here.shown() && mode() == Mode::Insert;
