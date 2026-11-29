@@ -31,6 +31,7 @@
 mod keys;
 mod line;
 mod look;
+mod registers;
 mod search;
 mod widget;
 
@@ -45,7 +46,10 @@ use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
 pub use line::{PromptLine, use_prompt_line};
-pub use parley_code_editor::{Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan};
+pub use parley_code_editor::{
+    Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan, SyntaxHighlighter,
+};
+pub use registers::{Kept, Register, Registers, use_registers};
 use rho_gui_frame::{Frame, Next, Prompt};
 use widget::{Ask, Core, EditorWidget};
 
@@ -159,11 +163,13 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
         let options = options();
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let fonts = try_consume_context::<Fonts>();
+        let registers = use_registers();
         let (changes, mut changed) = futures::channel::mpsc::unbounded();
         let core = Rc::new(RefCell::new(Core::new(
             &options,
             shell,
             fonts,
+            registers,
             rho_gui_frame::NextKey::of_window(),
             changes,
         )));

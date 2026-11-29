@@ -6,6 +6,7 @@ use kurbo::Size;
 
 use super::*;
 use crate::Options;
+use crate::registers::Registers;
 
 struct Nor {
     core: Core,
@@ -23,6 +24,7 @@ fn nor_of(text: &str, height: Height) -> Nor {
         &Options::new(text, height),
         Some(shell),
         None,
+        Registers::default(),
         rho_gui_frame::NextKey::default(),
         changes,
     );
@@ -459,6 +461,9 @@ fn z_t_b_and_z_put_the_caret_line_at_the_top_bottom_and_middle() {
     nor.press("zz");
     assert_eq!(nor.core.editor.scroll_offset().y, 16.5 * line);
     assert_eq!(nor.selected(), (38, 38), "the caret stays");
+    nor.press("zt");
+    nor.press("zc");
+    assert_eq!(nor.core.editor.scroll_offset().y, 16.5 * line, "Helix's zc");
     let mut nor = self::nor("x\nx");
     assert_eq!(nor.press("z"), NormalKey::Passed);
 }
@@ -486,6 +491,7 @@ fn read_only_text_moves_and_copies_but_takes_no_edit() {
         &Options::new("ab\ncd", Height::Content).read_only(),
         None,
         None,
+        Registers::default(),
         rho_gui_frame::NextKey::default(),
         changes,
     );
@@ -690,6 +696,7 @@ fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
         &Options::new("ab", Height::Content),
         Some(shell),
         None,
+        Registers::default(),
         rho_gui_frame::NextKey::default(),
         changes,
     );
@@ -784,6 +791,7 @@ fn with_clipboard(text: &str) -> (Nor, std::sync::Arc<Clipboard>) {
         &Options::new(text, Height::Content),
         Some(clipboard.clone()),
         None,
+        Registers::default(),
         rho_gui_frame::NextKey::default(),
         changes,
     );
@@ -1055,6 +1063,118 @@ fn bracket_space_makes_empty_lines_and_the_selection_stays_on_its_letters() {
 }
 
 #[test]
+fn a_named_register_keeps_the_letters_off_the_clipboard_and_puts_them_at_once() {
+    let (nor, clipboard) = with_clipboard("one two");
+    let mut nor = nor.at(0, 2);
+    nor.press("\"ay");
+    let mut nor = nor.at(6, 6);
+    nor.press("\"ap");
+    assert_eq!(nor.core.keys.awaits_paste(), None, "no clipboard asked");
+    assert_eq!(nor.text(), "one twoone");
+    assert_eq!(nor.selected(), (7, 9), "what it put is selected");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_capital_appends_to_the_letter() {
+    let mut nor = nor("one two").at(0, 2);
+    nor.press("\"ay");
+    let mut nor = nor.at(4, 6);
+    nor.press("\"Ay");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aP");
+    assert_eq!(nor.text(), "onetwoone two");
+}
+
+#[test]
+fn the_black_hole_keeps_nothing_and_puts_nothing() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.at(0, 1);
+    nor.press("\"_d");
+    assert_eq!(nor.text(), " cd");
+    nor.press("\"_p");
+    assert_eq!(nor.core.keys.awaits_paste(), None);
+    assert_eq!(nor.text(), " cd");
+    assert!(clipboard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_count_goes_before_or_after_the_register() {
+    for keys in ["2\"ap", "\"a2p"] {
+        let mut nor = nor("x").at(0, 0);
+        nor.press("\"ay");
+        nor.press(keys);
+        assert_eq!(nor.text(), "xxx", "{keys}");
+    }
+}
+
+#[test]
+fn a_register_named_goes_to_waste_on_a_key_that_keeps_nothing() {
+    let (nor, clipboard) = with_clipboard("abc");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aly");
+    assert_eq!(
+        *clipboard.0.lock().unwrap(),
+        ["b"],
+        "the yank went to the clipboard"
+    );
+    nor.press("\"ap");
+    assert_eq!(nor.text(), "abc", "a holds nothing");
+}
+
+#[test]
+fn several_selections_yanked_put_back_a_piece_each() {
+    let (nor, clipboard) = with_clipboard("ab cd");
+    let mut nor = nor.many(&[(0, 1), (3, 4)], 0);
+    nor.press("y");
+    assert_eq!(
+        *clipboard.0.lock().unwrap(),
+        ["ab\ncd"],
+        "a line each on the clipboard"
+    );
+    let mut nor = nor.many(&[(1, 1), (4, 4)], 0);
+    put(&mut nor, "p", "ab\ncd");
+    assert_eq!(
+        nor.text(),
+        "abab cdcd",
+        "the first piece at the first selection"
+    );
+    // The clipboard changed since: its text goes whole to each.
+    let mut nor = nor.many(&[(0, 0), (5, 5)], 0);
+    put(&mut nor, "P", "z");
+    assert_eq!(nor.text(), "zabab zcdcd");
+}
+
+#[test]
+fn shift_y_and_d_keep_in_the_register_named() {
+    let (nor, clipboard) = with_clipboard("ab\ncd");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aY");
+    nor.press("j");
+    nor.press("\"bD");
+    assert_eq!(nor.text(), "ab\n");
+    assert!(
+        clipboard.0.lock().unwrap().is_empty(),
+        "nothing on the clipboard"
+    );
+    let mut nor = nor.at(0, 0);
+    nor.press("\"aP");
+    assert_eq!(nor.text(), "ab\nab\n");
+    // Before what `P` put, which it selected.
+    nor.press("\"bP");
+    assert_eq!(nor.text(), "cdab\nab\n");
+}
+
+#[test]
+fn a_deleted_line_shifts_into_1() {
+    let mut nor = nor("l1\nl2\n").at(0, 0);
+    nor.press("xd");
+    assert_eq!(nor.text(), "l2\n");
+    nor.press("\"1p");
+    assert_eq!(nor.text(), "l2\nl1\n");
+}
+
+#[test]
 fn shift_x_takes_the_line_then_the_next_a_line_a_press() {
     let mut nor = nor("ab\ncd\nef").at(1, 1);
     nor.press("X");
@@ -1195,6 +1315,7 @@ fn read_only_text_is_not_rewrapped() {
         &Options::new("a\nb", Height::Content).read_only(),
         None,
         None,
+        Registers::default(),
         rho_gui_frame::NextKey::default(),
         changes,
     );
@@ -1285,4 +1406,44 @@ fn insert_and_gj_gk_are_i_j_and_k() {
     assert_eq!(nor.selected(), (1, 1));
     assert_eq!(nor.press("<ins>"), NormalKey::Insert);
     assert_eq!(nor.core.editor.caret(), 1, "before the letter, as `i`");
+}
+
+#[test]
+fn h_m_and_l_go_to_rows_of_the_editor_as_zed_s_window_motions() {
+    // Unscrolled, the top row is no margin away; the bottom is 3.
+    let (mut nor, _) = six_rows(30);
+    assert_eq!(nor.press("3H"), NormalKey::Handled);
+    assert_eq!(nor.selected(), (4, 4), "a count less one rows in");
+    nor.press("H");
+    assert_eq!(nor.selected(), (0, 0));
+    nor.press("M");
+    assert_eq!(nor.selected(), (6, 6));
+    nor.press("L");
+    assert_eq!(nor.selected(), (4, 4), "three rows up from row 5");
+    // Scrolled to rows 19 to 24: three rows in, or the count's.
+    let (mut nor, _) = six_rows(30);
+    nor.press("20Gzt");
+    nor.press("gt");
+    assert_eq!(nor.selected(), (44, 44));
+    nor.press("5H");
+    assert_eq!(nor.selected(), (46, 46));
+    nor.press("gb");
+    assert_eq!(nor.selected(), (42, 42));
+    nor.press("gc");
+    assert_eq!(nor.selected(), (44, 44));
+    // The last row at the top: no margin, and the middle is that row.
+    let (mut nor, _) = six_rows(30);
+    nor.press("Gzt");
+    nor.press("L");
+    assert_eq!(nor.selected(), (58, 58));
+    nor.press("kM");
+    assert_eq!(nor.selected(), (56, 56), "k scrolled row 28 to the top");
+    // `v` keeps the anchor.
+    let (mut nor, _) = six_rows(30);
+    nor.press("vM");
+    assert_eq!(nor.selected(), (0, 6));
+    // An editor as tall as its text leaves them to the screen.
+    let mut nor = self::nor("x\nx");
+    assert_eq!(nor.press("M"), NormalKey::Passed);
+    assert_eq!(nor.press("gc"), NormalKey::Handled);
 }

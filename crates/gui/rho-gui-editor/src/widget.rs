@@ -23,6 +23,7 @@ use parley_code_editor::{
 use rho_gui_frame::{Next, NextKey};
 
 use crate::look::{Italic, Look};
+use crate::registers::Registers;
 use crate::{Height, Options};
 
 /// What the widget tells the component after an event.
@@ -64,6 +65,8 @@ pub(crate) struct Core {
     caret_shown: bool,
     /// The keys of `NOR` typed so far that wait for more: a count, `g`.
     pub keys: crate::keys::Keys,
+    /// The window's registers, which `y`, `d`, `c` and `p` share.
+    pub registers: Registers,
     /// Nothing writes into the text (`Options::read_only`).
     pub read_only: bool,
     /// The frame hands the editor its keys (`Options::unfocused`).
@@ -81,6 +84,7 @@ impl Core {
         options: &Options,
         shell: Option<Arc<dyn ShellProvider>>,
         fonts: Option<crate::Fonts>,
+        registers: Registers,
         next_key: NextKey,
         changes: UnboundedSender<Change>,
     ) -> Self {
@@ -105,6 +109,7 @@ impl Core {
             dom_focused: false,
             caret_shown: false,
             keys: Default::default(),
+            registers,
             read_only: options.read_only,
             unfocused: options.unfocused,
             next_key,
@@ -661,6 +666,7 @@ mod tests {
             &Options::new(text, height),
             None,
             None,
+            Registers::default(),
             NextKey::default(),
             changes,
         )
@@ -770,13 +776,21 @@ mod tests {
     fn only_an_editor_that_asks_shades_the_caret_s_row_in_its_text_colour() {
         let (changes, _) = futures::channel::mpsc::unbounded();
         let options = Options::new("a\nb", Height::Fill);
-        let plain = Core::new(&options, None, None, NextKey::default(), changes.clone());
+        let plain = Core::new(
+            &options,
+            None,
+            None,
+            Registers::default(),
+            NextKey::default(),
+            changes.clone(),
+        );
         assert_eq!(plain.editor.theme().current_line, Color::TRANSPARENT);
 
         let mut shaded = Core::new(
             &options.current_line(),
             None,
             None,
+            Registers::default(),
             NextKey::default(),
             changes,
         );
@@ -802,6 +816,7 @@ mod tests {
             &Options::new("", Height::Content),
             Some(shell.clone()),
             None,
+            Registers::default(),
             NextKey::default(),
             changes,
         );
