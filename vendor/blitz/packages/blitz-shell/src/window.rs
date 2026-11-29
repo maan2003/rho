@@ -111,6 +111,9 @@ pub struct View<Rend: ShellRenderer> {
     pub active_events: Arc<AtomicRefCell<Vec<BlitzPointerEvent>>>,
     pointer_ids: PointerIds,
     pub animation_timer: Option<Instant>,
+    /// When the document next needs a frame though nothing it shows changes before
+    /// then, as of its last frame (see `BaseDocument::wakes_at`).
+    pub wakes_at: Option<Instant>,
     pub is_visible: bool,
     pub safe_area_insets: PhysicalInsets<u32>,
 
@@ -250,6 +253,7 @@ impl<Rend: ShellRenderer> View<Rend> {
             renderer: config.renderer,
             waker: None,
             animation_timer: None,
+            wakes_at: None,
             keyboard_modifiers: Default::default(),
             incoming_drag: None,
             proxy: proxy.clone(),
@@ -507,6 +511,7 @@ impl<Rend: ShellRenderer> View<Rend> {
         let (width, height) = inner.viewport().window_size;
         let scale = inner.viewport().scale_f64();
         let is_animating = inner.is_animating();
+        self.wakes_at = inner.wakes_at();
         let is_blocked = inner.has_pending_critical_resources();
         let insets = self.safe_area_insets;
 

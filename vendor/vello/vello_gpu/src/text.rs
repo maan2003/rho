@@ -360,6 +360,18 @@ impl glifo::GlyphRenderer for Scene {
     }
 
     #[inline]
+    fn fill_rect_with_image(
+        &mut self,
+        transform: Affine,
+        area: &Rect,
+        image: Image,
+        paint_transform: Affine,
+        tint: Option<vello_common::paint::Tint>,
+    ) {
+        Self::fill_rect_with_image(self, transform, area, image, paint_transform, tint);
+    }
+
+    #[inline]
     fn atlas_image_source(&self, atlas_slot: &AtlasSlot) -> ImageSource {
         ImageSource::Atlas(atlas_slot.image_id)
     }

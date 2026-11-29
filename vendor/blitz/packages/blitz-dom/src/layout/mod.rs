@@ -94,6 +94,9 @@ pub struct LayoutPassState<'doc> {
     /// While the flow of a multicol container is laid out: the container, its
     /// spanners and its hanging images (see `layout::multicol`).
     pub(crate) multicol_flow: Option<multicol::FlowInLayout>,
+    /// While a rho strip measures how tall its content is: the strip, whose
+    /// max height is ignored (see `layout::multicol`).
+    pub(crate) measured_strip: Option<NodeId>,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -142,6 +145,7 @@ impl<'doc> LayoutPassState<'doc> {
             }),
             doc,
             multicol_flow: None,
+            measured_strip: None,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -712,18 +716,20 @@ impl LayoutPartialTree for LayoutPassState<'_> {
 
     fn get_core_container_style(&self, node_id: NodeId) -> Self::CoreContainerStyle<'_> {
         #[cfg(feature = "writing-mode")]
-        {
+        let mut style = {
             // Container styles are read by the node's own algorithm (or, for the containing block
             // of an out-of-flow box, by that box's algorithm) and are expressed in the node's writing mode.
             let dom_id = dom_node_id(node_id);
             let mut style = self.nodes[dom_id].layout_style_in(self.layout_wm_of(dom_id));
             style.set_percent_basis(self.orthogonal_percent_basis_of(dom_id));
             style
-        }
+        };
         #[cfg(not(feature = "writing-mode"))]
-        {
-            self.node_from_id(node_id).layout_style()
+        let mut style = self.node_from_id(node_id).layout_style();
+        if self.measured_strip == Some(node_id) {
+            style.flags |= stylo_taffy::StyleFlags::IGNORES_MAX_BLOCK_SIZE;
         }
+        style
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
@@ -790,10 +796,16 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id(node_id)
-            .try_layout_data()?
-            .cache
-            .get(inputs)
+        let node = self.node_from_id(node_id);
+        let lines_measured_since = || {
+            (node.element_data())
+                .and_then(|el| el.inline_layout_data.as_ref())
+                .is_some_and(|text| !text.lines_of_final_layout)
+        };
+        if inputs.run_mode == taffy::RunMode::PerformLayout && lines_measured_since() {
+            return None;
+        }
+        node.try_layout_data()?.cache.get(inputs)
     }
 
     #[inline]

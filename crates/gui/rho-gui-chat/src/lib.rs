@@ -13,8 +13,8 @@
 //! The mail copy on disk can be hundreds of megabytes; folding it takes
 //! seconds. So the mailbox opens with what hosts need to attach
 //! (`Mailbox::start`), the window draws at once, the logs are folded on a
-//! thread of their own, and the screens say `reading the mail…` until
-//! they are in.
+//! thread of their own, with each host's catch-up that arrived meanwhile,
+//! and the screens say `reading the mail…` until they are in.
 
 mod idea;
 mod list;
@@ -59,7 +59,7 @@ pub fn threads() -> Address {
 
 /// Makes the chat system; a [`rho_gui_frame::Make`].
 pub fn make(frame: Frame) -> Rc<dyn System> {
-    let (mailbox, unread, events) =
+    let (mailbox, unread) =
         Mailbox::start(frame.db()).expect("the mail copy opens: the database is the window's");
     let mailbox = Signal::new(mailbox);
     frame.publish(mailbox);
@@ -83,7 +83,10 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
             return;
         };
         let mut held = mailbox;
-        held.write().read_in(logs);
+        let (events, deliveries) = held.write().read_in(logs);
+        for delivery in deliveries {
+            deliver(mailbox, delivery);
+        }
         pump(frame, mailbox, &pumped, events).await;
     });
     spawn(tell(frame, mailbox));

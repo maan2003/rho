@@ -435,15 +435,18 @@ fn balanced_columns_stop_at_the_max_height_and_overflow_past_it() {
 /// columns 200px wide and 20px apart, holding `body`. It scrolls sideways
 /// itself, as a strip of a thread does.
 fn rho_strip(floor: &str, body: &str) -> HtmlDocument {
-    doc_with(
-        "",
-        &format!(
-            "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
-             column-gap: 20px; overflow-x: auto; overflow-y: hidden; line-height: 20px; \
-             font-size: 10px; --rho-column-strip: {floor}'>{body}</div>"
-        ),
-        false,
-    )
+    rho_strip_in("{}", floor, body, false)
+}
+
+/// [`rho_strip`] in `around` (where its `{}` is), laid out incrementally or
+/// not.
+fn rho_strip_in(around: &str, floor: &str, body: &str, incremental: bool) -> HtmlDocument {
+    let strip = format!(
+        "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
+         column-gap: 20px; overflow-x: auto; overflow-y: hidden; line-height: 20px; \
+         font-size: 10px; --rho-column-strip: {floor}'>{body}</div>"
+    );
+    doc_with("", &around.replace("{}", &strip), incremental)
 }
 
 fn multicol(doc: &HtmlDocument) -> Option<&blitz_dom::MulticolLayout> {
@@ -556,4 +559,133 @@ fn a_rho_strip_scrolls_itself_to_a_later_column() {
         doc.get_node(id(&doc, "#strip")).unwrap().scroll_offset().x,
         0.0
     );
+}
+
+#[test]
+fn a_rho_strip_measured_by_its_container_is_as_tall_as_it_is_laid_out() {
+    // A grid row of `auto` height is as tall as the strip measured: 80px for
+    // two blocks in one column, 100px when they fill the max height
+    // exactly, and 60px for six lines, 120px in one column, balanced three
+    // and three.
+    let grid = "<div id=grid style='display: grid; align-items: start'>{}</div>";
+    for (body, height, columns) in [
+        (whole_blocks(2), 80.0, false),
+        (
+            format!("{}<div style='height: 20px'></div>", whole_blocks(2)),
+            100.0,
+            false,
+        ),
+        (lines(6), 60.0, true),
+    ] {
+        let doc = rho_strip_in(grid, "0.5", &body, false);
+        assert_eq!(multicol(&doc).is_some(), columns, "{body}");
+        assert_eq!(rect(&doc, "#mc").3, height, "{body}");
+        assert_eq!(rect(&doc, "#grid").3, height, "{body}");
+    }
+}
+
+#[test]
+fn a_rho_strip_laid_out_again_as_lines_stream_in_is_laid_out_as_new() {
+    // Lines streamed into the first of two paragraphs take the strip from
+    // one column (up to five lines) to two balanced and then three or more,
+    // and an edit of the second paragraph takes it back to one. Each time,
+    // every line and the columns are where a new document of the same
+    // content has them.
+    let body = |first: usize, second: usize| {
+        format!(
+            "<p id=p style='margin: 0'>{}</p><p id=q style='margin: 0'>{}</p>",
+            lines(first),
+            lines(second)
+        )
+    };
+    let shown = |doc: &HtmlDocument| {
+        let lines: Vec<_> = (doc.query_selector_all("#mc span").unwrap().into_iter())
+            .map(|line| {
+                let r = doc.get_client_bounding_rect(line).unwrap();
+                (r.x, r.y, r.width, r.height)
+            })
+            .collect();
+        let columns = multicol(doc).map(|columns| {
+            format!(
+                "{} {} {:?}",
+                columns.column_count, columns.column_width, columns.segments
+            )
+        });
+        (lines, rect(doc, "#mc"), columns)
+    };
+    let mut doc = rho_strip_in("{}", "0.5", &body(1, 2), true);
+    let mut counts = Vec::new();
+    for first in 2..=16 {
+        let p = id(&doc, "#p");
+        doc.mutate().set_inner_html(p, &lines(first));
+        doc.resolve(0.0);
+        let new = rho_strip_in("{}", "0.5", &body(first, 2), false);
+        assert_eq!(shown(&doc), shown(&new), "{first} lines streamed");
+        counts.push(multicol(&doc).map_or(1, |columns| columns.column_count));
+    }
+    // Three lines (one and two) fit; 2 + 16 lines take four columns of five.
+    assert_eq!(counts.first(), Some(&1));
+    assert_eq!(counts.last(), Some(&4));
+    let q = id(&doc, "#q");
+    doc.mutate().set_inner_html(q, "");
+    let p = id(&doc, "#p");
+    doc.mutate().set_inner_html(p, &lines(4));
+    doc.resolve(0.0);
+    let new = rho_strip_in("{}", "0.5", &body(4, 0), false);
+    assert_eq!(shown(&doc), shown(&new), "back to four lines");
+    assert!(multicol(&doc).is_none());
+}
+
+#[test]
+fn a_rho_strip_widened_by_a_column_keeps_its_columns_lines() {
+    // Widened from 420px to 640px, the strip fits three columns of 200px
+    // instead of two: its columns are as wide as before, and it measures its
+    // content at its new width. The lines in the columns are still broken at
+    // 200px, where a new document of the same content has them.
+    let words = "<span style='display: inline-block; width: 30px; height: 20px'></span> ";
+    let body = format!("<p id=p style='margin: 0'>{}</p>", words.repeat(150));
+    let shown = |doc: &HtmlDocument| {
+        let words: Vec<_> = (doc.query_selector_all("#mc span").unwrap().into_iter())
+            .map(|word| {
+                let r = doc.get_client_bounding_rect(word).unwrap();
+                (r.x, r.y)
+            })
+            .collect();
+        let columns = multicol(doc).map(|columns| {
+            format!(
+                "{} {} {:?}",
+                columns.column_count, columns.column_width, columns.segments
+            )
+        });
+        (words, rect(doc, "#mc"), columns)
+    };
+    let mut doc = rho_strip_in("{}", "0.5", &body, true);
+    let mc = id(&doc, "#mc");
+    let style = doc
+        .get_node(mc)
+        .unwrap()
+        .attr(LocalName::from("style"))
+        .unwrap()
+        .to_string();
+    let wide = style.replace("width: 420px", "width: 640px");
+    doc.mutate().set_attribute(
+        mc,
+        QualName::new(None, ns!(), LocalName::from("style")),
+        &wide,
+    );
+    doc.resolve(0.0);
+    let new = rho_strip_in("{}", "0.5", &body, false);
+    let new_mc = id(&new, "#mc");
+    let mut new = new;
+    new.mutate().set_attribute(
+        new_mc,
+        QualName::new(None, ns!(), LocalName::from("style")),
+        &wide,
+    );
+    new.resolve(0.0);
+    assert_eq!(
+        multicol(&doc).map(|columns| columns.column_width),
+        Some(200.0)
+    );
+    assert_eq!(shown(&doc), shown(&new));
 }

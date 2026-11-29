@@ -33,6 +33,10 @@ pub struct TextLayout {
     /// containing block (as `SPAN_*_CB` flags). The inline root claims those boxes in its place.
     /// Set by each `RunMode::PerformLayout` run of inline layout.
     pub span_cb_flags: stylo_taffy::StyleFlags,
+    /// Whether the lines are those of the last `RunMode::PerformLayout` run of inline layout.
+    /// A measure breaks them at the width it measures, and the node's cached final layout is
+    /// then not used, as paint and multicol breaks read the lines.
+    pub lines_of_final_layout: bool,
     /// Offset (in physical CSS px) of the unrounded content box origin from the rounded one in
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.

@@ -31,8 +31,6 @@ pub struct BlitzApplication<Rend: ShellRenderer> {
     pending_clipboard: HashMap<AsyncRequestSerial, ClipboardRead>,
     /// Reads of the clipboard's text that could not start yet, tried again until they do.
     unstarted_clipboard: Vec<ClipboardRead>,
-    /// Whether the event loop wakes to retry or expire clipboard reads.
-    clipboard_timer: bool,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
 }
@@ -77,7 +75,6 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
             event_queue,
             pending_clipboard: HashMap::new(),
             unstarted_clipboard: Vec::new(),
-            clipboard_timer: false,
             #[cfg(feature = "devtools")]
             devtools: Default::default(),
         };
@@ -109,14 +106,11 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         }
     }
 
-    /// Tries the clipboard reads that could not start again, answers the ones out of time with
-    /// no text, and has the event loop wake when the next is due.
-    fn tend_clipboard_reads(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if !self.clipboard_timer
-            && self.unstarted_clipboard.is_empty()
-            && self.pending_clipboard.is_empty()
-        {
-            return;
+    /// Tries the clipboard reads that could not start again and answers the ones out of time
+    /// with no text: when the next is due.
+    fn tend_clipboard_reads(&mut self, event_loop: &dyn ActiveEventLoop) -> Option<Instant> {
+        if self.unstarted_clipboard.is_empty() && self.pending_clipboard.is_empty() {
+            return None;
         }
         let now = Instant::now();
         for read in std::mem::take(&mut self.unstarted_clipboard) {
@@ -143,12 +137,24 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
             .values()
             .map(|read| read.since + CLIPBOARD_PATIENCE)
             .min();
-        let wake = retry.into_iter().chain(expiry).min();
-        self.clipboard_timer = wake.is_some();
-        event_loop.set_control_flow(match wake {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        });
+        retry.into_iter().chain(expiry).min()
+    }
+
+    /// Redraws the windows whose documents' time to wake has come: when the next is due.
+    fn wake_documents(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        for view in self.windows.values_mut() {
+            match view.wakes_at {
+                Some(at) if at <= now => {
+                    view.wakes_at = None;
+                    view.request_redraw();
+                }
+                Some(at) => next = Some(next.map_or(at, |next: Instant| next.min(at))),
+                None => {}
+            }
+        }
+        next
     }
 
     /// Answers `read` with the clipboard's `text`, or with none when it could not be read.
@@ -362,7 +368,12 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        self.tend_clipboard_reads(event_loop);
+        let clipboard = self.tend_clipboard_reads(event_loop);
+        let documents = self.wake_documents();
+        event_loop.set_control_flow(match clipboard.into_iter().chain(documents).min() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
         #[cfg(target_os = "ios")]
         for view in self.windows.values_mut() {
             if view.ios_request_redraw.get() {

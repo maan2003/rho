@@ -176,3 +176,37 @@ fn without_the_property_a_strip_stays_where_it_is_left() {
     wait(&mut harness);
     assert_eq!(strip_x(&harness), 270.0);
 }
+
+#[test]
+fn a_strip_waiting_to_settle_draws_no_frames_until_its_time() {
+    // The fingers lift with no momentum: the strip settles 120 ms later. Until then
+    // nothing it shows changes, so the document asks no frames and says when to wake;
+    // then the settling animates, and the strip no longer waits.
+    let mut harness = page();
+    let lifted = Instant::now();
+    gesture(
+        &mut harness,
+        &[
+            (0.0, Started, Finger),
+            (-200.0, Moved, Finger),
+            (0.0, Ended, Finger),
+        ],
+    );
+    harness.pump();
+    assert!(!harness.base().is_animating());
+    let wakes = harness.base().wakes_at().expect("it waits to settle");
+    let after = wakes - lifted;
+    assert!(
+        after >= Duration::from_millis(120) && after < Duration::from_millis(170),
+        "{after:?}"
+    );
+    std::thread::sleep(wakes.saturating_duration_since(Instant::now()));
+    harness.pump();
+    let doc = harness.base();
+    assert!(doc.is_animating(), "settling");
+    assert!(
+        doc.wakes_at().is_none_or(|at| at > wakes),
+        "{:?}",
+        doc.wakes_at()
+    );
+}

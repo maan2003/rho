@@ -172,9 +172,9 @@ impl BaseDocument {
         }
     }
 
-    /// Whether a strip waits for its time to settle, so frames must go on until it does.
-    pub(crate) fn column_snap_waits(&self) -> bool {
-        self.column_snap.is_some_and(|snap| snap.due.is_some())
+    /// When a strip the wheel left settles.
+    pub(crate) fn column_snap_due(&self) -> Option<Instant> {
+        self.column_snap.and_then(|snap| snap.due)
     }
 
     /// Settle the strip the wheel left, once its time comes: scroll it to the columns'

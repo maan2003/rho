@@ -2183,13 +2183,23 @@ impl BaseDocument {
         }
     }
 
-    /// Whether any overlay scrollbars are awaiting or animating their
-    /// fade-out (so frames must keep rendering until they finish).
+    /// Whether any overlay scrollbars are fading out (so frames must keep
+    /// rendering until they finish).
     fn scrollbars_animating(&self) -> bool {
         use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
         self.scrollbar_activity
             .values()
-            .any(|last| last.elapsed() < FADE_DELAY + FADE_DURATION)
+            .any(|last| (FADE_DELAY..FADE_DELAY + FADE_DURATION).contains(&last.elapsed()))
+    }
+
+    /// When the first overlay scrollbars still shown in full start to fade out.
+    fn scrollbars_fade_at(&self) -> Option<Instant> {
+        use crate::node::scrollbar::FADE_DELAY;
+        self.scrollbar_activity
+            .values()
+            .map(|&last| last + FADE_DELAY)
+            .filter(|&fades| fades > Instant::now())
+            .min()
     }
 
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
@@ -2581,8 +2591,18 @@ impl BaseDocument {
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
-            | self.column_snap_waits()
             | self.scrollbars_animating()
+    }
+
+    /// When the document next needs a frame though nothing it shows changes before then:
+    /// a strip the wheel left settles when it has been still a while, and overlay
+    /// scrollbars fade out a while after their last use. The shell wakes for it rather
+    /// than drawing the same frame until then.
+    pub fn wakes_at(&self) -> Option<Instant> {
+        self.column_snap_due()
+            .into_iter()
+            .chain(self.scrollbars_fade_at())
+            .min()
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are

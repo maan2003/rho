@@ -209,3 +209,33 @@ fn dark_scheme_uses_a_distinct_thumb() {
     let dark = pixel_in(&html, (0.0, 50.0), 95, 12, ColorScheme::Dark);
     assert_ne!(light, dark, "thumb fill should follow the color scheme");
 }
+
+#[test]
+fn scrollbars_shown_in_full_draw_no_frames_until_they_fade() {
+    // After a scroll the thumb shows in full for half a second, then fades out over a
+    // fifth of a second. While it is shown in full nothing changes, so the document
+    // asks no frames and says when the fade starts; the fade itself animates.
+    let mut doc = HtmlDocument::from_html(
+        &scroller("auto", 1000),
+        DocumentConfig {
+            viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    let scroller = doc.query_selector("#scroller").unwrap().expect("#scroller");
+    let scrolled = std::time::Instant::now();
+    doc.scroll_by(scroller, 0.0, 50.0, ScrollBehavior::Instant);
+    assert!(!doc.is_animating());
+    let fades = doc.wakes_at().expect("the fade is due");
+    let after = fades - scrolled;
+    assert!(
+        after >= std::time::Duration::from_millis(500)
+            && after < std::time::Duration::from_millis(550),
+        "{after:?}"
+    );
+    std::thread::sleep(fades.saturating_duration_since(std::time::Instant::now()));
+    assert!(doc.is_animating(), "fading");
+    assert_eq!(doc.wakes_at(), None);
+}
