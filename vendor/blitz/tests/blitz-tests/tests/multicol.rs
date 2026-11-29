@@ -381,3 +381,28 @@ fn later_columns_scrolled_into_view_are_painted() {
     assert!(drawn.iter().any(|x| *x < 200.0), "{drawn:?}");
     assert!(drawn.iter().any(|x| *x >= 220.0), "{drawn:?}");
 }
+
+#[test]
+fn a_spanner_lifted_to_the_page_top_leaves_a_margin_between_its_neighbours() {
+    // 20px blocks 10px apart, and a spanner between b1 and b2: it goes to
+    // the top of the page, across both columns, and the first column shows
+    // b0, b1 and then b2 a margin below b1, as without the spanner, not
+    // touching it (nor the spanner's two margins apart).
+    let mut doc = doc_with(
+        "",
+        "<div class=mc style='height: 200px'>\
+         <div id=b0 style='height: 20px; margin: 10px 0'></div>\
+         <div id=b1 style='height: 20px; margin: 10px 0'></div>\
+         <div id=spanner style='column-span: all; height: 30px; margin: 10px 0'></div>\
+         <div id=b2 style='height: 20px; margin: 10px 0'></div>\
+         </div>",
+        false,
+    );
+    doc.resolve(0.0);
+    let (b1_x, b1_y, _, b1_h) = rect(&doc, "#b1");
+    let (b2_x, b2_y, _, _) = rect(&doc, "#b2");
+    let (_, spanner_y, _, _) = rect(&doc, "#spanner");
+    assert!(spanner_y < b1_y, "the spanner is at the page top");
+    assert_eq!(b2_x, b1_x, "b2 is in b1's column");
+    assert_eq!(b2_y - (b1_y + b1_h), 10.0);
+}
