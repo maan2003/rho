@@ -431,14 +431,14 @@ fn balanced_columns_stop_at_the_max_height_and_overflow_past_it() {
     assert_eq!(rect(&doc, "#b4"), (440.0, 10.0, 200.0, 40.0));
 }
 
-/// A rho strip (`--rho-column-strip`) 400px wide and at most 100px high, of
+/// A rho strip (`--rho-column-strip`) 420px wide and at most 100px high, of
 /// columns 200px wide and 20px apart, holding `body`. It scrolls sideways
 /// itself, as a strip of a thread does.
 fn rho_strip(floor: &str, body: &str) -> HtmlDocument {
     doc_with(
         "",
         &format!(
-            "<div id=mc style='width: 400px; max-height: 100px; column-width: 200px; \
+            "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
              column-gap: 20px; overflow-x: auto; overflow-y: hidden; line-height: 20px; \
              font-size: 10px; --rho-column-strip: {floor}'>{body}</div>"
         ),
@@ -471,7 +471,7 @@ fn a_rho_strip_that_fits_its_max_height_in_one_column_is_an_ordinary_block() {
     let doc = rho_strip("0.5", &whole_blocks(2));
     assert!(multicol(&doc).is_none());
     assert_eq!(rect(&doc, "#mc").3, 80.0);
-    assert_eq!(rect(&doc, "#b1"), (0.0, 50.0, 400.0, 40.0));
+    assert_eq!(rect(&doc, "#b1"), (0.0, 50.0, 420.0, 40.0));
     // A max height exactly its height still holds it.
     let doc = rho_strip(
         "0.5",
@@ -482,11 +482,9 @@ fn a_rho_strip_that_fits_its_max_height_in_one_column_is_an_ordinary_block() {
 }
 
 #[test]
-fn a_rho_strip_in_two_columns_balances_them_at_their_column_width() {
+fn a_rho_strip_in_two_columns_balances_them() {
     // Three 40px blocks, 120px in one column: two columns, two blocks and
-    // one, balanced at 80px, not the max height's 100px. The columns are
-    // 200px, not stretched to the 400px box, which holds one; the second
-    // goes on past it.
+    // one, balanced at 80px, not the max height's 100px.
     let doc = rho_strip("0.5", &whole_blocks(3));
     let columns = multicol(&doc).expect("in columns");
     assert_eq!((columns.column_count, columns.column_width), (2, 200.0));
@@ -538,8 +536,8 @@ fn a_rho_strip_keeps_the_max_height_when_lower_would_take_another_column() {
 
 #[test]
 fn a_rho_strip_scrolls_itself_to_a_later_column() {
-    // Ten 40px blocks, two a column: five columns past the 400px box, which
-    // is its own scroller.
+    // Ten 40px blocks, two a column: five columns, two in the 420px box,
+    // which is its own scroller.
     let mut doc = rho_strip("0.5", &whole_blocks(10));
     let mc = id(&doc, "#mc");
     let b7 = id(&doc, "#b7");
@@ -550,9 +548,9 @@ fn a_rho_strip_scrolls_itself_to_a_later_column() {
         ScrollLogicalPosition::Nearest,
     );
     // Column 4 is at 660..860: the scrollport ends at its right edge.
-    assert_eq!(doc.get_node(mc).unwrap().scroll_offset().x, 460.0);
-    assert_eq!(rect(&doc, "#b7"), (200.0, 50.0, 200.0, 40.0));
-    assert_eq!(doc.element_from_point(300.0, 70.0), Some(b7));
+    assert_eq!(doc.get_node(mc).unwrap().scroll_offset().x, 440.0);
+    assert_eq!(rect(&doc, "#b7"), (220.0, 50.0, 200.0, 40.0));
+    assert_eq!(doc.element_from_point(320.0, 70.0), Some(b7));
     // The strip around it needed no move.
     assert_eq!(
         doc.get_node(id(&doc, "#strip")).unwrap().scroll_offset().x,

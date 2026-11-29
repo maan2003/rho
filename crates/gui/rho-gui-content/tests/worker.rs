@@ -2,9 +2,14 @@
 
 use std::time::{Duration, Instant};
 
+use blitz_traits::events::{
+    BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords, UiEvent,
+};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
-use rho_gui_content::island::{ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, spawn_island};
+use rho_gui_content::island::{
+    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TargetRect, spawn_island,
+};
 use rho_gui_content::{HtmlBlock, IslandLook};
 
 fn start(
@@ -170,4 +175,89 @@ fn an_island_whose_element_loses_the_focus_holds_none_inside() {
     control.blur();
     let blurred = next_frame(&mut updates);
     assert_eq!(blurred.height, first.height + 100.0);
+}
+
+/// A user's island from a thread: plain DOM script, tabs that hide one
+/// pane and show the other, and a counter.
+const TABS: &str = r#"<style>
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .pane { display: none; }
+  .pane.on { display: block; }
+  .count { font-size: 28px; margin: 8px 0; }
+</style>
+<div class="tabs">
+  <button id="t1" class="on">Counter</button>
+  <button id="t2">Before and after</button>
+</div>
+<div id="p1" class="pane on">
+  <div class="count" id="n">0</div>
+  <button id="plus">+1</button> <button id="reset">reset</button>
+</div>
+<div id="p2" class="pane">
+  <table>
+    <tr><th>j/k on a 4300-message thread</th><th>before</th><th>after</th></tr>
+    <tr><td>handlers</td><td>23 ms</td><td>0.2 ms</td></tr>
+  </table>
+</div>
+<script>
+  let n = 0;
+  const show = (on) => {
+    for (const [t, p] of [["t1", "p1"], ["t2", "p2"]]) {
+      document.getElementById(t).className = t === on ? "on" : "";
+      document.getElementById(p).className = t === on ? "pane on" : "pane";
+    }
+  };
+  document.getElementById("t1").addEventListener("click", () => show("t1"));
+  document.getElementById("t2").addEventListener("click", () => show("t2"));
+  document.getElementById("plus").addEventListener("click", () => {
+    n += 1;
+    document.getElementById("n").textContent = String(n);
+  });
+</script>"#;
+
+/// The mouse pressed and released at the middle of `rect`.
+fn click(control: &rho_gui_content::island::IslandControl, rect: TargetRect) {
+    let (x, y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let event = |buttons| BlitzPointerEvent {
+        id: BlitzPointerId::MOUSE,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: x,
+            page_y: y,
+            screen_x: x,
+            screen_y: y,
+            client_x: x,
+            client_y: y,
+        },
+        button: MouseEventButton::Main,
+        buttons,
+        mods: Default::default(),
+        details: Default::default(),
+        element: Default::default(),
+        active_pointers: Default::default(),
+    };
+    control.event(UiEvent::PointerDown(event(MouseEventButtons::Primary)));
+    control.event(UiEvent::PointerUp(event(MouseEventButtons::None)));
+}
+
+#[test]
+fn a_tab_that_hides_a_pane_takes_a_click_and_a_pick_and_the_island_lives_on() {
+    let (control, mut updates) = start(TABS);
+    let counter = next_frame(&mut updates);
+    // Counter, Before and after, +1, reset.
+    assert_eq!(counter.targets.len(), 4);
+
+    // A click on the second tab hides the counter's pane: its buttons are
+    // no targets, and the island draws on.
+    click(&control, counter.targets[1].rect);
+    let table = next_frame(&mut updates);
+    assert_eq!(table.targets.len(), 2, "{:?}", table.targets);
+    assert_ne!(table.height, counter.height);
+
+    // Picking the first tab by its label shows the counter again.
+    control.activate(table.generation, 0);
+    let again = next_frame(&mut updates);
+    assert_eq!(again.targets.len(), 4);
+    assert_eq!(again.height, counter.height);
+    assert_eq!(again.targets[2].rect, counter.targets[2].rect);
 }

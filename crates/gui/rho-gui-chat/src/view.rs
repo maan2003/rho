@@ -121,6 +121,9 @@ pub struct Shown {
     pub at: UnixMs,
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
+    /// Which version of the message it is: an edit moves it on, and the
+    /// words are the same while it is.
+    pub version: u64,
     /// About how many rows the words wrap to at a message's measure: how
     /// tall it is thought to be until it is drawn.
     pub rows: usize,
@@ -182,8 +185,6 @@ pub struct ThreadView {
 /// A message of the thread as kept, with what its voice turns on.
 struct Kept {
     said: Said,
-    /// The version it reads as: how far the thread reads ([`Opened`]).
-    version: u64,
     /// Its name line as last read; the words are [`ThreadView::lines`].
     voiced: Option<Voiced>,
     shown: Rc<Shown>,
@@ -200,7 +201,6 @@ impl Kept {
         };
         Kept {
             said: Said::of(mail),
-            version: mail.version().0.0,
             voiced: None,
             shown: Rc::new(logged(chat, thread, mail, voice)),
         }
@@ -277,7 +277,7 @@ impl ThreadView {
             .kept
             .iter()
             .filter(|kept| kept.said.voice != Voice::Flash)
-            .map(|kept| kept.version)
+            .map(|kept| kept.shown.version)
             .max()
             .unwrap_or_default();
         let local: Vec<Rc<Shown>> = mailbox
@@ -294,6 +294,8 @@ impl ThreadView {
                     at: outgoing.at,
                     rows: text_rows(&text),
                     text,
+                    // A message on its way keeps its words.
+                    version: 0,
                     images: Vec::new(),
                     standing: match &outgoing.state {
                         OutgoingState::Queued => Standing::Sending,
@@ -417,6 +419,7 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         at: mail.at,
         rows: text_rows(&text),
         text,
+        version: mail.version().0.0,
         images: attached(thread.host, mail)
             .map(|(image, _)| image)
             .collect(),

@@ -29,8 +29,9 @@
 //!
 //! An island reads as part of the thread: it starts from rho's background
 //! and text colours, the user's font at the editor text size, one reading
-//! rhythm row per line, and no body margin ([`IslandLook`]). These are
-//! user-agent rules, so any rule of the island's own wins.
+//! rhythm row per line, no body margin, and form controls and tables in
+//! those colours and that type ([`IslandLook`]). These are user-agent
+//! rules, so any rule of the island's own wins.
 //!
 //! # Keys
 //!
@@ -45,8 +46,8 @@
 //! - focusable elements: links with `href`, buttons, form controls, `summary`,
 //!   and anything with `tabindex` of 0 or more;
 //! - elements with a `click`, `mousedown`, `mouseup`, `pointerdown`,
-//!   `pointerup` or `dblclick` listener (Preact attaches one to each element it
-//!   gives a handler) or an `onclick` attribute;
+//!   `pointerup` or `dblclick` listener, set by script (Preact attaches one to
+//!   each element it gives a handler) or by an attribute such as `onclick`;
 //! - elements with an ARIA widget `role` (`button`, `link`, `checkbox`, `tab`,
 //!   `menuitem`, `option`, `switch`, `radio`).
 //!
@@ -101,7 +102,8 @@ impl IslandLook {
              html {{ background: var(--reading-surface); color: var(--reading-text); \
              font-family: \"{family}\", \"Rho Font\", sans-serif; font-weight: {weight}; \
              font-size: var(--editor-text); line-height: var(--row); }}\n\
-             body {{ margin: 0; }}\n"
+             body {{ margin: 0; }}\n\
+             {CONTROLS}"
         );
         Self {
             fonts,
@@ -109,6 +111,22 @@ impl IslandLook {
         }
     }
 }
+
+/// Form controls and tables in the thread's colours and type, where the
+/// island does not style them itself.
+const CONTROLS: &str = "\
+    button, input, select, textarea { font-family: inherit; font-size: inherit; \
+      font-weight: inherit; line-height: inherit; color: var(--title); \
+      border: 1px solid var(--quiet); border-radius: 3px; }\n\
+    button, input[type=button], input[type=submit], input[type=reset] { \
+      background: var(--seam); padding: 0 8px; }\n\
+    input, select, textarea { background: var(--command-strip); padding: 0 6px; }\n\
+    input[type=checkbox], input[type=radio] { padding: 0; }\n\
+    input:focus, textarea:focus, select:focus, button:focus { \
+      outline: 2px solid var(--marked); }\n\
+    table { border-collapse: collapse; }\n\
+    th, td { padding: 0 16px 0 0; text-align: start; vertical-align: top; }\n\
+    th { color: var(--title); border-bottom: 1px solid var(--seam); }\n";
 
 /// The URL every island document lives at.
 pub const ISLAND_BASE_URL: &str = "rho-island:///";
@@ -195,7 +213,7 @@ pub struct IslandTarget {
 }
 
 const TARGETS: &str = "a[href], area[href], button, input, select, textarea, summary, \
-    [tabindex], [onclick], [role=button], [role=link], [role=checkbox], [role=tab], \
+    [tabindex], [role=button], [role=link], [role=checkbox], [role=tab], \
     [role=menuitem], [role=option], [role=switch], [role=radio]";
 
 /// The events whose listener makes an element a target.
@@ -256,9 +274,7 @@ fn target(doc: &BaseDocument, id: NodeId, listened: bool) -> Option<IslandTarget
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         return None;
     }
-    let explicit_target = listened
-        || element.attr(blitz_dom::local_name!("onclick")).is_some()
-        || element.attr(blitz_dom::local_name!("role")).is_some();
+    let explicit_target = listened || element.attr(blitz_dom::local_name!("role")).is_some();
     // A disabled control takes no click, even one a script listens for
     // (Blitz's pointer handling reads the attribute the same way).
     if element.attr(blitz_dom::local_name!("disabled")).is_some() {

@@ -666,6 +666,14 @@ impl Listed for Listing {
         }
     }
 
+    fn stamp(&self, index: usize) -> u64 {
+        self.shown
+            .peek()
+            .steps
+            .stamp(index)
+            .expect("a step within the transcript")
+    }
+
     fn mount(&self, index: usize) -> Option<f64> {
         self.window.around(self.shown.peek().steps.piece_of(index)?)
     }

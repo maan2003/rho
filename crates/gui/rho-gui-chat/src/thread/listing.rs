@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use dioxus_native::prelude::*;
@@ -195,6 +196,18 @@ impl Regions {
             (item, line) => self.lines[item][line - 1].words.clone(),
         }
     }
+
+    fn stamp(&self, index: usize) -> u64 {
+        match self.locate(index) {
+            (item, 0) => message_stamp(&self.shown[item]),
+            // A line's words are short: they are their own stamp.
+            (item, line) => {
+                let mut stamp = DefaultHasher::new();
+                self.lines[item][line - 1].words.hash(&mut stamp);
+                stamp.finish()
+            }
+        }
+    }
 }
 
 /// The lines under `message`, with `replies` under it, and its item.
@@ -231,6 +244,14 @@ fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> (Vec<Line>
         estimate: height,
     };
     (lines, item)
+}
+
+/// The stamp of a message region's words: which message, at which
+/// version, and the voice read above it.
+fn message_stamp(message: &Shown) -> u64 {
+    let mut stamp = DefaultHasher::new();
+    (&message.key, message.version, &message.voice).hash(&mut stamp);
+    stamp.finish()
 }
 
 /// What an agent's fold line of earlier flashes reads.
@@ -290,6 +311,10 @@ impl Listed for Listing {
         self.regions().text(index)
     }
 
+    fn stamp(&self, index: usize) -> u64 {
+        self.regions().stamp(index)
+    }
+
     fn mount(&self, index: usize) -> Option<f64> {
         let (item, _) = self.regions().locate(index);
         self.window.around(item)
@@ -311,6 +336,7 @@ mod tests {
             from: Address::User,
             at: UnixMs(0),
             text: text.to_owned(),
+            version: 0,
             rows: text_rows(text),
             images: Vec::new(),
             standing: Standing::Logged,
@@ -455,6 +481,10 @@ mod tests {
                 (0..regions.len()).map(|at| regions.text(at)).collect()
             };
             assert_eq!(texts(&kept), texts(&fresh), "step {step}");
+            let stamps = |regions: &Regions| -> Vec<u64> {
+                (0..regions.len()).map(|at| regions.stamp(at)).collect()
+            };
+            assert_eq!(stamps(&kept), stamps(&fresh), "step {step}");
             for at in 0..fresh.len() {
                 assert_eq!(kept.index(&fresh.key(at)), Some(at), "step {step}");
             }
