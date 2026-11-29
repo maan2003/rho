@@ -656,7 +656,7 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
             }
         }
     });
-    let attached = use_memo(move || showing());
+    let attached = use_memo(move || *showing.read());
     crate::place::use_live_when_opened(here, attached);
     // Escaped, the site holds no key of the user's: a key released in
     // `NOR` never reaches it.
