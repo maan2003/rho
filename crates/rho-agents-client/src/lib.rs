@@ -33,6 +33,8 @@ pub mod quota;
 #[cfg(feature = "client")]
 pub mod remote;
 #[cfg(feature = "client")]
+pub mod runtimes;
+#[cfg(feature = "client")]
 pub mod session;
 #[cfg(feature = "client")]
 pub use protocol::snippets;
@@ -58,7 +60,7 @@ pub use find::AgentHit;
 #[cfg(feature = "client")]
 pub use fold::{AgentIdentity, MirroredAgent, TranscriptFold, transcript};
 #[cfg(feature = "client")]
-pub use map::{AgentFacts, AgentFiling, AgentLife, AgentMap, Heard, Participant};
+pub use map::{AgentFiling, AgentLife, AgentMap, Participant};
 #[cfg(feature = "client")]
 pub use rho_agent_hosts::HostId;
 
