@@ -172,4 +172,11 @@ impl ShellRenderer for GpuOrCpuRenderer {
             Backend::Cpu(renderer) => renderer.render(|scene| paint.paint(scene)),
         }
     }
+
+    fn paint_timing(&self) -> Option<anyrender::PaintTiming> {
+        match &*self.backend.borrow() {
+            Backend::Gpu(renderer) => WindowRenderer::paint_timing(renderer),
+            Backend::Cpu(renderer) => WindowRenderer::paint_timing(renderer),
+        }
+    }
 }
