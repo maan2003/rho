@@ -10873,6 +10873,7 @@ dependencies = [
  "redb-derive",
  "rho-agent-types",
  "rho-agents-client",
+ "rho-chat",
  "rho-claude",
  "rho-context-config",
  "rho-db",
@@ -10944,7 +10945,6 @@ dependencies = [
  "rho-desktop-proto",
  "rho-fake-model",
  "rho-fs-view",
- "rho-image",
  "rho-inference",
  "rho-iroh-auth",
  "rho-ledger",
@@ -11082,6 +11082,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "comrak 0.56.0",
  "futures",
  "jiff",
  "rand 0.10.3",
@@ -11476,6 +11477,7 @@ dependencies = [
  "futures",
  "keyboard-types",
  "parley",
+ "rho-chat",
  "url",
 ]
 

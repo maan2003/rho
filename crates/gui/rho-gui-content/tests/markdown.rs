@@ -1,10 +1,14 @@
-use rho_gui_content::{HtmlBlock, Part, render_message};
+use rho_gui_content::{Attached, HtmlBlock, Part, render_message};
 
 /// The message's HTML parts joined, and its islands.
 fn render(source: &str) -> (String, Vec<HtmlBlock>) {
+    render_with(source, &[])
+}
+
+fn render_with(source: &str, attached: &[Attached]) -> (String, Vec<HtmlBlock>) {
     let mut html = String::new();
     let mut islands = Vec::new();
-    for part in render_message(source).parts {
+    for part in render_message(source, attached).parts {
         match part {
             Part::Html(chunk) => html.push_str(&chunk),
             Part::Island(block) => islands.push(block),
@@ -85,9 +89,43 @@ fn an_image_is_a_link_to_its_url_and_loads_nothing() {
 }
 
 #[test]
+fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
+    let attached = [
+        Attached::new("out/chart.png".to_owned(), "host/7/9/1"),
+        Attached::new("https://rho.example/c.png".to_owned(), "host/7/9/2"),
+    ];
+    let (html, _) = render_with(
+        "![the *chart*](out/chart.png \"t\") ![same](./out/chart.png) `![code](out/chart.png)`\n\n\
+         ![web](https://rho.example/c.png) ![other](other.png)\n",
+        &attached,
+    );
+    assert!(
+        html.contains(r#"<img src="rho-image:host/7/9/1" alt="the chart" title="t" />"#),
+        "{html}"
+    );
+    // The same file by another spelling is not the name the agent wrote.
+    assert!(
+        html.contains(r#"<a href="./out/chart.png">same</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("<code>![code](out/chart.png)</code>"),
+        "{html}"
+    );
+    // A name is matched as written, a URL too: the host attached bytes
+    // for it, and the window still loads nothing from the address.
+    assert!(
+        html.contains(r#"<img src="rho-image:host/7/9/2" alt="web" />"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<a href="other.png">other</a>"#), "{html}");
+    assert_eq!(html.matches("<img").count(), 2, "{html}");
+}
+
+#[test]
 fn top_level_html_fences_become_island_parts_in_order() {
     let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n```html\n<i>three</i>\n```\n";
-    let parts = render_message(source).parts;
+    let parts = render_message(source, &[]).parts;
     let block = |source: &str| {
         Part::Island(HtmlBlock {
             source: source.to_owned(),

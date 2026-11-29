@@ -1477,9 +1477,10 @@ impl AgentPool {
             PyRequest::SendChat {
                 sender,
                 thread,
-                content,
+                mut content,
                 kind,
             } => {
+                super::images::prepare_content(&mut content).await?;
                 let id = match kind {
                     ChatKind::Message => {
                         self.send_chat_message(workset, sender, thread, content)
@@ -1503,9 +1504,10 @@ impl AgentPool {
             PyRequest::Edit {
                 agent,
                 message,
-                content,
+                mut content,
             } => {
                 self.own_agent(workset, agent)?;
+                super::images::prepare_content(&mut content).await?;
                 self.revise_agent_words(
                     self.db.write().await,
                     workset,

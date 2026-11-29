@@ -1,14 +1,16 @@
 //! Mail: a forest of messages per host.
 //!
-//! [`protocol`] is what a client and a host say about the mail; the host
-//! uses it alone. With the `client` feature the crate is also the mail as
-//! a client holds it: each host's log folded into its forest ([`fold`]),
-//! the disk copy a client starts from ([`cache`]), what the user wrote
-//! that no host has taken yet ([`outbox`]), the session that carries a
-//! host's log in ([`stream`]), what the window calls each project
-//! ([`names`]), what an agent's work is called ([`work`]), and what the mail
-//! claims of the user's attention ([`cards`]). Nothing here draws.
+//! [`protocol`] is what a client and a host say about the mail and
+//! [`markdown`] how a message's words read; the host uses them alone. With the
+//! `client` feature the crate is also the mail as a client holds it: each
+//! host's log folded into its forest ([`fold`]), the disk copy a client starts
+//! from ([`cache`]), what the user wrote that no host has taken yet
+//! ([`outbox`]), the session that carries a host's log in ([`stream`]), what
+//! the window calls each project ([`names`]), what an agent's work is called
+//! ([`work`]), and what the mail claims of the user's attention ([`cards`]).
+//! Nothing here draws.
 
+pub mod markdown;
 pub mod protocol;
 
 #[cfg(feature = "client")]

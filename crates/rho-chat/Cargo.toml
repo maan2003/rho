@@ -27,6 +27,7 @@ client = [
 
 [dependencies]
 bytes.workspace = true
+comrak = { version = "0.56", default-features = false }
 rho-agent-types.workspace = true
 rho-rpc.workspace = true
 senax-encoder.workspace = true

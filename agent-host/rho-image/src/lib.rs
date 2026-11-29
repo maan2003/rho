@@ -34,6 +34,18 @@ pub struct PreparedImage {
     pub height: u32,
 }
 
+/// The media type of an image in a format [`prepare`] reads, by its
+/// first bytes; `None` for anything else.
+pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        _ => None,
+    }
+}
+
 /// Decode one supported image to pixels, resize it to the model budget, and
 /// encode a metadata-free, single-frame PNG.
 pub async fn prepare(bytes: Vec<u8>) -> anyhow::Result<PreparedImage> {

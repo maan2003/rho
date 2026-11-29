@@ -252,9 +252,14 @@ fn run() -> Result<()> {
         ));
     let (navigation, clicks) = links::Clicks::new();
     CLICKS.with(|slot| *slot.borrow_mut() = Some(clicks));
+    // The window fetches only the images messages attached.
+    let images = rho_gui_content::Images::default();
+    let net = Arc::new(images.clone());
     dioxus_native::launch_cfg(
         app,
-        Vec::new(),
+        vec![Box::new(move || {
+            Box::new(images.clone()) as Box<dyn std::any::Any>
+        })],
         vec![Box::new(
             Config::new()
                 .with_window_attributes(window)
@@ -263,7 +268,8 @@ fn run() -> Result<()> {
                 // The window is drawn edge to edge: the compositor need not
                 // blend it with what is behind.
                 .with_alpha_mode(CompositeAlphaMode::Opaque)
-                .with_navigation_provider(navigation),
+                .with_navigation_provider(navigation)
+                .with_net_provider(net),
         )],
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
