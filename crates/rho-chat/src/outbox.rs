@@ -116,13 +116,6 @@ impl Outbox {
         (id, Kept::Put(id, outgoing))
     }
 
-    /// Whether the pending idea still belongs to the outbox.
-    pub(crate) fn contains(&self, id: u64) -> bool {
-        self.waiting
-            .iter()
-            .any(|(_, client_id, _)| *client_id == id)
-    }
-
     /// The host's oldest unsent message, to post now, unless a post is
     /// already on its way.
     pub(crate) fn next(&mut self, endpoint: EndpointId) -> Option<(u64, Outgoing)> {
@@ -189,25 +182,6 @@ impl Outbox {
         })?;
         let (host, id, _) = self.waiting.remove(at);
         Some((host, Kept::Gone(id)))
-    }
-
-    /// The newest reply into `parent` on `endpoint` that its host refused,
-    /// for the user to write it again.
-    pub(crate) fn refused_reply(
-        &self,
-        endpoint: EndpointId,
-        parent: MessageId,
-    ) -> Option<(u64, &Outgoing)> {
-        self.waiting
-            .iter()
-            .rev()
-            .find(|(host, _, outgoing)| {
-                *host == endpoint
-                    && outgoing.parent == Some(parent)
-                    && outgoing.delivery != Delivery::Idea
-                    && matches!(outgoing.state, OutgoingState::Refused { .. })
-            })
-            .map(|(_, id, outgoing)| (*id, outgoing))
     }
 
     pub(crate) fn settlements(&self, endpoint: EndpointId) -> impl Iterator<Item = MessageVersion> {

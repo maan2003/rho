@@ -116,6 +116,13 @@ pub trait Widget {
         let _ = event;
     }
 
+    /// Whether the widget scrolls with the wheel itself. Wheel events reach the widget either
+    /// way; over a widget that doesn't take them, they also scroll the nearest scrollable
+    /// ancestor, as they do over any other element.
+    fn takes_wheel(&self) -> bool {
+        false
+    }
+
     /// The widget's node gained (`true`) or lost (`false`) focus. Return `true` if the widget
     /// takes text input, to have the IME enabled while it is focused (and disabled on blur).
     fn focus_changed(&mut self, focused: bool) -> bool {

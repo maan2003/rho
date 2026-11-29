@@ -23,7 +23,8 @@ pub mod island;
 pub const CSS: &str = include_str!("message.css");
 
 pub use island::{
-    HtmlBlock, Island, IslandHandle, IslandLook, IslandTarget, TargetAction, use_island,
+    HtmlBlock, Island, IslandHandle, IslandLook, IslandPicker, IslandTarget, TargetAction,
+    use_island, use_island_picker,
 };
 
 /// A message rendered for the thread: its parts in order.

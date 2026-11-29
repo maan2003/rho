@@ -128,5 +128,6 @@ fn to_span_style(style: Style) -> SpanStyle {
         bold: style.modifiers.contains(FontModifiers::BOLD),
         italic: style.modifiers.contains(FontModifiers::ITALIC),
         underline: style.modifiers.contains(FontModifiers::UNDERLINED),
+        strikethrough: style.modifiers.contains(FontModifiers::CROSSED_OUT),
     }
 }

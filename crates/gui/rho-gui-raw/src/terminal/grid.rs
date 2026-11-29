@@ -139,6 +139,11 @@ impl Widget for Grid {
         }
     }
 
+    /// The wheel scrolls the terminal's history, or goes to its program.
+    fn takes_wheel(&self) -> bool {
+        true
+    }
+
     fn paint(
         &mut self,
         _render_ctx: &mut dyn anyrender::RenderContext,

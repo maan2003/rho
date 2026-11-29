@@ -94,7 +94,10 @@ pub(crate) fn build_layout(
             builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
         }
         if style.underline {
-            builder.push(StyleProperty::Underline(true), range);
+            builder.push(StyleProperty::Underline(true), range.clone());
+        }
+        if style.strikethrough {
+            builder.push(StyleProperty::Strikethrough(true), range);
         }
     }
 

@@ -14892,40 +14892,23 @@ name = "rho-chat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "assets",
  "bytes",
- "criterion",
- "editor",
  "futures",
- "gpui",
  "jiff",
- "language",
- "multi_buffer",
  "rand 0.10.3",
  "redb",
- "release_channel",
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
  "rho-chat",
  "rho-db",
  "rho-dealer",
- "rho-frame",
- "rho-notes",
  "rho-places",
  "rho-rpc",
- "rho-transcript",
- "rho-window",
- "semver",
  "senax-encoder",
- "settings",
  "tempfile",
- "theme",
- "theme_settings",
  "tokio",
  "tracing",
- "tracing-subscriber",
- "url",
 ]
 
 [[package]]
@@ -15165,48 +15148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rho-frame"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assets",
- "bytes",
- "collections",
- "editor",
- "futures",
- "gpui",
- "gpui_tokio",
- "jiff",
- "language",
- "memchr",
- "multi_buffer",
- "redb",
- "release_channel",
- "rho-agent-hosts",
- "rho-agent-types",
- "rho-db",
- "rho-dealer",
- "rho-journal",
- "rho-ledger",
- "rho-places",
- "rho-rpc",
- "rho-transcript",
- "rho-window",
- "semver",
- "senax-encoder",
- "settings",
- "text",
- "theme",
- "theme_settings",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "vim",
- "vim_mode_setting",
-]
-
-[[package]]
 name = "rho-fs-view"
 version = "0.1.0"
 dependencies = [
@@ -15296,6 +15237,7 @@ dependencies = [
  "rho-chat",
  "rho-dealer",
  "rho-desktop-client",
+ "rho-gui-content",
  "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-reading",
@@ -15628,26 +15570,12 @@ dependencies = [
 name = "rho-notes"
 version = "0.1.0"
 dependencies = [
- "assets",
- "editor",
  "futures-lite",
- "gpui",
  "jiff",
- "language",
- "multi_buffer",
- "release_channel",
  "rho-db",
  "rho-dealer",
- "rho-frame",
  "rho-ledger",
- "rho-notes",
- "rho-transcript",
- "rho-window",
- "semver",
- "settings",
  "tempfile",
- "theme",
- "theme_settings",
  "uuid",
 ]
 

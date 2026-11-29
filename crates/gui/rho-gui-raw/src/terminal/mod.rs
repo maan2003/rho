@@ -162,7 +162,7 @@ pub fn TerminalPlace(
     let shell = use_hook(try_consume_context::<Arc<dyn ShellProvider>>);
 
     // `NOR`'s read-only copy, and the search `n` and `N` repeat.
-    let editor = use_editor(|| Options::new("", Height::Fill).read_only());
+    let editor = use_editor(|| Options::new("", Height::Fill).read_only().current_line());
     let last_search = use_hook(|| Rc::new(RefCell::new(None::<(String, bool)>)));
 
     let here = use_screen({

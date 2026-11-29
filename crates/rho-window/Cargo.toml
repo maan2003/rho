@@ -30,7 +30,9 @@ settings = { path = "../../vendor/zed/crates/settings" }
 text = { path = "../../vendor/zed/crates/text" }
 theme = { path = "../../vendor/zed/crates/theme" }
 tree-sitter-md = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown", rev = "9a23c1a96c0513d8fc6520972beedd419a973539" }
-vim = { path = "../../vendor/zed/crates/vim", default-features = false }
+vim = { path = "../../vendor/zed/crates/vim", default-features = false, features = [
+  "zed-workspace",
+] }
 vim_mode_setting = { path = "../../vendor/zed/crates/vim_mode_setting" }
 
 [dev-dependencies]
