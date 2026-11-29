@@ -3,7 +3,8 @@
 //! Always on and bounded: what Blitz's shell measures of each frame
 //! (resolving the document, then painting it, and how long since the
 //! event or poll that asked for it) and of the work between frames (each
-//! window event, each poll of the Dioxus document), and a rolling CPU
+//! window event, each poll of the Dioxus document), the screens the user
+//! was on and when, which renderer draws and why, and a rolling CPU
 //! profile of the last seconds. They cost little and are what a report
 //! from the user's own device is made of. The command `upload performance
 //! report` sends a snapshot of them to an attached host, which stores it
@@ -20,7 +21,9 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use blitz_shell::timing::{FrameTiming, WorkKind, WorkTiming};
 use dioxus_native::prelude::spawn;
-use rho_gui_frame::{Command, Frame, ScreenProps, Spelling, System};
+use rho_gui_frame::{Address, Command, Frame, ScreenProps, Spelling, System};
+
+use crate::renderer::Choice;
 
 /// Seconds a rolling segment covers before the next starts.
 const ROLLING_PERIOD: Duration = Duration::from_secs(2);
@@ -36,6 +39,9 @@ const RIG_HZ: u64 = 1000;
 /// The newest frames and pieces of work a report carries.
 const KEPT_FRAMES: usize = 8192;
 const KEPT_WORK: usize = 8192;
+/// The newest screens a report carries. The user changes screen by hand,
+/// so this reaches back further than the frames do.
+const KEPT_SCREENS: usize = 1024;
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
 static RECORD: Mutex<Record> = Mutex::new(Record {
@@ -43,6 +49,8 @@ static RECORD: Mutex<Record> = Mutex::new(Record {
     frames_pushed: 0,
     work: VecDeque::new(),
     work_pushed: 0,
+    screens: VecDeque::new(),
+    renderer: None,
     keep_all: false,
     tid: None,
 });
@@ -57,6 +65,10 @@ struct Record {
     frames_pushed: u64,
     work: VecDeque<WorkTiming>,
     work_pushed: u64,
+    /// The screen in view from each time on: what a frame or a poll
+    /// after it was drawing or running for.
+    screens: VecDeque<(Instant, Address)>,
+    renderer: Option<RendererRecord>,
     /// A rig keeps the whole run.
     keep_all: bool,
     /// The thread the shell measures on, so its spans land on its CPU
@@ -81,6 +93,42 @@ impl Record {
         self.work.push_back(work);
         self.work_pushed += 1;
     }
+
+    fn push_screen(&mut self, at: Instant, address: Option<Address>) {
+        let Some(address) = address else {
+            return;
+        };
+        if self
+            .screens
+            .back()
+            .is_some_and(|(_, last)| *last == address)
+        {
+            return;
+        }
+        if !self.keep_all && self.screens.len() == KEPT_SCREENS {
+            self.screens.pop_front();
+        }
+        self.screens.push_back((at, address));
+    }
+}
+
+/// The screen in view is now `address`, as the frame says
+/// (`Frame::here`).
+pub fn shown(address: Option<Address>) {
+    RECORD.lock().unwrap().push_screen(Instant::now(), address);
+}
+
+/// The renderer [`crate::renderer::choose`] picked.
+pub fn chose(choice: &Choice) {
+    RECORD.lock().unwrap().renderer = Some(RendererRecord {
+        renderer: format!("{:?}", choice.renderer()),
+        why: choice.to_string(),
+        adapter: choice.adapter().map(|adapter| AdapterRecord {
+            name: adapter.name.clone(),
+            device_type: format!("{:?}", adapter.device_type),
+            backend: adapter.backend.clone(),
+        }),
+    });
 }
 
 struct Observer;
@@ -195,7 +243,7 @@ fn snapshot() -> Result<Vec<u8>> {
                 .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
                 .collect(),
         });
-    let (frames, frames_pushed, work, work_pushed) = {
+    let (frames, frames_pushed, work, work_pushed, screens, renderer) = {
         let record = RECORD.lock().unwrap();
         (
             record
@@ -210,11 +258,20 @@ fn snapshot() -> Result<Vec<u8>> {
                 .map(|work| work_record(work, started))
                 .collect(),
             record.work_pushed,
+            record
+                .screens
+                .iter()
+                .map(|(at, address)| ScreenRecord {
+                    at_ms: ms(at.saturating_duration_since(started)),
+                    address: address.to_string(),
+                })
+                .collect(),
+            record.renderer.clone(),
         )
     };
     let snapshot = Snapshot {
         schema: "rho-gui-telemetry",
-        version: 4,
+        version: 5,
         captured_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -230,11 +287,13 @@ fn snapshot() -> Result<Vec<u8>> {
             .map(|path| path.display().to_string())
             .unwrap_or_default(),
         maps: std::fs::read_to_string("/proc/self/maps").unwrap_or_default(),
+        renderer,
         cpu_profile,
         frames,
         frames_pushed,
         work,
         work_pushed,
+        screens,
     };
     serde_json::to_vec(&snapshot).context("encode the performance snapshot")
 }
@@ -242,7 +301,8 @@ fn snapshot() -> Result<Vec<u8>> {
 #[derive(serde::Serialize)]
 struct Snapshot {
     schema: &'static str,
-    /// 4: Blitz's frames and work; 3 and before were GPUI's rings.
+    /// 5: with the screens and the renderer; 4: Blitz's frames and work;
+    /// 3 and before were GPUI's rings.
     version: u32,
     captured_unix_ms: u64,
     build: BuildInfo,
@@ -251,11 +311,40 @@ struct Snapshot {
     /// `/proc/self/maps`: what symbolizes the profile's addresses against
     /// the build's debug info when the device could not.
     maps: String,
+    /// `None` before the renderer is chosen.
+    renderer: Option<RendererRecord>,
     cpu_profile: Option<CpuProfileSnapshot>,
     frames: Vec<FrameRecord>,
     frames_pushed: u64,
     work: Vec<WorkRecord>,
     work_pushed: u64,
+    screens: Vec<ScreenRecord>,
+}
+
+/// What the renderer was chosen at start from. The GPU renderer can still
+/// fail to present to the window once it opens and draw on the CPU; that
+/// shows only in the log.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+struct RendererRecord {
+    /// `VelloGpu` or `VelloCpu`.
+    renderer: String,
+    why: String,
+    /// The device wgpu found; none when forced or when it found none.
+    adapter: Option<AdapterRecord>,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+struct AdapterRecord {
+    name: String,
+    device_type: String,
+    backend: String,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct ScreenRecord {
+    /// Since rho-gui started; it stays in view until the next.
+    at_ms: f64,
+    address: String,
 }
 
 #[derive(serde::Serialize)]
@@ -448,10 +537,7 @@ impl System for Telemetry {
         &[]
     }
 
-    fn screen(
-        &self,
-        _address: &rho_gui_frame::Address,
-    ) -> Option<dioxus_native::prelude::Component<ScreenProps>> {
+    fn screen(&self, _address: &Address) -> Option<dioxus_native::prelude::Component<ScreenProps>> {
         None
     }
 
@@ -578,6 +664,8 @@ mod tests {
             frames_pushed: 0,
             work: VecDeque::new(),
             work_pushed: 0,
+            screens: VecDeque::new(),
+            renderer: None,
             keep_all: false,
             tid: None,
         };
@@ -596,6 +684,45 @@ mod tests {
         record.keep_all = true;
         record.push_frame(*record.frames.back().unwrap());
         assert_eq!(record.frames.len(), KEPT_FRAMES + 1);
+    }
+
+    /// A screen is recorded when it comes into view, so going back to one
+    /// records it again while staying on it does not.
+    #[test]
+    fn a_screen_is_recorded_when_it_comes_into_view() {
+        let t = Instant::now();
+        let mut record = Record {
+            frames: VecDeque::new(),
+            frames_pushed: 0,
+            work: VecDeque::new(),
+            work_pushed: 0,
+            screens: VecDeque::new(),
+            renderer: None,
+            keep_all: false,
+            tid: None,
+        };
+        let desk = Address::new("desk", "");
+        let thread = Address::new("thread", "7");
+        for (n, address) in [
+            Some(desk.clone()),
+            Some(desk.clone()),
+            None,
+            Some(thread.clone()),
+            Some(desk.clone()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            record.push_screen(at(t, n as u64), address);
+        }
+        assert_eq!(
+            Vec::from(record.screens),
+            [
+                (at(t, 0), desk.clone()),
+                (at(t, 3), thread),
+                (at(t, 4), desk)
+            ]
+        );
     }
 
     #[test]
@@ -631,6 +758,12 @@ mod tests {
             start: t,
             end: at(t, 1),
         });
+        shown(Some(Address::new("thread", "7")));
+        chose(&Choice::Gpu(crate::renderer::Adapter {
+            name: "Apple M2".into(),
+            device_type: dioxus_native::DeviceType::IntegratedGpu,
+            backend: "Vulkan".into(),
+        }));
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline {
             std::hint::black_box((1..1000).sum::<u64>());
@@ -638,7 +771,7 @@ mod tests {
         let report: serde_json::Value = serde_json::from_slice(&snapshot().unwrap()).unwrap();
         running.finish().unwrap();
         assert_eq!(report["schema"], "rho-gui-telemetry");
-        assert_eq!(report["version"], 4);
+        assert_eq!(report["version"], 5);
         let frames = report["frames"].as_array().unwrap();
         let frame = frames.last().unwrap();
         assert_eq!(
@@ -656,6 +789,22 @@ mod tests {
         assert_eq!(
             report["work"].as_array().unwrap().last().unwrap()["kind"],
             "poll"
+        );
+        assert_eq!(
+            report["screens"].as_array().unwrap().last().unwrap()["address"],
+            "thread:7"
+        );
+        assert_eq!(
+            report["renderer"],
+            serde_json::json!({
+                "renderer": "VelloGpu",
+                "why": "wgpu found \"Apple M2\" (IntegratedGpu, Vulkan)",
+                "adapter": {
+                    "name": "Apple M2",
+                    "device_type": "IntegratedGpu",
+                    "backend": "Vulkan",
+                },
+            })
         );
         let segments = report["cpu_profile"]["segments"].as_array().unwrap();
         assert!(!segments.is_empty(), "no CPU profile in the report");

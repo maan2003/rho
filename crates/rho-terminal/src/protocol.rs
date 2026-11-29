@@ -11,6 +11,7 @@
 //! they answer no terminal queries and track no modes.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use senax_encoder::{Decode, Encode, Pack, Unpack};
 
@@ -261,10 +262,12 @@ pub enum TermCursorShape {
     Beam,
 }
 
-/// One retained scrollback entry above the screen.
+/// One retained scrollback entry above the screen. A line never changes
+/// once it scrolled off, so it is shared: a copy of the screen to read
+/// elsewhere costs a count per line, not the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScrollbackItem {
-    Line(TermRow),
+    Line(Arc<TermRow>),
     /// This many lines scrolled by without being delivered (output outran
     /// the agent host's retention); render as a discontinuity marker.
     Gap(u64),
@@ -291,7 +294,7 @@ pub enum FrameApplied {
 /// This is the one implementation of the wire protocol's client semantics:
 /// every viewer (CLI painter, GUI surface, tests) folds frames through it and
 /// renders from the result.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct WireScreen {
     pub cols: u16,
     pub rows: Vec<TermRow>,
@@ -366,8 +369,11 @@ impl WireScreen {
                     self.appended += 1;
                 }
                 self.appended += lines.len() as u64;
-                self.scrollback
-                    .extend(lines.into_iter().map(ScrollbackItem::Line));
+                self.scrollback.extend(
+                    lines
+                        .into_iter()
+                        .map(|line| ScrollbackItem::Line(Arc::new(line))),
+                );
                 while self.scrollback.len() > self.history_limit {
                     self.scrollback.pop_front();
                 }

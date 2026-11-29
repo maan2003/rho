@@ -47,6 +47,7 @@ pub struct Behaviour {
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) live: bool,
 }
 
 impl Behaviour {
@@ -103,6 +104,14 @@ impl Behaviour {
         self
     }
 
+    /// The screen is a raw place (a page, a terminal, a desktop): in `INS`
+    /// its guest takes `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace`
+    /// too, which elsewhere deal and close (see [`crate::keys`]).
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
     /// Each part, run in `scope`: the frame asks from its own, but what a
     /// part reads and writes (the screen's signals) belongs to the screen.
     fn in_scope(self, scope: ScopeId) -> Self {
@@ -117,6 +126,7 @@ impl Behaviour {
             draft,
             selecting,
             busy,
+            live,
         } = self;
         Self {
             keys: keys
@@ -137,6 +147,7 @@ impl Behaviour {
             }),
             busy: busy
                 .map(|busy| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || busy())) }),
+            live,
         }
     }
 }

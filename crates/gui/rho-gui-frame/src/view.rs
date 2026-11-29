@@ -112,16 +112,16 @@ pub fn FrameView() -> Element {
                 div { class: "frame-dim" }
                 div { class: "frame-prompt",
                     {
-                        let answers = (open.prompt.answers)(&open.line);
+                        let line = frame.line();
+                        let answers = (open.prompt.answers)(&line);
                         let count = answers.len();
-                        let (counted, missing) = choice(&open.prompt, &open.line, count, open.chosen);
+                        let (counted, missing) = choice(&open.prompt, &line, count, open.chosen);
                         // The rows shown keep the chosen one among them.
                         let first = open.chosen.saturating_sub(SHOWN - 1);
                         rsx! {
                             div { class: "frame-line",
                                 span { class: "frame-question", "{open.prompt.question}" }
-                                span { class: "frame-typed", "{open.line}" }
-                                span { class: "frame-caret" }
+                                div { class: "frame-typed", {frame.line_view()} }
                                 // Only a choice among rows is counted, as in
                                 // rho-gui: not a line typed whole.
                                 if let Some(counted) = counted {
@@ -513,11 +513,11 @@ mod tests {
     }
 
     /// A key as the window gets it.
-    struct Pressed(Key);
+    struct Pressed(Key, Modifiers);
 
     impl ModifiersInteraction for Pressed {
         fn modifiers(&self) -> Modifiers {
-            Modifiers::empty()
+            self.1
         }
     }
 
@@ -548,11 +548,48 @@ mod tests {
     }
 
     fn press(key: Key) -> Rc<KeyboardData> {
-        Rc::new(KeyboardData::new(Pressed(key)))
+        chord(key, Modifiers::empty())
+    }
+
+    fn chord(key: Key, modifiers: Modifiers) -> Rc<KeyboardData> {
+        Rc::new(KeyboardData::new(Pressed(key, modifiers)))
+    }
+
+    /// A prompt line that types letters at its end and takes `backspace`
+    /// back, as a stand-in for the editor the binary gives the frame.
+    #[derive(Clone, Copy)]
+    struct TypedLine(Signal<String>);
+
+    impl crate::Line for TypedLine {
+        fn text(&self) -> String {
+            (self.0)()
+        }
+
+        fn start(&self, text: &str) {
+            let mut line = self.0;
+            line.set(text.to_owned());
+        }
+
+        fn key(&self, key: &KeyboardData) -> bool {
+            let mut line = self.0;
+            match key.key() {
+                Key::Character(c) => line.write().push_str(&c),
+                Key::Named(NamedKey::Backspace) => {
+                    line.write().pop();
+                }
+                _ => return false,
+            }
+            true
+        }
+
+        fn view(&self) -> Element {
+            rsx! { "{self.text()}" }
+        }
     }
 
     fn window() -> Element {
-        use_frame_root(|| Start {
+        let line = use_context_provider(|| TypedLine(Signal::new(String::new())));
+        use_frame_root(line, || Start {
             db: rho_db::RhoDb::in_memory(),
             runtime: tokio::runtime::Handle::current(),
             systems: vec![|_| Rc::new(Blank)],
@@ -979,6 +1016,78 @@ mod tests {
             );
             assert_eq!(frame.here(), Some(a.clone()));
         });
+    }
+
+    /// The frame keeps a prompt's own keys and hands its line the rest;
+    /// whatever changes the line, a key or a paste after it, chooses the
+    /// first answer again and tells the prompt.
+    #[test]
+    fn a_prompt_hands_its_line_every_key_but_its_own() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let told = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let answered = Rc::new(std::cell::RefCell::new(None::<String>));
+        dom.in_runtime(|| {
+            let (told, answered) = (told.clone(), answered.clone());
+            let rows = |_: &str| {
+                ["x", "y"]
+                    .map(|text| crate::Answer {
+                        text: text.to_owned(),
+                        ..Default::default()
+                    })
+                    .to_vec()
+            };
+            frame.ask(
+                crate::Prompt::new("words:", rows, move |_, line, answer| {
+                    *answered.borrow_mut() = Some(format!("{line} {}", answer.unwrap().text));
+                })
+                .on_typed(move |_, line| told.borrow_mut().push(line.to_owned()))
+                .line("ab"),
+            )
+        });
+        let take =
+            |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| assert!(frame.take(&key)));
+        let chosen = |dom: &VirtualDom| dom.in_runtime(|| frame.asking().map(|open| open.chosen));
+        take(&dom, press(Key::Named(NamedKey::ArrowDown)));
+        assert_eq!(chosen(&dom), Some(1));
+        take(&dom, press(Key::Character("c".into())));
+        assert_eq!(dom.in_runtime(|| frame.line()), "abc");
+        assert_eq!(
+            chosen(&dom),
+            Some(0),
+            "a key that edits chooses the first again"
+        );
+        // The window's close is the prompt's, and no edit of the line.
+        take(
+            &dom,
+            chord(
+                Key::Named(NamedKey::Backspace),
+                Modifiers::CONTROL | Modifiers::SHIFT,
+            ),
+        );
+        assert_eq!(dom.in_runtime(|| frame.line()), "abc");
+        assert!(dom.in_runtime(|| frame.is_asking()));
+        // A paste comes back after its key.
+        let settle = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        settle(&mut dom);
+        take(&dom, press(Key::Named(NamedKey::ArrowDown)));
+        dom.in_runtime(|| {
+            let mut typed = dom.in_scope(ScopeId::APP, || use_context::<TypedLine>()).0;
+            typed.set("abc pasted".to_owned());
+        });
+        settle(&mut dom);
+        settle(&mut dom);
+        assert_eq!(chosen(&dom), Some(0));
+        assert_eq!(*told.borrow(), ["ab", "abc", "abc pasted"]);
+        take(&dom, press(Key::Named(NamedKey::Enter)));
+        assert_eq!(answered.borrow().as_deref(), Some("abc pasted x"));
     }
 
     /// Keys typed in `NOR` while the screen still acts on the ones before

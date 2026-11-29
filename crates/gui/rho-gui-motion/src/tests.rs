@@ -107,3 +107,229 @@ fn x_and_gl_read_lines_between_breaks() {
     assert_eq!(line_end(text, 9), 12);
     assert_eq!(first_letter("  a", 0), 2);
 }
+
+#[test]
+fn braces_go_to_the_blank_line_after_or_before_a_paragraph() {
+    // a b, two blank lines, c d, a blank line, e.
+    let text = "a\nb\n\n\nc\nd\n\ne";
+    assert_eq!(next_paragraph(text, 0), 4, "the first blank line after a b");
+    assert_eq!(
+        next_paragraph(text, 4),
+        10,
+        "from a blank line, over the blank lines and the next paragraph"
+    );
+    assert_eq!(next_paragraph(text, 10), 11, "none after: the last letter");
+    assert_eq!(previous_paragraph(text, 11), 10);
+    assert_eq!(
+        previous_paragraph(text, 10),
+        5,
+        "the blank line right above c d, not the first of the two"
+    );
+    assert_eq!(previous_paragraph(text, 5), 0, "none before: the start");
+    assert_eq!(next_paragraph("", 0), 0);
+}
+
+#[test]
+fn mm_goes_from_the_first_bracket_on_the_line_to_its_pair() {
+    //          0123456789012345
+    let text = "f(a[b](c)) x\n)";
+    assert_eq!(matching_bracket(text, 1), Some(9), "nested pairs skipped");
+    assert_eq!(matching_bracket(text, 9), Some(1), "and back");
+    assert_eq!(
+        matching_bracket(text, 0),
+        Some(9),
+        "the first bracket after"
+    );
+    assert_eq!(matching_bracket(text, 5), Some(3));
+    assert_eq!(matching_bracket(text, 10), None, "none left on the line");
+    assert_eq!(matching_bracket("(a", 0), None, "an open bracket alone");
+}
+
+#[test]
+fn surround_keys_name_a_pair_by_either_letter_or_pair_with_themselves() {
+    assert_eq!(surround_pair('('), ('(', ')'));
+    assert_eq!(surround_pair(')'), ('(', ')'));
+    assert_eq!(surround_pair('|'), ('|', '|'));
+    assert_eq!(surround_pair('b'), ('b', 'b'), "no vim aliases");
+    //          01234567890123
+    let text = "x [a (b) 'c'] y";
+    assert_eq!(surrounding(text, 6, '('), Some((5..6, 7..8)));
+    assert_eq!(
+        surrounding(text, 6, '['),
+        Some((2..3, 12..13)),
+        "the outer pair"
+    );
+    assert_eq!(surrounding(text, 6, 'm'), Some((5..6, 7..8)), "the nearest");
+    assert_eq!(
+        surrounding(text, 10, 'm'),
+        Some((9..10, 11..12)),
+        "quotes too"
+    );
+    assert_eq!(surrounding(text, 0, '('), None);
+    assert_eq!(surrounding("é*x*", 3, '*'), Some((2..3, 4..5)));
+}
+
+/// The text `object` selects around byte `at`.
+fn took<'a>(text: &'a str, at: usize, key: &str, around: bool) -> Option<&'a str> {
+    let selection = object(text, at, Object::of(key).expect("an object"), around)?;
+    Some(&text[selection.start()..letter_end(text, selection.end())])
+}
+
+#[test]
+fn q_is_the_nearest_quotes_around_or_else_the_next_on_the_line() {
+    let text = "say \"it is `x` here\" then 'b'\n'c'";
+    let at = |s: &str| text.find(s).unwrap();
+    assert_eq!(
+        took(text, at("x"), "q", false),
+        Some("x"),
+        "backticks inside doubles"
+    );
+    assert_eq!(took(text, at("is"), "q", true), Some("\"it is `x` here\""));
+    assert_eq!(
+        took(text, 0, "q", false),
+        Some("it is `x` here"),
+        "the next on the line"
+    );
+    assert_eq!(took(text, at("b"), "q", false), Some("b"));
+    assert_eq!(
+        took(text, at("then"), "q", false),
+        Some("b"),
+        "the next after"
+    );
+    assert_eq!(took("a 'b\n'c'", 0, "q", false), None, "not past the line");
+}
+
+#[test]
+fn i_takes_the_lines_indented_as_far_and_a_and_capital_i_the_edges() {
+    let text = "fn x {\n    a\n\n        b\n    c\n}\nz";
+    let at = text.find('b').unwrap();
+    assert_eq!(took(text, at, "i", false), Some("        b"), "only as far");
+    let at = text.find('a').unwrap();
+    assert_eq!(
+        took(text, at, "i", false),
+        Some("    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "I", false),
+        Some("    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "i", true),
+        Some("fn x {\n    a\n\n        b\n    c")
+    );
+    assert_eq!(
+        took(text, at, "I", true),
+        Some("fn x {\n    a\n\n        b\n    c\n}")
+    );
+}
+
+#[test]
+fn e_is_all_the_text() {
+    assert_eq!(took("ab\ncd", 4, "e", false), Some("ab\ncd"));
+    assert_eq!(took("ab\ncd", 0, "e", true), Some("ab\ncd"));
+}
+
+#[test]
+fn s_is_the_sentence_up_to_its_stop_and_a_takes_the_spaces_after() {
+    let text = "One two. Three (four.) Five?";
+    let at = text.find("two").unwrap();
+    assert_eq!(took(text, at, "s", false), Some("One two."));
+    assert_eq!(took(text, at, "s", true), Some("One two. "));
+    let at = text.find("four").unwrap();
+    assert_eq!(
+        took(text, at, "s", false),
+        Some("Three (four.)"),
+        "with its bracket"
+    );
+    let at = text.find("Five").unwrap();
+    assert_eq!(took(text, at, "s", false), Some("Five?"));
+    assert_eq!(
+        took(text, at, "s", true),
+        Some(" Five?"),
+        "the spaces before at the end"
+    );
+    // A stop without a space after ends nothing; a blank line does.
+    assert_eq!(took("a.b c", 0, "s", false), Some("a.b c"));
+    assert_eq!(took("a b\n\nc", 0, "s", false), Some("a b"));
+}
+
+#[test]
+fn a_is_the_argument_between_commas_and_around_takes_one_comma() {
+    let text = "f(one, g(2, 3), \"x,y\")";
+    let at = text.find("one").unwrap();
+    assert_eq!(took(text, at, "a", false), Some("one"));
+    assert_eq!(
+        took(text, at, "a", true),
+        Some("one, "),
+        "the first: the comma after"
+    );
+    let at = text.find('g').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("g(2, 3)"),
+        "commas in brackets"
+    );
+    assert_eq!(
+        took(text, at, "a", true),
+        Some(", g(2, 3)"),
+        "the comma before"
+    );
+    let at = text.find('3').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("3"),
+        "the nearest brackets"
+    );
+    let at = text.find('y').unwrap();
+    assert_eq!(
+        took(text, at, "a", false),
+        Some("\"x,y\""),
+        "commas in quotes"
+    );
+    assert_eq!(took("f()", 1, "a", false), None, "no argument");
+    assert_eq!(took("a, b", 0, "a", false), None, "no brackets");
+}
+
+#[test]
+fn brackets_go_to_the_next_object_or_the_one_before_around() {
+    let next = |text: &str, from: (usize, usize), key: &str, forward: bool| {
+        let from = sel(from.0, from.1);
+        next_object(text, from, Object::of(key).expect("an object"), forward)
+            .map(|s| (s.anchor, s.head))
+    };
+    let text = "a (b) c [d] (e)";
+    assert_eq!(next(text, (0, 0), "(", true), Some((2, 4)));
+    assert_eq!(
+        next(text, (3, 3), "(", true),
+        Some((12, 14)),
+        "not the one it is in"
+    );
+    assert_eq!(
+        next(text, (6, 6), "(", false),
+        Some((4, 2)),
+        "backward, head first"
+    );
+    assert_eq!(
+        next(text, (6, 6), "m", true),
+        Some((8, 10)),
+        "the nearest of any kind"
+    );
+    assert_eq!(next(text, (13, 13), "m", false), Some((10, 8)));
+    assert_eq!(next(text, (13, 13), "(", true), None);
+    assert_eq!(next("x \"a\" \"b\"", (3, 3), "\"", true), Some((6, 8)));
+    let text = "foo bar  baz";
+    assert_eq!(
+        next(text, (0, 2), "w", true),
+        Some((4, 8)),
+        "with its spaces"
+    );
+    assert_eq!(next(text, (9, 11), "w", false), Some((8, 4)));
+    let text = "a\nb\n\nc\n\nd";
+    assert_eq!(next(text, (0, 0), "p", true), Some((5, 7)));
+    assert_eq!(next(text, (8, 8), "p", false), Some((7, 5)));
+    assert_eq!(next(text, (8, 8), "p", true), None);
+    let text = "One. Two. Three.";
+    assert_eq!(next(text, (0, 0), "s", true), Some((5, 9)));
+    assert_eq!(next(text, (10, 10), "s", false), Some((9, 5)));
+    assert_eq!(next(text, (0, 0), "q", true), None, "no next for q");
+}

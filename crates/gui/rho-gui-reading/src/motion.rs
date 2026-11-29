@@ -83,8 +83,39 @@ pub(crate) fn at_y(page: &Page, y: f32, x: f32) -> Option<At> {
     Some(page.at_x(line, x))
 }
 
+/// How far past a window's edge a line may reach and still be in it, for
+/// the rounding of where it is drawn.
+pub(crate) const EDGE: f32 = 0.5;
+
+/// The first line wholly in `window` (its top and foot in viewport
+/// pixels), or with `last` the last, as its letter at `x`. The roots run
+/// down the page in order, so only those in the window are read.
+pub(crate) fn in_window(page: &Page, window: (f32, f32), last: bool, x: f32) -> Option<At> {
+    let (top, foot) = window;
+    // From the root the window's top is in, and those beside it.
+    let from = page
+        .roots
+        .partition_point(|root| root.top() <= top)
+        .saturating_sub(3);
+    let to = page.roots.partition_point(|root| root.top() < foot);
+    let lines = (from..to)
+        .flat_map(|root| (0..page.roots[root].lines().len()).map(move |line| (root, line)))
+        .filter(|&line| {
+            let (line_top, line_foot) = page.line_box(line);
+            line_top >= top - EDGE && line_foot <= foot + EDGE
+        });
+    let line = match last {
+        false => lines.min_by(|&a, &b| page.line_box(a).0.total_cmp(&page.line_box(b).0)),
+        true => lines.max_by(|&a, &b| page.line_box(a).1.total_cmp(&page.line_box(b).1)),
+    }?;
+    Some(page.at_x(line, x))
+}
+
 /// Where `query` is in the page, smart-case: a query with a capital
-/// letter matches case, one without does not. A match is within a root.
+/// letter matches case, one without does not. A match is within a root,
+/// from the letter it starts in to the one its last letter starts, read
+/// off the text alone: a page's matches are counted and stepped through
+/// without laying out the roots they are in.
 pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     if query.is_empty() {
         return Vec::new();
@@ -92,28 +123,45 @@ pub(crate) fn find(page: &Page, query: &str) -> Vec<Selection> {
     let exact = query.chars().any(char::is_uppercase);
     let mut found = Vec::new();
     for (root, text) in page.roots.iter().enumerate() {
-        for (start, _) in text.text.char_indices() {
-            let Some(length) = matches(&text.text[start..], query, exact) else {
-                continue;
-            };
+        for (start, length) in starts(text.text, query, exact) {
             let last = text.text[..start + length]
                 .char_indices()
                 .next_back()
                 .map_or(start, |(i, _)| i);
-            let (line, letter) = text.place(last);
-            let head = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start.max(start),
-            };
-            let (line, letter) = text.place(start);
-            let anchor = At {
-                root,
-                offset: text.lines()[line].letters[letter].range.start,
-            };
-            found.push(Selection { anchor, head });
+            found.push(Selection {
+                anchor: At {
+                    root,
+                    offset: start,
+                },
+                head: At { root, offset: last },
+            });
         }
     }
     found
+}
+
+/// Where `query` starts in `text`, and its length there in bytes, at
+/// every letter, so matches may overlap. A query that starts with an
+/// ASCII letter is looked for only where that byte is, which a long page
+/// needs (so `k` does not find the Kelvin sign, which lowers to it).
+fn starts<'t>(
+    text: &'t str,
+    query: &'t str,
+    exact: bool,
+) -> Box<dyn Iterator<Item = (usize, usize)> + 't> {
+    let at = move |start: usize| Some((start, matches(&text[start..], query, exact)?));
+    match query.as_bytes().first() {
+        Some(&first) if first.is_ascii() => Box::new(
+            text.bytes()
+                .enumerate()
+                .filter(move |&(_, byte)| match exact {
+                    true => byte == first,
+                    false => byte.eq_ignore_ascii_case(&first),
+                })
+                .filter_map(move |(start, _)| at(start)),
+        ),
+        _ => Box::new(text.char_indices().filter_map(move |(start, _)| at(start))),
+    }
 }
 
 /// The length in bytes of `query` at the start of `text`, if it is there.
@@ -229,6 +277,24 @@ mod tests {
             o(15, Object::Word { big: false }, false),
             Some(sel(at(0, 13), at(0, 15)))
         );
+    }
+
+    #[test]
+    fn the_lines_in_the_window_are_those_wholly_in_it() {
+        // Lines every 20 px: `a0` 0 to 20, `a1` to 40; `b0` 40 to 60 and on
+        // to `b3` at 100 to 120; `c0` 120 to 140.
+        let page = Page::of(&[&[&["a0", "a1"]], &[&["b0", "b1", "b2", "b3"]], &[&["c0"]]]);
+        let first = |window| in_window(&page, window, false, 10.0);
+        let last = |window| in_window(&page, window, true, 10.0);
+        // The window from 30 to 110 cuts `a1` and `b3`: the lines in it
+        // are `b0` to `b2`, the last root above its top included.
+        assert_eq!(first((30.0, 110.0)), Some(at(1, 1)));
+        assert_eq!(last((30.0, 110.0)), Some(at(1, 5)));
+        // On the edges exactly, `a1` and `b3` are in.
+        assert_eq!(first((20.0, 120.0)), Some(at(0, 3)));
+        assert_eq!(last((20.0, 120.0)), Some(at(1, 7)));
+        // Shorter than a line: none.
+        assert_eq!(first((45.0, 55.0)), None);
     }
 
     #[test]
@@ -353,6 +419,19 @@ mod tests {
         // Letters that change length in lower case.
         let page = Page::of(&[&[&["STRAßE straße"]]]);
         assert_eq!(find(&page, "straße").len(), 2);
+    }
+
+    #[test]
+    fn search_finds_overlapping_matches_in_ascii_and_other_text_alike() {
+        // An ASCII root is compared by bytes, one with `·` by letters.
+        let page = Page::of(&[&[&["aAa"], &["·aaa"]]]);
+        let found = find(&page, "aa");
+        let anchors: Vec<At> = found.iter().map(|found| found.anchor).collect();
+        assert_eq!(anchors, [at(0, 0), at(0, 1), at(1, 2), at(1, 3)]);
+        assert_eq!(found[1].head, at(0, 2));
+        assert_eq!(found[3].head, at(1, 4));
+        assert_eq!(find(&page, "aA").len(), 1);
+        assert_eq!(find(&page, "·a").len(), 1);
     }
 
     #[test]

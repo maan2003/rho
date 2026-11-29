@@ -284,6 +284,52 @@ pub fn first_letter<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     first
 }
 
+/// `}`: the start of the first blank line after a line that is not
+/// blank, below the line of `at`, as vim's paragraph moves go; or the
+/// last letter, with none.
+pub fn next_paragraph(text: &str, at: usize) -> usize {
+    let lines = lines(text);
+    let here = line_index(&lines, at);
+    let blank = |i: usize| text[lines[i].clone()].trim().is_empty();
+    (here + 1..lines.len())
+        .find(|&i| blank(i) && !blank(i - 1))
+        .map_or_else(
+            || text.previous(text.len()).unwrap_or(0),
+            |i| lines[i].start,
+        )
+}
+
+/// `{`: the start of the last blank line before a line that is not
+/// blank, above the line of `at`; or the text's start, with none.
+pub fn previous_paragraph(text: &str, at: usize) -> usize {
+    let lines = lines(text);
+    let here = line_index(&lines, at);
+    let blank = |i: usize| text[lines[i].clone()].trim().is_empty();
+    (0..here)
+        .rev()
+        .find(|&i| blank(i) && !blank(i + 1))
+        .map_or(0, |i| lines[i].start)
+}
+
+/// The byte ranges of `text`'s lines, each with its break.
+fn lines(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push(start..start + line.len());
+        start += line.len();
+    }
+    lines
+}
+
+/// Which of `lines` byte `at` is in; the last past the end.
+fn line_index(lines: &[std::ops::Range<usize>], at: usize) -> usize {
+    lines
+        .iter()
+        .position(|line| line.contains(&at))
+        .unwrap_or(lines.len().saturating_sub(1))
+}
+
 /// `gl`: the last letter of the line of text before its break.
 pub fn line_end<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     let (first, last) = text_line(text, at);
@@ -346,6 +392,19 @@ pub enum Object {
     Pair { open: char, close: char },
     /// `m`: the nearest pair of any kind around the point.
     AnyPair,
+    /// `q`: the nearest pair of quotes around the point, or else the
+    /// next on its line.
+    Quote,
+    /// `i`, `I`: the lines around the point indented at least as far, for
+    /// `ma` with the line above, and for `maI` the one below too.
+    Indent { below: bool },
+    /// `e`: all the text.
+    Entire,
+    /// `s`: the sentence the point is in, as vim reads one.
+    Sentence,
+    /// `a`: the argument the point is in, between the commas of the
+    /// nearest brackets.
+    Argument,
 }
 
 impl Object {
@@ -357,6 +416,12 @@ impl Object {
             "W" => Some(Self::Word { big: true }),
             "p" => Some(Self::Paragraph),
             "m" => Some(Self::AnyPair),
+            "q" => Some(Self::Quote),
+            "i" => Some(Self::Indent { below: false }),
+            "I" => Some(Self::Indent { below: true }),
+            "e" => Some(Self::Entire),
+            "s" => Some(Self::Sentence),
+            "a" => Some(Self::Argument),
             "(" | ")" | "b" => pair('(', ')'),
             "[" | "]" | "r" => pair('[', ']'),
             "{" | "}" | "B" => pair('{', '}'),
@@ -364,6 +429,7 @@ impl Object {
             "'" => pair('\'', '\''),
             "\"" => pair('"', '"'),
             "`" => pair('`', '`'),
+            "|" => pair('|', '|'),
             _ => None,
         }
     }
@@ -409,7 +475,435 @@ pub fn object<L: Letters + ?Sized>(
                 .min_by_key(|(_, (start, end))| end - start)?;
             span(text, at, block, start, end, open.len_utf8(), around)
         }
+        Object::Quote => {
+            let (start, end) = quote(block, offset)?;
+            span(text, at, block, start, end, 1, around)
+        }
+        Object::Indent { below } => bytes(text, at, indent(block, offset, around, around && below)),
+        Object::Entire => bytes(text, at, (0, block.len())),
+        Object::Sentence => bytes(text, at, sentence(block, offset, around)),
+        Object::Argument => bytes(text, at, argument(block, offset, around)?),
     }
+}
+
+/// `]` and `[` with an object: the next object after `from` (`forward`)
+/// or the one before it, around, as Helix and rho-gui went; `None` for
+/// the objects that have no next.
+pub fn next_object(
+    text: &str,
+    from: Selection<usize>,
+    object: Object,
+    forward: bool,
+) -> Option<Selection<usize>> {
+    let (start, end) = (from.start(), letter_end(text, from.end()));
+    let found = match object {
+        Object::Pair { open, close } => next_pair(text, start, end, open, close, forward),
+        Object::AnyPair => {
+            let pairs = SURROUNDS
+                .iter()
+                .filter_map(|&(open, close)| next_pair(text, start, end, open, close, forward));
+            match forward {
+                true => pairs.min_by_key(|&(open, _)| open),
+                false => pairs.max_by_key(|&(_, close)| close),
+            }
+        }
+        Object::Word { big } => {
+            let word_at = |at: usize| {
+                (!matches!(class(text, at, big), Class::Space | Class::Break)).then_some(at)
+            };
+            let at = match forward {
+                // The first letter after `end` that starts a word.
+                true => {
+                    let mut at = end;
+                    loop {
+                        if at >= text.len() {
+                            break None;
+                        }
+                        let starts = text
+                            .previous(at)
+                            .is_none_or(|before| class(text, before, big) != class(text, at, big));
+                        if starts && word_at(at).is_some() {
+                            break Some(at);
+                        }
+                        at = text.next(at)?;
+                    }
+                }
+                false => {
+                    let mut at = text.previous(start)?;
+                    loop {
+                        if word_at(at).is_some() {
+                            break Some(at);
+                        }
+                        at = text.previous(at)?;
+                    }
+                }
+            }?;
+            let word = word(text, at, big, true);
+            Some((word.start(), word.end()))
+        }
+        Object::Paragraph | Object::Sentence => {
+            // Through the last byte, as the other objects end.
+            let around = |at: usize| {
+                let (start, end) = match object {
+                    Object::Paragraph => paragraph(text, at, true),
+                    _ => sentence(text, at, true),
+                };
+                (start, end.saturating_sub(1).max(start))
+            };
+            match forward {
+                true => {
+                    let (_, here_last) = around(text.letter(0, end.saturating_sub(1)));
+                    let here_end = letter_end(text, here_last);
+                    let next = text[here_end..]
+                        .find(|c: char| !c.is_whitespace())
+                        .map(|word| here_end + word)?;
+                    Some(around(next))
+                }
+                false => {
+                    let (here_start, _) = around(start);
+                    let last = text[..here_start].trim_end().len().checked_sub(1)?;
+                    Some(around(text.letter(0, last)))
+                }
+            }
+        }
+        Object::Quote | Object::Indent { .. } | Object::Entire | Object::Argument => return None,
+    };
+    let (first, last) = found?;
+    let last = text.letter(0, last);
+    Some(match forward {
+        true => Selection {
+            anchor: first,
+            head: last,
+        },
+        false => Selection {
+            anchor: last,
+            head: first,
+        },
+    })
+}
+
+/// The bytes of the opening and the closing letter of the first pair of
+/// `open` and `close` after `end` (`forward`), or the last before
+/// `start`.
+fn next_pair(
+    text: &str,
+    start: usize,
+    end: usize,
+    open: char,
+    close: char,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    if open == close {
+        let quotes: Vec<usize> = text.match_indices(open).map(|(i, _)| i).collect();
+        let mut pairs = quotes.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b));
+        return match forward {
+            true => pairs.find(|&(a, _)| a >= end),
+            false => pairs.filter(|&(_, b)| b < start).last(),
+        };
+    }
+    match forward {
+        true => text[end..]
+            .match_indices(open)
+            .find_map(|(i, _)| pair(text, end + i, open, close)),
+        false => text[..start]
+            .rmatch_indices(close)
+            .find_map(|(i, _)| pair(text, i, open, close)),
+    }
+}
+
+/// The letters of the bytes from `start` up to `end` of `at`'s block;
+/// none when there are none.
+fn bytes<L: Letters + ?Sized>(
+    text: &L,
+    at: L::At,
+    (start, end): (usize, usize),
+) -> Option<Selection<L::At>> {
+    (start < end).then(|| Selection {
+        anchor: text.letter(at, start),
+        head: text.letter(at, end - 1),
+    })
+}
+
+/// `q`: where the quotes nearest around byte `at` open and close, or
+/// else the first pair after it on its line.
+fn quote(text: &str, at: usize) -> Option<(usize, usize)> {
+    const QUOTES: [char; 3] = ['"', '\'', '`'];
+    if let Some(around) = QUOTES
+        .iter()
+        .filter_map(|&quote| pair(text, at, quote, quote))
+        .min_by_key(|(start, end)| end - start)
+    {
+        return Some(around);
+    }
+    let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
+    QUOTES
+        .iter()
+        .filter_map(|&quote| {
+            let open = at + text[at..line_end].find(quote)?;
+            let close = open + 1 + text[open + 1..line_end].find(quote)?;
+            Some((open, close))
+        })
+        .min_by_key(|&(open, _)| open)
+}
+
+/// `i`, `I`: the bytes of the lines around byte `at` of `text` indented
+/// at least as far as its own, blank lines among them; `above` and
+/// `below` take the line less indented on that side as well. The last
+/// line's break is left out.
+fn indent(text: &str, at: usize, above: bool, below: bool) -> (usize, usize) {
+    let lines = lines(text);
+    if lines.is_empty() {
+        return (0, 0);
+    }
+    let here = line_index(&lines, at);
+    // Spaces and tabs counted apart, as rho-gui's `mii` counts them.
+    let indent = |line: usize| {
+        let line = &text[lines[line].clone()];
+        let spaces = line.chars().take_while(|&c| c == ' ' || c == '\t');
+        let (spaces, tabs) = spaces.fold((0, 0), |(s, t), c| match c {
+            ' ' => (s + 1, t),
+            _ => (s, t + 1),
+        });
+        (line.trim().is_empty(), spaces, tabs)
+    };
+    let (_, spaces, tabs) = indent(here);
+    let less = |line: usize| {
+        let (blank, s, t) = indent(line);
+        (!blank).then_some(s < spaces || t < tabs)
+    };
+    let mut first = here;
+    for line in (0..here).rev() {
+        match less(line) {
+            None => continue,
+            Some(true) => {
+                if above {
+                    first = line;
+                }
+                break;
+            }
+            Some(false) => first = line,
+        }
+    }
+    let mut last = here;
+    for line in here + 1..lines.len() {
+        match less(line) {
+            None => continue,
+            Some(true) => {
+                if below {
+                    last = line;
+                }
+                break;
+            }
+            Some(false) => last = line,
+        }
+    }
+    let end = lines[last].end;
+    let end = end - usize::from(text[..end].ends_with('\n'));
+    (lines[first].start, end)
+}
+
+/// `s`: the bytes of the sentence around byte `at` of `text`, as vim and
+/// rho-gui read one: it ends at `.`, `!` or `?`, with any closing
+/// brackets and quotes, before a space or a break, or at a blank line.
+/// `around` takes the spaces after it, or else those before.
+fn sentence(text: &str, at: usize, around: bool) -> (usize, usize) {
+    let starts = |c: char| !c.is_whitespace() && c != '.';
+    let mut start = None;
+    let mut previous_end = at;
+    let here = text[at..].chars().next().map(|c| (at, c));
+    for (i, c) in here.into_iter().chain(text[..at].char_indices().rev()) {
+        if sentence_ends(text, i) {
+            break;
+        }
+        if starts(c) {
+            start = Some(i);
+        }
+        previous_end = i;
+    }
+    let mut end = at;
+    for (i, c) in text[at..].char_indices().map(|(i, c)| (at + i, c)) {
+        if start.is_none() && starts(c) {
+            if around {
+                start = Some(i);
+                continue;
+            }
+            end = i;
+            break;
+        }
+        if c != '\n' {
+            end = i + c.len_utf8();
+        }
+        if sentence_ends(text, end) {
+            break;
+        }
+    }
+    let (mut start, mut end) = (start.unwrap_or(previous_end), end);
+    if around {
+        let after = text[end..]
+            .find(|c: char| !c.is_whitespace())
+            .map_or(text.len(), |space| end + space);
+        if after > end {
+            end = after;
+        } else {
+            start = text[..start].trim_end().len();
+        }
+    }
+    (start, end)
+}
+
+/// Whether a sentence ends at byte `at` of `text`.
+fn sentence_ends(text: &str, at: usize) -> bool {
+    let rest = &text[at..];
+    if rest.starts_with("\n\n") {
+        return true;
+    }
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|c| !matches!(c, ' ' | '\t' | '\n'))
+    {
+        return false;
+    }
+    for c in text[..at].chars().rev() {
+        if matches!(c, '.' | '!' | '?') {
+            return true;
+        }
+        if !matches!(c, ')' | ']' | '"' | '\'') {
+            return false;
+        }
+    }
+    false
+}
+
+/// `a`: the bytes of the argument around byte `at` of `text`, between
+/// the commas of the nearest brackets around it. `around` takes the comma
+/// before it, or for the first the comma after and the spaces up to the
+/// next.
+fn argument(text: &str, at: usize, around: bool) -> Option<(usize, usize)> {
+    let at = text[at..]
+        .find(|c: char| !c.is_whitespace())
+        .map_or(text.len(), |word| at + word);
+    let (open, close) = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')]
+        .into_iter()
+        .filter_map(|(open, close)| pair(text, at, open, close))
+        .filter(|&(open, close)| open != at && close != at && open + 1 < close)
+        .min_by_key(|(open, close)| close - open)?;
+    let inner = open + 1..close;
+    // The commas between arguments, not those in brackets or quotes
+    // within one.
+    let mut commas = Vec::new();
+    let mut depth = 0usize;
+    let mut quoted = None;
+    for (i, c) in text[inner.clone()].char_indices() {
+        match (quoted, c) {
+            (Some(quote), c) if c == quote => quoted = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quoted = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => commas.push(inner.start + i),
+            _ => {}
+        }
+    }
+    let starts: Vec<usize> = std::iter::once(inner.start)
+        .chain(commas.iter().map(|comma| comma + 1))
+        .collect();
+    let ends: Vec<usize> = commas.iter().copied().chain([inner.end]).collect();
+    let trimmed = |index: usize| {
+        let piece = &text[starts[index]..ends[index]];
+        let start = starts[index] + (piece.len() - piece.trim_start().len());
+        (start, start + piece.trim().len())
+    };
+    let index = (0..starts.len()).find(|&index| at <= ends[index])?;
+    let (start, end) = trimmed(index);
+    Some(match around {
+        false => (start, end),
+        true if index > 0 => (commas[index - 1], end),
+        true if index + 1 < starts.len() => (start, trimmed(index + 1).0),
+        true => (start, end),
+    })
+}
+
+/// The pairs `ms`, `mr` and `md` know: a key names the pair it opens or
+/// closes, and any other key pairs with itself.
+const SURROUNDS: [(char, char); 8] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('<', '>'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+    ('|', '|'),
+];
+
+/// What `ms` writes around a selection for `key`: its pair's opening and
+/// closing letters.
+pub fn surround_pair(key: char) -> (char, char) {
+    SURROUNDS
+        .into_iter()
+        .find(|&(open, close)| key == open || key == close)
+        .unwrap_or((key, key))
+}
+
+/// `mr`, `md`: the bytes of the opening and the closing letter of the
+/// pair `key` names around byte `at` of `text`; `m` names the nearest pair
+/// of any kind, as `mim` does.
+pub fn surrounding(
+    text: &str,
+    at: usize,
+    key: char,
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let (start, end) = match key {
+        'm' => PAIRS
+            .iter()
+            .filter_map(|&(open, close)| pair(text, at, open, close))
+            .min_by_key(|(start, end)| end - start)?,
+        _ => {
+            let (open, close) = surround_pair(key);
+            pair(text, at, open, close)?
+        }
+    };
+    let width = |at: usize| text[at..].chars().next().map_or(0, char::len_utf8);
+    Some((start..start + width(start), end..end + width(end)))
+}
+
+/// `mm`: the bracket that pairs with the first bracket at or after byte
+/// `at` on its line, as rho-gui's `mm` went in text without a grammar.
+pub fn matching_bracket(text: &str, at: usize) -> Option<usize> {
+    const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let (bracket, (open, close)) = text[at..line_end].char_indices().find_map(|(i, c)| {
+        BRACKETS
+            .into_iter()
+            .find(|&(open, close)| c == open || c == close)
+            .map(|pair| (at + i, pair))
+    })?;
+    let mut depth = 0usize;
+    if text[bracket..].starts_with(open) {
+        for (i, c) in text[bracket..].char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(bracket + i);
+                }
+            }
+        }
+    } else {
+        for (i, c) in text[..=bracket].char_indices().rev() {
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The bytes of the paragraph around byte `at` of `text`: its lines, each

@@ -45,6 +45,24 @@ enum Pending {
     Object { around: bool },
     /// `r`: the letter to write over the selection.
     Replace,
+    /// `z`: where the caret's row goes.
+    View,
+    /// `ms`: the letter whose pair goes around each selection.
+    Surround,
+    /// `mr`: the letter naming the pair to replace, then the new pair's.
+    Resurround { old: Option<char> },
+    /// `md`: the letter naming the pair to take away.
+    Unsurround,
+    /// `]` (`forward`) and `[`: the object to go to, or `space`.
+    Next { forward: bool },
+}
+
+/// Where `zz`, `zt` and `zb` put the caret's row in the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Center,
+    Top,
+    Bottom,
 }
 
 /// What `NOR` holds between one key and the next.
@@ -146,6 +164,19 @@ enum Motion {
     Line(Option<usize>),
     /// `ge`: the last letter.
     Bottom,
+    /// `}` (`forward`) and `{`: the blank line after or before the
+    /// paragraph, as vim's go.
+    Paragraph {
+        forward: bool,
+    },
+    /// `mm`: the bracket paired with the one at or after the point.
+    Matching,
+    /// `]` and `[` with an object: the next one after the selection, or
+    /// the one before it.
+    NextObject {
+        object: Object,
+        forward: bool,
+    },
     Find {
         find: Find,
         target: char,
@@ -196,8 +227,14 @@ enum Act {
     Put(Put, usize),
     /// `J`: the lines the selection is on, or this and the next, made one.
     Join,
-    /// `ctrl-d`, `ctrl-u`: half the editor's height down or up.
-    HalfPage { down: bool },
+    /// `ctrl-d`, `ctrl-u`: half the editor's height down or up;
+    /// `ctrl-f`, `ctrl-b` all of it.
+    Page { down: bool, half: bool },
+    /// `ctrl-e`, `ctrl-y`: the text a row up (`down`) or down in the
+    /// editor, the selection moved only to keep it in view.
+    Scroll { down: bool },
+    /// `zz`, `zt`, `zb`: the text scrolled to put the caret's row there.
+    View(View),
     /// `,`: the primary selection alone.
     KeepPrimary,
     /// `C` below, `alt-C` above: each selection copied onto the next line
@@ -207,6 +244,17 @@ enum Act {
     Trim,
     /// `alt-s`: each selection split into its lines, the breaks left out.
     SplitLines,
+    /// `ms`: each selection between the pair its letter names, selected
+    /// with it.
+    Surround(char),
+    /// `mr`: the pair the first letter names around each point made the
+    /// second's.
+    Resurround { old: char, new: char },
+    /// `md`: the pair the letter names around each point taken away.
+    Unsurround(char),
+    /// `] space` (`below`) and `[ space`: a count of empty lines below or
+    /// above each selection's line, the selections where they were.
+    EmptyLines { below: bool, count: usize },
     /// `s`: the screen is to ask what to select within the selections.
     Select,
 }
@@ -248,7 +296,11 @@ impl Act {
             | Act::Case(_)
             | Act::Increment(_)
             | Act::Put(..)
-            | Act::Join => true,
+            | Act::Join
+            | Act::Surround(_)
+            | Act::Resurround { .. }
+            | Act::Unsurround(_)
+            | Act::EmptyLines { .. } => true,
             Act::Wait
             | Act::Move(..)
             | Act::Line(_)
@@ -258,7 +310,9 @@ impl Act {
             | Act::Yank
             | Act::StopExtending
             | Act::Repeat(_)
-            | Act::HalfPage { .. }
+            | Act::Page { .. }
+            | Act::Scroll { .. }
+            | Act::View(_)
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
@@ -316,6 +370,30 @@ fn act(
             (Pending::Find(find), _, Some(target)) => {
                 Act::Move(Motion::Find { find, target }, count)
             }
+            (Pending::Match, Some("m"), _) => Act::Move(Motion::Matching, 1),
+            (Pending::Match, Some("s" | "r" | "d"), _) if !read_only => {
+                keys.pending = Some(match character {
+                    Some("s") => Pending::Surround,
+                    Some("r") => Pending::Resurround { old: None },
+                    _ => Pending::Unsurround,
+                });
+                Act::Wait
+            }
+            (Pending::Surround, _, Some(letter)) => Act::Surround(letter),
+            (Pending::Resurround { old: None }, _, Some(letter)) => {
+                keys.pending = Some(Pending::Resurround { old: Some(letter) });
+                Act::Wait
+            }
+            (Pending::Resurround { old: Some(old) }, _, Some(new)) => Act::Resurround { old, new },
+            (Pending::Unsurround, _, Some(letter)) => Act::Unsurround(letter),
+            (Pending::Next { forward }, Some(" "), _) if !read_only => Act::EmptyLines {
+                below: forward,
+                count,
+            },
+            (Pending::Next { forward }, Some(c), _) => match Object::of(c) {
+                Some(object) => Act::Move(Motion::NextObject { object, forward }, 1),
+                None => Act::Wait,
+            },
             (Pending::Match, Some("i" | "a"), _) => {
                 keys.pending = Some(Pending::Object {
                     around: character == Some("a"),
@@ -327,6 +405,9 @@ fn act(
                 None => Act::Wait,
             },
             (Pending::Replace, _, Some(letter)) => Act::Replace(letter),
+            (Pending::View, Some("z"), _) => Act::View(View::Center),
+            (Pending::View, Some("t"), _) => Act::View(View::Top),
+            (Pending::View, Some("b"), _) => Act::View(View::Bottom),
             (Pending::Replace, None, None) if *key == Key::Named(NamedKey::Enter) => {
                 Act::Replace('\n')
             }
@@ -364,8 +445,24 @@ fn act(
             _ => None,
         },
         Key::Character(c) if ctrl && !alt => match c.as_str() {
-            "d" if scrolls => Some(Act::HalfPage { down: true }),
-            "u" if scrolls => Some(Act::HalfPage { down: false }),
+            "d" if scrolls => Some(Act::Page {
+                down: true,
+                half: true,
+            }),
+            "u" if scrolls => Some(Act::Page {
+                down: false,
+                half: true,
+            }),
+            "f" if scrolls => Some(Act::Page {
+                down: true,
+                half: false,
+            }),
+            "b" if scrolls => Some(Act::Page {
+                down: false,
+                half: false,
+            }),
+            "e" if scrolls => Some(Act::Scroll { down: true }),
+            "y" if scrolls => Some(Act::Scroll { down: false }),
             "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
@@ -397,17 +494,25 @@ fn act(
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
             "^" => Some(Act::Move(Motion::FirstLetter, 1)),
+            "}" => Some(Act::Move(Motion::Paragraph { forward: true }, count)),
+            "{" => Some(Act::Move(Motion::Paragraph { forward: false }, count)),
+            "z" if scrolls => {
+                keys.pending = Some(Pending::View);
+                Some(Act::Wait)
+            }
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
                 Some(Act::Wait)
             }
-            "f" | "t" | "F" | "T" | "m" => {
+            "f" | "t" | "F" | "T" | "m" | "]" | "[" => {
                 keys.pending = Some(match c.as_str() {
                     "f" => Pending::Find(Find::To),
                     "t" => Pending::Find(Find::Till),
                     "F" => Pending::Find(Find::BackTo),
                     "T" => Pending::Find(Find::BackTill),
+                    "]" => Pending::Next { forward: true },
+                    "[" => Pending::Next { forward: false },
                     _ => Pending::Match,
                 });
                 // The count is for the key that ends it.
@@ -773,6 +878,18 @@ impl Core {
         text[selection.start()..after(&text, selection.end())].to_owned()
     }
 
+    /// The word the primary selection's head is in: what `#` searches
+    /// for.
+    pub(crate) fn word_at_head(&self) -> String {
+        let text = self.editor.text();
+        let Selections { all, primary } = self.selections(&text);
+        let head = text.letter(all[primary].head, all[primary].head);
+        match rho_gui_motion::object(text.as_str(), head, Object::Word { big: false }, false) {
+            Some(word) => text[word.start()..after(&text, word.end())].to_owned(),
+            None => String::new(),
+        }
+    }
+
     /// Every selection, as Helix holds them.
     fn selections(&self, text: &str) -> Selections {
         Selections {
@@ -875,6 +992,27 @@ impl Core {
             .collect();
         self.set_selections(&after_text, &all, primary);
         changed
+    }
+
+    /// `mr` (`with` a new pair) and `md`: the pair `key` names around each
+    /// point, written over or taken away; the selections stay on their
+    /// letters.
+    fn resurround(&mut self, text: &str, key: char, with: Option<(char, char)>) -> bool {
+        self.edit_each(
+            text,
+            |selection| {
+                let head = text.letter(selection.head, selection.head);
+                let Some((open, close)) = rho_gui_motion::surrounding(text, head, key) else {
+                    return Vec::new();
+                };
+                let (new_open, new_close) = match with {
+                    Some((open, close)) => (open.to_string(), close.to_string()),
+                    None => (String::new(), String::new()),
+                };
+                vec![(open, new_open), (close, new_close)]
+            },
+            |_, selection, _| selection,
+        )
     }
 
     /// Does `act`; returns whether writing starts and whether the text
@@ -1029,15 +1167,103 @@ impl Core {
                 edits.dedup_by_key(|(range, _)| range.start);
                 (false, self.replace(&edits))
             }
-            Act::HalfPage { down } => {
+            Act::Page { down, half } => {
                 let line_height = self.editor.line_height(&mut self.cx);
-                let rows = (self.size.height / line_height / 2.0).floor().max(1.0) as usize;
+                let rows = (self.size.height / line_height).floor();
+                let rows = match half {
+                    true => rows / 2.0,
+                    // As vim's, two rows stay in view.
+                    false => rows - 2.0,
+                };
                 let motion = match down {
                     true => Motion::Down,
                     false => Motion::Up,
                 };
-                self.move_lines(&text, &selections, motion, rows, false);
+                self.move_lines(
+                    &text,
+                    &selections,
+                    motion,
+                    rows.floor().max(1.0) as usize,
+                    false,
+                );
                 (false, false)
+            }
+            Act::Scroll { down } => {
+                let line_height = self.editor.line_height(&mut self.cx);
+                let mut offset = self.editor.scroll_offset();
+                offset.y += if down { line_height } else { -line_height };
+                self.editor.set_scroll_offset(offset);
+                // The caret stays in view, as vim keeps it.
+                let caret = self.editor.caret_rect(&mut self.cx);
+                if caret.y0 < 0.0 {
+                    self.move_lines(&text, &selections, Motion::Down, 1, false);
+                } else if caret.y1 > self.size.height {
+                    self.move_lines(&text, &selections, Motion::Up, 1, false);
+                }
+                (false, false)
+            }
+            Act::View(view) => {
+                let line_height = self.editor.line_height(&mut self.cx);
+                // The caret first, as laying it out may scroll to it.
+                let caret = self.editor.caret_rect(&mut self.cx);
+                let mut offset = self.editor.scroll_offset();
+                let top = caret.y0 + offset.y;
+                offset.y = match view {
+                    View::Top => top,
+                    View::Center => top - (self.size.height - line_height) / 2.0,
+                    View::Bottom => top + line_height - self.size.height,
+                };
+                self.editor.set_scroll_offset(offset);
+                (false, false)
+            }
+            Act::Surround(letter) => {
+                let (open, close) = rho_gui_motion::surround_pair(letter);
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let (start, end) = (selection.start(), after(&text, selection.end()));
+                        vec![(start..end, format!("{open}{}{close}", &text[start..end]))]
+                    },
+                    // The pair is selected with what it holds, as Helix
+                    // does, so surrounds compose.
+                    |text, selection, written| {
+                        let Some(written) = written.first() else {
+                            return selection;
+                        };
+                        let last = text.previous(written.end).unwrap_or(written.start);
+                        match selection.anchor <= selection.head {
+                            true => Selection {
+                                anchor: written.start,
+                                head: last,
+                            },
+                            false => Selection {
+                                anchor: last,
+                                head: written.start,
+                            },
+                        }
+                    },
+                );
+                (false, changed)
+            }
+            Act::Resurround { old, new } => {
+                let (open, close) = rho_gui_motion::surround_pair(new);
+                (false, self.resurround(&text, old, Some((open, close))))
+            }
+            Act::Unsurround(letter) => (false, self.resurround(&text, letter, None)),
+            Act::EmptyLines { below, count } => {
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let head = text.letter(selection.head, selection.head);
+                        let at = match below {
+                            true => text[head..].find('\n').map_or(text.len(), |end| head + end),
+                            false => text[..head].rfind('\n').map_or(0, |end| end + 1),
+                        };
+                        vec![(at..at, "\n".repeat(count))]
+                    },
+                    |_, selection, _| selection,
+                );
+                (false, changed)
             }
             Act::KeepPrimary => {
                 self.set_selection(&text, selections.all[selections.primary]);
@@ -1363,6 +1589,10 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             start.and_then(|start| point(m::first_letter(text, start)))
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
+        Motion::Matching => point(m::matching_bracket(text, head)?),
+        Motion::NextObject { object, forward } => m::next_object(text, selection, object, forward),
+        Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),
+        Motion::Paragraph { forward: false } => point(m::previous_paragraph(text, selection.head)),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),
         Motion::Object { object, around } => m::object(text, head, object, around),
     }

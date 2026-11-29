@@ -234,6 +234,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         let shell = shell.clone();
         move || {
             Behaviour::new()
+                .live()
                 .card(|| CardHere::Inspected)
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {

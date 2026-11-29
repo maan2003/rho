@@ -150,29 +150,31 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
         synced.set(written);
     });
     // Leaving the note, for `NOR` or another screen, writes it at once.
+    // Shown, it is the note `Notes` picks next: a note made in the
+    // background, as the window restores its places, was not viewed.
     use_effect(move || {
         let shown = here.shown();
         if !shown || mode() == Mode::Normal {
             notes.save(note);
         }
-        if !shown {
-            notes.leave(note);
+        if shown {
+            notes.viewed(note);
         }
     });
     // Closed (`q`), it is gone before it is hidden.
-    use_drop(move || {
-        notes.save(note);
-        notes.leave(note);
-    });
+    use_drop(move || notes.save(note));
 
     let minute = rho_gui_frame::use_minute(frame);
     let text = editor.text();
     let title = title_of(&text);
     let attention = frame.attention();
-    let reminder = reminder(&attention.read().marks, &address).map(|snooze| {
-        let now = minute();
-        reminder_said(&snooze.until.to_zoned(now.time_zone().clone()), &now)
-    });
+    // Drawn again each minute, so a reminder says when it is due, but
+    // against the time it is drawn: `unsnooze note` makes it due now, not
+    // at the minute.
+    minute.read();
+    let now = Zoned::now();
+    let reminder = reminder(&attention.read().marks, &address)
+        .map(|snooze| reminder_said(&snooze.until.to_zoned(now.time_zone().clone()), &now));
     rsx! {
         div { class: "notes",
         div { class: "notes-sheet",
