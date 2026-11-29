@@ -5,7 +5,7 @@ description: Draws a diagram, chart, table, sequence or annotated code to a PNG 
 
 # Visuals
 
-`render_typst(source)` draws Typst source to a PNG as wide as the chat column, in the thread's colours and font, and returns its path under the workset's `.renders`. Use it when the reader would otherwise rebuild the picture in their head: parts and the flow between them, messages between actors in order, numbers to compare, a table where one row matters, or code with the lines that matter marked. A sentence or a plain code block is better for anything smaller.
+`render_typst(source)` draws Typst source to a PNG as wide as the chat column, in the thread's colours and font, and returns its path, in rho's own directory for the workset, outside your repositories. Use it when the reader would otherwise rebuild the picture in their head: parts and the flow between them, messages between actors in order, numbers to compare, a table where one row matters, or code with the lines that matter marked. A sentence or a plain code block is better for anything smaller.
 
 ## Render, look, send
 

@@ -347,6 +347,7 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(workset_id, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_kind, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_props, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(workset_state, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(set_workset_props, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(set_permissions, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(workset_permissions, &module)?)?;
@@ -429,6 +430,12 @@ fn workset_id() -> PyResult<String> {
 #[pyfunction]
 fn workset_kind() -> PyResult<&'static str> {
     Ok(if host()?.isolated { "isolated" } else { "host" })
+}
+
+/// The workset's state directory: rho's, outside the workset's files.
+#[pyfunction]
+fn workset_state() -> PyResult<String> {
+    Ok(host()?.state.to_string())
 }
 
 #[pyfunction]

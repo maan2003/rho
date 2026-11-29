@@ -5,12 +5,14 @@ import asyncio
 import copy
 import itertools
 import os
+import tempfile
 import threading
 
 
 class State:
     def __init__(self):
         self.kind = "isolated"
+        self.state_dir = os.path.join(tempfile.gettempdir(), "fake-rho-workset-state")
         self.props = {}
         self.permissions = None
         self.agents = {}
@@ -55,6 +57,10 @@ def workset_id():
 
 def workset_kind():
     return STATE.kind
+
+
+def workset_state():
+    return STATE.state_dir
 
 
 def workset_props():

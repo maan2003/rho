@@ -43,8 +43,10 @@ class RenderTypst(unittest.TestCase):
         # No Typst cache or data of the user's: packages come from the bundle.
         self.home = os.path.join(self.root, "home")
         os.mkdir(self.home)
+        self.state = os.path.join(self.root, "state")
         for patch in (
             mock.patch.object(workset, "root", self.root),
+            mock.patch.object(workset, "state", self.state),
             mock.patch.dict(
                 os.environ,
                 {"HOME": self.home, "XDG_CACHE_HOME": self.home, "XDG_DATA_HOME": self.home},
@@ -70,7 +72,8 @@ class RenderTypst(unittest.TestCase):
             ")\n"
         )
         path, printed = self.render(source)
-        self.assertEqual(os.path.dirname(path), os.path.join(self.root, ".renders"))
+        # In rho's state for the workset, not among the workset's files.
+        self.assertEqual(os.path.dirname(path), os.path.join(self.state, "renders"))
         self.assertEqual(printed.strip(), path)
         width, height = png_size(path)
         # 390 pt at 192 ppi: the 520 px column, twice over.

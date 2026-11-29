@@ -490,7 +490,7 @@ _NO_NETWORK = "http://127.0.0.1:9"
 
 def render_typst(source: str, *, root: str | None = None) -> Reply:
     """Draw Typst `source` to a PNG as wide as the chat column, in rho's
-    look, and return its path, under the workset's `.renders`. The source
+    look, and return its path, in rho's state for the workset. The source
     follows rho's prelude (rho/prelude.typ): fletcher's `diagram`, `node`
     and `edge` with `part`, `lane`, `divide`, `note` and `small`, the
     colours, styled code blocks, lilaq as `lq`, and chronos with `par` and
@@ -509,7 +509,7 @@ def render_typst(source: str, *, root: str | None = None) -> Reply:
     with open(_PRELUDE, encoding="utf-8") as file:
         prelude = file.read()
     offset = prelude.count("\n")
-    renders = os.path.join(workset.root, ".renders")
+    renders = os.path.join(workset.state, "renders")
     os.makedirs(renders, exist_ok=True)
     packages = os.path.join(typst, "lib", "typst", "packages")
     env = dict(os.environ)

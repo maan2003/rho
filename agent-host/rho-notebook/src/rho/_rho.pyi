@@ -71,6 +71,9 @@ class Context(TypedDict):
 def workset_id() -> str: ...
 def workset_kind() -> Literal["isolated", "host"]:
     """An isolated workset has a private /src; a host one runs on the host."""
+def workset_state() -> str:
+    """The workset's state directory: rho's own, outside the workset's
+    files, at a path the workset's agents can read."""
 def workset_props() -> dict[str, str]:
     """The workset's props, empty until set."""
 def set_workset_props(props: dict[str, str]) -> None:
