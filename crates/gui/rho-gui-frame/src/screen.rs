@@ -45,6 +45,7 @@ pub struct Behaviour {
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
+    pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl Behaviour {
@@ -85,6 +86,13 @@ impl Behaviour {
         self
     }
 
+    /// Whether the keys in `NOR` extend the selection, as Helix's `v`
+    /// does: the mode word says `SEL`.
+    pub fn selecting(mut self, selecting: impl Fn() -> bool + 'static) -> Self {
+        self.selecting = Some(Rc::new(selecting));
+        self
+    }
+
     /// Each part, run in `scope`: the frame asks from its own, but what a
     /// part reads and writes (the screen's signals) belongs to the screen.
     fn in_scope(self, scope: ScopeId) -> Self {
@@ -97,6 +105,7 @@ impl Behaviour {
             card,
             point,
             draft,
+            selecting,
         } = self;
         Self {
             keys: keys
@@ -111,6 +120,9 @@ impl Behaviour {
             }),
             draft: draft.map(|draft| -> Rc<dyn Fn() -> Option<String>> {
                 Rc::new(move || run(scope, || draft()))
+            }),
+            selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
+                Rc::new(move || run(scope, || selecting()))
             }),
         }
     }

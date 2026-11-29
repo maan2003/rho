@@ -15476,6 +15476,7 @@ dependencies = [
  "parley",
  "peniko",
  "rho-gui-frame",
+ "tokio",
 ]
 
 [[package]]
