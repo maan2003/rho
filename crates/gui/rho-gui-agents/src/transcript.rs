@@ -26,7 +26,7 @@ use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
     Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target,
-    use_frame, use_screen,
+    use_frame, use_here, use_screen,
 };
 use rho_gui_reading::{Left, Reader, use_reader};
 
@@ -90,7 +90,14 @@ impl Captions for Said<'_> {
     }
 }
 
-fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: u64) -> Shown {
+fn shown(
+    model: Model,
+    names: &Names,
+    hosts: &[HostView],
+    scope: Scope,
+    now_ms: u64,
+    read: &mut lines::Read,
+) -> Shown {
     let map = names.map;
     let agents = model.agents.read();
     let Some((lead, members)) = map.scope_agents(scope) else {
@@ -164,7 +171,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         lead,
         written,
     };
-    let steps = lines::steps(blocks, now_ms, &said);
+    let steps = read.steps(blocks, now_ms, &said);
     let running = steps.iter().any(|step| {
         matches!(
             step.kind,
@@ -275,7 +282,7 @@ const MOUNT_CHUNK: usize = 64;
 #[derive(Clone, Copy)]
 struct Mounting {
     count: Signal<usize>,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
 }
 
@@ -323,7 +330,19 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     use_effect(move || model.show(scope));
     use_drop(move || model.hide(scope));
     let mut tick = use_signal(|| 0u64);
+    let here = use_here();
+    // The steps of the blocks read before, so a transcript read again
+    // reads only its new and changed blocks.
+    let mut read = use_hook(|| CopyValue::new(lines::Read::default()));
+    let mut last = use_hook(|| CopyValue::new(None::<Rc<Shown>>));
     let shown = use_memo(move || {
+        // Out of view, it reads nothing, so nothing it would read wakes
+        // it; it is read again when it comes back.
+        if !here.shown()
+            && let Some(last) = &*last.peek()
+        {
+            return last.clone();
+        }
         let _ = tick();
         let map = model.map.read();
         let mail = crate::mailbox(frame);
@@ -332,13 +351,16 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
-        shown(
+        let shown = Rc::new(shown(
             model,
             &names,
             &frame.hosts(),
             scope,
             rho_agents_client::now_ms(),
-        )
+            &mut read.write(),
+        ));
+        last.set(Some(shown.clone()));
+        shown
     });
     let reader = use_reader(None);
     let bracket = use_signal(|| None::<char>);
@@ -581,7 +603,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
         Kind::Mail => {
             let (who, when) = match head.rsplit_once(" · ") {
                 Some((who, when)) => (who.to_owned(), format!(" · {when}")),
-                None => (head.clone(), String::new()),
+                None => (head.to_string(), String::new()),
             };
             rsx! {
                 span { class: "who", "{who}" }
@@ -609,6 +631,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
         _ => rsx! { "{head}" },
     };
     let key = region(&step);
+    let body = step.body.words();
     rsx! {
         div { class,
             onmounted: move |event| reader.0.region(key.clone(), event.data()),
@@ -616,7 +639,7 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                 div { class: "head", {head_view} }
             }
             if step.kind == Kind::Said {
-                for piece in visualization::pieces(&step.body) {
+                for piece in visualization::pieces(&body) {
                     match (piece, lead) {
                         (Piece::Visualization { id, rows }, Some(agent)) => rsx! {
                             Visualization { key: "{id}", agent, id, rows }
@@ -625,11 +648,11 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                         (Piece::Text(text), _) => rsx! { Words { text: text.to_owned() } },
                     }
                 }
-            } else if !step.body.is_empty() {
+            } else if !body.is_empty() {
                 div { class: "body",
                     // A line's wrapped rows start under its first word, as
                     // an editor's soft wrap keeps a line's indent.
-                    for (index, line) in step.body.split('\n').enumerate() {
+                    for (index, line) in body.split('\n').enumerate() {
                         div { key: "{index}", class: "line", style: indent(line), "{line}" }
                     }
                 }
@@ -670,7 +693,7 @@ fn Words(text: String) -> Element {
 fn keys(
     frame: Frame,
     key: &KeyboardData,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
     mut bracket: Signal<Option<char>>,
     mounting: Mounting,
@@ -721,7 +744,7 @@ fn here_commands(
     frame: Frame,
     model: Model,
     scope: Scope,
-    shown: Memo<Shown>,
+    shown: Memo<Rc<Shown>>,
     reader: Reader,
 ) -> Vec<Command> {
     let shown = shown.peek();

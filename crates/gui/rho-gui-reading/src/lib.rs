@@ -408,11 +408,20 @@ impl Reader {
     }
 
     /// How far the scroller is scrolled, from its `onscroll`, for
-    /// [`Reader::left`].
+    /// [`Reader::left`]; a search lights the matches it brings in.
     pub fn scrolled(&self, top: f64) {
-        self.state.read().borrow_mut().scrolled = top;
+        let searching = {
+            let state = self.state.read().clone();
+            let mut state = state.borrow_mut();
+            state.scrolled = top;
+            state.search.is_some()
+        };
         self.note_top(top);
         self.queue(Act::Note);
+        // The matches it scrolled to are lit.
+        if searching {
+            self.redraw();
+        }
     }
 
     /// Keeps the region at the top of the window where it is as regions
@@ -805,13 +814,7 @@ impl Reader {
         self.frame.ask(
             Prompt::new(
                 question,
-                move |line| {
-                    reader.queue(Act::Search {
-                        query: line.to_owned(),
-                        backward,
-                    });
-                    Vec::new()
-                },
+                |_| Vec::new(),
                 move |_, line, _| {
                     reader.queue(Act::Search {
                         query: line,
@@ -820,6 +823,12 @@ impl Reader {
                     reader.queue(Act::Commit);
                 },
             )
+            .on_typed(move |_, line| {
+                reader.queue(Act::Search {
+                    query: line.to_owned(),
+                    backward,
+                })
+            })
             .on_cancel(move |_| reader.queue(Act::Restore { kept: false })),
         );
     }
@@ -951,11 +960,15 @@ impl Reader {
                 head: find(&page, &kept.head)?,
             })
         });
-        let mut found = state
-            .search
-            .as_ref()
-            .map(|(query, _)| motion::find(&page, query))
-            .unwrap_or_default();
+        // A search finds its own.
+        let mut found = match act {
+            Act::Search { .. } | Act::SearchSelection => Vec::new(),
+            _ => state
+                .search
+                .as_ref()
+                .map(|(query, _)| motion::find(&page, query))
+                .unwrap_or_default(),
+        };
         let extending = *self.extending.peek();
         let moved = |to: Selection| match extending {
             true => Selection {
@@ -1212,7 +1225,11 @@ impl Reader {
             let mut signal = self.point;
             signal.set(point);
         }
-        let lights = lights(&doc, &page, shown, &found);
+        // The window and a window's height above and below it.
+        let window = scroller
+            .and_then(|scroller| doc.get_client_bounding_rect(scroller))
+            .map(|view| (view.y - view.height, view.y + 2.0 * view.height));
+        let lights = lights(&doc, &page, shown, &found, window);
         let head_line = next.map(|selection| {
             let head = selection.head;
             page.line_box((head.root, page.place(head).0))
@@ -1407,8 +1424,30 @@ fn lights(
     page: &Page,
     selection: Option<Selection>,
     found: &[Selection],
+    window: Option<(f64, f64)>,
 ) -> Lights {
     let background = oklch(MATCH);
+    // Only the matches in roots near the window, from `window`'s top to
+    // its bottom: lighting a match lays out its root, and a page may hold
+    // thousands. A scroll lights what it brings in ([`Reader::scrolled`]).
+    let near = |root: usize| {
+        window.is_none_or(|(top, bottom)| {
+            doc.get_client_bounding_rect(page.roots[root].node)
+                .is_some_and(|rect| rect.y < bottom && rect.y + rect.height > top)
+        })
+    };
+    let mut asked: Option<(usize, bool)> = None;
+    let mut in_view = |found: &&Selection| {
+        let root = found.anchor.root;
+        match asked {
+            Some((asked, near)) if asked == root => near,
+            _ => {
+                let is_near = near(root);
+                asked = Some((root, is_near));
+                is_near
+            }
+        }
+    };
     let lit = |selection: &Selection| {
         page.ranges(selection.start(), selection.end())
             .into_iter()
@@ -1420,7 +1459,7 @@ fn lights(
             })
             .collect::<Vec<_>>()
     };
-    let found = found.iter().flat_map(lit).collect();
+    let found = found.iter().filter(&mut in_view).flat_map(lit).collect();
     let mut selected = Vec::new();
     if let Some(selection) = selection {
         if selection.anchor != selection.head {
