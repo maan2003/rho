@@ -74,7 +74,7 @@ pub enum UiEvent {
     KeyDown(BlitzKeyEvent),
     Ime(BlitzImeEvent),
     AppleStandardKeybinding(SmolStr),
-    Paste(String),
+    Paste(BlitzPasteEvent),
     /// A drag has entered the document or moved within it
     DragOver(BlitzDragEvent),
     /// A drag has left the document or been cancelled
@@ -1021,6 +1021,14 @@ pub struct BlitzKeyEvent {
     pub is_composing: bool,
     pub state: KeyState,
     pub text: Option<SmolStr>,
+}
+
+/// Text pasted into the document
+#[derive(Debug, Clone)]
+pub struct BlitzPasteEvent {
+    pub text: String,
+    /// The request for the clipboard it answers; `None` for a paste that answers no request
+    pub request: Option<crate::shell::ClipboardRequest>,
 }
 
 #[derive(Clone, Debug)]

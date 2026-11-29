@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use blitz_dom::{Document as _, DocumentConfig};
-use blitz_traits::shell::{ClipboardError, ColorScheme, FileDialogFilter, ShellProvider, Viewport};
+use blitz_traits::shell::{
+    ClipboardError, ClipboardRequest, ColorScheme, FileDialogFilter, ShellProvider, Viewport,
+};
 use blitz_vibey_script::ScriptDocument;
 use rho_gui_content::island::{activate_target, island_document, island_targets};
 use rho_gui_content::{HtmlBlock, IslandLook, TargetAction};
@@ -251,9 +253,9 @@ struct GenerousShell {
 }
 
 impl ShellProvider for GenerousShell {
-    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
+    fn request_clipboard_text(&self) -> Result<ClipboardRequest, ClipboardError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(ClipboardRequest::next())
     }
     fn set_clipboard_text(&self, _: String) -> Result<(), ClipboardError> {
         self.calls.fetch_add(1, Ordering::SeqCst);

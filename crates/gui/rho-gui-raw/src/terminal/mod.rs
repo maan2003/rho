@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use blitz_traits::shell::ShellProvider;
+use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
@@ -57,6 +57,9 @@ pub struct Live {
     sent: (u16, u16),
     /// The keys are typed into it (`INS`): the cursor is drawn as typing.
     pub(crate) typing: bool,
+    /// `ctrl-shift-v` asked for the clipboard: the paste answering it is
+    /// sent to the program.
+    pub(crate) paste: Option<ClipboardRequest>,
     pub(crate) paint_times: PaintTimes,
 }
 
@@ -69,6 +72,7 @@ impl Live {
             input,
             sent: DIAL_SIZE,
             typing: false,
+            paste: None,
             paint_times: PaintTimes::new("terminal grid scene"),
         }
     }
@@ -185,9 +189,11 @@ pub fn TerminalPlace(
                     match keys_mode {
                         Mode::Insert => {
                             if keys::is_paste(&key, modifiers) {
-                                if let Some(shell) = &shell {
-                                    let _ = shell.request_clipboard_text();
-                                }
+                                // The grid takes the answer
+                                // (`Grid::awaits_paste`).
+                                live.borrow_mut().paste = shell
+                                    .as_ref()
+                                    .and_then(|shell| shell.request_clipboard_text().ok());
                                 return Keyed::Handled;
                             }
                             let Some(keystroke) = keys::keystroke(&key, modifiers) else {

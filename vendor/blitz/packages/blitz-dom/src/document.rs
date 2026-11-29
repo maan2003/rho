@@ -30,7 +30,7 @@ use blitz_traits::events::{
 use blitz_traits::navigation::{DummyNavigationProvider, NavigationProvider};
 use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request};
 use blitz_traits::node_id::NodeId;
-use blitz_traits::shell::{DummyShellProvider, ShellProvider, Viewport};
+use blitz_traits::shell::{ClipboardRequest, DummyShellProvider, ShellProvider, Viewport};
 use cursor_icon::CursorIcon;
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
@@ -2509,16 +2509,30 @@ impl BaseDocument {
             .and_then(|el| el.sub_doc_data_mut())
     }
 
-    /// A custom widget that asked for the clipboard text without the focus, to take the next
-    /// paste (`Widget::awaits_paste`).
-    #[cfg(feature = "custom-widget")]
-    pub(crate) fn paste_awaiting_node_id(&self) -> Option<NodeId> {
-        self.custom_widget_nodes.iter().copied().find(|&node_id| {
+    /// The node a paste answering `request` goes to: the focused text input that made the
+    /// request, or the custom widget awaiting it (`Widget::awaits_paste`). A paste that
+    /// answers no request goes to the focused node. `None` when the node that asked waits no
+    /// longer: the paste goes nowhere.
+    pub(crate) fn paste_target(&self, request: Option<ClipboardRequest>) -> Option<NodeId> {
+        let Some(request) = request else {
+            return self.focus_node_id;
+        };
+        let asker = self.focus_node_id.filter(|&node_id| {
             self.nodes[node_id]
                 .element_data()
-                .and_then(|el| el.custom_widget_data())
-                .is_some_and(|data| data.widget.awaits_paste())
-        })
+                .and_then(|el| el.text_input_data())
+                .is_some_and(|input| input.paste_request == Some(request))
+        });
+        #[cfg(feature = "custom-widget")]
+        let asker = asker.or_else(|| {
+            self.custom_widget_nodes.iter().copied().find(|&node_id| {
+                self.nodes[node_id]
+                    .element_data()
+                    .and_then(|el| el.custom_widget_data())
+                    .is_some_and(|data| data.widget.awaits_paste() == Some(request))
+            })
+        });
+        asker
     }
 
     pub fn is_animating(&self) -> bool {

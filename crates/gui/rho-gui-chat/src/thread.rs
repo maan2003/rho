@@ -782,6 +782,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     use_screen(move || {
         Behaviour::new()
             .keys(keys)
+            .busy(move || reader.busy())
             .card(|| CardHere::Itself)
             .commands(move || {
                 let message = under();
