@@ -116,12 +116,19 @@ pub enum ContentPart {
     Text {
         text: String,
     },
-    /// An encoded image supplied by the user. The bytes are kept in the
-    /// shared vocabulary so queued inputs and persisted transcripts retain
-    /// the original attachment without provider-specific wrappers.
+    /// An encoded image. The bytes are kept in the shared vocabulary so
+    /// queued inputs and persisted transcripts retain the attachment
+    /// without provider-specific wrappers.
     Image {
         media_type: String,
         data: Vec<u8>,
+        /// The target of the Markdown image in the same content that shows
+        /// it, as the Markdown reads it (`![a chart](out/chart.png)` names
+        /// `out/chart.png`). An agent's chat message attaches each image it
+        /// shows this way; a pasted image has none.
+        #[senax(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
 }
 
@@ -200,5 +207,61 @@ mod tests {
         assert_eq!(parse_full_handle(&agent.encoded()), Some(agent));
         assert_eq!(parse_full_handle(&format!("pm-{}", agent.encoded())), None);
         assert_eq!(parse_full_handle(&handle[..8]), None);
+    }
+
+    /// `ContentPart` as it was before an image had a name, as host
+    /// databases and GUI caches hold it.
+    mod before_names {
+        use senax_encoder::{Decode, Encode};
+
+        #[derive(Debug, PartialEq, Encode, Decode)]
+        pub enum ContentPart {
+            Text { text: String },
+            Image { media_type: String, data: Vec<u8> },
+        }
+    }
+
+    /// A stored image from before names reads as a pasted one, and a
+    /// build from before names reads a named image without its name.
+    #[test]
+    fn stored_images_read_across_the_name() {
+        let old = before_names::ContentPart::Image {
+            media_type: "image/png".into(),
+            data: vec![1, 2, 3],
+        };
+        let mut stored = senax_encoder::encode(&old).unwrap();
+        assert_eq!(
+            senax_encoder::decode::<ContentPart>(&mut stored).unwrap(),
+            ContentPart::Image {
+                media_type: "image/png".into(),
+                data: vec![1, 2, 3],
+                name: None,
+            }
+        );
+        let text = before_names::ContentPart::Text { text: "hi".into() };
+        let mut stored = senax_encoder::encode(&text).unwrap();
+        assert_eq!(
+            senax_encoder::decode::<ContentPart>(&mut stored).unwrap(),
+            ContentPart::Text { text: "hi".into() }
+        );
+
+        let named = ContentPart::Image {
+            media_type: "image/png".into(),
+            data: vec![4],
+            name: Some("out/chart.png".into()),
+        };
+        let mut stored = senax_encoder::encode(&named).unwrap();
+        assert_eq!(
+            senax_encoder::decode::<before_names::ContentPart>(&mut stored).unwrap(),
+            before_names::ContentPart::Image {
+                media_type: "image/png".into(),
+                data: vec![4],
+            }
+        );
+        let mut packed = senax_encoder::pack(&named).unwrap();
+        assert_eq!(
+            senax_encoder::unpack::<ContentPart>(&mut packed).unwrap(),
+            named
+        );
     }
 }

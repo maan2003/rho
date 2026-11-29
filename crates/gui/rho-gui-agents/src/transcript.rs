@@ -829,7 +829,7 @@ fn indent(line: &str) -> String {
 /// component, so a step rendered again does not parse its words again.
 #[component]
 fn Words(text: String) -> Element {
-    let parts = render_message(&text).parts;
+    let parts = render_message(&text, &[]).parts;
     rsx! {
         for part in parts {
             match part {
