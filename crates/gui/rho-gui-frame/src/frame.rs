@@ -18,7 +18,7 @@ use rho_ledger::attention::{Attention, Takeback, Write};
 
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Route};
-use crate::prompt::{Answer, Prompt, Shape};
+use crate::prompt::{Answer, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, SearchPoint, System};
 use crate::{Address, Mode, Theme, place, ranking};
@@ -118,6 +118,9 @@ pub struct Frame {
     heres: Signal<HashMap<Address, Here>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
+    /// The place a command typed with a place after its name runs at
+    /// (`stop agent clock`), while it runs: it is here, with no screen.
+    acting: CopyValue<Option<Address>>,
     shared: CopyValue<RefCell<Shared>>,
 }
 
@@ -153,6 +156,7 @@ pub fn use_frame_root(start: impl FnOnce() -> Start) -> Frame {
             notch_mask: Signal::new_in_scope(true, window),
             heres: Signal::new_in_scope(HashMap::new(), window),
             attention: Signal::new_in_scope(attention, window),
+            acting: CopyValue::new_in_scope(None, window),
             shared: CopyValue::new_in_scope(
                 RefCell::new(Shared {
                     systems: Vec::new(),
@@ -216,8 +220,12 @@ pub fn use_frame() -> Frame {
 }
 
 impl Frame {
-    /// The place in view.
+    /// The place in view, or the place a command runs at
+    /// (`Self::run_at`).
     pub fn here(&self) -> Option<Address> {
+        if let Some(acting) = self.acting.peek().clone() {
+            return Some(acting);
+        }
         self.recent
             .read()
             .first()
@@ -561,8 +569,13 @@ impl Frame {
         }
     }
 
-    /// The card a verdict lands on, from the screen in view.
+    /// The card a verdict lands on, from the screen in view. A place a
+    /// command runs at (`Self::run_at`) is its own card, as rho-gui
+    /// acted from a place named after a command.
     pub fn card_here(&self) -> CardHere {
+        if self.acting.peek().is_some() {
+            return CardHere::Itself;
+        }
         self.behaviour().card.map_or(CardHere::None, |card| card())
     }
 
@@ -778,7 +791,13 @@ impl Frame {
         self.system_of(address)?.screen(address)
     }
 
+    /// The screen in view: none while a command runs at another place,
+    /// which it reaches as rho-gui did, with no point, the place its own
+    /// card.
     fn current(&self) -> Option<Here> {
+        if self.acting.peek().is_some() {
+            return None;
+        }
         let here = self.here()?;
         self.heres.read().get(&here).copied()
     }
@@ -1008,11 +1027,37 @@ impl Frame {
         (command.run)(*self, via, argument);
     }
 
+    /// Runs `command` as if from `place`: the command of the same name
+    /// that acts on what is here there, so `stop agent clock` stops the
+    /// agent of the `clock` thread wherever the user is, and the user
+    /// stays where they are.
+    fn run_at(&self, command: &Command, place: ranking::Resolved) {
+        let mut acting = self.acting;
+        acting.set(Some(place.address));
+        let there = self
+            .commands()
+            .into_iter()
+            .find(|there| there.spelling.name == command.spelling.name && there.takes_place());
+        if let Some(there) = &there {
+            self.run(there, Via::Commands, None);
+        }
+        acting.set(None);
+        if there.is_none() {
+            self.echo(format!(
+                "{}: nothing to act on at {}",
+                command.spelling.name, place.name
+            ));
+        }
+    }
+
     /// `:`: every command by name, starting from `line`.
     pub fn commands_prompt(&self, line: &str) {
         let commands = Rc::new(self.commands());
         let listed = commands.clone();
         let ran = self.shared.read().borrow().ran.clone();
+        // Words after a command that acts on the place in view find
+        // another place, as `Places` would rank it first.
+        let find_place = crate::places::find_place(*self);
         let rank = move |commands: &[Command], line: &str| {
             let ranked: Vec<_> = commands
                 .iter()
@@ -1020,9 +1065,10 @@ impl Frame {
                     spelling: command.spelling,
                     here: command.here,
                     recent: ran.iter().position(|name| name == command.spelling.name),
+                    takes_place: command.takes_place(),
                 })
                 .collect();
-            ranking::rank(&ranked, line)
+            ranking::rank(&ranked, line, Some(&find_place))
         };
         let rank = Rc::new(rank);
         let ranks = rank.clone();
@@ -1031,16 +1077,18 @@ impl Frame {
                 .into_iter()
                 .map(|pick| {
                     let command = &listed[pick.index];
-                    // The words given after the name, then what it acts on.
-                    let word = match &command.target {
-                        Some(crate::Target::Shown(words) | crate::Target::Here(words)) => {
+                    // The words given after the name, then what it acts on:
+                    // the place those words found, when they name one.
+                    let word = match (&pick.inline, &command.target) {
+                        (Some(ranking::Inline::Place { place, .. }), _) => place.name.clone(),
+                        (_, Some(crate::Target::Shown(words) | crate::Target::Here(words))) => {
                             words.clone()
                         }
-                        Some(crate::Target::Pick(noun)) => format!("pick {noun}…"),
-                        None => String::new(),
+                        (_, Some(crate::Target::Pick(noun))) => format!("pick {noun}…"),
+                        (_, None) => String::new(),
                     };
-                    let shape = match pick.argument {
-                        Some(given) => Shape::Given(given),
+                    let shape = match pick.inline {
+                        Some(inline) => Shape::Given(inline.words().to_owned()),
                         None => Shape::Row,
                     };
                     Answer {
@@ -1064,12 +1112,20 @@ impl Frame {
                     return;
                 };
                 let index = commands.iter().position(|held| std::ptr::eq(held, command));
-                let argument = rank(&commands, &line)
+                let inline = rank(&commands, &line)
                     .into_iter()
                     .find(|pick| Some(pick.index) == index)
-                    .and_then(|pick| pick.argument);
-                frame.run(command, Via::Commands, argument);
+                    .and_then(|pick| pick.inline);
+                match inline {
+                    Some(ranking::Inline::Place { place, .. }) => frame.run_at(command, place),
+                    inline => frame.run(
+                        command,
+                        Via::Commands,
+                        inline.and_then(ranking::Inline::value),
+                    ),
+                }
             })
+            .chooses_row()
             .line(line),
         );
     }
@@ -1112,7 +1168,7 @@ impl Frame {
             Key::Character(c) if ctrl && c == "w" => delete_word(&mut open.line),
             Key::Named(NamedKey::Tab) => {
                 if let Some(answer) = answers.get(open.chosen) {
-                    open.line = if open.prompt.completes_last_word {
+                    open.line = if open.prompt.takes == Takes::LastWord {
                         let kept = open.line.rfind(' ').map_or(0, |at| at + 1);
                         format!("{}{} ", &open.line[..kept], answer.text)
                     } else {

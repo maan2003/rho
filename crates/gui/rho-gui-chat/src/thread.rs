@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
-use rho_agent_types::Address;
+use rho_agent_types::{Address, AgentId};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
@@ -46,10 +46,10 @@ use rho_dealer::rank::CardKind;
 use rho_gui_content::{HtmlBlock, Island, Part, render_message, use_island, use_island_picker};
 use rho_gui_editor::{Editor, Height, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, ScreenProps,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Prompt, ScreenProps,
     SearchPoint, Spelling, Target, use_frame, use_here, use_screen,
 };
-use rho_gui_reading::{Left, Quote, Reader, use_reader};
+use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 use url::Url;
 
@@ -57,6 +57,7 @@ use crate::view::{self, Shown, Standing};
 use crate::{deliver, use_mailbox};
 
 pub(crate) mod commands;
+pub(crate) mod flashes;
 
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
@@ -196,9 +197,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // system names them by their codes, as for a host not attached.
     let frame = use_frame();
     let agents = use_hook(move || frame.published::<Signal<AgentMap>>());
+    // The agents whose earlier flashes are shown in their places.
+    let open_flashes = use_signal(HashSet::<AgentId>::new);
     let opened = use_memo(move || {
         let mailbox = mailbox.read();
-        match agents {
+        let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
                 view::thread(&mailbox, id, &|host, agent| {
@@ -208,7 +211,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 })
             }
             None => view::thread(&mailbox, id, &|_, _| None),
-        }
+        };
+        let open = open_flashes.read();
+        opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
     });
     // The project it is in, beside its name.
     let project = use_memo(move || {
@@ -342,6 +347,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .find(|note| reply_region(*note) == key)?;
                 Some((at, note))
             })
+    };
+    // The agent whose fold line of earlier flashes the point is on.
+    let on_earlier = move || -> Option<AgentId> {
+        let key = reader.point()?;
+        flashes::earlier_at(&opened.peek().as_ref()?.1, &key)
     };
     // The message under the cursor, its words, and the private reply
     // under it the point is on.
@@ -533,6 +543,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if on_reply().is_some() {
             return Some(Opens::Reply);
         }
+        if let Some(agent) = on_earlier() {
+            return Some(Opens::Flashes(agent));
+        }
         let key = reader.point()?;
         if let Some(link) = reader.link() {
             return Some(Opens::Page(link));
@@ -555,6 +568,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     open.insert(quote);
                 }
                 reader.to_enclosed(key, QUOTE, index);
+            }
+            Some(Opens::Flashes(agent)) => {
+                let mut open_flashes = open_flashes;
+                let mut open = open_flashes.write();
+                if !open.remove(&agent) {
+                    open.insert(agent);
+                }
+                reader.to(flashes::earlier_region(agent));
             }
             Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
             None => return false,
@@ -629,6 +650,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 true => Keyed::Handled,
                 false => Keyed::Passed,
             };
+        }
+        // `/` or `?` with the point on the draft searches the draft first,
+        // as rho-gui did.
+        if let Key::Character(c) = key.key()
+            && (c == "/" || c == "?")
+            && !ctrl
+            && !alt
+            && reader.point().is_none()
+            && !reader.goto_pending()
+        {
+            search_draft_first(frame, editor, reader, c == "?");
+            return Keyed::Handled;
         }
         // The reader first: a key it waits on, such as the letter after
         // `f`, is its own even when it is `i` or `a`.
@@ -747,6 +780,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let reply_at = on_reply();
     let on_draft = (here.mode)() == Mode::Normal && reader.point().is_none();
     let stuck = !reader.at_top();
+    let earlier_at = on_earlier();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -834,6 +868,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                 selected: Some(index) == at && !typing,
                                 replies: replies(message),
                                 reply_at: reply_at.filter(|(at, _)| *at == index && !typing).map(|(_, note)| note),
+                                earlier_at: !typing
+                                    && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
                                 writing: writing(message),
                                 edit,
                             }
@@ -843,6 +879,44 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// `/` (or `?`, `backward`) from the draft, as rho-gui searched from it:
+/// the draft first, the point staying on it, and the mail only when the
+/// draft has no match; `n` and `N` then go on into the mail. Each line
+/// typed searches again from where the draft's caret was as the search
+/// began.
+fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward: bool) {
+    let from = editor.caret();
+    // Whether the draft answers `line`, its match selected when it does.
+    let in_draft = move |line: &str| {
+        let mut editor = editor;
+        editor.select(from, from);
+        !line.is_empty() && editor.search(line, backward).is_some()
+    };
+    let question = if backward { "rsearch:" } else { "search:" };
+    frame.ask(
+        Prompt::new(
+            question,
+            |_| Vec::new(),
+            move |_, line, _| {
+                reader.search(&line, backward);
+                reader.end_search(match in_draft(&line) {
+                    true => SearchEnd::Aside,
+                    false => SearchEnd::OnMatch,
+                });
+            },
+        )
+        .on_typed(move |_, line| match in_draft(line) {
+            true => reader.end_search(SearchEnd::Dropped),
+            false => reader.search(line, backward),
+        })
+        .on_cancel(move |_| {
+            let mut editor = editor;
+            editor.select(from, from);
+            reader.end_search(SearchEnd::Dropped);
+        }),
+    );
 }
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
@@ -900,6 +974,8 @@ fn MessageView(
     replies: Vec<Reply>,
     /// The reply the point is on.
     reply_at: Option<NoteId>,
+    /// The point is on the fold line of earlier flashes under it.
+    earlier_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
@@ -934,6 +1010,11 @@ fn MessageView(
         ),
         (selected, " selected"),
         (sending && slow(), " slow"),
+        (shown.flash.is_some(), " flash"),
+        (
+            shown.flash.is_some_and(|flash| flash.earlier.is_some()),
+            " folds",
+        ),
         (strip(), " has-strip"),
     ] {
         if on {
@@ -970,6 +1051,9 @@ fn MessageView(
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
                 Standing::Refused(reason) => rsx! { div { class: "failed", "not sent · {reason}" } },
             }
+        }
+        if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
+            flashes::EarlierLine { agent, earlier, selected: earlier_at }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {

@@ -54,6 +54,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
    line; it does not blink, as no editor here does. */
 .frame-prompt .frame-caret { display: inline-block; width: 2px; height: var(--row); margin-top: 4px; background: var(--title); }
 .frame-prompt .frame-count { margin-left: auto; color: var(--quiet); }
+.frame-prompt .frame-missing { height: var(--row); line-height: var(--row); padding: 0 8px; color: var(--quiet); }
 .frame-prompt .frame-answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
 .frame-prompt .frame-answer.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .frame-prompt .frame-answer .frame-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title); }

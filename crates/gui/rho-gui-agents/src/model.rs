@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_hosts::git::GitStreams;
+use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId};
 use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
@@ -35,9 +36,19 @@ pub struct Agents {
 pub struct Landing {
     pub endpoint: EndpointId,
     pub mail: MessageId,
-    /// The host has read the writer's log again for it: if the step is
-    /// not there now, the transcript does not record it.
-    pub read: bool,
+    pub reread: Reread,
+}
+
+/// How far the host has read the writer's log again for a landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reread {
+    /// Asked once the transcript is followed: a read asked of an agent
+    /// not followed ends at once, with nothing read.
+    Due,
+    Asked,
+    /// Read: if the step is not there now, the transcript does not
+    /// record it.
+    Read,
 }
 
 /// The agents, as every part of this crate holds them. The directory is
@@ -166,8 +177,8 @@ impl Model {
                 let mut agents = agents.write();
                 if let Some(mail) = inspection {
                     for landing in agents.landing.values_mut() {
-                        if landing.mail == mail {
-                            landing.read = true;
+                        if landing.mail == mail && landing.reread == Reread::Asked {
+                            landing.reread = Reread::Read;
                         }
                     }
                 }
@@ -246,7 +257,6 @@ impl Model {
     /// wrote `mail`: the log is read again from the host, so a message the
     /// mail stream brought first is found.
     pub fn land(&self, scope: Scope, endpoint: EndpointId, mail: MessageId) {
-        let map = self.map.peek();
         let mut agents = self.agents;
         let mut agents = agents.write();
         agents.landing.insert(
@@ -254,18 +264,10 @@ impl Model {
             Landing {
                 endpoint,
                 mail,
-                read: false,
+                reread: Reread::Due,
             },
         );
-        for agent in map
-            .scope_agents(scope)
-            .map(|(_, agents)| agents)
-            .unwrap_or_default()
-        {
-            if let Some(host) = map.host_of_agent(agent) {
-                agents.client.inspect_mail(host, agent, mail);
-            }
-        }
+        agents.ask_landings(&self.map.peek());
     }
 
     /// Where the transcript of `scope` is to land; reading it follows it.
@@ -285,13 +287,17 @@ impl Model {
         self.agents.peek().links.get(&host).cloned()
     }
 
-    /// Whether the agent's host is attached, read so that the caller
-    /// hears when that changes.
-    pub fn attached(&self, agent: AgentId) -> bool {
+    /// Whether the agent's host is online, read so that the caller hears
+    /// when that changes. A host is attached, and its link known, before
+    /// it connects: a call made then fails as not connected.
+    pub fn online(&self, frame: rho_gui_frame::Frame, agent: AgentId) -> bool {
         let Some(host) = self.map.read().host_of_agent(agent) else {
             return false;
         };
-        self.agents.read().links.contains_key(&host)
+        frame
+            .hosts()
+            .iter()
+            .any(|view| view.id == host && view.status == HostStatus::Online)
     }
 
     /// The way to call the agent's host, while it is attached.
@@ -328,6 +334,27 @@ impl Agents {
         }
         self.transcripts
             .forget_live_except(|agent| open.contains(&agent));
+        self.ask_landings(map);
+    }
+
+    /// Asks the hosts to read again the logs of each shown scope a
+    /// landing waits on, after they follow its agents.
+    fn ask_landings(&mut self, map: &AgentMap) {
+        for (scope, landing) in &mut self.landing {
+            if landing.reread != Reread::Due || !self.shown.contains_key(scope) {
+                continue;
+            }
+            landing.reread = Reread::Asked;
+            for agent in map
+                .scope_agents(*scope)
+                .map(|(_, agents)| agents)
+                .unwrap_or_default()
+            {
+                if let Some(host) = map.host_of_agent(agent) {
+                    self.client.inspect_mail(host, agent, landing.mail);
+                }
+            }
+        }
     }
 
     /// An agent's transcript from the copy, with what its runtime was

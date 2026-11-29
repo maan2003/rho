@@ -73,12 +73,29 @@ pub struct Prompt {
     pub answer: Rc<dyn Fn(Frame, String, Option<Answer>)>,
     /// What `escape` means beyond closing it, as declining to pair.
     pub cancel: Option<Rc<dyn Fn(Frame)>>,
-    /// The answers are words for the last word on the line, which `tab`
-    /// completes, rather than whole lines.
-    pub completes_last_word: bool,
+    /// What answers it: the line, or one of the rows.
+    pub takes: Takes,
+    /// Whether rows for the line may still come in, so that none yet is
+    /// not yet no match: `Places` while it searches remembered words.
+    pub searching: Option<Rc<dyn Fn() -> bool>>,
     /// Told every line as it is typed, the first included: `Places` starts
     /// its search of remembered words, whose rows come in later.
     pub typed: Option<Rc<dyn Fn(Frame, &str)>>,
+}
+
+/// What answers a prompt, as rho-gui told its free text from its pickers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Takes {
+    /// The line itself; the rows offer what to write.
+    #[default]
+    Line,
+    /// The line, whose last word `tab` completes from the rows, which
+    /// are words rather than whole lines.
+    LastWord,
+    /// One of the rows, which the line finds: the prompt counts them,
+    /// `0/0` included, and says so when none answers (`Places`,
+    /// `Commands`).
+    Row,
 }
 
 impl Prompt {
@@ -93,7 +110,8 @@ impl Prompt {
             answers: Rc::new(answers),
             answer: Rc::new(answer),
             cancel: None,
-            completes_last_word: false,
+            takes: Takes::Line,
+            searching: None,
             typed: None,
         }
     }
@@ -109,7 +127,19 @@ impl Prompt {
     }
 
     pub fn completes_last_word(mut self) -> Self {
-        self.completes_last_word = true;
+        self.takes = Takes::LastWord;
+        self
+    }
+
+    /// One of the rows answers it, not the line.
+    pub fn chooses_row(mut self) -> Self {
+        self.takes = Takes::Row;
+        self
+    }
+
+    /// `searching` says whether rows for the line may still come in.
+    pub fn searching(mut self, searching: impl Fn() -> bool + 'static) -> Self {
+        self.searching = Some(Rc::new(searching));
         self
     }
 

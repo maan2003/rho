@@ -41,8 +41,8 @@ members = [
   "crates/gui/rho-gui-agents",
   "crates/gui/rho-gui-chat",
   "crates/gui/rho-gui-content",
-  "crates/gui/rho-gui-editor",
   "crates/gui/rho-gui-desk",
+  "crates/gui/rho-gui-editor",
   "crates/gui/rho-gui-frame",
   "crates/gui/rho-gui-notes",
   "crates/gui/rho-gui-raw",
@@ -153,10 +153,6 @@ rho-devshell = { path = "agent-host/rho-devshell" }
 rho-fake-model = { path = "agent-host/rho-fake-model" }
 rho-fs-view = { path = "agent-host/rho-fs-view" }
 rho-git = { path = "agent-host/rho-git" }
-rho-image = { path = "agent-host/rho-image" }
-rho-inference = { path = "agent-host/rho-inference" }
-rho-iroh-auth = { path = "crates/rho-iroh-auth" }
-rho-journal = { path = "crates/rho-journal" }
 rho-gui-agents = { path = "crates/gui/rho-gui-agents" }
 rho-gui-chat = { path = "crates/gui/rho-gui-chat" }
 rho-gui-content = { path = "crates/gui/rho-gui-content" }
@@ -166,6 +162,10 @@ rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
 rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
 rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
 rho-gui-reading = { path = "crates/gui/rho-gui-reading" }
+rho-image = { path = "agent-host/rho-image" }
+rho-inference = { path = "agent-host/rho-inference" }
+rho-iroh-auth = { path = "crates/rho-iroh-auth" }
+rho-journal = { path = "crates/rho-journal" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-notebook = { path = "agent-host/rho-notebook" }

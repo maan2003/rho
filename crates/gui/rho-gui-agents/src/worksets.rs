@@ -6,7 +6,9 @@
 use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
 use rho_agents_client::address::{Scope, ScopeAddress as _};
-use rho_gui_frame::{Address, Command, Keyed, Mode, ScreenProps, Spelling, use_frame, use_screen};
+use rho_gui_frame::{
+    Address, Command, Heading, Keyed, Mode, ScreenProps, Spelling, use_frame, use_screen,
+};
 
 use crate::model::Model;
 use crate::naming::Names;
@@ -136,7 +138,7 @@ pub fn WorksetsScreen(_: ScreenProps) -> Element {
     rsx! {
         style { {crate::CSS} }
         div { class: "agents-page",
-            div { class: "agents-title", span { class: "title", "{TITLE}" } }
+            Heading { title: TITLE }
             div { class: "agents-sheet agents-scroll",
                 onmounted: move |event| scroller.mounted(event.data()),
                 if rows.is_empty() {

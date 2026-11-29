@@ -11,6 +11,8 @@ use rho_chat::outbox::OutgoingState;
 use rho_chat::voices::{short_tag, voices};
 use rho_dealer::Addressed as _;
 
+use crate::thread::flashes::Flash;
+
 /// One thread in the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadRow {
@@ -115,6 +117,8 @@ pub struct Shown {
     /// The words as written; the content renderer turns them into HTML.
     pub text: String,
     pub standing: Standing,
+    /// Set on an agent's flash (`chat.Flash`): the now, quiet.
+    pub flash: Option<Flash>,
 }
 
 /// What the agents system says an agent of a host is called: its short
@@ -123,9 +127,11 @@ pub struct Shown {
 pub type Participants<'a> = &'a dyn Fn(EndpointId, AgentId) -> Option<(String, String)>;
 
 /// A thread's head and its messages in reading order, the user's unsent
-/// replies last, with how far the thread reads: the newest version shown,
-/// which a reply settles through. Deleted messages and flashes are not
-/// shown.
+/// replies last, with how far the thread reads: the newest version of a
+/// message, which a reply settles through. Deleted messages are not
+/// shown; flashes are, every one ([`fold`](crate::thread::flashes::fold)
+/// folds them), but a flash is the now, not news, so it moves neither how
+/// far the thread reads nor whose voice a message is in.
 pub fn thread(
     mailbox: &Mailbox,
     id: ThreadId,
@@ -133,9 +139,14 @@ pub fn thread(
 ) -> Option<(String, Vec<Shown>, u64)> {
     let chat = mailbox.chat(id.host)?;
     let name = chat.name(id.message)?;
-    let order: Vec<&Message> = chat
+    let kept: Vec<&Message> = chat
         .reading_order(id.message)
-        .filter(|mail| mail.voice != Voice::Flash && mail.revision != Revision::Deleted)
+        .filter(|mail| mail.revision != Revision::Deleted)
+        .collect();
+    let order: Vec<&Message> = kept
+        .iter()
+        .copied()
+        .filter(|mail| mail.voice != Voice::Flash)
         .collect();
     let tag = |agent: AgentId| {
         let code = agent.encoded();
@@ -157,7 +168,7 @@ pub fn thread(
         .map(|mail| mail.version().0.0)
         .max()
         .unwrap_or_default();
-    let mut shown: Vec<Shown> = order
+    let mut shown: Vec<Shown> = kept
         .iter()
         .map(|mail| logged(id, mail, voices.remove(&mail.id)))
         .collect();
@@ -172,6 +183,7 @@ pub fn thread(
             OutgoingState::Queued => Standing::Sending,
             OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
         },
+        flash: None,
     }));
     Some((name, shown, through))
 }
@@ -197,6 +209,13 @@ fn logged(thread: ThreadId, mail: &Message, voice: Option<String>) -> Shown {
             Revision::Edited { .. } | Revision::Recovered { .. } => Standing::Edited,
             Revision::TakenBack { .. } => Standing::TakenBack,
             Revision::Deleted => unreachable!("deleted messages are filtered out"),
+        },
+        flash: match (mail.from, mail.voice) {
+            (Address::Agent(agent), Voice::Flash) => Some(Flash {
+                agent,
+                earlier: None,
+            }),
+            _ => None,
         },
     }
 }
@@ -242,6 +261,73 @@ mod tests {
                 },
             },
         }
+    }
+
+    /// A thread shows its flashes, each marked with its agent, but a
+    /// flash is no news: how far the thread reads stops at its newest
+    /// message. A deleted flash is not shown.
+    #[test]
+    fn a_thread_shows_its_flashes_without_reading_through_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        let flash = |seq: u64, text: &str| ChatRecord {
+            event: ChatEvent::Posted {
+                parent: Some(MessageId(ChatSeq(3))),
+                retry_of: None,
+                thread_reply: None,
+                from: Address::Agent(agent),
+                voice: Voice::Flash,
+                content: vec![ContentPart::Text { text: text.into() }],
+            },
+            ..posted(seq, None, Voice::Message, "")
+        };
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records: vec![
+                posted(1, None, Voice::Message, "reef"),
+                project(2, 1),
+                posted(3, Some(1), Voice::Message, "the thread"),
+                posted(4, Some(3), Voice::Message, "a reply"),
+                flash(5, "Rerunning."),
+                flash(6, "Gone."),
+                ChatRecord {
+                    seq: ChatSeq(7),
+                    at: UnixMs(7000),
+                    event: ChatEvent::Deleted {
+                        message: MessageId(ChatSeq(6)),
+                    },
+                },
+            ],
+        });
+        let id = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(3)),
+        };
+        let (_, shown, through) = thread(&mailbox, id, &|_, _| None).unwrap();
+        let texts: Vec<_> = shown
+            .iter()
+            .map(|shown| (shown.text.as_str(), shown.flash.map(|flash| flash.agent)))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("the thread", None),
+                ("a reply", None),
+                ("Rerunning.", Some(agent))
+            ]
+        );
+        assert_eq!(through, 4);
     }
 
     /// Threads are listed by their newest words, not by when they began;

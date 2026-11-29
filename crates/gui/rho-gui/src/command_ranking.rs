@@ -215,7 +215,6 @@ fn inline_arguments_reach_their_command() {
         ("attach lab=local", "attach host", "lab=local"),
         ("detach lab", "detach host", "lab"),
         ("filter whole workset", "filter transcript", "whole workset"),
-        ("stop agent clock", "stop agent", "clock"),
         ("rename project apart", "rename project", "apart"),
         ("retire project tide", "retire project", "tide"),
         (

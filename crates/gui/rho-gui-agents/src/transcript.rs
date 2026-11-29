@@ -25,13 +25,13 @@ use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_content::{Part, render_message};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
-    use_screen,
+    Behaviour, CardHere, Command, Frame, Heading, HostView, Keyed, Mode, ScreenProps, Target,
+    use_frame, use_screen,
 };
 use rho_gui_reading::{Left, Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
-use crate::model::Model;
+use crate::model::{Model, Reread};
 use crate::naming::Names;
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
 use crate::visualization::{self, Piece, Visualization};
@@ -178,7 +178,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         let mail = names.mail?.chat(landing.endpoint)?.message(landing.mail)?;
         match steps::mail_block(blocks, mail) {
             Some(block) => Some(lines::at_block(&steps, block)),
-            None if landing.read => Some(None),
+            None if landing.reread == Reread::Read => Some(None),
             None => None,
         }
     });
@@ -399,8 +399,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     rsx! {
         style { {rho_gui_content::CSS} }
         div { class: "agents-page",
-            div { class: "agents-title",
-                span { class: "title", "{shown.title}" }
+            Heading { title: shown.title.clone(),
                 for words in shown.context.iter() {
                     span { class: "context", "{words}" }
                 }
@@ -531,10 +530,23 @@ fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<Agent
                     }
                 }
             } else if !step.body.is_empty() {
-                div { class: "body", "{step.body}" }
+                div { class: "body",
+                    // A line's wrapped rows start under its first word, as
+                    // an editor's soft wrap keeps a line's indent.
+                    for (index, line) in step.body.split('\n').enumerate() {
+                        div { key: "{index}", class: "line", style: indent(line), "{line}" }
+                    }
+                }
             }
         }
     }
+}
+
+/// Hangs a body line's wrapped rows at its leading spaces: they pad the
+/// line, and its first row starts that far back, where its spaces are.
+fn indent(line: &str) -> String {
+    let spaces = line.len() - line.trim_start_matches(' ').len();
+    format!("padding-left: {spaces}ch; text-indent: -{spaces}ch;")
 }
 
 /// What the agent said, as Markdown the way a thread shows a message.
@@ -622,7 +634,6 @@ fn here_commands(
                 model,
                 &rho_chat::work::Target::One(agent),
                 Ask::Agent,
-                None,
                 steer::reached(model, rewind),
             )
         })

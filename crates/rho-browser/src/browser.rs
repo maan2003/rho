@@ -1,6 +1,6 @@
 //! The browser without a UI toolkit: one Chrome, launched when a page is
 //! first wanted and again if it died, and the one window it draws into,
-//! handed from page to page as screens show them ([`crate::handoff`]).
+//! handed from page to page as screens show them (`crate::handoff`).
 //!
 //! Whoever owns a [`Browser`] runs its [`Work`]: the browser's events, the
 //! focus requests that block on the extension, and the watch that

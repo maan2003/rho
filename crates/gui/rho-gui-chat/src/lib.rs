@@ -4,8 +4,8 @@
 //!
 //! The system owns four kinds of place: `threads:`, the list of every
 //! thread, newest first; `thread:<endpoint>/<message>`, one thread;
-//! `chat:idea`, the idea being written ([`idea`]); and
-//! `pending-idea:<id>`, an idea sent that has no thread yet ([`pending`]).
+//! `chat:idea`, the idea being written (`idea`); and
+//! `pending-idea:<id>`, an idea sent that has no thread yet (`pending`).
 //! It makes the one [`Mailbox`] and publishes it at the root as a
 //! `Signal<Mailbox>`, for the systems that read the mail (the desk's
 //! cards, the agents' asks).
