@@ -791,13 +791,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             },
                         );
 
-                        // Overlay scrollbars, drawn unscrolled above the
-                        // clipped content.
+                        // Overlay scrollbars and rho's scroll marks, drawn
+                        // unscrolled above the clipped content.
+                        cx.transform = unscrolled_transform;
+                        cx.draw_scroll_marks(scene);
                         #[cfg(feature = "scrollbars")]
-                        {
-                            cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
-                        }
+                        cx.draw_scrollbars(scene);
                     },
                 );
 
@@ -1096,6 +1095,80 @@ impl ElementCx<'_, '_> {
                     AntiAliasing::Enabled,
                 );
             }
+        }
+    }
+
+    /// rho's scroll marks, `--rho-scroll-marks: <length>` on a scroll container: while its
+    /// content goes on past its right edge, a small chevron pointing right sits that far
+    /// outside the edge, at the box's middle, and a matching one on the left while content is
+    /// scrolled out past the left edge. They are in the thumb colour of `scrollbar-color`, or
+    /// else in `color`. A rho extension, as CSS can show what a box is scrolled to only with
+    /// scroll-state container queries, which Stylo does not have. A custom property, as Stylo
+    /// parses only standard ones. Inside an opacity or filter layer, the box's border box
+    /// clips them.
+    fn draw_scroll_marks(&self, scene: &mut impl PaintScene) {
+        /// The chevron's height and depth, and its line's width, in CSS px.
+        const HEIGHT: f64 = 8.0;
+        const DEPTH: f64 = 4.0;
+        const LINE: f64 = 1.5;
+        let Some(styles) = self.node.primary_styles() else {
+            return;
+        };
+        let Some(gap) = styles
+            .custom_properties()
+            .get_for_cssom(&style::Atom::from("rho-scroll-marks"))
+            .and_then(|value| value.as_universal())
+            .and_then(|value| {
+                value
+                    .css
+                    .trim()
+                    .strip_suffix("px")?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+        else {
+            return;
+        };
+        let node = self.node;
+        let offset = node.scroll_offset().x;
+        let past_left = offset > 0.5;
+        let past_right =
+            offset + f64::from(node.client_width()) < f64::from(node.scroll_width()) - 0.5;
+        if !past_left && !past_right {
+            return;
+        }
+        let color = match node.scrollbar_color() {
+            blitz_dom::node::ScrollbarColor::Colors { thumb, .. } => thumb.as_srgb_color(),
+            blitz_dom::node::ScrollbarColor::Auto => styles.clone_color().as_srgb_color(),
+        };
+        let scale = self.scale;
+        let border_box = self.frame.border_box;
+        let middle = (border_box.y0 + border_box.y1) / 2.0;
+        let (half, depth, gap) = (HEIGHT * scale / 2.0, DEPTH * scale, gap * scale);
+        let chevron = |tip: f64, back: f64| {
+            let mut path = kurbo::BezPath::new();
+            path.move_to((back, middle - half));
+            path.line_to((tip, middle));
+            path.line_to((back, middle + half));
+            path
+        };
+        let stroke = Stroke::new(LINE * scale)
+            .with_caps(kurbo::Cap::Round)
+            .with_join(kurbo::Join::Round);
+        let marks = [
+            past_right.then(|| chevron(border_box.x1 + gap + depth, border_box.x1 + gap)),
+            past_left.then(|| chevron(border_box.x0 - gap - depth, border_box.x0 - gap)),
+        ];
+        for mark in marks.iter().flatten() {
+            scene.stroke(
+                &stroke,
+                self.transform,
+                color,
+                None,
+                mark,
+                AntiAliasing::Enabled,
+            );
         }
     }
 
