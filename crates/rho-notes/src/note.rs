@@ -16,8 +16,9 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use rho_dealer::curve::{Curve, REMINDER_HEAD_START};
 use rho_dealer::facts::{Fact, Snooze};
+use rho_dealer::marks::NodeMarks;
 use rho_dealer::rank::CardKind;
-use rho_dealer::{Address, Addressed, Claim, Marks};
+use rho_dealer::{Address, Addressed, Claim, Marks, MarksRevision, Moved};
 use rho_ledger::attention::Write;
 
 /// What a note without a first line is called.
@@ -243,6 +244,12 @@ impl Typing {
         title_of(self.text(marks, note))
     }
 
+    /// Counts what was typed into every note: what a note is called moves
+    /// only when this or the marks do.
+    pub fn edits(&self) -> u64 {
+        self.edits
+    }
+
     /// Whether the user typed into `note` and it is not written yet.
     pub fn typing(&self, note: NoteId) -> bool {
         self.typed.contains_key(&note)
@@ -286,33 +293,104 @@ pub struct Listed {
     pub reminder: Option<Timestamp>,
 }
 
-/// Match every typed term across the entire body, in any order, without
-/// requiring a word to be finished before the list narrows.
-pub fn listed(marks: &Marks, query: &str, place: impl Fn(&Address) -> ReplyContext) -> Vec<Listed> {
-    let query = query.to_lowercase();
-    let mut notes: Vec<_> = marks
-        .notes()
-        .filter_map(|(address, held)| {
-            let note = NoteId::from_address(address)?;
-            let body = held.body.as_deref()?;
-            if !query.is_empty() {
-                let folded = body.to_lowercase();
-                if !query.split_whitespace().all(|term| folded.contains(term)) {
-                    return None;
+/// Every note as the `Notes` list shows it, kept as the marks move: each
+/// time it follows them, it reads again only the notes among the nodes
+/// that moved since it last did, not every node the user ever marked.
+#[derive(Default)]
+pub struct NotesList {
+    /// Where the marks stood when it last followed them.
+    read: Option<MarksRevision>,
+    rows: HashMap<NoteId, Row>,
+}
+
+/// A note as its row shows it, but for what a reply is about, which other
+/// systems name.
+struct Row {
+    /// Its body lowercased, for the words typed to be found in.
+    folded: String,
+    title: String,
+    preview: String,
+    written: Timestamp,
+    about: Option<Address>,
+    reminder: Option<Timestamp>,
+}
+
+impl Row {
+    fn of(marks: &Marks, address: &Address, held: &NodeMarks) -> Option<Self> {
+        let body = held.body.as_deref()?;
+        Some(Row {
+            folded: body.to_lowercase(),
+            title: title_of(body),
+            preview: excerpt(body.lines().skip(1).flat_map(str::split_whitespace)),
+            written: Timestamp::from_millisecond(held.written_ms?).ok()?,
+            about: held.about.clone(),
+            reminder: reminder(marks, address).map(|snooze| snooze.until),
+        })
+    }
+}
+
+impl NotesList {
+    /// Brings the rows to `marks`.
+    pub fn follow(&mut self, marks: &Marks) {
+        let moved = match self.read {
+            Some(read) => marks.moved_since(read),
+            None => Moved::Everything,
+        };
+        match moved {
+            Moved::Everything => {
+                self.rows = marks
+                    .notes()
+                    .filter_map(|(address, held)| {
+                        Some((
+                            NoteId::from_address(address)?,
+                            Row::of(marks, address, held)?,
+                        ))
+                    })
+                    .collect();
+            }
+            Moved::Nodes(nodes) => {
+                for address in nodes {
+                    let Some(note) = NoteId::from_address(address) else {
+                        continue;
+                    };
+                    match marks
+                        .note(address)
+                        .and_then(|held| Row::of(marks, address, held))
+                    {
+                        Some(row) => self.rows.insert(note, row),
+                        None => self.rows.remove(&note),
+                    };
                 }
             }
-            Some(Listed {
-                note,
-                title: title_of(body),
-                preview: excerpt(body.lines().skip(1).flat_map(str::split_whitespace)),
-                written: Timestamp::from_millisecond(held.written_ms?).ok()?,
-                reply: held.about.as_ref().map(&place),
-                reminder: reminder(marks, address).map(|snooze| snooze.until),
+        }
+        self.read = Some(marks.revision());
+    }
+
+    /// The notes with every typed term somewhere in the body, in any
+    /// order, without requiring a word to be finished before the list
+    /// narrows; the last written first.
+    pub fn listed(&self, query: &str, place: impl Fn(&Address) -> ReplyContext) -> Vec<Listed> {
+        let query = query.to_lowercase();
+        let mut notes: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| {
+                query
+                    .split_whitespace()
+                    .all(|term| row.folded.contains(term))
             })
-        })
-        .collect();
-    notes.sort_by_key(|listed| (std::cmp::Reverse(listed.written), listed.note.0));
-    notes
+            .map(|(note, row)| Listed {
+                note: *note,
+                title: row.title.clone(),
+                preview: row.preview.clone(),
+                written: row.written,
+                reply: row.about.as_ref().map(&place),
+                reminder: row.reminder,
+            })
+            .collect();
+        notes.sort_by_key(|listed| (std::cmp::Reverse(listed.written), listed.note.0));
+        notes
+    }
 }
 
 /// Keep just a few words of context, with a bound even for a pasted URL.
