@@ -39,7 +39,6 @@ answers: which page is this, and what does it say?
 shows:
 - the current `Page`, filling the reading area, including the site's links and reply fields
 - the `window.Status line` with `web ›` and the page title, and true mode (`INS` or `NOR`)
-- on the phone, the `window.Phone bar` below the page
 states:
 - empty: there is no `Page` screen until a page opens
 - loading: the window shows the page as soon as the browser has it
@@ -53,7 +52,7 @@ starts: `Read and reply on a page`
 
 ## concept Bookmark
 purpose: let the user return to a page by name, including a Slack page under their own account, from any paired device.
-principle: the user bookmarks the Slack page they often need and reaches it by name in `window.Places` on both laptop and phone.
+principle: the user bookmarks the Slack page they often need and reaches it by name in `window.Places` on every paired device.
 sees: a saved page by name in `window.Places`.
 does:
 - bookmark page, from `window.Commands`: uses the open page or prompts for an address, and saves it under the chosen name or page title (supports inline name)
@@ -61,7 +60,6 @@ does:
 - open: find the bookmark by name in `window.Places`; closing its tab does not remove it
 
 Bookmarks sync across paired devices through the user's sealed ledger, the same way as verdicts and notes; see `hosts.Pair this device`.
-captures: [a saved bookmark in the phone palette](design/phone-bookmark.png).
 
 ## rule a tab closed in the browser closes its page
 status: clarification needed · rho-gui does this, and it is written nowhere else; should the page instead stay and say its tab went?

@@ -25,7 +25,7 @@ A usage chart is never a dealable `deal.Card` (`space` in `NOR` offers `f` place
 answers: How much allowance is left on each account, and when does it reset?
 shows:
 - `Chart`: its name and window, then `design.Allowance row` for each account (marking the active account with `★`), or the spending totals and the models that contributed
-- `Chart`: the picture with valued marks at the left and named days below, above the `design.Phone bar` on the phone
+- `Chart`: the picture with valued marks at the left and named days below
 states:
 - empty: `no account has reported its allowance yet`, or `nothing spent in the last 7 days` (or 30); no empty picture
 - loading: `waiting for the agent hosts' answer`

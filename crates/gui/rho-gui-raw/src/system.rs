@@ -128,7 +128,13 @@ impl System for Raw {
         Some(rho_agents_client::work_name::tool_title(&work, &part))
     }
 
-    fn streams(&self, host: HostId, _name: &str, _link: &Link) -> Vec<Arc<dyn HostStream>> {
+    fn streams(
+        &self,
+        host: HostId,
+        _name: &str,
+        _endpoint: Option<rho_agent_types::EndpointId>,
+        _link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         vec![self.streams.stream(host)]
     }
 

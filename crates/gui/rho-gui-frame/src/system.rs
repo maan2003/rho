@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use dioxus_native::prelude::Component;
 use rho_agent_hosts::{HostId, HostStream, Link};
-use rho_agent_types::AgentId;
+use rho_agent_types::{AgentId, EndpointId};
 pub use rho_places::{Found, FoundText, FoundThread, SearchPoint};
 use rho_places::{TextHit, TextSearch};
 
@@ -61,8 +61,16 @@ pub trait System: 'static {
     }
 
     /// The streams it keeps to a host, opened on every connect. `name` is
-    /// what the user calls the host.
-    fn streams(&self, _host: HostId, _name: &str, _link: &Link) -> Vec<Arc<dyn HostStream>> {
+    /// what the user calls the host, and `endpoint` the identity its log
+    /// goes by, when it is known before the host first answers: so an
+    /// away host's places are still its own.
+    fn streams(
+        &self,
+        _host: HostId,
+        _name: &str,
+        _endpoint: Option<EndpointId>,
+        _link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         Vec::new()
     }
 

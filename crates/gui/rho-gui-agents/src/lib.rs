@@ -160,7 +160,13 @@ impl System for Agents {
         self.title(&Scope::Agent(agent).address())
     }
 
-    fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
+    fn streams(
+        &self,
+        host: HostId,
+        name: &str,
+        _endpoint: Option<rho_agent_types::EndpointId>,
+        link: &Link,
+    ) -> Vec<Arc<dyn HostStream>> {
         self.model.streams(host, name, link)
     }
 

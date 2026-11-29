@@ -26,6 +26,9 @@ struct Args {
     /// Sequential tool exchanges in the real-tool-rounds scenario.
     #[arg(long, default_value_t = rho_fake_model::REAL_TOOL_ROUNDS)]
     rounds: usize,
+    /// A file whose text is the words of every final answer.
+    #[arg(long)]
+    reply_file: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]
@@ -36,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
     config.scenario = args.scenario;
     config.real_tool_rounds = args.rounds;
     config.report_allowance = args.report_allowance;
+    config.reply = args.reply_file.map(std::fs::read_to_string).transpose()?;
     if args.wall_clock_timing || args.scenario == Scenario::SlowTrickle {
         config.timing.mode = TimingMode::Timed;
     }
