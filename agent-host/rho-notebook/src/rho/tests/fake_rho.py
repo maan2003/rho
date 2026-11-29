@@ -90,6 +90,11 @@ def builtin_skills():
     return copy.deepcopy(STATE.builtin)
 
 
+def typst():
+    # The dev shell names the bundled Typst, as the build bakes it in.
+    return os.environ.get("RHO_TYPST")
+
+
 def agents_file(path):
     return copy.deepcopy(STATE.agents_files.get(path))
 

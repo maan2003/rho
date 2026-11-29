@@ -90,6 +90,9 @@ def skills_in(directory: str) -> list[Skill]:
     """The skills in one skills directory; none if it does not exist."""
 def builtin_skills() -> list[Skill]:
     """The skills this build of Rho bundles."""
+def typst() -> str | None:
+    """The directory of the Typst this build bundles, with `bin/typst` and
+    its packages at `lib/typst/packages`; None for a build without one."""
 def agents_file(path: str) -> AgentsFile | None:
     """One AGENTS.md-style file under a repository's size limit; None if
     there is none."""

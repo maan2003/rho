@@ -275,6 +275,42 @@
           cargoHash = "sha256-40S4WBglCcoo+zS7qf/QzNkpTGRZo3W8hublOnKVxPc=";
           doCheck = false;
         };
+        # Rho Font's weights as static fonts: Typst sets a variable font at
+        # its default weight only, so bold would not show.
+        rhoFontStatic =
+          pkgs.runCommand "rho-font-static"
+            { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.fonttools ])) ]; }
+            ''
+              mkdir -p $out
+              font=${./crates/gui/rho-gui/assets/fonts/rho-font}
+              fonttools varLib.instancer $font/RhoFont-Regular.ttf wght=400 -o $out/RhoFont-Regular.ttf
+              fonttools varLib.instancer $font/RhoFont-Regular.ttf wght=700 -o $out/RhoFont-Bold.ttf
+              fonttools varLib.instancer $font/RhoFont-Italic.ttf wght=400 -o $out/RhoFont-Italic.ttf
+              fonttools varLib.instancer $font/RhoFont-Italic.ttf wght=700 -o $out/RhoFont-BoldItalic.ttf
+              cp $font/LICENSE.md $out/
+            '';
+        # What `render_typst` draws with (rho-notebook's rho/tools.py): Typst,
+        # the packages an agent may import, at lib/typst/packages, and Rho
+        # Font. Nothing is downloaded when it runs.
+        rhoTypst = pkgs.typst.passthru.wrapper {
+          packages =
+            ps: with ps; [
+              fletcher_0_5_8
+              cetz_0_5_2
+              cetz-plot_0_1_4
+              lilaq_0_6_0
+              chronos_0_3_0
+              timeliney_0_4_0
+              # Rho's fork, vendor/codly (see its README).
+              (pkgs.buildTypstPackage {
+                pname = "codly";
+                version = "2.0.0";
+                src = ./vendor/codly;
+                typstDeps = [ elembic_1_1_1 ];
+              })
+            ];
+          fonts = [ rhoFontStatic ];
+        };
         rustyV8Archives = {
           x86_64-linux = pkgs.fetchurl {
             url = "https://github.com/denoland/rusty_v8/releases/download/v149.4.0/librusty_v8_simdutf_release_x86_64-unknown-linux-gnu.a.gz";
@@ -501,7 +537,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir -p "$out/${pkgs.python3.sitePackages}/rho"
-                cp -r *.py prompt "$out/${pkgs.python3.sitePackages}/rho/"
+                cp -r *.py *.typ prompt "$out/${pkgs.python3.sitePackages}/rho/"
                 runHook postInstall
               '';
               dependencies = [ ps.pyyaml ];
@@ -642,13 +678,19 @@
           "proving-changes"
           "explaining-code"
           "external-agents"
+          "visuals"
         ];
         rhoBin = pkgs.callPackage ./nix/rho-bin {
           agentBase = mkAgentBase {
             desktop = false;
             agentNix = pkgs.nix;
           };
-          inherit pythonSitePackages findutils cargoSharedCache;
+          inherit
+            pythonSitePackages
+            findutils
+            cargoSharedCache
+            rhoTypst
+            ;
           libraries = packageLibraries pkgs;
           runtimeLibraries = guiRuntimeLibraries pkgs;
         };
@@ -766,6 +808,7 @@
               env.RHO_BUNDLED_SKILLS_DIR = "${builtins.placeholder "out"}/share/rho/skills";
               env.RHO_FIND_BIN = "${findutils}/bin";
               env.RHO_SHARED_CARGO_BIN = "${cargoSharedCache}/bin";
+              env.RHO_TYPST = "${rhoTypst}";
               postInstall = ''
                 # The host starts this sibling for every workset.
                 test -x "$out/bin/rho-agent-worker"
@@ -917,6 +960,7 @@
           # Baked into rho-fs-view as they are in the package build.
           RHO_FIND_BIN = "${findutils}/bin";
           RHO_SHARED_CARGO_BIN = "${cargoSharedCache}/bin";
+          RHO_TYPST = "${rhoTypst}";
           LD_LIBRARY_PATH = guiLibraryPath;
           NIX_LD_LIBRARY_PATH = guiLibraryPath;
           shellHook = ''

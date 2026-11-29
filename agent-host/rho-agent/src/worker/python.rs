@@ -354,6 +354,7 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(repo_context, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(skills_in, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(builtin_skills, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(typst, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(agents_file, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(models, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(create_agent, &module)?)?;
@@ -571,6 +572,13 @@ fn builtin_skills(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
     });
     print_diagnostics(&diagnostics);
     skills_to_py(py, skills)
+}
+
+/// The bundled Typst's directory ([`rho_fs_view::typst`]); None for a build
+/// without one.
+#[pyfunction]
+fn typst() -> Option<String> {
+    rho_fs_view::typst().map(|directory| directory.to_string_lossy().into_owned())
 }
 
 /// One AGENTS.md-style file, under a repository's limits; None if absent.

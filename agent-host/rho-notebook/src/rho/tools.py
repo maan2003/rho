@@ -1,5 +1,5 @@
 """The tools the default policy puts in an agent's notebook: `chat`,
-`agents` and `skills`. Rust adds `web`, `view_image`,
+`agents`, `skills` and `render_typst`. Rust adds `web`, `view_image`,
 `papercut`, `end_turn` and `archive`.
 
 A tool runs on the notebook thread of the agent that calls it. What it
@@ -8,7 +8,11 @@ immediately and may also be awaited for its result.
 """
 
 import asyncio
+import hashlib
 import os
+import re
+import subprocess
+import tempfile
 
 import _rho
 
@@ -473,10 +477,139 @@ class Skills:
         return "<skills>"
 
 
+#: The prelude every render starts with: rho's look and the helpers.
+_PRELUDE = os.path.join(os.path.dirname(__file__), "prelude.typ")
+#: The chat column is 520 px; a 390 pt page at 192 ppi is twice that.
+_PPI = 192
+#: How long a render may take before it is stopped.
+_RENDER_SECONDS = 60
+#: A proxy no one listens on: Typst downloads a package it does not have,
+#: and this makes the download fail without reaching the network.
+_NO_NETWORK = "http://127.0.0.1:9"
+
+
+def render_typst(source: str, *, root: str | None = None) -> Reply:
+    """Draw Typst `source` to a PNG as wide as the chat column, in rho's
+    look, and return its path, under the workset's `.renders`. The source
+    follows rho's prelude (rho/prelude.typ): fletcher's `diagram`, `node`
+    and `edge` with `part`, `lane`, `divide`, `note` and `small`, the
+    colours, styled code blocks, lilaq as `lq`, and chronos with `par` and
+    `seq`. Files the source reads, such as `json("frames.json")`, are
+    relative to `root`, the notebook's directory unless named, which must
+    be inside the workset; nothing outside it is read, and nothing is
+    downloaded. A source Typst cannot render raises with its diagnostics,
+    at lines of `source`."""
+    typst = _rho.typst()
+    if typst is None:
+        raise RuntimeError("this build of rho has no Typst")
+    root = os.path.realpath(os.getcwd() if root is None else os.fspath(root))
+    workset_root = os.path.realpath(workset.root)
+    if os.path.commonpath([root, workset_root]) != workset_root:
+        raise ValueError(f"root must be inside the workset ({workset.root}): {root}")
+    with open(_PRELUDE, encoding="utf-8") as file:
+        prelude = file.read()
+    offset = prelude.count("\n")
+    renders = os.path.join(workset.root, ".renders")
+    os.makedirs(renders, exist_ok=True)
+    packages = os.path.join(typst, "lib", "typst", "packages")
+    env = dict(os.environ)
+    for name in ("NO_PROXY", "no_proxy"):
+        env.pop(name, None)
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        env[name] = _NO_NETWORK
+    fd, drawn = tempfile.mkstemp(dir=renders, suffix=".png")
+    os.close(fd)
+    try:
+        try:
+            done = subprocess.run(
+                [
+                    os.path.join(typst, "bin", "typst"),
+                    "compile",
+                    "--root", root,
+                    "--package-path", packages,
+                    "--package-cache-path", packages,
+                    "--ignore-system-fonts",
+                    "--ppi", str(_PPI),
+                    "--format", "png",
+                    "-", drawn,
+                ],
+                input=(prelude + source).encode(),
+                capture_output=True,
+                cwd=root,
+                env=env,
+                timeout=_RENDER_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"Typst took more than {_RENDER_SECONDS} s and was stopped") from None
+        diagnostics = _diagnostics(done.stderr.decode(errors="replace"), offset)
+        if done.returncode != 0:
+            if "failed to download package" in diagnostics:
+                diagnostics += "\nrender_typst works offline, with these packages: " + ", ".join(
+                    _bundled(packages)
+                )
+            raise RuntimeError("Typst could not render the source:\n" + diagnostics)
+        with open(drawn, "rb") as file:
+            digest = hashlib.sha256(file.read()).hexdigest()[:16]
+        path = os.path.join(renders, digest + ".png")
+        os.replace(drawn, path)
+    finally:
+        if os.path.exists(drawn):
+            os.remove(drawn)
+    if diagnostics:
+        print(diagnostics)
+    return report(path)
+
+
+#: Where a diagnostic names a line of the source Typst read on stdin.
+_AT = re.compile(r"\S*<stdin>:(\d+):(\d+)")
+#: The start of a snippet of a file, and a line of one.
+_SNIPPET = re.compile(r"┌─ (\S+)")
+_GUTTER = re.compile(r"^(\s*)(\d+)( │.*)$")
+
+
+def _diagnostics(text: str, offset: int) -> str:
+    """Typst's diagnostics with the lines of stdin, the prelude and then
+    the source, told apart: `source:3:5`, or `prelude:12:1`."""
+
+    def place(line: int) -> tuple[str, int]:
+        return ("prelude", line) if line <= offset else ("source", line - offset)
+
+    def at(match: re.Match) -> str:
+        name, line = place(int(match.group(1)))
+        return f"{name}:{line}:{match.group(2)}"
+
+    out = []
+    stdin = False
+    for line in text.rstrip().splitlines():
+        snippet = _SNIPPET.search(line)
+        if snippet:
+            stdin = "<stdin>" in snippet.group(1)
+        gutter = _GUTTER.match(line)
+        if stdin and gutter:
+            width = len(gutter.group(1)) + len(gutter.group(2))
+            line = str(place(int(gutter.group(2)))[1]).rjust(width) + gutter.group(3)
+        out.append(_AT.sub(at, line))
+    return "\n".join(out)
+
+
+def _bundled(packages: str) -> list[str]:
+    """The packages under `packages`, as an import names them."""
+    found = []
+    for namespace in sorted(os.listdir(packages)):
+        for name in sorted(os.listdir(os.path.join(packages, namespace))):
+            for version in sorted(os.listdir(os.path.join(packages, namespace, name))):
+                found.append(f"@{namespace}/{name}:{version}")
+    return found
+
+
 def exports(agent) -> dict:
     """Advisors have chat and skills, but do not start other agents."""
     preset = agent.props["preset"]
-    tools = {"chat": Chat(agent.id), "skills": Skills(agent.id)}
+    tools = {
+        "chat": Chat(agent.id),
+        "skills": Skills(agent.id),
+        "render_typst": render_typst,
+    }
     if preset == "engineer":
         tools["agents"] = UserAgents(agent.id)
     elif preset == "child":
