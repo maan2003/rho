@@ -119,6 +119,21 @@ impl Prompt {
         }
     }
 
+    /// `select:`, which `s` asks in an editor: `select` selects each
+    /// match of the answer within the selections and says how many; with
+    /// none, the echo line says so.
+    pub fn select_within(select: impl Fn(&str) -> usize + 'static) -> Self {
+        Self::new(
+            "select:",
+            |_| Vec::new(),
+            move |frame, text, _| {
+                if !text.is_empty() && select(&text) == 0 {
+                    frame.echo(format!("select: no {text}"));
+                }
+            },
+        )
+    }
+
     pub fn on_cancel(mut self, cancel: impl Fn(Frame) + 'static) -> Self {
         self.cancel = Some(Rc::new(cancel));
         self

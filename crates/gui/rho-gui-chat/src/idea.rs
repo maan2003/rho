@@ -784,6 +784,13 @@ pub fn Idea(_: ScreenProps) -> Element {
                         Keyed::Handled
                     }
                     NormalKey::Passed => Keyed::Passed,
+                    NormalKey::Select => {
+                        frame.ask(Prompt::select_within(move |text| {
+                            let mut editor = words;
+                            editor.select_within(text)
+                        }));
+                        Keyed::Handled
+                    }
                 }
             })
             .selecting(move || editors.words.extending())
