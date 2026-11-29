@@ -14,6 +14,7 @@
 
 mod accounts;
 mod asks;
+mod captions;
 mod lines;
 mod model;
 mod naming;

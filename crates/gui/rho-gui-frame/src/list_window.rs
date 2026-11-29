@@ -48,13 +48,23 @@ pub const MARGIN: f64 = 1.5;
 const VIEW: f64 = 1200.0;
 
 /// One item of a list, as the window lays it out before it is drawn.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Item {
     /// Stable for as long as the item is the same one.
     pub key: Rc<str>,
     /// About how tall it is, until it is drawn and measured.
     pub estimate: f64,
 }
+
+/// Items are the same when their keys and estimates are, to the bit: so
+/// a run is its `Rc` and compares as one without looking at its items.
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.estimate.to_bits() == other.estimate.to_bits()
+    }
+}
+
+impl Eq for Item {}
 
 /// A list's items, oldest first, in runs: a run the same `Rc` as before
 /// is taken as the same items without looking at them.
