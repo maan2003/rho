@@ -23,7 +23,7 @@
 mod motion;
 mod page;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -128,6 +128,8 @@ enum Act {
     Show(bool),
     /// [`Reader::back`].
     Back(Left),
+    /// `v`: motions extend the selection, or no longer do.
+    Extend,
     /// [`Reader::click`].
     Click {
         region: String,
@@ -167,8 +169,6 @@ struct State {
     selection: Option<Kept>,
     /// Where `j` and `k` keep the point across the lines.
     column: Option<f32>,
-    /// `v`: motions move the point and keep the anchor.
-    extending: bool,
     /// A `g` waiting for its second key.
     goto: bool,
     count: Option<usize>,
@@ -190,6 +190,11 @@ pub struct Reader {
     acts: CopyValue<UnboundedSender<Act>>,
     /// The key of the region the point is in.
     point: Signal<Option<String>>,
+    /// `v`: motions move the point and keep the anchor.
+    extending: Signal<bool>,
+    /// How many acts wait in `acts`: until they are acted on, where the
+    /// point will be is not known.
+    queued: CopyValue<Rc<Cell<usize>>>,
     frame: Frame,
 }
 
@@ -203,6 +208,8 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
             state: CopyValue::new(Rc::default()),
             acts: CopyValue::new(acts),
             point: Signal::new(None),
+            extending: Signal::new(false),
+            queued: CopyValue::new(Rc::default()),
             frame,
         };
         let clipboard = try_consume_context::<Arc<dyn ShellProvider>>();
@@ -221,6 +228,8 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
                     let _ = wait.await;
                 }
                 reader.act(act, quote, clipboard.as_deref());
+                let queued = reader.queued.read().clone();
+                queued.set(queued.get().saturating_sub(1));
             }
         });
         reader
@@ -265,7 +274,7 @@ impl Reader {
     /// says, when the region the point was in is still here; otherwise
     /// the point stays above the regions.
     pub fn back(&self, left: Left) {
-        let _ = self.acts.read().unbounded_send(Act::Back(left));
+        self.queue(Act::Back(left));
     }
 
     /// A region the point moves through, from its `onmounted`; its key
@@ -286,27 +295,43 @@ impl Reader {
     /// A click at `(x, y)`, in viewport pixels, in the region `key`: the
     /// point goes to the letter there.
     pub fn click(&self, key: String, x: f32, y: f32) {
-        let _ = self
-            .acts
-            .read()
-            .unbounded_send(Act::Click { region: key, x, y });
+        self.queue(Act::Click { region: key, x, y });
     }
 
     /// Puts the point at the start of the region `key`.
     pub fn to(&self, key: String) {
-        let _ = self.acts.read().unbounded_send(Act::To(key));
+        self.queue(Act::To(key));
     }
 
     /// Puts the point above the regions, as on a thread's draft, and
     /// scrolls to the top.
     pub fn leave(&self) {
-        let _ = self.acts.read().unbounded_send(Act::Top);
+        self.queue(Act::Top);
     }
 
     /// Draws the point and the selection, or keeps them but draws neither,
     /// as while the user writes elsewhere on the screen.
     pub fn show(&self, shown: bool) {
-        let _ = self.acts.read().unbounded_send(Act::Show(shown));
+        self.queue(Act::Show(shown));
+    }
+
+    /// Whether a `g` waits for its second key: the screen takes `gf`
+    /// itself, before it hands the `f` here.
+    pub fn goto_pending(&self) -> bool {
+        self.state.read().borrow().goto
+    }
+
+    /// Whether motions extend the selection (`v`), as the mode word says
+    /// with `SEL`. Reading it subscribes to its changes.
+    pub fn extending(&self) -> bool {
+        (self.extending)()
+    }
+
+    fn extend(&self, on: bool) {
+        if *self.extending.peek() != on {
+            let mut extending = self.extending;
+            extending.set(on);
+        }
     }
 
     /// The web link the point is on: the `href` of the `a` it is in.
@@ -318,7 +343,9 @@ impl Reader {
     pub fn key(&self, key: &KeyboardData) -> Keyed {
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        let inside = self.point.peek().is_some();
+        // A key typed before the ones ahead of it were acted on may find
+        // the point inside by then.
+        let inside = self.point.peek().is_some() || self.queued.read().get() > 0;
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         let pending = state.count.take();
@@ -335,6 +362,8 @@ impl Reader {
                 Some("h") => Act::Move(Motion::LineStart, 1),
                 Some("l") => Act::Move(Motion::LineEnd, 1),
                 Some("s") => Act::Move(Motion::FirstLetter, 1),
+                // `gf` is the screen's, after [`Reader::goto_pending`].
+                Some("f") => return Keyed::Passed,
                 _ => return Keyed::Handled,
             };
             drop(state);
@@ -355,7 +384,7 @@ impl Reader {
             (Key::Named(NamedKey::Home), _, _) => Act::Move(Motion::LineStart, 1),
             (Key::Named(NamedKey::End), _, _) => Act::Move(Motion::LineEnd, 1),
             (Key::Named(NamedKey::Escape), _, _) => {
-                state.extending = false;
+                self.extend(false);
                 Act::Clear
             }
             (Key::Character(c), true, false) if c == "d" => Act::HalfPage { down: true },
@@ -379,10 +408,7 @@ impl Reader {
                     state.goto = true;
                     return Keyed::Handled;
                 }
-                "v" if inside => {
-                    state.extending = !state.extending;
-                    return Keyed::Handled;
-                }
+                "v" => Act::Extend,
                 ";" => Act::Collapse,
                 "n" => Act::Next {
                     backward: false,
@@ -408,6 +434,13 @@ impl Reader {
         self.send(act, inside)
     }
 
+    /// Queues `act`, to be acted on once the window is done with the key.
+    fn queue(&self, act: Act) {
+        let queued = self.queued.read().clone();
+        queued.set(queued.get() + 1);
+        let _ = self.acts.read().unbounded_send(act);
+    }
+
     /// Queues `act`, if it means anything where the point is.
     fn send(&self, act: Act, inside: bool) -> Keyed {
         let outside = matches!(
@@ -421,7 +454,7 @@ impl Reader {
         if !inside && !outside {
             return Keyed::Passed;
         }
-        let _ = self.acts.read().unbounded_send(act);
+        self.queue(act);
         Keyed::Handled
     }
 
@@ -433,31 +466,27 @@ impl Reader {
             let selection = state.selection.clone();
             state.before_search = Some(selection);
         }
-        let acts = self.acts.read().clone();
-        let typed = acts.clone();
-        let cancel = acts.clone();
+        let reader = *self;
         let question = if backward { "rsearch:" } else { "search:" };
         self.frame.ask(
             Prompt::new(
                 question,
                 move |line| {
-                    let _ = typed.unbounded_send(Act::Search {
+                    reader.queue(Act::Search {
                         query: line.to_owned(),
                         backward,
                     });
                     Vec::new()
                 },
                 move |_, line, _| {
-                    let _ = acts.unbounded_send(Act::Search {
+                    reader.queue(Act::Search {
                         query: line,
                         backward,
                     });
-                    let _ = acts.unbounded_send(Act::Commit);
+                    reader.queue(Act::Commit);
                 },
             )
-            .on_cancel(move |_| {
-                let _ = cancel.unbounded_send(Act::Restore);
-            }),
+            .on_cancel(move |_| reader.queue(Act::Restore)),
         );
     }
 
@@ -525,7 +554,7 @@ impl Reader {
             .as_ref()
             .map(|(query, _)| motion::find(&page, query))
             .unwrap_or_default();
-        let extending = state.extending;
+        let extending = *self.extending.peek();
         let moved = |to: Selection| match extending {
             true => Selection {
                 anchor: selection.map_or(to.anchor, |selection| selection.anchor),
@@ -560,6 +589,11 @@ impl Reader {
                 None
             }
             Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
+            Act::Extend => {
+                reveal = false;
+                self.extend(selection.is_some() && !extending);
+                selection
+            }
             Act::Click { region, x, y } => {
                 reveal = false;
                 page.hit(&region, x, y).map(Selection::point).or(selection)
@@ -680,7 +714,7 @@ impl Reader {
             head: spot(&page, selection.head),
         });
         if next.is_none() {
-            state.extending = false;
+            self.extend(false);
         }
         state.link = next.and_then(|selection| link(&doc, &page, selection.head));
         let shown = next.filter(|_| !state.hidden);

@@ -431,6 +431,22 @@ impl Frame {
         self.current().map_or(Mode::Normal, |here| (here.mode)())
     }
 
+    /// The mode word of the screen in view: `SEL` for `NOR` keys that
+    /// extend the selection.
+    pub(crate) fn mode_word(&self) -> &'static str {
+        match self.mode() {
+            Mode::Normal
+                if self
+                    .behaviour()
+                    .selecting
+                    .is_some_and(|selecting| selecting()) =>
+            {
+                "SEL"
+            }
+            mode => mode.word(),
+        }
+    }
+
     /// The card a verdict lands on, from the screen in view.
     pub fn card_here(&self) -> CardHere {
         self.behaviour().card.map_or(CardHere::None, |card| card())

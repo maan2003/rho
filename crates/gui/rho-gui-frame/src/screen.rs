@@ -44,6 +44,7 @@ pub struct Behaviour {
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
+    pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl Behaviour {
@@ -81,6 +82,13 @@ impl Behaviour {
     /// The words of the screen's draft, which `deny push` carries.
     pub fn draft(mut self, draft: impl Fn() -> Option<String> + 'static) -> Self {
         self.draft = Some(Rc::new(draft));
+        self
+    }
+
+    /// Whether the keys in `NOR` extend the selection, as Helix's `v`
+    /// does: the mode word says `SEL`.
+    pub fn selecting(mut self, selecting: impl Fn() -> bool + 'static) -> Self {
+        self.selecting = Some(Rc::new(selecting));
         self
     }
 }

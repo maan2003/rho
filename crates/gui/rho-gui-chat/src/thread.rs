@@ -437,6 +437,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .and_then(|(_, shown, _)| shown.get(at).and_then(|shown| shown.id))
                     .map(|message| message.address())
             })
+            .selecting(move || reader.extending())
             .draft(move || {
                 Some(mailbox.peek().draft(id).to_owned()).filter(|draft| !draft.is_empty())
             })
