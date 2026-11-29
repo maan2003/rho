@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use anyrender::{AntiAliasing, PaintScene as _};
 use blitz_dom::node::{ComputedStyles, TextInk};
 use blitz_traits::events::UiEvent;
@@ -135,7 +136,7 @@ impl Widget for DemoWidget {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> anyrender::Scene {
+    ) -> Arc<anyrender::Scene> {
         let _ = (render_ctx, width, height, scale);
         let mut scene = anyrender::Scene::new();
 
@@ -167,7 +168,7 @@ impl Widget for DemoWidget {
             AntiAliasing::Enabled,
         );
 
-        scene
+        Arc::new(scene)
     }
 }
 

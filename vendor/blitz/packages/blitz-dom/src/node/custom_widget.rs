@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use anyrender::ResourceId;
 use blitz_traits::events::UiEvent;
@@ -165,7 +166,9 @@ pub trait Widget {
 
     /// Callback for the widget to paint it's content.
     ///
-    /// Output is recorded to an AnyRender `Scene`.
+    /// Output is recorded to an AnyRender `Scene`, which the widget may keep and hand out
+    /// again: the painter draws it from the shared copy, so a widget whose content has not
+    /// changed returns its kept scene without copying it.
     /// If the widget wants to render to a WGPU texture or similar then it should:
     ///   - Get a handle to the Device and Queue in `can_create_surfaces`
     ///   - Create it's own texture
@@ -181,9 +184,9 @@ pub trait Widget {
         width: u32,
         height: u32,
         scale: f64,
-    ) -> Scene {
+    ) -> Arc<Scene> {
         let _ = (render_ctx, styles, ink, width, height, scale);
-        Scene::new()
+        Arc::default()
     }
 
     // TODO: allow for multiple nodes per widget

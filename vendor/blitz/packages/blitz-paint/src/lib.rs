@@ -16,6 +16,7 @@ mod text;
 mod text_decorations;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
@@ -49,7 +50,7 @@ const TEXT_RENDERING: TextRendering = if cfg!(any(
 const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 
 /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
-type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
+type CustomWidgetSceneMap = HashMap<(usize, NodeId), Arc<Scene>>;
 
 /// Paint a [`blitz_dom::BaseDocument`] by pushing drawing commands into
 /// an impl [`anyrender::PaintScene`].
@@ -130,7 +131,7 @@ fn process_custom_widget_node(
     render_ctx: &mut impl anyrender::RenderContext,
     node_id: NodeId,
     scale: f64,
-) -> Option<Scene> {
+) -> Option<Arc<Scene>> {
     use blitz_dom::node::{CustomWidgetStatus, ProxyRenderContext};
     use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
     use text::{Backdrop, GlyphInk};
