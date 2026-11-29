@@ -117,7 +117,7 @@ impl ShellRenderer for GpuOrCpuRenderer {
             tracing::warn!("drawing with Vello on the CPU: {why}");
             #[cfg(not(feature = "tracing"))]
             eprintln!("dioxus-native: drawing with Vello on the CPU: {why}");
-            *backend = Backend::Cpu(VelloCpuWindowRenderer::with_options(
+            *backend = Backend::Cpu(crate::dioxus_renderer::vello_cpu_window_renderer(
                 self.cpu_config.clone(),
             ));
         }
