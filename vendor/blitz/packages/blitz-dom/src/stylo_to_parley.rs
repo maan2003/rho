@@ -11,7 +11,9 @@ pub(crate) mod stylo {
     pub(crate) use style::computed_values::direction::T as Direction;
     pub(crate) use style::computed_values::font_variant_caps::T as FontVariantCaps;
     pub(crate) use style::computed_values::font_variant_position::T as FontVariantPosition;
+    pub(crate) use style::computed_values::hyphens::T as Hyphens;
     pub(crate) use style::computed_values::text_wrap_mode::T as TextWrapMode;
+    pub(crate) use style::computed_values::text_wrap_style::T as TextWrapStyle;
     pub(crate) use style::computed_values::unicode_bidi::T as UnicodeBidi;
     pub(crate) use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
     pub(crate) use style::properties::ComputedValues;
@@ -45,6 +47,7 @@ pub(crate) mod parley {
     pub(crate) use parley::FontVariation;
     pub(crate) use parley::fontique::QueryFamily;
     pub(crate) use parley::layout::Alignment;
+    pub(crate) use parley::layout::TextWrapStyle;
     pub(crate) use parley::setting::*;
     pub(crate) use parley::style::*;
 }
@@ -375,6 +378,24 @@ pub(crate) fn text_wrap_mode(input: stylo::TextWrapMode) -> parley::TextWrapMode
     }
 }
 
+pub(crate) fn text_wrap_style(input: stylo::TextWrapStyle) -> parley::TextWrapStyle {
+    match input {
+        stylo::TextWrapStyle::Pretty => parley::TextWrapStyle::Pretty,
+        // Parley breaks `stable` and `balance` lines greedily, as `auto`.
+        stylo::TextWrapStyle::Auto | stylo::TextWrapStyle::Stable | stylo::TextWrapStyle::Balance => {
+            parley::TextWrapStyle::Auto
+        }
+    }
+}
+
+pub(crate) fn hyphens(input: stylo::Hyphens) -> parley::Hyphens {
+    match input {
+        stylo::Hyphens::Auto => parley::Hyphens::Auto,
+        // Parley does not break at soft hyphens, so `manual` hyphenates nothing, as `none`.
+        stylo::Hyphens::Manual | stylo::Hyphens::None => parley::Hyphens::Manual,
+    }
+}
+
 pub(crate) fn white_space_collapse(input: stylo::WhiteSpaceCollapse) -> parley::WhiteSpaceCollapse {
     match input {
         stylo::WhiteSpaceCollapse::Collapse => parley::WhiteSpaceCollapse::Collapse,
@@ -561,6 +582,7 @@ pub(crate) fn style(
         overflow_wrap,
         word_break,
         line_break,
+        hyphens: hyphens(itext_styles.hyphens),
 
         // Contains NodeId
         brush: TextBrush::from_id(span_id),

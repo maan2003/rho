@@ -5,6 +5,7 @@
 //! name, word by word or abbreviated, or one of its aliases) end where its
 //! argument begins; anything less is a search for a command.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::ops::Range;
 
@@ -126,6 +127,14 @@ pub(crate) fn rank(
         .iter()
         .map(|(_, token)| token.to_lowercase())
         .collect();
+    // The place the words from each token on find, asked once however
+    // many commands those words follow: finding one ranks every place.
+    let found: RefCell<Vec<Option<Option<Resolved>>>> = RefCell::new(vec![None; tokens.len()]);
+    let find_from = |used: usize, find_place: &dyn Fn(&str) -> Option<Resolved>, words: &str| {
+        found.borrow_mut()[used]
+            .get_or_insert_with(|| find_place(words))
+            .clone()
+    };
     let mut rows: Vec<(usize, Tier, u8, usize, Option<Inline>, Vec<Range<usize>>)> = commands
         .iter()
         .enumerate()
@@ -161,7 +170,7 @@ pub(crate) fn rank(
                         let words = input[tokens[used].0..].trim_end().to_owned();
                         let inline = match find_place {
                             Some(find_place) => Inline::Place {
-                                place: find_place(&words)?,
+                                place: find_from(used, find_place, &words)?,
                                 words,
                             },
                             None => Inline::Value(words),

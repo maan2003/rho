@@ -406,3 +406,154 @@ fn a_spanner_lifted_to_the_page_top_leaves_a_margin_between_its_neighbours() {
     assert_eq!(b2_x, b1_x, "b2 is in b1's column");
     assert_eq!(b2_y - (b1_y + b1_h), 10.0);
 }
+
+#[test]
+fn balanced_columns_stop_at_the_max_height_and_overflow_past_it() {
+    // Four 40px blocks balance into two columns of 80px, under a max height of
+    // 100px. Six would balance into columns of 120px: the columns are 100px,
+    // two blocks each, and the third column overflows past the 420px box.
+    let short = format!(
+        "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
+         column-gap: 20px'>{}</div>",
+        blocks(4)
+    );
+    let doc = doc_with("", &short, false);
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+    assert_eq!(rect(&doc, "#b2"), (220.0, 10.0, 200.0, 40.0));
+    let tall = format!(
+        "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
+         column-gap: 20px'>{}</div>",
+        blocks(6)
+    );
+    let doc = doc_with("", &tall, false);
+    assert_eq!(rect(&doc, "#mc").3, 100.0);
+    assert_eq!(rect(&doc, "#b2"), (220.0, 10.0, 200.0, 40.0));
+    assert_eq!(rect(&doc, "#b4"), (440.0, 10.0, 200.0, 40.0));
+}
+
+/// A rho strip (`--rho-column-strip`) 420px wide and at most 100px high, of
+/// columns 200px wide and 20px apart, holding `body`. It scrolls sideways
+/// itself, as a strip of a thread does.
+fn rho_strip(floor: &str, body: &str) -> HtmlDocument {
+    doc_with(
+        "",
+        &format!(
+            "<div id=mc style='width: 420px; max-height: 100px; column-width: 200px; \
+             column-gap: 20px; overflow-x: auto; overflow-y: hidden; line-height: 20px; \
+             font-size: 10px; --rho-column-strip: {floor}'>{body}</div>"
+        ),
+        false,
+    )
+}
+
+fn multicol(doc: &HtmlDocument) -> Option<&blitz_dom::MulticolLayout> {
+    let node = doc.get_node(id(doc, "#mc")).unwrap();
+    node.element_data().unwrap().multicol.as_deref()
+}
+
+/// `count` 40px blocks that a column break does not cut.
+fn whole_blocks(count: usize) -> String {
+    (0..count)
+        .map(|k| format!("<div class=b id=b{k} style='overflow: hidden'>{k}</div>"))
+        .collect()
+}
+
+/// Lines 20px high, each a 100px box.
+fn lines(count: usize) -> String {
+    let line = "<span style='display: inline-block; vertical-align: top; width: 100px; \
+                height: 20px'></span><br>";
+    line.repeat(count)
+}
+
+#[test]
+fn a_rho_strip_that_fits_its_max_height_in_one_column_is_an_ordinary_block() {
+    // Two 40px blocks: 80px at the box's own width, no columns.
+    let doc = rho_strip("0.5", &whole_blocks(2));
+    assert!(multicol(&doc).is_none());
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+    assert_eq!(rect(&doc, "#b1"), (0.0, 50.0, 420.0, 40.0));
+    // A max height exactly its height still holds it.
+    let doc = rho_strip(
+        "0.5",
+        &format!("{}<div style='height: 20px'></div>", blocks(2)),
+    );
+    assert!(multicol(&doc).is_none());
+    assert_eq!(rect(&doc, "#mc").3, 100.0);
+}
+
+#[test]
+fn a_rho_strip_in_two_columns_balances_them() {
+    // Three 40px blocks, 120px in one column: two columns, two blocks and
+    // one, balanced at 80px, not the max height's 100px.
+    let doc = rho_strip("0.5", &whole_blocks(3));
+    let columns = multicol(&doc).expect("in columns");
+    assert_eq!((columns.column_count, columns.column_width), (2, 200.0));
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+    assert_eq!(rect(&doc, "#b2"), (220.0, 10.0, 200.0, 40.0));
+    // Seven 20px lines: 100px holds five and two; balanced they are four and
+    // three, 80px.
+    let doc = rho_strip("0.5", &lines(7));
+    assert_eq!(multicol(&doc).unwrap().column_count, 2);
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+}
+
+#[test]
+fn a_rho_strip_of_three_columns_or_more_lowers_them_to_even_out_the_last() {
+    // Twelve lines: at the max height 5, 5 and 2, the last column mostly
+    // empty. Four a column, 80px, fill all three, losing a fifth of the
+    // height.
+    let doc = rho_strip("0.5", &lines(12));
+    assert_eq!(multicol(&doc).unwrap().column_count, 3);
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+    // Without the extension, the columns are the max height.
+    let doc = doc_with(
+        "",
+        &format!(
+            "<div id=mc style='width: 500px; max-height: 100px; column-width: 200px; \
+             column-gap: 20px; line-height: 20px; font-size: 10px'>{}</div>",
+            lines(12)
+        ),
+        false,
+    );
+    assert_eq!(rect(&doc, "#mc").3, 100.0);
+    // A floor of 0.95 tries no height under 95px; 4 lines a column needs
+    // the box under 100px, which 99px is.
+    let doc = rho_strip("0.95", &lines(12));
+    assert_eq!(rect(&doc, "#mc").3, 80.0);
+    // A floor of 1 keeps the max height.
+    let doc = rho_strip("1", &lines(12));
+    assert_eq!(rect(&doc, "#mc").3, 100.0);
+}
+
+#[test]
+fn a_rho_strip_keeps_the_max_height_when_lower_would_take_another_column() {
+    // Fourteen lines: 5, 5 and 4 at the max height. Four a column would take
+    // a fourth column.
+    let doc = rho_strip("0.5", &lines(14));
+    assert_eq!(multicol(&doc).unwrap().column_count, 3);
+    assert_eq!(rect(&doc, "#mc").3, 100.0);
+}
+
+#[test]
+fn a_rho_strip_scrolls_itself_to_a_later_column() {
+    // Ten 40px blocks, two a column: five columns, two in the 420px box,
+    // which is its own scroller.
+    let mut doc = rho_strip("0.5", &whole_blocks(10));
+    let mc = id(&doc, "#mc");
+    let b7 = id(&doc, "#b7");
+    std::ops::DerefMut::deref_mut(&mut doc).scroll_into_view(
+        b7,
+        ScrollBehavior::Instant,
+        ScrollLogicalPosition::Nearest,
+        ScrollLogicalPosition::Nearest,
+    );
+    // Column 4 is at 660..860: the scrollport ends at its right edge.
+    assert_eq!(doc.get_node(mc).unwrap().scroll_offset().x, 440.0);
+    assert_eq!(rect(&doc, "#b7"), (220.0, 50.0, 200.0, 40.0));
+    assert_eq!(doc.element_from_point(320.0, 70.0), Some(b7));
+    // The strip around it needed no move.
+    assert_eq!(
+        doc.get_node(id(&doc, "#strip")).unwrap().scroll_offset().x,
+        0.0
+    );
+}

@@ -33,7 +33,7 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
         let away = desk.away_hosts();
         let rows = desk_rows(
             &hand,
-            |card| desk.project(&card.address).map(|project| project.name),
+            |card| desk.project(card.address()).map(|project| project.name),
             |_| None,
             |address| {
                 desk.host_of(address)

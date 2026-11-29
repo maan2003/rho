@@ -12,17 +12,16 @@ use rho_gui_frame::ListWindow;
 use rho_gui_reading::Listed;
 
 use super::flashes::{self, Earlier};
-use super::{Reply, STRIP_FROM, reply_region, tangent_line, tangent_region};
-use crate::view::{Shown, Standing};
+use super::{Reply, reply_region, tangent_line, tangent_region};
+use crate::view::{Opened, Shown, Standing, text_rows};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
 const ROW: f64 = 24.0;
 
-/// About how many letters a row of a message holds: its measure is 80ch.
-const ROW_LETTERS: usize = 80;
-
-/// A strip's height (`chat.css`), and the quiet line under it.
-const STRIP: f64 = 624.0 + ROW;
+/// About the tallest a message's words are drawn: one taller in a column
+/// reads in columns no taller than the thread's visible height
+/// (`chat.css`), about this in a laptop's window.
+const COLUMNS_AT_MOST: f64 = 26.0 * ROW;
 
 /// Every region of a thread in reading order, top to bottom: each
 /// message, newest first, then the lines under it.
@@ -68,7 +67,7 @@ enum Words {
 impl Regions {
     /// The regions of the messages `shown` in reading order, each with
     /// the private replies that hang under it.
-    pub(super) fn of(shown: &[Shown], replies: impl Fn(&Shown) -> Vec<Reply>) -> Self {
+    pub(super) fn of(shown: &[Rc<Shown>], replies: impl Fn(&Shown) -> Vec<Reply>) -> Self {
         let mut regions = Vec::new();
         let mut items = Vec::with_capacity(shown.len());
         let mut estimates = Vec::with_capacity(shown.len());
@@ -142,13 +141,9 @@ pub(super) fn earlier_line(earlier: Earlier) -> String {
 }
 
 /// About how tall a message is drawn, with the row under it: its words
-/// wrapped at its measure, or a strip when they are taller than
-/// [`STRIP_FROM`].
+/// wrapped at its measure, up to [`COLUMNS_AT_MOST`].
 fn message_height(message: &Shown) -> f64 {
-    let words = match text_rows(&message.text) as f64 * ROW {
-        tall if tall > STRIP_FROM => STRIP,
-        words => words,
-    };
+    let words = (message.rows as f64 * ROW).min(COLUMNS_AT_MOST);
     let voice = message.voice.as_ref().map_or(0.0, |_| ROW);
     let standing = match message.standing {
         Standing::Logged | Standing::Sending => 0.0,
@@ -162,21 +157,13 @@ fn message_height(message: &Shown) -> f64 {
     voice + words + standing + below
 }
 
-/// How many rows `text` wraps to at a message's measure.
-fn text_rows(text: &str) -> usize {
-    text.lines()
-        .map(|line| line.chars().count().div_ceil(ROW_LETTERS).max(1))
-        .sum::<usize>()
-        .max(1)
-}
-
 /// The thread's regions for the reader, those the window has not drawn
 /// reached through it.
 pub(super) struct Listing {
     pub(super) regions: Memo<Rc<Regions>>,
     /// The thread's name, its messages in reading order, oldest first,
     /// and how far it read: what `regions` is made of.
-    pub(super) opened: Memo<Option<(String, Vec<Shown>, u64)>>,
+    pub(super) opened: Memo<Option<Opened>>,
     pub(super) window: ListWindow,
 }
 
@@ -247,6 +234,7 @@ mod tests {
             at: UnixMs(0),
             text: text.to_owned(),
             version: 0,
+            rows: text_rows(text),
             images: Vec::new(),
             standing: Standing::Logged,
             flash: None,
@@ -274,7 +262,7 @@ mod tests {
             messages: 3,
             newest: UnixMs(0),
         });
-        let shown = [message("a", "one"), middle, message("c", "three")];
+        let shown = [message("a", "one"), middle, message("c", "three")].map(Rc::new);
         let regions = Regions::of(&shown, |message| match message.key.as_str() {
             "a" => vec![Reply {
                 note,
@@ -316,8 +304,8 @@ mod tests {
         );
     }
 
-    /// A message taller than a strip is estimated as one; the lines under
-    /// a message add to its item.
+    /// A message taller than its columns can be is estimated as tall as
+    /// they are at most; the lines under a message add to its item.
     #[test]
     fn a_message_is_estimated_by_its_wrapped_rows() {
         let long = "word ".repeat(40);
@@ -332,14 +320,20 @@ mod tests {
             message("wraps", &long),
             message("tall", &"line\n".repeat(30)),
             tangent,
-        ];
+        ]
+        .map(Rc::new);
         let regions = Regions::of(&shown, |_| Vec::new());
         // Top to bottom: newest first. Each has the row under it.
         let rows: Vec<f64> = (0..4).map(|at| regions.estimate(at) / ROW).collect();
         // 200 letters wrap to 3 rows of 80.
         assert_eq!(
             rows,
-            [1.0 + 1.0 + 2.0, STRIP / ROW + 1.0, 3.0 + 1.0, 2.0 + 1.0]
+            [
+                1.0 + 1.0 + 2.0,
+                COLUMNS_AT_MOST / ROW + 1.0,
+                3.0 + 1.0,
+                2.0 + 1.0
+            ]
         );
     }
 }

@@ -5,13 +5,20 @@
 use std::rc::Rc;
 
 use jiff::Zoned;
-use rho_dealer::rank::{CardKind, Hand, Sources};
+use rho_dealer::rank::{CardKind, Hand, Ranker, Sources};
 use rho_dealer::{Address, Card, Claim, Marks, Skips};
 
-/// The hand right now, from every system's claims and what the user said.
-pub(crate) fn rank(claims: &[Rc<Claim>], marks: &Marks, skips: &Skips, now: &Zoned) -> Hand {
+/// The hand right now, from every system's claims and what the user said,
+/// by `ranker`, which keeps what it read for the next rank.
+pub(crate) fn rank(
+    ranker: &mut Ranker,
+    claims: &[Rc<Claim>],
+    marks: &Marks,
+    skips: &Skips,
+    now: &Zoned,
+) -> Hand {
     let claims = approvals_laid_over(claims);
-    rho_dealer::rank::rank(
+    ranker.rank(
         &Sources {
             claims: &claims,
             marks,
@@ -71,7 +78,7 @@ pub(crate) enum Pull {
 /// pulling again is what a skip is, and the skip is what moves the next
 /// pull on.
 pub(crate) fn pull(hand: &Hand, in_view: Option<&Address>) -> Pull {
-    let held = in_view.and_then(|address| hand.cards.iter().find(|card| &card.address == address));
+    let held = in_view.and_then(|address| hand.cards.iter().find(|card| card.address() == address));
     let next = hand.top(in_view).cloned();
     match (held, next) {
         (Some(held), None) => Pull::Only(held.clone()),
@@ -90,17 +97,20 @@ mod tests {
     use super::*;
 
     fn card(key: &str, priority: f64, kind: CardKind, skipped: bool) -> Card {
-        Card {
-            address: Address::new("thread", key),
-            title: key.to_owned(),
-            context: String::new(),
-            label: String::new(),
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let mut claim = Claim::new(
+            Address::new("thread", key),
+            rho_dealer::curve::Curve::Waiting {
+                head_start: 1.0,
+                since: now,
+            },
             kind,
-            priority,
-            cursor: String::new(),
-            seen: Seen::Whole,
-            skipped,
-        }
+            "",
+        );
+        claim.title = key.to_owned();
+        let mut card = Card::new(Rc::new(claim), priority, now);
+        card.skipped = skipped;
+        card
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
@@ -204,6 +214,7 @@ mod tests {
             )
         };
         let hand = rank(
+            &mut Ranker::default(),
             &[mail("flaky"), push("flaky"), mail("other"), push("alone")].map(Rc::new),
             &Marks::default(),
             &Skips::default(),
@@ -213,14 +224,14 @@ mod tests {
             let card = hand
                 .cards
                 .iter()
-                .find(|card| card.address == at(key))
+                .find(|card| *card.address() == at(key))
                 .unwrap_or_else(|| panic!("no card for {key}"));
             (
-                card.title.as_str(),
-                card.kind,
-                card.label.as_str(),
-                card.cursor.as_str(),
-                card.seen,
+                card.title(),
+                card.kind(),
+                card.label(),
+                card.cursor(),
+                card.seen(),
             )
         };
         assert_eq!(hand.cards.len(), 3, "one card per thread");
@@ -229,7 +240,7 @@ mod tests {
             (
                 "flaky thread",
                 CardKind::Approve("push"),
-                "approve push · 5m",
+                "approve push · 5m".to_owned(),
                 "m7+git/a1",
                 Seen::Topic(7),
             )
@@ -239,7 +250,7 @@ mod tests {
             (
                 "other thread",
                 CardKind::Waits,
-                "waits · 3.0d",
+                "waits · 3.0d".to_owned(),
                 "m7",
                 Seen::Topic(7)
             )
@@ -249,7 +260,7 @@ mod tests {
             (
                 "",
                 CardKind::Approve("push"),
-                "approve push · 5m",
+                "approve push · 5m".to_owned(),
                 "git/a1",
                 Seen::Whole
             )

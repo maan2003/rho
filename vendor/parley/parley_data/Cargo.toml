@@ -1,0 +1,28 @@
+[package]
+name = "parley_data"
+version.workspace = true
+description = "Unicode data for Parley"
+keywords = ["text", "layout"]
+categories = ["gui", "graphics", "no-std"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+# This is currently unused and is provided for forward compatibility.
+std = []
+
+[dependencies]
+icu_collections = { workspace = true }
+icu_properties = { workspace = true }
+
+[dev-dependencies]
+icu_properties = { workspace = true, features = ["compiled_data"] }
+
+[lints]
+workspace = true

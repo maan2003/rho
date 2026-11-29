@@ -10,7 +10,10 @@
 //! A note is the dealer's own kind: the one kind of node rho mints rather
 //! than finds.
 
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::{BuildHasher, Hash, Hasher};
+use std::sync::OnceLock;
 
 /// A system's own key for one of its things, and the way back.
 pub trait Addressed: Sized {
@@ -35,11 +38,50 @@ pub trait Addressed: Sized {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone)]
 pub struct Address {
     key: String,
     /// Where `:` is.
     split: usize,
+    /// The key's hash, made once: addresses are hashed and compared by the
+    /// thousand on every rank, and thousands share a host's long prefix.
+    hash: u64,
+}
+
+/// Two addresses are the same thing when their text is; their hashes
+/// tell most apart without reading it.
+impl PartialEq for Address {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.key == other.key
+    }
+}
+
+impl Eq for Address {}
+
+impl PartialOrd for Address {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// In the order of their text.
+impl Ord for Address {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key.cmp(&other.key)
+    }
+}
+
+impl Hash for Address {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+/// A key's hash, the same for the whole run and unknowable outside it, so
+/// no host can name addresses that collide.
+fn hash_of(key: &str) -> u64 {
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    SEED.get_or_init(RandomState::new).hash_one(key)
 }
 
 /// What threads were called before rho2, and what every entry written
@@ -60,6 +102,7 @@ impl Address {
         );
         Self {
             split: kind.len(),
+            hash: hash_of(&key),
             key,
         }
     }

@@ -93,12 +93,24 @@ pub(crate) struct Keys {
     changes: changes::ChangeList,
 }
 
-/// A request for the clipboard the editor waits on: `ctrl-v` typing it at
-/// the caret, or `p`, `P` or `R` putting it a count of times.
+/// A request for the clipboard the editor waits on, and what its text
+/// does once it comes.
 #[derive(Clone, Copy, Debug)]
 struct Pasting {
     request: ClipboardRequest,
-    put: Option<(Put, usize)>,
+    then: Paste,
+}
+
+/// What the clipboard's text does once it comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Paste {
+    /// `ctrl-shift-v` while writing: the editor pastes it.
+    Typed,
+    /// `ctrl-r "` while writing: typed at each caret
+    /// ([`Core::type_register`]).
+    Register,
+    /// `p`, `P` or `R`: put a count of times.
+    Put(Put, usize),
 }
 
 impl Keys {
@@ -182,13 +194,12 @@ enum Motion {
     LineEnd,
     /// `gs`, `^`.
     FirstLetter,
-    /// `gg`.
-    Top,
+    /// `gg` and `ge`: a line counted from 1, the last when there are
+    /// fewer, at the same column.
+    Row(usize),
     /// `G`: the first letter that is not a space of a line counted from
     /// 1, or of the last, as rho-gui's `G` (vim's) went.
     Line(Option<usize>),
-    /// `ge`: the last letter.
-    Bottom,
     /// `}` (`forward`) and `{`: the blank line after or before the
     /// paragraph, as vim's go.
     Paragraph {
@@ -476,8 +487,10 @@ fn act_with(
     if let Some(waiting) = waiting {
         let letter = character.and_then(|c| c.chars().next());
         return Some(match (waiting, character, letter) {
-            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Top, 1),
-            (Pending::Goto, Some("e"), _) => Act::Move(Motion::Bottom, 1),
+            (Pending::Goto, Some("g"), _) => Act::Move(Motion::Row(counted.unwrap_or(1)), 1),
+            (Pending::Goto, Some("e"), _) => {
+                Act::Move(Motion::Row(counted.unwrap_or(usize::MAX)), 1)
+            }
             (Pending::Goto, Some("h"), _) => Act::Move(Motion::LineStart, 1),
             (Pending::Goto, Some("l"), _) => Act::Move(Motion::LineEnd, 1),
             (Pending::Goto, Some("s"), _) => Act::Move(Motion::FirstLetter, 1),
@@ -1013,24 +1026,24 @@ impl Core {
         );
     }
 
-    /// Asks the shell for the clipboard's text, to type at the caret or to
-    /// `put`; a request made before goes unanswered.
-    pub(crate) fn ask_clipboard(&mut self, put: Option<(Put, usize)>) {
+    /// Asks the shell for the clipboard's text, for what `then` does with
+    /// it; a request made before goes unanswered.
+    pub(crate) fn ask_clipboard(&mut self, then: Paste) {
         self.keys.pasting = self
             .request_clipboard()
-            .map(|request| Pasting { request, put });
+            .map(|request| Pasting { request, then });
     }
 
     /// Clipboard text for the editor: typed or put as the editor asked, if
     /// it answers the request the editor waits on. A paste that answers no
     /// request is typed; one that answers another goes nowhere.
     pub(crate) fn paste(&mut self, paste: &BlitzPasteEvent) {
-        let put = match paste.request {
-            None => None,
+        let then = match paste.request {
+            None => Paste::Typed,
             Some(request) => match self.keys.pasting {
                 Some(pasting) if pasting.request == request => {
                     self.keys.pasting = None;
-                    pasting.put
+                    pasting.then
                 }
                 _ => return,
             },
@@ -1040,20 +1053,78 @@ impl Core {
             self.ask(Ask::Echo("paste: the clipboard holds no text"));
             return;
         };
-        let response = match put {
-            Some((put, count)) => {
+        let response = match then {
+            Paste::Put(put, count) => {
                 let pieces = self.registers.pasted(text);
                 self.put(put, count, &pieces)
             }
-            None if self.read_only => return,
-            None => self
+            _ if self.read_only => return,
+            Paste::Register => {
+                let pieces = self.registers.pasted(text);
+                self.type_pieces(&pieces)
+            }
+            Paste::Typed => self
                 .editor
                 .handle_input(&mut self.cx, EditorInput::Paste(text.clone())),
         };
         if response.text_changed {
-            self.edited(put.is_none());
+            self.edited(!matches!(then, Paste::Put(..)));
         }
         self.answered(&response);
+    }
+
+    /// `ctrl-r` and `name` while writing: what the register holds typed
+    /// at each caret, as rho-gui's insert mode put a register
+    /// (`vim::PushRegister`). A name no register has, or `_`, types
+    /// nothing.
+    pub(crate) fn type_register(&mut self, name: char) -> EditorResponse {
+        let handled = EditorResponse {
+            handled: true,
+            ..EditorResponse::default()
+        };
+        let Some(register) = Register::named(name) else {
+            return handled;
+        };
+        match self.registers.read(register) {
+            Kept::Clipboard => {
+                self.ask_clipboard(Paste::Register);
+                handled
+            }
+            Kept::Pieces(pieces) => self.type_pieces(&pieces),
+            Kept::Nothing => handled,
+        }
+    }
+
+    /// Types `pieces` over each selection, a piece each when there are as
+    /// many as selections, else all of them a line each at every one, as
+    /// Zed pasted a register's selections; each caret goes after what it
+    /// typed.
+    fn type_pieces(&mut self, pieces: &[String]) -> EditorResponse {
+        let regions = self.editor.selections();
+        let joined = pieces.join("\n");
+        let mut grown = 0isize;
+        let mut edits = Vec::with_capacity(regions.len());
+        let mut carets = Vec::with_capacity(regions.len());
+        for (index, &(anchor, caret)) in regions.iter().enumerate() {
+            let typed = match pieces.len() == regions.len() {
+                true => pieces[index].as_str(),
+                false => joined.as_str(),
+            };
+            let range = anchor.min(caret)..anchor.max(caret);
+            let at = range.start.saturating_add_signed(grown) + typed.len();
+            carets.push((at, at));
+            grown += typed.len() as isize - range.len() as isize;
+            edits.push((range, typed));
+        }
+        let primary = self.editor.primary();
+        let changed = self.replace(&edits);
+        self.editor.set_selections(&mut self.cx, &carets, primary);
+        EditorResponse {
+            text_changed: changed,
+            handled: true,
+            redraw: true,
+            ..EditorResponse::default()
+        }
     }
 
     /// A register's pieces for `p`, `P` or `R`: put where it asked at
@@ -1481,7 +1552,7 @@ impl Core {
             Act::Repeat(count) => (false, self.repeat(count)),
             Act::Put(put, count, register) => match self.registers.read(register) {
                 Kept::Clipboard => {
-                    self.ask_clipboard(Some((put, count)));
+                    self.ask_clipboard(Paste::Put(put, count));
                     (false, false)
                 }
                 Kept::Pieces(pieces) => (false, self.put(put, count, &pieces).text_changed),
@@ -2084,7 +2155,7 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
         Motion::LineStart => point(m::text_line(text, head).0),
         Motion::LineEnd => point(m::line_end(text, head)),
         Motion::FirstLetter => point(m::first_letter(text, head)),
-        Motion::Top => point(0),
+        Motion::Row(line) => point(m::line_at_column(text, head, line)),
         Motion::Line(line) => {
             // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);
@@ -2095,7 +2166,6 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             };
             start.and_then(|start| point(m::first_letter(text, start)))
         }
-        Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Matching => point(m::matching_bracket(text, head)?),
         Motion::NextObject { object, forward } => m::next_object(text, selection, object, forward),
         Motion::Paragraph { forward: true } => point(m::next_paragraph(text, head)),

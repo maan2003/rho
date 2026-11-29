@@ -2327,10 +2327,10 @@ fn reveal_line(doc: &mut BaseDocument, scroller: NodeId, (top, bottom): (f32, f3
 }
 
 /// Scrolls each scroller between `node` and the regions' `scroller`
-/// sideways to show `(left, right)`, in viewport pixels, at its left edge
-/// when any of it is out of view: a strip of columns follows the point a
-/// column at a time and always rests on a column's edge, never on part of
-/// one.
+/// sideways, as little as shows `(left, right)`, in viewport pixels, when
+/// any of it is out of view: a strip as wide as two columns follows the
+/// point a column at a time, its column coming in at the edge it was past,
+/// and so always rests on columns' edges, never on part of one.
 fn reveal_across(
     doc: &mut BaseDocument,
     node: NodeId,
@@ -2354,7 +2354,12 @@ fn reveal_across(
         if left >= view.x && right <= view.x + view.width {
             continue;
         }
-        let to = offset + left - view.x;
+        // Past the right edge, its right edge to the view's; past the left,
+        // or wider than the view, its left edge to the view's.
+        let to = match left < view.x || right - left > view.width {
+            true => offset + left - view.x,
+            false => offset + right - (view.x + view.width),
+        };
         doc.scroll_to(id, to, down, ScrollBehavior::Instant);
         // What it showed moved by as much as it scrolled.
         let moved = doc.get_node(id).map_or(0.0, |node| node.scroll_offset().x) - offset;
@@ -2833,14 +2838,14 @@ mod tests {
         assert_eq!(colour(4), Some(red.to_rgba8()));
     }
 
-    /// A strip 250 px wide of columns 100 px wide, 20 px apart, two
-    /// 20 px lines high: the third column peeks 10 px in from the right.
+    /// A strip 220 px wide of columns 100 px wide, 20 px apart, two 20 px
+    /// lines high: two columns fill it.
     fn strip() -> Element {
         rsx! {
             div { id: "window", style: "height: 100px; overflow-y: auto",
                 div {
                     id: "strip",
-                    style: "width: 170px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
+                    style: "width: 220px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
                     div { style: "height: 100%; width: 220px; column-width: 100px; column-gap: 20px",
                         p { id: "p", style: "margin: 0",
                             "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt"
@@ -2872,16 +2877,19 @@ mod tests {
         // A line in the first column shows whole: nothing moves.
         reveal_across(&mut doc, p, window, (left, left + 100.0));
         assert_eq!(scrolled(&doc), 0.0);
-        // In the second, 120 to 220, partly out: its left edge to the
-        // strip's, not as little as shows it (50), which would leave part
-        // of the first.
+        // The second, 120 to 220, shows whole too.
         reveal_across(&mut doc, p, window, (left + 120.0, left + 220.0));
+        assert_eq!(scrolled(&doc), 0.0);
+        // The third, 240 to 340, past the right edge: in by one column, to
+        // rest on the second's left edge, not by two to its own.
+        reveal_across(&mut doc, p, window, (left + 240.0, left + 340.0));
         assert_eq!(scrolled(&doc), 120.0);
-        // Back in the first, now 120 px left of where it was.
+        // Back in the first, now 120 px left of where it was: in at the
+        // left edge.
         reveal_across(&mut doc, p, window, (left - 120.0, left - 20.0));
         assert_eq!(scrolled(&doc), 0.0);
-        // The last, 360 to 460, rests where the strip ends (290).
+        // The last, 360 to 460, beside the one before it.
         reveal_across(&mut doc, p, window, (left + 360.0, left + 460.0));
-        assert_eq!(scrolled(&doc), 290.0);
+        assert_eq!(scrolled(&doc), 240.0);
     }
 }

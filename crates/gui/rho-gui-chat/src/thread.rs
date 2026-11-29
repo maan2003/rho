@@ -28,22 +28,22 @@
 //! goes through the notes' one `Typing`, so the note reads the same from
 //! `Notes`, and opening the note from there lands here, on its message.
 //!
-//! A message taller than twenty rows is read as a strip of columns
-//! (`chat.a long message reads as a strip of columns`): two columns side
-//! by side across the window and the edge of a third, scrolled sideways a
-//! column at a time as the point moves through them, with a quiet line
-//! under it saying which columns show.
+//! A message too tall for the thread's visible height reads in columns
+//! (`chat.a long message reads as a strip of columns`): its words box is a
+//! rho strip, declared once in `chat.css`, and Blitz lays each message out
+//! as one column, two balanced or a strip that scrolls sideways a column at
+//! a time as the point moves through them.
 //!
 //! Each message is a component of its own whose props are what it shows
 //! and whether the cursor is on it, so a move draws the two messages it
 //! changes and no other. Only the messages near the view are in the page
 //! ([`listing`]); a key that reaches another has it drawn first.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use jiff::Zoned;
@@ -79,10 +79,6 @@ mod listing;
 use commands::{
     FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
 };
-
-/// A message whose words are taller than this is read as a strip: about
-/// twenty rows.
-const STRIP_FROM: f64 = 20.0 * 24.0;
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -160,10 +156,10 @@ struct Writing {
 
 /// The private replies hanging under `message`, of all of them by the
 /// node they are about.
-fn replies_of(all: &HashMap<rho_dealer::Address, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
+fn replies_of(all: &HashMap<ThreadId, Vec<Reply>>, message: &Shown) -> Vec<Reply> {
     message
         .id
-        .and_then(|id| all.get(&id.address()).cloned())
+        .and_then(|id| all.get(&id).cloned())
         .unwrap_or_default()
 }
 
@@ -217,26 +213,32 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let images = use_hook(try_consume_context::<Images>);
     // Hidden, the thread is not drawn again as its mail comes: it is, once
     // it is in view.
+    // Kept as the host's log grows: mail coming in makes again only the
+    // messages it touched.
+    let thread_view = use_hook(|| Rc::new(RefCell::new(view::ThreadView::default())));
     let opened = use_shown_memo(move || {
         drawn_from.read();
         let mailbox = mailbox.peek();
-        if let (Some(images), Some(chat)) = (&images, mailbox.chat(id.host)) {
-            for mail in chat.reading_order(id.message) {
+        // A message made again serves the images it attaches.
+        let offer = |mail: &rho_agent_types::Message| {
+            if let Some(images) = &images {
                 for (image, data) in view::attached(id.host, mail) {
                     images.offer(&image, data);
                 }
             }
-        }
+        };
+        let mut thread_view = thread_view.borrow_mut();
         let opened = match agents {
             Some(agents) => {
                 let agents = agents.read();
-                view::thread(&mailbox, id, &|host, agent| {
+                let participants = |host, agent| {
                     agents
                         .participant(host, agent)
                         .map(|participant| (participant.code, participant.label))
-                })
+                };
+                thread_view.read(&mailbox, id, &participants, offer)
             }
-            None => view::thread(&mailbox, id, &|_, _| None),
+            None => thread_view.read(&mailbox, id, &|_, _| None, offer),
         };
         let open = open_flashes.read();
         opened.map(|(name, shown, through)| (name, flashes::fold(shown, &open), through))
@@ -867,7 +869,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .marks
             .replies()
             .into_iter()
-            .map(|(about, under)| {
+            // Replies are written about messages, each its own thread.
+            .filter_map(|(about, under)| {
+                let about = ThreadId::from_address(about)?;
                 let under = under
                     .into_iter()
                     .filter_map(|(address, held)| {
@@ -883,7 +887,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         })
                     })
                     .collect::<Vec<_>>();
-                (about.clone(), under)
+                Some((about, under))
             })
             .collect::<HashMap<_, _>>()
     });
@@ -911,18 +915,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             window,
         }))
     });
-    // What the point says of the draft, the fold lines and the tangent
-    // lines: a move of the point draws the thread again only when one of
-    // these changes.
+    // Whether the point is off the mail, on the draft: a move of the
+    // point draws the thread again only when this changes.
     let off_the_mail = use_memo(move || reader.point().is_none());
-    let earlier_at = use_memo(move || {
-        opened.read();
-        on_earlier()
-    });
-    let tangent_at = use_memo(move || {
-        opened.read();
-        on_tangent()
-    });
     let thread = opened;
     let opened = opened.read();
     let Some((name, _, _)) = opened.as_ref() else {
@@ -941,8 +936,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    let earlier_at = earlier_at();
-    let tangent_at = tangent_at();
     // Writing in the draft or a private reply, not in an island.
     let typing = (here.mode)() == Mode::Insert && !in_island();
     let project = project.read().clone();
@@ -1018,9 +1011,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                     MessageView {
                                         shown: message.clone(),
                                         replies: replies_of(&all_replies.read(), message),
-                                        earlier_at: !typing
-                                            && earlier_at.is_some_and(|agent| message.flash.is_some_and(|flash| flash.agent == agent)),
-                                        tangent_at: !typing && tangent_at == Some(index),
                                         writing: writing(message),
                                         edit,
                                     }
@@ -1098,8 +1088,8 @@ fn markers(
         let hand = dealt.0.read();
         hand.cards
             .iter()
-            .find(|card| card.address == address)
-            .map(|card| card.kind)
+            .find(|card| *card.address() == address)
+            .map(|card| card.kind())
     });
     match kind {
         Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
@@ -1139,95 +1129,16 @@ fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
     Some(format!("snoozed {}", until_said(&until, now)))
 }
 
-/// Which of a strip's columns show whole, and how many it has
-/// (`columns 1–2 of 6`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct StripPlace {
-    /// Counted from one.
-    first: usize,
-    last: usize,
-    count: usize,
-}
-
-impl StripPlace {
-    /// `count` columns `width` wide and `gap` apart, in a strip `view`
-    /// wide scrolled `left`. Where none shows whole, as in a window
-    /// narrower than a column, the one at the strip's left edge.
-    fn of(left: f32, view: f32, width: f32, gap: f32, count: usize) -> Self {
-        // Layout rounds an edge by up to half a pixel.
-        const SLOP: f32 = 0.5;
-        let pitch = width + gap;
-        let whole = |column: &usize| {
-            let x = *column as f32 * pitch;
-            x >= left - SLOP && x + width <= left + view + SLOP
-        };
-        let at_left = ((left / pitch).floor() as usize).min(count.saturating_sub(1));
-        let first = (0..count).find(whole).unwrap_or(at_left);
-        let last = (0..count).rev().find(whole).unwrap_or(at_left);
-        StripPlace {
-            first: first + 1,
-            last: last + 1,
-            count,
-        }
-    }
-}
-
-impl std::fmt::Display for StripPlace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let StripPlace { first, last, count } = *self;
-        match first == last {
-            true => write!(f, "column {first} of {count}"),
-            false => write!(f, "columns {first}–{last} of {count}"),
-        }
-    }
-}
-
-/// Where the strip whose columns are `columns` is, as laid out now; none
-/// before they are laid out in columns.
-fn strip_place(columns: &NodeHandle) -> Option<StripPlace> {
-    let doc = columns.doc();
-    let node = doc.get_node(columns.node_id())?;
-    let laid = node.element_data()?.multicol.as_deref()?;
-    let strip = doc.get_node(node.parent?)?;
-    Some(StripPlace::of(
-        strip.scroll_offset().x as f32,
-        strip.client_width(),
-        laid.column_width,
-        laid.column_gap,
-        laid.column_count,
-    ))
-}
-
 #[component]
 fn MessageView(
-    shown: Shown,
+    shown: Rc<Shown>,
     replies: Vec<Reply>,
-    /// The point is on the fold line of earlier flashes under it.
-    earlier_at: bool,
-    /// The point is on the line of the tangent under it.
-    tangent_at: bool,
     writing: Option<Writing>,
     edit: EventHandler<(ThreadId, NoteId)>,
 ) -> Element {
     let reader = use_context::<Reader>();
     let here = use_here();
     let frame = use_frame();
-    let mut strip = use_signal(|| false);
-    // The strip's columns, and which of them show.
-    let mut columns = use_signal(|| None::<NodeHandle>);
-    let mut place = use_signal(|| None::<StripPlace>);
-    // Read once the window is done with the event, as layout can be read
-    // only then.
-    let measure_strip = move || {
-        if let Some(columns) = columns() {
-            spawn(async move {
-                let now = strip_place(&columns);
-                if *place.peek() != now {
-                    place.set(now);
-                }
-            });
-        }
-    };
     let mut slow = use_signal(|| false);
     let sending = shown.standing == Standing::Sending;
     let at = shown.at;
@@ -1259,7 +1170,6 @@ fn MessageView(
             shown.flash.is_some_and(|flash| flash.earlier.is_some()),
             " folds",
         ),
-        (strip(), " has-strip"),
     ] {
         if on {
             class.push_str(word);
@@ -1284,27 +1194,8 @@ fn MessageView(
             if let Some(voice) = &shown.voice {
                 div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
-            div {
-                class: if strip() { "words strip" } else { "words" },
-                onresize: move |event: Event<ResizeData>| {
-                    if let Ok(size) = event.get_border_box_size()
-                        && size.height > STRIP_FROM
-                        && !strip()
-                    {
-                        strip.set(true);
-                    }
-                },
-                onscroll: move |_| measure_strip(),
-                // The columns, when a strip; the strip scrolls over them.
-                div {
-                    class: "columns",
-                    onmounted: move |event: MountedEvent| columns.set(event.data().downcast::<NodeHandle>().cloned()),
-                    onresize: move |_| measure_strip(),
-                    Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
-                }
-            }
-            if let Some(place) = place().filter(|_| strip()) {
-                div { class: "quiet", "{place}" }
+            div { class: "words",
+                Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -1314,7 +1205,7 @@ fn MessageView(
             }
         }
         if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
-            flashes::EarlierLine { agent, earlier, selected: earlier_at }
+            flashes::EarlierLine { agent, earlier }
         }
         for reply in replies.iter().filter(|reply| writing.is_none_or(|writing| writing.note != reply.note)) {
             div {
@@ -1326,8 +1217,9 @@ fn MessageView(
                 },
                 onclick: {
                     let note = reply.note;
+                    let message = shown.id;
                     move |_| {
-                        if let Some(message) = shown.id {
+                        if let Some(message) = message {
                             edit.call((message, note));
                         }
                     }
@@ -1344,7 +1236,7 @@ fn MessageView(
             }
         }
         if let Some(tangent) = &shown.tangent {
-            TangentLine { message: shown.key.clone(), tangent: tangent.clone(), selected: tangent_at }
+            TangentLine { message: shown.key.clone(), tangent: tangent.clone() }
         }
     }
 }
@@ -1352,13 +1244,13 @@ fn MessageView(
 /// The quiet line under a message a tangent starts at, as rho-gui drew
 /// it; `enter` on it opens the tangent.
 #[component]
-fn TangentLine(message: String, tangent: Tangent, selected: bool) -> Element {
+fn TangentLine(message: String, tangent: Tangent) -> Element {
     let reader = use_context::<Reader>();
     let region = tangent_region(&message);
     let line = tangent_line(&tangent);
     rsx! {
         div {
-            class: if selected { "tangent selected" } else { "tangent" },
+            class: "tangent",
             onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
             "{line}"
         }
@@ -1518,7 +1410,7 @@ impl Tail {
         let text = {
             let attention = frame.attention();
             let attention = attention.peek();
-            typing.peek().text(&attention.marks, note)
+            typing.peek().text(&attention.marks, note).to_owned()
         };
         synced.set(text.clone());
         editor.set_text(&text);
@@ -1581,20 +1473,6 @@ fn when(at_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_strip_says_which_columns_show_whole() {
-        // Six columns of 520 px, 32 apart, in the 1232 px strip of a
-        // 1280 px window: the third peeks in by 128 px but does not count.
-        let said = |left: f32, view: f32| StripPlace::of(left, view, 520.0, 32.0, 6).to_string();
-        assert_eq!(said(0.0, 1232.0), "columns 1–2 of 6");
-        // Resting on the third column's edge, as rounded by layout.
-        assert_eq!(said(1103.6, 1232.0), "columns 3–4 of 6");
-        // Scrolled to the end (3280 - 1232): the last two.
-        assert_eq!(said(2048.0, 1232.0), "columns 5–6 of 6");
-        // A window narrower than a column: the one at the left edge.
-        assert_eq!(said(600.0, 400.0), "column 2 of 6");
-    }
 
     #[test]
     fn a_quote_opens_by_its_place_in_the_whole_message() {
