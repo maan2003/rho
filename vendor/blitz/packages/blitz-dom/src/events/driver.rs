@@ -414,10 +414,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 {
                     input.paste_request = None;
                 }
-                super::ime::handle_ime_event(
-                    &mut doc,
-                    blitz_traits::events::BlitzImeEvent::Commit(paste.text),
-                );
+                if let Some(text) = paste.text {
+                    super::ime::handle_ime_event(
+                        &mut doc,
+                        blitz_traits::events::BlitzImeEvent::Commit(text),
+                    );
+                }
                 drop(doc);
                 self.flush_pending_events();
             }

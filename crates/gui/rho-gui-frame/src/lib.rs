@@ -37,6 +37,7 @@
 //! on its root, so a screen that ends its own typing (a send) only sets
 //! `Normal`.
 
+mod clock;
 mod command;
 mod devices;
 mod frame;
@@ -54,6 +55,7 @@ mod system;
 mod theme;
 mod view;
 
+pub use clock::use_minute;
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
     DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,

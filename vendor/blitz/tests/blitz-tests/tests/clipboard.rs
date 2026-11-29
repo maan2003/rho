@@ -26,7 +26,7 @@ fn shortcut(key: &str) -> [UiEvent; 2] {
 /// Clipboard text that answers no request, as a test or the platform hands it.
 fn paste(text: &str) -> UiEvent {
     UiEvent::Paste(BlitzPasteEvent {
-        text: text.into(),
+        text: Some(text.into()),
         request: None,
     })
 }
