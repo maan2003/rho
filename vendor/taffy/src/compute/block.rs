@@ -416,6 +416,11 @@ struct BlockItem {
 }
 
 /// Computes the layout of [`LayoutPartialTree`] according to the block layout algorithm
+///
+/// `block_ctx` is the context of the Block Formatting Context the node is laid out in, if it
+/// takes part in its parent's. A node that establishes its own gets a new one, unless `block_ctx`
+/// is the root context of a [`BlockFormattingContext`] the caller made for it: the node is then
+/// the root of that one, so that the caller can place floats in it before its content is laid out.
 pub fn compute_block_layout(
     tree: &mut impl LayoutBlockContainer,
     node_id: NodeId,
@@ -493,7 +498,7 @@ pub fn compute_block_layout(
     // Unwrap the block formatting context if one was passed, or else create a new one
     debug_log!("BLOCK");
     let mut output = match block_ctx {
-        Some(inherited_bfc) if !establishes_new_bfc => compute_inner(
+        Some(inherited_bfc) if !establishes_new_bfc || inherited_bfc.is_bfc_root() => compute_inner(
             tree,
             node_id,
             LayoutInput { known_dimensions: styled_based_known_dimensions, ..inputs },
