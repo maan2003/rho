@@ -12,7 +12,9 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   font-weight: 400;
 }
 .frame-screen { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-.frame-screen.frame-hidden { display: none; }
+/* A kept screen hides without dropping its layout, so showing it again lays
+   nothing out; the screens are absolute, so a hidden one takes no room. */
+.frame-screen.frame-hidden { visibility: hidden; }
 .frame-gone { padding: 14px 26px; color: var(--quiet); }
 .frame-notch { position: absolute; top: 0; left: 50%; margin-left: -105px; width: 210px; height: var(--top-row); background: #000; }
 .frame-status {
