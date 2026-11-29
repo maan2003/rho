@@ -9,7 +9,7 @@
 //! in under them. Until a line's places come in, the rows of the line
 //! before stay.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -216,7 +216,10 @@ impl Open {
 /// they are.
 pub(crate) struct PlaceFinder {
     frame: Frame,
-    listing: Rc<RefCell<Listing>>,
+    /// The frame's listing, brought up to date when words are first
+    /// looked for: a `:` line with no words after a command that takes a
+    /// place never lists the places.
+    listing: OnceCell<Rc<RefCell<Listing>>>,
     /// What each words found, or found to be nothing.
     found: RefCell<HashMap<String, Option<Resolved>>>,
     /// The words asked for since the last look, to be scored.
@@ -229,11 +232,15 @@ impl PlaceFinder {
     pub(crate) fn new(frame: Frame) -> Rc<Self> {
         Rc::new(Self {
             frame,
-            listing: listed(frame),
+            listing: OnceCell::new(),
             found: RefCell::default(),
             asked: RefCell::default(),
             looking: RefCell::default(),
         })
+    }
+
+    fn listing(&self) -> &RefCell<Listing> {
+        self.listing.get_or_init(|| listed(self.frame))
     }
 
     /// The place `words` find, once they are found; until then nothing,
@@ -242,7 +249,7 @@ impl PlaceFinder {
         if let Some(place) = self.found.borrow().get(words) {
             return place.clone();
         }
-        let listing = self.listing.borrow();
+        let listing = self.listing().borrow();
         let folded = words.trim().to_lowercase();
         let query = TextQuery::parse(&folded);
         match listing.scoring(&query) {
@@ -277,7 +284,7 @@ impl PlaceFinder {
         if let Some(place) = self.found.borrow().get(words) {
             return place.clone();
         }
-        let listing = self.listing.borrow();
+        let listing = self.listing().borrow();
         let folded = words.trim().to_lowercase();
         let place = resolved(
             &listing,
@@ -319,7 +326,7 @@ impl PlaceFinder {
                 return;
             }
             finder.looking.take();
-            let listing = finder.listing.borrow();
+            let listing = finder.listing().borrow();
             let mut found = finder.found.borrow_mut();
             for (words, scored) in scored {
                 // Words scored in places that moved since are asked for

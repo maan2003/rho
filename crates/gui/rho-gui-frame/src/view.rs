@@ -464,6 +464,8 @@ mod tests {
     };
 
     thread_local! {
+        /// How often `Blank` was asked what it finds.
+        static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Where `stop blank` ran, each time it did, and the card there.
         static STOPPED: std::cell::RefCell<Vec<(Option<Address>, crate::CardHere)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -484,6 +486,7 @@ mod tests {
         }
 
         fn find(&self) -> crate::Finds {
+            ASKED.set(ASKED.get() + 1);
             crate::Finds::Every(
                 [
                     ("clock", "Flaky clock test", "tide"),
@@ -1376,5 +1379,33 @@ mod tests {
             frame.take(&press(Key::Named(NamedKey::Escape)));
             assert!(!frame.is_asking());
         });
+    }
+
+    /// `:` lists the places only once words after a command that takes
+    /// one ask for them: a `:` with none never waits on the listing.
+    #[test]
+    fn colon_lists_the_places_only_once_words_name_one() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let answers = |dom: &VirtualDom, line: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                (frame.asking().expect(": asks").prompt.answers)(line)
+            })
+        };
+        let asked = ASKED.get();
+        dom.in_scope(ScopeId::APP, || frame.commands_prompt("stop blank"));
+        assert_eq!(answers(&dom, "stop blank")[0].text, "stop blank");
+        assert_eq!(
+            ASKED.get(),
+            asked,
+            "no words name a place: nothing is listed"
+        );
+        let _ = answers(&dom, "stop blank clock");
+        assert_eq!(
+            ASKED.get(),
+            asked + 1,
+            "words name a place: the places are listed"
+        );
     }
 }
