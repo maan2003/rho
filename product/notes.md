@@ -61,7 +61,8 @@ keys:
 - `enter`: open the picked note; a click picks a row
 - `/` or click `find or start:`: find by any words in a note (with standard `window.Prompt` editing keys)
 - `down` and `up` in the query: pick a match
-- `o`, or `i` with no notes: start an empty note in Insert
+- `j`, `k`, `gg`, `G`: pick a row, as in a text
+- `o` or `shift-o`, or `i`, `a`, `shift-i`, `shift-a` with no notes: start an empty note in Insert; with notes, `i` and `a` find as `/` does
 - `space` (`f` places, `u` undo), `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
 starts: `Write something down`
 
