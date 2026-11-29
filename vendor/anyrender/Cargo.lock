@@ -308,6 +308,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
  "wgpu 30.0.1",
  "wgpu_context",
 ]
