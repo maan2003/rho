@@ -67,7 +67,7 @@ pub use frame::{
 pub use heading::Heading;
 pub use keys::{Keyed, Mode, Next, NextKey};
 pub use link::open_link;
-pub use list_window::{Item, ListWindow, Newest, Windowed, use_list_window};
+pub use list_window::{Item, Items, ListWindow, Newest, Windowed, use_list_window};
 pub use prompt::{Answer, Line, Prompt, Shape, Takes};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;

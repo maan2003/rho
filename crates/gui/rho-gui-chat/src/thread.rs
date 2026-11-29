@@ -62,9 +62,9 @@ use rho_gui_content::{
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Newest, Prompt,
-    ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window,
-    use_screen, use_shown_memo,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Items, Keyed, Mode, Newest,
+    Prompt, ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here,
+    use_list_window, use_screen, use_shown_memo,
 };
 use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -986,7 +986,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             let written = (*private.read()).map(|open| open.note);
             let mut regions = regions.borrow_mut();
             regions.follow(shown, &all_replies.read(), written);
-            regions.items()
+            Items::from([regions.items()])
         }
     });
     let window = use_list_window(items, Newest::Top);
