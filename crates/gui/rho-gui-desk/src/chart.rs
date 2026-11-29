@@ -7,6 +7,9 @@
 //! when it switches to another picture or window, and when a host comes
 //! back; each answer lands as it comes (`rho_agents_client::charts`).
 
+use std::hash::{Hash as _, Hasher as _};
+use std::rc::Rc;
+
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use peniko::Color;
@@ -32,11 +35,19 @@ const COLUMNS: usize = 960;
 /// day names under it apart.
 const WIDTH: f32 = 960.0;
 
-/// What the hosts answered for the charts, kept per host.
+/// What the hosts answered for the spend charts, kept per host. Their
+/// allowances are the window's one [`Quotas`], which the agents system
+/// publishes with each host's account and the chart fills with history.
 #[derive(Default)]
 pub(crate) struct Answers {
-    quotas: Quotas,
     usage: Usage,
+}
+
+/// The window's allowances, as the agents system publishes them.
+fn quotas(desk: Desk) -> Signal<Quotas> {
+    desk.frame
+        .published::<Signal<Quotas>>()
+        .expect("the agents system publishes the quotas when it is made")
 }
 
 /// The attached hosts by the names the user gave them.
@@ -61,9 +72,10 @@ fn ask(desk: Desk, chart: UsageChart, hosts: &[(HostId, String)]) {
         match chart.request(now_ms()) {
             Request::QuotaHistory => {
                 let reply = runtime.spawn(link.call(QuotaHistory));
+                let mut quotas = quotas(desk);
                 spawn(async move {
                     match reply.await {
-                        Ok(Ok(series)) => answers.write().quotas.set_history(host, series),
+                        Ok(Ok(series)) => quotas.write().set_history(host, series),
                         Ok(Err(error)) => frame.echo(format!("{name}: {error:#}")),
                         Err(_) => {}
                     }
@@ -103,6 +115,27 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
     // Switching picture or window happens in place: one chart screen.
     let chart = use_signal(|| first);
     let pending = use_signal(|| None::<char>);
+    // The words, a line each, and what they summarise, as of what the
+    // hosts answered.
+    let shown = use_memo(move || shown(desk, chart()));
+    // The line the point is on, and the words it was put on: once the
+    // words change, it is back on the first line after the title.
+    let picked = use_signal(|| None::<(usize, u64)>);
+    let at = move || {
+        let shown = shown.read();
+        let line = picked()
+            .filter(|(_, version)| *version == shown.version)
+            .map_or(HOME, |(line, _)| line);
+        line.min(shown.lines.len().saturating_sub(1))
+    };
+    let step = move |down: bool| {
+        let (to, version) = {
+            let shown = shown.peek();
+            (moved(at(), down, shown.lines.len()), shown.version)
+        };
+        let mut picked = picked;
+        picked.set(Some((to, version)));
+    };
     use_screen(move || {
         Behaviour::new()
             .keys(move |key, mode| {
@@ -110,12 +143,21 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                 if mode != Mode::Normal {
                     return Keyed::Passed;
                 }
-                let Key::Character(c) = key.key() else {
-                    pending.set(None);
-                    return Keyed::Passed;
+                let c = match key.key() {
+                    Key::Named(NamedKey::ArrowDown) => "j".to_owned(),
+                    Key::Named(NamedKey::ArrowUp) => "k".to_owned(),
+                    Key::Character(c) => c,
+                    _ => {
+                        pending.set(None);
+                        return Keyed::Passed;
+                    }
                 };
                 let held = *pending.peek();
                 match (held, c.as_str()) {
+                    (None, "j" | "k") => {
+                        step(c == "j");
+                        Keyed::Handled
+                    }
                     (None, "]" | "[") => {
                         pending.set(c.chars().next());
                         Keyed::Handled
@@ -156,6 +198,73 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
         ask(desk, chart, &online);
     });
     let chart = chart();
+    let at = at();
+    let shown = shown.read();
+    let picture = match &*shown.summary {
+        Ok(summary) if summary.has_picture() => Some(picture(summary)),
+        _ => None,
+    };
+    rsx! {
+        style { {CSS} }
+        div { class: "chart",
+            div { class: "heading",
+                span { class: "title", "usage" }
+                span { class: "context", "  {chart.chart.title()}  {chart.days.count()}d" }
+            }
+            div { class: "sheet",
+                for (index, line) in shown.lines.iter().enumerate() {
+                    Line {
+                        key: "{index}",
+                        text: line.text.clone(),
+                        color: line.color.clone(),
+                        picked: index == at,
+                    }
+                }
+                if let Some(picture) = picture {
+                    {picture}
+                }
+            }
+        }
+    }
+}
+
+/// The line the point is on when a chart opens or its words change: the
+/// first after the title, the answer, as rho-gui put it.
+const HOME: usize = 1;
+
+/// The line `down` (`j`) or up (`k`) from `at` among `count`, staying on
+/// the first or the last.
+fn moved(at: usize, down: bool, count: usize) -> usize {
+    match down {
+        true => (at + 1).min(count.saturating_sub(1)),
+        false => at.saturating_sub(1),
+    }
+}
+
+/// The chart's words, a line each, and the summary they are read from.
+struct Shown {
+    lines: Vec<Words>,
+    /// What the lines say, so the point knows when they changed.
+    version: u64,
+    summary: Rc<Result<Summary, String>>,
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version && Rc::ptr_eq(&self.summary, &other.summary)
+    }
+}
+
+/// One line of words: the title, a total, or a legend entry in its
+/// colour.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Words {
+    text: String,
+    color: Option<String>,
+}
+
+/// What `chart` says from what the hosts answered.
+fn shown(desk: Desk, chart: UsageChart) -> Shown {
     let named = Named(
         desk.frame
             .hosts()
@@ -164,8 +273,9 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
             .collect(),
     );
     let answers = desk.answers.read();
+    let quotas = quotas(desk);
     let summary = {
-        let quotas = &answers.quotas;
+        let quotas = quotas.read();
         let quota = quotas.has_history().then(|| {
             (
                 quotas.merged_history(&named),
@@ -184,38 +294,39 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
         )
     };
     let header = charts::header(chart, summary.as_ref().map_err(String::as_str));
-    let legend: Vec<(String, String)> = summary
-        .as_ref()
-        .map(|summary| {
-            summary
-                .legend()
-                .iter()
-                .map(|entry| (entry.label.clone(), css(entry.color)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let picture = summary
-        .as_ref()
-        .ok()
-        .filter(|summary| summary.has_picture())
-        .map(picture);
+    let legend = summary.as_ref().map_or(&[][..], Summary::legend);
+    let lines: Vec<Words> = header
+        .into_iter()
+        .map(|text| Words { text, color: None })
+        .chain(legend.iter().map(|entry| Words {
+            text: entry.label.clone(),
+            color: Some(css(entry.color)),
+        }))
+        .collect();
+    let mut hasher = std::hash::DefaultHasher::new();
+    lines.hash(&mut hasher);
+    Shown {
+        lines,
+        version: hasher.finish(),
+        summary: Rc::new(summary),
+    }
+}
+
+/// A line, with the point's block on its first letter and the line lit
+/// as an editor's current line when it is `picked`.
+#[component]
+fn Line(text: String, color: Option<String>, picked: bool) -> Element {
+    let style = color.map_or_else(String::new, |color| format!("color: {color}"));
+    let mut letters = text.chars();
+    let first = letters.next().filter(|_| picked);
+    let rest = letters.as_str().to_owned();
     rsx! {
-        style { {CSS} }
-        div { class: "chart",
-            div { class: "heading",
-                span { class: "title", "usage" }
-                span { class: "context", "  {chart.chart.title()}  {chart.days.count()}d" }
-            }
-            div { class: "sheet",
-                for line in header {
-                    div { class: "line", "{line}" }
-                }
-                for (label, color) in legend {
-                    div { class: "line", style: "color: {color}", "{label}" }
-                }
-                if let Some(picture) = picture {
-                    {picture}
-                }
+        div { class: if picked { "line picked" } else { "line" }, style,
+            if let Some(first) = first {
+                span { class: "cursor", "{first}" }
+                "{rest}"
+            } else {
+                "{text}"
             }
         }
     }
@@ -453,6 +564,9 @@ const CSS: &str = r#"
   display: flex; flex-direction: column;
 }
 .chart .line { flex: none; white-space: pre; }
+/* The line the point is on, as an editor's current line. */
+.chart .line.picked { background: oklch(24.5% 0.018 150); }
+.chart .line .cursor { background: var(--keys-in-motion); color: var(--reading-surface); }
 .chart .picture {
   flex: 1 1 0; min-height: 242px; display: flex; padding: 0 8px 4px;
   font-size: 11px; line-height: 14px; color: var(--quiet);
@@ -476,6 +590,17 @@ mod tests {
             at_ms: at.parse::<jiff::Timestamp>().unwrap().as_millisecond() as u64,
             x,
         }
+    }
+
+    /// The point moves a line at a time and stays on the first and the
+    /// last.
+    #[test]
+    fn the_point_stays_among_the_lines() {
+        assert_eq!(moved(HOME, true, 4), 2);
+        assert_eq!(moved(3, true, 4), 3, "the last line holds it");
+        assert_eq!(moved(1, false, 4), 0);
+        assert_eq!(moved(0, false, 4), 0, "the title holds it");
+        assert_eq!(moved(0, true, 1), 0, "a title alone holds it");
     }
 
     /// A week names every day under its midnight, and a name that would

@@ -44,7 +44,6 @@ owo-colors = "4.1.0"
 log = "0.4.22"
 regex = "1.11.1"
 rayon = { workspace = true }
-thread_local = { workspace = true }
 bitflags = "2.6.0"
 pollster = "0.4.0"
 atomic_float = "1"

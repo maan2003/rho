@@ -14,7 +14,9 @@ use style::values::computed::{
 use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
 
 use crate::color::{Color, ToColorColor as _};
-use crate::text::{RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs};
+use crate::text::{
+    GlyphInk, RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs,
+};
 
 /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
 /// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
@@ -460,6 +462,7 @@ pub(crate) fn flush_line_decorations(
     let TextPaintOptions {
         scale,
         brush_override,
+        ..
     } = options;
     let (transform, brush_override) = match shadow {
         Some((shadow, _)) => (
@@ -662,6 +665,7 @@ pub(crate) fn draw_line_text_shadows(
     transform: Affine,
     options: TextPaintOptions,
     inline_root_id: NodeId,
+    ink: GlyphInk,
 ) {
     let line_metrics = line.metrics();
     let line_baseline = line_metrics.baseline;
@@ -733,7 +737,7 @@ pub(crate) fn draw_line_text_shadows(
 
             let shadow_transform = transform * Affine::translate(shadow.offset);
             for run in batch() {
-                draw_glyph_run(scene, &run, shadow.color, shadow_transform);
+                draw_glyph_run(scene, &run, shadow.color, shadow_transform, ink);
             }
             if has_decorations {
                 flush_line_decorations(

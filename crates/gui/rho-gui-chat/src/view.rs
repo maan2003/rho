@@ -76,13 +76,7 @@ pub fn project(
     mailbox: &Mailbox,
     address: &rho_gui_frame::Address,
 ) -> Option<rho_gui_frame::Project> {
-    let id = ThreadId::from_address(address)?;
-    let chat = mailbox.chat(id.host)?;
-    chat.message(id.message)?;
-    let root = ThreadId {
-        host: id.host,
-        message: chat.root_of(id.message),
-    };
+    let root = mailbox.project_of(ThreadId::from_address(address)?)?;
     Some(rho_gui_frame::Project {
         name: mailbox.project_address(root)?,
         address: root.address(),

@@ -60,6 +60,8 @@ enum Request {
         generation: u64,
         index: usize,
     },
+    /// The island's element lost the focus.
+    Blur,
 }
 
 /// The window's side of a running island: where it sends what happened.
@@ -83,6 +85,13 @@ impl IslandControl {
     /// island has drawn a newer frame since, whose targets may differ.
     pub fn activate(&self, generation: u64, index: usize) {
         let _ = self.requests.send(Request::Activate { generation, index });
+    }
+
+    /// The island's element lost the focus, so nothing in the island holds
+    /// it either: no focus ring stays drawn there, and its scripts see the
+    /// blur, as in a frame a browser's window stopped focusing.
+    pub fn blur(&self) {
+        let _ = self.requests.send(Request::Blur);
     }
 }
 
@@ -263,6 +272,7 @@ impl Worker {
                     activate_target(&mut self.document, &target);
                 }
             }
+            Request::Blur => self.document.inner_mut().clear_focus(),
         }
     }
 

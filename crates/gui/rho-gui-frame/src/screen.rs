@@ -1,6 +1,7 @@
 //! What a screen is to the frame.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus_native::prelude::*;
 
@@ -95,9 +96,15 @@ impl Behaviour {
 
 /// One open screen, as its component and the frame both hold it. The
 /// frame makes it when the place is opened, so what reads the screen in
-/// view (the mode word) follows it from the start.
+/// view (the mode word) follows it from the start. The frame lets go of
+/// it when the place is no longer kept; the screen's component gives it
+/// back when it leaves the document ([`Here::drop_all`]), so nothing it
+/// draws reads a hold that is gone. A place closed and opened again in
+/// one tick gets a new hold, and with it a new component.
 #[derive(Clone, Copy)]
 pub struct Here {
+    /// Which hold this is: the screen's component is keyed by it.
+    pub(crate) serial: u64,
     pub(crate) address: CopyValue<Address>,
     /// The mode the keys are in on this screen. The screen sets `Insert`
     /// when it starts typing (and focuses what types); the frame sets
@@ -117,8 +124,10 @@ pub struct Here {
 
 impl Here {
     pub(crate) fn new(address: Address, recent: Signal<Vec<Place>>) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         // Owned by the window, not by whatever handler opened the place.
         Self {
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
             address: CopyValue::new_in_scope(address, ScopeId::ROOT),
             mode: Signal::new_in_scope(Mode::Normal, ScopeId::ROOT),
             behaviour: CopyValue::new_in_scope(Behaviour::default(), ScopeId::ROOT),
@@ -138,7 +147,8 @@ impl Here {
         self.recent.read().first().map(|place| &place.address) == Some(&*self.address.read())
     }
 
-    /// Gives back what the window held for the screen.
+    /// Gives back what the window held for the screen, once its component
+    /// has left the document.
     pub(crate) fn drop_all(self) {
         self.address.manually_drop();
         self.mode.manually_drop();

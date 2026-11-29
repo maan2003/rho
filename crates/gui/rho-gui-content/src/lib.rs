@@ -59,12 +59,15 @@ pub fn render_message(source: &str) -> Rendered {
             data.value = NodeValue::Link(link.clone());
         }
     }
-    // A quote mostly repeats lines the reader has already read: it folds
-    // to its first line and an ellipsis.
+    // A quote mostly repeats lines the reader has already read: one of
+    // more than a line shows folded to its first line and an ellipsis,
+    // with the whole quote beside it for the thread to open.
     let quotes: Vec<_> = root
         .descendants()
         .filter(|node| {
+            let position = node.data().sourcepos;
             matches!(node.data().value, NodeValue::BlockQuote)
+                && position.end.line > position.start.line
                 && !node
                     .ancestors()
                     .skip(1)
@@ -72,7 +75,7 @@ pub fn render_message(source: &str) -> Rendered {
         })
         .collect();
     for quote in quotes {
-        fold_quote(&arena, quote);
+        both_forms(&arena, quote);
     }
     let mut html = String::new();
     let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
@@ -95,13 +98,31 @@ pub fn render_message(source: &str) -> Rendered {
     Rendered { parts }
 }
 
-/// Leaves a quote of more than one source line with only its first line,
-/// then ` …`.
-fn fold_quote<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
-    let position = quote.data().sourcepos;
-    if position.end.line == position.start.line {
-        return;
+/// Puts a quote in both forms its thread shows: folded, then whole.
+/// The class `open` on `rho-quote` picks the whole one (see
+/// `message.css`).
+fn both_forms<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
+    let raw = |html: &str| arena.alloc(NodeValue::Raw(html.to_owned()).into());
+    let folded = deep_copy(arena, quote);
+    fold(arena, folded);
+    quote.insert_before(raw(
+        r#"<div class="rho-quote"><div class="rho-quote-folded">"#,
+    ));
+    quote.insert_before(folded);
+    quote.insert_before(raw(r#"</div><div class="rho-quote-whole">"#));
+    quote.insert_after(raw("</div></div>\n"));
+}
+
+fn deep_copy<'a>(arena: &'a Arena<'a>, node: &'a AstNode<'a>) -> &'a AstNode<'a> {
+    let copy = arena.alloc(node.data().clone().into());
+    for child in node.children() {
+        copy.append(deep_copy(arena, child));
     }
+    copy
+}
+
+/// Leaves a quote with only its first line, then ` …`.
+fn fold<'a>(arena: &'a Arena<'a>, quote: &'a AstNode<'a>) {
     // Down the first block of each container to the line it starts with.
     let mut node = quote;
     while let Some(first) = node.first_child() {

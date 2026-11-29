@@ -24,6 +24,7 @@ rho-dealer.workspace = true
 rho-desktop-client = { workspace = true, features = ["client"] }
 rho-gui-editor = { path = "../rho-gui-editor" }
 rho-gui-frame.workspace = true
+rho-gui-reading.workspace = true
 rho-shell-view = { workspace = true, features = ["client"] }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

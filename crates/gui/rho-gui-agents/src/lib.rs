@@ -36,6 +36,28 @@ use rho_gui_frame::{Address, Command, Frame, Found, ScreenProps, System};
 
 pub use model::Model;
 
+/// Every command this system spells, for ranking against the others'.
+pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
+    &asks::APPROVE_PUSH,
+    &asks::DENY_PUSH,
+    &shell::OPEN_SHELL,
+    &shell::CLOSE_SHELL,
+    &steer::REWIND_AGENT,
+    &steer::REWIND_AGENT_TO_HERE,
+    &steer::COMPACT_AGENT,
+    &steer::RESET_AGENT_CACHE,
+    &steer::SET_AGENT_RUNTIME,
+    &steer::STOP_AGENT,
+    &steer::CANCEL_AGENT_REQUEST,
+    &steer::OPEN_THREAD,
+    &steer::OPEN_TRANSCRIPT,
+    &steer::FILTER_TRANSCRIPT,
+    &tools::OPEN_TERMINAL,
+    &tools::NEW_TERMINAL,
+    &tools::OPEN_DESKTOP,
+    &worksets::OPEN_WORKSETS,
+];
+
 /// The list of worksets, the place to start from.
 pub fn worksets() -> Address {
     worksets::address()
@@ -133,6 +155,10 @@ impl System for Agents {
         })
     }
 
+    fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
+        self.title(&Scope::Agent(agent).address())
+    }
+
     fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
         self.model.streams(host, name, link)
     }
@@ -158,6 +184,7 @@ impl System for Agents {
             address: worksets::address(),
             title: worksets::TITLE.to_owned(),
             description: String::new(),
+            thread: None,
             recency: 0,
             also: vec!["agents".to_owned()],
         }]
