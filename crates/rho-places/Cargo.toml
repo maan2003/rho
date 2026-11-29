@@ -14,7 +14,6 @@ jiff.workspace = true
 memchr = "2"
 rho-agent-types.workspace = true
 rho-dealer.workspace = true
-sum_tree = { path = "../../vendor/zed/crates/sum_tree" }
 
 [dev-dependencies]
 criterion = "0.8.2"
