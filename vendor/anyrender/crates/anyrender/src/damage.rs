@@ -651,7 +651,7 @@ mod tests {
 
         fn render<F: FnOnce(&mut NullScenePainter)>(&mut self, draw_fn: F, buffer: &mut [u8]) {
             draw_fn(&mut NullScenePainter);
-            for (i, pixel) in buffer.chunks_exact_mut(4).enumerate() {
+            for (i, pixel) in buffer.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (i as u32 % self.width, i as u32 / self.width);
                 pixel.copy_from_slice(&[x as u8, y as u8, 0, 0xff]);
             }
@@ -669,7 +669,12 @@ mod tests {
         };
         let mut buffer = vec![0; 3 * 3 * 4];
         renderer.render_rect(|_| {}, 7, rect, &mut buffer);
-        let pixels: Vec<_> = buffer.chunks_exact(4).map(|p| (p[0], p[1])).collect();
+        let pixels: Vec<_> = buffer
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| (p[0], p[1]))
+            .collect();
         #[rustfmt::skip]
         assert_eq!(pixels, [
             (2, 1), (3, 1), (4, 1),
