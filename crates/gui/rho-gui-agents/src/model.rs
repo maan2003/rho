@@ -10,12 +10,11 @@ use futures::StreamExt as _;
 use rho_agent_hosts::git::GitStreams;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, EndpointId, MessageId};
-use rho_agents_client::model::{ModelEvent, ModelMsg};
+use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
+use rho_agents_client::quota::Quotas;
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::state::UiAgentState;
 use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
-use rho_agents_client::model::AgentsClient;
-use rho_agents_client::quota::Quotas;
 use rho_agents_client::{AgentMap, Heard};
 use rho_chat::git::GitAsks;
 
@@ -258,7 +257,11 @@ impl Model {
                 read: false,
             },
         );
-        for agent in map.scope_agents(scope).map(|(_, agents)| agents).unwrap_or_default() {
+        for agent in map
+            .scope_agents(scope)
+            .map(|(_, agents)| agents)
+            .unwrap_or_default()
+        {
             if let Some(host) = map.host_of_agent(agent) {
                 agents.client.inspect_mail(host, agent, mail);
             }

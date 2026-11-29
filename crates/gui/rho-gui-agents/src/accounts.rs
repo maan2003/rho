@@ -44,7 +44,9 @@ pub fn command(frame: Frame, model: Model) -> Command {
         _ => "pick host…".to_owned(),
     };
     Command::new(&SWITCH_CLAUDE_ACCOUNT, move |frame, _, typed| {
-        choose_host(frame, move |frame, host| accounts(frame, model, host, typed.clone()))
+        choose_host(frame, move |frame, host| {
+            accounts(frame, model, host, typed.clone())
+        })
     })
     .target(Target::Shown(on))
 }
@@ -184,7 +186,10 @@ fn switch(
     let host = host.to_owned();
     Ok(async move {
         match answer.await {
-            Ok(list) => format!("{host}: agents run on {} from their next turn", list.current),
+            Ok(list) => format!(
+                "{host}: agents run on {} from their next turn",
+                list.current
+            ),
             Err(error) => format!("{COMMAND}: {host}: {error:#}"),
         }
     })
@@ -196,8 +201,9 @@ mod tests {
     use rho_agents_client::protocol::worksets::{Open, Request};
     use rho_rpc::protocol::{Answer, read_frame, write_frame};
 
-    use super::{AgentsLink, ClaudeAccountList, QuotaSummary, SetClaudeAccount, account_rows, switch};
-
+    use super::{
+        AgentsLink, ClaudeAccountList, QuotaSummary, SetClaudeAccount, account_rows, switch,
+    };
 
     fn accounts(current: &str) -> ClaudeAccountList {
         ClaudeAccountList {
@@ -301,13 +307,8 @@ mod tests {
     /// A host that is not there is named with why on the echo line.
     #[test]
     fn a_lost_host_says_why() {
-        let answer = switch(
-            &AgentsLink::detached(),
-            "lab",
-            &accounts("home"),
-            "work",
-        )
-        .unwrap_or_else(|refused| panic!("{refused}"));
+        let answer = switch(&AgentsLink::detached(), "lab", &accounts("home"), "work")
+            .unwrap_or_else(|refused| panic!("{refused}"));
         assert_eq!(
             futures::executor::block_on(answer),
             "switch claude account: lab: not connected to an agent host"
