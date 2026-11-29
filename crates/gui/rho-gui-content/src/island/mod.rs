@@ -35,10 +35,11 @@
 //! # Keys
 //!
 //! An island is used without a mouse through hint labels, as in
-//! rho-browser. [`island_targets`] finds every target a reader can act on;
-//! the thread labels them together with its own targets
-//! ([`hint_labels`](crate::hints::hint_labels)), draws the labels and,
-//! when the reader types one, activates it ([`IslandHandle::activate`]).
+//! rho-browser. [`island_targets`] finds every target a reader can act on.
+//! A screen's [`IslandPicker`] labels the targets in view across all its
+//! islands ([`hint_labels`](crate::hints::hint_labels)), and each island
+//! draws its own. When the reader types a label, the picker activates the
+//! target ([`IslandHandle::activate`]).
 //! Targets are, in document order:
 //!
 //! - focusable elements: links with `href`, buttons, form controls, `summary`,
@@ -56,6 +57,7 @@
 //! handling). Leaving the island (Escape) is the app's key.
 
 mod component;
+mod pick;
 mod worker;
 
 use std::collections::HashSet;
@@ -67,6 +69,7 @@ use blitz_traits::events::{DomEvent, EventDispatchSource};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 pub use component::{Island, IslandHandle, IslandProps, use_island};
 use keyboard_types::Modifiers;
+pub use pick::{IslandPicker, use_island_picker};
 use url::Url;
 pub use worker::{ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, spawn_island};
 
