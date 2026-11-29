@@ -1644,6 +1644,10 @@ mod tests {
             })
         });
         assert_eq!(blank(&mut dom), ["Bare room"]);
+        // The hand moving deals it again, and asks no system what it
+        // finds: none of them moved.
+        idle(&mut dom);
+        let asked = ASKED.get();
         dom.in_runtime(|| {
             hand.set(rho_dealer::Hand {
                 cards: vec![card("clock", "Clock card")],
@@ -1651,6 +1655,7 @@ mod tests {
             })
         });
         idle(&mut dom);
+        assert_eq!(ASKED.get(), asked, "a hand move asks no system");
         assert_eq!(blank(&mut dom), ["Flaky clock test"]);
     }
 }

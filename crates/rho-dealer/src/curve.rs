@@ -90,6 +90,34 @@ impl Curve {
         }
     }
 
+    /// Until when the curve's words stay what they say at `now`
+    /// ([`Curve::label`]): from then on they say something new.
+    pub fn label_until(&self, now: Timestamp) -> Timestamp {
+        let after = |duration: SignedDuration, from: Timestamp| {
+            from.checked_add(duration).unwrap_or(Timestamp::MAX)
+        };
+        match *self {
+            Self::Waiting { since, .. } => {
+                let (count, unit) = age_step(since, now);
+                let size = unit.millis();
+                let next = match (unit, count) {
+                    (AgeUnit::Minute, 0) => size,
+                    _ => count * size + size / 2,
+                };
+                after(SignedDuration::from_millis(next.min(unit.until())), since)
+            }
+            Self::Deadline { by, .. } => {
+                let day = |days: f64| SignedDuration::from_secs(days as i64 * 86_400);
+                match days(by, now) {
+                    late if late > 0.0 => after(day(late.floor() + 1.0), by),
+                    // Due today only for the moment it is due.
+                    0.0 => after(SignedDuration::from_nanos(1), by),
+                    late => after(-day((-late).ceil() - 1.0), by),
+                }
+            }
+        }
+    }
+
     /// The curve as if the time the window slept through had not passed:
     /// waiting starts later by what `slept` says was slept through since
     /// it began. The chime hears waiting the user could have noticed, so a
@@ -199,6 +227,63 @@ mod tests {
 
     fn ago(days: f64) -> Timestamp {
         noon() - SignedDuration::from_secs_f64(days * 86_400.0)
+    }
+
+    /// A curve's words stay what they say until the time it says they
+    /// hold until, and say something new from then: across each change of
+    /// unit, a day less to go, a deadline passing and a day late.
+    #[test]
+    fn the_words_hold_until_they_say_something_new() {
+        let hours = |hours: i64| hours * 3_600;
+        let waiting = Curve::Waiting {
+            head_start: 1.0,
+            since: noon(),
+        };
+        let by = noon() + SignedDuration::from_hours(26);
+        let deadline = Curve::Deadline { by, lead_days: 3 };
+        let curves = [
+            (
+                waiting,
+                [
+                    (-60, hours(3)),
+                    (hours(23), hours(25)),
+                    (hours(34), hours(62)),
+                ],
+            ),
+            (
+                deadline,
+                [
+                    (0, hours(3)),
+                    (hours(25), hours(27)),
+                    (hours(49), hours(51)),
+                ],
+            ),
+        ];
+        let words = |curve: Curve, at: Timestamp| curve.label("waits · {age}", at);
+        let mut checked = vec![by, by - SignedDuration::from_secs(1)];
+        for (curve, spans) in curves {
+            for (from, to) in spans {
+                checked.clear();
+                checked.extend(
+                    (from..to)
+                        .step_by(7)
+                        .map(|secs| noon() + SignedDuration::from_secs(secs)),
+                );
+                if curve == deadline {
+                    checked.extend([by, by - SignedDuration::from_secs(1)]);
+                }
+                for &at in &checked {
+                    let until = curve.label_until(at);
+                    let said = words(curve, at);
+                    assert!(until > at, "{curve:?} at {at}");
+                    let last = until - SignedDuration::from_nanos(1);
+                    assert_eq!(words(curve, last), said, "{curve:?} from {at} to {last}");
+                    let between = at + last.duration_since(at) / 2;
+                    assert_eq!(words(curve, between), said, "{curve:?} at {between}");
+                    assert_ne!(words(curve, until), said, "{curve:?} at {until}, from {at}");
+                }
+            }
+        }
     }
 
     #[test]

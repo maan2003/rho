@@ -164,6 +164,22 @@ impl Card {
         self.label_at(self.ranked_at)
     }
 
+    /// Until when its words as of its rank stay what they say then
+    /// ([`Card::label`]).
+    pub fn label_until(&self) -> Timestamp {
+        self.curve.label_until(self.ranked_at)
+    }
+
+    /// Whether `later`, a card ranked since, says what this one did, its
+    /// words holding until `until` ([`Card::label_until`]): told without
+    /// making them.
+    pub fn says_as(&self, later: &Card, until: Timestamp) -> bool {
+        // The same claim is of the same kind, told without reading it.
+        (Rc::ptr_eq(&self.claim, &later.claim) || self.kind() == later.kind())
+            && self.curve == later.curve
+            && (self.ranked_at..until).contains(&later.ranked_at)
+    }
+
     /// Its words as of `now`, for a view that says ages as the clock
     /// moves on between ranks.
     pub fn label_at(&self, now: Timestamp) -> String {

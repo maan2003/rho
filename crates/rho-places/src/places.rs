@@ -57,6 +57,8 @@ pub struct Waits {
     pub card: Card,
     /// The card's words, as of its rank ([`Card::label`]).
     pub label: String,
+    /// Until when the words hold ([`Card::label_until`]).
+    pub until: jiff::Timestamp,
 }
 
 impl Place {
@@ -457,14 +459,15 @@ pub struct Listing {
     rows: Vec<Row>,
     /// Each row by its place's address.
     at: HashMap<Address, usize>,
-    /// The rows the window says something of beside the deal, and those
-    /// a card waits in ([`Self::say`]).
+    /// The rows the window says something of beside the deal
+    /// ([`Self::say`]).
     said: HashSet<usize>,
-    dealt: HashSet<usize>,
     /// The rows a card waits in, in the deal's order.
     dealt_order: Vec<usize>,
     /// A deal said a piece at a time, while it lasts ([`Self::deal`]).
     dealing: Option<Dealing>,
+    /// How many deals began.
+    deals: u64,
     /// The rows whose places are at work.
     working: HashSet<usize>,
     /// How many rows each source lists, by its index.
@@ -510,12 +513,12 @@ fn dealt_place(card: &Card) -> Found {
 }
 
 /// What a deal said a piece at a time has said so far.
-#[derive(Default)]
 struct Dealing {
+    /// Which deal it is, as its rows know it ([`Row::dealt`]).
+    number: u64,
     /// The rank of the next card.
     next: usize,
-    /// The rows the cards dealt so far wait in, and in the deal's order.
-    dealt: HashSet<usize>,
+    /// The rows the cards dealt so far wait in, in the deal's order.
     order: Vec<usize>,
 }
 
@@ -523,6 +526,8 @@ struct Row {
     place: Place,
     /// The source that lists it: a system by its place among them.
     from: usize,
+    /// The deal that last told it the card that waits in it, by number.
+    dealt: u64,
 }
 
 struct Narrowed {
@@ -613,7 +618,11 @@ impl Listing {
                 };
                 Arc::make_mut(&mut self.scorable).push(Scorable::new(&place));
                 self.at.insert(address.clone(), self.rows.len());
-                self.rows.push(Row { place, from });
+                self.rows.push(Row {
+                    place,
+                    from,
+                    dealt: 0,
+                });
                 self.rows.len() - 1
             }
         };
@@ -667,16 +676,7 @@ impl Listing {
                 *dealt = index;
             }
         }
-        let dealing = self.dealing.as_mut().map(|dealing| &mut dealing.dealt);
-        for said in [
-            Some(&mut self.said),
-            Some(&mut self.dealt),
-            Some(&mut self.working),
-            dealing,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for said in [&mut self.said, &mut self.working] {
             said.remove(&index);
             if said.remove(&last) {
                 said.insert(index);
@@ -734,9 +734,7 @@ impl Listing {
     /// Deals again from the first card: a deal under way was of a hand
     /// that moved since.
     pub fn deal_anew(&mut self) {
-        if let Some(begun) = self.dealing.take() {
-            self.dealt.extend(begun.dealt);
-        }
+        self.dealing = None;
     }
 
     /// Says of each place a card waits in that it does, the next `left`
@@ -750,7 +748,14 @@ impl Listing {
     pub fn deal(&mut self, cards: &[Card], left: usize, from: usize) -> bool {
         self.moved();
         self.dealer = Some(from);
-        let mut dealing = self.dealing.take().unwrap_or_default();
+        let mut dealing = self.dealing.take().unwrap_or_else(|| {
+            self.deals += 1;
+            Dealing {
+                number: self.deals,
+                next: 0,
+                order: Vec::new(),
+            }
+        });
         let end = dealing.next.saturating_add(left).min(cards.len());
         for (rank, card) in cards.iter().enumerate().take(end).skip(dealing.next) {
             let index = match self.at.get(card.address()).copied() {
@@ -769,27 +774,28 @@ impl Listing {
                 }
             };
             // A place's first card is the one that waits in it.
-            if !dealing.dealt.insert(index) {
+            if self.rows[index].dealt == dealing.number {
                 continue;
             }
+            self.rows[index].dealt = dealing.number;
             dealing.order.push(index);
             // A row says the card's words and kind at its rank; the
-            // card's priority and time of rank move every rank.
-            let label = card.label();
+            // card's priority and time of rank move every rank, and its
+            // words are made only once they say something new.
             let same = self.rows[index]
                 .place
                 .said
                 .waits
                 .as_ref()
-                .is_some_and(|waits| {
-                    waits.rank == rank && waits.label == label && waits.card.kind() == card.kind()
-                });
+                .is_some_and(|waits| waits.rank == rank && waits.card.says_as(card, waits.until));
             if !same {
+                let (label, until) = (card.label(), card.label_until());
                 self.tell(index, |was| {
                     was.waits = Some(Waits {
                         rank,
                         card: card.clone(),
                         label,
+                        until,
                     })
                 });
             }
@@ -799,11 +805,13 @@ impl Listing {
             self.dealing = Some(dealing);
             return true;
         }
-        let mut undealt: Vec<usize> = self.dealt.difference(&dealing.dealt).copied().collect();
-        self.dealt = dealing.dealt;
         self.dealt_order = dealing.order;
-        // From the last: a row that goes takes the last row's index.
-        undealt.sort_unstable_by(|a, b| b.cmp(a));
+        // The rows a card waited in that this deal did not tell one; from
+        // the last, as a row that goes takes the last row's index.
+        let undealt: Vec<usize> = (self.rows.iter().enumerate().rev())
+            .filter(|(_, row)| row.place.said.waits.is_some() && row.dealt != dealing.number)
+            .map(|(index, _)| index)
+            .collect();
         for index in undealt {
             match self.rows[index].from == from {
                 true => self.remove(index),
@@ -844,9 +852,6 @@ impl Listing {
             scorable.push(kept.clone());
             let index = within.rows.len();
             within.at.insert(row.place.found.address.clone(), index);
-            if row.place.said.waits.is_some() {
-                within.dealt.insert(index);
-            }
             if (Said {
                 waits: None,
                 ..row.place.said.clone()
@@ -864,12 +869,11 @@ impl Listing {
             within.rows.push(Row {
                 place: row.place.clone(),
                 from: row.from,
+                dealt: row.dealt,
             });
         }
-        let mut order: Vec<_> = within
-            .dealt
-            .iter()
-            .filter_map(|&index| Some((within.rows[index].place.said.waits.as_ref()?.rank, index)))
+        let mut order: Vec<_> = (within.rows.iter().enumerate())
+            .filter_map(|(index, row)| Some((row.place.said.waits.as_ref()?.rank, index)))
             .collect();
         order.sort_unstable();
         within.dealt_order = order.into_iter().map(|(_, index)| index).collect();
@@ -1304,10 +1308,14 @@ mod tests {
                 also: Vec::new(),
             }),
             said: Said {
-                waits: card.map(|words| Waits {
-                    rank: 0,
-                    label: words.into(),
-                    card: saying(&address, title, project, words),
+                waits: card.map(|words| {
+                    let card = saying(&address, title, project, words);
+                    Waits {
+                        rank: 0,
+                        label: words.into(),
+                        until: card.label_until(),
+                        card,
+                    }
                 }),
                 visit,
                 visited_ms: visit.map(|rank| 100 - rank as u64),
@@ -2014,6 +2022,58 @@ mod tests {
             });
         }
         bench.final_summary();
+    }
+
+    /// A hand of 6500 cards dealt again a minute on, one card gone to the
+    /// top: what the deal costs each time the hand moves.
+    #[test]
+    #[ignore = "performance benchmark"]
+    fn bench_deal_again() {
+        let count = 6_500;
+        let places = (0..count)
+            .map(|index| thread(&format!("Thread {index}"), "project", None, false, None))
+            .collect();
+        let mut listing = listed(places);
+        let base = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
+        let claims: Vec<Rc<Claim>> = (0..count)
+            .map(|index| {
+                Rc::new(Claim::new(
+                    Address::new("thread", format!("{index:03}")),
+                    Curve::Waiting {
+                        head_start: 1.0,
+                        since: base - jiff::SignedDuration::from_mins(index as i64),
+                    },
+                    CardKind::Waits,
+                    "",
+                ))
+            })
+            .collect();
+        let hand = |minutes: i64, top: usize| {
+            let at = base + jiff::SignedDuration::from_mins(minutes);
+            let mut order: Vec<usize> = (0..count).collect();
+            order.retain(|&index| index != top);
+            order.insert(0, top);
+            order
+                .into_iter()
+                .enumerate()
+                .map(|(rank, index)| {
+                    Card::new(Rc::clone(&claims[index]), (count - rank) as f64, at)
+                })
+                .collect::<Vec<_>>()
+        };
+        listing.deal_anew();
+        listing.deal(&hand(0, 0), usize::MAX, DEALER);
+        let mut best = std::time::Duration::MAX;
+        for round in 1..30 {
+            let cards = hand(round, (round as usize * 97) % count);
+            // Scoring holds the rows, as an open `Places` does.
+            let _held = Arc::clone(&listing.scorable);
+            let started = std::time::Instant::now();
+            listing.deal_anew();
+            listing.deal(&cards, usize::MAX, DEALER);
+            best = best.min(started.elapsed());
+        }
+        println!("deal again: {:.3} ms", best.as_secs_f64() * 1e3);
     }
 
     /// Typing a line key by key into 8000 places with sentences for
