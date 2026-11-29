@@ -1,5 +1,5 @@
 use anyrender::{AntiAliasing, PaintScene as _};
-use blitz_dom::node::ComputedStyles;
+use blitz_dom::node::{ComputedStyles, TextInk};
 use blitz_traits::events::UiEvent;
 use color::parse_color;
 use dioxus_native::CustomWidgetAttr;
@@ -131,6 +131,7 @@ impl Widget for DemoWidget {
         &mut self,
         render_ctx: &mut dyn anyrender::RenderContext,
         _styles: &ComputedStyles,
+        _ink: &dyn TextInk,
         width: u32,
         height: u32,
         scale: f64,

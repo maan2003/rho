@@ -4,6 +4,8 @@
 //! ([`rho_gui_motion`]). A count typed first repeats the key after it,
 //! and `v` keeps the anchor where it is while the head moves.
 
+use std::ops::Range;
+
 use blitz_traits::events::BlitzPasteEvent;
 use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
@@ -125,11 +127,12 @@ enum Motion {
     LineStart,
     /// `gl`, `$`: the last letter before the line's break.
     LineEnd,
-    /// `gs`.
+    /// `gs`, `^`.
     FirstLetter,
     /// `gg`.
     Top,
-    /// `G`: the start of a line counted from 1, or of the last.
+    /// `G`: the first letter that is not a space of a line counted from
+    /// 1, or of the last, as rho-gui's `G` (vim's) went.
     Line(Option<usize>),
     /// `ge`: the last letter.
     Bottom,
@@ -185,6 +188,15 @@ enum Act {
     Join,
     /// `ctrl-d`, `ctrl-u`: half the editor's height down or up.
     HalfPage { down: bool },
+    /// `,`: the primary selection alone.
+    KeepPrimary,
+    /// `C` below, `alt-C` above: each selection copied onto the next line
+    /// it fits on, a count of times.
+    Copy { below: bool, count: usize },
+    /// `_`: each selection without the spaces at its ends.
+    Trim,
+    /// `alt-s`: each selection split into its lines, the breaks left out.
+    SplitLines,
 }
 
 impl Act {
@@ -234,7 +246,11 @@ impl Act {
             | Act::Yank
             | Act::StopExtending
             | Act::Repeat(_)
-            | Act::HalfPage { .. } => false,
+            | Act::HalfPage { .. }
+            | Act::KeepPrimary
+            | Act::Copy { .. }
+            | Act::Trim
+            | Act::SplitLines => false,
         }
     }
 }
@@ -337,11 +353,17 @@ fn act(
         Key::Character(c) if ctrl && !alt => match c.as_str() {
             "d" if scrolls => Some(Act::HalfPage { down: true }),
             "u" if scrolls => Some(Act::HalfPage { down: false }),
+            "r" => writes(Act::Run(vec![Edit(EditCommand::Redo); count], false)),
             "a" => writes(Act::Increment(count as i64)),
             "x" => writes(Act::Increment(-(count as i64))),
             _ => None,
         },
         Key::Character(c) if alt && !ctrl && c == ";" => Some(Act::Flip),
+        Key::Character(c) if alt && !ctrl && c == "C" => Some(Act::Copy {
+            below: false,
+            count,
+        }),
+        Key::Character(c) if alt && !ctrl && c == "s" => Some(Act::SplitLines),
         Key::Character(c) if alt && !ctrl && (c == "d" || c == "c") => writes(Act::Delete {
             write: c == "c",
             yank: false,
@@ -361,6 +383,7 @@ fn act(
             "B" => Some(Act::Move(Motion::WordBack { big: true }, count)),
             "0" => Some(Act::Move(Motion::LineStart, 1)),
             "$" => Some(Act::Move(Motion::LineEnd, 1)),
+            "^" => Some(Act::Move(Motion::FirstLetter, 1)),
             "G" => Some(Act::Move(Motion::Line(counted), 1)),
             "g" => {
                 keys.pending = Some(Pending::Goto);
@@ -379,6 +402,9 @@ fn act(
                 Some(Act::Wait)
             }
             "x" => Some(Act::Line(count)),
+            "," => Some(Act::KeepPrimary),
+            "C" => Some(Act::Copy { below: true, count }),
+            "_" => Some(Act::Trim),
             "%" => Some(Act::Run(vec![Command::SelectAll], false)),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
@@ -566,12 +592,18 @@ impl Core {
         (answer, changed)
     }
 
-    /// Puts the letters `selection` takes on the clipboard.
-    fn yank(&mut self, text: &str, selection: Selection<usize>) {
-        let letters = &text[selection.start()..after(text, selection.end())];
+    /// Puts the letters each selection takes on the clipboard, a line
+    /// each when there are several.
+    fn yank(&mut self, text: &str, selections: &Selections) {
+        let letters: Vec<&str> = selections
+            .all
+            .iter()
+            .map(|selection| &text[selection.start()..after(text, selection.end())])
+            .collect();
+        let letters = letters.join("\n");
         if !letters.is_empty() {
             self.respond(&EditorResponse {
-                set_clipboard: Some(letters.to_owned()),
+                set_clipboard: Some(letters),
                 ..EditorResponse::default()
             });
         }
@@ -610,54 +642,59 @@ impl Core {
     }
 
     /// The clipboard's text, come back for `p`, `P` or `R`: put where it
-    /// asked, and selected.
+    /// asked at each selection, and selected.
     fn put(&mut self, put: Put, count: usize, pasted: &str) -> EditorResponse {
         let text = self.editor.text();
-        let selection = self.selection(&text);
         let lines = pasted.ends_with('\n');
-        let mut written = pasted.repeat(count);
-        let range = match put {
-            Put::Replace => selection.start()..after(&text, selection.end()),
-            Put::Before if lines => {
-                let at = text[..selection.start()].rfind('\n').map_or(0, |i| i + 1);
-                at..at
-            }
-            Put::Before => selection.start()..selection.start(),
-            Put::After if lines => {
-                let end = selection.end();
-                let at = match text[end..].find('\n') {
-                    Some(i) => end + i + 1,
-                    // The last line has no break to put lines after.
-                    None => {
-                        written.pop();
-                        written.insert(0, '\n');
-                        text.len()
+        let written = pasted.repeat(count);
+        let changed = self.edit_each(
+            &text,
+            |selection| {
+                let mut written = written.clone();
+                let range = match put {
+                    Put::Replace => selection.start()..after(&text, selection.end()),
+                    Put::Before if lines => {
+                        let at = text[..selection.start()].rfind('\n').map_or(0, |i| i + 1);
+                        at..at
+                    }
+                    Put::Before => selection.start()..selection.start(),
+                    Put::After if lines => {
+                        let end = selection.end();
+                        let at = match text[end..].find('\n') {
+                            Some(i) => end + i + 1,
+                            // The last line has no break to put lines after.
+                            None => {
+                                written.pop();
+                                written.insert(0, '\n');
+                                text.len()
+                            }
+                        };
+                        at..at
+                    }
+                    Put::After => {
+                        let at = after(&text, selection.end());
+                        at..at
                     }
                 };
-                at..at
-            }
-            Put::After => {
-                let at = after(&text, selection.end());
-                at..at
-            }
-        };
-        if written.is_empty() {
-            return EditorResponse::default();
-        }
-        let response = self
-            .editor
-            .replace(&mut self.cx, &[(range.clone(), &written)]);
-        let text = self.editor.text();
-        let end = range.start + written.len();
-        let head = text.previous(end).unwrap_or(range.start).max(range.start);
-        self.set_selection(
-            &text,
-            Selection {
-                anchor: range.start,
-                head,
+                vec![(range, written)]
+            },
+            |text, selection, written| match written.first() {
+                Some(written) => Selection {
+                    anchor: written.start,
+                    head: text
+                        .previous(written.end)
+                        .unwrap_or(written.start)
+                        .max(written.start),
+                },
+                None => selection,
             },
         );
-        response
+        EditorResponse {
+            text_changed: changed,
+            handled: true,
+            redraw: true,
+            ..EditorResponse::default()
+        }
     }
 
     /// `.`: the last change made again, with what was typed after it,
@@ -677,32 +714,124 @@ impl Core {
         changed
     }
 
-    /// The primary selection, as Helix holds it.
-    fn selection(&self, text: &str) -> Selection<usize> {
-        let caret = self.editor.caret();
-        let regions = self.editor.selections();
-        let region = regions
-            .iter()
-            .find(|&&(_, end)| end == caret)
-            .copied()
-            .unwrap_or((caret, caret));
-        from_region(text, region)
+    /// Every selection, as Helix holds them.
+    fn selections(&self, text: &str) -> Selections {
+        Selections {
+            all: self
+                .editor
+                .selections()
+                .into_iter()
+                .map(|region| from_region(text, region))
+                .collect(),
+            primary: self.editor.primary(),
+        }
     }
 
     fn set_selection(&mut self, text: &str, selection: Selection<usize>) {
-        let (anchor, caret) = to_region(text, selection);
-        self.editor.select(&mut self.cx, anchor, caret);
+        self.set_selections(text, &[selection], 0);
+    }
+
+    /// Selects `all`, `primary` the primary one; selections that overlap
+    /// become one.
+    fn set_selections(&mut self, text: &str, all: &[Selection<usize>], primary: usize) {
+        let regions: Vec<_> = all.iter().map(|&s| to_region(text, s)).collect();
+        self.editor.set_selections(&mut self.cx, &regions, primary);
+    }
+
+    /// Makes each selection anew with `to`; the primary stays primary.
+    fn each(&mut self, text: &str, to: impl FnMut(Selection<usize>) -> Selection<usize>) {
+        let Selections { all, primary } = self.selections(text);
+        let all: Vec<_> = all.into_iter().map(to).collect();
+        self.set_selections(text, &all, primary);
+    }
+
+    /// Writes what `edits` asks for at each selection as one change, and
+    /// selects what `then` makes of each: given the text after, the
+    /// selection moved with it, and where its edits wrote. An edit that
+    /// would overlap one asked for before it is left out. Returns whether
+    /// the text changed.
+    fn edit_each(
+        &mut self,
+        text: &str,
+        edits: impl Fn(Selection<usize>) -> Vec<(Range<usize>, String)>,
+        then: impl Fn(&str, Selection<usize>, &[Range<usize>]) -> Selection<usize>,
+    ) -> bool {
+        let Selections { all, primary } = self.selections(text);
+        let mut asked: Vec<(usize, Range<usize>, String)> = all
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &selection)| {
+                edits(selection)
+                    .into_iter()
+                    .filter(|(range, with)| !(range.is_empty() && with.is_empty()))
+                    .map(move |(range, with)| (index, range, with))
+            })
+            .collect();
+        asked.sort_by_key(|(_, range, _)| (range.start, range.end));
+        let mut kept: Vec<(usize, Range<usize>, String)> = Vec::new();
+        for edit in asked {
+            if kept
+                .last()
+                .is_none_or(|(_, last, _)| edit.1.start >= last.end && edit.1.start != last.start)
+            {
+                kept.push(edit);
+            }
+        }
+        if kept.is_empty() {
+            return false;
+        }
+        // Where each edit wrote, in the text after.
+        let mut grown = 0isize;
+        let mut written: Vec<Vec<Range<usize>>> = vec![Vec::new(); all.len()];
+        for (index, range, with) in &kept {
+            let start = range.start.saturating_add_signed(grown);
+            written[*index].push(start..start + with.len());
+            grown += with.len() as isize - range.len() as isize;
+        }
+        // An offset no edit took, in the text after.
+        let moved = |at: usize| {
+            let grown: isize = kept
+                .iter()
+                .filter(|(_, range, _)| range.end <= at)
+                .map(|(_, range, with)| with.len() as isize - range.len() as isize)
+                .sum();
+            at.saturating_add_signed(grown)
+        };
+        let replaced: Vec<_> = kept
+            .iter()
+            .map(|(_, range, with)| (range.clone(), with.as_str()))
+            .collect();
+        let changed = self.replace(&replaced);
+        let after_text = self.editor.text();
+        let all: Vec<_> = all
+            .iter()
+            .zip(&written)
+            .map(|(&selection, written)| {
+                let selection = Selection {
+                    anchor: moved(selection.anchor),
+                    head: moved(selection.head),
+                };
+                then(&after_text, selection, written)
+            })
+            .collect();
+        self.set_selections(&after_text, &all, primary);
+        changed
     }
 
     /// Does `act`; returns whether writing starts and whether the text
     /// changed.
     fn act(&mut self, act: Act, extending: &mut bool) -> (bool, bool) {
         let text = self.editor.text();
-        let selection = self.selection(&text);
+        let selections = self.selections(&text);
         match act {
             Act::Wait => (false, false),
+            Act::Move(motion @ (Motion::Up | Motion::Down), count) => {
+                self.move_lines(&text, &selections, motion, count, *extending);
+                (false, false)
+            }
             Act::Move(motion, count) => {
-                self.move_by(&text, selection, motion, count, *extending);
+                let extending = *extending;
+                self.each(&text, |from| moved(&text, from, motion, count, extending));
                 (false, false)
             }
             Act::Run(commands, insert) => {
@@ -713,68 +842,72 @@ impl Core {
                 (insert, changed)
             }
             Act::Write { after: false } => {
-                let at = selection.start();
-                self.editor.select(&mut self.cx, at, at);
+                self.each(&text, |selection| Selection::point(selection.start()));
                 (true, false)
             }
             Act::Write { after: true } => {
-                let at = after(&text, selection.end());
-                self.editor.select(&mut self.cx, at, at);
+                self.each(&text, |selection| {
+                    Selection::point(after(&text, selection.end()))
+                });
                 (true, false)
             }
             Act::WriteFirst => {
-                let at = match text.is_empty() {
-                    true => 0,
-                    false => {
-                        let start = text.letter(selection.start(), selection.start());
-                        rho_gui_motion::first_letter(&*text, start)
-                    }
-                };
-                self.editor.select(&mut self.cx, at, at);
+                self.each(&text, |selection| {
+                    Selection::point(match text.is_empty() {
+                        true => 0,
+                        false => {
+                            let start = text.letter(selection.start(), selection.start());
+                            rho_gui_motion::first_letter(&*text, start)
+                        }
+                    })
+                });
                 (true, false)
             }
             Act::Yank => {
-                self.yank(&text, selection);
+                self.yank(&text, &selections);
                 (false, false)
             }
             Act::Delete { write, yank } => {
                 if yank {
-                    self.yank(&text, selection);
+                    self.yank(&text, &selections);
                 }
-                let (anchor, caret) = to_region(&text, selection);
-                let changed = match anchor == caret {
-                    true => self.run(Command::Edit(EditCommand::DeleteForward)),
-                    false => {
-                        self.editor.select(&mut self.cx, anchor, caret);
-                        self.run(Command::Edit(EditCommand::DeleteBackward))
-                    }
-                };
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        vec![(
+                            selection.start()..after(&text, selection.end()),
+                            String::new(),
+                        )]
+                    },
+                    |_, selection, written| {
+                        Selection::point(written.first().map_or(selection.start(), |w| w.start))
+                    },
+                );
                 (write, changed)
             }
             Act::Line(count) => {
                 if !text.is_empty() {
-                    let mut line = selection;
-                    line.head = text.letter(line.head, line.head);
-                    line.anchor = text.letter(line.anchor, line.anchor);
-                    for _ in 0..count {
-                        line = rho_gui_motion::select_line(&*text, line);
-                    }
-                    self.set_selection(&text, line);
+                    self.each(&text, |selection| {
+                        let mut line = selection;
+                        line.head = text.letter(line.head, line.head);
+                        line.anchor = text.letter(line.anchor, line.anchor);
+                        for _ in 0..count {
+                            line = rho_gui_motion::select_line(&*text, line);
+                        }
+                        line
+                    });
                 }
                 (false, false)
             }
             Act::Collapse => {
-                self.set_selection(&text, Selection::point(selection.head));
+                self.each(&text, |selection| Selection::point(selection.head));
                 (false, false)
             }
             Act::Flip => {
-                self.set_selection(
-                    &text,
-                    Selection {
-                        anchor: selection.head,
-                        head: selection.anchor,
-                    },
-                );
+                self.each(&text, |selection| Selection {
+                    anchor: selection.head,
+                    head: selection.anchor,
+                });
                 (false, false)
             }
             Act::Extend => {
@@ -783,7 +916,7 @@ impl Core {
             }
             Act::StopExtending => (false, false),
             Act::Replace(letter) => {
-                let changed = self.rewrite(&text, selection, |taken| {
+                let changed = self.rewrite(&text, |taken| {
                     taken
                         .graphemes(true)
                         .map(|g| {
@@ -798,36 +931,27 @@ impl Core {
                 });
                 (false, changed)
             }
-            Act::Case(case) => (
-                false,
-                self.rewrite(&text, selection, |taken| turn(taken, case)),
-            ),
+            Act::Case(case) => (false, self.rewrite(&text, |taken| turn(taken, case))),
             Act::Increment(delta) => {
-                let head = text.letter(selection.head, selection.head);
-                let selected = (selection.anchor != selection.head)
-                    .then(|| selection.start()..after(&text, selection.end()));
-                let edits = number::increments(&text, head, selected.clone(), delta);
-                let Some((last, _)) = edits.last().cloned() else {
-                    return (false, false);
+                let selected = |selection: Selection<usize>| {
+                    (selection.anchor != selection.head)
+                        .then(|| selection.start()..after(&text, selection.end()))
                 };
-                let grown: isize = edits
-                    .iter()
-                    .map(|(range, with)| with.len() as isize - range.len() as isize)
-                    .sum();
-                let edits: Vec<_> = edits
-                    .iter()
-                    .map(|(range, with)| (range.clone(), with.as_str()))
-                    .collect();
-                let changed = self.replace(&edits);
-                let text = self.editor.text();
-                // On the number's last letter; from a selection, its start.
-                let at = match selected {
-                    Some(selected) => selected.start,
-                    None => text
-                        .previous(last.end.saturating_add_signed(grown))
-                        .unwrap_or(0),
-                };
-                self.set_selection(&text, Selection::point(at));
+                let changed = self.edit_each(
+                    &text,
+                    |selection| {
+                        let head = text.letter(selection.head, selection.head);
+                        number::increments(&text, head, selected(selection), delta)
+                    },
+                    |text, selection, written| match written.last() {
+                        // On the number's last letter; from a selection, its start.
+                        Some(last) if selection.anchor == selection.head => {
+                            Selection::point(text.previous(last.end).unwrap_or(0))
+                        }
+                        Some(_) => Selection::point(selection.start()),
+                        None => selection,
+                    },
+                );
                 (false, changed)
             }
             Act::Repeat(count) => (false, self.repeat(count)),
@@ -836,123 +960,315 @@ impl Core {
                 (false, false)
             }
             Act::Join => {
-                let edits = joins(&text, selection.start(), selection.end());
+                let mut edits: Vec<_> = selections
+                    .all
+                    .iter()
+                    .flat_map(|selection| joins(&text, selection.start(), selection.end()))
+                    .collect();
+                // Selections on one line join it once.
+                edits.sort_by_key(|(range, _)| range.start);
+                edits.dedup_by_key(|(range, _)| range.start);
                 (false, self.replace(&edits))
             }
             Act::HalfPage { down } => {
                 let line_height = self.editor.line_height(&mut self.cx);
                 let rows = (self.size.height / line_height / 2.0).floor().max(1.0) as usize;
-                let movement = match down {
-                    true => Movement::Down,
-                    false => Movement::Up,
+                let motion = match down {
+                    true => Motion::Down,
+                    false => Motion::Up,
                 };
-                self.set_selection(&text, Selection::point(selection.head));
-                for _ in 0..rows {
-                    self.run(Command::Move(movement));
-                }
+                self.move_lines(&text, &selections, motion, rows, false);
+                (false, false)
+            }
+            Act::KeepPrimary => {
+                self.set_selection(&text, selections.all[selections.primary]);
+                (false, false)
+            }
+            Act::Copy { below, count } => {
+                let (all, primary) = copies(&text, &selections, below, count);
+                self.set_selections(&text, &all, primary);
+                (false, false)
+            }
+            Act::Trim => {
+                let (all, primary) = trimmed(&text, &selections);
+                self.set_selections(&text, &all, primary);
+                (false, false)
+            }
+            Act::SplitLines => {
+                let (all, primary) = split_lines(&text, &selections);
+                self.set_selections(&text, &all, primary);
                 (false, false)
             }
         }
     }
 
-    /// Writes `with` of the letters selected in their place, and selects
-    /// what it wrote as they were selected.
-    fn rewrite(
-        &mut self,
-        text: &str,
-        selection: Selection<usize>,
-        with: impl Fn(&str) -> String,
-    ) -> bool {
-        let (start, end) = (selection.start(), after(text, selection.end()));
-        if start == end {
-            return false;
-        }
-        let written = with(&text[start..end]);
-        let changed = self.replace(&[(start..end, &written)]);
-        let text = self.editor.text();
-        let last = text
-            .previous(start + written.len())
-            .unwrap_or(start)
-            .max(start);
-        let rewritten = match (
-            selection.anchor == selection.head,
-            selection.anchor < selection.head,
-        ) {
-            (true, _) => Selection::point(start),
-            (false, true) => Selection {
-                anchor: start,
-                head: last,
+    /// Writes `with` of the letters each selection takes in their place,
+    /// and selects what it wrote as they were selected.
+    fn rewrite(&mut self, text: &str, with: impl Fn(&str) -> String) -> bool {
+        self.edit_each(
+            text,
+            |selection| {
+                let (start, end) = (selection.start(), after(text, selection.end()));
+                match start == end {
+                    true => Vec::new(),
+                    false => vec![(start..end, with(&text[start..end]))],
+                }
             },
-            (false, false) => Selection {
-                anchor: last,
-                head: start,
+            |text, selection, written| {
+                let Some(written) = written.first() else {
+                    return selection;
+                };
+                let last = text
+                    .previous(written.end)
+                    .unwrap_or(written.start)
+                    .max(written.start);
+                match (
+                    selection.anchor == selection.head,
+                    selection.anchor < selection.head,
+                ) {
+                    (true, _) => Selection::point(written.start),
+                    (false, true) => Selection {
+                        anchor: written.start,
+                        head: last,
+                    },
+                    (false, false) => Selection {
+                        anchor: last,
+                        head: written.start,
+                    },
+                }
             },
-        };
-        self.set_selection(&text, rewritten);
-        changed
+        )
     }
 
-    fn replace(&mut self, edits: &[(std::ops::Range<usize>, &str)]) -> bool {
-        let response = self.editor.replace(&mut self.cx, edits);
+    fn replace(&mut self, edits: &[(Range<usize>, impl AsRef<str>)]) -> bool {
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|(range, with)| (range.clone(), with.as_ref()))
+            .collect();
+        let response = self.editor.replace(&mut self.cx, &edits);
         self.respond(&response);
         response.text_changed
     }
 
-    /// Moves by `motion`, `count` times: in `v`, the head alone.
-    fn move_by(
+    /// `j`, `k`, `ctrl-d`, `ctrl-u`: each head down or up `count` drawn
+    /// lines, keeping its column from one line to the next; in `v`, each
+    /// anchor stays.
+    fn move_lines(
         &mut self,
         text: &str,
-        from: Selection<usize>,
+        from: &Selections,
         motion: Motion,
         count: usize,
         extending: bool,
     ) {
-        if let Motion::Up | Motion::Down = motion {
-            let movement = match motion {
-                Motion::Up => Movement::Up,
-                _ => Movement::Down,
-            };
-            // The editor goes by drawn line, keeping its column from one
-            // line to the next while the point alone moves.
-            if from.anchor != from.head || extending {
-                self.set_selection(text, Selection::point(from.head));
-            }
-            for _ in 0..count {
-                self.run(Command::Move(movement));
-            }
-            if extending {
-                let head = self.editor.caret();
-                self.set_selection(
-                    text,
-                    Selection {
-                        anchor: from.anchor,
-                        head,
-                    },
-                );
-            }
-            return;
+        let movement = match motion {
+            Motion::Up => Movement::Up,
+            _ => Movement::Down,
+        };
+        let heads: Vec<_> = from.all.iter().map(|s| Selection::point(s.head)).collect();
+        if heads != from.all || extending {
+            self.set_selections(text, &heads, from.primary);
         }
-        let mut next = from;
         for _ in 0..count {
-            let Some(to) = motion_to(text, next, motion) else {
+            self.run(Command::Move(movement));
+        }
+        let carets = self.editor.selections();
+        if extending && carets.len() == from.all.len() {
+            let all: Vec<_> = from
+                .all
+                .iter()
+                .zip(carets)
+                .map(|(from, (_, head))| Selection {
+                    anchor: from.anchor,
+                    head,
+                })
+                .collect();
+            self.set_selections(text, &all, self.editor.primary());
+        }
+    }
+}
+
+/// Every selection, in order through the text, and which is primary.
+#[derive(Clone, Debug, PartialEq)]
+struct Selections {
+    all: Vec<Selection<usize>>,
+    primary: usize,
+}
+
+/// Where `motion` goes from `from`, `count` times: in `v`, the head alone.
+fn moved(
+    text: &str,
+    from: Selection<usize>,
+    motion: Motion,
+    count: usize,
+    extending: bool,
+) -> Selection<usize> {
+    let mut next = from;
+    for _ in 0..count {
+        let Some(to) = motion_to(text, next, motion) else {
+            break;
+        };
+        next = match extending {
+            true => Selection {
+                anchor: from.anchor,
+                head: to.head,
+            },
+            false => to,
+        };
+    }
+    // A count of finds selects from where the first started.
+    if let (Motion::Find { .. }, false) = (motion, extending)
+        && next != from
+    {
+        next.anchor = from.head;
+    }
+    next
+}
+
+/// `C`, `alt-C`: each selection, then copies of it on the lines below or
+/// above, a count of them, each on the next lines whose letters reach as
+/// far as both its ends; the copy of the primary made last is primary.
+fn copies(
+    text: &str,
+    from: &Selections,
+    below: bool,
+    count: usize,
+) -> (Vec<Selection<usize>>, usize) {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    // The line an offset is on, and how many letters into it.
+    let place = |at: usize| {
+        let line = starts.partition_point(|&start| start <= at) - 1;
+        (line, text[starts[line]..at].chars().count())
+    };
+    // The letter `column` letters into `line`, its break counted.
+    let letter = |line: usize, column: usize| {
+        let start = *starts.get(line)?;
+        let end = starts.get(line + 1).copied().unwrap_or(text.len());
+        text[start..end]
+            .char_indices()
+            .nth(column)
+            .map(|(i, _)| start + i)
+    };
+    let mut all = Vec::new();
+    let mut primary = 0;
+    for (index, &selection) in from.all.iter().enumerate() {
+        if index == from.primary {
+            primary = all.len();
+        }
+        all.push(selection);
+        let (anchor, head) = (place(selection.anchor), place(selection.head));
+        let height = anchor.0.abs_diff(head.0) + 1;
+        let mut made = 0;
+        let mut step = 1;
+        while made < count {
+            let shifted = |line: usize| match below {
+                true => Some(line + step * height).filter(|&line| line < starts.len()),
+                false => line.checked_sub(step * height),
+            };
+            let (Some(anchor_line), Some(head_line)) = (shifted(anchor.0), shifted(head.0)) else {
                 break;
             };
-            next = match extending {
-                true => Selection {
-                    anchor: from.anchor,
-                    head: to.head,
-                },
-                false => to,
-            };
+            if let (Some(anchor), Some(head)) =
+                (letter(anchor_line, anchor.1), letter(head_line, head.1))
+            {
+                if index == from.primary {
+                    primary = all.len();
+                }
+                all.push(Selection { anchor, head });
+                made += 1;
+            }
+            step += 1;
         }
-        // A count of finds selects from where the first started.
-        if let (Motion::Find { .. }, false) = (motion, extending)
-            && next != from
-        {
-            next.anchor = from.head;
-        }
-        self.set_selection(text, next);
     }
+    (all, primary)
+}
+
+/// `_`: each selection without the spaces and breaks at its ends. One of
+/// spaces alone goes, unless every one is; the primary, gone, passes to
+/// the one before it.
+fn trimmed(text: &str, from: &Selections) -> (Vec<Selection<usize>>, usize) {
+    let trim = |selection: Selection<usize>| {
+        let (start, end) = (selection.start(), after(text, selection.end()));
+        let taken = &text[start..end];
+        let first = start + (taken.len() - taken.trim_start().len());
+        let past = end - (taken.len() - taken.trim_end().len());
+        if first >= past {
+            return None;
+        }
+        let last = text.previous(past).unwrap_or(first).max(first);
+        Some(match selection.anchor <= selection.head {
+            true => Selection {
+                anchor: first,
+                head: last,
+            },
+            false => Selection {
+                anchor: last,
+                head: first,
+            },
+        })
+    };
+    let kept: Vec<(usize, Selection<usize>)> = from
+        .all
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &selection)| Some((index, trim(selection)?)))
+        .collect();
+    if kept.is_empty() {
+        return (from.all.clone(), from.primary);
+    }
+    let primary = kept
+        .iter()
+        .rposition(|&(index, _)| index <= from.primary)
+        .unwrap_or(0);
+    (
+        kept.into_iter().map(|(_, selection)| selection).collect(),
+        primary,
+    )
+}
+
+/// `alt-s`: each selection split into the lines it takes, its breaks
+/// left out; a selection of breaks alone stays. The primary's last line
+/// is primary.
+fn split_lines(text: &str, from: &Selections) -> (Vec<Selection<usize>>, usize) {
+    let mut all = Vec::new();
+    let mut primary = 0;
+    for (index, &selection) in from.all.iter().enumerate() {
+        let (start, end) = (selection.start(), after(text, selection.end()));
+        let mut lines = Vec::new();
+        let mut line = start;
+        for (at, _) in text[start..end].match_indices('\n') {
+            let at = start + at;
+            let past = match text[..at].ends_with('\r') {
+                true => at - 1,
+                false => at,
+            };
+            if past > line {
+                lines.push(line..past);
+            }
+            line = at + 1;
+        }
+        if line < end {
+            lines.push(line..end);
+        }
+        match lines.is_empty() {
+            true => all.push(selection),
+            false => all.extend(lines.into_iter().map(|line| {
+                Selection {
+                    anchor: line.start,
+                    head: text
+                        .previous(line.end)
+                        .unwrap_or(line.start)
+                        .max(line.start),
+                }
+            })),
+        }
+        if index == from.primary {
+            primary = all.len() - 1;
+        }
+    }
+    (all, primary)
 }
 
 /// Where `motion` goes from `selection`'s head, as a selection; `None`
@@ -981,10 +1297,11 @@ fn motion_to(text: &str, selection: Selection<usize>, motion: Motion) -> Option<
             // A last break ends the last line rather than starting one.
             let lines = text.strip_suffix('\n').unwrap_or(text);
             let starts = std::iter::once(0).chain(lines.match_indices('\n').map(|(i, _)| i + 1));
-            match line {
-                Some(line) => starts.take(line.max(1)).last().and_then(point),
-                None => starts.last().and_then(point),
-            }
+            let start = match line {
+                Some(line) => starts.take(line.max(1)).last(),
+                None => starts.last(),
+            };
+            start.and_then(|start| point(m::first_letter(text, start)))
         }
         Motion::Bottom => text.previous(text.len()).map(Selection::point),
         Motion::Find { find, target } => m::find_letter(text, head, find, target),

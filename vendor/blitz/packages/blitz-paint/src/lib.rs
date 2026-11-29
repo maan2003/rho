@@ -132,7 +132,9 @@ fn process_custom_widget_node(
     scale: f64,
 ) -> Option<Scene> {
     use blitz_dom::node::{CustomWidgetStatus, ProxyRenderContext};
+    use text::{Backdrop, GlyphInk};
 
+    let ink = GlyphInk::new(doc, node_id, Backdrop::Ancestors);
     let node = doc.get_node_mut(node_id)?;
     let width = (node.final_layout().size.width as f64 * scale) as u32;
     let height = (node.final_layout().size.height as f64 * scale) as u32;
@@ -155,9 +157,10 @@ fn process_custom_widget_node(
         widget_data.status = CustomWidgetStatus::Active;
     }
 
-    let widget_scene = widget_data
-        .widget
-        .paint(&mut render_ctx, &style, width, height, scale);
+    let widget_scene =
+        widget_data
+            .widget
+            .paint(&mut render_ctx, &style, &ink, width, height, scale);
 
     Some(widget_scene)
 }

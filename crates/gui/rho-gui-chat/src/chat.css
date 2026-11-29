@@ -52,6 +52,8 @@
 .message.folds { margin-bottom: 0; }
 .earlier { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 10px; border-left: 2px solid transparent; color: var(--quiet); }
 .earlier.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+.tangent { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 22px; border-left: 2px solid transparent; color: var(--quiet); }
+.tangent.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .message .words { overflow-wrap: break-word; }
 /* A part's blocks are the words' own, so a strip breaks between them. */
 .message .words .part { display: contents; }
@@ -84,7 +86,9 @@
 /* The `to:`, `in:` and `on:` lines start on the words' left edge. */
 .idea-line { flex: none; display: flex; gap: 12px; height: var(--row); line-height: var(--row); color: var(--quiet); }
 .idea-label { flex: none; }
-.idea-field { position: relative; flex: 1; min-width: 0; }
+/* The fields and their hints are a size smaller than the labels, 14px, as
+   rho-gui's single-line editors were. */
+.idea-field { position: relative; flex: 1; min-width: 0; font-size: 14px; }
 .idea-input {
   display: block; width: 100%; height: var(--row);
   background: transparent; color: var(--reading-text); caret-color: var(--keys-in-motion);

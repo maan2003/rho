@@ -72,7 +72,6 @@ Each item is one line: what differs, then why. The why is one of: bug fix, Blitz
 - The desk's phone layout (two-line rows that keep their order) is not built; gui2 has no phone layout yet.
 
 ### Thread
-- There is no `↳ N tangents` line under a message, so nothing opens a tangent from the thread. `fork thread` still starts one. (Being built.)
 - A message whose html island reports its height after a quick `G` can push the oldest message below the window.
 - `/` pressed right after `j`, before the reader has moved, searches the draft.
 - `enter` on a link whose target was dropped echoes `nothing opens this link`, but a click on it does nothing and says nothing.
