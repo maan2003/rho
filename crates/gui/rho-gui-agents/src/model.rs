@@ -16,8 +16,7 @@ use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
 use rho_agents_client::quota::Quotas;
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::runtimes::{Heard, Runtimes};
-use rho_agents_client::state::UiAgentState;
-use rho_agents_client::transcripts::{Scope, TranscriptFrame, Transcripts};
+use rho_agents_client::transcripts::{Merged, Scope, TranscriptFrame, Transcripts};
 use rho_chat::git::GitAsks;
 
 /// What the agents system keeps beside the directory.
@@ -379,7 +378,7 @@ impl Agents {
     }
 
     /// What the screen of `scope` draws, once a screen shows it.
-    pub fn view(&self, scope: &Scope) -> Option<&UiAgentState> {
+    pub fn view(&self, scope: &Scope) -> Option<Merged<'_>> {
         self.transcripts.view(scope)
     }
 
