@@ -1,7 +1,8 @@
 use crate::{ImageCacheConfig, VelloCpuScenePainter};
+use anyrender::damage::PixelRect;
 use anyrender::{ImageRenderer, RenderContext as AnyRenderContext};
 use debug_timer::debug_timer;
-use vello_cpu::{PixmapMut, RenderContext};
+use vello_cpu::{PixmapMut, RasterizerSettings, RenderContext};
 
 pub struct VelloCpuImageRenderer {
     scene: VelloCpuScenePainter,
@@ -76,6 +77,29 @@ impl ImageRenderer for VelloCpuImageRenderer {
         timer.record_time("maintain");
 
         timer.print_times("vello_cpu: ");
+    }
+
+    /// Draws only `rect`: the scene is laid out at the renderer's size, and `rect` is the
+    /// part of it Vello rasterizes, so the render context and its threads are kept.
+    fn render_rect<F: FnOnce(&mut Self::ScenePainter<'_>)>(
+        &mut self,
+        draw_fn: F,
+        _frame_width: u32,
+        rect: PixelRect,
+        buffer: &mut [u8],
+    ) {
+        draw_fn(&mut self.scene);
+        self.scene.render_ctx.flush();
+        let settings = RasterizerSettings {
+            offset: (-(rect.x0 as i32), -(rect.y0 as i32)),
+            ..RasterizerSettings::default()
+        };
+        self.scene.render_ctx.render_with(
+            PixmapMut::new(rect.width() as u16, rect.height() as u16, buffer).unwrap(),
+            &mut self.scene.resources,
+            settings,
+        );
+        self.scene.maintain();
     }
 
     fn render_to_vec<F: FnOnce(&mut Self::ScenePainter<'_>)>(

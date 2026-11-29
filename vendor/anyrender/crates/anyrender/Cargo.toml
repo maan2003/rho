@@ -22,6 +22,7 @@ image_filters_types = { workspace = true }
 kurbo = { workspace = true }
 peniko = { workspace = true }
 raw-window-handle = { workspace = true }
+skrifa = { workspace = true }
 
 # Serde
 serde = { workspace = true, features = ["derive", "rc"], optional = true }
