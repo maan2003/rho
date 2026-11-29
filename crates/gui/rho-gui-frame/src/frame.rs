@@ -1071,7 +1071,7 @@ impl Frame {
         let live = mode == Mode::Insert && self.behaviour().live;
         let next_key = self.shared.read().borrow().next_key.clone();
         let screens = match (next_key.get(), mode) {
-            (Next::Literal, Mode::Insert) | (Next::Awaited, Mode::Normal) => true,
+            (Next::Literal | Next::Register, Mode::Insert) | (Next::Awaited, Mode::Normal) => true,
             (Next::Any, _) => false,
             // Out of the mode it was asked in some other way than by a
             // key: no longer.
