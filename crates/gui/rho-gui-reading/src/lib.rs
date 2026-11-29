@@ -304,11 +304,17 @@ struct Kept {
 }
 
 /// Where the reader was left ([`Reader::left`]): the selection, by the
-/// keys of its regions, and how far the regions were scrolled.
+/// keys of its regions, and how far the regions were scrolled, by the
+/// region then at the top of the window where there was one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Left {
     selection: Option<Kept>,
     scrolled: f64,
+    /// The region at the top of the window, and how far below the
+    /// window's top it started: the regions above it may be drawn at
+    /// heights other than they were, as a screen that mounts only some
+    /// of its regions has them estimated.
+    held: Option<(String, f64)>,
 }
 
 struct State {
@@ -559,6 +565,7 @@ impl Reader {
         Left {
             selection: state.selection.clone(),
             scrolled: state.scrolled,
+            held: state.held.clone(),
         }
     }
 
@@ -1171,6 +1178,8 @@ impl Reader {
         let mut quoted = None;
         let mut to_top = false;
         let mut scroll = None;
+        // The region to keep where it was below the window's top.
+        let mut keep_top = None;
         let next = match act {
             Act::Move(motion, count) => {
                 let mut next = selection;
@@ -1239,7 +1248,13 @@ impl Reader {
                 };
                 match back {
                     Some(back) => {
-                        scroll = Some(left.scrolled);
+                        match left
+                            .held
+                            .filter(|(key, _)| regions.iter().any(|(kept, _)| kept == key))
+                        {
+                            Some(held) => keep_top = Some(held),
+                            None => scroll = Some(left.scrolled),
+                        }
                         back
                     }
                     None => selection,
@@ -1541,6 +1556,9 @@ impl Reader {
         paint(&mut doc, &sets, lights);
         if let (Some(scroller), Some(top)) = (scroller, scroll) {
             doc.scroll_to(scroller, 0.0, top, ScrollBehavior::Instant);
+        }
+        if let (Some(scroller), Some((key, below))) = (scroller, keep_top) {
+            hold(&mut doc, &regions, scroller, &key, below);
         }
         if let Some(scroller) = scroller
             && reveal
