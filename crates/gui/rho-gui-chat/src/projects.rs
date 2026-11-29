@@ -79,6 +79,9 @@ pub static RETIRE_PROJECT: Spelling = Spelling {
 /// A project, by its root, and the address the window calls it by.
 type Then = Rc<dyn Fn(Frame, ThreadId, String)>;
 type Takes<T> = Rc<dyn Fn(Frame, T)>;
+/// What follows once a project being made is in its host's log, such as
+/// the idea that asked for it going to it.
+pub(crate) type Created = Takes<ThreadId>;
 
 /// The project commands, aimed at the project of the thread in view.
 pub(crate) fn commands(mailbox: Signal<Mailbox>, frame: Frame) -> Vec<Command> {
@@ -340,15 +343,15 @@ fn details(config: &ProjectConfig) -> String {
 }
 
 /// A validated project name on the host that will own it.
-#[derive(Clone)]
-struct NewProject {
-    host: EndpointId,
-    name: ProjectName,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NewProject {
+    pub(crate) host: EndpointId,
+    pub(crate) name: ProjectName,
 }
 
 /// What a project being made is called: its name alone while the window
 /// holds one host, else with the host, which the user chose.
-fn new_project_address(mailbox: &Mailbox, project: &NewProject) -> String {
+pub(crate) fn new_project_address(mailbox: &Mailbox, project: &NewProject) -> String {
     let name = project.name.as_str();
     match mailbox.hosts().len() {
         1 => name.to_owned(),
@@ -414,11 +417,20 @@ fn new_project_named(mailbox: Signal<Mailbox>, frame: Frame, input: &str) {
         Ok(name) => name,
         Err(reason) => return invalid(frame, &NEW_PROJECT, reason),
     };
-    ask_project(mailbox, frame, NewProject { host, name });
+    ask_project(mailbox, frame, NewProject { host, name }, None, None);
 }
 
-/// Asks where, how and on what the new project works, then makes it.
-fn ask_project(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject) {
+/// Asks where, how and on what the new project works, then makes it. The
+/// runtime offered first is `runtime` when the host offers it, such as an
+/// idea's `on:` line, else the host's default; `created` follows once the
+/// project is made.
+pub(crate) fn ask_project(
+    mailbox: Signal<Mailbox>,
+    frame: Frame,
+    project: NewProject,
+    runtime: Option<&str>,
+    created: Option<Created>,
+) {
     let (address, catalogue) = {
         let mail = mailbox.peek();
         (
@@ -429,7 +441,9 @@ fn ask_project(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject) {
     let Some(catalogue) = catalogue else {
         return host_away(frame);
     };
-    let Some(default) = catalogue.default_runtime().cloned() else {
+    let written = runtime.and_then(|runtime| catalogue.label(runtime).ok());
+    let description = if written.is_some() { "on:" } else { "default" };
+    let Some(default) = written.or_else(|| catalogue.default_runtime().cloned()) else {
         return frame.echo("new project: the host offers no runtime");
     };
     let named = address.clone();
@@ -441,6 +455,7 @@ fn ask_project(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject) {
             let project = project.clone();
             let catalogue = catalogue.clone();
             let default = default.clone();
+            let created = created.clone();
             let title = format!("{named} runtime:");
             ask_mode(
                 frame,
@@ -450,19 +465,20 @@ fn ask_project(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject) {
                 Rc::new(move |frame, mode| {
                     let project = project.clone();
                     let place = place.clone();
+                    let created = created.clone();
                     ask_runtime(
                         frame,
                         title.clone(),
                         catalogue.clone(),
                         default.clone(),
-                        "default",
+                        description,
                         Rc::new(move |frame, runtime| {
                             let config = ProjectConfig {
                                 place: place.clone(),
                                 mode,
                                 runtime,
                             };
-                            create(mailbox, frame, project.clone(), config)
+                            create(mailbox, frame, project.clone(), config, created.clone())
                         }),
                     )
                 }),
@@ -587,8 +603,15 @@ fn runtime_rows(
         .collect()
 }
 
-/// Asks the host to make the project, and says so once its log holds it.
-fn create(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject, config: ProjectConfig) {
+/// Asks the host to make the project, and says so once its log holds it;
+/// then `created` follows.
+fn create(
+    mailbox: Signal<Mailbox>,
+    frame: Frame,
+    project: NewProject,
+    config: ProjectConfig,
+    created: Option<Created>,
+) {
     let call = CreateProject {
         name: project.name,
         config,
@@ -614,7 +637,11 @@ fn create(mailbox: Signal<Mailbox>, frame: Frame, project: NewProject, config: P
                 mail.project_address(root)
             });
             if let Some(address) = made {
-                return frame.echo(format!("created project: {address}"));
+                frame.echo(format!("created project: {address}"));
+                if let Some(created) = created {
+                    created(frame, root);
+                }
+                return;
             }
             if moved.next().await.is_none() {
                 return;
