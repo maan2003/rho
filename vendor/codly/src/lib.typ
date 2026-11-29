@@ -429,7 +429,9 @@
       body + label,
     )
   } else {
-    // Explicit widths prevent reflow at the weak break between body and tag.
+    // Explicit widths prevent reflow inside either box. When the line
+    // wraps, a word joiner keeps the tag beside the text it names, and a
+    // zero-width space lets the code after the tag go to the next line.
     let inset-sep = __codly-inset(style.inset)
     let size-body = measure(body)
     let size-tag = measure(tag)
@@ -467,7 +469,7 @@
       baseline: style.baseline,
       tag + label,
     )
-    [#body-box#h(0pt, weak: true)#tag-box<codly-highlight>]
+    [#body-box#sym.wj#tag-box<codly-highlight>#sym.zws]
   }
 }
 
@@ -1164,43 +1166,26 @@
 #let __codly-annotation-show(
   it,
 ) = {
-  // Preserve the equation's typography and unbreakable layout for accessible text.
-  let body = text(
-    font: "New Computer Modern Math",
-    weight: 450,
-  )[#__codly-numbering(it.numbering, it.num)
-    #it.body
-    #it.label]
-  let body-size = measure(body)
-  // The brace follows code-cell bounds without contributing to their row heights.
-  // Keep the existing baseline for single lines and explicitly authored blocks.
-  // Multiline inline content needs its own box to keep every line beside the brace.
-  if (
-    (type(it.body) == content and it.body.func() == block)
-      or body-size.height <= measure(text(font: "New Computer Modern Math", weight: 450)[M]).height
-  ) {
-    let annotation = text(font: "New Computer Modern Math", weight: 450)[
-      #pdf.artifact[$lr(}, size: #it.height)$] #body
-    ]
-    return {
-      let size = measure(annotation)
-      place(top + left, dy: (it.height - size.height) / 2, annotation)
-      box(width: size.width, height: body-size.height)
-    }
-  }
-  let annotation = text(font: "New Computer Modern Math", weight: 450)[
+  // Only the brace needs a math font; the note keeps the text's own font.
+  let brace = text(font: "New Computer Modern Math", weight: 450)[
     #pdf.artifact[$lr(}, size: #it.height)$]
-    #box(
-      width: body-size.width,
-      height: body-size.height,
-      // Center on the equation's math axis rather than the final text line.
-      baseline: -body-size.height / 2 + 0.25em,
-      body,
-    )
   ]
-  let size = measure(annotation)
-  place(top + left, dy: (it.height - size.height) / 2, annotation)
-  box(width: size.width, height: body-size.height)
+  let body = [#__codly-numbering(it.numbering, it.num) #it.body #it.label]
+  // The brace follows code-cell bounds without contributing to their row
+  // heights. The note sits beside it, centered on it, whether it is a line
+  // of text or a block: inline after the brace, a block would start a new
+  // line below the brace and push the brace up a row.
+  let gap = 0.3em
+  let brace-size = measure(brace)
+  let body-size = measure(body)
+  place(top + left, dy: (it.height - brace-size.height) / 2, brace)
+  place(
+    top + left,
+    dx: brace-size.width + gap,
+    dy: (it.height - body-size.height) / 2,
+    box(width: body-size.width, body),
+  )
+  box(width: brace-size.width + gap + body-size.width, height: body-size.height)
 }
 
 // Share static captures across blocks while keeping the style lookup deferred.
