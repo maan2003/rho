@@ -169,14 +169,12 @@ pub struct Logs(HashMap<EndpointId, HostChat>);
 impl Unread {
     /// Reads every host's mail: the slow part of opening, for any thread.
     pub fn read(self) -> Logs {
-        Logs(
-            self.hosts
-                .into_iter()
-                .map(|(endpoint, head)| {
-                    (endpoint, crate::cache::read_mail(&self.db, endpoint, head))
-                })
-                .collect(),
-        )
+        let mut logs = crate::cache::chat7_read(&self.db).unwrap_or_default();
+        for (endpoint, head) in self.hosts {
+            logs.entry(endpoint)
+                .or_insert_with(|| crate::cache::read_mail(&self.db, endpoint, head));
+        }
+        Logs(logs)
     }
 }
 
