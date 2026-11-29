@@ -11,7 +11,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use blitz_dom::node::TextBrush;
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::{BaseDocument, BoundingRect, NodeId};
 use parley::{Layout, PositionedLayoutItem};
 
 /// Stands in the text of an inline root for a box laid out inline with
@@ -47,19 +47,21 @@ pub(crate) struct Root<'a> {
 
 /// Where a root is drawn.
 struct Drawn {
-    /// Where the text's layout starts, in viewport pixels.
-    top: f32,
-    left: f32,
+    /// How wide its content box is: the column's width, in a strip.
+    width: f32,
     /// Never empty.
     lines: Vec<Line>,
 }
 
-/// One drawn line of a root.
+/// One drawn line of a root, where it shows in the viewport. A root in
+/// a strip of columns has its lines in more than one column, so each
+/// line has its own place.
 #[derive(Debug)]
 pub(crate) struct Line {
-    /// In the root's layout.
     pub top: f32,
     pub bottom: f32,
+    /// Where the line's layout starts, its letters' `x` from here.
+    pub left: f32,
     /// In text order; never empty.
     pub letters: Vec<Letter>,
 }
@@ -212,10 +214,12 @@ impl<'a> Page<'a> {
         // Nearest by height, then, for blocks side by side such as a
         // quote's mark and its words, by width.
         let distance = |(root, line): (usize, usize)| {
-            let text = &self.roots[root];
-            let letters = &text.lines()[line].letters;
-            let across = (text.left(), text.left() + letters[letters.len() - 1].x);
-            (off(y, self.line_box((root, line))), off(x, across))
+            let line = &self.roots[root].lines()[line];
+            let across = (
+                line.left,
+                line.left + line.letters[line.letters.len() - 1].x,
+            );
+            (off(y, (line.top, line.bottom)), off(x, across))
         };
         let line = region
             .roots
@@ -225,14 +229,13 @@ impl<'a> Page<'a> {
                 let (a, b) = (distance(a), distance(b));
                 a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
             })?;
-        Some(self.at_x(line, x - self.roots[line.0].left()))
+        Some(self.at_x(line, x - self.roots[line.0].lines()[line.1].left))
     }
 
     /// The top and bottom of `line` of `root`, in viewport pixels.
     pub fn line_box(&self, (root, line): (usize, usize)) -> (f32, f32) {
-        let text = &self.roots[root];
-        let line = &text.lines()[line];
-        (text.top() + line.top, text.top() + line.bottom)
+        let line = &self.roots[root].lines()[line];
+        (line.top, line.bottom)
     }
 
     /// The region `at` is in.
@@ -303,13 +306,14 @@ impl<'a> Root<'a> {
         &self.drawn().lines
     }
 
-    /// Where the text's layout starts, in viewport pixels.
+    /// Where its first line is drawn, in viewport pixels.
     pub fn top(&self) -> f32 {
-        self.drawn().top
+        self.lines()[0].top
     }
 
-    pub fn left(&self) -> f32 {
-        self.drawn().left
+    /// How wide its content box is, in CSS pixels: a strip's column.
+    pub fn width(&self) -> f32 {
+        self.drawn().width
     }
 
     /// The line and letter `offset` is in: the letter that starts at or
@@ -365,22 +369,33 @@ fn inline_roots(doc: &BaseDocument, node: NodeId, found: &mut Vec<NodeId>) {
 fn drawn(doc: &BaseDocument, node: NodeId) -> Option<Drawn> {
     let element = doc.get_node(node)?;
     let text = element.element_data()?.inline_layout_data.as_ref()?;
-    let lines = lines(&text.layout, doc.viewport().scale());
+    let mut lines = lines(&text.layout, doc.viewport().scale());
     if lines.is_empty() {
         return None;
     }
-    let rect = doc.get_client_bounding_rect(node)?;
+    // Where the text's layout starts in the root's border box.
     let layout = element.final_layout();
-    let top = rect.y as f32
-        + layout.border.top
+    let top = layout.border.top
         + layout.padding.top
         + text.block_offset
         + text.content_box_subpixel_offset.y;
-    let left = rect.x as f32
-        + layout.border.left
-        + layout.padding.left
-        + text.content_box_subpixel_offset.x;
-    Some(Drawn { top, left, lines })
+    let left = layout.border.left + layout.padding.left + text.content_box_subpixel_offset.x;
+    let width = layout.content_box_width();
+    for line in &mut lines {
+        let shown = doc.get_client_rect_in(
+            node,
+            BoundingRect {
+                x: f64::from(left),
+                y: f64::from(top + line.top),
+                width: f64::from(width),
+                height: f64::from(line.bottom - line.top),
+            },
+        )?;
+        line.top = shown.y as f32;
+        line.bottom = (shown.y + shown.height) as f32;
+        line.left = shown.x as f32;
+    }
+    Some(Drawn { width, lines })
 }
 
 /// Whether `layout` draws a letter, as [`lines`] would find one: a run
@@ -421,6 +436,7 @@ fn lines(layout: &Layout<TextBrush>, scale: f32) -> Vec<Line> {
         lines.push(Line {
             top: metrics.block_min_coord / scale,
             bottom: metrics.block_max_coord / scale,
+            left: 0.0,
             letters,
         });
     }
@@ -433,14 +449,14 @@ impl Page<'static> {
     /// lines: every letter ten pixels wide, each line twenty high.
     pub fn of(regions: &[&[&[&str]]]) -> Self {
         let mut page = Page::default();
-        let mut top = 0.0;
+        let mut top: f32 = 0.0;
         for (region, roots) in regions.iter().enumerate() {
             let start = page.roots.len();
             for drawn in roots.iter() {
                 let mut text = String::new();
                 let mut lines = Vec::new();
                 for (index, line) in drawn.iter().enumerate() {
-                    let letters = line
+                    let letters: Vec<Letter> = line
                         .char_indices()
                         .enumerate()
                         .map(|(column, (offset, c))| Letter {
@@ -449,8 +465,9 @@ impl Page<'static> {
                         })
                         .collect();
                     lines.push(Line {
-                        top: index as f32 * 20.0,
-                        bottom: index as f32 * 20.0 + 20.0,
+                        top: top + index as f32 * 20.0,
+                        bottom: top + index as f32 * 20.0 + 20.0,
+                        left: 0.0,
                         letters,
                     });
                     text.push_str(line);
@@ -461,8 +478,7 @@ impl Page<'static> {
                     region,
                     text: Box::leak(text.into_boxed_str()),
                     drawn: OnceCell::from(Drawn {
-                        top,
-                        left: 0.0,
+                        width: 100.0,
                         lines,
                     }),
                     doc: None,
@@ -483,8 +499,12 @@ impl Root<'_> {
     /// Draws it at `top` and `left` instead.
     pub fn move_to(&mut self, top: f32, left: f32) {
         let drawn = self.drawn.get_mut().expect("a test root is drawn");
-        drawn.top = top;
-        drawn.left = left;
+        let (down, across) = (top - drawn.lines[0].top, left - drawn.lines[0].left);
+        for line in &mut drawn.lines {
+            line.top += down;
+            line.bottom += down;
+            line.left += across;
+        }
     }
 }
 
@@ -532,5 +552,47 @@ mod tests {
         // Every letter is inside the 60 pixels the paragraph is wide.
         let right = root.lines()[0].letters.last().unwrap().x;
         assert!(right > 0.0 && right < 60.0, "{right}");
+    }
+
+    /// A paragraph in a strip of columns 100 px wide and two 20 px lines
+    /// high, 20 px apart, the strip 250 px wide.
+    fn strip() -> Element {
+        rsx! {
+            div {
+                id: "strip",
+                style: "width: 250px; height: 40px; overflow-x: auto; overflow-y: hidden; font-size: 16px; line-height: 20px",
+                div { style: "height: 100%; width: 220px; column-width: 100px; column-gap: 20px",
+                    p { id: "p", style: "margin: 0",
+                        "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt"
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lines_in_later_columns_are_where_their_column_shows_them() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(strip),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let doc = doc.inner();
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let page = Page::read(&doc, &[("p".to_owned(), p)]);
+        let lines = page.roots[0].lines();
+        assert!(lines.len() >= 5, "{lines:?}");
+        // Two lines a column: lines 2 and 4 start the second and third.
+        let first = &lines[0];
+        for (line, column) in [(1, 0.0), (2, 1.0), (3, 1.0), (4, 2.0)] {
+            let at = &lines[line];
+            assert_eq!(at.left, first.left + column * 120.0, "line {line}");
+            let row = if line % 2 == 0 { 0.0 } else { 20.0 };
+            assert_eq!(at.top, first.top + row, "line {line}");
+        }
     }
 }
