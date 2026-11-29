@@ -75,7 +75,6 @@ pub(crate) fn unix(ms: u64) -> Timestamp {
 pub fn claims(
     host: &Host<'_>,
     marks: &Marks,
-    now: Timestamp,
     mut trace: Option<&mut Trace>,
     local_answers: impl IntoIterator<Item = MessageVersion>,
 ) -> Vec<Claim> {
@@ -186,7 +185,7 @@ pub fn claims(
         claim.context = context(host, thread);
         if let Some(wrote) = user_wrote {
             let spoke = unix(wrote.at.0);
-            claim.bonus = curve::recency_bonus(spoke, now);
+            claim.spoke = Some(spoke);
             if since.duration_since(spoke) <= curve::REPLY_BREAKTHROUGH {
                 claim.breaks_snooze_set_by = Some(spoke);
             }
@@ -573,13 +572,7 @@ mod tests {
                 name: "lab",
                 names: &names,
             };
-            let claims = claims(
-                &host,
-                &self.marks,
-                self.now.timestamp(),
-                None,
-                local_answers,
-            );
+            let claims = claims(&host, &self.marks, None, local_answers);
             rank(
                 &Sources {
                     claims: &claims,

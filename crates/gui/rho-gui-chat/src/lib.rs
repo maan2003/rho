@@ -375,8 +375,8 @@ impl System for Chat {
         }))
     }
 
-    fn claims(&self, marks: &Marks, now: jiff::Timestamp) -> Vec<Claim> {
-        self.mailbox.read().claims(marks, now)
+    fn claims(&self, marks: &Marks) -> Vec<Claim> {
+        self.mailbox.read().claims(marks)
     }
 }
 

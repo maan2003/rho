@@ -1586,7 +1586,6 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
                                 names: &rho_chat::names::ProjectNames::default(),
                             },
                             &rho_dealer::Marks::default(),
-                            jiff::Timestamp::now(),
                             None,
                             [],
                         );

@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
-use jiff::Timestamp;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{
     ContentPart, EndpointId, MessageId, ProjectConfig, ProjectId, ProjectMode, RuntimeCatalogue,
@@ -532,7 +531,7 @@ impl Mailbox {
     /// Every thread on every host that wants the user, as a claim each
     /// (`cards::claims`). A reply still in the outbox settles its thread
     /// as a logged one does.
-    pub fn claims(&self, marks: &Marks, now: Timestamp) -> Vec<Claim> {
+    pub fn claims(&self, marks: &Marks) -> Vec<Claim> {
         let hosts = self.hosts();
         let names = ProjectNames::new(
             hosts
@@ -553,7 +552,6 @@ impl Mailbox {
             claims.extend(cards::claims(
                 &host,
                 marks,
-                now,
                 None,
                 self.outbox.settlements(*endpoint),
             ));
@@ -1269,7 +1267,7 @@ mod tests {
         );
         let cards = |mailbox: &Mailbox| -> Vec<(String, String, String)> {
             mailbox
-                .claims(&Marks::default(), Timestamp::now())
+                .claims(&Marks::default())
                 .into_iter()
                 .filter(|claim| claim.address.kind() == PendingIdeaId::KIND)
                 .map(|claim| (claim.address.to_string(), claim.title, claim.context))
@@ -1495,18 +1493,17 @@ mod tests {
                 ),
             ],
         });
-        let now = jiff::Timestamp::from_second(10).unwrap();
         let marks = Marks::default();
-        let claims = mailbox.claims(&marks, now);
+        let claims = mailbox.claims(&marks);
         assert_eq!(claims.len(), 1, "{claims:?}");
         assert_eq!(claims[0].title, "Flaky clock test");
         assert_eq!(claims[0].context, "reef");
         let seen = claims[0].seen;
 
         mailbox.reply(clock, "without reading".into(), None);
-        assert_eq!(mailbox.claims(&marks, now).len(), 1, "it saw nothing");
+        assert_eq!(mailbox.claims(&marks).len(), 1, "it saw nothing");
         mailbox.reply(clock, "yes".into(), Some(seen));
-        assert_eq!(mailbox.claims(&marks, now), [], "the reply answers the ask");
+        assert_eq!(mailbox.claims(&marks), [], "the reply answers the ask");
     }
 }
 

@@ -1173,7 +1173,10 @@ impl Frame {
         };
         let rank = Rc::new(rank);
         let ranks = rank.clone();
-        let answers = move |line: &str| -> Vec<Answer> {
+        // The rows for the line last asked: the prompt asks again on every
+        // draw of the window and on every key.
+        let answered = RefCell::new(None::<(String, Vec<Answer>)>);
+        let fresh = move |line: &str| -> Vec<Answer> {
             ranks(&listed, line)
                 .into_iter()
                 .map(|pick| {
@@ -1203,6 +1206,16 @@ impl Frame {
                     }
                 })
                 .collect()
+        };
+        let answers = move |line: &str| -> Vec<Answer> {
+            if let Some((asked, answers)) = &*answered.borrow()
+                && asked == line
+            {
+                return answers.clone();
+            }
+            let answers = fresh(line);
+            *answered.borrow_mut() = Some((line.to_owned(), answers.clone()));
+            answers
         };
         self.ask(
             Prompt::new(":", answers, move |frame, line, answer| {
