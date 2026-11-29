@@ -562,8 +562,10 @@ impl CodeEditor {
         self.offset_at_text_point(cx, point)
     }
 
-    /// The primary caret's rectangle in editor coordinates
-    fn caret_rect(&mut self, cx: &mut TextContext) -> Rect {
+    /// The primary caret's rectangle in view coordinates, after scrolling: within the
+    /// editor's size when the caret is in view. Lays the text out first.
+    pub fn caret_rect(&mut self, cx: &mut TextContext) -> Rect {
+        self.prepare(cx);
         let offset = self.caret();
         let mut point = self.offset_point(cx, offset);
         if let Some(preedit) = &self.preedit {
