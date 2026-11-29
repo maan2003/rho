@@ -43,7 +43,7 @@
 
 use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrushRef, StyleRef};
-use std::{any::Any, sync::Arc};
+use std::{any::Any, sync::Arc, time::Duration};
 
 pub mod filters;
 pub use filters::Filter;
@@ -162,6 +162,40 @@ pub trait WindowRenderer: RenderContext {
     }
     fn set_size(&mut self, width: u32, height: u32);
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F);
+
+    /// What the last [`render`](Self::render) took, stage by stage; `None` from a renderer
+    /// that does not measure it.
+    fn paint_timing(&self) -> Option<PaintTiming> {
+        None
+    }
+}
+
+/// What one [`WindowRenderer::render`] took, stage by stage. The stages run one after another
+/// in this order, from when `render` was called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintTiming {
+    /// Recording the scene: the base fill and the caller's drawing.
+    pub record: Duration,
+    /// Drawing the frame's pixels where it changed.
+    pub raster: Duration,
+    /// What it took to show the frame; `None` when the frame changed nothing, so nothing was
+    /// presented.
+    pub shown: Option<ShownTiming>,
+}
+
+/// What showing one frame on the window took, stage by stage, after it was drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownTiming {
+    /// Getting a buffer to show it in, which waits while the compositor holds them all.
+    pub buffer: Duration,
+    /// Bringing the buffer up to date with the frame.
+    pub copy: Duration,
+    /// Handing the buffer to the compositor.
+    pub present: Duration,
+    /// The rectangles the frame changed, as presented.
+    pub damage_rects: u32,
+    /// The pixels in them.
+    pub damage_pixels: u64,
 }
 
 /// Abstraction for rendering a scene to an image buffer.
