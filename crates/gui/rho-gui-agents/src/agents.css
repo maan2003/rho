@@ -46,6 +46,9 @@
 .agents-step.writing .head, .agents-step.agent .head { color: var(--quiet); }
 .agents-step.notice .body, .agents-step.doing .body, .agents-step.wrote .body { color: var(--quiet); }
 .agents-step.failure .body { color: var(--failed); }
+.agents-step .visualization { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.agents-step .visualization .picture { width: 100%; height: 100%; }
+.agents-step .visualization .note { color: var(--quiet); }
 .agents-step .point { background: var(--quiet); color: var(--reading-surface); }
 .agents-step .match { background: oklch(35.0% 0.085 85); }
 .agents-row { display: flex; gap: 2ch; padding-left: 12px; border-left: 2px solid transparent; }
@@ -53,8 +56,8 @@
 .agents-row .label { color: var(--reading-text); }
 .agents-row .label.failed { color: var(--failed); }
 .agents-row .about { color: var(--quiet); }
-.agents-ask { padding: 0 0 var(--row) 12px; border-left: 2px solid var(--attention, oklch(79.5% 0.145 78)); }
-.agents-ask .line { white-space: pre-wrap; }
+.agents-ask { padding-bottom: var(--row); }
+.agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
 .agents-ask .hint { color: var(--quiet); }
 .agents-shell .out { white-space: pre-wrap; }
 .agents-shell .ran { color: var(--marked); }

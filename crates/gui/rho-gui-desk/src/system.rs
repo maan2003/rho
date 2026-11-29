@@ -27,7 +27,7 @@ use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, FocusNote, Found, Frame, Lamp, Project, ScreenProps,
+    CardHere, Command, DEAL_NEXT, DESK, Dealt, FocusNote, Found, Frame, Lamp, Project, ScreenProps,
     System, Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Taken, Verdict, Write};
@@ -84,6 +84,7 @@ pub fn make(frame: Frame, chime: fn()) -> Rc<dyn System> {
         focus_note: Signal::new(None),
     };
     provide_context(desk);
+    frame.publish(Dealt(desk.hand));
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
     spawn(desk.rank());
@@ -219,19 +220,34 @@ impl Desk {
     }
 
     /// The card the screen in view is, when it is a thread or a note: a
-    /// verdict lands on it and a pull passes over it.
-    fn in_view(&self) -> Option<Address> {
+    /// verdict on it puts the screen away.
+    fn own_card(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Itself | CardHere::Reminder => self.frame.here(),
             CardHere::Inspected | CardHere::None => None,
         }
     }
 
-    /// The thread in view, waiting or not; never a note.
+    /// The card the reader is on: the screen in view's own, or the waiting
+    /// card a screen that looks into one (a transcript, its terminal) was
+    /// opened from. A verdict lands on it and a pull passes over it.
+    fn in_view(&self) -> Option<Address> {
+        match self.frame.card_here() {
+            CardHere::Inspected => self
+                .frame
+                .inspected()
+                .filter(|address| self.card(address).is_some()),
+            CardHere::Itself | CardHere::Reminder | CardHere::None => self.own_card(),
+        }
+    }
+
+    /// The thread the reader is on, waiting or not, or the waiting one a
+    /// screen looks into; never a note.
     fn thread_here(&self) -> Option<Address> {
-        (self.frame.card_here() == CardHere::Itself)
-            .then(|| self.frame.here())
-            .flatten()
+        match self.frame.card_here() {
+            CardHere::Itself | CardHere::Inspected => self.in_view(),
+            CardHere::Reminder | CardHere::None => None,
+        }
     }
 
     fn card(&self, address: &Address) -> Option<Card> {
@@ -403,7 +419,7 @@ impl Desk {
     /// Says `said`, and when the screen in view is the card at `address`,
     /// deals the next; the last card put away says the deal is empty too.
     fn put_away(self, address: &Address, said: String) {
-        if self.in_view().as_ref() != Some(address) {
+        if self.own_card().as_ref() != Some(address) {
             return self.frame.echo(said);
         }
         match rank_now(self.frame).top(Some(address)) {
@@ -631,6 +647,7 @@ impl System for DeskSystem {
                 address: chart.address(),
                 title: chart.title(),
                 description: "usage".to_owned(),
+                thread: None,
                 recency: 0,
                 also: vec![format!("usage {}", chart.title())],
             })

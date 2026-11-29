@@ -29,6 +29,11 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
   "system-fonts",
   "vello-cpu-softbuffer",
   "vello-gpu",
+  # Text as heavy as rho's GPUI window drew it: macOS font smoothing on Apple
+  # targets (the feature does nothing elsewhere, and wins over the other
+  # there), GPUI's linear-light blending on the rest.
+  "apple-font-embolden",
+  "linear-light-text",
 ] }
 dirs.workspace = true
 futures.workspace = true

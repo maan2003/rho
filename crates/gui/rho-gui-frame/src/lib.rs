@@ -40,10 +40,12 @@
 mod command;
 mod devices;
 mod frame;
+mod gccp;
 mod hosts;
 pub mod keys;
 mod pairing;
 mod place;
+mod places;
 mod prompt;
 mod ranking;
 mod screen;
@@ -53,15 +55,18 @@ mod view;
 
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS, Start, use_frame, use_frame_root,
+    DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,
 };
 pub use keys::{Keyed, Mode};
-pub use prompt::{Answer, Prompt};
+pub use prompt::{Answer, Prompt, Shape};
 pub use ranking::rank_spellings;
 pub use rho_agent_hosts::HostId;
 pub use rho_dealer::Address;
+pub use rho_places::{TextHit, TextIndex, TextKind, TextSearch, TextTarget};
 pub use screen::{Behaviour, CardHere, Here, ScreenProps, use_here, use_screen};
-pub use system::{Found, Make, Project, System};
+pub use system::{
+    Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
+};
 pub use theme::Theme;
 pub use view::{CSS, FrameView, Insets};
 
@@ -70,6 +75,12 @@ pub use view::{CSS, FrameView, Insets};
 /// bar shows it as `●`.
 #[derive(Clone, Copy)]
 pub struct Lamp(pub dioxus_native::prelude::Signal<bool>);
+
+/// The hand as last ranked: every card that waits, the one dealt next
+/// first. The system that deals publishes it; a screen reads its own
+/// card there, such as a thread's `approve push` marker.
+#[derive(Clone, Copy)]
+pub struct Dealt(pub dioxus_native::prelude::Signal<rho_dealer::Hand>);
 
 /// What the deal answers to while it is narrowed, such as `focus tide` or
 /// `quiet 45m`; `None` while every card counts. The system that deals

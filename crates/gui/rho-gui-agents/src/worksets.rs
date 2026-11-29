@@ -22,12 +22,19 @@ pub fn address() -> Address {
 
 pub static OPEN_WORKSETS: Spelling = Spelling {
     name: "open worksets",
-    aliases: &[("worksets", 9), ("agents", 8), ("list agents", 7), ("work", 4)],
+    aliases: &[
+        ("worksets", 9),
+        ("agents", 8),
+        ("list agents", 7),
+        ("work", 4),
+    ],
     argument: None,
 };
 
 pub fn commands() -> Vec<Command> {
-    vec![Command::new(&OPEN_WORKSETS, |frame, _, _| frame.open(address()))]
+    vec![Command::new(&OPEN_WORKSETS, |frame, _, _| {
+        frame.open(address())
+    })]
 }
 
 /// One workset as the list shows it.
@@ -81,7 +88,11 @@ fn rows(names: &Names) -> Vec<Row> {
 #[allow(non_snake_case)]
 pub fn WorksetsScreen(_: ScreenProps) -> Element {
     let frame = use_frame();
-    let model = use_hook(|| frame.published::<Model>().expect("the agents model is published"));
+    let model = use_hook(|| {
+        frame
+            .published::<Model>()
+            .expect("the agents model is published")
+    });
     let rows = use_memo(move || {
         let map = model.map.read();
         let mail = crate::mailbox(frame);
@@ -106,7 +117,9 @@ pub fn WorksetsScreen(_: ScreenProps) -> Element {
                 scroller.reveal(&format!("ws-{at}"));
                 return Keyed::Handled;
             }
-            if matches!(key.key(), Key::Named(NamedKey::Enter)) || key.key() == Key::Character("l".into()) {
+            if matches!(key.key(), Key::Named(NamedKey::Enter))
+                || key.key() == Key::Character("l".into())
+            {
                 let rows = rows.peek();
                 if let Some(row) = rows.get(cursor().min(count.saturating_sub(1)))
                     && let Some(workset) = model.map.peek().agent_workset(row.lead)

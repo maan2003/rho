@@ -21,11 +21,29 @@ use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
 use render::BlitzDomPainter;
 
-const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
+/// How glyph outlines are adjusted before filling, to imitate a platform's
+/// text rendering (see `text::GlyphInk`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextRendering {
+    /// The outlines as they are, vertically hinted.
+    Outline,
+    /// macOS font smoothing.
+    AppleSmoothing,
+    /// GPUI's text on Linux: coverage corrected and blended in linear light.
+    LinearLight,
+}
+
+const TEXT_RENDERING: TextRendering = if cfg!(any(
     feature = "font-embolden",
     all(feature = "apple-font-embolden", target_os = "macos"),
     all(feature = "apple-font-embolden", target_os = "ios"),
-));
+)) {
+    TextRendering::AppleSmoothing
+} else if cfg!(feature = "linear-light-text") {
+    TextRendering::LinearLight
+} else {
+    TextRendering::Outline
+};
 
 /// The default color for text selection highlights
 const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);

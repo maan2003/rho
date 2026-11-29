@@ -59,15 +59,6 @@ impl Step {
                 }
         )
     }
-
-    /// Everything it says, for search.
-    pub fn text(&self) -> String {
-        match (self.head.is_empty(), self.body.is_empty()) {
-            (false, false) => format!("{}\n{}", self.head, self.body),
-            (false, true) => self.head.clone(),
-            _ => self.body.clone(),
-        }
-    }
 }
 
 /// What the steps need from the directory and the mail.
@@ -179,7 +170,11 @@ fn step(block: usize, value: &UiBlock, now_ms: u64, captions: &impl Captions) ->
 /// runtime timed (`args 1s response 2s`, the running one counting up),
 /// else its whole run.
 fn took(tool: &UiTool, now_ms: u64) -> String {
-    let running = |since: u64| steps::format_running_duration(since, now_ms).trim().to_owned();
+    let running = |since: u64| {
+        steps::format_running_duration(since, now_ms)
+            .trim()
+            .to_owned()
+    };
     let Some(first) = tool.timing.first_block_at else {
         return match (tool.status, tool.started_at) {
             (UiToolStatus::Running, Some(at)) => running(at.0),
@@ -192,7 +187,11 @@ fn took(tool: &UiTool, now_ms: u64) -> String {
     let timing = tool.timing;
     let phases = [
         ("args", Some(first), timing.arguments_finished_at),
-        ("response", timing.arguments_finished_at, timing.response_finished_at),
+        (
+            "response",
+            timing.arguments_finished_at,
+            timing.response_finished_at,
+        ),
         ("wait", timing.response_finished_at, timing.boundary_at),
         ("handoff", timing.boundary_at, timing.handed_off_at),
     ];
@@ -205,7 +204,11 @@ fn took(tool: &UiTool, now_ms: u64) -> String {
                 steps::format_tool_duration(Duration::from_millis(end.0.saturating_sub(start.0)))
             )),
             None if timing.handed_off_at.is_none() && tool.status == UiToolStatus::Running => {
-                words.push(format!("{label} {}", running(start.0)).trim_end().to_owned());
+                words.push(
+                    format!("{label} {}", running(start.0))
+                        .trim_end()
+                        .to_owned(),
+                );
                 break;
             }
             None => {}
@@ -224,17 +227,19 @@ pub fn at_block(steps: &[Step], block: usize) -> Option<usize> {
 }
 
 /// The next (or, `back`, the previous) step from `from` that `wanted`.
-pub fn seek(steps: &[Step], from: usize, back: bool, wanted: impl Fn(&Step) -> bool) -> Option<usize> {
+pub fn seek(
+    steps: &[Step],
+    from: usize,
+    back: bool,
+    wanted: impl Fn(&Step) -> bool,
+) -> Option<usize> {
     if back {
-        (0..from.min(steps.len())).rev().find(|at| wanted(&steps[*at]))
+        (0..from.min(steps.len()))
+            .rev()
+            .find(|at| wanted(&steps[*at]))
     } else {
         (from + 1..steps.len()).find(|at| wanted(&steps[*at]))
     }
-}
-
-/// Whether `step` holds `query`, ignoring case.
-pub fn finds(step: &Step, query: &str) -> bool {
-    !query.is_empty() && step.text().to_lowercase().contains(&query.to_lowercase())
 }
 
 #[cfg(test)]
@@ -315,7 +320,10 @@ mod tests {
         assert_eq!(shown[0].body, long, "nothing is shortened");
         assert_eq!(shown[1].body, "Looking.");
         assert_eq!(shown[2].body, "wrote to you: \"done\"");
-        assert_eq!(shown[3].body, "wrote a message", "a write mail does not know");
+        assert_eq!(
+            shown[3].body, "wrote a message",
+            "a write mail does not know"
+        );
         assert_eq!(at_block(&shown, 2), Some(1), "lands on the next step");
         assert_eq!(at_block(&shown, 0), Some(0));
         assert_eq!(at_block(&shown, 99), Some(3), "past the end, the last");
@@ -365,11 +373,42 @@ mod tests {
         assert_eq!(errors, [false, true, false, true, false]);
         assert_eq!(seek(&shown, 0, false, Step::is_error), Some(1));
         assert_eq!(seek(&shown, 1, false, Step::is_error), Some(3));
-        assert_eq!(seek(&shown, 3, false, Step::is_error), None, "none after the last");
+        assert_eq!(
+            seek(&shown, 3, false, Step::is_error),
+            None,
+            "none after the last"
+        );
         assert_eq!(seek(&shown, 3, true, Step::is_error), Some(1));
         assert_eq!(seek(&shown, 1, true, Step::is_error), None);
-        assert!(finds(&shown[0], "FAILED: CLOCK"), "search reads the output, any case");
-        assert!(!finds(&shown[2], "clock"));
-        assert!(!finds(&shown[2], ""), "nothing typed finds nothing");
+    }
+
+    /// A call the runtime timed reads in its phases, not its whole run;
+    /// one still running counts up its open phase from that phase's start.
+    #[test]
+    fn a_timed_call_reads_in_phases() {
+        let mut done = tool(UiToolStatus::Success, 0, Some(999_999));
+        done.timing = rho_agent_types::ExecTiming {
+            first_block_at: Some(UnixMs(100)),
+            arguments_finished_at: Some(UnixMs(2_100)),
+            response_finished_at: Some(UnixMs(2_600)),
+            boundary_at: Some(UnixMs(5_600)),
+            handed_off_at: Some(UnixMs(5_620)),
+        };
+        assert_eq!(
+            took(&done, 999_999),
+            "args 2s response 500ms wait 3s handoff 20ms"
+        );
+        let mut running = tool(UiToolStatus::Running, 0, None);
+        running.timing = rho_agent_types::ExecTiming {
+            first_block_at: Some(UnixMs(1_000)),
+            arguments_finished_at: Some(UnixMs(3_000)),
+            ..Default::default()
+        };
+        assert_eq!(took(&running, 8_000), "args 2s response 5s");
+        assert_eq!(
+            took(&running, 3_400),
+            "args 2s response",
+            "under a second, no count yet"
+        );
     }
 }

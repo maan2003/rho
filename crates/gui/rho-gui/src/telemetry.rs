@@ -421,6 +421,7 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
 }
 
 /// Its commands' spellings, ranked with every other system's.
+#[cfg(test)]
 pub static SPELLINGS: &[&Spelling] = &[&UPLOAD_PERFORMANCE_REPORT];
 
 static UPLOAD_PERFORMANCE_REPORT: Spelling = Spelling {

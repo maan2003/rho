@@ -18,7 +18,7 @@ use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
-use crate::text::{DrawTextContext, TextPaintOptions};
+use crate::text::{Backdrop, DrawTextContext, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
@@ -435,6 +435,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     TextPaintOptions {
                         scale: self.scale,
                         brush_override: Some(Color::BLACK),
+                        backdrop: Backdrop::Ancestors,
                     },
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
@@ -1103,6 +1104,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    backdrop: Backdrop::Ancestors,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1140,6 +1142,7 @@ impl ElementCx<'_, '_> {
                         TextPaintOptions {
                             scale: self.scale,
                             brush_override: Some(color),
+                            backdrop: Backdrop::Over(highlight.background),
                         },
                         self.node.id,
                         &mut draw_text_context,
@@ -1215,6 +1218,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    backdrop: Backdrop::Ancestors,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1274,6 +1278,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    backdrop: Backdrop::Ancestors,
                 },
                 self.node.id,
                 &mut draw_text_context,

@@ -4,9 +4,9 @@
 //! since their last good step; the sheet holds the brief once, then every
 //! step in order, nothing shortened, laid out as rho-gui's transcript was.
 //!
-//! The cursor is on one step; with none chosen it follows the newest.
-//! `j`/`k`, `g`/`G`, `ctrl-d`/`ctrl-u` move it, `]e`/`[e` go to the next
-//! or previous error, `/` searches and `n`/`N` find again. A transcript
+//! The point reads the text with Helix's keys as rho-gui's transcript
+//! buffer did ([`rho_gui_reading`]); on the newest step it follows what
+//! comes next. `]e`/`[e` go to the next or previous error. A transcript
 //! opened at a message lands on the step that wrote it, else on the last
 //! error when the work is in trouble, else on the newest step.
 
@@ -15,23 +15,24 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::*;
-use rho_agent_types::{Activity, ChatSeq, MessageId, Rewind};
+use rho_agent_hosts::hosts::HostStatus;
+use rho_agent_types::{Activity, AgentId, ChatSeq, MessageId, Rewind};
 use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_agents_client::state::{UiBlock, UiToolStatus};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::steps;
 use rho_agents_client::work_name::transcript_heading;
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, Prompt, ScreenProps, Target,
-    use_frame, use_screen,
+    Behaviour, CardHere, Command, Frame, HostView, Keyed, Mode, ScreenProps, Target, use_frame,
+    use_screen,
 };
-use rho_agent_hosts::hosts::HostStatus;
+use rho_gui_reading::{Reader, use_reader};
 
 use crate::lines::{self, Captions, Kind, Step};
 use crate::model::Model;
 use crate::naming::Names;
-use crate::screen::{Move, Scroller};
 use crate::steer::{self, Ask, REWIND_AGENT_TO_HERE};
+use crate::visualization::{self, Piece, Visualization};
 
 /// How the heading's marker reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ struct Shown {
     /// Where a transcript opened at a message lands: the step, or `None`
     /// once the host has read the log again and it holds no such step.
     landing: Option<Option<usize>>,
+    /// Whose host the pictures in what is said come from.
+    lead: Option<AgentId>,
 }
 
 /// The words the steps need from the directory and the mail.
@@ -101,6 +104,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
             trouble: false,
             waiting: Some(waiting.to_owned()),
             landing: None,
+            lead: None,
         };
     };
     let runtime = map.agent_spec(lead).map(|spec| spec.runtime_label());
@@ -173,7 +177,9 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         }
     });
     let waiting = match view {
-        None => Some(away(names, hosts, lead).unwrap_or_else(|| "loading the transcript…".to_owned())),
+        None => {
+            Some(away(names, hosts, lead).unwrap_or_else(|| "loading the transcript…".to_owned()))
+        }
         Some(_) if steps.is_empty() => Some("nothing has run yet".to_owned()),
         Some(_) => None,
     };
@@ -187,6 +193,7 @@ fn shown(model: Model, names: &Names, hosts: &[HostView], scope: Scope, now_ms: 
         trouble,
         waiting,
         landing,
+        lead: Some(lead),
     }
 }
 
@@ -197,20 +204,54 @@ fn away(names: &Names, hosts: &[HostView], lead: rho_agent_types::AgentId) -> Op
     (view.status != HostStatus::Online).then(|| format!("{} away", view.name))
 }
 
-/// Moves the cursor to a step and keeps it in view; `None` follows the
-/// newest.
-fn go(mut cursor: Signal<Option<usize>>, scroller: Scroller, at: Option<usize>) {
-    cursor.set(at);
-    match at {
-        Some(at) => scroller.reveal(&format!("step-{at}")),
-        None => scroller.to_end(),
+/// The reader's region of a step: its block in the merged view, which
+/// stays as steps come after it.
+fn region(step: &Step) -> String {
+    step.block.to_string()
+}
+
+/// The step the point is in.
+fn at_point(reader: Reader, steps: &[Step]) -> Option<usize> {
+    let key = reader.point()?;
+    steps.iter().position(|step| region(step) == key)
+}
+
+/// Puts the point at the start of a step.
+fn go(reader: Reader, steps: &[Step], at: usize) {
+    if let Some(step) = steps.get(at) {
+        reader.to(region(step));
     }
+}
+
+/// Puts the point at the start of a step once it is laid out on the
+/// page: a landing comes before the steps are, so it tries again for a
+/// moment until the point is there.
+fn land(frame: Frame, reader: Reader, steps: &[Step], at: usize) {
+    let Some(key) = steps.get(at).map(region) else {
+        return;
+    };
+    spawn(async move {
+        for _ in 0..40 {
+            reader.to(key.clone());
+            let _ = frame
+                .runtime()
+                .spawn(async { tokio::time::sleep(Duration::from_millis(50)).await })
+                .await;
+            if reader.point().as_ref() == Some(&key) {
+                return;
+            }
+        }
+    });
 }
 
 #[allow(non_snake_case)]
 pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     let frame = use_frame();
-    let model = use_hook(|| frame.published::<Model>().expect("the agents model is published"));
+    let model = use_hook(|| {
+        frame
+            .published::<Model>()
+            .expect("the agents model is published")
+    });
     let scope = use_hook(|| Scope::from_address(&address));
     let Some(scope) = scope else {
         return rsx! { div { class: "gone", "nothing is at {address}" } };
@@ -227,13 +268,20 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             map: &map,
             mail: mail.as_deref(),
         };
-        shown(model, &names, &frame.hosts(), scope, rho_agents_client::now_ms())
+        shown(
+            model,
+            &names,
+            &frame.hosts(),
+            scope,
+            rho_agents_client::now_ms(),
+        )
     });
-    let cursor = use_signal(|| None::<usize>);
-    let query = use_signal(String::new);
+    let reader = use_reader(None);
     let bracket = use_signal(|| None::<char>);
     let mut landed = use_signal(|| false);
-    let scroller = Scroller::use_new();
+    // The newest step's region, while the point is on it: the point
+    // follows what comes after.
+    let mut newest = use_signal(|| None::<String>);
 
     // A running call's time counts up while the screen is in view.
     let here = use_screen(move || {
@@ -242,10 +290,10 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 if mode != Mode::Normal {
                     return Keyed::Passed;
                 }
-                keys(frame, key, shown, cursor, query, bracket, scroller)
+                keys(frame, key, shown, reader, bracket)
             })
             .card(|| CardHere::Inspected)
-            .commands(move || here_commands(frame, model, scope, shown, cursor))
+            .commands(move || here_commands(frame, model, scope, shown, reader))
     });
     use_hook(move || {
         spawn(async move {
@@ -265,11 +313,12 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     // soon as its step is read.
     use_effect(move || {
         let shown = shown.read();
+        let steps = &shown.steps;
         match shown.landing {
             Some(Some(at)) => {
                 model.landed(scope);
                 landed.set(true);
-                go(cursor, scroller, Some(at));
+                land(frame, reader, steps, at);
                 return;
             }
             Some(None) => {
@@ -278,26 +327,26 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
             None => {}
         }
-        if shown.steps.is_empty() {
+        let Some(last) = steps.last().map(region) else {
             return;
-        }
+        };
         if !*landed.peek() {
             landed.set(true);
             let error = shown
                 .trouble
-                .then(|| shown.steps.iter().rposition(Step::is_error))
+                .then(|| steps.iter().rposition(Step::is_error))
                 .flatten();
-            go(cursor, scroller, error);
-        } else if cursor.peek().is_none() {
-            scroller.to_end();
+            land(frame, reader, steps, error.unwrap_or(steps.len() - 1));
+        } else if newest.peek().as_ref() != Some(&last)
+            && newest.peek().is_some()
+            && reader.point() == *newest.peek()
+        {
+            reader.to(last.clone());
         }
+        newest.set(Some(last));
     });
 
     let shown = shown.read().clone();
-    let count = shown.steps.len();
-    let at = cursor().map(|at| at.min(count.saturating_sub(1)));
-    let current = at.or(count.checked_sub(1));
-    let needle = query();
     rsx! {
         div { class: "agents-page",
             div { class: "agents-title",
@@ -317,7 +366,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                 }
             }
             div { class: "agents-scroll",
-                onmounted: move |event| scroller.mounted(event.data()),
+                onmounted: move |event| reader.scroller(event.data()),
                 div { class: "agents-column",
                     if let Some(brief) = &shown.brief {
                         div { class: "agents-brief",
@@ -331,12 +380,10 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
                     for (index, step) in shown.steps.iter().enumerate() {
                         StepView {
                             key: "{step.block}",
-                            index,
                             step: step.clone(),
                             after: index.checked_sub(1).map(|before| shown.steps[before].kind.clone()),
-                            current: Some(index) == current,
-                            found: lines::finds(step, &needle),
-                            scroller,
+                            reader: Reading(reader),
+                            lead: shown.lead,
                         }
                     }
                 }
@@ -345,15 +392,19 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     }
 }
 
+/// The reader, as a step's prop: one per screen, so every step's is the
+/// same.
+#[derive(Clone, Copy)]
+struct Reading(Reader);
+
+impl PartialEq for Reading {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[component]
-fn StepView(
-    index: usize,
-    step: Step,
-    after: Option<Kind>,
-    current: bool,
-    found: bool,
-    scroller: Scroller,
-) -> Element {
+fn StepView(step: Step, after: Option<Kind>, reader: Reading, lead: Option<AgentId>) -> Element {
     let kind = match &step.kind {
         Kind::You => "you",
         Kind::Mail => "mail",
@@ -379,24 +430,7 @@ fn StepView(
     if turn {
         class.push_str(" turn");
     }
-    if found {
-        class.push_str(" found");
-    }
-    // The point sits on the step's first letter, as a block.
-    let (head, body) = (step.head.clone(), step.body.clone());
-    let (point, head, body) = match (current, head.is_empty()) {
-        (false, _) => (String::new(), head, body),
-        (true, false) => {
-            let (first, rest) = split_first(&head);
-            (first, rest, body)
-        }
-        (true, true) => {
-            let (first, rest) = split_first(&body);
-            (first, head, rest)
-        }
-    };
-    let on_head = current && !step.head.is_empty();
-    let on_body = current && step.head.is_empty();
+    let head = step.head.clone();
     let head_view = match &step.kind {
         Kind::Mail => {
             let (who, when) = match head.rsplit_once(" · ") {
@@ -404,7 +438,7 @@ fn StepView(
                 None => (head.clone(), String::new()),
             };
             rsx! {
-                span { class: "who", if on_head { span { class: "point", "{point}" } } "{who}" }
+                span { class: "who", "{who}" }
                 span { class: "when", "{when}" }
             }
         }
@@ -418,7 +452,7 @@ fn StepView(
             };
             let label = rho_agents_client::steps::tool_status_label(*status);
             rsx! {
-                span { class: "ran", if on_head { span { class: "point", "{point}" } } "{head}" }
+                span { class: "ran", "{head}" }
                 span { class: "sep", " · " }
                 span { class: status_class, "{label}" }
                 if !took.is_empty() {
@@ -426,56 +460,53 @@ fn StepView(
                 }
             }
         }
-        _ => rsx! { if on_head { span { class: "point", "{point}" } } "{head}" },
+        _ => rsx! { "{head}" },
     };
+    let key = region(&step);
     rsx! {
         div { class,
-            onmounted: move |event| scroller.item(format!("step-{index}"), event.data()),
+            onmounted: move |event| reader.0.region(key.clone(), event.data()),
             if !step.head.is_empty() {
                 div { class: "head", {head_view} }
             }
-            if !step.body.is_empty() {
-                div { class: if found { "body match" } else { "body" },
-                    if on_body { span { class: "point", "{point}" } }
-                    "{body}"
+            if step.kind == Kind::Said {
+                for piece in visualization::pieces(&step.body) {
+                    match (piece, lead) {
+                        (Piece::Visualization { id, rows }, Some(agent)) => rsx! {
+                            Visualization { key: "{id}", agent, id, rows }
+                        },
+                        (Piece::Visualization { .. }, None) => rsx! {},
+                        (Piece::Text(text), _) => rsx! { div { class: "body", "{text}" } },
+                    }
                 }
+            } else if !step.body.is_empty() {
+                div { class: "body", "{step.body}" }
             }
         }
     }
 }
 
-/// The first letter of `text` and the rest, for the point's block.
-fn split_first(text: &str) -> (String, String) {
-    let mut chars = text.chars();
-    let first = chars.next().map(String::from).unwrap_or_default();
-    (first, chars.as_str().to_owned())
-}
-
-/// The screen's keys in `NOR`.
-#[allow(clippy::too_many_arguments)]
+/// The screen's keys in `NOR`: `]e` and `[e` go between the errors, and
+/// the reader takes the rest, as rho-gui's transcript buffer did.
 fn keys(
     frame: Frame,
     key: &KeyboardData,
     shown: Memo<Shown>,
-    cursor: Signal<Option<usize>>,
-    query: Signal<String>,
+    reader: Reader,
     mut bracket: Signal<Option<char>>,
-    scroller: Scroller,
 ) -> Keyed {
-    let steps = shown.peek().steps.clone();
-    let count = steps.len();
-    let from = cursor.peek().unwrap_or(count.saturating_sub(1)).min(count.saturating_sub(1));
     let typed = match key.key() {
         Key::Character(c) if !key.modifiers().ctrl() && !key.modifiers().alt() => Some(c),
         _ => None,
     };
-    // `]e` and `[e`.
     if let Some(open) = bracket.take() {
         if typed.as_deref() == Some("e") {
+            let steps = &shown.peek().steps;
+            let from = at_point(reader, steps).unwrap_or(steps.len().saturating_sub(1));
             let back = open == '[';
             let errors = steps.iter().filter(|step| step.is_error()).count();
-            match lines::seek(&steps, from, back, Step::is_error) {
-                Some(at) => go(cursor, scroller, Some(at)),
+            match lines::seek(steps, from, back, Step::is_error) {
+                Some(at) => go(reader, steps, at),
                 None => frame.echo(match (errors, back) {
                     (0, _) => "no errors",
                     (_, false) => "last error",
@@ -486,83 +517,24 @@ fn keys(
         return Keyed::Handled;
     }
     match typed.as_deref() {
-        Some("]") => {
-            bracket.set(Some(']'));
-            return Keyed::Handled;
+        Some(open @ ("]" | "[")) => {
+            bracket.set(open.chars().next());
+            Keyed::Handled
         }
-        Some("[") => {
-            bracket.set(Some('['));
-            return Keyed::Handled;
-        }
-        Some("/") => {
-            frame.ask(Prompt::new("search:", |_| Vec::new(), move |frame, line, _| {
-                let mut query = query;
-                let line = line.trim().to_owned();
-                query.set(line.clone());
-                find(frame, shown, cursor, scroller, &line, false);
-            }));
-            return Keyed::Handled;
-        }
-        Some(found @ ("n" | "N")) => {
-            let line = query.peek().clone();
-            if line.is_empty() {
-                frame.echo("no search yet: / searches");
-            } else {
-                find(frame, shown, cursor, scroller, &line, found == "N");
-            }
-            return Keyed::Handled;
-        }
-        _ => {}
-    }
-    if let Some(step) = Move::of(key, 10) {
-        if let Some(at) = step.apply(from, count) {
-            // On the newest step the cursor follows what comes next.
-            go(cursor, scroller, (at + 1 < count).then_some(at));
-        }
-        return Keyed::Handled;
-    }
-    Keyed::Passed
-}
-
-/// The next (or previous) step from the cursor that holds `query`.
-fn find(
-    frame: Frame,
-    shown: Memo<Shown>,
-    cursor: Signal<Option<usize>>,
-    scroller: Scroller,
-    query: &str,
-    back: bool,
-) {
-    let steps = &shown.peek().steps;
-    let count = steps.len();
-    let from = cursor.peek().unwrap_or(count.saturating_sub(1));
-    let hit = |step: &Step| lines::finds(step, query);
-    // Round the end, as Helix does.
-    let found = lines::seek(steps, from, back, hit).or_else(|| match back {
-        true => (0..count).rev().find(|at| hit(&steps[*at])),
-        false => (0..count).find(|at| hit(&steps[*at])),
-    });
-    match found {
-        Some(at) => go(cursor, scroller, Some(at)),
-        None => frame.echo(format!("not found: {query}")),
+        _ => reader.key(key),
     }
 }
 
-/// `rewind agent to here`, on the step under the cursor.
+/// `rewind agent to here`, on the step the point is in.
 fn here_commands(
     frame: Frame,
     model: Model,
     scope: Scope,
     shown: Memo<Shown>,
-    cursor: Signal<Option<usize>>,
+    reader: Reader,
 ) -> Vec<Command> {
     let shown = shown.peek();
-    let count = shown.steps.len();
-    let Some(step) = cursor
-        .peek()
-        .or(count.checked_sub(1))
-        .and_then(|at| shown.steps.get(at.min(count.saturating_sub(1))))
-    else {
+    let Some(step) = at_point(reader, &shown.steps).and_then(|at| shown.steps.get(at)) else {
         return Vec::new();
     };
     let Some((agent, wpos)) = model.agents.peek().transcripts.told_at(&scope, step.block) else {
@@ -571,8 +543,9 @@ fn here_commands(
     let label = steer::label(frame, model, agent);
     vec![
         Command::new(&REWIND_AGENT_TO_HERE, move |frame, _, _| {
-            let rewind: steer::Then =
-                Rc::new(move |frame, agent| steer::rewind(frame, model, agent, Rewind::After(wpos)));
+            let rewind: steer::Then = Rc::new(move |frame, agent| {
+                steer::rewind(frame, model, agent, Rewind::After(wpos))
+            });
             steer::choose(
                 frame,
                 model,
