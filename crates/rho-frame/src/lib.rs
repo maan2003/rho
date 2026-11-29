@@ -38,18 +38,15 @@ mod gccp;
 pub mod hosts;
 pub mod keys;
 pub mod link;
-mod matching;
 pub mod minibuffer;
 pub mod own;
 mod phone;
 mod place;
-mod places;
 pub mod prefix;
 mod recent;
 mod search;
 pub mod surface;
 pub mod system;
-mod text_search;
 pub mod thread;
 mod waiting;
 pub use command::{Command, Spelling};
@@ -63,11 +60,12 @@ pub use phone::{Layout, phone_editor_tap};
 pub use prefix::Row;
 pub use rho_agent_types::EndpointId;
 pub use rho_dealer::{Address, Addressed, Marks, when};
+pub use rho_places::{TextHit, TextIndex, TextKind, TextSearch, TextTarget};
+use rho_places::{matching, places, text_search};
 pub use surface::{AnySurface, CardHere, Mode, PhoneTool, Subject, Surface};
 pub use system::{
     AnySystem, Found, FoundText, FoundThread, Opening, Project, SearchPoint, System, TextPresenter,
 };
-pub use text_search::{TextHit, TextIndex, TextKind, TextSearch, TextTarget};
 
 /// How the window's own commands are spelled: those about the window, the
 /// deal, this device and its hosts. Each system exports its own, so the

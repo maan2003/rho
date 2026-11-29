@@ -5,7 +5,7 @@
 
 use dioxus_native::prelude::*;
 use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
-use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, NEW_THREAD, ScreenProps, Via, use_screen};
+use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_screen};
 
 use crate::system::Desk;
 
@@ -104,7 +104,7 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
             match frame
                 .commands()
                 .into_iter()
-                .find(|command| command.spelling.name == NEW_THREAD.name)
+                .find(|command| command.spelling.name == WRITE_IDEA.name)
             {
                 Some(command) => (command.run)(frame, Via::Keys, None),
                 None => frame.echo("no system here starts a thread"),

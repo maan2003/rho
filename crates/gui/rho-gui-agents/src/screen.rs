@@ -116,12 +116,16 @@ impl Scroller {
             return;
         };
         spawn(async move {
-            let (Ok(size), Ok(offset)) = (view.get_scroll_size().await, view.get_scroll_offset().await)
+            let (Ok(size), Ok(offset)) =
+                (view.get_scroll_size().await, view.get_scroll_offset().await)
             else {
                 return;
             };
             let _ = view
-                .scroll(PixelsVector2D::new(offset.x, size.height), ScrollBehavior::Instant)
+                .scroll(
+                    PixelsVector2D::new(offset.x, size.height),
+                    ScrollBehavior::Instant,
+                )
                 .await;
         });
     }

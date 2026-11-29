@@ -152,6 +152,7 @@ pub(crate) fn answers(frame: Frame, line: &str) -> Vec<Answer> {
             word: status_words(&host.status),
             keys: String::new(),
             key: host.name,
+            ..Default::default()
         })
         .collect()
 }
@@ -185,6 +186,7 @@ fn pick(frame: Frame, host: &HostView) {
 
 /// The window's shell, for the clipboard.
 pub(crate) type Shell = Arc<dyn ShellProvider>;
+
 /// Runs `then` on the one host attached, or on the one the user names.
 pub(crate) fn choose_host(frame: Frame, command: &'static str, then: fn(Frame, HostView)) {
     match frame.hosts().as_slice() {
