@@ -378,6 +378,11 @@ impl Reader {
         self.queue(Act::Top);
     }
 
+    /// `>`: quotes the lines the selection touches, or the point's line.
+    pub fn quote(&self) {
+        self.queue(Act::Quote);
+    }
+
     /// Draws the point and the selection, or keeps them but draws neither,
     /// as while the user writes elsewhere on the screen.
     pub fn show(&self, shown: bool) {

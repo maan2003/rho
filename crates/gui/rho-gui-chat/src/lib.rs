@@ -111,7 +111,8 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                     } => {
                         frame.replace(&idea.address(), thread.address());
                         let idea = idea_title(&text);
-                        frame.echo(match mailbox.peek().project_address(project) {
+                        let project = mailbox.peek().project_address(project);
+                        frame.echo(match project {
                             Some(project) => format!("sent to {project}: {idea}"),
                             None => format!("sent: {idea}"),
                         });
@@ -144,6 +145,11 @@ pub static SPELLINGS: &[&Spelling] = &[
     &OPEN_THREADS,
     &thread::REPLY_PRIVATELY,
     &pending::WRITE_IDEA_AGAIN,
+    &thread::commands::QUOTE_MESSAGE,
+    &thread::commands::WRITE_REPLY_AGAIN,
+    &thread::commands::SEND_MESSAGE,
+    &thread::commands::FORK_THREAD,
+    &thread::commands::OPEN_UNDER_CURSOR,
     &projects::NEW_PROJECT,
     &projects::RENAME_PROJECT,
     &projects::RETIRE_PROJECT,

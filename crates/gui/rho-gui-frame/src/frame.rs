@@ -658,7 +658,7 @@ impl Frame {
     }
 
     /// Whether a prompt has the keys.
-    pub(crate) fn is_asking(&self) -> bool {
+    pub fn is_asking(&self) -> bool {
         self.asking.peek().is_some()
     }
 
