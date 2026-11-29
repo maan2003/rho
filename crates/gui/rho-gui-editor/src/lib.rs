@@ -297,6 +297,17 @@ impl TextEditor {
         Some(found)
     }
 
+    /// `s`, once the screen has asked what (on [`NormalKey::Select`]):
+    /// selects each match of `query` within the selections, as
+    /// [`TextEditor::search`] matches. Returns how many it selected; with
+    /// none, the selections stay.
+    pub fn select_within(&mut self, query: &str) -> usize {
+        let core = self.core.read().clone();
+        let found = core.borrow_mut().select_within(query);
+        self.after_change(&core, false);
+        found
+    }
+
     /// A key in `NOR`, from the screen's `Behaviour::keys`. The screen
     /// sets `Insert` and calls [`TextEditor::focus`] on
     /// [`NormalKey::Insert`].

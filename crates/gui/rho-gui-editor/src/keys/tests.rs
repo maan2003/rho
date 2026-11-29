@@ -749,3 +749,55 @@ fn percent_then_d_deletes_everything() {
     nor.press("%d");
     assert_eq!(nor.text(), "");
 }
+
+#[test]
+fn s_asks_the_screen_then_selects_each_match_within_the_selections() {
+    let mut nor = nor("foo bar Foo\nfoo").at(0, 10);
+    assert_eq!(nor.press("s"), NormalKey::Select);
+    // No capital: either case. The match past the selection is left.
+    assert_eq!(nor.core.select_within("foo"), 2);
+    assert_eq!(nor.all_selected(), (vec![(0, 2), (8, 10)], 0));
+    // A capital matches its case.
+    let mut nor = self::nor("foo bar Foo\nfoo").at(0, 10);
+    assert_eq!(nor.core.select_within("Foo"), 1);
+    assert_eq!(nor.all_selected(), (vec![(8, 10)], 0));
+}
+
+#[test]
+fn s_makes_the_first_match_in_the_primary_selection_primary() {
+    let mut nor = nor("ab ab | ab ab").many(&[(0, 4), (8, 12)], 1);
+    assert_eq!(nor.core.select_within("ab"), 4);
+    assert_eq!(
+        nor.all_selected(),
+        (vec![(0, 1), (3, 4), (8, 9), (11, 12)], 2)
+    );
+}
+
+#[test]
+fn s_with_no_match_keeps_the_selections() {
+    let mut nor = nor("abc def").many(&[(0, 2), (4, 6)], 1);
+    assert_eq!(nor.core.select_within("zz"), 0);
+    assert_eq!(nor.all_selected(), (vec![(0, 2), (4, 6)], 1));
+}
+
+#[test]
+fn k_on_the_first_line_and_j_on_the_last_stay_put() {
+    // Not the start of the line, where the arrows would go
+    let mut nor = nor("idea words here\nnext").at(13, 13);
+    nor.press("k");
+    assert_eq!(nor.selected(), (13, 13));
+    let mut nor = self::nor("idea\nnext words").at(13, 13);
+    nor.press("j");
+    assert_eq!(nor.selected(), (13, 13));
+}
+
+#[test]
+fn a_count_past_the_edge_stops_on_the_edge_line() {
+    let mut nor = nor("abcd\nabcd\nabcd").at(12, 12);
+    nor.press("5k");
+    assert_eq!(nor.selected(), (2, 2));
+    nor.press("9j");
+    assert_eq!(nor.selected(), (12, 12));
+    nor.press("k");
+    assert_eq!(nor.selected(), (7, 7));
+}

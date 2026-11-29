@@ -13,7 +13,7 @@ use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Move
 use rho_gui_motion::{Find, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::Height;
+use crate::{Height, search};
 use crate::widget::Core;
 
 /// What the editor did with a key in `NOR`.
@@ -26,6 +26,10 @@ pub enum NormalKey {
     Insert,
     /// Not the editor's: the screen or the frame may take it.
     Passed,
+    /// `s`: the screen asks for the text to select within the
+    /// selections (`select:`) and gives it to
+    /// `TextEditor::select_within`.
+    Select,
 }
 
 /// A key that waits for the key after it.
@@ -196,6 +200,8 @@ enum Act {
     Trim,
     /// `alt-s`: each selection split into its lines, the breaks left out.
     SplitLines,
+    /// `s`: the screen is to ask what to select within the selections.
+    Select,
 }
 
 impl Act {
@@ -249,7 +255,8 @@ impl Act {
             | Act::KeepPrimary
             | Act::Copy { .. }
             | Act::Trim
-            | Act::SplitLines => false,
+            | Act::SplitLines
+            | Act::Select => false,
         }
     }
 }
@@ -402,6 +409,7 @@ fn act(
             "," => Some(Act::KeepPrimary),
             "C" => Some(Act::Copy { below: true, count }),
             "_" => Some(Act::Trim),
+            "s" => Some(Act::Select),
             "%" => Some(Act::Run(vec![Command::SelectAll], false)),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
@@ -570,6 +578,9 @@ impl Core {
         if act.ends_extending() {
             *extending = false;
         }
+        if act == Act::Select {
+            return (NormalKey::Select, false);
+        }
         let (insert, changed) = match act {
             Act::Repeat(count) => (false, self.repeat(count)),
             act if act.changes() => {
@@ -709,6 +720,36 @@ impl Core {
             }
         }
         changed
+    }
+
+    /// `s`: selects each match of `query` within the selections, as `/`
+    /// matches; the primary is the first in the primary selection, or the
+    /// last before it. Returns how many it selected; with none, the
+    /// selections stay.
+    pub(crate) fn select_within(&mut self, query: &str) -> usize {
+        let text = self.editor.text();
+        let Selections { all, primary } = self.selections(&text);
+        let mut found = Vec::new();
+        let mut first = 0;
+        for (index, selection) in all.iter().enumerate() {
+            let (start, end) = (selection.start(), after(&text, selection.end()));
+            if index == primary {
+                first = found.len();
+            }
+            for at in search::matches(&text[start..end], query) {
+                let (start, end) = (start + at.start, start + at.end);
+                found.push(Selection {
+                    anchor: start,
+                    head: text.previous(end).unwrap_or(start).max(start),
+                });
+            }
+        }
+        if found.is_empty() {
+            return 0;
+        }
+        let primary = first.min(found.len() - 1);
+        self.set_selections(&text, &found, primary);
+        found.len()
     }
 
     /// Every selection, as Helix holds them.
@@ -996,6 +1037,8 @@ impl Core {
                 self.set_selections(&text, &all, primary);
                 (false, false)
             }
+            // `normal_key` hands it to the screen.
+            Act::Select => (false, false),
         }
     }
 
@@ -1058,17 +1101,15 @@ impl Core {
         count: usize,
         extending: bool,
     ) {
-        let movement = match motion {
-            Motion::Up => Movement::Up,
-            _ => Movement::Down,
-        };
+        // Rows stop on the first and last row, as Helix's do, where the arrows would go on
+        // to the start or end of the text.
+        let rows = count as isize;
+        let movement = Movement::Rows(if motion == Motion::Up { -rows } else { rows });
         let heads: Vec<_> = from.all.iter().map(|s| Selection::point(s.head)).collect();
         if heads != from.all || extending {
             self.set_selections(text, &heads, from.primary);
         }
-        for _ in 0..count {
-            self.run(Command::Move(movement));
-        }
+        self.run(Command::Move(movement));
         let carets = self.editor.selections();
         if extending && carets.len() == from.all.len() {
             let all: Vec<_> = from

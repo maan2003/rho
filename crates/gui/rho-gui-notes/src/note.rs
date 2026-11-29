@@ -7,7 +7,7 @@ use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, reminder_said, snooze_said};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_editor::{Editor, Height, NormalKey, Options, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Frame, Keyed, Mode, ScreenProps, SearchPoint, Spelling, Target,
+    Behaviour, CardHere, Command, Frame, Keyed, Mode, Prompt, ScreenProps, SearchPoint, Spelling, Target,
     use_frame, use_here, use_screen,
 };
 use rho_ledger::attention::{Said, Write};
@@ -89,6 +89,13 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
                             Keyed::Handled
                         }
                         NormalKey::Passed => Keyed::Passed,
+                        NormalKey::Select => {
+                            frame.ask(Prompt::select_within(move |text| {
+                                let mut editor = editor;
+                                editor.select_within(text)
+                            }));
+                            Keyed::Handled
+                        }
                     }
                 }
             })

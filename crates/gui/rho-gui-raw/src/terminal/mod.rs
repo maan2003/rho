@@ -213,6 +213,13 @@ pub fn TerminalPlace(
                                 None => match editor.normal_key(event) {
                                     NormalKey::Handled => Keyed::Handled,
                                     NormalKey::Passed => Keyed::Passed,
+                                    NormalKey::Select => {
+                                        frame.ask(Prompt::select_within(move |text| {
+                                            let mut editor = editor;
+                                            editor.select_within(text)
+                                        }));
+                                        Keyed::Handled
+                                    }
                                     NormalKey::Insert => {
                                         live.borrow_mut().viewport.show_live();
                                         let mut mode = mode;
