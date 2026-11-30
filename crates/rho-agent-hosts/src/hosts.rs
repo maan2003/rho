@@ -7,7 +7,6 @@
 //! for routing — which socket a command goes down — not for disambiguation.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::connection::Connection;
 use crate::{AttachTarget, HostId, HostSink, HostStream};
@@ -20,9 +19,10 @@ pub enum HostStatus {
     /// Dialing, or connected but still waiting for the first `Ready`.
     Connecting,
     Online,
-    /// Not answering for this long: the connection has gone quiet and may
-    /// still recover, or it dropped and the window is dialing again.
-    Recovering(Duration),
+    /// Not answering: the connection has gone quiet and may still recover,
+    /// or it dropped and the window is dialing again. For how long is
+    /// never said, so a host dialled again and again stays as it was.
+    Recovering,
     Disconnected(String),
     /// The host does not trust this device yet; `command`, run on the
     /// host, enrolls it.
@@ -31,7 +31,7 @@ pub enum HostStatus {
 
 impl HostStatus {
     pub fn is_online(&self) -> bool {
-        matches!(self, Self::Online | Self::Recovering(_))
+        matches!(self, Self::Online | Self::Recovering)
     }
 }
 
@@ -54,7 +54,7 @@ impl Reach {
         match status {
             HostStatus::Online => Self::Online,
             HostStatus::Connecting => Self::Connecting,
-            HostStatus::Recovering(_) | HostStatus::Disconnected(_) => Self::Away,
+            HostStatus::Recovering | HostStatus::Disconnected(_) => Self::Away,
             HostStatus::Unenrolled(_) => Self::NeedsYou,
         }
     }
@@ -67,7 +67,7 @@ pub fn status_words(status: &HostStatus) -> String {
     match status {
         HostStatus::Online => "online".to_owned(),
         HostStatus::Connecting => "connecting".to_owned(),
-        HostStatus::Recovering(_) => "away · reconnecting".to_owned(),
+        HostStatus::Recovering => "away · reconnecting".to_owned(),
         HostStatus::Disconnected(reason) => format!("away · {reason}"),
         HostStatus::Unenrolled(command) => {
             format!("needs you · enroll this device on the host: {command}")
@@ -338,9 +338,15 @@ impl Hosts {
         self.hosts.iter().map(|host| host.id).collect()
     }
 
-    pub fn set_status(&mut self, host: HostId, status: HostStatus) {
-        if let Some(entry) = self.get_mut(host) {
-            entry.status = status;
+    /// Says `host` is at `status`, and whether that changed anything: a
+    /// host dialled again and again says the same each time.
+    pub fn set_status(&mut self, host: HostId, status: HostStatus) -> bool {
+        match self.get_mut(host) {
+            Some(entry) if entry.status != status => {
+                entry.status = status;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -349,7 +355,7 @@ impl Hosts {
     pub fn worst_status(&self) -> Option<(String, HostStatus)> {
         let rank = |status: &HostStatus| match status {
             HostStatus::Disconnected(_) | HostStatus::Unenrolled(_) => 3,
-            HostStatus::Recovering(_) => 2,
+            HostStatus::Recovering => 2,
             HostStatus::Connecting => 1,
             HostStatus::Online => 0,
         };
@@ -371,8 +377,6 @@ impl Hosts {
 
 #[cfg(test)]
 mod reach_tests {
-    use std::time::Duration;
-
     use super::*;
 
     /// Dropped, gone quiet, or never enrolled: four states, in words that
@@ -383,7 +387,7 @@ mod reach_tests {
             (HostStatus::Online, Reach::Online, "online"),
             (HostStatus::Connecting, Reach::Connecting, "connecting"),
             (
-                HostStatus::Recovering(Duration::from_secs(12)),
+                HostStatus::Recovering,
                 Reach::Away,
                 "away · reconnecting",
             ),
@@ -401,11 +405,6 @@ mod reach_tests {
             assert_eq!(Reach::of(&status), reach, "{status:?}");
             assert_eq!(status_words(&status), words);
         }
-        assert_eq!(
-            status_words(&HostStatus::Recovering(Duration::from_secs(13))),
-            status_words(&HostStatus::Recovering(Duration::from_secs(12))),
-            "nothing ticks"
-        );
     }
 
     fn away(hosts: &[(&str, HostStatus)]) -> HostsAway {
@@ -450,10 +449,7 @@ mod reach_tests {
         ]);
         assert_eq!(lab_away.nothing_waits(None), "nothing waits · lab away");
         let all_away = away(&[
-            (
-                "lab",
-                HostStatus::Recovering(std::time::Duration::from_secs(12)),
-            ),
+            ("lab", HostStatus::Recovering),
             ("reef", HostStatus::Unenrolled("rho enroll".into())),
         ]);
         assert_eq!(all_away.note().as_deref(), Some("2 hosts away"));

@@ -22,7 +22,7 @@ pub fn unreachable(status: Option<&HostStatus>) -> Option<&'static str> {
         Some(HostStatus::Online) => None,
         Some(
             HostStatus::Connecting
-            | HostStatus::Recovering(_)
+            | HostStatus::Recovering
             | HostStatus::Disconnected(_)
             | HostStatus::Unenrolled(_),
         ) => Some(AWAY),
@@ -85,8 +85,6 @@ pub fn pressing(activity: Activity) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     /// A host that is attached but away is told apart from one that is not
@@ -97,7 +95,7 @@ mod tests {
         assert_eq!(unreachable(Some(&HostStatus::Online)), None);
         for away in [
             HostStatus::Connecting,
-            HostStatus::Recovering(Duration::from_secs(12)),
+            HostStatus::Recovering,
             HostStatus::Disconnected("timed out".into()),
             HostStatus::Unenrolled("rho enroll …".into()),
         ] {

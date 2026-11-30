@@ -838,28 +838,36 @@ impl Frame {
                 self.echo(format!("{}: {message}", self.host_name(host)));
                 return;
             }
-            ConnEvent::Recovering(elapsed) => HostStatus::Recovering(elapsed),
-            ConnEvent::Disconnected(reason) => {
-                // Away is an everyday state: said once, calmly.
-                self.echo(format!("{} away · {reason}", self.host_name(host)));
-                HostStatus::Disconnected(reason)
+            ConnEvent::Recovering(_) => HostStatus::Recovering,
+            ConnEvent::Disconnected(reason) => HostStatus::Disconnected(reason),
+            ConnEvent::Unenrolled { command } => HostStatus::Unenrolled(command),
+        };
+        let echo = match &status {
+            // Away is an everyday state: said once, calmly.
+            HostStatus::Disconnected(reason) => {
+                Some(format!("{} away · {reason}", self.host_name(host)))
             }
-            ConnEvent::Unenrolled { command } => {
-                let status = HostStatus::Unenrolled(command);
-                self.echo(format!(
-                    "{}: {}",
-                    self.host_name(host),
-                    rho_agent_hosts::hosts::status_words(&status)
-                ));
-                status
-            }
+            HostStatus::Unenrolled(_) => Some(format!(
+                "{}: {}",
+                self.host_name(host),
+                rho_agent_hosts::hosts::status_words(&status)
+            )),
+            HostStatus::Connecting | HostStatus::Online | HostStatus::Recovering => None,
         };
         let views = {
             let shared = self.shared.read();
             let mut shared = shared.borrow_mut();
-            shared.hosts.set_status(host, status);
+            // A host dialled again and again says the same each time: that
+            // is no change, said or shown, and wakes nothing that reads the
+            // hosts, such as the desk's rank.
+            if !shared.hosts.set_status(host, status) {
+                return;
+            }
             views(&shared.hosts)
         };
+        if let Some(echo) = echo {
+            self.echo(echo);
+        }
         let mut hosts = self.hosts;
         hosts.set(views);
     }
