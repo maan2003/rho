@@ -33,17 +33,21 @@ fn Recording() -> Element {
 
 #[component]
 pub fn FrameView() -> Element {
+    #[cfg(test)]
+    tests::WINDOW_DRAWN.set(tests::WINDOW_DRAWN.get() + 1);
     let frame = use_frame();
     let kept = frame.kept();
-    let asking = frame.asking();
-    let class = if asking.is_some() {
+    // Whether a prompt is open, not what it holds: the prompt draws itself
+    // on each key ([`Prompt`]), and the window only as one opens or closes.
+    let asking = frame.is_asking();
+    let class = if asking {
         "frame frame-asking"
     } else {
         "frame"
     };
     // A prompt types what it is given, so the mode says INS while one is
     // open, as rho-gui's did.
-    let (mode, word) = if asking.is_some() {
+    let (mode, word) = if asking {
         (Mode::Insert, Mode::Insert.word())
     } else {
         (frame.mode(), frame.mode_word())
@@ -128,9 +132,26 @@ pub fn FrameView() -> Element {
                 Recording {}
                 span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
-            if let Some(open) = asking {
+            if asking {
                 div { class: "frame-dim" }
-                div { class: "frame-prompt", style: face.clone(),
+                Prompt { face: face.clone() }
+            }
+        }
+    }
+}
+
+/// The open prompt: its question, the line typed, and the rows that
+/// answer it, drawn again on each key.
+#[component]
+fn Prompt(face: String) -> Element {
+    #[cfg(test)]
+    tests::PROMPT_DRAWN.set(tests::PROMPT_DRAWN.get() + 1);
+    let frame = use_frame();
+    let Some(open) = frame.asking() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "frame-prompt", style: face,
                     {
                         let line = frame.line();
                         let answers = (open.prompt.answers)(&line);
@@ -174,8 +195,6 @@ pub fn FrameView() -> Element {
                             }
                         }
                     }
-                }
-            }
         }
     }
 }
@@ -594,6 +613,10 @@ mod tests {
     thread_local! {
         /// How often a blank screen was drawn.
         static DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often the window and the prompt were drawn ([`FrameView`],
+        /// [`Prompt`]).
+        pub(super) static WINDOW_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static PROMPT_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The letters `blank:busy` took, each with the mode it was in.
         static TAKEN: std::cell::RefCell<Vec<(String, crate::Mode)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -1508,6 +1531,45 @@ mod tests {
         take(&dom, press(Key::Named(NamedKey::Escape)));
         settle(&mut dom);
         assert_eq!(DRAWN.get(), drawn + 2, "closed");
+    }
+
+    /// A key typed into a prompt draws the prompt again, and not the
+    /// window around it: its screens, the status bar.
+    #[test]
+    fn the_window_is_not_drawn_again_as_a_prompt_is_typed_in() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let settle = |dom: &mut VirtualDom| {
+            for _ in 0..3 {
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+        };
+        let take = |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| frame.take(&key));
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        dom.in_runtime(|| frame.ask(crate::Prompt::new("words:", |_| Vec::new(), |_, _, _| {})));
+        settle(&mut dom);
+        let (window, prompt) = (WINDOW_DRAWN.get(), PROMPT_DRAWN.get());
+        for letter in ["a", "b", "c"] {
+            take(&dom, press(Key::Character(letter.into())));
+            settle(&mut dom);
+        }
+        assert_eq!(WINDOW_DRAWN.get(), window, "the window is not drawn again");
+        assert!(
+            PROMPT_DRAWN.get() >= prompt + 3,
+            "the prompt is, for each key"
+        );
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        assert!(
+            WINDOW_DRAWN.get() > window,
+            "closing the prompt draws the window"
+        );
     }
 
     /// The frame keeps a prompt's own keys and hands its line the rest;
