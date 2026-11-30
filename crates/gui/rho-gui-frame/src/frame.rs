@@ -128,6 +128,9 @@ pub struct Frame {
     echo: Signal<Option<String>>,
     echoes: Signal<u64>,
     asking: Signal<Option<Asking>>,
+    /// Whether a prompt is open, from [`Self::asking`]: it moves as the
+    /// prompt opens or closes, not with each key typed in it.
+    prompting: Memo<bool>,
     /// The open prompt's line, one for the window that each prompt starts
     /// anew.
     line: CopyValue<Rc<dyn Line>>,
@@ -177,11 +180,15 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         // scope, as a screen's hold is, so a task anywhere in the window
         // may read it.
         let window = ScopeId::ROOT;
+        let asking = Signal::new_in_scope(None::<Asking>, window);
+        // Made in the root component, which the window lives as long as.
+        let prompting = Memo::new(move || asking.read().is_some());
         let frame = Frame {
             recent: Signal::new_in_scope(Vec::new(), window),
             echo: Signal::new_in_scope(None, window),
             echoes: Signal::new_in_scope(0, window),
-            asking: Signal::new_in_scope(None, window),
+            asking,
+            prompting,
             line: CopyValue::new_in_scope(Rc::new(line) as Rc<dyn Line>, window),
             hosts: Signal::new_in_scope(Vec::new(), window),
             armed: Signal::new_in_scope(false, window),
@@ -778,9 +785,10 @@ impl Frame {
     }
 
     /// Whether a prompt has the keys. Reading it subscribes, so a screen
-    /// can hide its own point while one is open.
+    /// can hide its own point while one is open; typing in the prompt
+    /// does not draw it again.
     pub fn is_asking(&self) -> bool {
-        self.asking.read().is_some()
+        (self.prompting)()
     }
 
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
