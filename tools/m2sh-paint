@@ -40,7 +40,8 @@ Scenarios, each a phase of every run: `prompt open` (`:`), `prompt type`,
 read as a column strip), `strip swipe` (trackpad swipes sideways over the
 first message's strip, each left to settle on columns' edges), `strip j`
 (120 j then 120 k, the point crossing the strip's column breaks),
-`draft enter` (i), `draft type`. Keys are typed with wtype, 120 ms apart
+`draft enter` (i), `draft type`, `prompt over thread` (`:` typed in over
+the open thread, which should not draw again). Keys are typed with wtype, 120 ms apart
 (100 for j/k); swipes are a virtual pointer's finger scrolls (POINTER),
 fed through a FIFO to one pointer for the whole run.
 
@@ -339,11 +340,16 @@ def scenario():
     phase("draft enter", [("text", "i")], settle=1.0)
     phase("draft type", letters("the quick brown fox jumps over the lazy dog"), settle=1.5)
     phase(None, [("key", "Escape")], settle=1.0)
+    # `:` typed in over the open thread, which should not draw again.
+    phase(None, [("text", ":")], settle=1.0)
+    phase("prompt over thread", letters("open terminal and more"), settle=1.0)
+    phase(None, [("key", "Escape")], settle=1.0)
     return steps
 
 
 PHASES = ["prompt open", "prompt type", "places open", "places type", "thread open",
-          "thread j/k", "strip swipe", "strip j", "draft enter", "draft type"]
+          "thread j/k", "strip swipe", "strip j", "draft enter", "draft type",
+          "prompt over thread"]
 
 
 POINTER = r"""
