@@ -39,6 +39,15 @@ use crate::application::{Claim, Service};
 #[global_allocator]
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// jemalloc gives freed pages back to the system on a thread of its own:
+/// purged where they were freed, one free on the window's thread waited
+/// tens of milliseconds on `madvise`. Read before `MALLOC_CONF`, which a
+/// heap profile still turns on with. Linux only: jemalloc is prefixed on
+/// Android and Apple's systems, and has background threads on neither.
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "malloc_conf")]
+static MALLOC_CONF: &[u8; 23] = b"background_thread:true\0";
+
 #[derive(Parser)]
 #[command(name = "rho-gui", about = "The rho window, drawn by Blitz")]
 struct Args {
