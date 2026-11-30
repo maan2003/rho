@@ -1008,6 +1008,57 @@ mod tests {
         assert_ne!(fresh, kept);
     }
 
+    /// A place made ready has its screen made behind the one in view,
+    /// without being a recent place; brought, it is that same screen. A
+    /// place no longer ahead, and never brought, gives its screen back.
+    #[test]
+    fn a_place_made_ready_comes_up_as_the_screen_made_for_it() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let [card, next, later] = ["card", "next", "later"].map(|key| Address::new("blank", key));
+        let serial = |address: &Address| frame.here_of(address).map(|here| here.serial);
+        runtime.block_on(async { tokio::time::pause() });
+        // Waits out the rest, in tokio's paused time, and draws.
+        let rest = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        dom.in_runtime(|| {
+            frame.open(card.clone());
+            frame.ready(Some(later.clone()));
+            frame.ready(Some(next.clone()));
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| assert_eq!(serial(&next), None, "not made in the key's frame"));
+        rest(&mut dom);
+        let made = dom.in_runtime(|| {
+            assert!(!frame.recent().contains(&next), "ahead is not recent");
+            assert_eq!(serial(&later), None, "only the latest is made");
+            let here = frame.here_of(&next).expect("a screen made ahead");
+            assert!(!here.shown());
+            here.serial
+        });
+        dom.in_runtime(|| frame.open(next.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(frame.recent()[0], next);
+            assert_eq!(serial(&next), Some(made), "the screen made ahead");
+            frame.ready(Some(later.clone()));
+        });
+        rest(&mut dom);
+        dom.in_runtime(|| {
+            assert!(serial(&later).is_some());
+            frame.ready(None);
+            assert_eq!(serial(&later), None, "given back at once");
+            assert_eq!(serial(&next), Some(made), "a recent place keeps its own");
+        });
+    }
+
     /// A remembered place ages from right behind the screen in view like
     /// any other; remembering the screen in view moves nothing.
     #[test]

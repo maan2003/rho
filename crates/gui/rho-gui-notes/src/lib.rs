@@ -29,7 +29,9 @@ use rho_gui_frame::{
     Command, Finds, Found, FoundText, Frame, ScreenProps, SearchPoint, Spelling, System, TextIndex,
     TextKind, TextPresenter, TextSearch, TextTarget,
 };
-use rho_notes::note::{NOTES, NoteId, Typing, notes_address, placed, reminder_claims, title_of};
+use rho_notes::note::{
+    NOTES, NoteId, Placed, PlacedNotes, Typing, notes_address, placed, reminder_claims, title_of,
+};
 
 pub static NEW_NOTE: Spelling = Spelling {
     name: "new note",
@@ -125,37 +127,56 @@ impl System for NotesSystem {
     }
 
     /// `notes` itself, and every note: a private reply as one, a note
-    /// about nothing as a note, each as new as its last revision. Nothing
-    /// moved while neither the marks nor the typing did.
+    /// about nothing as a note, each as new as its last revision. Once
+    /// listed, only the notes that moved with the marks or the typing.
     fn find(&self) -> Finds {
         let attention = self.frame.attention();
         let marks = &attention.peek().marks;
         let now = (marks.revision(), self.notes.edits());
-        if self.listed.replace(Some(now)) == Some(now) {
+        let listed = self.listed.replace(Some(now));
+        if listed == Some(now) {
             return Finds::Moved {
                 listed: Vec::new(),
                 gone: Vec::new(),
             };
         }
-        let list = Found {
-            address: notes_address(),
-            title: NOTES.to_owned(),
-            description: "every note".to_owned(),
-            thread: None,
-            recency: 0,
-            also: vec![LIST_NOTES.name.to_owned()],
-        };
-        let notes = placed(marks, |note| self.notes.title(marks, note))
-            .into_iter()
-            .map(|placed| Found {
+        let title = |note| self.notes.title(marks, note);
+        let found = |placed: Placed| {
+            Rc::new(Found {
                 address: placed.note.address(),
                 title: placed.title,
                 description: placed.description.to_owned(),
                 thread: None,
                 recency: placed.recency,
                 also: Vec::new(),
-            });
-        Finds::Every(std::iter::once(list).chain(notes).map(Rc::new).collect())
+            })
+        };
+        match placed(
+            marks,
+            listed.map(|(revision, _)| revision),
+            self.notes.typed(),
+            title,
+        ) {
+            PlacedNotes::Every(notes) => {
+                let list = Rc::new(Found {
+                    address: notes_address(),
+                    title: NOTES.to_owned(),
+                    description: "every note".to_owned(),
+                    thread: None,
+                    recency: 0,
+                    also: vec![LIST_NOTES.name.to_owned()],
+                });
+                Finds::Every(
+                    std::iter::once(list)
+                        .chain(notes.into_iter().map(found))
+                        .collect(),
+                )
+            }
+            PlacedNotes::Moved { placed, gone } => Finds::Moved {
+                listed: placed.into_iter().map(found).collect(),
+                gone: gone.iter().map(NoteId::address).collect(),
+            },
+        }
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {

@@ -51,31 +51,40 @@ impl Signals {
         above.sort_unstable_by_key(|card| Rc::as_ptr(card.named()));
         let first = self.above_chime.is_none();
         let before = self.above_chime.take().unwrap_or_default();
+        // The claims still above move over as they are: in a hand of
+        // thousands, a hearing where nothing crossed counts no references.
+        let mut kept = Vec::with_capacity(above.len());
         let mut named_anew: Vec<&Card> = Vec::new();
         let mut gone = HashSet::new();
-        let (mut now, mut then) = (above.iter().peekable(), before.iter().peekable());
+        let (mut now, mut then) = (above.iter().peekable(), before.into_iter().peekable());
         loop {
             match (now.peek(), then.peek()) {
                 (Some(card), Some(claim)) => match Rc::as_ptr(card.named()).cmp(&Rc::as_ptr(claim))
                 {
                     Ordering::Equal => {
                         now.next();
-                        then.next();
+                        kept.extend(then.next());
                     }
                     Ordering::Less => named_anew.extend(now.next()),
-                    Ordering::Greater => gone.extend(then.next().map(|claim| &claim.address)),
+                    Ordering::Greater => {
+                        gone.extend(then.next().map(|claim| claim.address.clone()));
+                    }
                 },
                 (Some(_), None) => named_anew.extend(now.next()),
-                (None, Some(_)) => gone.extend(then.next().map(|claim| &claim.address)),
+                (None, Some(_)) => gone.extend(then.next().map(|claim| claim.address.clone())),
                 (None, None) => break,
             }
         }
         let risen: HashSet<&Address> = named_anew
             .iter()
             .map(|card| card.address())
-            .filter(|address| !gone.contains(address))
+            .filter(|address| !gone.contains(*address))
             .collect();
-        self.above_chime = Some(above.iter().map(|card| Rc::clone(card.named())).collect());
+        if !named_anew.is_empty() {
+            kept.extend(named_anew.iter().map(|card| Rc::clone(card.named())));
+            kept.sort_unstable_by_key(Rc::as_ptr);
+        }
+        self.above_chime = Some(kept);
         let crossed = if first || risen.is_empty() {
             None
         } else {

@@ -9,9 +9,10 @@ use rho_dealer::awake::Awake;
 use rho_dealer::rank::{CardKind, Hand, Ranker, Sources};
 use rho_dealer::{Address, Card, Claim, Marks, Skips};
 
-/// The hand right now, from every system's claims and what the user said,
-/// by `ranker`, which keeps what it read for the next rank; `awake` says
-/// when the window slept, for the chime.
+/// The hand right now, from every system's claims, approvals laid over
+/// ([`approvals_laid_over`]), and what the user said, by `ranker`, which
+/// keeps what it read for the next rank; `awake` says when the window
+/// slept, for the chime.
 pub(crate) fn rank(
     ranker: &mut Ranker,
     claims: &[Rc<Claim>],
@@ -20,10 +21,9 @@ pub(crate) fn rank(
     awake: &Awake,
     now: &Zoned,
 ) -> Hand {
-    let claims = approvals_laid_over(claims);
     ranker.rank(
         &Sources {
-            claims: &claims,
+            claims,
             marks,
             skips,
             awake,
@@ -38,7 +38,7 @@ pub(crate) fn rank(
 /// have seen and what the user's own words add. The cursor says both, so
 /// a skip ends when either moves on. Without another claim, the approval
 /// is the card on its own.
-fn approvals_laid_over(claims: &[Rc<Claim>]) -> Vec<Rc<Claim>> {
+pub(crate) fn approvals_laid_over(claims: &[Rc<Claim>]) -> Vec<Rc<Claim>> {
     let approves = |claim: &&Rc<Claim>| matches!(claim.kind, CardKind::Approve(_));
     let approvals: Vec<&Rc<Claim>> = claims.iter().filter(approves).collect();
     let mut laid: Vec<Rc<Claim>> = claims
@@ -216,7 +216,9 @@ mod tests {
         };
         let hand = rank(
             &mut Ranker::default(),
-            &[mail("flaky"), push("flaky"), mail("other"), push("alone")].map(Rc::new),
+            &approvals_laid_over(
+                &[mail("flaky"), push("flaky"), mail("other"), push("alone")].map(Rc::new),
+            ),
             &Marks::default(),
             &Skips::default(),
             &Awake::default(),
