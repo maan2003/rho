@@ -82,7 +82,8 @@ _routing = False
 def add_event_handler(handler):
     """Call `handler(event)`, sync or async, with each Slack event the host
     receives from now on: messages, edits, deletions, reactions, file
-    changes and joins, as Slack sends them. It runs on the loop it was added
+    changes, joins and interactions such as button clicks (`block_actions`),
+    as Slack sends them. It runs on the loop it was added
     from, a notebook's or the workset's, one event at a time.
     `{"type": "rho_truncated"}` means the host lost events, for example
     across its restart, and `{"type": "rho_error", "error": ...}` that it
