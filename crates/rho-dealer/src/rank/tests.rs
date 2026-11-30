@@ -305,6 +305,7 @@ impl World {
                 claims: &claims,
                 marks: &self.marks,
                 skips: &self.skips,
+                awake: &crate::awake::Awake::default(),
             },
             &self.now,
         )
@@ -318,6 +319,7 @@ impl World {
                 claims: &claims,
                 marks: &self.marks,
                 skips: &self.skips,
+                awake: &crate::awake::Awake::default(),
             },
             &self.now,
             trace,
@@ -403,6 +405,7 @@ fn a7_kept_claims_fade_their_bonus_as_fresh_ones_do() {
             claims: &kept,
             marks: &w.marks,
             skips: &w.skips,
+            awake: &crate::awake::Awake::default(),
         },
         &w.now,
     );
@@ -830,6 +833,40 @@ fn addresses(hand: &Hand) -> BTreeSet<Address> {
         .collect()
 }
 
+/// The cards that keep their order keep their keys, the most of them
+/// there can be, and the others take keys between them: one card gone to
+/// the top moves alone, and so does one gone back.
+#[test]
+fn keys_stay_with_the_cards_that_keep_their_order() {
+    let keys = |keys: &[u64]| keys.iter().map(|&key| Some(key)).collect::<Vec<_>>();
+    // 40 went to the top; 10, 20, 30 kept their order.
+    let top = keys(&[40, 10, 20, 30]);
+    let kept = longest_rising(&top);
+    assert_eq!(kept, [false, true, true, true]);
+    let orders = between(&top, &kept).unwrap();
+    assert_eq!(&orders[1..], [10, 20, 30]);
+    assert!(orders[0] < 10);
+    // 10 went back behind 30, and a new card came between 20 and 30.
+    let back = vec![Some(20), None, Some(30), Some(10)];
+    let kept = longest_rising(&back);
+    assert_eq!(kept, [true, false, true, false]);
+    let orders = between(&back, &kept).unwrap();
+    assert_eq!((orders[0], orders[2]), (20, 30));
+    assert!(20 < orders[1] && orders[1] < 30 && 30 < orders[3]);
+    // 30 went ahead of 20 and 25: they are the most that keep their order.
+    assert_eq!(
+        longest_rising(&keys(&[10, 30, 20, 25])),
+        [true, false, true, true]
+    );
+    // Runs between two kept keys spread out and keep rising.
+    let crowd = vec![Some(100), None, None, None, Some(104)];
+    let orders = between(&crowd, &longest_rising(&crowd)).unwrap();
+    assert_eq!(orders, [100, 101, 102, 103, 104]);
+    // No room: every card is keyed afresh.
+    let full = vec![Some(100), None, None, None, None, Some(104)];
+    assert_eq!(between(&full, &longest_rising(&full)), None);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(200))]
 
@@ -852,10 +889,57 @@ proptest::proptest! {
                 .into_iter()
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
-            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips };
+            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips, awake: &crate::awake::Awake::default() };
             let warm = ranker.rank(&sources, &w.now);
             proptest::prop_assert_eq!(&warm, &rank(&sources, &w.now));
             proptest::prop_assert_eq!(&warm, &w.deal());
+            kept = claims;
+        }
+    }
+
+    /// A hand says every card that moved since the hand before it: the
+    /// cards of that hand, with those it names as they are now and those
+    /// it says went taken out, are its cards, each where it deals and
+    /// saying what it says. Its keys rise along it.
+    #[test]
+    fn a_hand_says_every_card_that_moved(steps in proptest::collection::vec(step(), 1..40)) {
+        let mut w = world();
+        let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
+        let mut notes = Vec::new();
+        let mut ranker = Ranker::default();
+        let mut kept: Vec<Rc<Claim>> = Vec::new();
+        let mut told: HashMap<Address, (u64, String)> = HashMap::new();
+        let mut before = None;
+        for step in steps {
+            w.take(step, &agents, &mut notes);
+            let claims: Vec<Rc<Claim>> = w
+                .claims(None)
+                .into_iter()
+                .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
+                .collect();
+            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips, awake: &crate::awake::Awake::default() };
+            let hand = ranker.rank(&sources, &w.now);
+            let says = |card: &Card| (card.order(), card.label());
+            proptest::prop_assert!(hand.cards.windows(2).all(|pair| pair[0].order() < pair[1].order()));
+            match &hand.moves {
+                Some(moves) => {
+                    proptest::prop_assert_eq!(Some(moves.after), before);
+                    for address in &moves.gone {
+                        proptest::prop_assert!(told.remove(address).is_some(), "{address} was dealt");
+                    }
+                    for &rank in &moves.cards {
+                        let card = &hand.cards[rank];
+                        told.insert(card.address().clone(), says(card));
+                    }
+                }
+                None => {
+                    told = hand.cards.iter().map(|card| (card.address().clone(), says(card))).collect();
+                }
+            }
+            let now: HashMap<Address, (u64, String)> =
+                hand.cards.iter().map(|card| (card.address().clone(), says(card))).collect();
+            proptest::prop_assert_eq!(&told, &now);
+            before = hand.number;
             kept = claims;
         }
     }
@@ -939,4 +1023,84 @@ fn a_traced_deal_is_the_same_deal_and_says_what_it_left_out() {
             .any(|(key, _)| *key == "snooze")
     );
     assert!(!trace.nodes[&asking].parts.is_empty());
+}
+
+/// The chime reads each card as if the window had not slept: its waiting
+/// counts only while the window was awake, from a snooze's end on, and
+/// the part that presses most so counted decides, not the card's own.
+/// The window watched from 09:00 to 12:30 and slept until 20:30; it is
+/// 21:00.
+#[test]
+fn the_chime_counts_only_the_waiting_the_window_was_awake_for() {
+    let mut w = world();
+    let night = w.agent("night");
+    w.asks(&night);
+    let snoozed = w.agent("snoozed");
+    w.asks(&snoozed);
+    w.snooze(&snoozed, hours(2));
+    let watched_from = w.at();
+    let mut awake = crate::awake::Awake::default();
+    let awake_for = |minutes: u64| std::time::Duration::from_secs(minutes * 60);
+    awake.observe(watched_from, awake_for(0));
+    awake.observe(watched_from + mins(210), awake_for(210));
+    awake.observe(watched_from + hours(11) + mins(30), awake_for(210));
+    w.pass(hours(12));
+    awake.observe(w.at(), awake_for(240));
+    let deadline = Address::new("thread", "deadline");
+    let mut claims = w.claims(None);
+    for curve in [
+        // Strongest now (-5 + 0.5 × 12h), weakest awake (-5 + 0.5 × 4h).
+        Curve::Waiting {
+            head_start: -5.0,
+            since: watched_from,
+        },
+        // Half a day before it is due: -0.5, awake or not.
+        Curve::Deadline {
+            by: w.at() + hours(12),
+            lead_days: 1,
+        },
+    ] {
+        claims.push(Rc::new(Claim::new(
+            deadline.clone(),
+            curve,
+            CardKind::Waits,
+            "",
+        )));
+    }
+    let hand = |awake: &crate::awake::Awake| {
+        rank(
+            &Sources {
+                claims: &claims,
+                marks: &w.marks,
+                skips: &w.skips,
+                awake,
+            },
+            &w.now,
+        )
+    };
+    let weighed = |hand: &Hand, address: &Address| {
+        let card = hand
+            .cards
+            .iter()
+            .find(|card| card.address() == address)
+            .unwrap();
+        (card.priority, card.awake_priority)
+    };
+    let slept = hand(&awake);
+    let (priority, awake_priority) = weighed(&slept, &night);
+    // Twelve hours waited, four of them awake.
+    assert!(close(priority, 1.0 + 0.5 * 12.0), "{priority}");
+    assert!(close(awake_priority, 1.0 + 0.5 * 4.0), "{awake_priority}");
+    // From the snooze's end at 11:00: ten hours waited, two of them awake.
+    let (priority, awake_priority) = weighed(&slept, &snoozed);
+    assert!(close(priority, 1.0 + 0.5 * 10.0), "{priority}");
+    assert!(close(awake_priority, 1.0 + 0.5 * 2.0), "{awake_priority}");
+    let (priority, awake_priority) = weighed(&slept, &deadline);
+    assert!(close(priority, 1.0), "{priority}");
+    assert!(close(awake_priority, -0.5), "{awake_priority}");
+    // A window that never slept hears the hand as it is.
+    let never = hand(&crate::awake::Awake::default());
+    for card in &never.cards {
+        assert_eq!(card.awake_priority, card.priority);
+    }
 }

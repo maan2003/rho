@@ -154,6 +154,7 @@ fn main() -> anyhow::Result<()> {
     let _ = FIRST.set(first.clone());
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
+            attention: rho_ledger::attention::Attention::open(db.clone()),
             db,
             runtime: runtime.handle().clone(),
             systems: vec![|frame| Rc::new(Harness { frame })],

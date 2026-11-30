@@ -73,6 +73,12 @@ pub struct Marks {
     retracted: HashSet<EntryId>,
     by_node: HashMap<Address, BTreeSet<EntryId>>,
     nodes: HashMap<Address, NodeMarks>,
+    /// The nodes that are notes ([`is_note`]): a few among every thread
+    /// and card the user marked, read on every rank.
+    notes: BTreeSet<Address>,
+    /// The nodes the user muted or snoozed ([`is_minded`]): a few among
+    /// every thread and card the user marked, read as `Places` opens.
+    minded: BTreeSet<Address>,
     /// The newest instant any entry or revision here was said at.
     newest: Option<Timestamp>,
     /// Which `Marks` this is, so a revision of another is told apart.
@@ -89,6 +95,8 @@ impl Default for Marks {
             retracted: HashSet::new(),
             by_node: HashMap::new(),
             nodes: HashMap::new(),
+            notes: BTreeSet::new(),
+            minded: BTreeSet::new(),
             newest: None,
             identity: MADE.fetch_add(1, Ordering::Relaxed),
             moves: Vec::new(),
@@ -103,12 +111,37 @@ fn is_note(node: &Address, marks: &NodeMarks) -> bool {
         && !marks.deleted
 }
 
+/// Whether the user muted the node, or snoozed it, the snooze over or not.
+fn is_minded(marks: &NodeMarks) -> bool {
+    let facts = marks.facts();
+    facts.muted() || facts.snooze().is_some()
+}
+
 /// Where a [`Marks`] stood: [`Marks::moved_since`] says which nodes moved
 /// after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarksRevision {
     identity: u64,
     moves: usize,
+}
+
+/// A copy of a [`Marks`] as it stood at [`Self::revision`], to read on
+/// another thread while the original moves on: what moved in the original
+/// since is [`Marks::moved_since`] that revision.
+pub struct Snapshot {
+    marks: Marks,
+    revision: MarksRevision,
+}
+
+impl Snapshot {
+    pub fn marks(&self) -> &Marks {
+        &self.marks
+    }
+
+    /// Where the original stood when it was copied.
+    pub fn revision(&self) -> MarksRevision {
+        self.revision
+    }
 }
 
 /// What moved in a [`Marks`] since a revision.
@@ -160,6 +193,24 @@ impl Marks {
         MarksRevision {
             identity: self.identity,
             moves: self.moves.len(),
+        }
+    }
+
+    /// A copy of these marks as they stand now. The copy is another
+    /// `Marks`: its own revisions say nothing of these.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            marks: Marks {
+                entries: self.entries.clone(),
+                retracted: self.retracted.clone(),
+                by_node: self.by_node.clone(),
+                nodes: self.nodes.clone(),
+                notes: self.notes.clone(),
+                minded: self.minded.clone(),
+                newest: self.newest,
+                ..Marks::default()
+            },
+            revision: self.revision(),
         }
     }
 
@@ -229,6 +280,16 @@ impl Marks {
                 | Fact::Retract { .. } => {}
             }
         }
+        if is_note(node, &marks) {
+            self.notes.insert(node.clone());
+        } else {
+            self.notes.remove(node);
+        }
+        if is_minded(&marks) {
+            self.minded.insert(node.clone());
+        } else {
+            self.minded.remove(node);
+        }
         if marks == NodeMarks::default() {
             self.nodes.remove(node);
         } else {
@@ -252,9 +313,12 @@ impl Marks {
 
     /// Every note that has text and is not deleted.
     pub fn notes(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
-        self.nodes
-            .iter()
-            .filter(|(node, marks)| is_note(node, marks))
+        self.notes.iter().map(|node| (node, &self.nodes[node]))
+    }
+
+    /// Every node the user muted, or snoozed, the snooze over or not.
+    pub fn minded(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
+        self.minded.iter().map(|node| (node, &self.nodes[node]))
     }
 
     /// The note at `node`, when it has text and is not deleted.
@@ -357,6 +421,49 @@ mod tests {
             Marks::default().moved_since(before),
             Moved::Everything,
             "a revision of other marks"
+        );
+    }
+
+    /// A snapshot reads as the marks did when it was taken, a retract and
+    /// the newest instant included; what the original applies after moves
+    /// since the snapshot's revision, and the copy is another `Marks`.
+    #[test]
+    fn a_snapshot_reads_as_the_marks_did_and_the_original_moves_on_from_it() {
+        let about = |minute, node: &str, about| {
+            said(
+                LAPTOP,
+                minute,
+                Fact::About {
+                    node: Address::new("note", node),
+                    about,
+                },
+            )
+        };
+        let node = |key: &str| Address::new("note", key);
+        let mut marks = Marks::default();
+        let first = about(1, "a", Some(agent()));
+        marks.apply([first.clone(), about(2, "b", Some(agent()))]);
+        marks.apply([said(PHONE, 3, Fact::Retract { of: first.id() })]);
+        let snapshot = marks.snapshot();
+        marks.apply([about(4, "b", None), about(5, "c", Some(agent()))]);
+
+        assert_eq!(
+            marks.moved_since(snapshot.revision()),
+            Moved::Nodes([&node("b"), &node("c")].into_iter().collect())
+        );
+        let copy = snapshot.marks();
+        assert_eq!(copy.get(&node("a")).about, None, "retracted before");
+        assert_eq!(copy.get(&node("b")).about, Some(agent()));
+        assert_eq!(marks.get(&node("b")).about, None);
+        assert_eq!(copy.get(&node("c")), &NodeMarks::default());
+        assert!(
+            copy.next_at(&at(0)) > at(3),
+            "what the copy says sorts after what it holds"
+        );
+        assert_eq!(
+            copy.moved_since(snapshot.revision()),
+            Moved::Everything,
+            "the copy is another `Marks`"
         );
     }
 
@@ -504,7 +611,8 @@ mod tests {
 
     /// A deletion is a fact in order with the revisions: one said after the
     /// newest revision removes the note, and a revision said after it, or
-    /// a retract of it, brings the note back.
+    /// a retract of it, brings the note back; that revision taken back,
+    /// the note is gone again.
     #[test]
     fn a_deleted_note_comes_back_with_a_later_revision_or_a_retract() {
         let mut marks = Marks::default();
@@ -524,9 +632,14 @@ mod tests {
         marks.apply([wrote(1, "milk"), deleted.clone()]);
         assert_eq!(marks.notes().count(), 0);
         assert!(marks.get(&Address::note(id)).deleted);
-        marks.apply([wrote(3, "milk and eggs")]);
+        let again = wrote(3, "milk and eggs");
+        marks.apply([again.clone()]);
         assert_eq!(marks.get(&Address::note(id)).title(), "milk and eggs");
         assert!(!marks.get(&Address::note(id)).deleted);
+        assert_eq!(marks.notes().count(), 1);
+        // Its last revision taken back, it is deleted again.
+        marks.apply([said(PHONE, 4, Fact::Retract { of: again.id() })]);
+        assert_eq!(marks.notes().count(), 0);
 
         let mut marks = Marks::default();
         marks.apply([
@@ -638,5 +751,49 @@ mod tests {
             said(PHONE, 4, Fact::Retract { of: removed.id() }),
         ]);
         assert_eq!(undone.bookmarks().count(), 1, "a retracted removal");
+    }
+
+    /// The nodes said to be muted or snoozed are those whose facts say so,
+    /// whatever order the mutes, snoozes, dones and retracts come in.
+    #[test]
+    fn the_minded_nodes_are_those_whose_facts_mute_or_snooze_them() {
+        let mut seed = 3u64;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut marks = Marks::default();
+        let mut sent: Vec<Entry> = Vec::new();
+        for round in 0..300 {
+            let node = Address::new("thread", format!("{}", next(6)));
+            let fact = match next(5) {
+                0 => Fact::Mute { node },
+                1 => Fact::Unmute { node },
+                2 => Fact::Snooze {
+                    node,
+                    until: crate::Until::In(SignedDuration::from_hours(1)),
+                },
+                3 => Fact::Settled {
+                    node,
+                    seen: crate::facts::Seen::Topic(1),
+                },
+                _ => match sent.get(next(sent.len().max(1))) {
+                    Some(entry) => Fact::Retract { of: entry.id() },
+                    None => Fact::Mute { node },
+                },
+            };
+            let entry = said([LAPTOP, PHONE][next(2)], next(400) as i64, fact);
+            sent.push(entry.clone());
+            marks.apply([entry]);
+            let minded: BTreeSet<&Address> = marks.minded().map(|(node, _)| node).collect();
+            let facts_say: BTreeSet<&Address> = (marks.nodes())
+                .filter(|(_, held)| held.facts().muted() || held.facts().snooze().is_some())
+                .map(|(node, _)| node)
+                .collect();
+            assert_eq!(minded, facts_say, "round {round}");
+        }
+        assert!(marks.minded().count() > 0);
     }
 }

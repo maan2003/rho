@@ -142,6 +142,7 @@ fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
         claims: &claims,
         marks,
         skips: &skips,
+        awake: &rho_dealer::awake::Awake::default(),
     };
     rho_dealer::rank(&sources, now)
         .cards

@@ -14,10 +14,12 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{self, AtomicU64};
 
 use jiff::{Timestamp, Zoned};
 
 use crate::address::Address;
+use crate::awake::Awake;
 use crate::curve::{self, Curve};
 use crate::facts::{Seen, Snooze};
 use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
@@ -100,13 +102,20 @@ pub struct Card {
     /// When it was ranked: its label says its age then.
     ranked_at: Timestamp,
     pub priority: f64,
+    /// What it weighs as if the window had not slept through any of its
+    /// waiting, which the chime's line is read on: a night asleep does not
+    /// ring the moment the window wakes (`hosts.The window wakes`).
+    pub awake_priority: f64,
     /// Passed over this sitting: behind every card that was not, until its
     /// source moves or the skip runs out.
     pub skipped: bool,
+    /// Where it deals among the others, as a key ([`Card::order`]).
+    order: u64,
 }
 
 /// Two cards are the same when they say the same; cards of one claim
-/// tell so without reading it.
+/// tell so without reading it. Where a card deals is the hand's to say,
+/// not the card's ([`Card::order`]).
 impl PartialEq for Card {
     fn eq(&self, other: &Self) -> bool {
         let same = |a: &Rc<Claim>, b: &Rc<Claim>| Rc::ptr_eq(a, b) || a == b;
@@ -115,6 +124,7 @@ impl PartialEq for Card {
             && self.curve == other.curve
             && self.ranked_at == other.ranked_at
             && self.priority == other.priority
+            && self.awake_priority == other.awake_priority
             && self.skipped == other.skipped
     }
 }
@@ -128,12 +138,27 @@ impl Card {
             claim,
             ranked_at,
             priority,
+            awake_priority: priority,
             skipped: false,
+            order: 0,
         }
+    }
+
+    /// Where it deals among the others in its hand, as a key that orders
+    /// the hand: a card keeps its key from hand to hand while the cards
+    /// around it keep their order, so a view that keeps what each card
+    /// said has only the cards that moved to look at ([`Moves`]).
+    pub fn order(&self) -> u64 {
+        self.order
     }
 
     pub fn address(&self) -> &Address {
         &self.claim.address
+    }
+
+    /// The claim that names the card, and holds its address.
+    pub(crate) fn named(&self) -> &Rc<Claim> {
+        &self.named
     }
 
     pub fn title(&self) -> &str {
@@ -202,13 +227,56 @@ impl Card {
 /// nobody touching anything: a skip runs out, a deadline comes into view.
 /// The ages its cards say move on by themselves, and a view says them as
 /// of its own clock ([`Card::label_at`]).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Hand {
     pub cards: Vec<Card>,
     pub next_change: Option<Timestamp>,
+    /// Which hand it is: each a ranker deals has a number of its own in
+    /// the process, and one no ranker dealt has none.
+    pub number: Option<u64>,
+    /// What moved since the hand its ranker dealt before it.
+    pub moves: Option<Moves>,
+}
+
+/// Two hands are the same when their cards say the same in the same
+/// order: which hand each is, and what moved on the way, are not what
+/// they deal.
+impl PartialEq for Hand {
+    fn eq(&self, other: &Self) -> bool {
+        self.cards == other.cards && self.next_change == other.next_change
+    }
+}
+
+/// What moved in a hand since the hand its ranker dealt before it: every
+/// card not named here is in that hand too, says what it said there
+/// ([`Card::says_as`]), and has the same key ([`Card::order`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moves {
+    /// The hand before it, by number.
+    pub after: u64,
+    /// The cards that are new, say something new, or moved among the
+    /// others, by their place in the hand.
+    pub cards: Vec<usize>,
+    /// The places whose cards went.
+    pub gone: Vec<Address>,
 }
 
 impl Hand {
+    /// The hand of `cards`, in deal order, as no ranker dealt it: each
+    /// keyed by its place.
+    pub fn of(cards: Vec<Card>, next_change: Option<Timestamp>) -> Self {
+        let mut cards = cards;
+        for (rank, card) in cards.iter_mut().enumerate() {
+            card.order = rank as u64;
+        }
+        Self {
+            cards,
+            next_change,
+            number: None,
+            moves: None,
+        }
+    }
+
     /// The card a pull deals: the top one that is not already in view.
     pub fn top(&self, exclude: Option<&Address>) -> Option<&Card> {
         self.cards
@@ -253,6 +321,8 @@ pub struct Sources<'a> {
     pub claims: &'a [Rc<Claim>],
     pub marks: &'a Marks,
     pub skips: &'a Skips,
+    /// When the window slept, for [`Card::awake_priority`].
+    pub awake: &'a Awake,
 }
 
 #[derive(Clone, Debug)]
@@ -329,7 +399,9 @@ pub fn rank(sources: &Sources<'_>, now: &Zoned) -> Hand {
 /// when it is not the one the last rank had in its place, and a node reads
 /// the user's word again only when the ledger moved it
 /// ([`Marks::moved_since`]). The weighing itself is redone every rank: it
-/// is about the time. A warm ranker ranks as a cold one does (X5).
+/// is about the time. A warm ranker ranks as a cold one does (X5). It
+/// also keeps what each card said and where it dealt, so that each hand
+/// says what moved since the one before ([`Moves`]).
 #[derive(Default)]
 pub struct Ranker {
     /// The claims the last rank weighed, in order, each with its node.
@@ -344,6 +416,31 @@ pub struct Ranker {
     marks: Option<MarksRevision>,
     /// Counts the ranks, so a node knows whether this one heard it.
     ranks: u64,
+    /// The last hand it dealt, by number, and the nodes of its cards.
+    hand: Option<u64>,
+    dealt: Vec<usize>,
+    /// Each node's card in the last hand, by node; none when it had none.
+    /// Apart from the nodes, as each rank reads them all.
+    last: Vec<Option<Dealt>>,
+}
+
+/// Each hand's number ([`Hand::number`]): the last given.
+static HANDS: AtomicU64 = AtomicU64::new(0);
+
+/// The keys a hand's cards are first given are this far apart, so cards
+/// moving in between find room ([`Card::order`]).
+const ORDER_SPACING: u64 = 1 << 32;
+
+/// What a node's card said in the last hand, for the next to say what
+/// moved ([`Moves`]).
+struct Dealt {
+    /// The card as of when its words were last made.
+    card: Card,
+    /// Until when those words hold ([`Card::label_until`]).
+    until: Timestamp,
+    order: u64,
+    /// The last hand it is in, by number.
+    hand: u64,
 }
 
 /// An address that claims, as the ranker keeps it.
@@ -448,6 +545,7 @@ impl Ranker {
             heard: 0,
             claims: Vec::new(),
         });
+        self.last.push(None);
         let node = self.nodes.len() - 1;
         self.by_address.insert(address.clone(), node);
         node
@@ -466,7 +564,7 @@ impl Ranker {
         // One card per address (X1): what the user said about it decides
         // whether it shows, and its strongest part is the card.
         let mut steps = Vec::new();
-        let mut cards = Vec::new();
+        let mut cards = Vec::with_capacity(heard.len());
         let mut address_parts = Vec::new();
         for node in heard {
             let Node {
@@ -567,6 +665,20 @@ impl Ranker {
                 }
                 continue;
             };
+            // Each part's waiting, as counted from the snooze's end, less
+            // what the window slept through of it; a window that never
+            // slept weighs it as it is.
+            let awake_priority = if sources.awake.has_slept() {
+                address_parts
+                    .iter()
+                    .map(|part| {
+                        let curve = part.curve.awake(|since| sources.awake.slept_since(since));
+                        curve.priority(at) + part.bonus(at)
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                priority
+            };
             let skip = sources.skips.held(address, &part.claim.cursor, at);
             if let Some(trace) = trace.as_deref_mut() {
                 let snooze = snooze.as_ref().map_or_else(
@@ -590,13 +702,16 @@ impl Ranker {
             }
             cards.push((
                 skip.map(|(skipped, _)| skipped),
+                node,
                 Card {
                     named: Rc::clone(named),
                     claim: Rc::clone(part.claim),
                     curve: part.curve,
                     ranked_at: at,
                     priority,
+                    awake_priority,
                     skipped: skip.is_some(),
+                    order: 0,
                 },
             ));
         }
@@ -608,7 +723,7 @@ impl Ranker {
         // cards. Skipped cards go behind the rest, the longest-skipped first,
         // so every card is dealt once before any comes round again (X2).
         // Each address makes one card, so no two cards tie.
-        cards.sort_unstable_by(|(a_skipped, a), (b_skipped, b)| {
+        cards.sort_unstable_by(|(a_skipped, _, a), (b_skipped, _, b)| {
             match (a_skipped, b_skipped) {
                 (Some(a_skipped), Some(b_skipped)) => a_skipped.cmp(b_skipped),
                 (Some(_), None) => Ordering::Greater,
@@ -617,11 +732,148 @@ impl Ranker {
             }
             .then_with(|| a.address().cmp(b.address()))
         });
+        let mut cards: Vec<(usize, Card)> = cards
+            .into_iter()
+            .map(|(_, node, card)| (node, card))
+            .collect();
+        let number = HANDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
+        let moves = self.order(&mut cards, number);
         Hand {
             cards: cards.into_iter().map(|(_, card)| card).collect(),
             next_change: steps.into_iter().filter(|step| *step > at).min(),
+            number: Some(number),
+            moves,
         }
     }
+
+    /// Keys the cards of hand `number`, each with its node, and says what
+    /// moved since the last hand: the cards that keep their order among
+    /// the others the most of them can keep their keys, and the rest take
+    /// keys between those. Nothing is said when the hand follows none, or
+    /// when no room is left between keys and every card is keyed afresh.
+    fn order(&mut self, cards: &mut [(usize, Card)], number: u64) -> Option<Moves> {
+        let before = self.hand.replace(number);
+        let keys: Vec<Option<u64>> = cards
+            .iter()
+            .map(|(node, _)| self.last[*node].as_ref().map(|dealt| dealt.order))
+            .collect();
+        let kept = longest_rising(&keys);
+        let (orders, afresh) = match between(&keys, &kept) {
+            Some(orders) => (orders, false),
+            None => (spaced(cards.len()), true),
+        };
+        let mut moved = Vec::new();
+        for (rank, ((node, card), order)) in cards.iter_mut().zip(orders).enumerate() {
+            card.order = order;
+            let dealt = &mut self.last[*node];
+            match dealt {
+                Some(dealt) if !afresh && kept[rank] && dealt.card.says_as(card, dealt.until) => {
+                    dealt.hand = number;
+                }
+                _ => {
+                    moved.push(rank);
+                    *dealt = Some(Dealt {
+                        card: card.clone(),
+                        until: card.label_until(),
+                        order,
+                        hand: number,
+                    });
+                }
+            }
+        }
+        let mut gone = Vec::new();
+        let now: Vec<usize> = cards.iter().map(|(node, _)| *node).collect();
+        for node in std::mem::replace(&mut self.dealt, now) {
+            let last = &mut self.last[node];
+            if last.as_ref().is_some_and(|dealt| dealt.hand != number) {
+                *last = None;
+                gone.push(self.nodes[node].address.clone());
+            }
+        }
+        let after = before.filter(|_| !afresh)?;
+        Some(Moves {
+            after,
+            cards: moved,
+            gone,
+        })
+    }
+}
+
+/// Which of `keys`, in their order, keep it: the longest run of rising
+/// keys there is, read in order, skipping the others and those with none.
+fn longest_rising(keys: &[Option<u64>]) -> Vec<bool> {
+    // Patience: `ends[n]` is the least key that ends a rising run of n + 1
+    // keys, and `places[n]` its place; each place remembers the one before
+    // it in its run. Most keys keep their order, so most end the longest.
+    let mut ends: Vec<u64> = Vec::new();
+    let mut places: Vec<usize> = Vec::new();
+    let mut before = vec![usize::MAX; keys.len()];
+    for (at, key) in keys.iter().enumerate() {
+        let Some(key) = *key else { continue };
+        let longer = match ends.last() {
+            Some(&last) if last < key => ends.len(),
+            _ => ends.partition_point(|&end| end < key),
+        };
+        if longer > 0 {
+            before[at] = places[longer - 1];
+        }
+        if longer == ends.len() {
+            ends.push(key);
+            places.push(at);
+        } else {
+            ends[longer] = key;
+            places[longer] = at;
+        }
+    }
+    let mut kept = vec![false; keys.len()];
+    let mut at = places.last().copied().unwrap_or(usize::MAX);
+    while at != usize::MAX {
+        kept[at] = true;
+        at = before[at];
+    }
+    kept
+}
+
+/// The keys for cards in order: each that is `kept` its own, each run of
+/// the others spread between the kept ones around it; none when a run
+/// finds no room.
+fn between(keys: &[Option<u64>], kept: &[bool]) -> Option<Vec<u64>> {
+    let mut orders = Vec::with_capacity(keys.len());
+    let mut at = 0;
+    while at < keys.len() {
+        if kept[at] {
+            orders.push(keys[at].expect("a kept card has a key"));
+            at += 1;
+            continue;
+        }
+        let run = kept[at..].iter().take_while(|kept| !**kept).count();
+        let low = orders.last().copied();
+        let high = keys.get(at + run).copied().flatten();
+        let count = run as u64;
+        let (start, step) = match (low, high) {
+            (None, None) => return Some(spaced(keys.len())),
+            (Some(low), Some(high)) => (low, (high - low) / (count + 1)),
+            (None, Some(high)) => {
+                let step = ORDER_SPACING.min(high / (count + 1));
+                (high - step * (count + 1), step)
+            }
+            (Some(low), None) => (low, ORDER_SPACING.min((u64::MAX - low) / (count + 1))),
+        };
+        if step == 0 {
+            return None;
+        }
+        orders.extend((1..=count).map(|n| start + step * n));
+        at += run;
+    }
+    Some(orders)
+}
+
+/// Keys for `count` cards keyed afresh, spaced about the middle.
+fn spaced(count: usize) -> Vec<u64> {
+    let first = (1u64 << 63) - ORDER_SPACING * (count as u64 / 2);
+    (0..count as u64)
+        .map(|n| first + ORDER_SPACING * n)
+        .collect()
 }
 
 #[cfg(test)]

@@ -735,23 +735,27 @@ mod tests {
 
     fn window() -> Element {
         let line = use_context_provider(|| TypedLine(Signal::new(String::new())));
-        use_frame_root(line, || Start {
-            db: rho_db::RhoDb::in_memory(),
-            runtime: tokio::runtime::Handle::current(),
-            systems: vec![|frame| {
-                // A hand to deal from, as the desk publishes it.
-                let hand = Signal::new(rho_dealer::Hand::default());
-                HAND.set(Some(hand));
-                frame.publish(crate::Dealt(hand));
-                Rc::new(Blank)
-            }],
-            hosts: Vec::new(),
-            first: Address::new("blank", "a"),
-            font: Font {
-                family: "Rho Font".to_owned(),
-                weight: 400,
-            },
-            theme: Theme::OkSolarP3,
+        use_frame_root(line, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![|frame| {
+                    // A hand to deal from, as the desk publishes it.
+                    let hand = Signal::new(rho_dealer::Hand::default());
+                    HAND.set(Some(hand));
+                    frame.publish(crate::Dealt(hand));
+                    Rc::new(Blank)
+                }],
+                hosts: Vec::new(),
+                first: Address::new("blank", "a"),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
         });
         use_context_provider(|| Busy(Signal::new(false)));
         use_context_provider(|| Source(Signal::new(0)));
@@ -1226,6 +1230,96 @@ mod tests {
         assert_eq!(names[0], beta, "Beta's name is the node it was");
     }
 
+    /// A key builds again the words of only the cells whose words or marks
+    /// it changed: a row that moves up as one above it goes keeps its
+    /// laid-out words, and so does a cell of a row whose other cell's marks
+    /// changed.
+    #[test]
+    fn a_key_builds_again_only_the_cells_whose_words_or_marks_changed() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let place = |key: &str, text: &str, marks: Vec<std::ops::Range<usize>>| crate::Answer {
+            text: text.to_owned(),
+            marks,
+            key: key.to_owned(),
+            shape: crate::Shape::Place {
+                detail: format!("{text} detail"),
+                detail_marks: Vec::new(),
+                waits: false,
+                word_marks: Vec::new(),
+            },
+            ..Default::default()
+        };
+        doc.vdom.in_runtime(|| {
+            frame.ask(
+                crate::Prompt::new(
+                    "places:",
+                    move |typed: &str| match typed {
+                        "" => vec![
+                            place("1", "Alpha", vec![0..1]),
+                            place("2", "Beta", vec![0..1]),
+                            place("3", "Gamma", vec![0..1]),
+                        ],
+                        _ => vec![
+                            place("1", "Alpha", vec![0..2]),
+                            place("3", "Gamma", vec![0..1]),
+                        ],
+                    },
+                    |_, _, _| {},
+                )
+                .chooses_row(),
+            )
+        });
+        // Each shown cell's words, and whether its inline layout was built
+        // again: a cell's built words are marked, and a build sets them anew.
+        const UNBUILT: &str = "(not built again)";
+        let laid_out = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let cells = inner
+                .query_selector_all(".frame-places .frame-text, .frame-places .frame-detail")
+                .unwrap();
+            cells
+                .into_iter()
+                .map(|id| {
+                    let words = inner.get_node(id).unwrap().text_content();
+                    let node = inner.get_node_mut(id).unwrap();
+                    let element = node.element_data_mut().unwrap();
+                    let layout = element.inline_layout_data.as_mut();
+                    let built = &mut layout.expect("a cell is an inline root").text;
+                    let built_again = built != UNBUILT;
+                    *built = UNBUILT.to_owned();
+                    (words, built_again)
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        laid_out(&mut doc);
+        doc.vdom.in_runtime(|| {
+            let mut typed = doc
+                .vdom
+                .in_scope(ScopeId::APP, || use_context::<TypedLine>())
+                .0;
+            typed.set("al".to_owned());
+        });
+        let after = laid_out(&mut doc);
+        let built_again = |words: &str| after[words];
+        assert!(built_again("Alpha"), "its marks changed");
+        assert!(!built_again("Alpha detail"));
+        assert!(!built_again("Gamma"), "it only moved up");
+        assert!(!built_again("Gamma detail"));
+        assert!(!after.contains_key("Beta"));
+    }
+
     /// `toggle notch mask` takes the mask off the notch and puts it back,
     /// saying which.
     #[test]
@@ -1636,6 +1730,90 @@ mod tests {
     /// `Places` lists what waits as the hand is now: the hand that moved
     /// is dealt again while the window is idle, and an open that comes
     /// before that deals it then.
+    /// `muted:` and `snoozed:` find the places the marks say the user
+    /// muted and snoozed, as the marks are when `Places` opens: a snooze
+    /// that is over, or a mute taken back, finds nothing.
+    #[test]
+    fn places_finds_what_the_user_muted_and_snoozed() {
+        use rho_dealer::facts::{Device, Entry, Fact};
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let mark = |dom: &VirtualDom, minutes_ago: i64, fact: Fact| {
+            let at = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes_ago);
+            let entry = Entry {
+                device: Device([7; 16]),
+                at: at.to_zoned(jiff::tz::TimeZone::UTC),
+                fact,
+            };
+            dom.in_runtime(|| frame.attention().write().marks.apply([entry]));
+        };
+        // What `words` find once scored, on another thread, or nothing.
+        let found = |dom: &mut VirtualDom, words: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                frame.places();
+                crate::Line::start(&use_context::<TypedLine>(), words);
+            });
+            let mut found = Vec::new();
+            for _ in 0..20 {
+                found = dom.in_scope(ScopeId::APP, || {
+                    (frame.asking().expect("places asks").prompt.answers)(words)
+                });
+                if !found.is_empty() {
+                    break;
+                }
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+            dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+            found.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        let (clock, bare) = (
+            Address::new("blank", "clock"),
+            Address::new("blank", "bare"),
+        );
+        let hour = rho_dealer::Until::In(jiff::SignedDuration::from_hours(1));
+        mark(
+            &dom,
+            3,
+            Fact::Mute {
+                node: clock.clone(),
+            },
+        );
+        mark(
+            &dom,
+            2,
+            Fact::Snooze {
+                node: bare.clone(),
+                until: hour.clone(),
+            },
+        );
+        assert_eq!(found(&mut dom, "muted:"), ["Flaky clock test"]);
+        assert_eq!(found(&mut dom, "snoozed:"), ["Bare room"]);
+        // Unmuted, then snoozed for half a minute a minute ago.
+        mark(
+            &dom,
+            2,
+            Fact::Unmute {
+                node: clock.clone(),
+            },
+        );
+        let half_minute = rho_dealer::Until::In(jiff::SignedDuration::from_secs(30));
+        mark(
+            &dom,
+            1,
+            Fact::Snooze {
+                node: clock,
+                until: half_minute,
+            },
+        );
+        assert!(found(&mut dom, "muted:").is_empty());
+        assert_eq!(found(&mut dom, "snoozed:"), ["Bare room"]);
+    }
+
     #[test]
     fn places_lists_what_waits_as_the_hand_is_now() {
         let runtime = runtime();
@@ -1673,10 +1851,10 @@ mod tests {
             rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
         };
         dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("clock", "Clock card"), card("gone", "Gone card")],
-                next_change: None,
-            })
+            hand.set(rho_dealer::Hand::of(
+                vec![card("clock", "Clock card"), card("gone", "Gone card")],
+                None,
+            ))
         });
         idle(&mut dom);
         assert_eq!(
@@ -1685,22 +1863,17 @@ mod tests {
             "a place no system lists is listed by its card"
         );
         // Opened again at once, before the window was idle.
-        dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("bare", "Bare card")],
-                next_change: None,
-            })
-        });
+        dom.in_runtime(|| hand.set(rho_dealer::Hand::of(vec![card("bare", "Bare card")], None)));
         assert_eq!(blank(&mut dom), ["Bare room"]);
         // The hand moving deals it again, and asks no system what it
         // finds: none of them moved.
         idle(&mut dom);
         let asked = ASKED.get();
         dom.in_runtime(|| {
-            hand.set(rho_dealer::Hand {
-                cards: vec![card("clock", "Clock card")],
-                next_change: None,
-            })
+            hand.set(rho_dealer::Hand::of(
+                vec![card("clock", "Clock card")],
+                None,
+            ))
         });
         idle(&mut dom);
         assert_eq!(ASKED.get(), asked, "a hand move asks no system");

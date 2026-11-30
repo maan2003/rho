@@ -462,6 +462,9 @@ sway={SWAY}; wtype={WTYPE}; grim={GRIM}; python={PYTHON}
 mkdir -p {REMOTE}
 # One run at a time on m2sh; under the lock, any other run is a dead one's
 # leftovers (its ssh dropped before it could clean up), so they go first.
+# Nothing the run starts gets the lock's descriptor: a process that
+# outlives a killed run would hold the lock, and the next run, which would
+# clean it up, could never take it.
 exec 9>{REMOTE}/lock
 flock -w 900 9 || {{ echo "another run holds {REMOTE}/lock" >&2; exit 19; }}
 stop() {{
@@ -482,7 +485,7 @@ cp -a "$fixture/state" "$fixture/config" "$tmp/"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK DISPLAY RHO_GUI_RENDERER
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER={'pixman' if LOCAL else 'gles2'} WLR_HEADLESS_OUTPUTS=1
 printf '%s\\n' {shlex.quote(f"output HEADLESS-1 {output}")} > "$tmp/sway.conf"
-setsid nice -n {NICE} "$sway/sway" -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 &
+setsid nice -n {NICE} "$sway/sway" -c "$tmp/sway.conf" >"$tmp/sway.log" 2>&1 9>&- &
 echo $! >> "$tmp/groups"
 for ((i=0;i<50;i++)); do
   for sock in "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; do [[ -S "$sock" ]] && export SWAYSOCK="$sock"; done
@@ -491,7 +494,7 @@ for ((i=0;i<50;i++)); do
   sleep .2
 done
 [[ -n "${{WAYLAND_DISPLAY:-}}" ]] || {{ tail -20 "$tmp/sway.log" >&2; exit 20; }}
-setsid nice -n {NICE} env {" ".join(map(shlex.quote, env))} taskset -c {cpus} "$gui/bin/rho-gui" --cpu-profile "$tmp/out/prof" --attach none=local:"$tmp/nohost" >"$tmp/out/gui.log" 2>&1 &
+setsid nice -n {NICE} env {" ".join(map(shlex.quote, env))} taskset -c {cpus} "$gui/bin/rho-gui" --cpu-profile "$tmp/out/prof" --attach none=local:"$tmp/nohost" >"$tmp/out/gui.log" 2>&1 9>&- &
 g=$!; echo $g >> "$tmp/groups"
 for ((i=0;i<150;i++)); do
   kill -0 "$g" 2>/dev/null || {{ tail -25 "$tmp/out/gui.log" >&2; exit 21; }}
@@ -501,14 +504,14 @@ done
 # A keyboard for the whole run: each wtype adds its own and takes it away,
 # and without another the seat loses its keyboard in between, so the
 # window would miss the first keys of each.
-setsid "$wtype" -s 3600000 &
+setsid "$wtype" -s 3600000 9>&- &
 echo $! >> "$tmp/groups"
 # And a pointer, fed through a FIFO (see POINTER).
 cat > "$tmp/pointer.py" <<'POINTER'
 {POINTER}
 POINTER
 mkfifo "$tmp/pointer.fifo"
-setsid "$python" "$tmp/pointer.py" "$tmp/pointer.fifo" &
+setsid "$python" "$tmp/pointer.py" "$tmp/pointer.fifo" 9>&- &
 echo $! >> "$tmp/groups"
 sleep 1
 mark() {{ printf '%s\\t%s\\t%s\\n' "$1" "$2" "$EPOCHREALTIME" >> "$tmp/out/marks.tsv"; }}

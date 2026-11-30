@@ -10,11 +10,13 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
+use futures::channel::mpsc::UnboundedReceiver;
 use jiff::{SignedDuration, Timestamp};
 use rho_agent_hosts::connection::ConnEvent;
 use rho_agent_hosts::hosts::{HostStatus, Hosts};
 use rho_agent_hosts::{HostEvent, HostId, HostSpec, Link};
 use rho_ledger::attention::{Attention, Takeback, Write};
+use rho_ledger::stream::LedgerEvent;
 
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Next, Route};
@@ -37,6 +39,10 @@ const ECHO: Duration = Duration::from_secs(4);
 /// What the window starts with.
 pub struct Start {
     pub db: rho_db::RhoDb,
+    /// The user's ledger in `db`, read out ([`Attention::open`]), and what
+    /// it hears from now on. A long ledger takes a while to read, so the
+    /// binary reads it while it makes the window.
+    pub attention: (Attention, UnboundedReceiver<LedgerEvent>),
     pub runtime: tokio::runtime::Handle,
     /// Every system, in the order the frame asks them.
     pub systems: Vec<Make>,
@@ -158,7 +164,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
     let frame = use_hook(move || {
         let start = start();
         let (sink, mut events) = futures::channel::mpsc::unbounded::<HostEvent>();
-        let (attention, mut ledger_events) = Attention::open(start.db.clone());
+        let (attention, mut ledger_events) = start.attention;
         let place = place::Writer::spawn(start.db.clone());
         let ran = place::ran(&start.db);
         // The frame is the window's: what it holds is owned by the topmost

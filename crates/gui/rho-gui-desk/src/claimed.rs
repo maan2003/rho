@@ -218,32 +218,36 @@ mod tests {
     }
 
     fn window() -> Element {
-        use_frame_root(NoLine, || Start {
-            db: rho_db::RhoDb::in_memory(),
-            runtime: tokio::runtime::Handle::current(),
-            systems: vec![
-                |_| {
-                    let count = Signal::new(1);
-                    provide_context(Count(count));
-                    Rc::new(Counting {
-                        index: 0,
-                        count: Some(count),
-                    })
+        use_frame_root(NoLine, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![
+                    |_| {
+                        let count = Signal::new(1);
+                        provide_context(Count(count));
+                        Rc::new(Counting {
+                            index: 0,
+                            count: Some(count),
+                        })
+                    },
+                    |_| {
+                        Rc::new(Counting {
+                            index: 1,
+                            count: None,
+                        })
+                    },
+                ],
+                hosts: Vec::new(),
+                first: Address::new("stand-in", "a"),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
                 },
-                |_| {
-                    Rc::new(Counting {
-                        index: 1,
-                        count: None,
-                    })
-                },
-            ],
-            hosts: Vec::new(),
-            first: Address::new("stand-in", "a"),
-            font: Font {
-                family: "Rho Font".to_owned(),
-                weight: 400,
-            },
-            theme: Theme::OkSolarP3,
+                theme: Theme::OkSolarP3,
+            }
         });
         rsx! {}
     }

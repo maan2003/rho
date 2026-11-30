@@ -4,27 +4,52 @@
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_paint::paint_scene;
-use blitz_test_harness::Harness;
+use blitz_traits::shell::Viewport;
+use blitz_test_harness::{Harness, HarnessOptions};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 100;
 
-/// The page painted, with `body` in a 200px wide block of 40px red text.
-fn render(block_style: &str, body: &str) -> Vec<u8> {
+/// The style of the block that holds the text, before `block_style`.
+const BLOCK: &str = "width:200px; white-space:nowrap; font-size:40px; line-height:60px; color:#f00";
+
+/// The page, with `body` in a 200px wide block (`#block`) of 40px red text.
+fn page(block_style: &str, body: &str) -> Harness {
+    page_at(1.0, block_style, body)
+}
+
+fn page_at(scale: f32, block_style: &str, body: &str) -> Harness {
     let html = format!(
         r#"<html><body style="margin:0; background:#fff">
-        <div style="width:200px; white-space:nowrap; font-size:40px; line-height:60px;
-            color:#f00; {block_style}">{body}</div>
+        <div id="block" style="{BLOCK}; {block_style}">{body}</div>
         </body></html>"#
     );
-    let mut harness = Harness::from_html(&html);
+    let options = HarnessOptions {
+        scale,
+        ..Default::default()
+    };
+    let mut harness = Harness::from_html_with(&html, options);
     harness.pump();
+    harness
+}
+
+fn paint(harness: &mut Harness) -> Vec<u8> {
+    paint_at(1.0, harness)
+}
+
+fn paint_at(scale: f32, harness: &mut Harness) -> Vec<u8> {
+    let (width, height) = ((WIDTH as f32 * scale) as u32, (HEIGHT as f32 * scale) as u32);
     let mut doc = harness.base_mut();
     render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| paint_scene(scene, &mut doc, 1.0, WIDTH, HEIGHT, 0, 0),
-        WIDTH,
-        HEIGHT,
+        |scene| paint_scene(scene, &mut doc, scale as f64, width, height, 0, 0),
+        width,
+        height,
     )
+}
+
+/// The page painted, with `body` in a 200px wide block of 40px red text.
+fn render(block_style: &str, body: &str) -> Vec<u8> {
+    paint(&mut page(block_style, body))
 }
 
 fn is_red(px: &[u8]) -> bool {
@@ -143,4 +168,94 @@ fn a_custom_string_marks_the_cut() {
     let marked = render(marker, LONG);
     assert!(marked != render(CLIPPED, LONG));
     assert!(!ends_in_dots(&marked));
+}
+
+#[test]
+fn a_marker_is_laid_out_again_only_when_its_style_changes() {
+    let mut harness = page(ELLIPSED, LONG);
+    paint(&mut harness);
+    let block = harness.base().query_selector("#block").unwrap().unwrap();
+    let marker = |harness: &Harness| {
+        let doc = harness.base();
+        let layout = doc.get_node(block).unwrap().element_data().unwrap();
+        let marker = layout.inline_layout_data.as_ref().unwrap().overflow_marker.as_deref();
+        marker.map(|marker| marker as *const _)
+    };
+    let before = marker(&harness).expect("no marker");
+
+    // New text in the same style keeps the marker
+    let text = harness.base().get_node(block).unwrap().children[0];
+    harness.base_mut().mutate().set_node_text(text, "HHHHHHHHHHHHHHHHHHHHHH");
+    harness.pump();
+    assert_eq!(marker(&harness), Some(before));
+    assert!(ends_in_dots(&paint(&mut harness)));
+
+    // Each change of style paints what a page built in it paints
+    for block_style in [
+        "overflow:hidden; text-overflow:'|'",
+        "overflow:hidden; text-overflow:'|'; font-size:20px",
+        "overflow:hidden; text-overflow:ellipsis; font-size:20px",
+        "overflow:hidden; text-overflow:ellipsis; font-size:20px; color:#00f",
+        CLIPPED,
+        ELLIPSED,
+    ] {
+        let style = format!("{BLOCK}; {block_style}");
+        let mut doc = harness.base_mut();
+        doc.mutate().set_attribute(block, blitz_dom::qual_name!("style"), &style);
+        drop(doc);
+        harness.pump();
+        let fresh = render(block_style, "HHHHHHHHHHHHHHHHHHHHHH");
+        assert!(paint(&mut harness) == fresh, "{block_style}");
+    }
+}
+
+#[test]
+fn a_marker_is_laid_out_again_at_a_new_scale() {
+    let mut harness = page(ELLIPSED, LONG);
+    paint(&mut harness);
+    let viewport = harness.base().viewport().clone();
+    let (width, height) = viewport.window_size;
+    let scaled = Viewport::new(width, height, 2.0, viewport.color_scheme);
+    harness.base_mut().set_viewport(scaled);
+    harness.pump();
+    assert!(paint_at(2.0, &mut harness) == paint_at(2.0, &mut page_at(2.0, ELLIPSED, LONG)));
+}
+
+/// What a screenful of ellipsed rows costs to build again when each row's text changes, as each
+/// key typed in a filter changes the marks of every row it shows.
+#[test]
+#[ignore]
+fn rows_built_again_timings() {
+    let rows: String = (0..40)
+        .map(|row| {
+            format!(
+                r#"<div style="display:flex"><div id="r{row}" style="width:200px; white-space:nowrap;
+                font-size:16px; {ELLIPSED}">row {row} {LONG}</div><div style="width:100px;
+                white-space:nowrap; font-size:16px; {ELLIPSED}">{LONG}</div></div>"#
+            )
+        })
+        .collect();
+    let html = format!(r#"<html><body style="margin:0">{rows}</body></html>"#);
+    let mut harness = Harness::from_html(&html);
+    harness.pump();
+    let texts: Vec<_> = (0..40)
+        .map(|row| {
+            let doc = harness.base();
+            let id = doc.query_selector(&format!("#r{row}")).unwrap().unwrap();
+            doc.get_node(id).unwrap().children[0]
+        })
+        .collect();
+    let mut times = Vec::new();
+    for round in 0..200 {
+        let mut doc = harness.base_mut();
+        for (row, &text) in texts.iter().enumerate() {
+            doc.mutate().set_node_text(text, &format!("row {row} {round} {LONG}"));
+        }
+        drop(doc);
+        let start = std::time::Instant::now();
+        harness.pump();
+        times.push(start.elapsed());
+    }
+    times.sort();
+    eprintln!("40 rows built again: min {:?}, p50 {:?}", times[0], times[times.len() / 2]);
 }

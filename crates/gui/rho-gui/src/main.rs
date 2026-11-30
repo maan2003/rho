@@ -31,6 +31,7 @@ use futures::channel::{mpsc, oneshot};
 use rho_agent_hosts::HostSpec;
 use rho_gui_content::IslandLook;
 use rho_gui_frame::{Address, DESK, Frame, FrameView, Start, System, use_frame_root};
+use rho_ledger::attention::Attention;
 use tracing_subscriber::EnvFilter;
 
 use crate::application::{Claim, Service};
@@ -188,7 +189,21 @@ fn run() -> Result<()> {
     // everything that keeps a cache is handed it now. A second rho stops
     // at the door rather than running on with none of its own state.
     let db = rho_db::client::open_shared(&state_dir).context("open the client database")?;
-    let mail = rho_gui_chat::read(db.clone());
+    // The ledger is read on a thread of its own while the window is made,
+    // and the mail thread claims with a copy of its marks.
+    let (marks, copied) = std::sync::mpsc::channel();
+    let ledger = std::thread::Builder::new()
+        .name("rho-gui ledger".into())
+        .spawn({
+            let db = db.clone();
+            move || {
+                let opened = Attention::open(db);
+                let _ = marks.send(opened.0.marks.snapshot());
+                opened
+            }
+        })
+        .context("start the thread to read the ledger on")?;
+    let mail = rho_gui_chat::read(db.clone(), copied);
     MAIL.with(|slot| *slot.borrow_mut() = Some(mail));
     if let Err(error) = rho_journal::init(db.clone()) {
         tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
@@ -241,8 +256,15 @@ fn run() -> Result<()> {
     );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
+    let attention = ledger
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    // What the user said is written down off the window's thread; the
+    // window waits for it as it closes.
+    let writes = attention.0.writes();
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
+            attention,
             db: db.clone(),
             runtime: runtime.handle().clone(),
             systems: vec![
@@ -292,6 +314,7 @@ fn run() -> Result<()> {
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
     // would otherwise be polled into the runtime's shutdown.
+    writes.flush();
     rho_agent_hosts::connection::close();
     rho_journal::flush();
     rho_agents_client::cache::close();

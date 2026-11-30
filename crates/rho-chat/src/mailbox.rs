@@ -13,7 +13,7 @@
 //! to say, is [`Mailbox::take_said`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use rho_agent_types::{
 use rho_dealer::curve::{AGENT_BLOCKED_HEAD_START, Curve};
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
-use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved};
+use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved, Snapshot};
 use rho_rpc::protocol::Answer;
 
 use crate::cache::{Cache, IdeaDraft, Writes};
@@ -83,30 +83,260 @@ struct NamesRead {
 }
 
 /// The claims [`Mailbox::claims`] last gave, and what they were read from.
-#[derive(Default)]
-struct Claimed {
-    hosts: HashMap<EndpointId, ClaimedHost>,
+/// The first are made on the mail thread ([`Logs::claim`]), each claim
+/// its own (`C` is [`Claim`]), and handed to the window, which shares them.
+struct Claimed<C = Rc<Claim>> {
+    hosts: HashMap<EndpointId, ClaimedHost<C>>,
     /// The project names more than one host uses, as contexts were said
     /// with them.
-    names: Rc<ProjectNames>,
+    names: ProjectNames,
     /// How far the ledger was read.
     marks: Option<MarksRevision>,
 }
 
+impl<C> Default for Claimed<C> {
+    fn default() -> Self {
+        Self {
+            hosts: HashMap::new(),
+            names: ProjectNames::default(),
+            marks: None,
+        }
+    }
+}
+
 /// One host's claims, and what they were read from.
-#[derive(Default)]
-struct ClaimedHost {
+struct ClaimedHost<C> {
     /// What the user calls the host, as contexts were said with it.
     alias: String,
     /// The log as far as it was read ([`HostChat::touched_since`]).
     through: ChatSeq,
     /// Each root's context, and whether it is a project: the threads
-    /// under a root are made again when either changes.
+    /// under a root are made again when it becomes or stops being one,
+    /// and take its context when only that changes.
     roots: HashMap<MessageId, (String, bool)>,
     /// How far replies not yet logged read each thread.
     replied: HashMap<MessageId, ChatSeq>,
     /// Each thread's claim, for the threads that have one.
-    threads: BTreeMap<MessageId, Rc<Claim>>,
+    threads: BTreeMap<MessageId, C>,
+}
+
+impl<C> Default for ClaimedHost<C> {
+    fn default() -> Self {
+        Self {
+            alias: String::new(),
+            through: ChatSeq(0),
+            roots: HashMap::new(),
+            replied: HashMap::new(),
+            threads: BTreeMap::new(),
+        }
+    }
+}
+
+/// How [`Claimed`] holds a claim: its own on the mail thread, shared in
+/// the window.
+trait HeldClaim {
+    fn held(claim: Claim) -> Self;
+    fn claim(&self) -> &Claim;
+}
+
+impl HeldClaim for Claim {
+    fn held(claim: Claim) -> Self {
+        claim
+    }
+
+    fn claim(&self) -> &Claim {
+        self
+    }
+}
+
+impl HeldClaim for Rc<Claim> {
+    fn held(claim: Claim) -> Self {
+        Rc::new(claim)
+    }
+
+    fn claim(&self) -> &Claim {
+        self
+    }
+}
+
+impl Claimed<Claim> {
+    /// Shared, for the window.
+    fn shared(self) -> Claimed {
+        Claimed {
+            hosts: self
+                .hosts
+                .into_iter()
+                .map(|(endpoint, host)| {
+                    let threads = host
+                        .threads
+                        .into_iter()
+                        .map(|(thread, claim)| (thread, Rc::new(claim)))
+                        .collect();
+                    let host = ClaimedHost {
+                        alias: host.alias,
+                        through: host.through,
+                        roots: host.roots,
+                        replied: host.replied,
+                        threads,
+                    };
+                    (endpoint, host)
+                })
+                .collect(),
+            names: self.names,
+            marks: self.marks,
+        }
+    }
+}
+
+impl<C: HeldClaim> Claimed<C> {
+    /// Makes again the claims of every thread on `hosts` that moved since
+    /// the last call: in its log, its marks as of `revision`, how far
+    /// `replied` says replies not yet logged read it, or its project.
+    /// `hosts` are with what the user calls each, and `chats` their logs.
+    fn claim(
+        &mut self,
+        hosts: &[(EndpointId, String)],
+        chats: &HashMap<EndpointId, HostChat>,
+        names: &ProjectNames,
+        marks: &Marks,
+        revision: MarksRevision,
+        replied: impl Fn(EndpointId, &HostChat) -> HashMap<MessageId, ChatSeq>,
+    ) {
+        let renamed = self.names != *names;
+        if renamed {
+            self.names = names.clone();
+        }
+        // The threads whose marks moved, by host.
+        let moved = self.marks.map(|revision| marks.moved_since(revision));
+        let mut moved = match moved {
+            Some(Moved::Nodes(nodes)) => {
+                let mut by_host: HashMap<EndpointId, Vec<MessageId>> = HashMap::new();
+                for thread in nodes.into_iter().filter_map(ThreadId::from_address) {
+                    by_host.entry(thread.host).or_default().push(thread.message);
+                }
+                by_host
+            }
+            // Marks never read, or another ledger: every thread is made
+            // again.
+            Some(Moved::Everything) | None => {
+                self.hosts.clear();
+                HashMap::new()
+            }
+        };
+        self.marks = Some(revision);
+        self.hosts
+            .retain(|endpoint, _| hosts.iter().any(|(held, _)| held == endpoint));
+        for (endpoint, alias) in hosts {
+            let Some(chat) = chats.get(endpoint) else {
+                continue;
+            };
+            let kept = self.hosts.entry(*endpoint).or_default();
+            // A log read again from the start: every thread is made again.
+            if chat.head < kept.through {
+                *kept = ClaimedHost::default();
+            }
+            // A host renamed says every context again.
+            let renamed = renamed || kept.alias != *alias;
+            if kept.alias != *alias {
+                kept.alias.clone_from(alias);
+            }
+            let host = cards::Host {
+                endpoint: *endpoint,
+                chat,
+                name: alias,
+                names,
+            };
+            // Each thread that may have moved; one named twice is made twice.
+            // Read from the start, that is every thread.
+            let mut dirty: Vec<MessageId> = match kept.through {
+                ChatSeq(0) => cards::heads(chat).into_iter().collect(),
+                through => chat.touched_since(through).collect(),
+            };
+            dirty.extend(moved.remove(endpoint).into_iter().flatten());
+            let replied = replied(*endpoint, chat);
+            dirty.extend(
+                replied
+                    .iter()
+                    .filter(|(thread, through)| kept.replied.get(thread) != Some(through))
+                    .chain(
+                        kept.replied
+                            .iter()
+                            .filter(|(thread, _)| !replied.contains_key(thread)),
+                    )
+                    .map(|(thread, _)| *thread),
+            );
+            kept.replied = replied;
+            // A root's context, or whether it is a project, says where
+            // every thread under it is and which are threads of their own.
+            let was_or_is_root = |id: &MessageId| chat.is_root(*id) || kept.roots.contains_key(id);
+            let mut roots: Vec<MessageId> = dirty.iter().copied().filter(was_or_is_root).collect();
+            if renamed {
+                roots.extend(kept.roots.keys());
+            }
+            let mut under = Vec::new();
+            let mut recontext = HashSet::new();
+            for root in roots {
+                let now = chat
+                    .message(root)
+                    .filter(|message| message.parent.is_none())
+                    .map(|_| (cards::context_at_root(&host, root), chat.is_project(root)));
+                let was = match &now {
+                    Some(now) => kept.roots.insert(root, now.clone()),
+                    None => kept.roots.remove(&root),
+                };
+                match (&was, &now) {
+                    (Some(was), Some(now)) if was.1 == now.1 => {
+                        if was.0 != now.0 {
+                            recontext.insert(root);
+                        }
+                    }
+                    (Some(_), _) if was != now => under.extend(descendants(chat, root)),
+                    _ => {}
+                }
+            }
+            dirty.extend(under);
+            // Only where it is moved: each claim under the root takes it.
+            if !recontext.is_empty() {
+                for (thread, held) in &mut kept.threads {
+                    let root = chat.root_of(*thread);
+                    if recontext.contains(&root) {
+                        let mut claim = held.claim().clone();
+                        claim.context.clone_from(&kept.roots[&root].0);
+                        *held = C::held(claim);
+                    }
+                }
+            }
+            let (replied, roots) = (&kept.replied, &kept.roots);
+            let claim = |thread: MessageId| {
+                if !cards::is_head(chat, thread) {
+                    return None;
+                }
+                let address = ThreadId {
+                    host: *endpoint,
+                    message: thread,
+                }
+                .address();
+                let facts = marks.get(&address).facts();
+                let replied = replied.get(&thread).copied();
+                let mut claim = cards::thread_claim(chat, thread, address, facts, replied, None)?;
+                claim.context = roots[&chat.root_of(thread)].0.clone();
+                Some(claim)
+            };
+            // Every thread, on the first call: on a long history, more
+            // than a frame's worth.
+            let made = crate::fold::on_cores(&dirty, CLAIMS_RUN, |threads| {
+                let made: Vec<_> = threads.iter().map(|&thread| claim(thread)).collect();
+                made
+            });
+            for (thread, claim) in dirty.into_iter().zip(made.into_iter().flatten()) {
+                match claim {
+                    Some(claim) => kept.threads.insert(thread, C::held(claim)),
+                    None => kept.threads.remove(&thread),
+                };
+            }
+            kept.through = chat.head;
+        }
+    }
 }
 
 /// Every message under `root`.
@@ -178,6 +408,33 @@ pub struct Logs {
     /// mailbox to hear.
     heard: Vec<MailEvent>,
     incoming: UnboundedReceiver<MailEvent>,
+    /// The claims [`Self::claim`] made, if it did.
+    claimed: Claimed<Claim>,
+}
+
+impl Logs {
+    /// Makes the claims of every thread with `marks`, so the window's
+    /// first [`Mailbox::claims`] makes again only what moved since: on a
+    /// long history, making them all takes more than a frame. Each host
+    /// is called by its identity here; what the user calls it changes
+    /// only the contexts.
+    pub fn claim(&mut self, marks: &Snapshot) {
+        let hosts: Vec<(EndpointId, String)> = self
+            .chats
+            .keys()
+            .map(|endpoint| (*endpoint, endpoint.to_string()))
+            .collect();
+        let names = ProjectNames::new(self.chats.values());
+        self.claimed.claim(
+            &hosts,
+            &self.chats,
+            &names,
+            marks.marks(),
+            marks.revision(),
+            // The outbox is read in with the logs, in the window.
+            |_, _| HashMap::new(),
+        );
+    }
 }
 
 impl Unread {
@@ -238,6 +495,7 @@ impl Unread {
             writes,
             heard,
             incoming: self.incoming,
+            claimed: Claimed::default(),
         }
     }
 }
@@ -300,9 +558,10 @@ impl Mailbox {
         Ok((mailbox, unread))
     }
 
-    /// Takes the logs [`Unread::read`] folded, and the replies the outbox
-    /// kept, which name the messages they answer as those logs do; then
-    /// hears what else the sessions said meanwhile. Gives back the
+    /// Takes the logs [`Unread::read`] folded, with the claims made of
+    /// them if [`Logs::claim`] made any, and the replies the outbox kept,
+    /// which name the messages they answer as those logs do; then hears
+    /// what else the sessions said meanwhile. Gives back the
     /// receiver every session reports to from now on, for
     /// [`Self::heard`], and the posts to deliver.
     pub fn read_in(
@@ -312,6 +571,7 @@ impl Mailbox {
             writes,
             heard,
             incoming,
+            claimed,
         }: Logs,
     ) -> (UnboundedReceiver<MailEvent>, Vec<Delivery>) {
         let Some(unsent) = self.unsent.take() else {
@@ -319,6 +579,7 @@ impl Mailbox {
         };
         self.cache.write(writes);
         self.logs = chats;
+        *self.claimed.get_mut() = claimed.shared();
         let logs = &self.logs;
         self.outbox = Outbox::load(
             unsent
@@ -678,123 +939,19 @@ impl Mailbox {
         let hosts = self.hosts();
         let names = self.project_names();
         let mut claimed = self.claimed.borrow_mut();
-        let claimed = &mut *claimed;
-        let renamed = claimed.names != names;
-        claimed.names = names;
-        // The threads whose marks moved, by host.
-        let moved = claimed.marks.map(|revision| marks.moved_since(revision));
-        let mut moved = match moved {
-            Some(Moved::Nodes(nodes)) => {
-                let mut by_host: HashMap<EndpointId, Vec<MessageId>> = HashMap::new();
-                for thread in nodes.into_iter().filter_map(ThreadId::from_address) {
-                    by_host.entry(thread.host).or_default().push(thread.message);
-                }
-                by_host
-            }
-            // Marks never read, or another ledger: every thread is made
-            // again.
-            Some(Moved::Everything) | None => {
-                claimed.hosts.clear();
-                HashMap::new()
-            }
-        };
-        claimed.marks = Some(marks.revision());
-        claimed
-            .hosts
-            .retain(|endpoint, _| hosts.iter().any(|(held, _)| held == endpoint));
-        let mut claims = Vec::new();
-        for (endpoint, alias) in &hosts {
-            let Some(chat) = self.chat(*endpoint) else {
-                continue;
-            };
-            let kept = claimed.hosts.entry(*endpoint).or_default();
-            // A host renamed, or a log read again from the start: every
-            // thread is made again.
-            if kept.alias != *alias || chat.head < kept.through {
-                *kept = ClaimedHost {
-                    alias: alias.clone(),
-                    ..ClaimedHost::default()
-                };
-            }
-            let host = cards::Host {
-                endpoint: *endpoint,
-                chat,
-                name: alias,
-                names: &claimed.names,
-            };
-            // Each thread that may have moved; one named twice is made twice.
-            // Read from the start, that is every thread.
-            let mut dirty: Vec<MessageId> = match kept.through {
-                ChatSeq(0) => cards::heads(chat).into_iter().collect(),
-                through => chat.touched_since(through).collect(),
-            };
-            dirty.extend(moved.remove(endpoint).into_iter().flatten());
-            let replied = cards::local_replied(chat, self.outbox.settlements(*endpoint));
-            dirty.extend(
-                replied
-                    .iter()
-                    .filter(|(thread, through)| kept.replied.get(thread) != Some(through))
-                    .chain(
-                        kept.replied
-                            .iter()
-                            .filter(|(thread, _)| !replied.contains_key(thread)),
-                    )
-                    .map(|(thread, _)| *thread),
-            );
-            kept.replied = replied;
-            // A root's context, or whether it is a project, says where
-            // every thread under it is and which are threads of their own.
-            let was_or_is_root = |id: &MessageId| chat.is_root(*id) || kept.roots.contains_key(id);
-            let mut roots: Vec<MessageId> = dirty.iter().copied().filter(was_or_is_root).collect();
-            if renamed {
-                roots.extend(kept.roots.keys());
-            }
-            let mut under = Vec::new();
-            for root in roots {
-                let now = chat
-                    .message(root)
-                    .filter(|message| message.parent.is_none())
-                    .map(|_| (cards::context_at_root(&host, root), chat.is_project(root)));
-                let was = match &now {
-                    Some(now) => kept.roots.insert(root, now.clone()),
-                    None => kept.roots.remove(&root),
-                };
-                if was.is_some() && was != now {
-                    under.extend(descendants(chat, root));
-                }
-            }
-            dirty.extend(under);
-            let (replied, roots) = (&kept.replied, &kept.roots);
-            let claim = |thread: MessageId| {
-                if !cards::is_head(chat, thread) {
-                    return None;
-                }
-                let address = ThreadId {
-                    host: *endpoint,
-                    message: thread,
-                }
-                .address();
-                let facts = marks.get(&address).facts();
-                let replied = replied.get(&thread).copied();
-                let mut claim = cards::thread_claim(chat, thread, address, facts, replied, None)?;
-                claim.context = roots[&chat.root_of(thread)].0.clone();
-                Some(claim)
-            };
-            // Every thread, on the first call: on a long history, more
-            // than a frame's worth.
-            let made = crate::fold::on_cores(&dirty, CLAIMS_RUN, |threads| {
-                let made: Vec<_> = threads.iter().map(|&thread| claim(thread)).collect();
-                made
-            });
-            for (thread, claim) in dirty.into_iter().zip(made.into_iter().flatten()) {
-                match claim {
-                    Some(claim) => kept.threads.insert(thread, Rc::new(claim)),
-                    None => kept.threads.remove(&thread),
-                };
-            }
-            kept.through = chat.head;
-            claims.extend(kept.threads.values().cloned());
-        }
+        claimed.claim(
+            &hosts,
+            &self.logs,
+            &names,
+            marks,
+            marks.revision(),
+            |endpoint, chat| cards::local_replied(chat, self.outbox.settlements(endpoint)),
+        );
+        let mut claims: Vec<Rc<Claim>> = hosts
+            .iter()
+            .filter_map(|(endpoint, _)| claimed.hosts.get(endpoint))
+            .flat_map(|kept| kept.threads.values().cloned())
+            .collect();
         claims.extend(self.refused_idea_claims().into_iter().map(Rc::new));
         claims
     }
@@ -1890,6 +2047,106 @@ mod tests {
         assert_eq!(mailbox.claims(&marks).len(), 1, "it saw nothing");
         mailbox.reply(clock, "yes".into(), Some(seen));
         assert_eq!(mailbox.claims(&marks), [], "the reply answers the ask");
+    }
+
+    /// The claims the mail thread makes with a snapshot of the marks are
+    /// the window's, once it makes again what moved since: a thread
+    /// settled after the snapshot, a reply still in the outbox, and the
+    /// name the user calls the host by, which the mail thread does not
+    /// know. Settled before the snapshot: 10; after it: 12; replied: 14;
+    /// still asking, in no project: 20.
+    #[test]
+    fn the_claims_made_with_the_mail_are_the_windows_once_it_makes_what_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let thread = |seq| ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(seq)),
+        };
+        let claims = {
+            let mut mailbox = attached(dir.path());
+            mailbox.heard(MailEvent::Records {
+                host: HOST,
+                records: vec![
+                    posted(10, Some(1), Address::User, "settled before"),
+                    posted(11, Some(10), Address::Agent(agent), "may I?"),
+                    posted(12, Some(1), Address::User, "settled after"),
+                    posted(13, Some(12), Address::Agent(agent), "may I?"),
+                    posted(14, Some(1), Address::User, "replied"),
+                    posted(15, Some(14), Address::Agent(agent), "may I?"),
+                    posted(20, None, Address::User, "loose"),
+                    posted(21, Some(20), Address::Agent(agent), "may I?"),
+                ],
+            });
+            let claims: HashMap<rho_dealer::Address, Claim> =
+                claimed_afresh(&mailbox, &Marks::default())
+                    .into_iter()
+                    .map(|claim| (claim.address.clone(), claim))
+                    .collect();
+            assert_eq!(claims.len(), 4, "{claims:?}");
+            let replied = claims[&thread(14).address()].seen;
+            mailbox.reply(thread(14), "yes".into(), Some(replied));
+            mailbox.cache.flush();
+            claims
+        };
+        let mut marks = Marks::default();
+        let settle = |marks: &mut Marks, seq| {
+            let claim = &claims[&thread(seq).address()];
+            let at = marks.next_at(&jiff::Zoned::now());
+            marks.apply([rho_dealer::facts::Entry {
+                device: rho_dealer::facts::Device([0; 16]),
+                at,
+                fact: rho_dealer::facts::Fact::Settled {
+                    node: claim.address.clone(),
+                    seen: claim.seen,
+                },
+            }]);
+        };
+        settle(&mut marks, 10);
+        let snapshot = marks.snapshot();
+        let copied = marks.revision();
+        settle(&mut marks, 12);
+
+        let (mut mailbox, unread) =
+            Mailbox::start(rho_db::client::open(dir.path()).unwrap()).unwrap();
+        mailbox.streams(HOST, "lab", None, &Link::detached());
+        mailbox
+            .events
+            .unbounded_send(MailEvent::Hello {
+                host: HOST,
+                endpoint: ENDPOINT,
+                head: ChatSeq(21),
+                fresh: false,
+                runtimes: RuntimeCatalogue::host(),
+            })
+            .unwrap();
+        let logs = std::thread::spawn(move || {
+            let mut logs = unread.read();
+            logs.claim(&snapshot);
+            logs
+        })
+        .join()
+        .unwrap();
+        mailbox.read_in(logs);
+        assert_eq!(
+            mailbox.claimed.borrow().marks,
+            Some(copied),
+            "made as of the marks copied, so only what moved since is made again"
+        );
+        let claims = mailbox.claims(&marks);
+        assert_eq!(
+            claims
+                .iter()
+                .map(|claim| (claim.title.as_str(), claim.context.as_str()))
+                .collect::<Vec<_>>(),
+            [("loose", "lab")]
+        );
+        let afresh: Vec<Rc<Claim>> = claimed_afresh(&mailbox, &marks)
+            .into_iter()
+            .map(Rc::new)
+            .collect();
+        assert_eq!(claims, afresh);
     }
 
     /// Claims as [`Mailbox::claims`] makes them, made afresh every time.

@@ -12,7 +12,7 @@ use crate::fold::HostChat;
 
 /// The project names more than one held host uses, read off the hosts'
 /// logs whenever a name is shown.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectNames {
     shared: HashSet<String>,
 }
