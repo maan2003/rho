@@ -11,7 +11,7 @@
 //! ([SPEC-note-addresses](../specs/SPEC-note-addresses.md)), and the list
 //! of them is `notes:all`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use rho_dealer::curve::{Curve, REMINDER_HEAD_START};
@@ -189,25 +189,73 @@ pub struct Placed {
     pub recency: u64,
 }
 
-/// Every note `Places` lists, by the first line `title` reads: a private
+/// The notes `Places` lists, by the first line `title` reads: a private
 /// reply as one, a note about nothing as a note, each as new as its last
 /// revision.
-pub fn placed(marks: &Marks, title: impl Fn(NoteId) -> String) -> Vec<Placed> {
-    marks
-        .notes()
-        .filter_map(|(address, held)| {
-            let note = NoteId::from_address(address)?;
-            Some(Placed {
-                note,
-                title: title(note),
-                description: match held.about {
-                    Some(_) => "private reply",
-                    None => "note",
-                },
-                recency: held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64,
-            })
-        })
-        .collect()
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlacedNotes {
+    /// Every note.
+    Every(Vec<Placed>),
+    /// Since it last took them: these as they are now, and these no longer
+    /// notes.
+    Moved {
+        placed: Vec<Placed>,
+        gone: Vec<NoteId>,
+    },
+}
+
+/// The notes `Places` takes again since `listed`, where the marks stood
+/// when it last took them: only those among the nodes that moved and
+/// those in `typed`, whose titles move with the typing. Every note when
+/// it never took them, or took them from another `Marks`.
+pub fn placed(
+    marks: &Marks,
+    listed: Option<MarksRevision>,
+    typed: impl IntoIterator<Item = NoteId>,
+    title: impl Fn(NoteId) -> String,
+) -> PlacedNotes {
+    let moved = match listed {
+        Some(listed) => marks.moved_since(listed),
+        None => Moved::Everything,
+    };
+    let nodes = match moved {
+        Moved::Everything => {
+            return PlacedNotes::Every(
+                marks
+                    .notes()
+                    .filter_map(|(address, held)| {
+                        Some(place(NoteId::from_address(address)?, held, &title))
+                    })
+                    .collect(),
+            );
+        }
+        Moved::Nodes(nodes) => nodes,
+    };
+    let notes: BTreeSet<NoteId> = nodes
+        .into_iter()
+        .filter_map(NoteId::from_address)
+        .chain(typed)
+        .collect();
+    let (mut placed, mut gone) = (Vec::new(), Vec::new());
+    for note in notes {
+        match marks.note(&note.address()) {
+            Some(held) => placed.push(place(note, held, &title)),
+            None => gone.push(note),
+        }
+    }
+    PlacedNotes::Moved { placed, gone }
+}
+
+fn place(note: NoteId, held: &NodeMarks, title: impl Fn(NoteId) -> String) -> Placed {
+    Placed {
+        note,
+        title: title(note),
+        description: match held.about {
+            Some(_) => "private reply",
+            None => "note",
+        },
+        recency: held.written_ms.or(held.created_ms).unwrap_or(0).max(0) as u64,
+    }
 }
 
 /// How long after the last keystroke what was typed into a note is
@@ -253,6 +301,11 @@ impl Typing {
     /// Whether the user typed into `note` and it is not written yet.
     pub fn typing(&self, note: NoteId) -> bool {
         self.typed.contains_key(&note)
+    }
+
+    /// Every note the user typed into and is not written yet.
+    pub fn notes(&self) -> impl Iterator<Item = NoteId> + '_ {
+        self.typed.keys().copied()
     }
 
     /// The user typed: `text` is the note now.
