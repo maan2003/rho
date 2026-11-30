@@ -73,6 +73,9 @@ pub struct Marks {
     retracted: HashSet<EntryId>,
     by_node: HashMap<Address, BTreeSet<EntryId>>,
     nodes: HashMap<Address, NodeMarks>,
+    /// The nodes that are notes ([`is_note`]): a few among every thread
+    /// and card the user marked, read on every rank.
+    notes: BTreeSet<Address>,
     /// The newest instant any entry or revision here was said at.
     newest: Option<Timestamp>,
     /// Which `Marks` this is, so a revision of another is told apart.
@@ -89,6 +92,7 @@ impl Default for Marks {
             retracted: HashSet::new(),
             by_node: HashMap::new(),
             nodes: HashMap::new(),
+            notes: BTreeSet::new(),
             newest: None,
             identity: MADE.fetch_add(1, Ordering::Relaxed),
             moves: Vec::new(),
@@ -191,6 +195,7 @@ impl Marks {
                 retracted: self.retracted.clone(),
                 by_node: self.by_node.clone(),
                 nodes: self.nodes.clone(),
+                notes: self.notes.clone(),
                 newest: self.newest,
                 ..Marks::default()
             },
@@ -264,6 +269,11 @@ impl Marks {
                 | Fact::Retract { .. } => {}
             }
         }
+        if is_note(node, &marks) {
+            self.notes.insert(node.clone());
+        } else {
+            self.notes.remove(node);
+        }
         if marks == NodeMarks::default() {
             self.nodes.remove(node);
         } else {
@@ -287,9 +297,7 @@ impl Marks {
 
     /// Every note that has text and is not deleted.
     pub fn notes(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
-        self.nodes
-            .iter()
-            .filter(|(node, marks)| is_note(node, marks))
+        self.notes.iter().map(|node| (node, &self.nodes[node]))
     }
 
     /// The note at `node`, when it has text and is not deleted.
@@ -582,7 +590,8 @@ mod tests {
 
     /// A deletion is a fact in order with the revisions: one said after the
     /// newest revision removes the note, and a revision said after it, or
-    /// a retract of it, brings the note back.
+    /// a retract of it, brings the note back; that revision taken back,
+    /// the note is gone again.
     #[test]
     fn a_deleted_note_comes_back_with_a_later_revision_or_a_retract() {
         let mut marks = Marks::default();
@@ -602,9 +611,14 @@ mod tests {
         marks.apply([wrote(1, "milk"), deleted.clone()]);
         assert_eq!(marks.notes().count(), 0);
         assert!(marks.get(&Address::note(id)).deleted);
-        marks.apply([wrote(3, "milk and eggs")]);
+        let again = wrote(3, "milk and eggs");
+        marks.apply([again.clone()]);
         assert_eq!(marks.get(&Address::note(id)).title(), "milk and eggs");
         assert!(!marks.get(&Address::note(id)).deleted);
+        assert_eq!(marks.notes().count(), 1);
+        // Its last revision taken back, it is deleted again.
+        marks.apply([said(PHONE, 4, Fact::Retract { of: again.id() })]);
+        assert_eq!(marks.notes().count(), 0);
 
         let mut marks = Marks::default();
         marks.apply([
