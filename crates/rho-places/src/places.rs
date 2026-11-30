@@ -2091,6 +2091,7 @@ mod tests {
                 claims,
                 marks: &marks,
                 skips: &skips,
+                awake: &rho_dealer::awake::Awake::default(),
             };
             ranker.rank(&sources, &now)
         };
@@ -2336,6 +2337,7 @@ mod tests {
                     claims: &held,
                     marks: &marks,
                     skips: &skips,
+                    awake: &rho_dealer::awake::Awake::default(),
                 },
                 &now,
             );

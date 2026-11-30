@@ -19,6 +19,7 @@ use std::sync::atomic::{self, AtomicU64};
 use jiff::{Timestamp, Zoned};
 
 use crate::address::Address;
+use crate::awake::Awake;
 use crate::curve::{self, Curve};
 use crate::facts::{Seen, Snooze};
 use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
@@ -101,6 +102,10 @@ pub struct Card {
     /// When it was ranked: its label says its age then.
     ranked_at: Timestamp,
     pub priority: f64,
+    /// What it weighs as if the window had not slept through any of its
+    /// waiting, which the chime's line is read on: a night asleep does not
+    /// ring the moment the window wakes (`hosts.The window wakes`).
+    pub awake_priority: f64,
     /// Passed over this sitting: behind every card that was not, until its
     /// source moves or the skip runs out.
     pub skipped: bool,
@@ -119,6 +124,7 @@ impl PartialEq for Card {
             && self.curve == other.curve
             && self.ranked_at == other.ranked_at
             && self.priority == other.priority
+            && self.awake_priority == other.awake_priority
             && self.skipped == other.skipped
     }
 }
@@ -132,6 +138,7 @@ impl Card {
             claim,
             ranked_at,
             priority,
+            awake_priority: priority,
             skipped: false,
             order: 0,
         }
@@ -147,6 +154,11 @@ impl Card {
 
     pub fn address(&self) -> &Address {
         &self.claim.address
+    }
+
+    /// The claim that names the card, and holds its address.
+    pub(crate) fn named(&self) -> &Rc<Claim> {
+        &self.named
     }
 
     pub fn title(&self) -> &str {
@@ -309,6 +321,8 @@ pub struct Sources<'a> {
     pub claims: &'a [Rc<Claim>],
     pub marks: &'a Marks,
     pub skips: &'a Skips,
+    /// When the window slept, for [`Card::awake_priority`].
+    pub awake: &'a Awake,
 }
 
 #[derive(Clone, Debug)]
@@ -550,7 +564,7 @@ impl Ranker {
         // One card per address (X1): what the user said about it decides
         // whether it shows, and its strongest part is the card.
         let mut steps = Vec::new();
-        let mut cards = Vec::new();
+        let mut cards = Vec::with_capacity(heard.len());
         let mut address_parts = Vec::new();
         for node in heard {
             let Node {
@@ -651,6 +665,20 @@ impl Ranker {
                 }
                 continue;
             };
+            // Each part's waiting, as counted from the snooze's end, less
+            // what the window slept through of it; a window that never
+            // slept weighs it as it is.
+            let awake_priority = if sources.awake.has_slept() {
+                address_parts
+                    .iter()
+                    .map(|part| {
+                        let curve = part.curve.awake(|since| sources.awake.slept_since(since));
+                        curve.priority(at) + part.bonus(at)
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                priority
+            };
             let skip = sources.skips.held(address, &part.claim.cursor, at);
             if let Some(trace) = trace.as_deref_mut() {
                 let snooze = snooze.as_ref().map_or_else(
@@ -681,6 +709,7 @@ impl Ranker {
                     curve: part.curve,
                     ranked_at: at,
                     priority,
+                    awake_priority,
                     skipped: skip.is_some(),
                     order: 0,
                 },
