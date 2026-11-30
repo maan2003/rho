@@ -1224,6 +1224,96 @@ mod tests {
         assert_eq!(names[0], beta, "Beta's name is the node it was");
     }
 
+    /// A key builds again the words of only the cells whose words or marks
+    /// it changed: a row that moves up as one above it goes keeps its
+    /// laid-out words, and so does a cell of a row whose other cell's marks
+    /// changed.
+    #[test]
+    fn a_key_builds_again_only_the_cells_whose_words_or_marks_changed() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let place = |key: &str, text: &str, marks: Vec<std::ops::Range<usize>>| crate::Answer {
+            text: text.to_owned(),
+            marks,
+            key: key.to_owned(),
+            shape: crate::Shape::Place {
+                detail: format!("{text} detail"),
+                detail_marks: Vec::new(),
+                waits: false,
+                word_marks: Vec::new(),
+            },
+            ..Default::default()
+        };
+        doc.vdom.in_runtime(|| {
+            frame.ask(
+                crate::Prompt::new(
+                    "places:",
+                    move |typed: &str| match typed {
+                        "" => vec![
+                            place("1", "Alpha", vec![0..1]),
+                            place("2", "Beta", vec![0..1]),
+                            place("3", "Gamma", vec![0..1]),
+                        ],
+                        _ => vec![
+                            place("1", "Alpha", vec![0..2]),
+                            place("3", "Gamma", vec![0..1]),
+                        ],
+                    },
+                    |_, _, _| {},
+                )
+                .chooses_row(),
+            )
+        });
+        // Each shown cell's words, and whether its inline layout was built
+        // again: a cell's built words are marked, and a build sets them anew.
+        const UNBUILT: &str = "(not built again)";
+        let laid_out = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let cells = inner
+                .query_selector_all(".frame-places .frame-text, .frame-places .frame-detail")
+                .unwrap();
+            cells
+                .into_iter()
+                .map(|id| {
+                    let words = inner.get_node(id).unwrap().text_content();
+                    let node = inner.get_node_mut(id).unwrap();
+                    let element = node.element_data_mut().unwrap();
+                    let layout = element.inline_layout_data.as_mut();
+                    let built = &mut layout.expect("a cell is an inline root").text;
+                    let built_again = built != UNBUILT;
+                    *built = UNBUILT.to_owned();
+                    (words, built_again)
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        laid_out(&mut doc);
+        doc.vdom.in_runtime(|| {
+            let mut typed = doc
+                .vdom
+                .in_scope(ScopeId::APP, || use_context::<TypedLine>())
+                .0;
+            typed.set("al".to_owned());
+        });
+        let after = laid_out(&mut doc);
+        let built_again = |words: &str| after[words];
+        assert!(built_again("Alpha"), "its marks changed");
+        assert!(!built_again("Alpha detail"));
+        assert!(!built_again("Gamma"), "it only moved up");
+        assert!(!built_again("Gamma detail"));
+        assert!(!after.contains_key("Beta"));
+    }
+
     /// `toggle notch mask` takes the mask off the notch and puts it back,
     /// saying which.
     #[test]
