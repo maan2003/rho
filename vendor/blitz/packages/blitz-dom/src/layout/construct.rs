@@ -429,9 +429,11 @@ fn collect_layout_children_with_wrap(
     doc.nodes[container_node_id]
         .flags
         .reset_construction_flags();
-    if let Some(element_data) = doc.nodes[container_node_id].element_data_mut() {
-        element_data.take_inline_layout();
-    }
+    // The marker of an inline root that stays one is laid out again only if its style changed
+    let overflow_marker = doc.nodes[container_node_id]
+        .element_data_mut()
+        .and_then(|element_data| element_data.take_inline_layout())
+        .and_then(|layout| layout.overflow_marker);
 
     flush_pseudo_elements(doc, container_node_id);
 
@@ -635,10 +637,10 @@ fn collect_layout_children_with_wrap(
 
             // TODO: fix display:contents
             if classification.all_inline && !is_multicol {
-                let existing_layout = doc.nodes[container_node_id]
-                    .element_data_mut()
-                    .and_then(|el| el.inline_layout_data.take());
-                let layout = existing_layout.unwrap_or_else(|| Box::new(TextLayout::new()));
+                let layout = Box::new(TextLayout {
+                    overflow_marker,
+                    ..TextLayout::new()
+                });
 
                 // Queue node for inline layout construction. Deferring construction of inline layouts to a
                 // dedicated phase allows us to multithread the expensive text shaping step.

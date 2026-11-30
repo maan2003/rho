@@ -41,10 +41,19 @@ pub struct TextLayout {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
-    /// What `text-overflow` draws at the end of a line that overflows the content box's end edge:
-    /// `…` or the author's string, laid out in the inline root's style. `None` when the end side
-    /// clips, and for now in right-to-left content.
-    pub overflow_marker: Option<Box<parley::Layout<TextBrush>>>,
+    /// What `text-overflow` draws at the end of a line that overflows the content box's end edge.
+    /// `None` when the end side clips, and for now in right-to-left content.
+    pub overflow_marker: Option<Box<OverflowMarker>>,
+}
+
+/// A `text-overflow` marker: `…` or the author's string, laid out in the inline root's style.
+/// It is kept with what it was laid out from, so that building the same inline context again in
+/// the same style keeps it rather than laying it out again. A change of fonts or scale drops it.
+#[derive(Clone)]
+pub struct OverflowMarker {
+    pub layout: parley::Layout<TextBrush>,
+    pub(crate) style: parley::TextStyle<'static, 'static, TextBrush>,
+    pub(crate) side: style::values::specified::text::TextOverflowSide,
 }
 
 impl TextLayout {
