@@ -1019,6 +1019,13 @@ mod tests {
         let [card, next, later] = ["card", "next", "later"].map(|key| Address::new("blank", key));
         let serial = |address: &Address| frame.here_of(address).map(|here| here.serial);
         runtime.block_on(async { tokio::time::pause() });
+        let idle = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(1), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
         // Waits out the rest, in tokio's paused time, and draws.
         let rest = |dom: &mut VirtualDom| {
             runtime.block_on(async {
@@ -1035,6 +1042,17 @@ mod tests {
         });
         dom.render_immediate_to_vec();
         dom.in_runtime(|| assert_eq!(serial(&next), None, "not made in the key's frame"));
+        // Keys read on: each puts the rest off.
+        let read_on = |dom: &mut VirtualDom| {
+            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(200)));
+            dom.in_runtime(|| frame.take(&press(Key::Character("j".into()))));
+        };
+        for _ in 0..3 {
+            read_on(&mut dom);
+        }
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(200)));
+        idle(&mut dom);
+        dom.in_runtime(|| assert_eq!(serial(&next), None, "not made while the keys come"));
         rest(&mut dom);
         let made = dom.in_runtime(|| {
             assert!(!frame.recent().contains(&next), "ahead is not recent");
