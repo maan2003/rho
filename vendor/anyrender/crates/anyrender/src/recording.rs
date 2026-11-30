@@ -5,7 +5,7 @@ use crate::{
     AntiAliasing, BoxShadowKind, Filter, Glyph, MaskMode, NonUniformRoundedRect, NormalizedCoord,
     Paint, PaintRef, PaintScene, RenderContext,
 };
-use kurbo::{Affine, BezPath, Shape, Stroke, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, Style, StyleRef};
 
 #[cfg(feature = "serde")]
@@ -38,6 +38,63 @@ pub enum RenderCommand<Font = FontData, Brush = Paint, Image = FilterImage> {
     GlyphRun(GlyphRunCommand<Font, Brush>),
     /// Draw a rounded rectangle blurred with a gaussian filter.
     BoxShadow(BoxShadowCommand),
+}
+
+/// A recorded shape, which replays as the rect it was recorded from when it is one. A rect is
+/// recorded as the path it draws (`Rect::path_elements`), which holds all of it, and painters
+/// draw a rect far faster than a path, a clip most of all.
+struct Recorded<'a>(&'a BezPath);
+
+impl Shape for Recorded<'_> {
+    type PathElementsIter<'iter>
+        = <BezPath as Shape>::PathElementsIter<'iter>
+    where
+        Self: 'iter;
+
+    fn path_elements(&self, tolerance: f64) -> Self::PathElementsIter<'_> {
+        self.0.path_elements(tolerance)
+    }
+
+    fn to_path(&self, _tolerance: f64) -> BezPath {
+        self.0.clone()
+    }
+
+    fn area(&self) -> f64 {
+        self.0.area()
+    }
+
+    fn perimeter(&self, accuracy: f64) -> f64 {
+        self.0.perimeter(accuracy)
+    }
+
+    fn winding(&self, point: Point) -> i32 {
+        self.0.winding(point)
+    }
+
+    fn bounding_box(&self) -> Rect {
+        self.0.bounding_box()
+    }
+
+    fn as_path_slice(&self) -> Option<&[PathEl]> {
+        Some(self.0.elements())
+    }
+
+    /// The rect whose path this is, element for element, so that it draws the same, dashes
+    /// and all
+    fn as_rect(&self) -> Option<Rect> {
+        match *self.0.elements() {
+            [
+                PathEl::MoveTo(p0),
+                PathEl::LineTo(p1),
+                PathEl::LineTo(p2),
+                PathEl::LineTo(p3),
+                PathEl::ClosePath,
+            ] if p1 == Point::new(p2.x, p0.y) && p3 == Point::new(p0.x, p2.y) => {
+                Some(Rect::new(p0.x, p0.y, p2.x, p2.y))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl RenderCommand {
@@ -239,23 +296,26 @@ impl RenderCommand {
                 cmd.blend,
                 cmd.alpha,
                 transform * cmd.transform,
-                &cmd.clip,
+                &Recorded(&cmd.clip),
                 cmd.filter.clone(),
                 cmd.backdrop_filter.clone(),
             ),
             RenderCommand::PushClipLayer(cmd) => {
-                painter.push_clip_layer(cmd.fill, transform * cmd.transform, &cmd.clip)
+                painter.push_clip_layer(cmd.fill, transform * cmd.transform, &Recorded(&cmd.clip))
             }
-            RenderCommand::PushMaskLayer(cmd) => {
-                painter.push_mask_layer(cmd.fill, cmd.mode, transform * cmd.transform, &cmd.clip)
-            }
+            RenderCommand::PushMaskLayer(cmd) => painter.push_mask_layer(
+                cmd.fill,
+                cmd.mode,
+                transform * cmd.transform,
+                &Recorded(&cmd.clip),
+            ),
             RenderCommand::PopLayer => painter.pop_layer(),
             RenderCommand::Stroke(cmd) => painter.stroke(
                 &cmd.style,
                 transform * cmd.transform,
                 cmd.brush.as_ref(),
                 cmd.brush_transform,
-                &cmd.shape,
+                &Recorded(&cmd.shape),
                 cmd.anti_aliasing,
             ),
             RenderCommand::Fill(cmd) => painter.fill(
@@ -263,7 +323,7 @@ impl RenderCommand {
                 transform * cmd.transform,
                 cmd.brush.as_ref(),
                 cmd.brush_transform,
-                &cmd.shape,
+                &Recorded(&cmd.shape),
                 cmd.anti_aliasing,
             ),
             RenderCommand::GlyphRun(cmd) => painter.draw_glyphs(
@@ -484,5 +544,50 @@ mod svg_path {
     {
         let s = String::deserialize(deserializer)?;
         svg_path_parser::parse_svg_path(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recorded;
+    use kurbo::{BezPath, Rect, Shape};
+
+    #[test]
+    fn a_recorded_rect_replays_as_that_rect() {
+        // Drawn from its right edge leftwards: a rect need not be normalized
+        let rect = Rect::new(30.0, 2.5, -4.0, 17.0);
+        let path = rect.to_path(0.1);
+        assert_eq!(Recorded(&path).as_rect(), Some(rect));
+        assert!(
+            Recorded(&path)
+                .path_elements(0.1)
+                .eq(rect.path_elements(0.1))
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_drawn_as_a_rect_replays_as_a_path() {
+        // The same corners the other way round: a stroke's dashes would start elsewhere
+        let mut reversed = BezPath::new();
+        reversed.move_to((0.0, 0.0));
+        reversed.line_to((0.0, 10.0));
+        reversed.line_to((20.0, 10.0));
+        reversed.line_to((20.0, 0.0));
+        reversed.close_path();
+        assert_eq!(Recorded(&reversed).as_rect(), None);
+
+        let mut skewed = BezPath::new();
+        skewed.move_to((0.0, 0.0));
+        skewed.line_to((20.0, 0.0));
+        skewed.line_to((20.0, 10.0));
+        skewed.line_to((1.0, 10.0));
+        skewed.close_path();
+        assert_eq!(Recorded(&skewed).as_rect(), None);
+
+        let open: BezPath = Rect::new(0.0, 0.0, 20.0, 10.0)
+            .path_elements(0.1)
+            .take(4)
+            .collect();
+        assert_eq!(Recorded(&open).as_rect(), None);
     }
 }
