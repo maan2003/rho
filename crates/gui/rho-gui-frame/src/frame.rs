@@ -149,6 +149,8 @@ pub struct Frame {
     ahead: Signal<Option<Address>>,
     /// Counts `ready` calls, so only the latest one is made after the rest.
     readies: CopyValue<u64>,
+    /// When a key last came: the screen ahead waits for a rest from them.
+    keyed: CopyValue<Option<tokio::time::Instant>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     /// The place a command typed with a place after its name runs at
@@ -197,6 +199,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             heres: Signal::new_in_scope(HashMap::new(), window),
             ahead: Signal::new_in_scope(None, window),
             readies: CopyValue::new_in_scope(0, window),
+            keyed: CopyValue::new_in_scope(None, window),
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             shared: CopyValue::new_in_scope(
@@ -957,8 +960,8 @@ impl Frame {
     /// Keeps `place`'s screen made and laid out behind the one in view,
     /// for the key about to bring it, such as the card the desk deals
     /// next; it is not a recent place until it is brought. One place is
-    /// ahead at a time, made once the window has rested for `AHEAD_AFTER`
-    /// since the last call, and `None` lets it go at once.
+    /// ahead at a time, made once neither a call nor a key has come for
+    /// `AHEAD_AFTER`, and `None` lets it go at once.
     pub fn ready(&self, place: Option<Address>) {
         let id = self.readies.peek().wrapping_add(1);
         let mut readies = self.readies;
@@ -970,17 +973,28 @@ impl Frame {
         if self.ahead.peek().as_ref() == Some(&place) {
             return;
         }
-        // Made on the runtime: a tokio timer needs one to exist.
-        let sleep = self
-            .runtime()
-            .spawn(async { tokio::time::sleep(AHEAD_AFTER).await });
         let frame = *self;
+        // Made on the runtime: a tokio timer needs one to exist.
+        let sleep = move |wait| {
+            frame
+                .runtime()
+                .spawn(async move { tokio::time::sleep(wait).await })
+        };
+        let mut rest = sleep(AHEAD_AFTER);
         // The window's own: the rest outlives whichever screen asked.
         dioxus_vdom::spawn_forever(async move {
-            let _ = sleep.await;
-            if *frame.readies.peek() == id {
-                frame.set_ahead(Some(place));
+            loop {
+                let _ = rest.await;
+                if *frame.readies.peek() != id {
+                    return;
+                }
+                let rested = frame.keyed.peek().map_or(AHEAD_AFTER, |at| at.elapsed());
+                if rested >= AHEAD_AFTER {
+                    break;
+                }
+                rest = sleep(AHEAD_AFTER - rested);
             }
+            frame.set_ahead(Some(place));
         });
     }
 
@@ -1095,6 +1109,8 @@ impl Frame {
     /// A key, held or acted on; whether it was taken, so that no default
     /// action (such as typing it) follows.
     pub(crate) fn take(&self, key: &Rc<KeyboardData>) -> bool {
+        let mut keyed = self.keyed;
+        keyed.set(Some(tokio::time::Instant::now()));
         self.holds(key) || self.key(key)
     }
 
