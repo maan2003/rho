@@ -125,12 +125,7 @@ pub enum Woke {
 /// when a card crosses the chime's line, which the binary picks for the
 /// device, and `ranked` hears each rank. `marks` is a copy of the ledger's
 /// marks as it opened, which the rank reads whole on its own thread.
-pub fn make(
-    frame: Frame,
-    chime: fn(),
-    ranked: fn(Ranked),
-    marks: Arc<Snapshot>,
-) -> Rc<dyn System> {
+pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked), marks: Arc<Snapshot>) -> Rc<dyn System> {
     let (woke, moved) = futures::channel::mpsc::unbounded();
     let desk = Desk {
         frame,
