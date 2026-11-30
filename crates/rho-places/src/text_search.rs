@@ -310,10 +310,11 @@ impl<K: Clone + Ord> PartialEq for Docs<K> {
 }
 
 /// A copy-on-write projection of the current visible words. A snapshot,
-/// which every keystroke's search takes, shares the documents; updating
-/// the owner while a search still holds one copies only the chunk it
-/// writes ([`Docs`]). An in-flight search keeps its old snapshot and
-/// cannot publish a narrowing cache for the new version.
+/// which every keystroke's search takes, shares the documents. They are
+/// kept in chunks, each shared on its own, so updating the owner while a
+/// search still holds one copies only the chunk it writes. An in-flight
+/// search keeps its old snapshot and cannot publish a narrowing cache for
+/// the new version.
 #[derive(Clone)]
 pub struct TextIndex<K: Clone + Ord> {
     docs: Docs<K>,
