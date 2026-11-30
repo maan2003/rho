@@ -6,7 +6,7 @@
 //! that starts reads the forest from its copy instead of the records
 //! ([`crate::cache`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 
 use rho_agent_types::{
@@ -26,6 +26,14 @@ fn counts(mail: &Message) -> bool {
         mail.revision,
         Revision::Deleted | Revision::TakenBack { .. }
     )
+}
+
+/// Whether `mail` is a flash the host deleted. A flash is the now: the
+/// host deletes it once newer mail shows and never brings it back, so the
+/// fold lets one that nothing hangs under go ([`HostChat::let_go`]). A
+/// thread that worked all day reads its mail, not every flash it showed.
+fn expired(mail: &Message) -> bool {
+    mail.voice == Voice::Flash && mail.revision == Revision::Deleted
 }
 
 /// What one record changed.
@@ -125,7 +133,9 @@ pub struct HostChat {
     pub head: ChatSeq,
     messages: BTreeMap<MessageId, Message>,
     pub(crate) text: rho_places::TextIndex<MessageId>,
-    /// Each message's children in log order; `None` holds the roots.
+    /// Each message's children in log order; `None` holds the roots. An
+    /// expired flash that nothing hangs under is in neither this nor
+    /// `messages` ([`expired`]).
     children: BTreeMap<Option<MessageId>, Vec<MessageId>>,
     names: HashMap<MessageId, String>,
     /// Each project's newest settings, by its anchor.
@@ -311,6 +321,9 @@ impl HostChat {
                 let slot = siblings.partition_point(|id| id < message);
                 siblings.insert(slot, *message);
                 self.messages.get_mut(message).expect("checked").parent = *parent;
+                if let Some(from) = from {
+                    self.let_go(from);
+                }
                 self.count_activity(*message, true);
                 self.refresh_text_tree(*message, false);
                 // Each message under it is somewhere else now too.
@@ -384,7 +397,9 @@ impl HostChat {
                     self.refresh_text(*message, true);
                 }
                 self.touch(*message, record.seq);
-                Told::Thread(self.subthread_of(*message))
+                let told = Told::Thread(self.subthread_of(*message));
+                self.let_go(*message);
+                told
             }
             ChatEvent::Named { thread, name } => {
                 if !self.messages.contains_key(thread) {
@@ -399,6 +414,33 @@ impl HostChat {
                 self.touch(*thread, record.seq);
                 Told::Thread(*thread)
             }
+        }
+    }
+
+    /// Lets `id` go when it is an expired flash that nothing hangs under
+    /// ([`expired`]): what it touched stays noted, so a reader learns it
+    /// went.
+    fn let_go(&mut self, id: MessageId) {
+        let Some(mail) = self.messages.get(&id).filter(|mail| expired(mail)) else {
+            return;
+        };
+        if !self.children(Some(id)).is_empty() {
+            return;
+        }
+        let parent = mail.parent;
+        // What the thread's card counts of it, such as a post of the
+        // user's whatever became of it, goes with it.
+        self.count_activity(id, false);
+        if let Some(siblings) = self.children.get_mut(&parent) {
+            siblings.retain(|sibling| *sibling != id);
+            if siblings.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+        self.messages.remove(&id);
+        self.text.remove(&id);
+        if let Some(parent) = parent {
+            self.let_go(parent);
         }
     }
 
@@ -549,6 +591,18 @@ impl HostChat {
             messages: mail.into_iter().collect(),
             ..HostChat::default()
         };
+        // An expired flash that nothing hangs under is let go, as telling
+        // the log lets it go; a copy an older build wrote still holds them.
+        loop {
+            let under: HashSet<MessageId> =
+                chat.messages.values().filter_map(|mail| mail.parent).collect();
+            let held = chat.messages.len();
+            chat.messages
+                .retain(|id, mail| !expired(mail) || under.contains(id));
+            if chat.messages.len() == held {
+                break;
+            }
+        }
         // In order of their ids, which is the order each parent keeps.
         for (id, mail) in &chat.messages {
             chat.children.entry(mail.parent).or_default().push(*id);
@@ -1212,6 +1266,42 @@ mod tests {
             "{} records took {took:?}",
             2 * flashes
         );
+    }
+
+    /// A flash the host deleted goes from the fold once nothing hangs
+    /// under it, and a reader still learns it went; a deleted message that
+    /// is no flash stays, as does a flash with a reply under it until the
+    /// reply moves away.
+    #[test]
+    fn a_deleted_flash_goes_once_nothing_hangs_under_it() {
+        let mut log = HostChat::default();
+        log.tell(&posted(1, None, Address::User, "project"));
+        make_project(&mut log, 1);
+        log.tell(&posted(3, Some(1), Address::User, "idea"));
+        let agent = Address::Agent(agent(3));
+        log.tell(&posted(10, Some(3), agent, "on it"));
+        for flash in [11, 12, 14] {
+            log.tell(&voiced(posted(flash, Some(3), agent, "flash"), Voice::Flash));
+        }
+        log.tell(&posted(15, Some(3), agent, "said and taken away"));
+        log.tell(&posted(16, Some(12), Address::User, "about that flash"));
+        let read = log.head;
+        for (seq, gone) in [(20, 11), (21, 12), (22, 14), (23, 15)] {
+            log.tell(&record(seq, ChatEvent::Deleted { message: id(gone) }));
+        }
+        assert_eq!(log.children(Some(id(3))), [id(10), id(12), id(15)]);
+        assert!(log.message(id(11)).is_none() && log.message(id(14)).is_none());
+        let touched: BTreeSet<MessageId> = log.touched_since(read).collect();
+        assert!(touched.contains(&id(11)) && touched.contains(&id(14)), "{touched:?}");
+        log.tell(&record(
+            24,
+            ChatEvent::Reparented {
+                message: id(16),
+                parent: Some(id(3)),
+            },
+        ));
+        assert_eq!(log.children(Some(id(3))), [id(10), id(15), id(16)]);
+        assert!(log.message(id(12)).is_none());
     }
 
     #[test]

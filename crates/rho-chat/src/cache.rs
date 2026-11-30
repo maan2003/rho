@@ -102,6 +102,8 @@ enum Write {
         host: Host,
         through: ChatSeq,
         mail: Vec<Message>,
+        /// What the fold let go ([`HostChat::tell`]), which the copy drops.
+        gone: Vec<MessageId>,
         facts: Vec<(MessageId, Facts)>,
         joins: Vec<(AgentId, Joins)>,
         written: Vec<((MessageId, ChatSeq), WrittenMail)>,
@@ -436,6 +438,7 @@ fn apply(
             host,
             through,
             mail,
+            gone,
             facts,
             joins,
             written,
@@ -443,6 +446,9 @@ fn apply(
             let mut table = transaction.open_table(MAIL);
             for mail in &mail {
                 table.insert((host, mail.id.0.0), SenValue::borrowed(mail));
+            }
+            for id in gone {
+                table.remove((host, id.0.0));
             }
             drop(table);
             let mut table = transaction.open_table(FACTS);
@@ -571,9 +577,23 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
     let mut facts = BTreeSet::new();
     let mut joins = BTreeSet::new();
     let mut written = Vec::new();
+    let mut gone = BTreeSet::new();
     for record in records {
         written.extend(put_away(chat, record));
+        // What a record lets go ([`HostChat::tell`]) is the message it
+        // names or where that hung, and what that hung under in turn.
+        let named = match &record.event {
+            ChatEvent::Reparented { message, .. } | ChatEvent::Deleted { message } => {
+                chat.message(*message).map(|mail| mail.id)
+            }
+            _ => None,
+        };
+        let mut above: Vec<MessageId> = named.into_iter().collect();
+        while let Some(parent) = above.last().and_then(|id| chat.message(*id)?.parent) {
+            above.push(parent);
+        }
         chat.tell(record);
+        gone.extend(above.into_iter().filter(|id| chat.message(*id).is_none()));
         match &record.event {
             ChatEvent::Posted { .. } => {
                 mail.insert(MessageId(record.seq));
@@ -606,6 +626,10 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
         mail: mail
             .into_iter()
             .filter_map(|id| chat.message(id).cloned())
+            .collect(),
+        gone: gone
+            .into_iter()
+            .filter(|id| chat.message(*id).is_none())
             .collect(),
         facts: facts.into_iter().map(|id| (id, chat.facts(id))).collect(),
         joins: joins
@@ -711,8 +735,14 @@ pub fn written_mail(
 ) -> HashMap<(MessageId, Option<ChatSeq>), WrittenMail> {
     let mut result = HashMap::new();
     let mut historical = HashSet::new();
+    // A flash the fold let go put its words away as it went: a write
+    // that names no version names its first.
+    let mut gone = HashMap::new();
     for &(id, version) in writes {
         let Some(mail) = log.message(id) else {
+            let named = version.unwrap_or(id.0);
+            historical.insert((id, named));
+            gone.insert((id, named), version);
             continue;
         };
         if shows(mail, version) {
@@ -728,7 +758,10 @@ pub fn written_mail(
         cache
             .written_mail(endpoint, &historical)
             .into_iter()
-            .map(|((id, version), written)| ((id, Some(version)), written)),
+            .map(|((id, version), written)| {
+                let named = gone.get(&(id, version)).copied().unwrap_or(Some(version));
+                ((id, named), written)
+            }),
     );
     result
 }
