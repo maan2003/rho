@@ -15,6 +15,8 @@ use futures::channel::mpsc::UnboundedSender;
 use rho_dealer::Claim;
 use rho_gui_frame::{Frame, System};
 
+use crate::deal::approvals_laid_over;
+
 /// Every system's claims as they last said them.
 pub(crate) struct Claimed {
     /// Where the watches live: the scope the desk was made in.
@@ -24,6 +26,10 @@ pub(crate) struct Claimed {
     /// One per system, once the first rank asks: the systems are still
     /// being made when the desk is.
     held: Vec<Held>,
+    /// Every system's claims, approvals laid over
+    /// ([`approvals_laid_over`]): made again only when one claims
+    /// differently, so a rank copies none of them.
+    claims: Rc<[Rc<Claim>]>,
 }
 
 /// One system's claims and what they read.
@@ -42,6 +48,7 @@ impl Claimed {
             scope: current_scope_id(),
             woke,
             held: Vec::new(),
+            claims: Rc::default(),
         }
     }
 
@@ -90,15 +97,20 @@ impl Claimed {
                 "claimed"
             );
         }
+        if differs {
+            let claims: Vec<Rc<Claim>> = self
+                .held
+                .iter()
+                .flat_map(|held| held.claims.iter().cloned())
+                .collect();
+            self.claims = approvals_laid_over(&claims).into();
+        }
         differs
     }
 
-    /// Every system's claims, as they last said them.
-    pub(crate) fn claims(&self) -> Vec<Rc<Claim>> {
-        self.held
-            .iter()
-            .flat_map(|held| held.claims.iter().cloned())
-            .collect()
+    /// Every system's claims as they last said them, approvals laid over.
+    pub(crate) fn claims(&self) -> Rc<[Rc<Claim>]> {
+        self.claims.clone()
     }
 
     /// Each system whose reads moved since it last said its claims, by
@@ -301,11 +313,8 @@ mod tests {
         );
         assert_eq!(asked(), [3, 2], "every claim follows the ledger");
         assert!(
-            before
-                .iter()
-                .zip(claimed.claims())
-                .all(|(before, now)| Rc::ptr_eq(before, &now)),
-            "and are kept as they were"
+            Rc::ptr_eq(&before, &claimed.claims()),
+            "and are kept as they were, for a rank to take as they are"
         );
         dom.in_runtime(|| count.set(2));
         assert!(refresh(&mut claimed), "one claim fewer moves the rank");

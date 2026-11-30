@@ -264,7 +264,7 @@ impl Desk {
     }
 
     /// Every system's claims now ([`Claimed`]).
-    fn claims(self) -> Vec<Rc<Claim>> {
+    fn claims(self) -> Rc<[Rc<Claim>]> {
         self.claims_moved();
         self.claimed.peek().claims()
     }
