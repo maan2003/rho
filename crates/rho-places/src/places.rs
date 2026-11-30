@@ -1362,7 +1362,7 @@ mod tests {
         );
         claim.title = title.into();
         claim.context = project.into();
-        Card::new(Rc::new(claim), 1., ranked_at)
+        Card::new(std::sync::Arc::new(claim), 1., ranked_at)
     }
 
     fn thread(
@@ -1671,7 +1671,7 @@ mod tests {
     fn a_card_ranked_again_touches_its_row_only_when_its_words_move() {
         let mut listing = listed(vec![thread("Clock", "wave@lab", None, false, None)]);
         let base = jiff::Timestamp::UNIX_EPOCH;
-        let claim = Rc::new(Claim::new(
+        let claim = std::sync::Arc::new(Claim::new(
             Address::new("thread", "000"),
             Curve::Waiting {
                 head_start: 1.0,
@@ -1682,7 +1682,7 @@ mod tests {
         ));
         let ranked = |minutes: i64, priority: f64| {
             let at = base + jiff::SignedDuration::from_mins(minutes);
-            Card::new(Rc::clone(&claim), priority, at)
+            Card::new(std::sync::Arc::clone(&claim), priority, at)
         };
         let first = ranked(0, 1.);
         let again = |minutes: i64| ranked(minutes, 2.);
@@ -2118,7 +2118,7 @@ mod tests {
         listing.say(HashMap::new());
         let base = jiff::Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_hours(24 * 30);
         let claim = |index: usize, minutes: i64| {
-            Rc::new(Claim::new(
+            std::sync::Arc::new(Claim::new(
                 Address::new("thread", format!("{index:03}")),
                 Curve::Waiting {
                     head_start: 1.0,
@@ -2129,18 +2129,18 @@ mod tests {
             ))
         };
         // Waiting from minutes to a month.
-        let mut claims: Vec<Rc<Claim>> = (0..count)
+        let mut claims: Vec<Arc<Claim>> = (0..count)
             .map(|index| claim(index, index as i64 * 7))
             .collect();
-        let (marks, skips) = (rho_dealer::Marks::default(), rho_dealer::Skips::default());
+        let (marks, skips) = (rho_dealer::Saids::default(), rho_dealer::Skips::default());
         let mut ranker = Ranker::default();
-        let mut rank = |claims: &[Rc<Claim>], minutes: i64| {
+        let mut rank = |claims: &[Arc<Claim>], minutes: i64| {
             let now = (base + jiff::SignedDuration::from_mins(minutes))
                 .in_tz("UTC")
                 .unwrap();
             let sources = Sources {
                 claims,
-                marks: &marks,
+                saids: &marks,
                 skips: &skips,
                 awake: &rho_dealer::awake::Awake::default(),
             };
@@ -2416,7 +2416,7 @@ mod tests {
                 "",
             );
             claim.title = format!("Card {index}");
-            Rc::new(claim)
+            std::sync::Arc::new(claim)
         };
         // Half the places a system lists; the deal lists the others.
         let places = (0..20)
@@ -2425,9 +2425,9 @@ mod tests {
         let mut moved = listed(places);
         let mut whole = moved.within(|_| true);
         let mut by_moves = 0;
-        let (marks, skips) = (rho_dealer::Marks::default(), rho_dealer::Skips::default());
+        let (marks, skips) = (rho_dealer::Saids::default(), rho_dealer::Skips::default());
         let mut ranker = Ranker::default();
-        let mut claims: Vec<Option<Rc<Claim>>> = vec![None; 40];
+        let mut claims: Vec<Option<Arc<Claim>>> = vec![None; 40];
         let said = |listing: &Listing| {
             let mut rows: Vec<_> = listing
                 .places()
@@ -2453,11 +2453,11 @@ mod tests {
             let now = (base + jiff::SignedDuration::from_mins(round))
                 .in_tz("UTC")
                 .unwrap();
-            let held: Vec<Rc<Claim>> = claims.iter().flatten().cloned().collect();
+            let held: Vec<Arc<Claim>> = claims.iter().flatten().cloned().collect();
             let hand = ranker.rank(
                 &Sources {
                     claims: &held,
-                    marks: &marks,
+                    saids: &marks,
                     skips: &skips,
                     awake: &rho_dealer::awake::Awake::default(),
                 },

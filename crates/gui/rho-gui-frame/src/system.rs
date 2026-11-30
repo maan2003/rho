@@ -126,8 +126,8 @@ pub trait System: 'static {
     /// until a signal read here moves, so read what they follow (not
     /// `peek`), and leave the time to the ranking: a claim says since
     /// when, not how much it weighs now. A claim that did not change is
-    /// best handed out as the same `Rc` again.
-    fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Rc<rho_dealer::Claim>> {
+    /// best handed out as the same `Arc` again.
+    fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Arc<rho_dealer::Claim>> {
         Vec::new()
     }
 

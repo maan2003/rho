@@ -85,7 +85,7 @@ struct NamesRead {
 /// The claims [`Mailbox::claims`] last gave, and what they were read from.
 /// The first are made on the mail thread ([`Logs::claim`]), each claim
 /// its own (`C` is [`Claim`]), and handed to the window, which shares them.
-struct Claimed<C = Rc<Claim>> {
+struct Claimed<C = Arc<Claim>> {
     hosts: HashMap<EndpointId, ClaimedHost<C>>,
     /// The project names more than one host uses, as contexts were said
     /// with them.
@@ -149,9 +149,9 @@ impl HeldClaim for Claim {
     }
 }
 
-impl HeldClaim for Rc<Claim> {
+impl HeldClaim for Arc<Claim> {
     fn held(claim: Claim) -> Self {
-        Rc::new(claim)
+        Arc::new(claim)
     }
 
     fn claim(&self) -> &Claim {
@@ -170,7 +170,7 @@ impl Claimed<Claim> {
                     let threads = host
                         .threads
                         .into_iter()
-                        .map(|(thread, claim)| (thread, Rc::new(claim)))
+                        .map(|(thread, claim)| (thread, Arc::new(claim)))
                         .collect();
                     let host = ClaimedHost {
                         alias: host.alias,
@@ -935,7 +935,7 @@ impl Mailbox {
     /// as a logged one does. A thread whose mail, marks, replies and
     /// project did not move since the last call gives the same claim, so
     /// a call makes and the desk weighs only what moved.
-    pub fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
+    pub fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
         let hosts = self.hosts();
         let names = self.project_names();
         let mut claimed = self.claimed.borrow_mut();
@@ -947,12 +947,12 @@ impl Mailbox {
             marks.revision(),
             |endpoint, chat| cards::local_replied(chat, self.outbox.settlements(endpoint)),
         );
-        let mut claims: Vec<Rc<Claim>> = hosts
+        let mut claims: Vec<Arc<Claim>> = hosts
             .iter()
             .filter_map(|(endpoint, _)| claimed.hosts.get(endpoint))
             .flat_map(|kept| kept.threads.values().cloned())
             .collect();
-        claims.extend(self.refused_idea_claims().into_iter().map(Rc::new));
+        claims.extend(self.refused_idea_claims().into_iter().map(Arc::new));
         claims
     }
 
@@ -1992,9 +1992,9 @@ mod tests {
             }]);
         }
         let claims = mailbox.claims(&marks);
-        let afresh: Vec<Rc<Claim>> = claimed_afresh(&mailbox, &marks)
+        let afresh: Vec<Arc<Claim>> = claimed_afresh(&mailbox, &marks)
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect();
         assert_eq!(
             claims.len(),
@@ -2142,9 +2142,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("loose", "lab")]
         );
-        let afresh: Vec<Rc<Claim>> = claimed_afresh(&mailbox, &marks)
+        let afresh: Vec<Arc<Claim>> = claimed_afresh(&mailbox, &marks)
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect();
         assert_eq!(claims, afresh);
     }
@@ -2213,9 +2213,9 @@ mod tests {
         let mut marks = Marks::default();
         let check = |mailbox: &Mailbox, marks: &Marks, what: &str| {
             let claims = mailbox.claims(marks);
-            let afresh: Vec<Rc<Claim>> = claimed_afresh(mailbox, marks)
+            let afresh: Vec<Arc<Claim>> = claimed_afresh(mailbox, marks)
                 .into_iter()
-                .map(Rc::new)
+                .map(Arc::new)
                 .collect();
             assert_eq!(claims, afresh, "{what}");
             claims
@@ -2282,7 +2282,7 @@ mod tests {
 
         // Nothing moved: the very same claim.
         let again = check(&mailbox, &marks, "nothing moved");
-        assert!(Rc::ptr_eq(&again[0], &named[0]));
+        assert!(Arc::ptr_eq(&again[0], &named[0]));
 
         // A root that is no project, with an ask two deep: 21 is a thread
         // with mail under it, said to be on the host.
@@ -2295,7 +2295,7 @@ mod tests {
             ],
         );
         let loose = check(&mailbox, &marks, "a loose root");
-        let at = |claims: &[Rc<Claim>], message: u64| {
+        let at = |claims: &[Arc<Claim>], message: u64| {
             let address = ThreadId {
                 host: ENDPOINT,
                 message: MessageId(ChatSeq(message)),
@@ -2307,7 +2307,7 @@ mod tests {
                 .cloned()
         };
         assert_eq!(at(&loose, 21).unwrap().context, "lab");
-        assert!(Rc::ptr_eq(&at(&loose, 6).unwrap(), &named[0]), "untouched");
+        assert!(Arc::ptr_eq(&at(&loose, 6).unwrap(), &named[0]), "untouched");
 
         // The root becomes a project: the record touches only the root,
         // but 21 is now a thread of the project, and says so.
@@ -2367,7 +2367,7 @@ mod tests {
         );
         let replied = check(&mailbox, &marks, "a reply in the outbox");
         assert!(at(&replied, 21).is_none(), "{replied:?}");
-        assert!(Rc::ptr_eq(
+        assert!(Arc::ptr_eq(
             &at(&replied, 32).unwrap(),
             &at(&moved, 32).unwrap()
         ));

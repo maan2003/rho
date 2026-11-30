@@ -266,7 +266,7 @@ mod tests {
         );
         claim.title = format!("idea {n}");
         claim.context = context.into();
-        Card::new(std::rc::Rc::new(claim), f64::from(n), now)
+        Card::new(std::sync::Arc::new(claim), f64::from(n), now)
     }
 
     fn hand(cards: impl Into<Vec<Card>>) -> Hand {

@@ -750,12 +750,12 @@ mod tests {
             };
             let claims: Vec<_> = claims(&host, &self.marks, None, local_answers)
                 .into_iter()
-                .map(std::rc::Rc::new)
+                .map(std::sync::Arc::new)
                 .collect();
             rank(
                 &Sources {
                     claims: &claims,
-                    marks: &self.marks,
+                    saids: &rho_dealer::Saids::of(&self.marks),
                     skips: &self.skips,
                     awake: &rho_dealer::awake::Awake::default(),
                 },

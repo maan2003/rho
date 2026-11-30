@@ -137,12 +137,13 @@ fn minute(minute: i64) -> Zoned {
 fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
     let claims: Vec<_> = reminder_claims(marks, |note| note_title(marks, &note.address()))
         .into_iter()
-        .map(std::rc::Rc::new)
+        .map(std::sync::Arc::new)
         .collect();
     let skips = rho_dealer::Skips::default();
+    let saids = rho_dealer::Saids::of(marks);
     let sources = rho_dealer::rank::Sources {
         claims: &claims,
-        marks,
+        saids: &saids,
         skips: &skips,
         awake: &rho_dealer::awake::Awake::default(),
     };

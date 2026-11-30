@@ -201,10 +201,10 @@ impl System for Agents {
             .then_some(asks::Waiting as Component<ScreenProps>)
     }
 
-    fn claims(&self, _: &rho_dealer::Marks) -> Vec<Rc<rho_dealer::Claim>> {
+    fn claims(&self, _: &rho_dealer::Marks) -> Vec<Arc<rho_dealer::Claim>> {
         asks::claims(self.frame, self.model)
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect()
     }
 

@@ -19,6 +19,7 @@ mod note;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dioxus_native::prelude::{Component, CopyValue, ReadableExt as _, Signal, WritableExt as _};
 pub use list::NotesScreen;
@@ -179,10 +180,10 @@ impl System for NotesSystem {
         }
     }
 
-    fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
+    fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
         reminder_claims(marks, |note| self.notes.title(marks, note))
             .into_iter()
-            .map(Rc::new)
+            .map(Arc::new)
             .collect()
     }
 

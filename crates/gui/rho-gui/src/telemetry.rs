@@ -462,6 +462,7 @@ struct RankRecord {
     woke: Vec<String>,
     claimed_ms: f64,
     ranked_ms: f64,
+    heard_ms: f64,
 }
 
 fn rank_record(rank: &Ranked, started: Instant) -> RankRecord {
@@ -479,6 +480,7 @@ fn rank_record(rank: &Ranked, started: Instant) -> RankRecord {
             .collect(),
         claimed_ms: ms(rank.claimed),
         ranked_ms: ms(rank.ranked),
+        heard_ms: ms(rank.heard),
     }
 }
 
@@ -928,6 +930,7 @@ mod tests {
             woke,
             claimed: Duration::from_micros(1500),
             ranked: Duration::from_micros(250),
+            heard: Duration::from_micros(100),
         };
         assert_eq!(
             rank_record(
@@ -939,6 +942,7 @@ mod tests {
                 woke: vec!["threads/thread".to_owned(), "rank".to_owned()],
                 claimed_ms: 1.5,
                 ranked_ms: 0.25,
+                heard_ms: 0.1,
             }
         );
         let mut record = Record {
@@ -1043,6 +1047,7 @@ mod tests {
             woke: vec![Woke::Clock],
             claimed: Duration::ZERO,
             ranked: Duration::from_millis(1),
+            heard: Duration::ZERO,
         });
         chose(&Choice::Gpu(crate::renderer::Adapter {
             name: "Apple M2".into(),

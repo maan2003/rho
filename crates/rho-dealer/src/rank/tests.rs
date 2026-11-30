@@ -215,7 +215,7 @@ impl World {
 
     /// What the stand-in sources claim, the way the real ones do for
     /// these cases.
-    fn claims(&self, trace: Option<&mut Trace>) -> Vec<Rc<Claim>> {
+    fn claims(&self, trace: Option<&mut Trace>) -> Vec<Arc<Claim>> {
         let mut claims = Vec::new();
         let mut trace = trace;
         for (address, Thread { posts }) in &self.things {
@@ -276,7 +276,7 @@ impl World {
                     claim.breaks_snooze_set_by = Some(spoke);
                 }
             }
-            claims.push(Rc::new(claim));
+            claims.push(Arc::new(claim));
         }
         // A note the user snoozed is a reminder, waiting from when it is
         // due, as the notes claim theirs.
@@ -292,7 +292,7 @@ impl World {
                     snooze.set.timestamp().to_string(),
                 );
                 claim.title = held.title().to_owned();
-                claims.push(Rc::new(claim));
+                claims.push(Arc::new(claim));
             }
         }
         claims
@@ -303,7 +303,7 @@ impl World {
         rank(
             &Sources {
                 claims: &claims,
-                marks: &self.marks,
+                saids: &Saids::of(&self.marks),
                 skips: &self.skips,
                 awake: &crate::awake::Awake::default(),
             },
@@ -317,7 +317,7 @@ impl World {
         Ranker::default().rank_traced(
             &Sources {
                 claims: &claims,
-                marks: &self.marks,
+                saids: &Saids::of(&self.marks),
                 skips: &self.skips,
                 awake: &crate::awake::Awake::default(),
             },
@@ -403,7 +403,7 @@ fn a7_kept_claims_fade_their_bonus_as_fresh_ones_do() {
     let hand = rank(
         &Sources {
             claims: &kept,
-            marks: &w.marks,
+            saids: &Saids::of(&w.marks),
             skips: &w.skips,
             awake: &crate::awake::Awake::default(),
         },
@@ -881,17 +881,24 @@ proptest::proptest! {
         let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
         let mut notes = Vec::new();
         let mut ranker = Ranker::default();
-        let mut kept: Vec<Rc<Claim>> = Vec::new();
+        let mut kept: Vec<Arc<Claim>> = Vec::new();
+        // What the user said, followed as the marks move, as the window
+        // hands it to the rank.
+        let (mut saids, mut followed) = (Saids::default(), None);
         for step in steps {
             w.take(step, &agents, &mut notes);
-            let claims: Vec<Rc<Claim>> = w
+            let claims: Vec<Arc<Claim>> = w
                 .claims(None)
                 .into_iter()
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
-            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips, awake: &crate::awake::Awake::default() };
+            saids.follow(Saids::moved(&w.marks, followed));
+            followed = Some(w.marks.revision());
+            let sources = Sources { claims: &claims, saids: &saids, skips: &w.skips, awake: &crate::awake::Awake::default() };
             let warm = ranker.rank(&sources, &w.now);
-            proptest::prop_assert_eq!(&warm, &rank(&sources, &w.now));
+            let whole = Saids::of(&w.marks);
+            let cold = Sources { saids: &whole, ..sources };
+            proptest::prop_assert_eq!(&warm, &rank(&cold, &w.now));
             proptest::prop_assert_eq!(&warm, &w.deal());
             kept = claims;
         }
@@ -907,17 +914,18 @@ proptest::proptest! {
         let agents: Vec<Address> = ["a0", "a1", "a2"].iter().map(|name| w.agent(name)).collect();
         let mut notes = Vec::new();
         let mut ranker = Ranker::default();
-        let mut kept: Vec<Rc<Claim>> = Vec::new();
+        let mut kept: Vec<Arc<Claim>> = Vec::new();
         let mut told: HashMap<Address, (u64, String)> = HashMap::new();
         let mut before = None;
         for step in steps {
             w.take(step, &agents, &mut notes);
-            let claims: Vec<Rc<Claim>> = w
+            let claims: Vec<Arc<Claim>> = w
                 .claims(None)
                 .into_iter()
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
-            let sources = Sources { claims: &claims, marks: &w.marks, skips: &w.skips, awake: &crate::awake::Awake::default() };
+            let saids = Saids::of(&w.marks);
+            let sources = Sources { claims: &claims, saids: &saids, skips: &w.skips, awake: &crate::awake::Awake::default() };
             let hand = ranker.rank(&sources, &w.now);
             let says = |card: &Card| (card.order(), card.label());
             proptest::prop_assert!(hand.cards.windows(2).all(|pair| pair[0].order() < pair[1].order()));
@@ -1060,7 +1068,7 @@ fn the_chime_counts_only_the_waiting_the_window_was_awake_for() {
             lead_days: 1,
         },
     ] {
-        claims.push(Rc::new(Claim::new(
+        claims.push(Arc::new(Claim::new(
             deadline.clone(),
             curve,
             CardKind::Waits,
@@ -1071,7 +1079,7 @@ fn the_chime_counts_only_the_waiting_the_window_was_awake_for() {
         rank(
             &Sources {
                 claims: &claims,
-                marks: &w.marks,
+                saids: &Saids::of(&w.marks),
                 skips: &w.skips,
                 awake,
             },

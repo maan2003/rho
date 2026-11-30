@@ -13,7 +13,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU64};
 
 use jiff::{Timestamp, Zoned};
@@ -94,9 +94,9 @@ impl Claim {
 #[derive(Clone, Debug)]
 pub struct Card {
     /// The address's first claim, which names the card.
-    named: Rc<Claim>,
+    named: Arc<Claim>,
     /// Its strongest claim, which the card is.
-    claim: Rc<Claim>,
+    claim: Arc<Claim>,
     /// The strongest claim's curve, counted from a snooze's end (Z2).
     curve: Curve,
     /// When it was ranked: its label says its age then.
@@ -118,7 +118,7 @@ pub struct Card {
 /// not the card's ([`Card::order`]).
 impl PartialEq for Card {
     fn eq(&self, other: &Self) -> bool {
-        let same = |a: &Rc<Claim>, b: &Rc<Claim>| Rc::ptr_eq(a, b) || a == b;
+        let same = |a: &Arc<Claim>, b: &Arc<Claim>| Arc::ptr_eq(a, b) || a == b;
         same(&self.named, &other.named)
             && same(&self.claim, &other.claim)
             && self.curve == other.curve
@@ -131,7 +131,7 @@ impl PartialEq for Card {
 
 impl Card {
     /// The card `claim` alone makes at `ranked_at`, weighed at `priority`.
-    pub fn new(claim: Rc<Claim>, priority: f64, ranked_at: Timestamp) -> Self {
+    pub fn new(claim: Arc<Claim>, priority: f64, ranked_at: Timestamp) -> Self {
         Self {
             named: claim.clone(),
             curve: claim.curve,
@@ -157,7 +157,7 @@ impl Card {
     }
 
     /// The claim that names the card, and holds its address.
-    pub(crate) fn named(&self) -> &Rc<Claim> {
+    pub(crate) fn named(&self) -> &Arc<Claim> {
         &self.named
     }
 
@@ -200,7 +200,7 @@ impl Card {
     /// making them.
     pub fn says_as(&self, later: &Card, until: Timestamp) -> bool {
         // The same claim is of the same kind, told without reading it.
-        (Rc::ptr_eq(&self.claim, &later.claim) || self.kind() == later.kind())
+        (Arc::ptr_eq(&self.claim, &later.claim) || self.kind() == later.kind())
             && self.curve == later.curve
             && (self.ranked_at..until).contains(&later.ranked_at)
     }
@@ -318,8 +318,9 @@ impl Trace {
 /// Everything [`rank`] reads. The claims are shared with their source,
 /// which hands out the same one while it stands, and with the cards.
 pub struct Sources<'a> {
-    pub claims: &'a [Rc<Claim>],
-    pub marks: &'a Marks,
+    pub claims: &'a [Arc<Claim>],
+    /// What the user said of each node, as of the marks ([`Saids`]).
+    pub saids: &'a Saids,
     pub skips: &'a Skips,
     /// When the window slept, for [`Card::awake_priority`].
     pub awake: &'a Awake,
@@ -333,7 +334,7 @@ struct Skip {
 
 /// The cards the user passed over, in memory only: a skip is about this
 /// sitting, not something to remember.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Skips {
     skips: HashMap<Address, Skip>,
 }
@@ -368,12 +369,12 @@ impl Skips {
 /// One reason an address wants the user, as weighed: its claim, and its
 /// curve as the user's word leaves it.
 struct Part<'a> {
-    claim: &'a Rc<Claim>,
+    claim: &'a Arc<Claim>,
     curve: Curve,
 }
 
 impl<'a> Part<'a> {
-    fn claimed(claim: &'a Rc<Claim>) -> Self {
+    fn claimed(claim: &'a Arc<Claim>) -> Self {
         Self {
             claim,
             curve: claim.curve,
@@ -407,13 +408,13 @@ pub struct Ranker {
     /// The claims the last rank weighed, in order, each with its node.
     /// Holding them keeps a new claim from taking an old one's place in
     /// memory and passing for it.
-    claimed: Vec<(Rc<Claim>, usize)>,
+    claimed: Vec<(Arc<Claim>, usize)>,
     /// Every address that has claimed. One that stops is kept: it is one
     /// of its source's things, which the source keeps too.
     nodes: Vec<Node>,
     by_address: HashMap<Address, usize>,
-    /// Where the marks stood when the nodes last read them.
-    marks: Option<MarksRevision>,
+    /// Where what the user said stood when the nodes last read it.
+    saids: Option<SaidsRevision>,
     /// Counts the ranks, so a node knows whether this one heard it.
     ranks: u64,
     /// The last hand it dealt, by number, and the nodes of its cards.
@@ -446,7 +447,7 @@ struct Dealt {
 /// An address that claims, as the ranker keeps it.
 struct Node {
     address: Address,
-    /// What the user said of it, as of [`Ranker::marks`]; `None` until read.
+    /// What the user said of it, as of [`Ranker::saids`]; `None` until read.
     said: Option<Said>,
     /// The last rank that heard a claim for it.
     heard: u64,
@@ -456,6 +457,7 @@ struct Node {
 }
 
 /// What the user's word comes to for a node, before the time is read.
+#[derive(Clone, Debug, PartialEq)]
 enum Said {
     Deleted,
     Muted,
@@ -472,6 +474,109 @@ impl Said {
         } else {
             Self::Open(held.facts().snooze())
         }
+    }
+
+    /// What a node the user said nothing of comes to.
+    const NOTHING: Self = Self::Open(None);
+}
+
+/// What the user's word comes to for every node they said something of,
+/// as a rank reads it, apart from the marks: the window keeps the marks,
+/// and the rank runs on a thread of its own with this, brought up to them
+/// by what moved ([`Saids::moved`]).
+#[derive(Default)]
+pub struct Saids {
+    /// Each node whose word comes to something; any other said nothing.
+    said: HashMap<Address, Said>,
+    /// Which `Saids` this is, as the moves are its own.
+    identity: u64,
+    /// Every node it heard moved, in turn.
+    moves: Vec<Address>,
+}
+
+/// What moved in the marks since a [`Saids`] last followed them.
+pub struct SaidsMoved {
+    /// Every node anew, the ones before forgotten.
+    every: bool,
+    nodes: Vec<(Address, Said)>,
+}
+
+/// Where a [`Saids`] stood: [`Saids::moved_since`] says what moved after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SaidsRevision {
+    identity: u64,
+    moves: usize,
+}
+
+/// The last identity a [`Saids`] was given.
+static SAIDS: AtomicU64 = AtomicU64::new(0);
+
+impl Saids {
+    /// What `marks` say, read whole.
+    pub fn of(marks: &Marks) -> Self {
+        let mut saids = Self::default();
+        saids.follow(Self::moved(marks, None));
+        saids
+    }
+
+    /// What moved in `marks` since `since`, where they stood when a
+    /// `Saids` last followed them; all of them, when it never did or they
+    /// are another `Marks` since.
+    pub fn moved(marks: &Marks, since: Option<MarksRevision>) -> SaidsMoved {
+        let said = |address: &Address| (address.clone(), Said::of(marks.get(address)));
+        match since.map(|since| marks.moved_since(since)) {
+            Some(Moved::Nodes(nodes)) => SaidsMoved {
+                every: false,
+                nodes: nodes.into_iter().map(said).collect(),
+            },
+            Some(Moved::Everything) | None => SaidsMoved {
+                every: true,
+                nodes: marks
+                    .nodes()
+                    .map(|(address, _)| said(address))
+                    .filter(|(_, said)| *said != Said::NOTHING)
+                    .collect(),
+            },
+        }
+    }
+
+    /// Brings these up to the marks `moved` was read from.
+    pub fn follow(&mut self, moved: SaidsMoved) {
+        if moved.every {
+            self.said.clear();
+            self.moves.clear();
+            self.identity = SAIDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
+        }
+        for (address, said) in moved.nodes {
+            if !moved.every {
+                self.moves.push(address.clone());
+            }
+            match said {
+                Said::NOTHING => self.said.remove(&address),
+                said => self.said.insert(address, said),
+            };
+        }
+    }
+
+    fn revision(&self) -> SaidsRevision {
+        SaidsRevision {
+            identity: self.identity,
+            moves: self.moves.len(),
+        }
+    }
+
+    /// The nodes that moved after `revision`.
+    fn moved_since(&self, revision: SaidsRevision) -> Moved<'_> {
+        match self.moves.get(revision.moves..) {
+            Some(moved) if revision.identity == self.identity => {
+                Moved::Nodes(moved.iter().collect())
+            }
+            _ => Moved::Everything,
+        }
+    }
+
+    fn get(&self, address: &Address) -> Said {
+        self.said.get(address).cloned().unwrap_or(Said::NOTHING)
     }
 }
 
@@ -497,8 +602,8 @@ impl Ranker {
     /// rank, each once.
     fn hear(&mut self, sources: &Sources<'_>) -> Vec<usize> {
         self.ranks += 1;
-        let marks = sources.marks;
-        match self.marks.map(|revision| marks.moved_since(revision)) {
+        let saids = sources.saids;
+        match self.saids.map(|revision| saids.moved_since(revision)) {
             Some(Moved::Nodes(moved)) => {
                 for address in moved {
                     if let Some(&node) = self.by_address.get(address) {
@@ -512,7 +617,7 @@ impl Ranker {
                 }
             }
         }
-        self.marks = Some(marks.revision());
+        self.saids = Some(saids.revision());
 
         // The first rank makes a node for nearly every claim: made room
         // for at once, the tables are not grown and copied over and over.
@@ -526,7 +631,7 @@ impl Ranker {
         let mut claimed = Vec::with_capacity(sources.claims.len());
         for (index, claim) in sources.claims.iter().enumerate() {
             let node = match self.claimed.get(index) {
-                Some((before, node)) if Rc::ptr_eq(before, claim) => *node,
+                Some((before, node)) if Arc::ptr_eq(before, claim) => *node,
                 _ => self.node(&claim.address),
             };
             let held = &mut self.nodes[node];
@@ -536,7 +641,7 @@ impl Ranker {
                 heard.push(node);
             }
             held.claims.push(index);
-            claimed.push((Rc::clone(claim), node));
+            claimed.push((Arc::clone(claim), node));
         }
         self.claimed = claimed;
         heard
@@ -566,7 +671,6 @@ impl Ranker {
         mut trace: Option<&mut Trace>,
     ) -> Hand {
         let at = now.timestamp();
-        let marks = sources.marks;
         let heard = self.hear(sources);
 
         // One card per address (X1): what the user said about it decides
@@ -582,7 +686,7 @@ impl Ranker {
                 ..
             } = &mut self.nodes[node];
             let address = &*address;
-            let said = said.get_or_insert_with(|| Said::of(marks.get(address)));
+            let said = said.get_or_insert_with(|| sources.saids.get(address));
             let named = &sources.claims[claims[0]];
             address_parts.clear();
             address_parts.extend(
@@ -591,11 +695,7 @@ impl Ranker {
                     .map(|&claim| Part::claimed(&sources.claims[claim])),
             );
             if let Some(trace) = trace.as_deref_mut() {
-                let facts = &marks.get(address).facts;
-                let recent = facts.len().saturating_sub(12);
-                for entry in &facts[recent..] {
-                    trace.input(address, "fact", format!("{} {:?}", entry.at, entry.fact));
-                }
+                trace.input(address, "said", format!("{said:?}"));
                 let weighed = trace.nodes.entry((*address).clone()).or_default();
                 weighed.parts = address_parts
                     .iter()
@@ -712,8 +812,8 @@ impl Ranker {
                 skip.map(|(skipped, _)| skipped),
                 node,
                 Card {
-                    named: Rc::clone(named),
-                    claim: Rc::clone(part.claim),
+                    named: Arc::clone(named),
+                    claim: Arc::clone(part.claim),
                     curve: part.curve,
                     ranked_at: at,
                     priority,

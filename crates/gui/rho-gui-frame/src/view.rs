@@ -1970,7 +1970,7 @@ mod tests {
                 "",
             );
             claim.title = title.to_owned();
-            rho_dealer::Card::new(Rc::new(claim), 1., jiff::Timestamp::now())
+            rho_dealer::Card::new(std::sync::Arc::new(claim), 1., jiff::Timestamp::now())
         };
         let mut hand = HAND.get().expect("the hand is published");
         let blank = |dom: &mut VirtualDom| {

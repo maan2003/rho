@@ -412,7 +412,7 @@ impl System for Chat {
         }))
     }
 
-    fn claims(&self, marks: &Marks) -> Vec<Rc<Claim>> {
+    fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
         self.mailbox.read().claims(marks)
     }
 }

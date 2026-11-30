@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::curve::{CHIME_THRESHOLD, LAMP_THRESHOLD};
 use crate::rank::{Card, Hand};
@@ -19,7 +19,7 @@ pub struct Signals {
     /// of where the claims are in memory; `None` before the first hearing,
     /// which rings for nothing. Held, no other claim can be where one of
     /// these is, so the place is the claim.
-    above_chime: Option<Vec<Rc<Claim>>>,
+    above_chime: Option<Vec<Arc<Claim>>>,
 }
 
 /// What one hearing of the hand comes to.
@@ -48,7 +48,7 @@ impl Signals {
             .iter()
             .filter(|card| card.awake_priority >= CHIME_THRESHOLD)
             .collect();
-        above.sort_unstable_by_key(|card| Rc::as_ptr(card.named()));
+        above.sort_unstable_by_key(|card| Arc::as_ptr(card.named()));
         let first = self.above_chime.is_none();
         let before = self.above_chime.take().unwrap_or_default();
         // The claims still above move over as they are: in a hand of
@@ -59,7 +59,7 @@ impl Signals {
         let (mut now, mut then) = (above.iter().peekable(), before.into_iter().peekable());
         loop {
             match (now.peek(), then.peek()) {
-                (Some(card), Some(claim)) => match Rc::as_ptr(card.named()).cmp(&Rc::as_ptr(claim))
+                (Some(card), Some(claim)) => match Arc::as_ptr(card.named()).cmp(&Arc::as_ptr(claim))
                 {
                     Ordering::Equal => {
                         now.next();
@@ -81,8 +81,8 @@ impl Signals {
             .filter(|address| !gone.contains(*address))
             .collect();
         if !named_anew.is_empty() {
-            kept.extend(named_anew.iter().map(|card| Rc::clone(card.named())));
-            kept.sort_unstable_by_key(Rc::as_ptr);
+            kept.extend(named_anew.iter().map(|card| Arc::clone(card.named())));
+            kept.sort_unstable_by_key(Arc::as_ptr);
         }
         self.above_chime = Some(kept);
         let crossed = if first || risen.is_empty() {
@@ -124,7 +124,7 @@ mod tests {
             "",
         );
         claim.title = key.to_owned();
-        Card::new(std::rc::Rc::new(claim), priority, now)
+        Card::new(std::sync::Arc::new(claim), priority, now)
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
@@ -261,7 +261,7 @@ mod tests {
         ) {
             let now = jiff::Timestamp::UNIX_EPOCH;
             let mut signals = Signals::default();
-            let mut named: std::collections::HashMap<usize, std::rc::Rc<Claim>> = Default::default();
+            let mut named: std::collections::HashMap<usize, std::sync::Arc<Claim>> = Default::default();
             let mut was_above: Option<std::collections::BTreeSet<usize>> = None;
             for hearing in hearings {
                 let mut cards = Vec::new();

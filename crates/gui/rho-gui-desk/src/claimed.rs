@@ -29,7 +29,7 @@ pub(crate) struct Claimed {
     /// Every system's claims, approvals laid over
     /// ([`approvals_laid_over`]): made again only when one claims
     /// differently, so a rank copies none of them.
-    claims: Rc<[Rc<Claim>]>,
+    claims: Arc<[Arc<Claim>]>,
 }
 
 /// One system's claims and what they read.
@@ -38,7 +38,7 @@ struct Held {
     watch: ReactiveContext,
     /// Set when anything the claims read moves; they are asked again.
     moved: Arc<AtomicBool>,
-    claims: Vec<Rc<Claim>>,
+    claims: Vec<Arc<Claim>>,
 }
 
 impl Claimed {
@@ -48,7 +48,7 @@ impl Claimed {
             scope: current_scope_id(),
             woke,
             held: Vec::new(),
-            claims: Rc::default(),
+            claims: Arc::default(),
         }
     }
 
@@ -98,7 +98,7 @@ impl Claimed {
             );
         }
         if differs {
-            let claims: Vec<Rc<Claim>> = self
+            let claims: Vec<Arc<Claim>> = self
                 .held
                 .iter()
                 .flat_map(|held| held.claims.iter().cloned())
@@ -109,7 +109,7 @@ impl Claimed {
     }
 
     /// Every system's claims as they last said them, approvals laid over.
-    pub(crate) fn claims(&self) -> Rc<[Rc<Claim>]> {
+    pub(crate) fn claims(&self) -> Arc<[Arc<Claim>]> {
         self.claims.clone()
     }
 
@@ -144,9 +144,9 @@ impl Claimed {
 }
 
 /// The claim kept at `at`, when `claim` says the same.
-fn kept_as(kept: &[Rc<Claim>], at: usize, claim: &Rc<Claim>) -> Option<Rc<Claim>> {
+fn kept_as(kept: &[Arc<Claim>], at: usize, claim: &Arc<Claim>) -> Option<Arc<Claim>> {
     kept.get(at)
-        .filter(|kept| Rc::ptr_eq(kept, claim) || ***kept == **claim)
+        .filter(|kept| Arc::ptr_eq(kept, claim) || ***kept == **claim)
         .cloned()
 }
 
@@ -154,6 +154,7 @@ fn kept_as(kept: &[Rc<Claim>], at: usize, claim: &Rc<Claim>) -> Option<Rc<Claim>
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use dioxus_native::prelude::*;
     use rho_dealer::curve::Curve;
@@ -188,12 +189,12 @@ mod tests {
             None
         }
 
-        fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Rc<Claim>> {
+        fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Arc<Claim>> {
             ASKED.with(|asked| asked[self.index].set(asked[self.index].get() + 1));
             let count = self.count.map_or(1, |count| *count.read());
             (0..count)
                 .map(|n| {
-                    Rc::new(Claim::new(
+                    Arc::new(Claim::new(
                         Address::new("stand-in", format!("{}-{n}", self.index)),
                         Curve::Waiting {
                             head_start: 1.0,
@@ -313,7 +314,7 @@ mod tests {
         );
         assert_eq!(asked(), [3, 2], "every claim follows the ledger");
         assert!(
-            Rc::ptr_eq(&before, &claimed.claims()),
+            Arc::ptr_eq(&before, &claimed.claims()),
             "and are kept as they were, for a rank to take as they are"
         );
         dom.in_runtime(|| count.set(2));

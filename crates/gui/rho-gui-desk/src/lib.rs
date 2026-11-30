@@ -14,6 +14,7 @@ mod deal;
 mod desk;
 mod focus;
 mod plot;
+mod ranker;
 mod spell;
 mod system;
 
