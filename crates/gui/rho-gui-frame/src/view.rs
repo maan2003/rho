@@ -580,7 +580,11 @@ mod tests {
 
     #[allow(non_snake_case)]
     fn BlankScreen(_: ScreenProps) -> Element {
-        rsx! { div {} }
+        // Hiding its point under a prompt, as a thread does.
+        let frame = crate::use_frame();
+        let asked = frame.is_asking();
+        DRAWN.set(DRAWN.get() + 1);
+        rsx! { div { class: if asked { "asked" } else { "" } } }
     }
 
     /// Whether `blank:busy` still acts on the keys it took.
@@ -588,6 +592,8 @@ mod tests {
     struct Busy(Signal<bool>);
 
     thread_local! {
+        /// How often a blank screen was drawn.
+        static DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The letters `blank:busy` took, each with the mode it was in.
         static TAKEN: std::cell::RefCell<Vec<(String, crate::Mode)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -1315,6 +1321,48 @@ mod tests {
             Some("stop blank: nothing to act on at Bare room")
         );
         assert_eq!(dom.in_scope(ScopeId::APP, || frame.here()), Some(a.clone()));
+    }
+
+    /// A screen that reads whether a prompt is open is drawn again as it
+    /// opens and as it closes, not for each key typed in it nor as its
+    /// answers come in: a thread is not drawn again as `Places` is typed.
+    #[test]
+    fn a_screen_is_not_drawn_again_as_a_prompt_is_typed_in() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        // Until no work is left: a memo moves what reads it on the poll
+        // after it was told.
+        let settle = |dom: &mut VirtualDom| {
+            for _ in 0..3 {
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+        };
+        let take = |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| frame.take(&key));
+        // The window opens asking whether to pair: that prompt closed.
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        assert!(!dom.in_runtime(|| frame.is_asking()));
+        let drawn = DRAWN.get();
+        assert!(drawn > 0, "the blank in view is drawn");
+        dom.in_runtime(|| frame.ask(crate::Prompt::new("words:", |_| Vec::new(), |_, _, _| {})));
+        settle(&mut dom);
+        assert_eq!(DRAWN.get(), drawn + 1, "opened");
+        for letter in ["a", "b", "c"] {
+            take(&dom, press(Key::Character(letter.into())));
+            settle(&mut dom);
+        }
+        dom.in_runtime(|| frame.answers_moved());
+        settle(&mut dom);
+        assert_eq!(dom.in_runtime(|| frame.line()), "abc");
+        assert_eq!(DRAWN.get(), drawn + 1, "typed in");
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        assert_eq!(DRAWN.get(), drawn + 2, "closed");
     }
 
     /// The frame keeps a prompt's own keys and hands its line the rest;
