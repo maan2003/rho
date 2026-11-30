@@ -6,8 +6,7 @@
 //! moved, and the [`Saids`] it reads the user's words from, which follow
 //! the ledger by what moved in it.
 
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;

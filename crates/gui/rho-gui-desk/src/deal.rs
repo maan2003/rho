@@ -105,11 +105,19 @@ pub(crate) fn dealing<'a>(hand: &'a Hand, aside: &'a [Aside]) -> impl Iterator<I
     let put = |card: &Card| aside.iter().any(|put| put.address == *card.address());
     // A card put aside twice is where its last put leaves it.
     let skipped = aside.iter().enumerate().filter(|(at, put)| {
-        put.put == Put::Skipped && !aside[at + 1..].iter().any(|later| later.address == put.address)
+        put.put == Put::Skipped
+            && !aside[at + 1..]
+                .iter()
+                .any(|later| later.address == put.address)
     });
-    hand.cards.iter().filter(move |card| !put(card)).chain(
-        skipped.filter_map(|(_, put)| hand.cards.iter().find(|card| *card.address() == put.address)),
-    )
+    hand.cards
+        .iter()
+        .filter(move |card| !put(card))
+        .chain(skipped.filter_map(|(_, put)| {
+            hand.cards
+                .iter()
+                .find(|card| *card.address() == put.address)
+        }))
 }
 
 #[cfg(test)]

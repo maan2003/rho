@@ -59,17 +59,18 @@ impl Signals {
         let (mut now, mut then) = (above.iter().peekable(), before.into_iter().peekable());
         loop {
             match (now.peek(), then.peek()) {
-                (Some(card), Some(claim)) => match Arc::as_ptr(card.named()).cmp(&Arc::as_ptr(claim))
-                {
-                    Ordering::Equal => {
-                        now.next();
-                        kept.extend(then.next());
+                (Some(card), Some(claim)) => {
+                    match Arc::as_ptr(card.named()).cmp(&Arc::as_ptr(claim)) {
+                        Ordering::Equal => {
+                            now.next();
+                            kept.extend(then.next());
+                        }
+                        Ordering::Less => named_anew.extend(now.next()),
+                        Ordering::Greater => {
+                            gone.extend(then.next().map(|claim| claim.address.clone()));
+                        }
                     }
-                    Ordering::Less => named_anew.extend(now.next()),
-                    Ordering::Greater => {
-                        gone.extend(then.next().map(|claim| claim.address.clone()));
-                    }
-                },
+                }
                 (Some(_), None) => named_anew.extend(now.next()),
                 (None, Some(_)) => gone.extend(then.next().map(|claim| claim.address.clone())),
                 (None, None) => break,

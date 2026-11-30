@@ -484,8 +484,9 @@ impl Desk {
     }
 
     /// `space-j`: pass over the card in view, and open the top of the
-    /// rest, as the cards deal now ([`deal::dealing`]). With nothing to deal, the desk opens and the
-    /// echo line says so. The card in view that is all that waits stays.
+    /// rest, as the cards deal now ([`deal::dealing`]). With nothing to deal,
+    /// the desk opens and the echo line says so. The card in view that is
+    /// all that waits stays.
     pub(crate) fn pull(self) {
         // A quiet holds every card until it ends: the desk shows, the echo
         // says how long is left, and nothing is skipped.
