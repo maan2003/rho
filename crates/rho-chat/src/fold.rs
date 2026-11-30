@@ -15,6 +15,10 @@ use rho_agent_types::{
 };
 use senax_encoder::{Decode, Encode};
 
+/// The most bytes of a thread's status words: more than any row shows, and
+/// little enough that a log pasted whole as one line is cheap to list.
+pub const STATUS_BYTES: usize = 1024;
+
 /// Whether a message's words count towards its thread's status: not
 /// deleted or taken back.
 fn counts(mail: &Message) -> bool {
@@ -623,9 +627,9 @@ impl HostChat {
         self.message(*flash)
     }
 
-    /// The status words and the latest time the project wrote to this
-    /// thread. A new user idea can change the status to `working` without
-    /// changing when the project last wrote.
+    /// The status words, at most [`STATUS_BYTES`], and the latest time the
+    /// project wrote to this thread. A new user idea can change the status to
+    /// `working` without changing when the project last wrote.
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
         let Some(activity) = self.activity.get(&thread) else {
             return (None, None);
@@ -633,14 +637,14 @@ impl HostChat {
         let latest = self.message_of(activity.said.last().map(|(_, id)| *id));
         let latest_user = self.message_of(activity.user.last().map(|(_, id)| *id));
         let words = if let Some(flash) = self.latest_flash(thread) {
-            Some(flash.headline())
+            Some(flash.headline_within(STATUS_BYTES))
         } else if self.work.get(&thread) == Some(&ThreadWork::Working)
             && latest_user
                 .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
         {
             Some("working".into())
         } else {
-            latest.map(Message::headline)
+            latest.map(|mail| mail.headline_within(STATUS_BYTES))
         };
         (words, activity.written.last().map(|(at, _)| *at))
     }
@@ -973,6 +977,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_first_line_is_cut_in_the_status_but_not_in_the_name() {
+        let long = "log ".repeat(STATUS_BYTES);
+        let mut log = HostChat::default();
+        log.tell(&posted(1, None, Address::User, "project"));
+        make_project(&mut log, 1);
+        log.tell(&posted(2, Some(1), Address::User, &long));
+        log.tell(&posted(3, Some(2), Address::Agent(agent(3)), &long));
+        log.tell(&voiced(
+            posted(4, Some(2), Address::Agent(agent(3)), &long),
+            Voice::Flash,
+        ));
+        let cut = log.thread_activity(id(2)).0.unwrap();
+        assert_eq!(cut, long[..STATUS_BYTES - 1]);
+        assert_eq!(log.name(id(2)).unwrap(), long.trim_end());
+        log.tell(&record(5, ChatEvent::Deleted { message: id(4) }));
+        assert_eq!(log.thread_activity(id(2)).0.unwrap(), cut);
+    }
+
+    #[test]
     fn thread_row_prefers_the_newest_flash_then_falls_back_after_its_tombstone() {
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "project"));
@@ -1032,14 +1055,14 @@ mod tests {
             .filter(|mail| mail.flash_deadline().is_some())
             .max_by_key(|mail| mail.id);
         let words = if let Some(flash) = flash {
-            Some(flash.headline())
+            Some(flash.headline_within(STATUS_BYTES))
         } else if log.work.get(&thread) == Some(&ThreadWork::Working)
             && latest_user
                 .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
         {
             Some("working".into())
         } else {
-            latest.map(Message::headline)
+            latest.map(|mail| mail.headline_within(STATUS_BYTES))
         };
         (words, project_at)
     }
