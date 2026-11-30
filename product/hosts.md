@@ -37,7 +37,7 @@ goal: the user wakes their laptop in the morning or after offline travel and pic
 starts when: the laptop wakes from sleep or regains network after time away.
 steps:
 1. after more than ten minutes away, `desk.Desk` is on screen (`desk.a cold return opens the desk`) showing locally cached waiting rows (counted from cache — never flashing a false `0 wait` while hosts connect) while `lab connecting` or `lab away` stays calmly in `quiet` in the Top-Right Global Status Bar — never red ticking counters across screens
-2. queued offline thread starts and replies flush cleanly to hosts as they reconnect (any refused reply returns its card; any refused offline start surfaces locally as a `not sent` card with `write thread again`)
+2. queued offline thread starts and replies flush cleanly to hosts as they reconnect (any refused reply returns its card; any refused offline start leaves a `failed` stop on its placeholder thread so replying retries)
 3. overnight backlog does not blast chimes on wake (only live `< 1h` threads and due reminders chime)
 4. any host that actually needs the user's hand (`needs you` — security key touch or enrollment) surfaces clearly; the user clears what waits, `deal.Clear what waits`
 done when: hosts are reconnected or calmly noted as `away`, queued sends are delivered, and the user is dealing cleanly.
@@ -71,8 +71,8 @@ A pairing link saves typing where the host is. It works once, to make the host t
 A host on this machine shows no agent's desktop; see `agents.Desktop`.
 
 ## concept Device
-purpose: make each laptop the user works on hold the same verdicts, notes, and bookmarks as the others, without any host being able to read them.
-principle: on first launch on a second laptop, the user chooses existing user and types their twelve-word secret phrase once; the cards they put away on the first laptop are away here too, and their notes and bookmarks are here. If a device is lost, they revoke it from another device.
+purpose: make each laptop the user works on hold the same verdicts, `🔒` local threads, and bookmarks as the others, without any host being able to read them.
+principle: on first launch on a second laptop, the user chooses existing user and types their twelve-word secret phrase once; the cards they put away on the first laptop are away here too, and their `🔒` local threads and bookmarks are here. If a device is lost, they revoke it from another device.
 sees: until it is paired, the status line saying that its verdicts stay on this device.
 does:
 - list devices, from `window.Commands`: list devices trusted by attached hosts
@@ -85,10 +85,10 @@ runs: 1 a quarter
 day: Know what wants them, and where they were.
 when: the user launches rho for the first time on a new device, or pairs an unpaired device later
 want: explicitly establish whether this is a new identity or an existing one holding their secret phrase — without rho ever guessing from an empty host
-so that: the user's verdicts, notes, and bookmarks stay in sync across devices and never accidentally split into two phrases
+so that: the user's verdicts, `🔒` local threads, and bookmarks stay in sync across devices and never accidentally split into two phrases
 steps:
 1. on **first launch of the GUI** on a new device (before any host is attached), rho asks once: existing user (`secret phrase:` with word completion) or new user (empty / generate a fresh twelve-word phrase to write down), with `escape` as the explicit choice to stay unpaired on this device only
-2. on an unpaired device, the status line reads `verdicts stay on this device until it is paired`, in muted text; the user can pair later via `pair device` in `window.Commands` (which merges any local verdicts/notes made before pairing into the sealed ledger)
+2. on an unpaired device, the status line reads `verdicts stay on this device until it is paired`, in muted text; the user can pair later via `pair device` in `window.Commands` (which merges any local verdicts and `🔒` local threads made before pairing into the sealed ledger)
 3. a word that is not a BIP39 phrase word, a wrong count, a checksum mismatch, or a phrase that opens nothing on attached hosts reopens the prompt with the reason and keeps the text; if entered on first launch before any host is attached, the device keeps the phrase unverified (writing no sealed records) until the first host ledger answers so a typo never splits the ledger
 4. the echo line reads `paired: this device holds what your other devices said and wrote`, and the notice goes
 system: asks explicitly on first GUI launch instead of guessing from an empty host or interrupting an open draft; mirrors the sealed ledger across every attached host; keeps no word of the phrase in prompt history.

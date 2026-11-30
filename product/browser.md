@@ -7,7 +7,7 @@ The browser is inside the window. A page is a place like any other: it fills the
 ## concept Page
 purpose: let the user read and use a web page without leaving the window.
 principle: a message holds a link to a pull request; the user presses `f` on the thread to pick the link (or clicks it); the page fills the window in `Guest` `INS`; they read it, press `escape` to enter rho `NOR`, and press `space` then `f` + `enter` to flip right back to the thread.
-sees: the page, filling the window under the `window.Status line`, which reads `web ›` and the page's title, with `INS` while live and `NOR` when escaped.
+sees: the page, filling the window below its top-left title row (`web ›` and the page's title), with `INS` while live and `NOR` when escaped.
 does:
 - open `f` (hint label) or click on a link in a `chat.Message`: open the link as a page; a link that is not a web address echoes that nothing opens it
 - open page, from `window.Commands` (supports inline URL like `:open github.com/…`, or asks `page:` listing open pages by title, most recently visited first): open that page or web address (`https://` assumed); open pages are also searchable in `window.Places`
@@ -38,7 +38,7 @@ user: which conversation to answer, and the reply.
 answers: which page is this, and what does it say?
 shows:
 - the current `Page`, filling the reading area, including the site's links and reply fields
-- the `window.Status line` with `web ›` and the page title, and true mode (`INS` or `NOR`)
+- the top-left title row with `web ›` and the page title, and true mode (`INS` or `NOR`) in the Top-Right Global Status Bar
 states:
 - empty: there is no `Page` screen until a page opens
 - loading: the window shows the page as soon as the browser has it
@@ -62,9 +62,9 @@ does:
 Bookmarks sync across paired devices through the user's sealed ledger, the same way as verdicts and notes; see `hosts.Pair this device`.
 
 ## rule a tab closed in the browser closes its page
-status: clarification needed · rho-gui does this, and it is written nowhere else; should the page instead stay and say its tab went?
-when a page's tab closes in the browser itself, such as a site closing its own window, then the page's screen closes too, wherever it is among the places, and the page leaves `window.Places`.
+decided: 2026-11-30 · close the page automatically when its tab closes; if in view, return to previous place and echo
+when a page's tab closes in the browser itself, such as a site closing its own window, then the page's screen closes too, wherever it is among the places, and the page leaves `window.Places`; if the page was in view, return to the previous place and echo `page closed by its site: <title>`.
 
-## rule a bookmark opens the tab already at its address
-status: clarification needed · rho-gui reuses the open tab; should a bookmark always open a fresh one?
-when the user opens a `Bookmark` and a page is already open at exactly its address, then that page comes into view rather than a second tab at the same address.
+## rule a bookmark reuses the tab it opened
+decided: 2026-11-30 · reuse the tab that bookmark opened (even after navigation, e.g. Slack channels); `open page <url>` opens a fresh tab
+when the user opens a `Bookmark` and the tab that bookmark opened is still alive (even if the user navigated inside it, such as switching Slack channels), then that page comes into view rather than opening a second tab; `open page <url>` always opens a fresh tab when wanted.

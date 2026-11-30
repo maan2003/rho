@@ -9,9 +9,9 @@ sees: the chart's name and how far back it looks; the answer in words; the pictu
 does:
 - open, from `window.Places` with `usage` (or `open usage` from `window.Commands`): open a chart (typing `usage` puts `rate limit · 7d` first)
 - switch window or chart in place: change between `7d` and `30d`, or switch among the four pictures, keeping one `Chart` screen rather than opening separate screens
-- switch claude account, from `window.Commands` anywhere (inline or prompt): pick an attached host (when more than one) and switch its active Claude account; **both already-running Claude agents (on their next request) and newly started Claude agents** use the switched account so stalled work unblocks immediately. When a Claude account's allowance runs empty, the host surfaces **one** `needs you` card (`claude/<account> allowance empty · N threads wait`) that opens `usage.Chart` and clears once accounts are switched — never N per-thread stop cards. (GPT account switching is already automatic on the host.)
+- switch claude account, from `window.Commands` anywhere (inline or prompt, or by stepping to an allowance row with `j`/`k` and pressing `enter`, or picking it with `f`): defaults to every attached host currently on the empty account (or picks a host when explicit); **both already-running Claude agents (on their next request) and newly started Claude agents** use the switched account so stalled work unblocks immediately. When a Claude account's allowance runs empty, rho surfaces **one** per-account `needs you` card across attached hosts (`claude/<account> allowance empty · N threads wait`) that opens `usage.Chart`, chimes when blocking a live thread, takes `space s` (with an `until reset` preset) and `space-j` skip, and clears automatically once the active account has room (by switching accounts or after reset) — never N per-thread stop cards. (GPT account switching is already automatic on the host.)
 todo:
-- auto-rotate Claude accounts on the host like GPT · 2026-11-27 · keep manual `switch claude account` plus empty-allowance stop cards for now; design automatic Claude rotation later
+- auto-rotate Claude accounts on the host like GPT · 2026-11-27 · keep manual `switch claude account` plus the single per-account allowance card for now; design automatic Claude rotation later
 
 The four pictures are:
 - `rate limit`: how much of each account's allowance is left, over time
@@ -19,7 +19,7 @@ The four pictures are:
 - `model usage share`: which models did the work recently, and how much work there was
 - `GPT agent cost`: how much a typical GPT agent costs and how much the costlier ones cost
 
-A usage chart is never a dealable `deal.Card` (`space` in `NOR` offers `f` places and `u` undo only).
+A usage chart is not a thread card: `space` in `NOR` offers `f` places and `u` undo — plus `space s` (`until reset` preset) while an allowance `needs you` card is active for this chart.
 
 ## screen Chart
 answers: How much allowance is left on each account, and when does it reset?
@@ -29,18 +29,20 @@ shows:
 states:
 - empty: `no account has reported its allowance yet`, or `nothing spent in the last 7 days` (or 30); no empty picture
 - loading: `waiting for the agent hosts' answer`
-- partial: a known account without a report says `allowance not reported` beside accounts that have reported
+- partial: a known account without a report says `allowance not reported` beside accounts that have reported; any attached host that returned an error appears as one quiet row (`lab · no answer: no such method`) that stays while true
 - error: `no agent host is attached`; an away host is noted calmly in the Top-Right Global Status Bar (turning red if it is the only attached host)
 - full: the allowance rows or spending totals, then the picture
 keys:
+- `j`, `k`: step through allowance rows; `enter` or `f`: switch to that Claude account
+- `/`, `?`, `n`, `N`: search chart text (echoes `search wrapped` on wrap)
 - `] w`, `[ w`: switch between `7d` and `30d` in place
 - `] v`, `[ v`: switch to the next or previous chart in place
-- `space` (`f` places, `u` undo), `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
+- `space` (`f` places, `u` undo, plus `space s` while an allowance `needs you` card is active), `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
 starts: `Check what is left`
 
 ## rule a host that cannot answer is named
-status: clarification needed · should a host's failed answer go to the echo line, or into the chart's words?
-when an attached host answers a chart's question with an error, then the echo line names the host and what went wrong, such as `lab: no such method`, and the chart shows what the other hosts answered.
+decided: 2026-11-30 · failed host answers stay visible as quiet inline rows on the chart rather than vanishing in a 4s echo
+when an attached host answers a chart's question with an error, then the chart shows one quiet row per failed host (`lab · no answer: no such method`) that stays while true alongside what the other hosts answered.
 
 ## flow Check what is left
 runs: 2 a week
