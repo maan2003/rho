@@ -123,7 +123,11 @@ pub fn reminder(marks: &Marks, note: &Address) -> Option<Snooze> {
 /// The card `address` claims, when it is a note with a reminder: one
 /// waiting from when it is due, which the dealer holds back until then, as
 /// it holds any snoozed card. `title` reads a note's first line.
-fn reminder_claim(marks: &Marks, address: &Address, title: impl Fn(NoteId) -> String) -> Option<Claim> {
+fn reminder_claim(
+    marks: &Marks,
+    address: &Address,
+    title: impl Fn(NoteId) -> String,
+) -> Option<Claim> {
     let note = NoteId::from_address(address)?;
     // Only a note with text, not deleted, claims.
     marks.note(address)?;
@@ -143,7 +147,7 @@ fn reminder_claim(marks: &Marks, address: &Address, title: impl Fn(NoteId) -> St
     Some(claim)
 }
 
-/// Every note's reminder as a card ([`reminder_claim`]), kept as the marks
+/// Every note's reminder as a card, kept as the marks
 /// move: each time it follows them, it reads again only the notes among
 /// the nodes that moved since it last did, and those being typed, whose
 /// titles move with the typing. A claim that did not move is the same

@@ -31,7 +31,7 @@ use rho_gui_frame::{
     TextKind, TextPresenter, TextSearch, TextTarget,
 };
 use rho_notes::note::{
-    NOTES, NoteId, Placed, PlacedNotes, Typing, notes_address, placed, Reminders, title_of,
+    NOTES, NoteId, Placed, PlacedNotes, Reminders, Typing, notes_address, placed, title_of,
 };
 
 pub static NEW_NOTE: Spelling = Spelling {
@@ -186,7 +186,9 @@ impl System for NotesSystem {
     fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
         self.reminders
             .borrow_mut()
-            .claims(marks, self.notes.typed(), |note| self.notes.title(marks, note))
+            .claims(marks, self.notes.typed(), |note| {
+                self.notes.title(marks, note)
+            })
     }
 
     /// The words of every note, as the user is typing them.

@@ -187,7 +187,12 @@ fn kept_reminders_are_what_the_marks_say_after_each_mark() {
         Box::new(move |w| w.say(snooze(milk, hour))),
         Box::new(move |w| w.write(dentist, "Call the dentist at 9", false)),
         Box::new(move |w| w.say(snooze(milk, Until::In(SignedDuration::from_hours(3))))),
-        Box::new(move |w| w.say(Fact::Read { node: thread(1), seen: Seen::Whole })),
+        Box::new(move |w| {
+            w.say(Fact::Read {
+                node: thread(1),
+                seen: Seen::Whole,
+            })
+        }),
         Box::new(move |w| w.write(plain, "Still just a note", false)),
         Box::new(move |w| w.say(snooze(milk, Until::In(SignedDuration::ZERO)))),
         Box::new(move |w| w.write(dentist, "Call the dentist at 9", true)),
@@ -201,7 +206,11 @@ fn kept_reminders_are_what_the_marks_say_after_each_mark() {
             if let Some(before) = was.iter().find(|before| before.address == claim.address)
                 && before == claim
             {
-                assert!(Arc::ptr_eq(before, claim), "{:?} after step {step}", claim.address);
+                assert!(
+                    Arc::ptr_eq(before, claim),
+                    "{:?} after step {step}",
+                    claim.address
+                );
             }
         }
         was = claims;
