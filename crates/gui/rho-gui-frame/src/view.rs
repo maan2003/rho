@@ -33,17 +33,21 @@ fn Recording() -> Element {
 
 #[component]
 pub fn FrameView() -> Element {
+    #[cfg(test)]
+    tests::WINDOW_DRAWN.set(tests::WINDOW_DRAWN.get() + 1);
     let frame = use_frame();
     let kept = frame.kept();
-    let asking = frame.asking();
-    let class = if asking.is_some() {
+    // Whether a prompt is open, not what it holds: the prompt draws itself
+    // on each key ([`Prompt`]), and the window only as one opens or closes.
+    let asking = frame.is_asking();
+    let class = if asking {
         "frame frame-asking"
     } else {
         "frame"
     };
     // A prompt types what it is given, so the mode says INS while one is
     // open, as rho-gui's did.
-    let (mode, word) = if asking.is_some() {
+    let (mode, word) = if asking {
         (Mode::Insert, Mode::Insert.word())
     } else {
         (frame.mode(), frame.mode_word())
@@ -128,9 +132,26 @@ pub fn FrameView() -> Element {
                 Recording {}
                 span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
-            if let Some(open) = asking {
+            if asking {
                 div { class: "frame-dim" }
-                div { class: "frame-prompt", style: face.clone(),
+                Prompt { face: face.clone() }
+            }
+        }
+    }
+}
+
+/// The open prompt: its question, the line typed, and the rows that
+/// answer it, drawn again on each key.
+#[component]
+fn Prompt(face: String) -> Element {
+    #[cfg(test)]
+    tests::PROMPT_DRAWN.set(tests::PROMPT_DRAWN.get() + 1);
+    let frame = use_frame();
+    let Some(open) = frame.asking() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "frame-prompt", style: face,
                     {
                         let line = frame.line();
                         let answers = (open.prompt.answers)(&line);
@@ -174,8 +195,6 @@ pub fn FrameView() -> Element {
                             }
                         }
                     }
-                }
-            }
         }
     }
 }
@@ -594,6 +613,10 @@ mod tests {
     thread_local! {
         /// How often a blank screen was drawn.
         static DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often the window and the prompt were drawn ([`FrameView`],
+        /// [`Prompt`]).
+        pub(super) static WINDOW_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static PROMPT_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The letters `blank:busy` took, each with the mode it was in.
         static TAKEN: std::cell::RefCell<Vec<(String, crate::Mode)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -983,6 +1006,57 @@ mod tests {
         dom.render_immediate_to_vec();
         let fresh = dom.in_runtime(|| serial(&transcript)).expect("a hold");
         assert_ne!(fresh, kept);
+    }
+
+    /// A place made ready has its screen made behind the one in view,
+    /// without being a recent place; brought, it is that same screen. A
+    /// place no longer ahead, and never brought, gives its screen back.
+    #[test]
+    fn a_place_made_ready_comes_up_as_the_screen_made_for_it() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let [card, next, later] = ["card", "next", "later"].map(|key| Address::new("blank", key));
+        let serial = |address: &Address| frame.here_of(address).map(|here| here.serial);
+        runtime.block_on(async { tokio::time::pause() });
+        // Waits out the rest, in tokio's paused time, and draws.
+        let rest = |dom: &mut VirtualDom| {
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        dom.in_runtime(|| {
+            frame.open(card.clone());
+            frame.ready(Some(later.clone()));
+            frame.ready(Some(next.clone()));
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| assert_eq!(serial(&next), None, "not made in the key's frame"));
+        rest(&mut dom);
+        let made = dom.in_runtime(|| {
+            assert!(!frame.recent().contains(&next), "ahead is not recent");
+            assert_eq!(serial(&later), None, "only the latest is made");
+            let here = frame.here_of(&next).expect("a screen made ahead");
+            assert!(!here.shown());
+            here.serial
+        });
+        dom.in_runtime(|| frame.open(next.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(frame.recent()[0], next);
+            assert_eq!(serial(&next), Some(made), "the screen made ahead");
+            frame.ready(Some(later.clone()));
+        });
+        rest(&mut dom);
+        dom.in_runtime(|| {
+            assert!(serial(&later).is_some());
+            frame.ready(None);
+            assert_eq!(serial(&later), None, "given back at once");
+            assert_eq!(serial(&next), Some(made), "a recent place keeps its own");
+        });
     }
 
     /// A remembered place ages from right behind the screen in view like
@@ -1457,6 +1531,45 @@ mod tests {
         take(&dom, press(Key::Named(NamedKey::Escape)));
         settle(&mut dom);
         assert_eq!(DRAWN.get(), drawn + 2, "closed");
+    }
+
+    /// A key typed into a prompt draws the prompt again, and not the
+    /// window around it: its screens, the status bar.
+    #[test]
+    fn the_window_is_not_drawn_again_as_a_prompt_is_typed_in() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let settle = |dom: &mut VirtualDom| {
+            for _ in 0..3 {
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+        };
+        let take = |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| frame.take(&key));
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        dom.in_runtime(|| frame.ask(crate::Prompt::new("words:", |_| Vec::new(), |_, _, _| {})));
+        settle(&mut dom);
+        let (window, prompt) = (WINDOW_DRAWN.get(), PROMPT_DRAWN.get());
+        for letter in ["a", "b", "c"] {
+            take(&dom, press(Key::Character(letter.into())));
+            settle(&mut dom);
+        }
+        assert_eq!(WINDOW_DRAWN.get(), window, "the window is not drawn again");
+        assert!(
+            PROMPT_DRAWN.get() >= prompt + 3,
+            "the prompt is, for each key"
+        );
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        settle(&mut dom);
+        assert!(
+            WINDOW_DRAWN.get() > window,
+            "closing the prompt draws the window"
+        );
     }
 
     /// The frame keeps a prompt's own keys and hands its line the rest;

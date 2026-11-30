@@ -35,6 +35,9 @@ const KEPT: usize = 24;
 
 /// How long an echo stays before the status comes back.
 const ECHO: Duration = Duration::from_secs(4);
+/// How long the window rests before the screen ahead is made: making it
+/// in the frame of the key that asked would slow that key's own frame.
+const AHEAD_AFTER: Duration = Duration::from_millis(300);
 
 /// What the window starts with.
 pub struct Start {
@@ -140,6 +143,12 @@ pub struct Frame {
     notch_mask: Signal<bool>,
     /// Each kept place's screen, made when the place is opened.
     heres: Signal<HashMap<Address, Here>>,
+    /// The place a key is about to bring, such as the card a verdict
+    /// deals next: its screen is kept behind the one in view, made and
+    /// laid out, so it comes up within the key's frame ([`Frame::ready`]).
+    ahead: Signal<Option<Address>>,
+    /// Counts `ready` calls, so only the latest one is made after the rest.
+    readies: CopyValue<u64>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     /// The place a command typed with a place after its name runs at
@@ -186,6 +195,8 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             macros: Signal::new_in_scope(Macros::default(), window),
             notch_mask: Signal::new_in_scope(true, window),
             heres: Signal::new_in_scope(HashMap::new(), window),
+            ahead: Signal::new_in_scope(None, window),
+            readies: CopyValue::new_in_scope(0, window),
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             shared: CopyValue::new_in_scope(
@@ -912,21 +923,66 @@ impl Frame {
     /// for each of.
     pub(crate) fn kept(&self) -> Vec<(Address, Here)> {
         let heres = self.heres.read();
-        self.recent
-            .read()
-            .iter()
-            .take(KEPT)
-            .filter_map(|place| Some((place.address.clone(), *heres.get(&place.address)?)))
+        self.kept_addresses()
+            .into_iter()
+            .filter_map(|address| Some((address.clone(), *heres.get(&address)?)))
             .collect()
     }
 
+    /// The recent places a screen is kept for, and the place ahead.
     fn kept_addresses(&self) -> Vec<Address> {
-        self.recent
+        let mut kept: Vec<Address> = self
+            .recent
             .read()
             .iter()
             .take(KEPT)
             .map(|place| place.address.clone())
-            .collect()
+            .collect();
+        if let Some(ahead) = self.ahead.read().clone()
+            && !kept.contains(&ahead)
+        {
+            kept.push(ahead);
+        }
+        kept
+    }
+
+    /// Keeps `place`'s screen made and laid out behind the one in view,
+    /// for the key about to bring it, such as the card the desk deals
+    /// next; it is not a recent place until it is brought. One place is
+    /// ahead at a time, made once the window has rested for `AHEAD_AFTER`
+    /// since the last call, and `None` lets it go at once.
+    pub fn ready(&self, place: Option<Address>) {
+        let id = self.readies.peek().wrapping_add(1);
+        let mut readies = self.readies;
+        readies.set(id);
+        let Some(place) = place else {
+            self.set_ahead(None);
+            return;
+        };
+        if self.ahead.peek().as_ref() == Some(&place) {
+            return;
+        }
+        // Made on the runtime: a tokio timer needs one to exist.
+        let sleep = self
+            .runtime()
+            .spawn(async { tokio::time::sleep(AHEAD_AFTER).await });
+        let frame = *self;
+        // The window's own: the rest outlives whichever screen asked.
+        dioxus_vdom::spawn_forever(async move {
+            let _ = sleep.await;
+            if *frame.readies.peek() == id {
+                frame.set_ahead(Some(place));
+            }
+        });
+    }
+
+    fn set_ahead(&self, place: Option<Address>) {
+        if *self.ahead.peek() == place {
+            return;
+        }
+        let mut ahead = self.ahead;
+        ahead.set(place);
+        self.keep_heres();
     }
 
     /// The window's root is in the document: it takes the keys, as it

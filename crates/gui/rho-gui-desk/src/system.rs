@@ -176,7 +176,7 @@ impl Desk {
         // When the last wake came, the clock's included, or was let rank.
         let mut woke_at = None;
         loop {
-            let (ranked, rings, focus_changes) = watch.reset_and_run_in(|| {
+            let (ranked, rings, focus_changes, ahead) = watch.reset_and_run_in(|| {
                 let now = Zoned::now();
                 let at = Instant::now();
                 let claims = self.claims();
@@ -196,7 +196,8 @@ impl Desk {
                 if *held.peek() != note {
                     held.set(note);
                 }
-                (ranked, rings, focus.next_change(now.timestamp()))
+                let ahead = self.ahead(&ranked, now.timestamp());
+                (ranked, rings, focus.next_change(now.timestamp()), ahead)
             });
             if rings {
                 (self.chime)();
@@ -209,6 +210,7 @@ impl Desk {
             if *hand.peek() != ranked {
                 hand.set(ranked);
             }
+            self.frame.ready(ahead);
             let by_itself = next_change
                 .and_then(|at| Duration::try_from(Timestamp::now().duration_until(at)).ok())
                 .unwrap_or(RANK_AT_LEAST_EVERY)
@@ -249,8 +251,20 @@ impl Desk {
         }
     }
 
+    /// The card a pull or a verdict on the card in view deals next: the
+    /// top one the focus lets deal, other than the one in view. The frame
+    /// makes its screen before the key comes ([`Frame::ready`]).
+    fn ahead(&self, hand: &Hand, now: Timestamp) -> Option<Address> {
+        let in_view = self.in_view();
+        hand.cards
+            .iter()
+            .map(Card::address)
+            .find(|address| Some(*address) != in_view.as_ref() && self.admits(address, now))
+            .cloned()
+    }
+
     /// Every system's claims now ([`Claimed`]).
-    fn claims(self) -> Vec<Rc<Claim>> {
+    fn claims(self) -> Rc<[Rc<Claim>]> {
         self.claims_moved();
         self.claimed.peek().claims()
     }

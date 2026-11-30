@@ -514,7 +514,15 @@ impl Ranker {
         }
         self.marks = Some(marks.revision());
 
-        let mut heard = Vec::new();
+        // The first rank makes a node for nearly every claim: made room
+        // for at once, the tables are not grown and copied over and over.
+        if self.nodes.is_empty() {
+            let claims = sources.claims.len();
+            self.nodes.reserve(claims);
+            self.last.reserve(claims);
+            self.by_address.reserve(claims);
+        }
+        let mut heard = Vec::with_capacity(sources.claims.len());
         let mut claimed = Vec::with_capacity(sources.claims.len());
         for (index, claim) in sources.claims.iter().enumerate() {
             let node = match self.claimed.get(index) {
