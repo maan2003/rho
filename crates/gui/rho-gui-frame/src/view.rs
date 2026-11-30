@@ -1682,6 +1682,90 @@ mod tests {
     /// `Places` lists what waits as the hand is now: the hand that moved
     /// is dealt again while the window is idle, and an open that comes
     /// before that deals it then.
+    /// `muted:` and `snoozed:` find the places the marks say the user
+    /// muted and snoozed, as the marks are when `Places` opens: a snooze
+    /// that is over, or a mute taken back, finds nothing.
+    #[test]
+    fn places_finds_what_the_user_muted_and_snoozed() {
+        use rho_dealer::facts::{Device, Entry, Fact};
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let mark = |dom: &VirtualDom, minutes_ago: i64, fact: Fact| {
+            let at = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes_ago);
+            let entry = Entry {
+                device: Device([7; 16]),
+                at: at.to_zoned(jiff::tz::TimeZone::UTC),
+                fact,
+            };
+            dom.in_runtime(|| frame.attention().write().marks.apply([entry]));
+        };
+        // What `words` find once scored, on another thread, or nothing.
+        let found = |dom: &mut VirtualDom, words: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                frame.places();
+                crate::Line::start(&use_context::<TypedLine>(), words);
+            });
+            let mut found = Vec::new();
+            for _ in 0..20 {
+                found = dom.in_scope(ScopeId::APP, || {
+                    (frame.asking().expect("places asks").prompt.answers)(words)
+                });
+                if !found.is_empty() {
+                    break;
+                }
+                runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+                });
+                dom.render_immediate_to_vec();
+            }
+            dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+            found.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        let (clock, bare) = (
+            Address::new("blank", "clock"),
+            Address::new("blank", "bare"),
+        );
+        let hour = rho_dealer::Until::In(jiff::SignedDuration::from_hours(1));
+        mark(
+            &dom,
+            3,
+            Fact::Mute {
+                node: clock.clone(),
+            },
+        );
+        mark(
+            &dom,
+            2,
+            Fact::Snooze {
+                node: bare.clone(),
+                until: hour.clone(),
+            },
+        );
+        assert_eq!(found(&mut dom, "muted:"), ["Flaky clock test"]);
+        assert_eq!(found(&mut dom, "snoozed:"), ["Bare room"]);
+        // Unmuted, then snoozed for half a minute a minute ago.
+        mark(
+            &dom,
+            2,
+            Fact::Unmute {
+                node: clock.clone(),
+            },
+        );
+        let half_minute = rho_dealer::Until::In(jiff::SignedDuration::from_secs(30));
+        mark(
+            &dom,
+            1,
+            Fact::Snooze {
+                node: clock,
+                until: half_minute,
+            },
+        );
+        assert!(found(&mut dom, "muted:").is_empty());
+        assert_eq!(found(&mut dom, "snoozed:"), ["Bare room"]);
+    }
+
     #[test]
     fn places_lists_what_waits_as_the_hand_is_now() {
         let runtime = runtime();

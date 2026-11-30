@@ -25,7 +25,6 @@ use futures::StreamExt as _;
 use jiff::Timestamp;
 use rho_agent_hosts::hosts::Reach;
 use rho_dealer::Hand;
-use rho_dealer::marks::{Marks, MarksRevision, Moved, NodeMarks};
 use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Scoring};
 use rho_places::{TextHit, TextQuery, TextSearch};
 
@@ -536,8 +535,9 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     let mut listing = kept.listing.borrow_mut();
     let systems = frame.systems();
     for (from, system) in systems.iter().enumerate() {
-        while take(&mut listing, from, system.find()) {}
+        while hand_on(&mut listing, from, system.find()) {}
     }
+    listing.take_on(usize::MAX);
     kept.warming.through();
     // A visited place stays reachable by name, whether or not its system
     // lists it: a transcript, a terminal or a sent idea. The frame lists
@@ -573,17 +573,12 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     }
     {
         let attention = frame.attention();
-        let marks = &attention.peek().marks;
-        let mut minded = kept.minded.borrow_mut();
-        minded.follow(marks, usize::MAX);
         let now = Timestamp::now();
-        for address in &minded.muted {
-            said.entry(address.clone()).or_default().muted = true;
-        }
-        for (address, until) in &minded.snoozed {
-            if now < *until {
-                said.entry(address.clone()).or_default().snoozed = true;
-            }
+        for (address, held) in attention.peek().marks.minded() {
+            let facts = held.facts();
+            let said = said.entry(address.clone()).or_default();
+            said.muted = facts.muted();
+            said.snoozed = facts.snooze().is_some_and(|snooze| now < snooze.until);
         }
     }
     // A host away matters only to a place it says is at work, so it is
@@ -611,10 +606,11 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     kept.listing.clone()
 }
 
-/// Lists what a system found, and says whether it has more to hand on.
-fn take(listing: &mut Listing, from: usize, finds: Finds) -> bool {
+/// Hands the listing what a system found, and says whether the system has
+/// more to hand on.
+fn hand_on(listing: &mut Listing, from: usize, finds: Finds) -> bool {
     let more = finds.more();
-    listing.list(from, finds);
+    listing.hand_on(from, finds);
     more
 }
 
@@ -622,7 +618,6 @@ fn take(listing: &mut Listing, from: usize, finds: Finds) -> bool {
 #[derive(Default)]
 pub(crate) struct Kept {
     listing: Rc<RefCell<Listing>>,
-    minded: RefCell<Minded>,
     warming: Warming,
     /// How many times the hand moved ([`follow_the_deal`]).
     hand: Arc<AtomicU64>,
@@ -693,9 +688,8 @@ pub(crate) fn follow_the_deal(frame: Frame) {
 
 /// The listing taken in while the window is idle, a slice at a time:
 /// through every system, each asked until it has no more to hand on, then
-/// the deal, which tells the rows the cards wait in, then what the user
-/// muted and snoozed. What moved says where it starts: a system that
-/// moved, at the systems; the hand, at the deal.
+/// the deal, which tells the rows the cards wait in. What moved says where it
+/// starts: a system that moved, at the systems; the hand, at the deal.
 #[derive(Default)]
 struct Warming {
     /// Where warming is; none while it is not under way.
@@ -711,8 +705,6 @@ enum Warm {
     /// Asking the system at this index.
     Asking(usize),
     Dealing,
-    /// Reading what the user muted and snoozed.
-    Minding,
     /// All is through: warming ends at its next slice, or begins again.
     Through,
 }
@@ -784,93 +776,28 @@ fn warm(frame: Frame) -> bool {
         let next = match at {
             Warm::Through => warming.again.take(),
             _ if started.elapsed() >= SLICE => return true,
+            _ if listing.take_on(TAKEN) => Some(at),
             Warm::Asking(from) => Some(match systems.get(from) {
-                Some(system) if take(&mut listing, from, system.find()) => at,
+                Some(system) if hand_on(&mut listing, from, system.find()) => at,
                 Some(_) => Warm::Asking(from + 1),
                 None => Warm::Dealing,
             }),
             Warm::Dealing => Some(match kept.deal(frame, &mut listing, DEALT) {
                 true => at,
-                false => Warm::Minding,
+                false => Warm::Through,
             }),
-            Warm::Minding => {
-                let attention = frame.attention();
-                let marks = &attention.peek().marks;
-                Some(match kept.minded.borrow_mut().follow(marks, MINDED) {
-                    true => at,
-                    false => Warm::Through,
-                })
-            }
         };
         warming.at.set(next);
     }
     false
 }
 
+/// How many places one piece takes of what a system handed on, folding
+/// the words of each, a few microseconds each.
+const TAKEN: usize = 32;
+
 /// How many cards one piece of the deal tells, a few microseconds each.
 const DEALT: usize = 32;
-
-/// How many nodes one piece reads of what the user muted and snoozed,
-/// under a microsecond each.
-const MINDED: usize = 256;
-
-/// The places the user muted or snoozed, followed through the marks as
-/// they move.
-#[derive(Default)]
-struct Minded {
-    /// Where the marks stood when these were read, or began to be read
-    /// anew; none before the first.
-    revision: Option<MarksRevision>,
-    /// While every node is read anew a piece at a time: those not read
-    /// yet, as the marks held them when it began.
-    unread: Vec<Address>,
-    muted: HashSet<Address>,
-    /// Until when each is snoozed.
-    snoozed: HashMap<Address, Timestamp>,
-}
-
-impl Minded {
-    /// Reads again what the user said of the nodes that moved since, or of
-    /// every node when the marks cannot say which moved: `left` nodes at
-    /// most of those, and says whether some are left.
-    fn follow(&mut self, marks: &Marks, left: usize) -> bool {
-        match self.revision.map(|revision| marks.moved_since(revision)) {
-            Some(Moved::Nodes(nodes)) if self.unread.is_empty() => {
-                for node in nodes {
-                    self.read(node, marks.get(node));
-                }
-                self.revision = Some(marks.revision());
-                return false;
-            }
-            Some(Moved::Nodes(_)) => {}
-            Some(Moved::Everything) | None => {
-                self.muted.clear();
-                self.snoozed.clear();
-                self.unread = marks.nodes().map(|(node, _)| node.clone()).collect();
-                self.revision = Some(marks.revision());
-            }
-        }
-        let read = self.unread.len().saturating_sub(left);
-        for node in self.unread.split_off(read) {
-            self.read(&node, marks.get(&node));
-        }
-        // Once every node is read, those that moved meanwhile are read
-        // again.
-        !self.unread.is_empty() || self.follow(marks, left)
-    }
-
-    fn read(&mut self, node: &Address, held: &NodeMarks) {
-        let facts = held.facts();
-        match facts.muted() {
-            true => self.muted.insert(node.clone()),
-            false => self.muted.remove(node),
-        };
-        match facts.snooze() {
-            Some(snooze) => self.snoozed.insert(node.clone(), snooze.until),
-            None => self.snoozed.remove(node),
-        };
-    }
-}
 
 fn named(address: Address, title: String, description: String) -> Found {
     Found {

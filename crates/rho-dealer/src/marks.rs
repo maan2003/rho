@@ -76,6 +76,9 @@ pub struct Marks {
     /// The nodes that are notes ([`is_note`]): a few among every thread
     /// and card the user marked, read on every rank.
     notes: BTreeSet<Address>,
+    /// The nodes the user muted or snoozed ([`is_minded`]): a few among
+    /// every thread and card the user marked, read as `Places` opens.
+    minded: BTreeSet<Address>,
     /// The newest instant any entry or revision here was said at.
     newest: Option<Timestamp>,
     /// Which `Marks` this is, so a revision of another is told apart.
@@ -93,6 +96,7 @@ impl Default for Marks {
             by_node: HashMap::new(),
             nodes: HashMap::new(),
             notes: BTreeSet::new(),
+            minded: BTreeSet::new(),
             newest: None,
             identity: MADE.fetch_add(1, Ordering::Relaxed),
             moves: Vec::new(),
@@ -105,6 +109,12 @@ fn is_note(node: &Address, marks: &NodeMarks) -> bool {
     node.as_note().is_some()
         && marks.body.as_ref().is_some_and(|body| !body.is_empty())
         && !marks.deleted
+}
+
+/// Whether the user muted the node, or snoozed it, the snooze over or not.
+fn is_minded(marks: &NodeMarks) -> bool {
+    let facts = marks.facts();
+    facts.muted() || facts.snooze().is_some()
 }
 
 /// Where a [`Marks`] stood: [`Marks::moved_since`] says which nodes moved
@@ -196,6 +206,7 @@ impl Marks {
                 by_node: self.by_node.clone(),
                 nodes: self.nodes.clone(),
                 notes: self.notes.clone(),
+                minded: self.minded.clone(),
                 newest: self.newest,
                 ..Marks::default()
             },
@@ -274,6 +285,11 @@ impl Marks {
         } else {
             self.notes.remove(node);
         }
+        if is_minded(&marks) {
+            self.minded.insert(node.clone());
+        } else {
+            self.minded.remove(node);
+        }
         if marks == NodeMarks::default() {
             self.nodes.remove(node);
         } else {
@@ -298,6 +314,11 @@ impl Marks {
     /// Every note that has text and is not deleted.
     pub fn notes(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
         self.notes.iter().map(|node| (node, &self.nodes[node]))
+    }
+
+    /// Every node the user muted, or snoozed, the snooze over or not.
+    pub fn minded(&self) -> impl Iterator<Item = (&Address, &NodeMarks)> {
+        self.minded.iter().map(|node| (node, &self.nodes[node]))
     }
 
     /// The note at `node`, when it has text and is not deleted.
@@ -730,5 +751,49 @@ mod tests {
             said(PHONE, 4, Fact::Retract { of: removed.id() }),
         ]);
         assert_eq!(undone.bookmarks().count(), 1, "a retracted removal");
+    }
+
+    /// The nodes said to be muted or snoozed are those whose facts say so,
+    /// whatever order the mutes, snoozes, dones and retracts come in.
+    #[test]
+    fn the_minded_nodes_are_those_whose_facts_mute_or_snooze_them() {
+        let mut seed = 3u64;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut marks = Marks::default();
+        let mut sent: Vec<Entry> = Vec::new();
+        for round in 0..300 {
+            let node = Address::new("thread", format!("{}", next(6)));
+            let fact = match next(5) {
+                0 => Fact::Mute { node },
+                1 => Fact::Unmute { node },
+                2 => Fact::Snooze {
+                    node,
+                    until: crate::Until::In(SignedDuration::from_hours(1)),
+                },
+                3 => Fact::Settled {
+                    node,
+                    seen: crate::facts::Seen::Topic(1),
+                },
+                _ => match sent.get(next(sent.len().max(1))) {
+                    Some(entry) => Fact::Retract { of: entry.id() },
+                    None => Fact::Mute { node },
+                },
+            };
+            let entry = said([LAPTOP, PHONE][next(2)], next(400) as i64, fact);
+            sent.push(entry.clone());
+            marks.apply([entry]);
+            let minded: BTreeSet<&Address> = marks.minded().map(|(node, _)| node).collect();
+            let facts_say: BTreeSet<&Address> = (marks.nodes())
+                .filter(|(_, held)| held.facts().muted() || held.facts().snooze().is_some())
+                .map(|(node, _)| node)
+                .collect();
+            assert_eq!(minded, facts_say, "round {round}");
+        }
+        assert!(marks.minded().count() > 0);
     }
 }

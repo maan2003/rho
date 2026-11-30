@@ -499,9 +499,9 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
 }
 
 /// How long one call makes rows for while every row is made anew, give or
-/// take one row: with the listing's fold of them, a fraction of the
-/// frame's slice ([`Frame::places_moved`]), so the frame takes them in
-/// while the window is idle and no key waits on them. A row takes from a
+/// take one row: a fraction of the frame's slice ([`Frame::places_moved`]),
+/// whose listing folds them a piece at a time too, so the frame takes them
+/// in while the window is idle and no key waits on them. A row takes from a
 /// few microseconds to far more for a long thread, so the rows are timed,
 /// not counted.
 const PIECE: Duration = Duration::from_micros(100);
