@@ -8,7 +8,7 @@
 //! the user said on a note: the same fact a snooze on a card is, synced
 //! sealed between their devices with the rest of the ledger, so no host or
 //! agent reads it. Once it is due the note claims a card
-//! ([`note::reminder_claims`]) until the user says done or snoozes it
+//! ([`note::Reminders`]) until the user says done or snoozes it
 //! again.
 //!
 //! Addresses are `note:<id>`

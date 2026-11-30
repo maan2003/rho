@@ -11,7 +11,8 @@
 //! ([SPEC-note-addresses](../specs/SPEC-note-addresses.md)), and the list
 //! of them is `notes:all`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use rho_dealer::curve::{Curve, REMINDER_HEAD_START};
@@ -119,30 +120,88 @@ pub fn reminder(marks: &Marks, note: &Address) -> Option<Snooze> {
     marks.get(note).facts().snooze()
 }
 
-/// Every note with a reminder, as a card waiting from when it is due:
-/// the dealer holds it back until then, as it holds any snoozed card.
-/// `title` reads a note's first line.
-pub fn reminder_claims(marks: &Marks, title: impl Fn(NoteId) -> String) -> Vec<Claim> {
-    marks
-        .notes()
-        .filter_map(|(address, _)| {
-            let note = NoteId::from_address(address)?;
-            let snooze = reminder(marks, address)?;
-            let mut claim = Claim::new(
-                address.clone(),
-                Curve::Waiting {
-                    head_start: REMINDER_HEAD_START,
-                    since: snooze.until,
-                },
-                CardKind::Due,
-                // Snoozed again, it is another reminder: a skip of the
-                // last one does not hold it.
-                snooze.set.timestamp().to_string(),
-            );
-            claim.title = title(note);
-            Some(claim)
-        })
-        .collect()
+/// The card `address` claims, when it is a note with a reminder: one
+/// waiting from when it is due, which the dealer holds back until then, as
+/// it holds any snoozed card. `title` reads a note's first line.
+fn reminder_claim(marks: &Marks, address: &Address, title: impl Fn(NoteId) -> String) -> Option<Claim> {
+    let note = NoteId::from_address(address)?;
+    // Only a note with text, not deleted, claims.
+    marks.note(address)?;
+    let snooze = reminder(marks, address)?;
+    let mut claim = Claim::new(
+        address.clone(),
+        Curve::Waiting {
+            head_start: REMINDER_HEAD_START,
+            since: snooze.until,
+        },
+        CardKind::Due,
+        // Snoozed again, it is another reminder: a skip of the last one
+        // does not hold it.
+        snooze.set.timestamp().to_string(),
+    );
+    claim.title = title(note);
+    Some(claim)
+}
+
+/// Every note's reminder as a card ([`reminder_claim`]), kept as the marks
+/// move: each time it follows them, it reads again only the notes among
+/// the nodes that moved since it last did, and those being typed, whose
+/// titles move with the typing. A claim that did not move is the same
+/// `Arc`.
+#[derive(Default)]
+pub struct Reminders {
+    /// Where the marks stood when it last followed them.
+    read: Option<MarksRevision>,
+    claims: BTreeMap<Address, Arc<Claim>>,
+}
+
+impl Reminders {
+    /// The claims as `marks` say them now, with the notes `typed` read
+    /// again.
+    pub fn claims(
+        &mut self,
+        marks: &Marks,
+        typed: impl IntoIterator<Item = NoteId>,
+        title: impl Fn(NoteId) -> String,
+    ) -> Vec<Arc<Claim>> {
+        let moved = match self.read {
+            Some(read) => marks.moved_since(read),
+            None => Moved::Everything,
+        };
+        match moved {
+            Moved::Everything => {
+                self.claims = marks
+                    .notes()
+                    .filter_map(|(address, _)| {
+                        let claim = reminder_claim(marks, address, &title)?;
+                        Some((address.clone(), Arc::new(claim)))
+                    })
+                    .collect();
+            }
+            Moved::Nodes(nodes) => {
+                for address in nodes {
+                    self.claim(marks, address, &title);
+                }
+            }
+        }
+        for note in typed {
+            self.claim(marks, &note.address(), &title);
+        }
+        self.read = Some(marks.revision());
+        self.claims.values().cloned().collect()
+    }
+
+    fn claim(&mut self, marks: &Marks, address: &Address, title: impl Fn(NoteId) -> String) {
+        match reminder_claim(marks, address, title) {
+            Some(claim) if self.claims.get(address).is_some_and(|kept| **kept == claim) => {}
+            Some(claim) => {
+                self.claims.insert(address.clone(), Arc::new(claim));
+            }
+            None => {
+                self.claims.remove(address);
+            }
+        }
+    }
 }
 
 /// The mail's words and the thread's title can be different.

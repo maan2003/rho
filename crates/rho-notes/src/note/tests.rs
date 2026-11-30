@@ -1,6 +1,7 @@
 //! The model of notes, as both windows read it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Zoned};
@@ -135,10 +136,7 @@ fn minute(minute: i64) -> Zoned {
 
 /// The hand at `now`, as the notes claim it: `title · label`, top first.
 fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
-    let claims: Vec<_> = reminder_claims(marks, |note| note_title(marks, &note.address()))
-        .into_iter()
-        .map(std::sync::Arc::new)
-        .collect();
+    let claims = Reminders::default().claims(marks, [], |note| note_title(marks, &note.address()));
     let skips = rho_dealer::Skips::default();
     let saids = rho_dealer::Saids::of(marks);
     let sources = rho_dealer::rank::Sources {
@@ -163,6 +161,53 @@ fn snooze(note: NoteId, until: Until) -> Fact {
 
 fn thread(n: u32) -> Address {
     Address::new("thread", format!("00000000000000ff/{n}"))
+}
+
+/// Reminders kept as the marks move are the ones read afresh after each
+/// mark: a note snoozed, snoozed again, renamed, due now, deleted with its
+/// reminder on, or another node marked. A claim whose note did not
+/// move is the same `Arc`.
+#[test]
+fn kept_reminders_are_what_the_marks_say_after_each_mark() {
+    let mut world = World::default();
+    let (dentist, milk, plain) = (
+        world.note("Call the dentist"),
+        world.note("Buy milk"),
+        world.note("Just a note"),
+    );
+    fn title(marks: &Marks) -> impl Fn(NoteId) -> String + '_ {
+        move |note| note_title(marks, &note.address())
+    }
+    let mut kept = Reminders::default();
+    let mut was = kept.claims(&world.marks, [], title(&world.marks));
+    assert!(was.is_empty());
+    let hour = Until::In(SignedDuration::from_hours(1));
+    let steps: Vec<Box<dyn Fn(&mut World)>> = vec![
+        Box::new(move |w| w.say(snooze(dentist, hour))),
+        Box::new(move |w| w.say(snooze(milk, hour))),
+        Box::new(move |w| w.write(dentist, "Call the dentist at 9", false)),
+        Box::new(move |w| w.say(snooze(milk, Until::In(SignedDuration::from_hours(3))))),
+        Box::new(move |w| w.say(Fact::Read { node: thread(1), seen: Seen::Whole })),
+        Box::new(move |w| w.write(plain, "Still just a note", false)),
+        Box::new(move |w| w.say(snooze(milk, Until::In(SignedDuration::ZERO)))),
+        Box::new(move |w| w.write(dentist, "Call the dentist at 9", true)),
+    ];
+    for (step, mark) in steps.iter().enumerate() {
+        mark(&mut world);
+        let claims = kept.claims(&world.marks, [], title(&world.marks));
+        let fresh = Reminders::default().claims(&world.marks, [], title(&world.marks));
+        assert_eq!(claims, fresh, "after step {step}");
+        for claim in &claims {
+            if let Some(before) = was.iter().find(|before| before.address == claim.address)
+                && before == claim
+            {
+                assert!(Arc::ptr_eq(before, claim), "{:?} after step {step}", claim.address);
+            }
+        }
+        was = claims;
+    }
+    let left: Vec<&Address> = was.iter().map(|claim| &claim.address).collect();
+    assert_eq!(left, [&milk.address()], "the deleted note claims nothing");
 }
 
 #[test]

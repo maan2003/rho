@@ -17,7 +17,7 @@ mod list;
 mod model;
 mod note;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ use rho_gui_frame::{
     TextKind, TextPresenter, TextSearch, TextTarget,
 };
 use rho_notes::note::{
-    NOTES, NoteId, Placed, PlacedNotes, Typing, notes_address, placed, reminder_claims, title_of,
+    NOTES, NoteId, Placed, PlacedNotes, Typing, notes_address, placed, Reminders, title_of,
 };
 
 pub static NEW_NOTE: Spelling = Spelling {
@@ -76,6 +76,7 @@ pub fn make(frame: Frame) -> Rc<dyn System> {
         index: CopyValue::new(TextIndex::default()),
         listed: Cell::new(None),
         indexed: Cell::new(None),
+        reminders: RefCell::default(),
     })
 }
 
@@ -93,6 +94,8 @@ struct NotesSystem {
     /// Where the marks and the typing stood when `index` was brought up
     /// to them.
     indexed: Cell<Option<(MarksRevision, u64)>>,
+    /// Every note's reminder as a card, kept as the marks move.
+    reminders: RefCell<Reminders>,
 }
 
 impl System for NotesSystem {
@@ -181,10 +184,9 @@ impl System for NotesSystem {
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
-        reminder_claims(marks, |note| self.notes.title(marks, note))
-            .into_iter()
-            .map(Arc::new)
-            .collect()
+        self.reminders
+            .borrow_mut()
+            .claims(marks, self.notes.typed(), |note| self.notes.title(marks, note))
     }
 
     /// The words of every note, as the user is typing them.
