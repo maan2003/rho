@@ -757,6 +757,7 @@ mod tests {
                     claims: &claims,
                     marks: &self.marks,
                     skips: &self.skips,
+                    awake: &rho_dealer::awake::Awake::default(),
                 },
                 &self.now,
             )

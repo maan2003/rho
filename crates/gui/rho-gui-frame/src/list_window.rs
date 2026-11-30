@@ -25,6 +25,15 @@
 //! screen whose reader holds the window ([`Windowed::resized`]) keeps the
 //! view on what it showed.
 //!
+//! The items in view are drawn at once, and the margin a frame at a time:
+//! each frame after one that laid items out draws one more, at the edge
+//! that reaches less far past the view, until the margin is full. A
+//! frame's work is then the items in view, or one item, not every item of
+//! the margins, which a thread of long messages makes tens of
+//! milliseconds. Items already drawn that are still within the margin
+//! stay drawn as the view moves. Until the scroller says how tall the view
+//! is, which it does as the first frame is laid out, none are drawn.
+//!
 //! The window moves only where the view is. A key that reaches far, such
 //! as a search, asks for the window there first ([`ListWindow::around`])
 //! and scrolls there, then moves the point.
@@ -33,10 +42,11 @@
 //! the same scroller, such as a brief, moves the window by its height,
 //! which the margin covers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use dioxus_native::prelude::*;
 
@@ -44,8 +54,11 @@ use dioxus_native::prelude::*;
 /// `j`, `k` and a wheel mount the next ones before they come into view.
 pub const MARGIN: f64 = 1.5;
 
-/// The view's height until the scroller says it: about a window's.
-const VIEW: f64 = 1200.0;
+/// How far beyond the view, in views, items are drawn at once rather
+/// than a frame at a time: what sits above the list in its scroller, such
+/// as a thread's draft or a transcript's brief, moves the view off the
+/// list's own scroll by its height, which this covers.
+const NEAR: f64 = 0.25;
 
 /// One item of a list, as the window lays it out before it is drawn.
 #[derive(Clone, Debug)]
@@ -88,7 +101,9 @@ pub enum Newest {
     Bottom,
 }
 
-/// Where the list is scrolled to and how tall its view is.
+/// Where the list is scrolled to and how tall its view is: none until
+/// the scroller says it, as the first frame is laid out, which then
+/// draws again with what is near the view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct View {
     top: f64,
@@ -105,12 +120,39 @@ pub struct ListWindow {
     summed: Memo<u64>,
     measured: Signal<HashMap<Rc<str>, f64>>,
     view: Signal<View>,
+    /// The items drawn by the last step of the margin, which the window
+    /// keeps where they are still within it.
+    grown: Signal<Range<usize>>,
     mounted: Memo<Range<usize>>,
+    growing: CopyValue<Growing>,
 }
 
+/// What steps the margin on, a frame at a time.
+struct Growing {
+    /// Where a step waits for the frame to be drawn: the window's thread
+    /// has no reactor.
+    runtime: tokio::runtime::Handle,
+    /// A step waits.
+    due: Cell<bool>,
+    /// When a drawn item last said its size, or the view moved: the
+    /// frame being laid out then.
+    laid_out: Cell<Instant>,
+}
+
+/// How long a step waits after the last item laid out. A frame lays out
+/// again within it while it settles, as a frame's items say their sizes
+/// and are drawn anew, and then it is drawn: a step taken sooner would be
+/// laid out in the same frame.
+const QUIET: Duration = Duration::from_millis(1);
+
 /// The window of a list whose items are `items`, oldest first, with its
-/// newest drawn at the `newest` end.
-pub fn use_list_window(items: Memo<Items>, newest: Newest) -> ListWindow {
+/// newest drawn at the `newest` end; its margin waits for frames on
+/// `runtime`.
+pub fn use_list_window(
+    items: Memo<Items>,
+    newest: Newest,
+    runtime: tokio::runtime::Handle,
+) -> ListWindow {
     let measured = use_signal(HashMap::<Rc<str>, f64>::new);
     let view = use_signal(|| View {
         top: 0.0,
@@ -125,12 +167,20 @@ pub fn use_list_window(items: Memo<Items>, newest: Newest) -> ListWindow {
         sums.follow(&items, &measured);
         sums.summed
     });
+    let grown = use_signal(|| 0..0);
     let mounted = use_memo(move || {
         summed.read();
         let view = view();
         let sums = sums.peek().clone();
         let sums = sums.borrow();
-        within(&sums.starts, newest, view.top, view.height.unwrap_or(VIEW))
+        drawn(&sums.starts, newest, view, &grown())
+    });
+    let growing = use_hook(|| {
+        CopyValue::new(Growing {
+            runtime,
+            due: Cell::new(false),
+            laid_out: Cell::new(Instant::now()),
+        })
     });
     ListWindow {
         items,
@@ -139,7 +189,9 @@ pub fn use_list_window(items: Memo<Items>, newest: Newest) -> ListWindow {
         summed,
         measured,
         view,
+        grown,
         mounted,
+        growing,
     }
 }
 
@@ -155,6 +207,7 @@ impl ListWindow {
         let mut view = self.view;
         if view.peek().top != top {
             view.write().top = top;
+            self.grow();
         }
     }
 
@@ -163,7 +216,44 @@ impl ListWindow {
         let mut view = self.view;
         if view.peek().height != Some(height) {
             view.write().height = Some(height);
+            self.grow();
         }
+    }
+
+    /// Draws one more item of the margin once this frame is drawn, if the
+    /// margin is not full: [`QUIET`] after the last item laid out. Told as
+    /// a frame is laid out: when a drawn item says its size, or the view
+    /// moved.
+    fn grow(&self) {
+        let growing = self.growing.peek();
+        growing.laid_out.set(Instant::now());
+        if growing.due.replace(true) {
+            return;
+        }
+        let window = *self;
+        spawn(async move {
+            loop {
+                let quiet = window.growing.peek().laid_out.get() + QUIET;
+                if Instant::now() >= quiet {
+                    break;
+                }
+                let runtime = window.growing.peek().runtime.clone();
+                let _ = runtime
+                    .spawn(async move { tokio::time::sleep_until(quiet.into()).await })
+                    .await;
+            }
+            window.growing.peek().due.set(false);
+            window.summed.peek();
+            let view = *window.view.peek();
+            let sums = window.sums.peek().clone();
+            let starts = &sums.borrow().starts;
+            let mounted = drawn(starts, window.newest, view, &window.grown.peek());
+            let next = step(starts, window.newest, view, mounted.clone());
+            if next != mounted {
+                let mut grown = window.grown;
+                grown.set(next);
+            }
+        });
     }
 
     /// Draws the items around the one at `index`, for a key that reaches
@@ -291,11 +381,56 @@ fn span(starts: &[f64], newest: Newest, at: usize) -> Option<Range<f64>> {
     })
 }
 
-/// The items that reach within [`MARGIN`] views of a view `height` tall
+/// The items drawn: those [`NEAR`] `view` and those of `grown` still
+/// within its margin, when they join up with them; otherwise those near
+/// the view. Past the list's end, its margin. None while the view's
+/// height is not known.
+fn drawn(starts: &[f64], newest: Newest, view: View, grown: &Range<usize>) -> Range<usize> {
+    let Some(height) = view.height else {
+        return 0..0;
+    };
+    let seen = within(starts, newest, view.top, height, NEAR);
+    let reach = within(starts, newest, view.top, height, MARGIN);
+    if seen.is_empty() {
+        return reach;
+    }
+    let kept = grown.start.max(reach.start)..grown.end.min(reach.end);
+    if kept.is_empty() || kept.end < seen.start || seen.end < kept.start {
+        return seen;
+    }
+    seen.start.min(kept.start)..seen.end.max(kept.end)
+}
+
+/// `mounted` with one more item of the margin of `view`: at the edge that
+/// reaches less far past the view, the end nearer the newest when both
+/// reach as far; as it is when the margin is full.
+fn step(starts: &[f64], newest: Newest, view: View, mounted: Range<usize>) -> Range<usize> {
+    let Some(height) = view.height else {
+        return mounted;
+    };
+    let reach = within(starts, newest, view.top, height, MARGIN);
+    let seen = within(starts, newest, view.top, height, NEAR);
+    if mounted.is_empty() || seen.is_empty() {
+        return mounted;
+    }
+    // How far past the view the drawn items go at each end, counted from
+    // the oldest end.
+    let before = starts[seen.start] - starts[mounted.start];
+    let after = starts[mounted.end] - starts[seen.end];
+    let (older, newer) = (mounted.start > reach.start, mounted.end < reach.end);
+    match (older, newer) {
+        (true, true) if before < after => mounted.start - 1..mounted.end,
+        (_, true) => mounted.start..mounted.end + 1,
+        (true, false) => mounted.start - 1..mounted.end,
+        (false, false) => mounted,
+    }
+}
+
+/// The items that reach within `margin` views of a view `height` tall
 /// scrolled to `top`.
-fn within(starts: &[f64], newest: Newest, top: f64, height: f64) -> Range<usize> {
+fn within(starts: &[f64], newest: Newest, top: f64, height: f64, margin: f64) -> Range<usize> {
     let items = starts.len() - 1;
-    let (from, to) = (top - MARGIN * height, top + (1.0 + MARGIN) * height);
+    let (from, to) = (top - margin * height, top + (1.0 + margin) * height);
     // The same reach, counted from the oldest end.
     let (from, to) = match newest {
         Newest::Bottom => (from, to),
@@ -373,6 +508,7 @@ fn Row(
                         resized(());
                     }
                 }
+                window.grow();
             },
             {item(at)}
         }
@@ -435,7 +571,9 @@ mod tests {
                 })
                 .collect::<Rc<[Item]>>()])
         });
-        let window = use_list_window(items, Newest::Bottom);
+        let window = use_list_window(items, Newest::Bottom, tokio::runtime::Handle::current());
+        // As the scroller would say once laid out.
+        use_hook(|| window.viewed(1200.0));
         rsx! {
             Windowed {
                 window,
@@ -457,6 +595,11 @@ mod tests {
     /// again, not drawn.
     #[test]
     fn a_window_draws_again_only_the_items_whose_stamps_changed() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
         let mut dom = VirtualDom::new(List);
         dom.rebuild_in_place();
         let listed: Listed = dom.in_scope(ScopeId::APP, consume_context);
@@ -490,7 +633,7 @@ mod tests {
     #[test]
     fn the_window_holds_the_view_and_its_margins() {
         let starts = summed(&[100.0; 100]);
-        let within = |top| within(&starts, Newest::Bottom, top, 300.0);
+        let within = |top| within(&starts, Newest::Bottom, top, 300.0, MARGIN);
         // Scrolled to 1000: from 550 to 1750, items 5 to 17.
         assert_eq!(within(1000.0), 5..18);
         // From 700 to 1900 exactly: the item ending at 700 and the one
@@ -513,13 +656,13 @@ mod tests {
         assert_eq!(span(&starts, Newest::Bottom, 0), Some(0.0..250.0));
         // A view 10 tall at the top reaches 25 below it: the three short
         // items, not the tall one, which starts at 30.
-        assert_eq!(within(&starts, Newest::Top, 0.0, 10.0), 1..4);
+        assert_eq!(within(&starts, Newest::Top, 0.0, 10.0, MARGIN), 1..4);
         // Scrolled to 100, from 85 to 125: only the tall one.
-        assert_eq!(within(&starts, Newest::Top, 100.0, 10.0), 0..1);
+        assert_eq!(within(&starts, Newest::Top, 100.0, 10.0, MARGIN), 0..1);
         let starts = summed(&[100.0; 100]);
         // Scrolled to 1000 of 10000 from the top is 8250 to 9450 from
         // the oldest end: items 82 to 94.
-        assert_eq!(within(&starts, Newest::Top, 1000.0, 300.0), 82..95);
+        assert_eq!(within(&starts, Newest::Top, 1000.0, 300.0, MARGIN), 82..95);
     }
 
     /// A measured item moves the starts past it, not before.
@@ -528,7 +671,7 @@ mod tests {
         let starts = summed(&[10.0, 250.0, 10.0, 10.0]);
         assert_eq!(starts, [0.0, 10.0, 260.0, 270.0, 280.0]);
         // One tall item filling the view is the window, with its margins.
-        assert_eq!(within(&starts, Newest::Bottom, 100.0, 10.0), 1..2);
+        assert_eq!(within(&starts, Newest::Bottom, 100.0, 10.0, MARGIN), 1..2);
     }
 
     /// The items are summed again from the first that changed or was
@@ -607,10 +750,165 @@ mod tests {
         assert_eq!(sums.item(4), None);
     }
 
+    fn view(top: f64, height: f64) -> View {
+        View {
+            top,
+            height: Some(height),
+        }
+    }
+
+    /// The steps of the margin from the items first drawn, each drawn as
+    /// the window would draw it, until a step adds nothing.
+    fn steps(starts: &[f64], newest: Newest, view: View) -> Vec<Range<usize>> {
+        let mut mounted = drawn(starts, newest, view, &(0..0));
+        let mut steps = vec![mounted.clone()];
+        loop {
+            let next = step(starts, newest, view, mounted.clone());
+            if next == mounted {
+                return steps;
+            }
+            mounted = drawn(starts, newest, view, &next);
+            assert_eq!(mounted, next, "a step is drawn as it is");
+            steps.push(mounted.clone());
+        }
+    }
+
+    /// Items 100 tall, a view 300 tall at 1000: the items within a quarter
+    /// view of it, 925 to 1375, are drawn at once; then one more a frame,
+    /// at the edge reaching less far past the view, until the margin, 550
+    /// to 1750, is full.
+    #[test]
+    fn the_view_is_drawn_at_once_and_its_margin_an_item_a_frame() {
+        let starts = summed(&[100.0; 100]);
+        let steps = steps(&starts, Newest::Bottom, view(1000.0, 300.0));
+        assert_eq!(
+            steps,
+            [
+                9..14,
+                9..15,
+                8..15,
+                8..16,
+                7..16,
+                7..17,
+                6..17,
+                6..18,
+                5..18
+            ]
+        );
+        assert_eq!(
+            steps.last(),
+            Some(&within(&starts, Newest::Bottom, 1000.0, 300.0, MARGIN))
+        );
+    }
+
+    /// A thread of messages 700 tall, newest on top, opened at its top in
+    /// a view 900 tall: the two newest at once, reaching 1125 down, then
+    /// the older ones down to the margin's end at 2250, one a frame.
+    #[test]
+    fn a_list_opened_at_its_newest_draws_the_older_ones_a_frame_at_a_time() {
+        let starts = summed(&[700.0; 10]);
+        let steps = steps(&starts, Newest::Top, view(0.0, 900.0));
+        assert_eq!(steps, [8..10, 7..10, 6..10]);
+    }
+
+    /// Items drawn stay drawn while they are within the margin; a view
+    /// moved past them draws only what is near it.
+    #[test]
+    fn items_drawn_stay_drawn_while_within_the_margin() {
+        let starts = summed(&[100.0; 100]);
+        // The margin full at 1000, scrolled to 1050: near the view are 9
+        // to 14, the margin is 600 to 1800, and item 5 is out of it.
+        assert_eq!(
+            drawn(&starts, Newest::Bottom, view(1050.0, 300.0), &(5..18)),
+            6..18
+        );
+        // Scrolled to 5000: none of them is near.
+        assert_eq!(
+            drawn(&starts, Newest::Bottom, view(5000.0, 300.0), &(6..18)),
+            49..54
+        );
+        // Those drawn join up with those near the view, or are left.
+        assert_eq!(
+            drawn(&starts, Newest::Bottom, view(1000.0, 300.0), &(14..18)),
+            9..18
+        );
+        assert_eq!(
+            drawn(&starts, Newest::Bottom, view(1000.0, 300.0), &(15..18)),
+            9..14
+        );
+        // Until the scroller says how tall the view is, none.
+        let unknown = View {
+            top: 1000.0,
+            height: None,
+        };
+        assert_eq!(drawn(&starts, Newest::Bottom, unknown, &(5..18)), 0..0);
+    }
+
+    /// A list in a scroller 300 tall, items 100 tall, as a screen draws
+    /// one.
+    #[allow(non_snake_case)]
+    fn Scrolled(runtime: tokio::runtime::Handle) -> Element {
+        let items = use_memo(|| items(&[100.0; 20]));
+        let window = use_list_window(items, Newest::Bottom, runtime);
+        rsx! {
+            div {
+                style: "height: 300px; overflow-y: scroll",
+                onscroll: move |event: Event<ScrollData>| window.scrolled(event.scroll_top()),
+                onresize: move |event: Event<ResizeData>| {
+                    if let Ok(size) = event.get_border_box_size() {
+                        window.viewed(size.height);
+                    }
+                },
+                Windowed {
+                    window,
+                    item: move |_| rsx! { div { class: "item", style: "height: 100px" } },
+                }
+            }
+        }
+    }
+
+    /// In a document, the first frame draws the items near the view, 0 to
+    /// 375, and each frame after one more of the margin, which reaches
+    /// 750: never more than one a frame, though a frame lays out again as
+    /// its items say their sizes.
+    #[test]
+    fn a_document_draws_its_margin_one_item_a_frame() {
+        use blitz_dom::Document as _;
+        use blitz_traits::shell::{ColorScheme, Viewport};
+        use dioxus_native::{DioxusDocument, DocumentConfig};
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        // Not entered: the window's thread has no reactor.
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new_with_props(Scrolled, runtime.handle().clone()),
+            DocumentConfig {
+                viewport: Some(Viewport::new(400, 600, 1.0, ColorScheme::Light)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut frame = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            doc.resolve_and_settle(0.0, None);
+            doc.inner().query_selector_all(".item").unwrap().len()
+        };
+        let mut drawn = vec![frame(&mut doc)];
+        for _ in 0..6 {
+            std::thread::sleep(QUIET * 5);
+            drawn.push(frame(&mut doc));
+        }
+        assert_eq!(drawn, [4, 5, 6, 7, 8, 8, 8]);
+    }
+
     #[test]
     fn an_empty_list_draws_nothing() {
         let starts = summed(&[]);
-        assert_eq!(within(&starts, Newest::Bottom, 0.0, 300.0), 0..0);
-        assert_eq!(within(&starts, Newest::Top, 0.0, 300.0), 0..0);
+        assert_eq!(within(&starts, Newest::Bottom, 0.0, 300.0, MARGIN), 0..0);
+        assert_eq!(within(&starts, Newest::Top, 0.0, 300.0, MARGIN), 0..0);
+        assert_eq!(steps(&starts, Newest::Top, view(0.0, 300.0)), [0..0]);
     }
 }

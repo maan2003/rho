@@ -83,6 +83,8 @@ pub(crate) struct Desk {
     claimed: CopyValue<Claimed>,
     /// What the last rank read, for the next ([`Ranker`]).
     ranker: CopyValue<Ranker>,
+    /// When the window slept, as each rank reads the clocks.
+    awake: CopyValue<Awake>,
 }
 
 /// One rank of the desk's hand, as a performance report
@@ -128,6 +130,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
         focus_note: Signal::new(None),
         claimed: CopyValue::new(Claimed::new(woke.clone())),
         ranker: CopyValue::new(Ranker::default()),
+        awake: CopyValue::new(Awake::default()),
     };
     provide_context(desk);
     frame.publish(Dealt(desk.hand));
@@ -146,13 +149,6 @@ fn held_for(woke_at: Option<Instant>, ranked_at: Instant, now: Instant) -> Durat
         true => RANK_AT_MOST_EVERY.saturating_sub(now.duration_since(ranked_at)),
         false => Duration::ZERO,
     }
-}
-
-/// `claims` ranked against what the user said, by `ranker`.
-fn rank_claims(frame: Frame, ranker: &mut Ranker, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
-    let attention = frame.attention();
-    let attention = attention.read();
-    deal::rank(ranker, claims, &attention.marks, &attention.skips, now)
 }
 
 impl Desk {
@@ -176,7 +172,6 @@ impl Desk {
         );
         let mut hand = self.hand;
         let mut signals = Signals::default();
-        let mut awake = Awake::default();
         let mut by = vec![Woke::Start];
         // When the last wake came, the clock's included, or was let rank.
         let mut woke_at = None;
@@ -187,7 +182,7 @@ impl Desk {
                 let claims = self.claims();
                 let claimed = at.elapsed();
                 let ranked = self.rank_claims(&claims, &now);
-                let rings = self.hear(&mut signals, &mut awake, &ranked, &claims, &now);
+                let rings = self.hear(&mut signals, &ranked, &now);
                 (self.ranked)(Ranked {
                     at,
                     woke: std::mem::take(&mut by),
@@ -269,8 +264,18 @@ impl Desk {
 
     /// `claims` ranked against what the user said, by the desk's ranker.
     fn rank_claims(self, claims: &[Rc<Claim>], now: &Zoned) -> Hand {
-        let mut ranker = self.ranker;
-        rank_claims(self.frame, &mut ranker.write(), claims, now)
+        let (mut ranker, mut awake) = (self.ranker, self.awake);
+        awake.write().observe_now();
+        let attention = self.frame.attention();
+        let attention = attention.read();
+        deal::rank(
+            &mut ranker.write(),
+            claims,
+            &attention.marks,
+            &attention.skips,
+            &awake.read(),
+            now,
+        )
     }
 
     /// Every system's claims, ranked against what the user said, now.
@@ -283,34 +288,14 @@ impl Desk {
     /// rings. A card signals only where it cannot already be read: never
     /// on the desk, which shows the whole hand, nor the card in view, nor
     /// one an away host's cache holds, which is only what the host last
-    /// said. The chime hears the hand as if the window had not slept, so a
-    /// night asleep does not ring the moment the window wakes.
-    fn hear(
-        self,
-        signals: &mut Signals,
-        awake: &mut Awake,
-        hand: &Hand,
-        claims: &[Rc<Claim>],
-        now: &Zoned,
-    ) -> bool {
-        awake.observe_now();
-        let awake_hand = awake.has_slept().then(|| {
-            let claims: Vec<Rc<Claim>> = claims
-                .iter()
-                .map(|claim| {
-                    let mut claim = Claim::clone(claim);
-                    claim.curve = claim.curve.awake(|since| awake.slept_since(since));
-                    Rc::new(claim)
-                })
-                .collect();
-            // Claims made for the hearing only: the desk's ranker keeps
-            // what it read for the claims the systems keep.
-            rank_claims(self.frame, &mut Ranker::default(), &claims, now)
-        });
+    /// said. The chime hears each card as if the window had not slept
+    /// ([`Card::awake_priority`]), so a night asleep does not ring the
+    /// moment the window wakes.
+    fn hear(self, signals: &mut Signals, hand: &Hand, now: &Zoned) -> bool {
         let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
         let in_view = self.in_view();
         let away = self.away_hosts();
-        let heard = signals.hear(hand, awake_hand.as_ref().unwrap_or(hand), |card| {
+        let heard = signals.hear(hand, |card| {
             !on_desk
                 && Some(card.address()) != in_view.as_ref()
                 && self.admits(card.address(), now.timestamp())

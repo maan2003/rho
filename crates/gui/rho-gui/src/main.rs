@@ -256,11 +256,15 @@ fn run() -> Result<()> {
     );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
+    let attention = ledger
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    // What the user said is written down off the window's thread; the
+    // window waits for it as it closes.
+    let writes = attention.0.writes();
     START.with(|start| {
         *start.borrow_mut() = Some(Start {
-            attention: ledger
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            attention,
             db: db.clone(),
             runtime: runtime.handle().clone(),
             systems: vec![
@@ -310,6 +314,7 @@ fn run() -> Result<()> {
     );
     // Before the runtime goes: a host still waiting out a reconnect delay
     // would otherwise be polled into the runtime's shutdown.
+    writes.flush();
     rho_agent_hosts::connection::close();
     rho_journal::flush();
     rho_agents_client::cache::close();
