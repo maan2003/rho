@@ -594,8 +594,11 @@ impl HostChat {
         // An expired flash that nothing hangs under is let go, as telling
         // the log lets it go; a copy an older build wrote still holds them.
         loop {
-            let under: HashSet<MessageId> =
-                chat.messages.values().filter_map(|mail| mail.parent).collect();
+            let under: HashSet<MessageId> = chat
+                .messages
+                .values()
+                .filter_map(|mail| mail.parent)
+                .collect();
             let held = chat.messages.len();
             chat.messages
                 .retain(|id, mail| !expired(mail) || under.contains(id));
@@ -1281,7 +1284,10 @@ mod tests {
         let agent = Address::Agent(agent(3));
         log.tell(&posted(10, Some(3), agent, "on it"));
         for flash in [11, 12, 14] {
-            log.tell(&voiced(posted(flash, Some(3), agent, "flash"), Voice::Flash));
+            log.tell(&voiced(
+                posted(flash, Some(3), agent, "flash"),
+                Voice::Flash,
+            ));
         }
         log.tell(&posted(15, Some(3), agent, "said and taken away"));
         log.tell(&posted(16, Some(12), Address::User, "about that flash"));
@@ -1292,7 +1298,10 @@ mod tests {
         assert_eq!(log.children(Some(id(3))), [id(10), id(12), id(15)]);
         assert!(log.message(id(11)).is_none() && log.message(id(14)).is_none());
         let touched: BTreeSet<MessageId> = log.touched_since(read).collect();
-        assert!(touched.contains(&id(11)) && touched.contains(&id(14)), "{touched:?}");
+        assert!(
+            touched.contains(&id(11)) && touched.contains(&id(14)),
+            "{touched:?}"
+        );
         log.tell(&record(
             24,
             ChatEvent::Reparented {

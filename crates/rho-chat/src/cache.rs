@@ -754,15 +754,12 @@ pub fn written_mail(
             historical.insert((id, version));
         }
     }
-    result.extend(
-        cache
-            .written_mail(endpoint, &historical)
-            .into_iter()
-            .map(|((id, version), written)| {
-                let named = gone.get(&(id, version)).copied().unwrap_or(Some(version));
-                ((id, named), written)
-            }),
-    );
+    result.extend(cache.written_mail(endpoint, &historical).into_iter().map(
+        |((id, version), written)| {
+            let named = gone.get(&(id, version)).copied().unwrap_or(Some(version));
+            ((id, named), written)
+        },
+    ));
     result
 }
 
