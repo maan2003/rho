@@ -5,16 +5,19 @@
 use std::rc::Rc;
 
 use jiff::Zoned;
+use rho_dealer::awake::Awake;
 use rho_dealer::rank::{CardKind, Hand, Ranker, Sources};
 use rho_dealer::{Address, Card, Claim, Marks, Skips};
 
 /// The hand right now, from every system's claims and what the user said,
-/// by `ranker`, which keeps what it read for the next rank.
+/// by `ranker`, which keeps what it read for the next rank; `awake` says
+/// when the window slept, for the chime.
 pub(crate) fn rank(
     ranker: &mut Ranker,
     claims: &[Rc<Claim>],
     marks: &Marks,
     skips: &Skips,
+    awake: &Awake,
     now: &Zoned,
 ) -> Hand {
     let claims = approvals_laid_over(claims);
@@ -23,6 +26,7 @@ pub(crate) fn rank(
             claims: &claims,
             marks,
             skips,
+            awake,
         },
         now,
     )
@@ -215,6 +219,7 @@ mod tests {
             &[mail("flaky"), push("flaky"), mail("other"), push("alone")].map(Rc::new),
             &Marks::default(),
             &Skips::default(),
+            &Awake::default(),
             &now,
         );
         let card = |key: &str| {

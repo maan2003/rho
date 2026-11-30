@@ -439,6 +439,11 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             return true;
         }
 
+        // The `text-overflow` marker is laid out with the inline layout
+        if old.get_text().text_overflow != new.get_text().text_overflow {
+            return true;
+        }
+
         // A multicol container never is an inline root (see
         // `layout::multicol`).
         if old.get_column().is_multicol() != new.get_column().is_multicol() {
@@ -575,7 +580,9 @@ impl BaseDocument {
                 continue;
             };
 
-            if element.inline_layout_data.is_some() {
+            if let Some(text_layout) = &mut element.inline_layout_data {
+                // The marker was laid out in the fonts and at the scale that changed
+                text_layout.overflow_marker = None;
                 if node.is_anonymous() {
                     anon_nodes.push(node.id);
                 } else {

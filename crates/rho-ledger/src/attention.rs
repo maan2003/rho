@@ -7,9 +7,13 @@
 //! [`Attention::say`]. A verdict is a fact the user said, and a retract
 //! takes it back. Nothing here draws; rho-gui's frame and rho-gui both
 //! hold one.
+//!
+//! What is said is in the marks at once, and the window reads it there;
+//! a thread of the ledger's own writes it down ([`Writes`]), so a key that
+//! says something never waits on the disk.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use rho_dealer::facts::{Device, Entry, EntryId, Fact, Seen};
@@ -64,6 +68,7 @@ pub const PAIRED: &str = "paired: this device holds what your other devices said
 
 pub struct Attention {
     streams: Arc<LedgerStreams>,
+    writes: Writes,
     /// This device, as its entries name it.
     device: Device,
     pub marks: Marks,
@@ -112,6 +117,7 @@ impl Attention {
         marks.apply(read_entries(&ledger.items(Channel::Facts)));
         let (streams, events) = LedgerStreams::new(ledger);
         let attention = Self {
+            writes: Writes::start(streams.clone()),
             streams,
             device,
             marks,
@@ -128,6 +134,12 @@ impl Attention {
 
     pub fn streams(&self) -> &Arc<LedgerStreams> {
         &self.streams
+    }
+
+    /// What [`Attention::say`] writes down, for the window to wait on as
+    /// it closes.
+    pub fn writes(&self) -> Writes {
+        self.writes.clone()
     }
 
     pub fn pairing(&self) -> Pairing {
@@ -202,11 +214,9 @@ impl Attention {
                 entries.push(entry.encode());
             }
         }
-        futures::executor::block_on(async {
-            if !entries.is_empty() {
-                self.streams.append(Channel::Facts, entries).await;
-            }
-        });
+        if !entries.is_empty() {
+            self.writes.append(entries);
+        }
         takeback.reverse();
         (takeback, touched)
     }
@@ -248,9 +258,100 @@ impl Attention {
     }
 }
 
+/// The ledger's writer: what the user said, written down in the order it
+/// was said, on a thread of its own.
+#[derive(Clone)]
+pub struct Writes(mpsc::Sender<Message>);
+
+enum Message {
+    Facts(Vec<Vec<u8>>),
+    Flush(mpsc::SyncSender<()>),
+}
+
+impl Writes {
+    fn start(streams: Arc<LedgerStreams>) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("rho-ledger writes".into())
+            .spawn(move || {
+                for message in receiver {
+                    match message {
+                        Message::Facts(entries) => {
+                            futures::executor::block_on(streams.append(Channel::Facts, entries))
+                        }
+                        Message::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .expect("start the ledger's writer");
+        Self(sender)
+    }
+
+    /// Queues `entries` behind everything said before. The writer stops
+    /// only by panicking, and what the user says must not be dropped
+    /// quietly after it: the window stops too.
+    fn append(&self, entries: Vec<Vec<u8>>) {
+        self.0
+            .send(Message::Facts(entries))
+            .expect("the ledger's writer is running");
+    }
+
+    /// Waits until everything said before is in the ledger.
+    pub fn flush(&self) {
+        let (done, landed) = mpsc::sync_channel(0);
+        self.0
+            .send(Message::Flush(done))
+            .expect("the ledger's writer is running");
+        landed.recv().expect("the ledger's writer is running");
+    }
+}
+
 fn read_entries(items: &[Item]) -> Vec<Entry> {
     items
         .iter()
         .filter_map(|item| Entry::decode(&item.bytes))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A verdict is in the marks when `say` returns, even while the disk
+    /// is held by another write, and in the ledger once that lets go.
+    #[test]
+    fn saying_waits_for_no_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("ledger.redb"));
+        let (mut attention, _events) = Attention::open(db.clone());
+        let node = Address::new("thread", "a");
+        let held = futures::executor::block_on(db.write());
+        let (said, returned) = mpsc::channel();
+        let saying = std::thread::spawn(move || {
+            let fact = Attention::fact(&node, &Verdict::Mute, Seen::Whole);
+            attention.say(vec![Write::Fact(fact)]);
+            let _ = said.send(());
+            attention
+        });
+        returned
+            .recv_timeout(Duration::from_secs(10))
+            .expect("say returns while the disk is held");
+        let attention = saying.join().unwrap();
+        assert!(
+            attention
+                .marks
+                .get(&Address::new("thread", "a"))
+                .facts()
+                .muted()
+        );
+        assert!(attention.streams.ledger().items(Channel::Facts).is_empty());
+        drop(held);
+        attention.writes().flush();
+        let written = read_entries(&attention.streams.ledger().items(Channel::Facts));
+        assert!(matches!(&written[..], [entry] if matches!(entry.fact, Fact::Mute { .. })));
+    }
 }

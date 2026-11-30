@@ -21,7 +21,7 @@ use crate::{
     layout::list::BULLET_FONT_FAMILY,
     layout::replaced::is_inline_box_element,
     layout::text_transform::{CaseTransform, TextTransformer},
-    node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
+    node::{ListItemLayout, ListItemLayoutPosition, Marker, OverflowMarker, TextBrush, TextLayout},
     stylo_to_parley,
 };
 
@@ -143,9 +143,10 @@ pub(crate) fn build_inline_layout_into(
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
     let block_style = nodes[root_node.text_overflow_block()].primary_styles();
-    text_layout.overflow_marker = block_style
-        .as_deref()
-        .and_then(|style| overflow_marker(layout_ctx, font_ctx, scale, &parley_style, style));
+    let kept = text_layout.overflow_marker.take();
+    text_layout.overflow_marker = block_style.as_deref().and_then(|style| {
+        overflow_marker(layout_ctx, font_ctx, scale, parley_style, style, kept)
+    });
     return;
 
     fn build_inline_layout_recursive(
@@ -355,32 +356,42 @@ pub(crate) fn build_inline_layout_into(
 /// The `text-overflow` marker of an inline context whose block container has `style`, laid out in
 /// `parley_style` (the inline root's), or `None` when its lines are clipped at their end without
 /// one. An ellipsis is `…` if the first available font has it, else `...`, as in Blink and Gecko.
+/// The context's `kept` marker is the one if it was laid out from the same style and value.
 fn overflow_marker(
     layout_ctx: &mut LayoutContext<TextBrush>,
     font_ctx: &mut FontContext,
     scale: f32,
-    parley_style: &parley::TextStyle<'_, '_, TextBrush>,
+    parley_style: parley::TextStyle<'static, 'static, TextBrush>,
     style: &ComputedValues,
-) -> Option<Box<parley::Layout<TextBrush>>> {
+    kept: Option<Box<OverflowMarker>>,
+) -> Option<Box<OverflowMarker>> {
     // Paint cuts only the right end of left-to-right lines so far
     if style.clone_direction() == Direction::Rtl {
         return None;
     }
     // A single value is the end side; of two, the second is the right
+    let side = &style.get_text().text_overflow.second;
+    let string = match side {
+        TextOverflowSide::Clip => return None,
+        TextOverflowSide::String(string) => Some(string),
+        TextOverflowSide::Ellipsis => None,
+    };
+    if let Some(kept) = kept.filter(|kept| kept.side == *side && kept.style == parley_style) {
+        return Some(kept);
+    }
     let mut lay_out = |text: &str, style: &parley::TextStyle<'_, '_, TextBrush>| {
         let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, style);
         builder.push_text(text);
         let mut layout = builder.build().0;
         layout.break_all_lines(None);
-        Box::new(layout)
+        layout
     };
-    match &style.get_text().text_overflow.second {
-        TextOverflowSide::Clip => None,
-        TextOverflowSide::String(string) => Some(lay_out(string.as_ref(), parley_style)),
-        TextOverflowSide::Ellipsis => {
+    let layout = match string {
+        Some(string) => lay_out(string.as_ref(), &parley_style),
+        None => {
             // The first available font is the one that a space is set in. A lone space would
             // collapse away, so it is kept.
-            let ellipsis = lay_out("…", parley_style);
+            let ellipsis = lay_out("…", &parley_style);
             let mut space_style = parley_style.clone();
             space_style.white_space_collapse = WhiteSpaceCollapse::Preserve;
             let space = lay_out(" ", &space_style);
@@ -389,10 +400,15 @@ fn overflow_marker(
                 let font = run.font();
                 Some((font.data.id(), font.index))
             };
-            Some(match font(&ellipsis) == font(&space) {
+            match font(&ellipsis) == font(&space) {
                 true => ellipsis,
-                false => lay_out("...", parley_style),
-            })
+                false => lay_out("...", &parley_style),
+            }
         }
-    }
+    };
+    Some(Box::new(OverflowMarker {
+        layout,
+        style: parley_style,
+        side: side.clone(),
+    }))
 }

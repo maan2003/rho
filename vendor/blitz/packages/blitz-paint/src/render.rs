@@ -1216,7 +1216,7 @@ impl ElementCx<'_, '_> {
             return None;
         }
         let text_layout = self.element.inline_layout_data.as_deref()?;
-        let marker = text_layout.overflow_marker.as_deref()?;
+        let marker = &text_layout.overflow_marker.as_deref()?.layout;
         let layout = self.node.unrounded_layout();
         let content_width = layout.size.width
             - layout.padding.left

@@ -492,7 +492,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         run_items.set(now);
         items
     });
-    let window = use_list_window(pieces, Newest::Bottom);
+    let window = use_list_window(pieces, Newest::Bottom, frame.runtime());
     use_hook(|| reader.list(Rc::new(Listing { shown, window })));
 
     // Blocks are left to read: the next pass reads more, after this one is

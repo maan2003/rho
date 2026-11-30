@@ -467,6 +467,8 @@ pub struct Listing {
     dealing: Option<Dealing>,
     /// How many deals began.
     deals: u64,
+    /// What a source handed on that is not taken yet ([`Self::hand_on`]).
+    taking: Option<Taking>,
     /// The hand the rows say, by number ([`Hand::number`]): what moved
     /// in the next is all there is to tell them. None while a deal is
     /// under way, or was left there.
@@ -523,6 +525,15 @@ struct Dealing {
     next: usize,
 }
 
+/// What a source handed on, taken a piece at a time.
+struct Taking {
+    from: usize,
+    listed: std::vec::IntoIter<Rc<Found>>,
+    /// The places taken so far, when the source handed on every place it
+    /// lists ([`Finds::Every`]): once all are, the source's other rows go.
+    every: Option<HashSet<Address>>,
+}
+
 struct Row {
     place: Place,
     /// The source that lists it: a system by its place among them.
@@ -541,53 +552,93 @@ impl Listing {
     /// Takes what source `from` lists now. A place another source listed
     /// passes to this one.
     pub fn list(&mut self, from: usize, finds: Finds) {
-        self.moved();
-        match finds {
-            Finds::Every(listed) => {
-                let mut kept = HashSet::with_capacity(listed.len());
-                for found in listed {
-                    kept.insert(self.put(from, found));
-                }
-                // Each row is looked at only when some of the source's are
-                // no longer listed.
-                if self.from.get(from).copied().unwrap_or(0) == kept.len() {
-                    return;
-                }
-                let mut index = 0;
-                while index < self.rows.len() {
-                    let row = &self.rows[index];
-                    if row.from != from
-                        || kept.contains(&row.place.found.address)
-                        || !self.unlist(index)
-                    {
-                        index += 1;
-                    }
-                }
-            }
-            Finds::Moved { listed, gone } => self.list_moved(from, listed, gone),
-            Finds::Part { listed, gone, new } => {
-                // Room as growing would leave it, so that a row or two
-                // more does not copy every row over again.
-                let room =
-                    (self.rows.len() + listed.len() + new).next_power_of_two() - self.rows.len();
-                self.rows.reserve(room);
-                self.at.reserve(room);
-                Arc::make_mut(&mut self.scorable).reserve(room);
-                self.list_moved(from, listed, gone);
-            }
-        }
+        self.hand_on(from, finds);
+        self.take_on(usize::MAX);
     }
 
-    fn list_moved(&mut self, from: usize, listed: Vec<Rc<Found>>, gone: Vec<Address>) {
+    /// Hands on what source `from` lists now, to be taken a piece at a
+    /// time ([`Self::take_on`]): folding a place's words costs some
+    /// microseconds, and a source may hand on thousands. What was handed on
+    /// before is taken first.
+    pub fn hand_on(&mut self, from: usize, finds: Finds) {
+        self.take_on(usize::MAX);
+        self.moved();
+        let (listed, every) = match finds {
+            Finds::Every(listed) => {
+                let listing = self.from.get(from).copied().unwrap_or(0);
+                self.make_room(listed.len().saturating_sub(listing));
+                let every = HashSet::with_capacity(listed.len());
+                (listed, Some(every))
+            }
+            Finds::Moved { listed, gone } => {
+                self.unlist_gone(from, gone);
+                (listed, None)
+            }
+            Finds::Part { listed, gone, new } => {
+                self.make_room(listed.len() + new);
+                self.unlist_gone(from, gone);
+                (listed, None)
+            }
+        };
+        self.taking = Some(Taking {
+            from,
+            listed: listed.into_iter(),
+            every,
+        });
+    }
+
+    /// Takes `left` places at most of what a source handed on, and says
+    /// whether some are left.
+    pub fn take_on(&mut self, left: usize) -> bool {
+        let Some(mut taking) = self.taking.take() else {
+            return false;
+        };
+        self.moved();
+        for found in taking.listed.by_ref().take(left) {
+            let address = self.put(taking.from, found);
+            if let Some(every) = &mut taking.every {
+                every.insert(address);
+            }
+        }
+        if taking.listed.len() > 0 {
+            self.taking = Some(taking);
+            return true;
+        }
+        let (Some(kept), from) = (taking.every, taking.from) else {
+            return false;
+        };
+        // Each row is looked at only when some of the source's are no
+        // longer listed.
+        if self.from.get(from).copied().unwrap_or(0) == kept.len() {
+            return false;
+        }
+        let mut index = 0;
+        while index < self.rows.len() {
+            let row = &self.rows[index];
+            if row.from != from || kept.contains(&row.place.found.address) || !self.unlist(index) {
+                index += 1;
+            }
+        }
+        false
+    }
+
+    /// Room for `new` rows more as growing would leave it, so that a row
+    /// or two more does not copy every row over again, nor do thousands
+    /// taken a piece at a time copy them over and over.
+    fn make_room(&mut self, new: usize) {
+        let room = (self.rows.len() + new).next_power_of_two() - self.rows.len();
+        self.rows.reserve(room);
+        self.at.reserve(room);
+        Arc::make_mut(&mut self.scorable).reserve(room);
+    }
+
+    fn unlist_gone(&mut self, from: usize, gone: Vec<Address>) {
         for address in gone {
             if let Some(&index) = self.at.get(&address)
                 && self.rows[index].from == from
             {
                 self.unlist(index);
             }
-        }
-        for found in listed {
-            self.put(from, found);
         }
     }
 
@@ -2091,6 +2142,7 @@ mod tests {
                 claims,
                 marks: &marks,
                 skips: &skips,
+                awake: &rho_dealer::awake::Awake::default(),
             };
             ranker.rank(&sources, &now)
         };
@@ -2271,6 +2323,77 @@ mod tests {
     /// Telling the rows by what moved in each hand leaves them as telling
     /// each hand whole does, over hands whose cards come, go, move about
     /// and age, some for places no system lists.
+    /// What sources hand on, taken a few places at a time, lists what
+    /// taking each whole lists: a source's every place sends its other
+    /// rows away only once all are taken, and what is handed on next waits
+    /// for what is left.
+    #[test]
+    fn places_taken_a_piece_at_a_time_are_the_places_taken_whole() {
+        let mut seed = 5u64;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let state = |listing: &Listing| {
+            let mut places: Vec<_> = (listing.places())
+                .map(|place| {
+                    let address = &place.found.address;
+                    let lists: Vec<bool> =
+                        (0..3).map(|from| listing.lists(address, from)).collect();
+                    (address.to_string(), place.found.title.clone(), lists)
+                })
+                .collect();
+            places.sort();
+            places
+        };
+        let (mut whole, mut pieced) = (Listing::default(), Listing::default());
+        let mut compared = 0;
+        for round in 0..400 {
+            let from = next(3);
+            let some = |next: &mut dyn FnMut(usize) -> usize| -> Vec<Rc<Found>> {
+                let count = next(12);
+                (0..count)
+                    .map(|_| {
+                        row(
+                            &format!("{:02}", next(30)),
+                            &format!("t{round} {}", next(3)),
+                        )
+                    })
+                    .collect()
+            };
+            let listed = some(&mut next);
+            let gone: Vec<Address> = (0..next(4))
+                .map(|_| Address::new("thread", format!("{:02}", next(30))))
+                .collect();
+            let finds = |listed: Vec<Rc<Found>>, kind: usize| match kind {
+                0 => Finds::Every(listed),
+                1 => Finds::Moved {
+                    listed,
+                    gone: gone.clone(),
+                },
+                _ => Finds::Part {
+                    listed,
+                    gone: gone.clone(),
+                    new: 3,
+                },
+            };
+            let kind = next(3);
+            whole.list(from, finds(listed.clone(), kind));
+            pieced.hand_on(from, finds(listed, kind));
+            for _ in 0..next(3) {
+                pieced.take_on(1 + next(4));
+            }
+            if next(3) == 0 {
+                while pieced.take_on(1 + next(4)) {}
+                assert_eq!(state(&pieced), state(&whole), "round {round}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 100);
+    }
+
     #[test]
     fn a_hand_told_by_what_moved_is_the_hand_told_whole() {
         use rho_dealer::rank::{Ranker, Sources};
@@ -2336,6 +2459,7 @@ mod tests {
                     claims: &held,
                     marks: &marks,
                     skips: &skips,
+                    awake: &rho_dealer::awake::Awake::default(),
                 },
                 &now,
             );
