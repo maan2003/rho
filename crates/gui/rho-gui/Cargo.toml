@@ -44,6 +44,8 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 dirs.workspace = true
 futures.workspace = true
+# The frame's thread asks for a big core (`cores.rs`).
+libc.workspace = true
 # The font collection the document is set from; Blitz's own version.
 parley = { version = "0.13", default-features = false, features = ["std"] }
 rho-agent-hosts = { workspace = true, features = ["client"] }
