@@ -391,12 +391,14 @@ pub fn one_line(text: &str) -> String {
 }
 
 fn first_line<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    let mut words = lines
+    let line = lines
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .split_whitespace();
-    let mut first = words.next().unwrap_or_default().to_owned();
+        .unwrap_or_default();
+    // Folding only takes whitespace out: made once, at most the line long.
+    let mut first = String::with_capacity(line.len());
+    let mut words = line.split_whitespace();
+    first.push_str(words.next().unwrap_or_default());
     for word in words {
         first.push(' ');
         first.push_str(word);
