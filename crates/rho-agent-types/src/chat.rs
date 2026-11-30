@@ -369,7 +369,12 @@ impl Message {
     pub fn headline(&self) -> String {
         // A thread's name only needs its first nonempty line. Do not
         // concatenate (or even walk) the rest of a long message to name it.
-        first_line(text_parts(&self.content).flat_map(str::lines))
+        self.headline_within(usize::MAX)
+    }
+
+    /// Its headline cut at `most` bytes, for words a row shows of it.
+    pub fn headline_within(&self, most: usize) -> String {
+        first_line(text_parts(&self.content).flat_map(str::lines), most)
     }
 }
 
@@ -387,22 +392,29 @@ pub fn content_text(content: &[ContentPart]) -> String {
 
 /// The first line, whitespace folded: the words a person remembers.
 pub fn one_line(text: &str) -> String {
-    first_line(text.lines())
+    first_line(text.lines(), usize::MAX)
 }
 
-fn first_line<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+/// The first nonempty line, whitespace folded, cut at `most` bytes (on a
+/// char) once it runs over: a pasted log's first line can run to many
+/// kilobytes, which no row shows.
+fn first_line<'a>(lines: impl Iterator<Item = &'a str>, most: usize) -> String {
     let line = lines
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    // Folding only takes whitespace out: made once, at most the line long.
-    let mut first = String::with_capacity(line.len());
-    let mut words = line.split_whitespace();
-    first.push_str(words.next().unwrap_or_default());
-    for word in words {
-        first.push(' ');
+    let mut first = String::with_capacity(line.len().min(most));
+    for word in line.split_whitespace() {
+        if first.len() >= most {
+            break;
+        }
+        if !first.is_empty() {
+            first.push(' ');
+        }
         first.push_str(word);
     }
+    first.truncate(first.floor_char_boundary(most));
+    first.truncate(first.trim_end().len());
     first
 }
 
@@ -548,5 +560,50 @@ mod tests {
             },
         };
         assert!(Message::from_record(&joined).is_none());
+    }
+
+    #[test]
+    fn a_headline_within_is_cut_on_a_char_past_whole_words() {
+        let mut message =
+            Message::from_record(&posted(1, None, Address::User, Voice::Message)).unwrap();
+        // "é" is two bytes: byte 6 falls inside the second word's "é".
+        message.content = vec![ContentPart::Text {
+            text: "\n  ab\t\téé  cd\nnext".into(),
+        }];
+        assert_eq!(message.headline(), "ab éé cd");
+        assert_eq!(message.headline_within(6), "ab é");
+        assert_eq!(message.headline_within(7), "ab éé");
+        assert_eq!(message.headline_within(8), "ab éé");
+        assert_eq!(message.headline_within(9), "ab éé c");
+        assert_eq!(message.headline_within(10), "ab éé cd");
+        assert_eq!(message.headline_within(100), "ab éé cd");
+    }
+
+    /// What naming a message costs whose first line is long, as a log
+    /// pasted whole.
+    #[test]
+    #[ignore]
+    fn bench_headline_of_a_long_line() {
+        let mut message =
+            Message::from_record(&posted(1, None, Address::User, Voice::Message)).unwrap();
+        for words in [150, 1500] {
+            message.content = vec![ContentPart::Text {
+                text: format!("\n {}\nnext", "word\tand  more ".repeat(words)),
+            }];
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(message.headline());
+            }
+            eprintln!(
+                "headline of {} bytes: {:?}",
+                words * 15,
+                start.elapsed() / 1000
+            );
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(message.headline_within(1024));
+            }
+            eprintln!("within 1024: {:?}", start.elapsed() / 1000);
+        }
     }
 }
