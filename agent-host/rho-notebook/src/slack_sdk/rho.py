@@ -18,8 +18,10 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 class Events:
     """The host's Slack events in order, one long poll of `rho.events` at a
-    time, from the first poll on. `{"type": "rho_truncated"}` comes first in
-    a batch when the host lost events before it."""
+    time, from the first poll on. An interaction, such as a click on a
+    button, is its payload, typed as Slack types it (`"block_actions"`).
+    `{"type": "rho_truncated"}` comes first in a batch when the host lost
+    events before it."""
 
     def __init__(self, client: AsyncWebClient, logger: logging.Logger):
         self.client = client
@@ -46,7 +48,8 @@ class Events:
         self._cursor = reply["cursor"]
         events = [{"type": "rho_truncated"}] if reply["truncated"] else []
         for envelope in reply["events"]:
-            event = envelope.get("payload", {}).get("event")
+            payload = envelope.get("payload", {})
+            event = payload if envelope.get("type") == "interactive" else payload.get("event")
             if event:
                 events.append(event)
         return events

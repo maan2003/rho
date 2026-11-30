@@ -288,14 +288,17 @@ class SlackSdkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["query"], {"timeout": ["20"]})
         self.assertEqual(requests[1]["query"], {"cursor": ["7:1"], "timeout": ["20"]})
 
-    async def test_events_poll_in_order_follow_the_cursor_and_say_when_some_were_lost(self):
+    async def test_events_poll_in_order_with_interactions_follow_the_cursor_and_say_when_some_were_lost(self):
         def envelope(event):
             return {"envelope_id": "e", "type": "events_api", "payload": {"event": event}}
 
         reply = {"type": "message", "channel": "D1", "ts": "2.0", "thread_ts": "1.0", "text": "LGTM"}
         reaction = {"type": "reaction_added", "item": {"channel": "D1", "ts": "1.0"}}
+        click = {"type": "block_actions", "user": {"id": "U1"}, "channel": {"id": "D1"},
+                 "actions": [{"action_id": "a", "value": "yes"}]}
         polls = [
-            {"ok": True, "events": [envelope(reply), {"envelope_id": "x", "type": "hello"}, envelope(reaction)],
+            {"ok": True, "events": [envelope(reply), {"envelope_id": "x", "type": "hello"}, envelope(reaction),
+                                    {"envelope_id": "i", "type": "interactive", "payload": click}],
              "cursor": "7:5", "truncated": False},
             {"ok": True, "events": [envelope(reply)], "cursor": "8:1", "truncated": True},
         ]
@@ -308,7 +311,7 @@ class SlackSdkTest(unittest.IsolatedAsyncioTestCase):
 
         requests = await self.run_with({"rho.events": polls}, body)
 
-        self.assertEqual(batches, [[reply, reaction], [{"type": "rho_truncated"}, reply]])
+        self.assertEqual(batches, [[reply, reaction, click], [{"type": "rho_truncated"}, reply]])
         self.assertEqual([r["query"].get("cursor") for r in requests], [None, ["7:5"]])
 
     async def test_events_raise_on_a_host_refusal(self):
