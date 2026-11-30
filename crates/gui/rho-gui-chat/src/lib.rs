@@ -98,6 +98,9 @@ pub fn read(db: rho_db::RhoDb, marks: std::sync::mpsc::Receiver<Arc<Snapshot>>) 
 pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> {
     let mailbox = Signal::new(mailbox);
     frame.publish(mailbox);
+    frame.publish(rho_gui_frame::ModelStuck(Memo::new(move || {
+        mailbox.read().model_stuck()
+    })));
     let wanted = idea::Wanted(Signal::new(None));
     frame.publish(wanted);
     frame.publish(thread::Lefts::default());
@@ -976,6 +979,69 @@ mod tests {
             },
         ));
         assert!(step(&chat, "how a project's agents work").contains(&"tide".to_owned()));
+    }
+
+    /// A thread whose agent cannot reach its model says `stuck` on its
+    /// `Places` row rather than its latest words, and one held up by an
+    /// empty allowance says so; the host posts no stop mail for either.
+    #[test]
+    fn a_thread_held_up_outside_its_work_says_why_on_its_row() {
+        let host = EndpointId([7; 32]);
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let mut chat = HostChat::default();
+        chat.tell(&posted(1, None, From::User, "tide"));
+        chat.tell(&record(
+            2,
+            ChatEvent::Project {
+                project: ProjectId(id(1)),
+                config: ProjectConfig {
+                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
+                    mode: ProjectMode::One,
+                    runtime: rho_agent_types::RuntimeLabel::default(),
+                },
+            },
+        ));
+        chat.tell(&posted(3, Some(1), From::User, "clock drift"));
+        chat.tell(&posted(
+            4,
+            Some(3),
+            From::Agent(agent),
+            "Rerunning the clock test.",
+        ));
+        let thread = ThreadId {
+            host,
+            message: id(3),
+        };
+        let status = |chat: &HostChat| {
+            row(&ProjectNames::new([chat]), chat, "lab", thread)
+                .and_then(|found| found.thread)
+                .expect("a thread row")
+        };
+        assert_eq!(
+            status(&chat).status.as_deref(),
+            Some("Rerunning the clock test.")
+        );
+        chat.set_work(vec![(id(3), ThreadWork::Stuck)]);
+        assert_eq!(
+            status(&chat),
+            FoundThread {
+                status: Some("stuck".into()),
+                work: Some(ThreadWork::Stuck),
+            }
+        );
+        let empty = ThreadWork::AllowanceEmpty {
+            account: "work".into(),
+            since: UnixMs(4),
+        };
+        chat.set_work(vec![(id(3), empty.clone())]);
+        assert_eq!(
+            status(&chat),
+            FoundThread {
+                status: Some("allowance empty".into()),
+                work: Some(empty),
+            }
+        );
     }
 
     /// Rows made anew a piece at a time end where making every row at once

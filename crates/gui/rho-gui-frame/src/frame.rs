@@ -151,6 +151,8 @@ pub struct Frame {
     readies: CopyValue<u64>,
     /// When a key last came: the screen ahead waits for a rest from them.
     keyed: CopyValue<Option<tokio::time::Instant>>,
+    /// The place in view, and since when it has been.
+    shown: CopyValue<Option<(Address, tokio::time::Instant)>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     /// The place a command typed with a place after its name runs at
@@ -200,6 +202,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             ahead: Signal::new_in_scope(None, window),
             readies: CopyValue::new_in_scope(0, window),
             keyed: CopyValue::new_in_scope(None, window),
+            shown: CopyValue::new_in_scope(None, window),
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             shared: CopyValue::new_in_scope(
@@ -480,9 +483,32 @@ impl Frame {
             .write(place::Write::Places(places));
     }
 
+    /// How long the place in view has been in view: a card skipped
+    /// sooner than [`rho_dealer::curve::READ_DWELL`] was only glanced at.
+    pub fn in_view_for(&self) -> std::time::Duration {
+        self.shown
+            .peek()
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, |(_, since)| since.elapsed())
+    }
+
+    /// Notes when the place in view came into view, as the places move.
+    fn note_shown(&self) {
+        let here = self
+            .recent
+            .peek()
+            .first()
+            .map(|place| place.address.clone());
+        let mut shown = self.shown;
+        if shown.peek().as_ref().map(|(address, _)| address) != here.as_ref() {
+            shown.set(here.map(|address| (address, tokio::time::Instant::now())));
+        }
+    }
+
     /// Makes the screen of every kept place that has none, and gives back
     /// those of places no longer kept: their screens start afresh.
     fn keep_heres(&self) {
+        self.note_shown();
         let kept = self.kept_addresses();
         let mut heres = self.heres;
         let (missing, gone): (Vec<_>, Vec<_>) = {

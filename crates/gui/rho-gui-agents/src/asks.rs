@@ -282,13 +282,9 @@ fn decide(frame: Frame, model: Model, thread: ThreadId, request: u64, decision: 
 
 /// Says `said`, and when the thread is in view, closes it and deals the
 /// next card, which is the thread again while anything in it still waits;
-/// the last card put away says the deal is empty too. An answer is no
-/// skip: one the thread had is forgotten.
+/// the last card put away says the deal is empty too.
 fn put_away(frame: Frame, thread: ThreadId, said: String) {
     let address = thread.address();
-    if frame.attention().peek().skips.contains(&address) {
-        frame.attention().write().skips.clear(&address);
-    }
     if frame.here() != Some(address) {
         return frame.echo(said);
     }

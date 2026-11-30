@@ -2363,9 +2363,9 @@ struct EmptyAllowance {
     resets_at: Option<i64>,
 }
 
-/// What the stop of a turn that failed for want of allowance says after
-/// `stopped`: which account, and when it resets when known, from the rate
-/// limit's time or else the CLI's own words (`resets 5:30pm (UTC)`).
+/// What a turn that failed for want of allowance says: which account, and
+/// when it resets when known, from the rate limit's time or else the CLI's
+/// own words (`resets 5:30pm (UTC)`).
 const ALLOWANCE_EMPTY: &str = "allowance empty";
 
 impl EmptyAllowance {
@@ -2386,15 +2386,15 @@ impl EmptyAllowance {
     }
 }
 
-/// Whether a failure is a Claude account's allowance running out, which
-/// its stop calls `stopped` rather than `failed`: the agent is fine and
-/// goes on once the account resets or the user switches it.
-pub(crate) fn allowance_empty(reason: &str) -> bool {
-    reason.starts_with("claude/")
-        && reason
-            .split(" · ")
-            .next()
-            .is_some_and(|head| head.ends_with(ALLOWANCE_EMPTY))
+/// The account whose allowance ran out, if that is what a failure says
+/// ([`EmptyAllowance::stop`]): the agent is fine and goes on once the user
+/// switches the account, so its thread says so rather than a stop mail.
+pub(crate) fn empty_allowance_account(reason: &str) -> Option<&str> {
+    let head = reason.split(" · ").next()?;
+    head.strip_prefix("claude/")?
+        .strip_suffix(ALLOWANCE_EMPTY)?
+        .strip_suffix(' ')
+        .filter(|account| !account.is_empty())
 }
 
 /// What a turn that failed for want of a login says, in the host's words:
@@ -2646,14 +2646,22 @@ mod tests {
             untimed.stop("main", "Rate limited"),
             "claude/main allowance empty"
         );
-        assert!(allowance_empty(
-            "claude/work allowance empty · resets 5:30pm (UTC)"
-        ));
-        assert!(allowance_empty("claude/main allowance empty"));
-        assert!(!allowance_empty(
-            "You've hit your session limit · resets 5:30pm (UTC)"
-        ));
-        assert!(!allowance_empty("cargo test: claude/work allowance empty"));
+        assert_eq!(
+            empty_allowance_account("claude/work allowance empty · resets 5:30pm (UTC)"),
+            Some("work")
+        );
+        assert_eq!(
+            empty_allowance_account(&untimed.stop("main", "Rate limited")),
+            Some("main")
+        );
+        for other in [
+            "You've hit your session limit · resets 5:30pm (UTC)",
+            "cargo test: claude/work allowance empty",
+            "claude/ allowance empty",
+            "claude/work allowance emptyish",
+        ] {
+            assert_eq!(empty_allowance_account(other), None, "{other}");
+        }
     }
 
     /// The CLI's rate limit, rejected, and its failed turn come together:

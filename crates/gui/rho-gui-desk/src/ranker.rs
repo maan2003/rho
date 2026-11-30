@@ -12,9 +12,8 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use jiff::Zoned;
-use rho_dealer::awake::Awake;
 use rho_dealer::rank::{Hand, Ranker, SaidsMoved, Sources};
-use rho_dealer::{Claim, Saids, Skips, Snapshot};
+use rho_dealer::{Claim, Saids, Snapshot};
 
 /// What one rank reads, as the window's thread gathered it.
 pub(crate) struct Ask {
@@ -22,7 +21,6 @@ pub(crate) struct Ask {
     pub(crate) claims: Arc<[Arc<Claim>]>,
     /// What the user said that moved since the last ask.
     pub(crate) saids: SaidsMoved,
-    pub(crate) skips: Skips,
     pub(crate) now: Zoned,
 }
 
@@ -48,17 +46,14 @@ impl Ranking {
             .spawn(move || {
                 let mut saids = Saids::of(marks.marks());
                 drop(marks);
-                let (mut ranker, mut awake) = (Ranker::default(), Awake::default());
+                let mut ranker = Ranker::default();
                 for (ask, made) in asked {
                     let at = Instant::now();
                     saids.follow(ask.saids);
-                    awake.observe_now();
                     let hand = ranker.rank(
                         &Sources {
                             claims: &ask.claims,
                             saids: &saids,
-                            skips: &ask.skips,
-                            awake: &awake,
                         },
                         &ask.now,
                     );

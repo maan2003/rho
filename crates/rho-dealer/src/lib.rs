@@ -11,7 +11,6 @@
 //! are tuned by hand, so their constants all sit in [`curve`].
 
 pub mod address;
-pub mod awake;
 pub mod curve;
 pub mod desk;
 pub mod facts;
@@ -24,5 +23,5 @@ pub mod when;
 
 pub use address::{Address, Addressed};
 pub use marks::{Marks, MarksRevision, Moved, Snapshot};
-pub use rank::{Card, Claim, Hand, Saids, Skips, rank};
+pub use rank::{Card, Claim, Hand, Saids, rank};
 pub use until::Until;

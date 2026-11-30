@@ -1,6 +1,6 @@
 //! A workset's terminals and desktops, opened from wherever the workset
 //! is in view (`agents.Agent`, `flow Open a tool`). The screens are
-//! gui2-raw's, at `agent:<id>/term/<n>` and `agent:<id>/desktop/<name>`;
+//! rho-gui-raw's, at `agent:<id>/term/<n>` and `agent:<id>/desktop/<name>`;
 //! this only says which one. A tool is the workset's, whichever of its
 //! agents started it.
 

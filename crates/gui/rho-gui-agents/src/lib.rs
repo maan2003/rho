@@ -66,7 +66,7 @@ pub fn worksets() -> Address {
 }
 
 /// The address kinds this system opens: an agent's parts (its transcript
-/// and shell; its terminals and desktops are gui2-raw's), a workset's
+/// and shell; its terminals and desktops are rho-gui-raw's), a workset's
 /// transcript and diff, and the list of worksets.
 const KINDS: &[&str] = &[AgentAddress::KIND, "workset", worksets::KIND];
 

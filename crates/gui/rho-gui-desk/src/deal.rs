@@ -45,8 +45,8 @@ pub(crate) enum Pull {
     /// The card in view is all that waits: it stays, and nothing is
     /// skipped, since passing over it would only deal it again.
     Only(Card),
-    /// Open `next`, passing over `skip`, the card in view, when there is
-    /// one; with no `next`, nothing waits and the desk opens.
+    /// Open `next`, skipping `skip`, the card in view, when there is one;
+    /// with no `next`, nothing waits and the desk opens.
     Deal {
         next: Option<Card>,
         skip: Option<Card>,
@@ -76,48 +76,24 @@ pub(crate) fn pull<'a>(
     }
 }
 
-/// A card the user put aside after the last hand was asked for, which
-/// that hand does not know of yet.
+/// A card the user put aside, by a verdict or a skip, after the last hand
+/// was asked for, which that hand does not know of yet.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Aside {
     pub(crate) address: Address,
-    pub(crate) put: Put,
     /// How many hands had been asked for when it was put aside: a hand
     /// asked for after it knows of it.
     pub(crate) asked: u64,
 }
 
-/// How a card was put aside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Put {
-    /// Skipped: it deals again after every other card, as a rank deals a
-    /// skip.
-    Skipped,
-    /// Given a verdict: it does not deal.
-    Answered,
-}
-
-/// The cards in the order they deal: `hand` as it was ranked, with what
-/// was put `aside` since, oldest first, laid on as the next rank would
-/// lay it. A key deals from this at once; the rank that follows it lands
-/// when it is made.
+/// The cards in the order they deal: `hand` as it was ranked, without what
+/// was put `aside` since, as the next rank will leave them out. A key
+/// deals from this at once; the rank that follows it lands when it is
+/// made.
 pub(crate) fn dealing<'a>(hand: &'a Hand, aside: &'a [Aside]) -> impl Iterator<Item = &'a Card> {
-    let put = |card: &Card| aside.iter().any(|put| put.address == *card.address());
-    // A card put aside twice is where its last put leaves it.
-    let skipped = aside.iter().enumerate().filter(|(at, put)| {
-        put.put == Put::Skipped
-            && !aside[at + 1..]
-                .iter()
-                .any(|later| later.address == put.address)
-    });
     hand.cards
         .iter()
-        .filter(move |card| !put(card))
-        .chain(skipped.filter_map(|(_, put)| {
-            hand.cards
-                .iter()
-                .find(|card| *card.address() == put.address)
-        }))
+        .filter(move |card| !aside.iter().any(|put| put.address == *card.address()))
 }
 
 #[cfg(test)]
@@ -128,7 +104,7 @@ mod tests {
 
     use super::*;
 
-    fn card(key: &str, priority: f64, kind: CardKind, skipped: bool) -> Card {
+    fn card(key: &str, priority: f64, kind: CardKind) -> Card {
         let now = jiff::Timestamp::UNIX_EPOCH;
         let mut claim = Claim::new(
             Address::new("thread", key),
@@ -140,9 +116,7 @@ mod tests {
             "",
         );
         claim.title = key.to_owned();
-        let mut card = Card::new(Arc::new(claim), priority, now);
-        card.skipped = skipped;
-        card
+        Card::new(Arc::new(claim), priority, now)
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
@@ -156,8 +130,8 @@ mod tests {
     #[test]
     fn a_pull_from_the_desk_opens_the_top_card_and_skips_nothing() {
         let hand = hand(vec![
-            card("a", 3.0, CardKind::Waits, false),
-            card("b", 2.0, CardKind::Waits, false),
+            card("a", 3.0, CardKind::Waits),
+            card("b", 2.0, CardKind::Waits),
         ]);
         assert_eq!(
             pull(&hand.cards, None),
@@ -173,8 +147,8 @@ mod tests {
     #[test]
     fn a_pull_on_a_card_skips_it_for_the_next() {
         let hand = hand(vec![
-            card("a", 3.0, CardKind::Waits, false),
-            card("b", 2.0, CardKind::Waits, false),
+            card("a", 3.0, CardKind::Waits),
+            card("b", 2.0, CardKind::Waits),
         ]);
         assert_eq!(
             pull(&hand.cards, Some(&at("a"))),
@@ -187,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_only_card_waiting_stays_in_view() {
-        let hand = hand(vec![card("a", 3.0, CardKind::Waits, false)]);
+        let hand = hand(vec![card("a", 3.0, CardKind::Waits)]);
         assert_eq!(
             pull(&hand.cards, Some(&at("a"))),
             Pull::Only(hand.cards[0].clone())
@@ -197,7 +171,7 @@ mod tests {
     /// Reading a thread that does not wait and pulling skips nothing.
     #[test]
     fn a_pull_on_a_screen_that_does_not_wait_skips_nothing() {
-        let hand = hand(vec![card("a", 3.0, CardKind::Waits, false)]);
+        let hand = hand(vec![card("a", 3.0, CardKind::Waits)]);
         assert_eq!(
             pull(&hand.cards, Some(&at("elsewhere"))),
             Pull::Deal {
@@ -214,41 +188,27 @@ mod tests {
         );
     }
 
-    /// What was put aside since the hand was asked for deals as the next
-    /// rank would deal it: a verdict not at all, a skip after every other
-    /// card, the hand's own skips included, and a card put aside twice
-    /// where its last put leaves it.
+    /// What was put aside since the hand was asked for, by a verdict or a
+    /// skip, deals no more until the next rank says, as it will, that it
+    /// is out; the rest deal in the hand's order.
     #[test]
-    fn what_was_put_aside_deals_as_the_next_rank_would_deal_it() {
+    fn what_was_put_aside_deals_no_more() {
         let hand = hand(vec![
-            card("a", 4.0, CardKind::Waits, false),
-            card("b", 3.0, CardKind::Waits, false),
-            card("c", 2.0, CardKind::Waits, false),
-            card("d", 1.0, CardKind::Waits, false),
-            card("e", 0.5, CardKind::Waits, true),
+            card("a", 4.0, CardKind::Waits),
+            card("b", 3.0, CardKind::Waits),
+            card("c", 2.0, CardKind::Waits),
         ]);
-        let put = |key: &str, put| Aside {
+        let put = |key: &str| Aside {
             address: at(key),
-            put,
             asked: 0,
         };
-        let aside = [
-            put("c", Put::Skipped),
-            put("a", Put::Skipped),
-            put("b", Put::Answered),
-            put("c", Put::Skipped),
-            put("d", Put::Skipped),
-            put("d", Put::Answered),
-        ];
+        let aside = [put("a"), put("c")];
         let dealt: Vec<&Address> = dealing(&hand, &aside).map(Card::address).collect();
-        assert_eq!(dealt, [&at("e"), &at("a"), &at("c")]);
+        assert_eq!(dealt, [&at("b")]);
         assert_eq!(
-            pull(dealing(&hand, &aside), Some(&at("e"))),
-            Pull::Deal {
-                next: Some(hand.cards[0].clone()),
-                skip: Some(hand.cards[4].clone()),
-            },
-            "a pull passes over the card in view to the next as it deals"
+            pull(dealing(&hand, &aside), Some(&at("b"))),
+            Pull::Only(hand.cards[1].clone()),
+            "the card in view, all that is left, stays"
         );
     }
 
@@ -287,8 +247,6 @@ mod tests {
             &rho_dealer::rank::Sources {
                 claims: &claims,
                 saids: &rho_dealer::Saids::default(),
-                skips: &rho_dealer::Skips::default(),
-                awake: &rho_dealer::awake::Awake::default(),
             },
             &now,
         );

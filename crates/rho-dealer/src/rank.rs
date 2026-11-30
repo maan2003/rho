@@ -3,8 +3,8 @@
 //!
 //! [`Ranker::rank`] is the whole algorithm. A source hands it [`Claim`]s:
 //! for each thing of its own that wants the user, where that stands in time
-//! and how it presses. The dealer holds back what the user snoozed or
-//! muted, and weighs every card again each rank. Between ranks it keeps
+//! and how it presses. The dealer holds back what the user snoozed, muted
+//! or skipped, and weighs every card again each rank. Between ranks it keeps
 //! only what it read, which node each claim falls to and what the user
 //! said of it, and a warm ranker ranks as a cold one does (X5).
 //! What a source must claim for each of its cases is that source's own test;
@@ -19,9 +19,8 @@ use std::sync::atomic::{self, AtomicU64};
 use jiff::{Timestamp, Zoned};
 
 use crate::address::Address;
-use crate::awake::Awake;
 use crate::curve::{self, Curve};
-use crate::facts::{Seen, Snooze};
+use crate::facts::{Seen, Skipped, Snooze};
 use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
 
 /// What is waiting, independent of the words in which it appears.
@@ -58,21 +57,26 @@ pub struct Claim {
     pub context: String,
     pub curve: Curve,
     pub kind: CardKind,
-    /// Where the source stands: a skip holds on to it, and the source
-    /// moving past it voids the skip.
+    /// Where the source stands, in its own words, for a trace to say.
     pub cursor: String,
-    /// What the user would have seen when dealing this claim.
+    /// What the user would have seen when dealing this claim: a skip holds
+    /// only while the claim still says it.
     pub seen: Seen,
-    /// When the user last wrote to it: having just written adds to its
-    /// card, less by the minute ([`crate::curve::recency_bonus`]).
+    /// When the newest of what it waits for came: a live card deals
+    /// ahead of those that came before it, and chimes as it comes.
+    pub latest: Timestamp,
+    /// When the user last wrote to it: for [`curve::LIVE_WINDOW`] after,
+    /// the card is live.
     pub spoke: Option<Timestamp>,
-    /// A reply this soon after the user's own words comes through a
-    /// snooze said before them (Z4).
-    pub breaks_snooze_set_by: Option<Timestamp>,
 }
 
 impl Claim {
+    /// A claim that waits for one thing, which came as its curve starts.
     pub fn new(address: Address, curve: Curve, kind: CardKind, cursor: impl Into<String>) -> Self {
+        let latest = match curve {
+            Curve::Waiting { since, .. } => since,
+            Curve::Deadline { by, .. } => by,
+        };
         Self {
             address,
             title: String::new(),
@@ -81,9 +85,23 @@ impl Claim {
             kind,
             cursor: cursor.into(),
             seen: Seen::Whole,
+            latest,
             spoke: None,
-            breaks_snooze_set_by: None,
         }
+    }
+
+    /// Until when the claim is live at `now`: while the user wrote in it
+    /// within [`curve::LIVE_WINDOW`], or a reminder came due within it.
+    /// `latest` is when the newest of it came, as a snooze's end leaves it.
+    fn live_until(&self, latest: Timestamp, now: Timestamp) -> Option<Timestamp> {
+        let from = match self.kind {
+            CardKind::Due => Some(latest),
+            CardKind::Waits | CardKind::Stop(_) | CardKind::Approve(_) | CardKind::Other => {
+                self.spoke
+            }
+        }?;
+        let until = from.checked_add(curve::LIVE_WINDOW).ok()?;
+        (now < until).then_some(until)
     }
 }
 
@@ -102,13 +120,12 @@ pub struct Card {
     /// When it was ranked: its label says its age then.
     ranked_at: Timestamp,
     pub priority: f64,
-    /// What it weighs as if the window had not slept through any of its
-    /// waiting, which the chime's line is read on: a night asleep does not
-    /// ring the moment the window wakes (`hosts.The window wakes`).
-    pub awake_priority: f64,
-    /// Passed over this sitting: behind every card that was not, until its
-    /// source moves or the skip runs out.
-    pub skipped: bool,
+    /// Live ([`curve::LIVE_WINDOW`]): it deals ahead of every card that is
+    /// not, the newest first, and chimes as it comes.
+    pub live: bool,
+    /// When the newest of what it waits for came, counted from a snooze's
+    /// end (Z2).
+    latest: Timestamp,
     /// Where it deals among the others, as a key ([`Card::order`]).
     order: u64,
 }
@@ -124,8 +141,8 @@ impl PartialEq for Card {
             && self.curve == other.curve
             && self.ranked_at == other.ranked_at
             && self.priority == other.priority
-            && self.awake_priority == other.awake_priority
-            && self.skipped == other.skipped
+            && self.live == other.live
+            && self.latest == other.latest
     }
 }
 
@@ -135,13 +152,19 @@ impl Card {
         Self {
             named: claim.clone(),
             curve: claim.curve,
+            latest: claim.latest,
             claim,
             ranked_at,
             priority,
-            awake_priority: priority,
-            skipped: false,
+            live: false,
             order: 0,
         }
+    }
+
+    /// When the newest of what it waits for came: a new one is a new
+    /// arrival, which a live card chimes for.
+    pub fn latest(&self) -> Timestamp {
+        self.latest
     }
 
     /// Where it deals among the others in its hand, as a key that orders
@@ -156,11 +179,6 @@ impl Card {
         &self.claim.address
     }
 
-    /// The claim that names the card, and holds its address.
-    pub(crate) fn named(&self) -> &Arc<Claim> {
-        &self.named
-    }
-
     pub fn title(&self) -> &str {
         &self.named.title
     }
@@ -173,13 +191,13 @@ impl Card {
         self.claim.kind
     }
 
-    /// Where the source stood: a skip holds on to it, and the source
-    /// moving past it voids the skip.
+    /// Where the source stood, in its own words.
     pub fn cursor(&self) -> &str {
         &self.claim.cursor
     }
 
-    /// What was visible at this ranking, captured when the card opens.
+    /// What was visible at this ranking, captured when the card opens:
+    /// what done reads through, and what a skip holds while it still says.
     pub fn seen(&self) -> Seen {
         self.claim.seen
     }
@@ -223,13 +241,17 @@ impl Card {
     }
 }
 
-/// Every card, in deal order, and when the order next changes with
-/// nobody touching anything: a skip runs out, a deadline comes into view.
+/// Every card, in deal order, the cards held out by a skip, and when the
+/// hand next changes with nobody touching anything: a skip or a snooze
+/// runs out, a card stops being live, a deadline comes into view.
 /// The ages its cards say move on by themselves, and a view says them as
 /// of its own clock ([`Card::label_at`]).
 #[derive(Clone, Debug, Default)]
 pub struct Hand {
     pub cards: Vec<Card>,
+    /// What would be a card but for a skip that holds, by address: out of
+    /// the deal and the Desk's rows, and counted beside them.
+    pub skipped: Vec<Address>,
     pub next_change: Option<Timestamp>,
     /// Which hand it is: each a ranker deals has a number of its own in
     /// the process, and one no ranker dealt has none.
@@ -243,7 +265,9 @@ pub struct Hand {
 /// they deal.
 impl PartialEq for Hand {
     fn eq(&self, other: &Self) -> bool {
-        self.cards == other.cards && self.next_change == other.next_change
+        self.cards == other.cards
+            && self.skipped == other.skipped
+            && self.next_change == other.next_change
     }
 }
 
@@ -271,6 +295,7 @@ impl Hand {
         }
         Self {
             cards,
+            skipped: Vec::new(),
             next_change,
             number: None,
             moves: None,
@@ -321,49 +346,6 @@ pub struct Sources<'a> {
     pub claims: &'a [Arc<Claim>],
     /// What the user said of each node, as of the marks ([`Saids`]).
     pub saids: &'a Saids,
-    pub skips: &'a Skips,
-    /// When the window slept, for [`Card::awake_priority`].
-    pub awake: &'a Awake,
-}
-
-#[derive(Clone, Debug)]
-struct Skip {
-    at: Timestamp,
-    cursor: String,
-}
-
-/// The cards the user passed over, in memory only: a skip is about this
-/// sitting, not something to remember.
-#[derive(Clone, Default)]
-pub struct Skips {
-    skips: HashMap<Address, Skip>,
-}
-
-impl Skips {
-    pub fn skip(&mut self, address: Address, cursor: String, now: Timestamp) {
-        self.skips.insert(address, Skip { at: now, cursor });
-    }
-
-    pub fn clear(&mut self, address: &Address) -> bool {
-        self.skips.remove(address).is_some()
-    }
-
-    pub fn contains(&self, address: &Address) -> bool {
-        self.skips.contains_key(address)
-    }
-
-    /// Whether a skip still holds the address, given where its source
-    /// stands now: when it was skipped and when the skip runs out.
-    fn held(
-        &self,
-        address: &Address,
-        cursor: &str,
-        now: Timestamp,
-    ) -> Option<(Timestamp, Timestamp)> {
-        let skip = self.skips.get(address)?;
-        let gone = skip.at + curve::SKIP_HOLD;
-        (skip.cursor == cursor && now < gone).then_some((skip.at, gone))
-    }
 }
 
 /// One reason an address wants the user, as weighed: its claim, and its
@@ -371,6 +353,8 @@ impl Skips {
 struct Part<'a> {
     claim: &'a Arc<Claim>,
     curve: Curve,
+    /// The claim's newest, counted from a snooze's end.
+    latest: Timestamp,
 }
 
 impl<'a> Part<'a> {
@@ -378,14 +362,8 @@ impl<'a> Part<'a> {
         Self {
             claim,
             curve: claim.curve,
+            latest: claim.latest,
         }
-    }
-
-    /// What the user having written to it adds at `at`.
-    fn bonus(&self, at: Timestamp) -> f64 {
-        self.claim
-            .spoke
-            .map_or(0.0, |spoke| crate::curve::recency_bonus(spoke, at))
     }
 }
 
@@ -461,23 +439,34 @@ struct Node {
 enum Said {
     Deleted,
     Muted,
-    /// It may show: unless a snooze, perhaps over already, holds it.
-    Open(Option<Snooze>),
+    /// It may show: unless a snooze or a skip, either perhaps over
+    /// already, holds it.
+    Open {
+        snooze: Option<Snooze>,
+        skip: Option<Skipped>,
+    },
 }
 
 impl Said {
     fn of(held: &NodeMarks) -> Self {
+        let facts = held.facts();
         if held.deleted {
             Self::Deleted
-        } else if held.facts().muted() {
+        } else if facts.muted() {
             Self::Muted
         } else {
-            Self::Open(held.facts().snooze())
+            Self::Open {
+                snooze: facts.snooze(),
+                skip: facts.skip(),
+            }
         }
     }
 
     /// What a node the user said nothing of comes to.
-    const NOTHING: Self = Self::Open(None);
+    const NOTHING: Self = Self::Open {
+        snooze: None,
+        skip: None,
+    };
 }
 
 /// What the user's word comes to for every node they said something of,
@@ -677,6 +666,7 @@ impl Ranker {
         // whether it shows, and its strongest part is the card.
         let mut steps = Vec::new();
         let mut cards = Vec::with_capacity(heard.len());
+        let mut skipped = Vec::new();
         let mut address_parts = Vec::new();
         for node in heard {
             let Node {
@@ -701,18 +691,19 @@ impl Ranker {
                     .iter()
                     .map(|part| {
                         format!(
-                            "{:?} {:?} priority {:.3} bonus {:.3} cursor {} breaks_snooze_set_by {:?}",
+                            "{:?} {:?} priority {:.3} cursor {} seen {:?} latest {} spoke {:?}",
                             part.claim.kind,
                             part.curve,
                             part.curve.priority(at),
-                            part.bonus(at),
                             part.claim.cursor,
-                            part.claim.breaks_snooze_set_by,
+                            part.claim.seen,
+                            part.latest,
+                            part.claim.spoke,
                         )
                     })
                     .collect();
             }
-            let snooze = match said {
+            let (snooze, skip) = match said {
                 Said::Deleted | Said::Muted => {
                     if let Some(trace) = trace.as_deref_mut() {
                         let why = match said {
@@ -723,33 +714,26 @@ impl Ranker {
                     }
                     continue;
                 }
-                Said::Open(snooze) => &*snooze,
+                Said::Open { snooze, skip } => (&*snooze, &*skip),
             };
-            // Z1, and Z4's way through.
+            // Z1: a snooze holds until it ends, whatever comes meanwhile.
             if let Some(snooze) = snooze.as_ref().filter(|snooze| at < snooze.until) {
                 steps.push(snooze.until);
-                let set = snooze.set.timestamp();
-                address_parts.retain(|part| {
-                    part.claim
-                        .breaks_snooze_set_by
-                        .is_some_and(|spoke| set <= spoke)
-                });
-                if address_parts.is_empty() {
-                    if let Some(trace) = trace.as_deref_mut() {
-                        trace.outcome(
-                            address,
-                            format!(
-                                "no card: snoozed until {} (said {})",
-                                snooze.until, snooze.set
-                            ),
-                        );
-                    }
-                    continue;
+                if let Some(trace) = trace.as_deref_mut() {
+                    trace.outcome(
+                        address,
+                        format!(
+                            "no card: snoozed until {} (said {})",
+                            snooze.until, snooze.set
+                        ),
+                    );
                 }
+                continue;
             }
             // Z2: an address back from a snooze counts from the snooze's end.
-            if let Some(snooze) = snooze.as_ref().filter(|snooze| snooze.until <= at) {
+            if let Some(snooze) = snooze.as_ref() {
                 for part in &mut address_parts {
+                    part.latest = part.latest.max(snooze.until);
                     match &mut part.curve {
                         Curve::Waiting { since, .. } if *since < snooze.until => {
                             *since = snooze.until;
@@ -763,7 +747,7 @@ impl Ranker {
             }
             let Some((part, priority)) = address_parts
                 .iter()
-                .map(|part| (part, part.curve.priority(at) + part.bonus(at)))
+                .map(|part| (part, part.curve.priority(at)))
                 // A deadline not yet in view has no pressure at all.
                 .filter(|(_, priority)| *priority > f64::NEG_INFINITY)
                 .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -773,21 +757,21 @@ impl Ranker {
                 }
                 continue;
             };
-            // Each part's waiting, as counted from the snooze's end, less
-            // what the window slept through of it; a window that never
-            // slept weighs it as it is.
-            let awake_priority = if sources.awake.has_slept() {
-                address_parts
-                    .iter()
-                    .map(|part| {
-                        let curve = part.curve.awake(|since| sources.awake.slept_since(since));
-                        curve.priority(at) + part.bonus(at)
-                    })
-                    .fold(f64::NEG_INFINITY, f64::max)
-            } else {
-                priority
-            };
-            let skip = sources.skips.held(address, &part.claim.cursor, at);
+            // S1: a skip holds the card out while it still shows what was
+            // skipped; anything newer in it brings it back at once.
+            if let Some(skip) = skip
+                .as_ref()
+                .filter(|skip| at < skip.until && skip.seen == part.claim.seen)
+            {
+                steps.push(skip.until);
+                skipped.push(address.clone());
+                if let Some(trace) = trace.as_deref_mut() {
+                    trace.outcome(address, format!("no card: skipped until {}", skip.until));
+                }
+                continue;
+            }
+            let live = part.claim.live_until(part.latest, at);
+            steps.extend(live);
             if let Some(trace) = trace.as_deref_mut() {
                 let snooze = snooze.as_ref().map_or_else(
                     || "none".to_owned(),
@@ -799,17 +783,11 @@ impl Ranker {
                     format!(
                         "card at {:.3}{}",
                         priority,
-                        skip.map_or(String::new(), |(_, gone)| format!(
-                            ", at the back for a skip until {gone}"
-                        ))
+                        live.map_or(String::new(), |until| format!(", live until {until}"))
                     ),
                 );
             }
-            if let Some((_, gone)) = skip {
-                steps.push(gone);
-            }
             cards.push((
-                skip.map(|(skipped, _)| skipped),
                 node,
                 Card {
                     named: Arc::clone(named),
@@ -817,19 +795,15 @@ impl Ranker {
                     curve: part.curve,
                     ranked_at: at,
                     priority,
-                    awake_priority,
-                    skipped: skip.is_some(),
+                    live: live.is_some(),
+                    latest: part.latest,
                     order: 0,
                 },
             ));
         }
-        // The highest priority deals first: waiting rises with age, so nothing
-        // starves, and a thread the user just wrote in comes ahead of mail that
-        // has waited less than its bonus is worth (A1, A7). A skip is a turn at
-        // the back, not a lower score: a card waiting for hours outscores any
-        // fixed penalty, and skipping went back and forth between the same two
-        // cards. Skipped cards go behind the rest, the longest-skipped first,
-        // so every card is dealt once before any comes round again (X2).
+        // Live cards deal first, the newest first, so the card that just
+        // chimed is the one `space-j` deals (A7, N4). The rest deal highest
+        // priority first: waiting rises with age, so nothing starves (A1).
         // Each address makes one card, so no two cards tie.
         // The cards' keys are sorted apart from the cards, which then move
         // once each: a card is large, and sorting the cards moved each of
@@ -842,8 +816,8 @@ impl Ranker {
         }
         let mut laid = vec![None; self.dealt.len()];
         let mut new = Vec::new();
-        for (at, (skipped, node, card)) in cards.iter().enumerate() {
-            let key = (*skipped, card.priority, at);
+        for (at, (node, card)) in cards.iter().enumerate() {
+            let key = (card.live.then_some(card.latest), card.priority, at);
             match at_last[*node] {
                 usize::MAX => new.push(key),
                 last => laid[last] = Some(key),
@@ -851,27 +825,26 @@ impl Ranker {
         }
         let mut sorted: Vec<(Option<Timestamp>, f64, usize)> =
             laid.into_iter().flatten().chain(new).collect();
-        sorted.sort_by(|(a_skipped, a_priority, a), (b_skipped, b_priority, b)| {
-            match (a_skipped, b_skipped) {
-                (Some(a_skipped), Some(b_skipped)) => a_skipped.cmp(b_skipped),
-                (Some(_), None) => Ordering::Greater,
-                (None, Some(_)) => Ordering::Less,
+        sorted.sort_by(|(a_live, a_priority, a), (b_live, b_priority, b)| {
+            match (a_live, b_live) {
+                (Some(a_latest), Some(b_latest)) => b_latest.cmp(a_latest),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
                 (None, None) => b_priority.total_cmp(a_priority),
             }
-            .then_with(|| cards[*a].2.address().cmp(cards[*b].2.address()))
+            .then_with(|| cards[*a].1.address().cmp(cards[*b].1.address()))
         });
-        let mut cards: Vec<Option<(usize, Card)>> = cards
-            .into_iter()
-            .map(|(_, node, card)| Some((node, card)))
-            .collect();
+        let mut cards: Vec<Option<(usize, Card)>> = cards.into_iter().map(Some).collect();
         let mut cards: Vec<(usize, Card)> = sorted
             .into_iter()
             .map(|(_, _, at)| cards[at].take().expect("each card sorts once"))
             .collect();
         let number = HANDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
         let moves = self.order(&mut cards, number);
+        skipped.sort_unstable();
         Hand {
             cards: cards.into_iter().map(|(_, card)| card).collect(),
+            skipped,
             next_change: steps.into_iter().filter(|step| *step > at).min(),
             number: Some(number),
             moves,

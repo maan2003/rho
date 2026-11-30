@@ -48,16 +48,22 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     }
     let DeskRows {
         wait_count,
+        skipped,
         waiting,
         overflow,
     } = kept.borrow().clone().unwrap_or_default();
+    // What a skip holds out of the rows, said quietly beside them.
+    let count = match skipped {
+        0 => format!("{wait_count} wait"),
+        skipped => format!("{wait_count} wait · {skipped} skipped"),
+    };
     let frame = desk.frame;
     rsx! {
         style { {CSS} }
         div { class: "desk",
             div { class: "heading",
                 span { class: "title", "desk" }
-                span { class: "count", "{wait_count} wait" }
+                span { class: "count", "{count}" }
             }
             div { class: "sheet",
                 div { class: "table",

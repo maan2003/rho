@@ -581,6 +581,13 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
             said.snoozed = facts.snooze().is_some_and(|snooze| now < snooze.until);
         }
     }
+    // Whether a skip holds a place out is the deal's to say: it holds
+    // only while the place still says what was skipped.
+    if let Some(Dealt(hand)) = frame.published::<Dealt>() {
+        for address in &hand.peek().skipped {
+            said.entry(address.clone()).or_default().skipped = true;
+        }
+    }
     // A host away matters only to a place it says is at work, so it is
     // asked of those only while a host is away.
     let away_hosts: Vec<HostView> = frame

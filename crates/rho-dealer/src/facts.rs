@@ -207,6 +207,37 @@ pub enum Fact {
     Unbookmarked {
         node: Address,
     },
+    /// Passed over, having seen this far: a done that lasts a while. The
+    /// node is out of the deal while what it would show is still `seen`,
+    /// for as long as [`Facts::skip`] says, and back after; anything newer
+    /// in it brings it back at once. It reads nothing: done still says how
+    /// far the user read. Later still than `Unbookmarked`: entries decode
+    /// by variant order, so a new fact is only ever added last.
+    Skip {
+        node: Address,
+        seen: Seen,
+        dwell: Dwell,
+    },
+}
+
+/// How long the user had the card in view before they skipped it
+/// ([`crate::curve::READ_DWELL`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Dwell {
+    /// A glance: they skipped it at once.
+    Glanced,
+    /// Long enough to read it.
+    Read,
+}
+
+impl Dwell {
+    /// The dwell a card in view for `shown` comes to.
+    pub fn of(shown: std::time::Duration) -> Self {
+        match shown < crate::curve::READ_DWELL {
+            true => Self::Glanced,
+            false => Self::Read,
+        }
+    }
 }
 
 impl Fact {
@@ -223,7 +254,8 @@ impl Fact {
             | Self::About { node, .. }
             | Self::Read { node, .. }
             | Self::Bookmarked { node, .. }
-            | Self::Unbookmarked { node } => Some(node.clone()),
+            | Self::Unbookmarked { node }
+            | Self::Skip { node, .. } => Some(node.clone()),
             Self::Wrote { note, .. } | Self::Deleted { note } => Some(Address::note(*note)),
             Self::Deadline { .. }
             | Self::Named { .. }
@@ -265,6 +297,14 @@ pub enum Seen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snooze {
     pub set: Zoned,
+    pub until: Timestamp,
+}
+
+/// A skip that holds or held: through what the node showed, and until
+/// when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub seen: Seen,
     pub until: Timestamp,
 }
 
@@ -349,6 +389,47 @@ impl<'a> Facts<'a> {
             })
     }
 
+    /// The last skip, unless done or a mute since took it back, and how
+    /// long it holds: [`GLANCE_SKIP`] after a glance, and after reading,
+    /// each step of [`READ_SKIPS`] for every earlier skip after reading
+    /// of the same words, up to the last step. It may be over already,
+    /// and holds only while the node still shows `seen`.
+    ///
+    /// [`GLANCE_SKIP`]: crate::curve::GLANCE_SKIP
+    /// [`READ_SKIPS`]: crate::curve::READ_SKIPS
+    pub fn skip(self) -> Option<Skipped> {
+        use crate::curve::{GLANCE_SKIP, READ_SKIPS};
+        let entries = self.since_cleared();
+        let (at, entry, seen, dwell) =
+            entries
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(at, entry)| match &entry.fact {
+                    Fact::Skip { seen, dwell, .. } => Some((at, entry, *seen, *dwell)),
+                    _ => None,
+                })?;
+        let hold = match dwell {
+            Dwell::Glanced => GLANCE_SKIP,
+            Dwell::Read => {
+                let before = entries[..at]
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            &entry.fact,
+                            Fact::Skip { seen: earlier, dwell: Dwell::Read, .. } if *earlier == seen
+                        )
+                    })
+                    .count();
+                READ_SKIPS[before.min(READ_SKIPS.len() - 1)]
+            }
+        };
+        Some(Skipped {
+            seen,
+            until: entry.at.timestamp() + hold,
+        })
+    }
+
     /// How many times the user has snoozed the node, ever.
     pub fn snoozes(self) -> usize {
         self.0
@@ -394,6 +475,137 @@ mod tests {
         let back = Entry::decode(&said.encode()).unwrap();
         assert_eq!(back, said);
         assert_eq!(back.at.time_zone().iana_name(), Some("Europe/Berlin"));
+    }
+
+    /// Entries this build's ancestor wrote, before skips were facts, read
+    /// back as they were said: adding `Skip` moved no variant.
+    #[test]
+    fn entries_written_before_skips_still_read() {
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+                .collect()
+        };
+        let node = Address::new("thread", "clock");
+        let written = [
+            (
+                "b7ff604180bd98689160b801c21001010101010101010101010101010101ffde69df649df06843d58500d2496b0084100e984575726f70652f4265726c696effb71d28f72bb2c1eabaff26a6d6bcec7a7805ff4a4645fcf2912773977468726561643a636c6f636b0000",
+                Fact::Unbookmarked { node: node.clone() },
+            ),
+            (
+                "b7ff604180bd98689160b801c21001010101010101010101010101010101ffde69df649df06843d58500d2496b0084100e984575726f70652f4265726c696effb71d28f72bb2c1eabaff04c71e9de358dfe9ff4a4645fcf2912773977468726561643a636c6f636bffda69db9a1b3f4382bbff5b761f3b4f532def012a0000",
+                Fact::Settled {
+                    node: node.clone(),
+                    seen: Seen::Topic(42),
+                },
+            ),
+            (
+                "b7ff604180bd98689160b801c21001010101010101010101010101010101ffde69df649df06843d58500d2496b0084100e984575726f70652f4265726c696effb71d28f72bb2c1eabaff480de13cf6725b44ff903a2c8f064051f6b7ffde69df649df06843d18500d2496b00ff604180bd98689160b801c21002020202020202020202020202020202000000",
+                Fact::Retract {
+                    of: EntryId {
+                        at: Timestamp::from_second(1_800_000_000).unwrap(),
+                        device: Device([2; 16]),
+                    },
+                },
+            ),
+        ];
+        for (bytes, fact) in written {
+            let entry = Entry::decode(&hex(bytes)).expect("an old entry reads");
+            assert_eq!(entry.fact, fact);
+            assert_eq!(entry.device, Device([1; 16]));
+            assert_eq!(entry.at, at(0));
+            assert_eq!(entry.encode(), hex(bytes), "and writes the same bytes");
+        }
+    }
+
+    #[test]
+    fn a_skip_reads_back_as_it_was_said() {
+        for dwell in [Dwell::Glanced, Dwell::Read] {
+            let said = entry(
+                3,
+                Fact::Skip {
+                    node: Address::new("thread", "clock"),
+                    seen: Seen::Topic(42),
+                    dwell,
+                },
+            );
+            assert_eq!(Entry::decode(&said.encode()), Some(said));
+        }
+    }
+
+    fn skip(minute: i64, seen: u64, dwell: Dwell) -> Entry {
+        entry(
+            minute,
+            Fact::Skip {
+                node: agent(),
+                seen: Seen::Topic(seen),
+                dwell,
+            },
+        )
+    }
+
+    /// A card in view under three seconds was glanced at; from three on,
+    /// read.
+    #[test]
+    fn three_seconds_in_view_is_reading() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(Dwell::of(ms(0)), Dwell::Glanced);
+        assert_eq!(Dwell::of(ms(2_999)), Dwell::Glanced);
+        assert_eq!(Dwell::of(ms(3_000)), Dwell::Read);
+        assert_eq!(Dwell::of(ms(60_000)), Dwell::Read);
+    }
+
+    /// Skips after reading the same words climb 20, 40, 60 and 120
+    /// minutes and stay at 120; a glance holds five minutes and climbs
+    /// nothing; other words, or done between, start again.
+    #[test]
+    fn a_skip_holds_by_how_often_the_same_words_were_read_and_skipped() {
+        let hold = |entries: &[Entry]| {
+            let skip = Facts(entries).skip().unwrap();
+            skip.until
+                .duration_since(entries.last().unwrap().at.timestamp())
+                .as_mins()
+        };
+        let mut entries = Vec::new();
+        for (minute, expected) in [(0, 20), (30, 40), (80, 60), (150, 120), (300, 120)] {
+            entries.push(skip(minute, 7, Dwell::Read));
+            assert_eq!(hold(&entries), expected, "after {} skips", entries.len());
+        }
+        entries.push(skip(500, 7, Dwell::Glanced));
+        assert_eq!(hold(&entries), 5);
+        assert_eq!(Facts(&entries).skip().unwrap().seen, Seen::Topic(7));
+
+        let other_words = [skip(0, 7, Dwell::Read), skip(30, 9, Dwell::Read)];
+        assert_eq!(hold(&other_words), 20);
+        let glance_between = [
+            skip(0, 7, Dwell::Read),
+            skip(30, 7, Dwell::Glanced),
+            skip(40, 7, Dwell::Read),
+        ];
+        assert_eq!(hold(&glance_between), 40);
+        let done_between = [
+            skip(0, 7, Dwell::Read),
+            entry(
+                30,
+                Fact::Settled {
+                    node: agent(),
+                    seen: Seen::Topic(7),
+                },
+            ),
+            skip(40, 7, Dwell::Read),
+        ];
+        assert_eq!(hold(&done_between), 20);
+        assert_eq!(
+            Facts(&done_between[..2]).skip(),
+            None,
+            "done takes the skip back"
+        );
+        assert_eq!(
+            Facts(&other_words).seen_topic(),
+            None,
+            "a skip reads nothing"
+        );
     }
 
     #[test]

@@ -7,12 +7,13 @@ from are in `src/curve.rs`.
 
 The deal ranks every card by priority, highest first. Pinging mail and
 stops wait until answered, rising half a unit an hour from a head start,
-so the longest wait comes to the top and none starves. A thread the user
-wrote in within the hour gains a bonus that fades over it, so the answer
-to their active work deals first. The same priority lights the lamp and
-rings the chime. Skips go to the back. The user answers waiting mail with
-a reply or verdict; either reads the whole thread through the newest mail
-in view.
+so the longest wait comes to the top and none starves. A live card, in a
+thread the user wrote in within the hour or a reminder within the hour
+it came due, deals ahead of every other, the newest first, and only a
+live card chimes as it arrives: `space-j` after a chime deals what
+chimed. A skip is a done that lasts a while. The user answers waiting
+mail with a reply or verdict; either reads the whole thread through the
+newest mail in view.
 
 ## Threads
 
@@ -34,7 +35,7 @@ A card is titled by the thread's subject and the project's address.
 | A4 | An agent's message at a root, or its words to another agent | nothing, and it hides nothing |
 | A5 | Several unseen pings | one card, waiting from the oldest |
 | A6 | Seen | nothing until newer pinging mail |
-| A7 | The user wrote in the thread within the hour before the ping | a bonus worth three hours of waiting, fading over the hour: it deals ahead of mail that waited less, and chimes at once |
+| A7 | The user wrote in the thread within the hour | live for that hour: it deals ahead of every card that is not, newest answer first, and chimes as each answer arrives; after the hour it waits like any other |
 | A8 | An older device said done through a message before the ping | the ping still deals |
 | A15 | Done | the thread is read through its newest mail in view: every ping in it goes, and only a newer ping or edit deals it again; undo brings the card back as it was |
 | A16 | A reply, logged or still queued on this device | the thread is read through the newest mail in view when it was sent; mail after that deals |
@@ -42,7 +43,8 @@ A card is titled by the thread's subject and the project's address.
 | A11 | An agent made by another agent | deals only by its messages to the user, like any other |
 | A12 | Its agents' runtimes running, waiting, idle, stopped on an error, or retrying | changes nothing: the runtime is not mail |
 | A13 | The thread muted | nothing |
-| A14 | A stop mailed by the system bot | one card, with the stop’s reason; stays until answered or recovered |
+| A14 | A stop mailed by the system bot: the work failed, or its agent was lost | one card, with the stop’s reason; stays until answered or recovered |
+| A17 | Its agent cannot reach its model, or its Claude account’s allowance is empty | no stop in the thread and no card for it: `stuck` is said quietly; an empty allowance is one `needs you` card for every thread it holds up, opening the usage chart |
 
 ## Snoozes
 
@@ -51,9 +53,24 @@ A card is titled by the thread's subject and the project's address.
 | Z1 | Snoozed | nothing until it ends |
 | Z2 | Snooze ends, the node still wants the user | its own card, its wait counting from the snooze's end |
 | Z3 | Snooze ends, the node wants nothing | nothing |
-| Z4 | Snoozed, then the user wrote in the thread | the snooze holds, but a reply within 1h of the user's message comes through |
+| Z4 | Snoozed, then the user wrote in the thread and an answer came | the snooze holds until it ends: an explicit snooze is firm |
 | Z6 | Snoozed again and again | every snooze is kept; not ranked on yet |
 | T6 | Done or muted | takes back the snooze |
+
+## Skips
+
+A skip is `space-j` passing over the card in view: a fact in the
+ledger, synced sealed like every verdict, that holds the card out of the
+deal and the Desk's rows while it still shows what was skipped. The hand
+names what it holds out, and the Desk counts it.
+
+| # | History and facts | Card |
+|---|---|---|
+| S1 | Skipped after reading it (three seconds or more in view) | nothing for 20 minutes; skipped again with the same words, 40, then 60, then 120 at most; then back, waiting as before |
+| S2 | Skipped after a glance | nothing for 5 minutes; climbs no step of S1 |
+| S3 | A newer message or edit while skipped | back at once; a skip of the new words starts S1 again |
+| S4 | The skip undone | back at once, and S1 forgets it |
+| S5 | Done after skips | settled; a skip of later words starts S1 again |
 
 ## What older builds wrote
 
@@ -79,14 +96,14 @@ the dealer makes of a source shaped like it.
 | N2 | An old deadline | as T3: nothing |
 | N3 | Done or deleted | nothing |
 | N4 | A reminder: the note snoozed | nothing until it is due, then one card, `due`, waiting from then (Z1, Z2); snoozed again it waits for the new time; done takes it back for good |
+| N5 | A reminder come due | live for the hour after it came due (A7) |
 
 ## Every history
 
 | # | Rule |
 |---|---|
 | X1 | One card per node |
-| X6 | Cards not skipped deal highest priority first, equal ones by address |
-| X2 | A skip sends the card behind every card not skipped, for 30 minutes, in memory only; skipped cards come round longest-skipped first, so each is dealt once before any repeats. The node's source moving voids the skip. Every deal takes the top card at that moment |
-| X3 | The hand changes by itself only at `next_change`: a snooze ending, a skip running out. A card's words say its age as of the clock of the view that shows them (`Card::label_at`), so an age moving on is no change to the hand |
+| X6 | Live cards deal first, the newest first; the rest highest priority first; equal ones by address |
+| X3 | The hand changes by itself only at `next_change`: a snooze ending, a skip running out, a card's live hour ending. A card's words say its age as of the clock of the view that shows them (`Card::label_at`), so an age moving on is no change to the hand |
 | X4 | "In 1h" is an hour on any clock; "tomorrow" starts at the user's own midnight |
 | X5 | Ranking with a warm cache is ranking from scratch |

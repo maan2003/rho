@@ -49,7 +49,9 @@ pub enum Notice {
     Cancelled,
     /// The runtime could not launch; another reply can retry it.
     StartupFailed(StartupFailure),
-    /// The provider completed a response after a stuck retry streak.
+    /// The provider completed a response after a stuck retry streak. Older
+    /// runtimes logged it to settle the streak's stop mail; a stuck agent
+    /// posts none now, and nothing logs or reads it.
     Recovered(rho_agent_types::UnixMs),
 }
 

@@ -1134,64 +1134,6 @@ async fn a_rewind_takes_back_only_the_current_words_its_turn_wrote() {
 }
 
 #[tokio::test]
-async fn recovery_settles_only_its_stuck_streak_in_place() {
-    let (_dir, db) = db().await;
-    let mut write = db.write().await;
-    let at = UnixMs(300_000);
-    let root = write
-        .post(at, None, said(Address::User, "Atlas"), None)
-        .unwrap();
-    let thread = write
-        .post(at, Some(root), said(Address::User, "Clocks"), None)
-        .unwrap();
-    let (a, b) = (agent(1), agent(2));
-    let sender = |agent, since| Address::System {
-        agent,
-        stop: rho_agent_types::Stop::Stuck,
-        since,
-    };
-    let (first, second) = (UnixMs(10), UnixMs(20));
-    let old = write
-        .post_stop(at, thread, sender(a, first), "blocked first".into())
-        .unwrap()
-        .unwrap();
-    let new = write
-        .post_stop(at, thread, sender(a, second), "blocked again".into())
-        .unwrap()
-        .unwrap();
-    let other = write
-        .post_stop(at, thread, sender(b, first), "blocked too".into())
-        .unwrap()
-        .unwrap();
-    assert!(
-        write
-            .post_stop(at, thread, sender(a, first), "again".into())
-            .unwrap()
-            .is_none()
-    );
-    write.recover_stuck(UnixMs(305_000), a, first);
-    write.recover_stuck(UnixMs(306_000), a, first);
-    write.commit();
-
-    let read = db.read();
-    let carried_on = read.message(old).unwrap();
-    assert_eq!(
-        carried_on.text(),
-        "The model answered again. Work carried on."
-    );
-    assert!(!carried_on.pings_user());
-    assert_eq!(
-        carried_on.version().1,
-        UnixMs(305_000),
-        "recovery is idempotent"
-    );
-    for unaffected in [new, other] {
-        assert_eq!(read.message(unaffected).unwrap().pings_user(), true);
-    }
-    assert_eq!(read.thread_messages(Some(thread), 12).len(), 3);
-}
-
-#[tokio::test]
 async fn a_stop_is_logged_once_per_agent_per_stop_and_is_not_in_the_inbox() {
     let (_dir, db) = db().await;
     let mut write = db.write().await;

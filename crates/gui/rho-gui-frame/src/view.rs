@@ -11,7 +11,7 @@ use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
 use crate::pairing::UNPAIRED;
-use crate::{Address, Answer, DESK, FocusNote, Lamp, Mode, Shape, Takes};
+use crate::{Address, Answer, FocusNote, Mode, ModelStuck, Shape, Takes};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
 pub const CSS: &str = include_str!("frame.css");
@@ -80,6 +80,9 @@ pub fn FrameView() -> Element {
             });
             let unpaired = frame.attention().read().pairing() != Pairing::Paired;
             let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
+            let stuck = frame
+                .published::<ModelStuck>()
+                .is_some_and(|stuck| (stuck.0)());
             rsx! {
                 if let Some(focus) = focus {
                     span { class: "frame-quiet", "{focus}" }
@@ -87,16 +90,15 @@ pub fn FrameView() -> Element {
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
+                if stuck {
+                    span { class: "frame-quiet", "model stuck" }
+                }
                 if unpaired {
                     span { class: "frame-quiet", "{UNPAIRED}" }
                 }
             }
         }
     };
-    // The desk lights the lamp while a card waits elsewhere; on the desk
-    // the card is in view already.
-    let lit = frame.here().is_none_or(|here| here.kind() != DESK)
-        && frame.published::<Lamp>().is_some_and(|lamp| (lamp.0)());
     let css = use_hook(|| frame.css());
     // A screen set in its own face, such as a terminal's, sets the window
     // in it while it is in view: the status bar and the prompt here, the
@@ -126,9 +128,6 @@ pub fn FrameView() -> Element {
             }
             div { class: "frame-status", style: face.clone(),
                 {status}
-                if lit {
-                    span { class: "frame-lamp", "●" }
-                }
                 Recording {}
                 span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
             }
@@ -508,6 +507,8 @@ mod tests {
     thread_local! {
         /// The hand the window deals from.
         static HAND: std::cell::Cell<Option<Signal<rho_dealer::Hand>>> = const { std::cell::Cell::new(None) };
+        /// Whether a model is out of reach, as the chat system says.
+        static STUCK: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
         /// How often `Blank` was asked what it finds.
         static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The pieces `Blank` has left to hand on, and has handed on.
@@ -769,6 +770,9 @@ mod tests {
                     let hand = Signal::new(rho_dealer::Hand::default());
                     HAND.set(Some(hand));
                     frame.publish(crate::Dealt(hand));
+                    let stuck = Signal::new(false);
+                    STUCK.set(Some(stuck));
+                    frame.publish(crate::ModelStuck(Memo::new(move || *stuck.read())));
                     Rc::new(Blank)
                 }],
                 hosts: Vec::new(),
@@ -1154,6 +1158,62 @@ mod tests {
             assert_eq!(super::choice(&line, "zzz", 0, 0), (None, None));
             assert_eq!(super::choice(&line, "zzz", 4, 0), (None, None));
         }
+    }
+
+    /// A model out of reach is said in the status bar, quietly, and the
+    /// notice goes when it answers again; an echo has the room while it
+    /// lasts.
+    #[test]
+    fn a_stuck_model_is_a_quiet_notice_in_the_status_bar() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let mut stuck = STUCK.get().expect("the chat system publishes it");
+        // Each status word and its class.
+        let said = |doc: &mut DioxusDocument| -> Vec<(String, String)> {
+            doc.poll(None);
+            let inner = doc.inner();
+            inner
+                .query_selector_all(".frame-status > span")
+                .unwrap()
+                .into_iter()
+                .map(|id| {
+                    let node = inner.get_node(id).unwrap();
+                    let class = node
+                        .attr(blitz_dom::local_name!("class"))
+                        .unwrap_or_default();
+                    (node.text_content(), class.to_owned())
+                })
+                .collect()
+        };
+        let notice = ("model stuck".to_owned(), "frame-quiet".to_owned());
+        assert!(!said(&mut doc).contains(&notice), "every model answers");
+        doc.vdom.in_runtime(|| stuck.set(true));
+        let with = said(&mut doc);
+        assert_eq!(
+            with.iter().filter(|said| **said == notice).count(),
+            1,
+            "{with:?}"
+        );
+        doc.vdom.in_runtime(|| stuck.set(false));
+        assert!(!said(&mut doc).contains(&notice), "it answers again");
+        doc.vdom.in_runtime(|| stuck.set(true));
+        doc.vdom
+            .in_scope(ScopeId::APP, || frame.echo("done: Flaky clock"));
+        let echoed = said(&mut doc);
+        assert!(
+            echoed.contains(&("done: Flaky clock".to_owned(), "frame-echo".to_owned()))
+                && !echoed.contains(&notice),
+            "an echo has the room while it lasts: {echoed:?}"
+        );
     }
 
     /// `show messages` lists what the echo line said, newest first, a line
@@ -1863,9 +1923,10 @@ mod tests {
     /// before that deals it then.
     /// `muted:` and `snoozed:` find the places the marks say the user
     /// muted and snoozed, as the marks are when `Places` opens: a snooze
-    /// that is over, or a mute taken back, finds nothing.
+    /// that is over, or a mute taken back, finds nothing. `skipped:`
+    /// finds what the hand says a skip holds out of the deal now.
     #[test]
-    fn places_finds_what_the_user_muted_and_snoozed() {
+    fn places_finds_what_the_user_muted_snoozed_and_skipped() {
         use rho_dealer::facts::{Device, Entry, Fact};
         let runtime = runtime();
         let _entered = runtime.enter();
@@ -1943,6 +2004,19 @@ mod tests {
         );
         assert!(found(&mut dom, "muted:").is_empty());
         assert_eq!(found(&mut dom, "snoozed:"), ["Bare room"]);
+        let mut hand = HAND.get().expect("the hand is published");
+        dom.in_runtime(|| {
+            hand.set(rho_dealer::Hand {
+                skipped: vec![bare.clone()],
+                ..Default::default()
+            })
+        });
+        assert_eq!(found(&mut dom, "skipped:"), ["Bare room"]);
+        dom.in_runtime(|| hand.set(rho_dealer::Hand::default()));
+        assert!(
+            found(&mut dom, "skipped:").is_empty(),
+            "a skip the deal no longer holds finds nothing"
+        );
     }
 
     #[test]

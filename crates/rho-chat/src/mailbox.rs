@@ -703,6 +703,12 @@ impl Mailbox {
         self.hosts.get(&host).and_then(|slot| slot.endpoint)
     }
 
+    /// Whether an agent on any host cannot reach its model: the status
+    /// bar says so, and no thread deals for it.
+    pub fn model_stuck(&self) -> bool {
+        self.logs.values().any(HostChat::model_stuck)
+    }
+
     /// Every host whose log is held, with what the user calls it: the
     /// name it is attached under, or its identity once detached.
     pub fn hosts(&self) -> Vec<(EndpointId, String)> {
@@ -931,10 +937,11 @@ impl Mailbox {
     }
 
     /// Every thread on every host that wants the user, as a claim each
-    /// (`cards::claims`). A reply still in the outbox settles its thread
-    /// as a logged one does. A thread whose mail, marks, replies and
-    /// project did not move since the last call gives the same claim, so
-    /// a call makes and the desk weighs only what moved.
+    /// (`cards::claims`), and each Claude account whose empty allowance
+    /// holds agents up (`cards::allowance_claims`). A reply still in the outbox
+    /// settles its thread as a logged one does. A thread whose mail, marks,
+    /// replies and project did not move since the last call gives the same
+    /// claim, so a call makes and the desk weighs only what moved.
     pub fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
         let hosts = self.hosts();
         let names = self.project_names();
@@ -952,6 +959,15 @@ impl Mailbox {
             .filter_map(|(endpoint, _)| claimed.hosts.get(endpoint))
             .flat_map(|kept| kept.threads.values().cloned())
             .collect();
+        claims.extend(
+            hosts
+                .iter()
+                .filter_map(|(endpoint, name)| {
+                    Some(cards::allowance_claims(self.chat(*endpoint)?, name))
+                })
+                .flatten()
+                .map(Arc::new),
+        );
         claims.extend(self.refused_idea_claims().into_iter().map(Arc::new));
         claims
     }
@@ -2174,6 +2190,7 @@ mod tests {
                 None,
                 mailbox.outbox.settlements(*endpoint),
             ));
+            claims.extend(cards::allowance_claims(chat, name));
         }
         claims.extend(mailbox.refused_idea_claims());
         claims

@@ -180,20 +180,35 @@ pub enum ChatEvent {
 }
 
 /// What a thread's agents are doing beside its messages, for as long as it
-/// is true. It is never logged: the messages are the history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
+/// is true. It is never logged: the messages are the history. A cause
+/// outside the work, such as a model out of reach, is said here and not as
+/// a message (`agents.system-cause stops stay out of thread messages`).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub enum ThreadWork {
     /// An agent works in the thread now.
     Working,
     /// The user stopped the thread's agent, and none works in it now.
     StoppedByYou,
+    /// The thread's agent has retried its model for [`crate::STUCK_AFTER`]
+    /// or longer.
+    Stuck,
+    /// The thread's agent failed because the Claude account it ran on has
+    /// no allowance left, and waits for the user to switch the account.
+    AllowanceEmpty {
+        /// The account's name, as in `claude/<account>`.
+        account: String,
+        /// When the agent's turn failed, on its host's clock.
+        since: UnixMs,
+    },
 }
 
 impl ThreadWork {
-    pub fn words(self) -> &'static str {
+    pub fn words(&self) -> &'static str {
         match self {
             Self::Working => "working",
             Self::StoppedByYou => "stopped by you",
+            Self::Stuck => "stuck",
+            Self::AllowanceEmpty { .. } => "allowance empty",
         }
     }
 }
@@ -345,12 +360,28 @@ impl Message {
 
     /// Whether it waits for the user as a card: the project's message in a
     /// thread, until it is taken back, recovered or deleted. A root names a
-    /// project and is never dealt.
+    /// project and is never dealt, and neither is a stop older hosts posted
+    /// for a model out of reach ([`Self::system_cause_stop`]).
     pub fn pings_user(&self) -> bool {
         self.voice == Voice::Message
             && self.from_project()
             && self.parent.is_some()
             && matches!(self.revision, Revision::Original | Revision::Edited { .. })
+            && !self.system_cause_stop()
+    }
+
+    /// A stop mail hosts posted for a model out of reach before the
+    /// thread's work said it ([`ThreadWork::Stuck`]). Hosts post none now,
+    /// and no longer recover one when the model answers: what their logs
+    /// hold still reads, and no longer deals.
+    fn system_cause_stop(&self) -> bool {
+        matches!(
+            self.from,
+            Address::System {
+                stop: Stop::Stuck,
+                ..
+            }
+        )
     }
 
     /// The first post starts the clock; `version()` may change independently.
@@ -476,6 +507,19 @@ mod tests {
             (posted(3, Some(2), a, Voice::Message), true),
             (posted(3, Some(2), stop, Voice::Message), true),
             (
+                posted(
+                    3,
+                    Some(2),
+                    Address::System {
+                        agent: agent(1),
+                        stop: crate::Stop::Lost,
+                        since: UnixMs(1),
+                    },
+                    Voice::Message,
+                ),
+                true,
+            ),
+            (
                 posted(3, Some(2), Address::StartFailed, Voice::Message),
                 true,
             ),
@@ -486,6 +530,40 @@ mod tests {
         ] {
             let message = Message::from_record(&record).unwrap();
             assert_eq!(message.pings_user(), pings, "{record:?}");
+        }
+    }
+
+    /// Older hosts posted a stop for a model out of reach; it stays
+    /// readable but no longer deals. A work failure, a lost agent and an
+    /// agent's own words still do.
+    #[test]
+    fn a_stop_older_hosts_posted_for_a_model_out_of_reach_does_not_ping() {
+        let system = |stop| Address::System {
+            agent: agent(1),
+            stop,
+            since: UnixMs(1),
+        };
+        let said = |from, text: &str| {
+            let mut message =
+                Message::from_record(&posted(3, Some(2), from, Voice::Message)).unwrap();
+            message.content = vec![ContentPart::Text { text: text.into() }];
+            message
+        };
+        for (from, text, pings) in [
+            (
+                system(crate::Stop::Stuck),
+                "stuck · can't reach its model: connection refused ×14",
+                false,
+            ),
+            (
+                system(crate::Stop::Failed),
+                "failed · cargo exited 101",
+                true,
+            ),
+            (system(crate::Stop::Lost), "lost · worker exited", true),
+            (Address::Agent(agent(1)), "stuck on the flaky test", true),
+        ] {
+            assert_eq!(said(from, text).pings_user(), pings, "{text}");
         }
     }
 

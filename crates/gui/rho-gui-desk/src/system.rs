@@ -11,9 +11,8 @@
 //! ([`Ranking`]), which reads again only the claims and marks that moved.
 //! A pull passes over the card in view and opens the top of the rest, as
 //! the last hand deals with what was put aside since ([`deal::dealing`]):
-//! a key never waits for a rank. A verdict
-//! is a fact in the ledger; `space u` takes the last one back by
-//! retracting it, and takes a skip back by forgetting it.
+//! a key never waits for a rank. A verdict, and a skip, is a fact in the
+//! ledger; `space u` takes the last one back by retracting it.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,21 +27,21 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agents_client::charts::UsageChart;
-use rho_dealer::facts::Seen;
-use rho_dealer::focus::DealerFocus;
+use rho_dealer::facts::{Dwell, Seen};
+use rho_dealer::focus::{self as dealer_focus, DealerFocus};
 use rho_dealer::rank::{CardKind, Hand};
 use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Saids, Snapshot, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Lamp, Project,
+    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Project,
     ScreenProps, System, Target, Via,
 };
-use rho_ledger::attention::{Attention, Said, Takeback, Taken, Verdict, Write};
+use rho_ledger::attention::{Attention, Said, Takeback, Verdict, Write};
 
 use crate::chart::{self, Answers};
 use crate::claimed::Claimed;
-use crate::deal::{self, Aside, Pull, Put};
+use crate::deal::{self, Aside, Pull};
 use crate::desk::DeskScreen;
 use crate::ranker::{Ask, Ranking};
 use crate::spell::{DONE, MUTE, OPEN_USAGE, SNOOZE_THREAD, UNDO, UNMUTE, UNSNOOZE_THREAD};
@@ -68,15 +67,13 @@ pub(crate) struct Desk {
     pub(crate) hand: Signal<Hand>,
     /// What the hosts answered for the charts.
     pub(crate) answers: Signal<Answers>,
-    /// Whether the lamp is lit: a card waits elsewhere, past the lamp's
-    /// line ([`Desk::hear`]).
-    pub(crate) lamp: Signal<bool>,
-    /// Sounds the chime, once for each card that crosses its line.
+    /// Sounds the chime, once for each live card that arrives
+    /// ([`Desk::hear`]).
     chime: fn(),
     /// Hears each rank of [`Desk::rank`], for the performance report.
     ranked: fn(Ranked),
-    /// What the deal, the lamp and the chime answer to, as this device
-    /// keeps it ([`crate::focus`]).
+    /// What the deal and the chime answer to, as this device keeps it
+    /// ([`crate::focus`]).
     pub(crate) focus: Signal<DealerFocus>,
     /// What the status bar says of the focus while it holds, as of the
     /// last rank: a quiet's minutes count down.
@@ -103,7 +100,7 @@ pub struct Ranked {
     pub claimed: Duration,
     /// Ranking every claim, on the rank's thread.
     pub ranked: Duration,
-    /// Hearing the hand for the lamp and the chime, on the window's thread.
+    /// Hearing the hand for the chime, on the window's thread.
     pub heard: Duration,
 }
 
@@ -122,16 +119,15 @@ pub enum Woke {
 }
 
 /// Makes the desk system at the window's root; `chime` is what sounds
-/// when a card crosses the chime's line, which the binary picks for the
-/// device, and `ranked` hears each rank. `marks` is a copy of the ledger's
-/// marks as it opened, which the rank reads whole on its own thread.
+/// when a live card arrives, which the binary picks for the device, and
+/// `ranked` hears each rank. `marks` is a copy of the ledger's marks as it
+/// opened, which the rank reads whole on its own thread.
 pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked), marks: Arc<Snapshot>) -> Rc<dyn System> {
     let (woke, moved) = futures::channel::mpsc::unbounded();
     let desk = Desk {
         frame,
         hand: Signal::new(Hand::default()),
         answers: Signal::new(Answers::default()),
-        lamp: Signal::new(false),
         chime,
         ranked,
         focus: Signal::new(crate::focus::load(&frame.db())),
@@ -142,10 +138,18 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked), marks: Arc<Snapshot>)
     };
     provide_context(desk);
     frame.publish(Dealt(desk.hand));
-    frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
     spawn(desk.rank(woke, moved, marks));
     Rc::new(DeskSystem { desk })
+}
+
+/// What the echo line says of a skip of the card `called` that holds
+/// until `until`: `skipped (20m): Flaky clock test`.
+fn skipped_words(called: &str, until: Option<Timestamp>, now: Timestamp) -> String {
+    match until {
+        Some(until) => format!("skipped ({}): {called}", dealer_focus::left(now, until)),
+        None => format!("skipped: {called}"),
+    }
 }
 
 /// How long a wake at `now` waits to rank: at once after a rest, and in a
@@ -203,7 +207,6 @@ impl Desk {
                 let ask = Ask {
                     claims,
                     saids,
-                    skips: attention.skips.clone(),
                     now: Zoned::now(),
                 };
                 (ask, at, claimed)
@@ -220,7 +223,7 @@ impl Desk {
             aside.write().retain(|put| put.asked >= this);
             // The rank's reads are kept: these are read as well.
             let (rings, focus_changes, ahead) = watch.run_in(|| {
-                let rings = self.hear(&mut signals, &ranked, &now);
+                let rings = self.hear(&mut signals, &ranked, now.timestamp());
                 // Read here, so a new focus ranks afresh.
                 let focus = self.focus.read().clone();
                 let note = self.focus_note(now.timestamp());
@@ -315,42 +318,36 @@ impl Desk {
         claimed.write().refresh(self.frame)
     }
 
-    /// Puts the card at `address` aside, as `put`, until a hand asked for
-    /// after it lands.
-    fn put_aside(self, address: &Address, put: Put) {
+    /// Puts the card at `address` aside, until a hand asked for after it
+    /// lands.
+    fn put_aside(self, address: &Address) {
         let asked = *self.asked.peek();
         let mut aside = self.aside;
         aside.write().push(Aside {
             address: address.clone(),
-            put,
             asked,
         });
     }
 
-    /// Hears `hand` for the lamp and the chime, and says whether the chime
-    /// rings. A card signals only where it cannot already be read: never
-    /// on the desk, which shows the whole hand, nor the card in view, nor
-    /// one an away host's cache holds, which is only what the host last
-    /// said. The chime hears each card as if the window had not slept
-    /// ([`Card::awake_priority`]), so a night asleep does not ring the
-    /// moment the window wakes.
-    fn hear(self, signals: &mut Signals, hand: &Hand, now: &Zoned) -> bool {
+    /// Hears `hand` for the chime, and says whether it rings: for a live
+    /// card that arrived where it cannot already be read. Never on the
+    /// desk, which shows the whole hand, nor for the card in view, nor in
+    /// a quiet or for a card the focus leaves out, nor for one an away
+    /// host's cache holds, which is only what the host last said.
+    fn hear(self, signals: &mut Signals, hand: &Hand, now: Timestamp) -> bool {
         let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
         let in_view = self.in_view();
         let away = self.away_hosts();
-        let heard = signals.hear(hand, |card| {
-            !on_desk
-                && Some(card.address()) != in_view.as_ref()
-                && self.admits(card.address(), now.timestamp())
-                && !self
-                    .host_of(card.address())
-                    .is_some_and(|host| away.contains(&host))
-        });
-        let mut lamp = self.lamp;
-        if *lamp.peek() != heard.lamp {
-            lamp.set(heard.lamp);
-        }
-        heard.crossed.is_some()
+        signals
+            .hear(hand, |card| {
+                !on_desk
+                    && Some(card.address()) != in_view.as_ref()
+                    && self.admits(card.address(), now)
+                    && !self
+                        .host_of(card.address())
+                        .is_some_and(|host| away.contains(&host))
+            })
+            .is_some()
     }
 
     /// Waits `wait` on the runtime's clock: the window's thread is outside
@@ -403,9 +400,25 @@ impl Desk {
             .cloned()
     }
 
-    /// The card in view, while it waits.
-    fn waiting_here(&self) -> Option<Card> {
-        self.card(&self.in_view()?)
+    /// What done on `address` reads through, while it waits: its card's,
+    /// or, while a skip holds it out, what was skipped, which it still
+    /// says.
+    fn waiting(&self, address: &Address) -> Option<Seen> {
+        if let Some(card) = self.card(address) {
+            return Some(card.seen());
+        }
+        if !self.hand.peek().skipped.contains(address) {
+            return None;
+        }
+        let attention = self.frame.attention();
+        let skip = attention.peek().marks.get(address).facts().skip();
+        skip.map(|skip| skip.seen)
+    }
+
+    /// The card in view, while it waits or a skip holds it out.
+    fn waiting_here(&self) -> Option<Address> {
+        self.in_view()
+            .filter(|address| self.waiting(address).is_some())
     }
 
     fn snoozed(&self, address: &Address) -> bool {
@@ -515,26 +528,12 @@ impl Desk {
                 self.called(card.address())
             )),
             Pull::Deal { next, skip } => {
-                let skipped = skip.map(|card| {
-                    let mut attention = self.frame.attention();
-                    attention.write().skips.skip(
-                        card.address().clone(),
-                        card.cursor().to_owned(),
-                        Timestamp::now(),
-                    );
-                    attention.write().said.push(Said {
-                        verb: "skip".to_owned(),
-                        address: card.address().clone(),
-                        taken: Taken::Skip,
-                    });
-                    self.put_aside(card.address(), Put::Skipped);
-                    self.called(card.address())
-                });
+                let skipped = skip.map(|card| self.skip(&card));
                 match next {
                     Some(card) => {
                         self.frame.open(card.address().clone());
-                        if let Some(called) = skipped {
-                            self.frame.echo(format!("skipped: {called}"));
+                        if let Some(skipped) = skipped {
+                            self.frame.echo(skipped);
                         }
                     }
                     None => {
@@ -546,27 +545,48 @@ impl Desk {
         }
     }
 
+    /// Skips `card`, in view: a done through what it says, for as long as
+    /// how long the user had it in view, and how often they skipped the
+    /// same words, says ([`rho_dealer::facts::Facts::skip`]). Says what
+    /// the echo line says of it: `skipped (20m): Flaky clock test`.
+    fn skip(self, card: &Card) -> String {
+        let address = card.address();
+        let dwell = Dwell::of(self.frame.in_view_for());
+        let fact = Attention::fact(address, &Verdict::Skip(dwell), card.seen());
+        let takeback = self.frame.say(vec![Write::Fact(fact)]);
+        let called = self.called(address);
+        let until = {
+            let attention = self.frame.attention();
+            let skip = attention.peek().marks.get(address).facts().skip();
+            skip.map(|skip| skip.until)
+        };
+        let mut attention = self.frame.attention();
+        attention
+            .write()
+            .said
+            .push(Said::facts("skip", address.clone(), takeback));
+        self.put_aside(address);
+        skipped_words(&called, until, Timestamp::now())
+    }
+
     /// A verdict on `address`, said in `verb`'s words. When the card was
     /// the screen in view, the next card opens; anywhere else the user
     /// stays where they are.
     fn verdict(self, address: &Address, verdict: Verdict, verb: String) {
-        let waited = self.card(address);
+        let waited = self.waiting(address);
         let called = self.called(address);
-        let seen = waited.as_ref().map_or(Seen::Whole, |card| card.seen());
-        let fact = Attention::fact(address, &verdict, seen);
+        let fact = Attention::fact(address, &verdict, waited.unwrap_or(Seen::Whole));
         let takeback = self.frame.say(vec![Write::Fact(fact)]);
         let mut attention = self.frame.attention();
-        let mut attention = attention.write();
-        attention.skips.clear(address);
         attention
+            .write()
             .said
             .push(Said::facts(verb.clone(), address.clone(), takeback));
-        drop(attention);
         let said = format!("{verb}: {called}");
         if matches!(verdict, Verdict::Unmute) || waited.is_none() {
             return self.frame.echo(said);
         }
-        self.put_aside(address, Put::Answered);
+        self.put_aside(address);
         self.put_away(address, said);
     }
 
@@ -597,13 +617,16 @@ impl Desk {
     }
 
     fn done(self) {
-        let Some(card) = self.waiting_here() else {
+        let Some(address) = self.waiting_here() else {
             return self.frame.echo("done: not waiting here");
         };
-        if matches!(card.kind(), CardKind::Approve(_)) {
+        if self
+            .card(&address)
+            .is_some_and(|card| matches!(card.kind(), CardKind::Approve(_)))
+        {
             return self.frame.echo(format!("done: {PUSH_WAITS}"));
         }
-        self.verdict(card.address(), Verdict::Done, "done".to_owned());
+        self.verdict(&address, Verdict::Done, "done".to_owned());
     }
 
     fn mute(self) {
@@ -632,10 +655,10 @@ impl Desk {
     }
 
     /// The thread a `snooze thread` lands on: the thread in view, while it
-    /// waits or sleeps.
+    /// waits, is skipped, or sleeps.
     fn snoozable(&self) -> Option<Address> {
         self.thread_here()
-            .filter(|thread| self.card(thread).is_some() || self.snoozed(thread))
+            .filter(|thread| self.waiting(thread).is_some() || self.snoozed(thread))
     }
 
     /// `snooze thread` for as long as `typed` says, or `clear`; with
@@ -695,11 +718,8 @@ impl Desk {
         else {
             return self.frame.echo("nothing to undo");
         };
-        if let Taken::Facts(takeback) = taken {
-            self.frame
-                .say(takeback.into_iter().map(Takeback::write).collect());
-        }
-        attention.write().skips.clear(&address);
+        self.frame
+            .say(taken.into_iter().map(Takeback::write).collect());
         let mut aside = self.aside;
         aside.write().retain(|put| put.address != address);
         let called = self.called(&address);
@@ -714,7 +734,7 @@ impl Desk {
             Some(address) => Target::Here(self.called(&address)),
             None => Target::Shown(none.to_owned()),
         };
-        let waiting = self.waiting_here().map(|card| card.address().clone());
+        let waiting = self.waiting_here();
         let thread = self.thread_here();
         let snoozable = self.snoozable();
         let snoozed = thread.clone().filter(|thread| self.snoozed(thread));
@@ -824,6 +844,21 @@ impl System for DeskSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The echo says how long the skip holds, in the words every age is
+    /// said in.
+    #[test]
+    fn a_skip_says_how_long_it_holds() {
+        let now: Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+        let at = |mins| Some(now + SignedDuration::from_mins(mins));
+        assert_eq!(
+            skipped_words("Flaky clock test", at(20), now),
+            "skipped (20m): Flaky clock test"
+        );
+        assert_eq!(skipped_words("a", at(5), now), "skipped (5m): a");
+        assert_eq!(skipped_words("a", at(120), now), "skipped (2.0h): a");
+        assert_eq!(skipped_words("a", None, now), "skipped: a");
+    }
 
     /// The first wake after a rest ranks at once, even soon after the
     /// window's first rank; a wake in a run waits out the rest of the

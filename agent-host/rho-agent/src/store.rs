@@ -437,13 +437,6 @@ impl StoreWrite for WriteTxn {
                         }
                     }
                 }
-                if let Event::Notice {
-                    notice: Notice::Recovered(since),
-                    ..
-                } = record.event
-                {
-                    self.recover_stuck(record.at, agent, since);
-                }
                 agent_head.fold(pos, &record.event);
                 self.open_table(AGENT_HEADS)
                     .insert(agent, SenValue::borrowed(&agent_head));

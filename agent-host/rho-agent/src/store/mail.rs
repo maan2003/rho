@@ -903,8 +903,6 @@ pub trait MailWrite {
         mail: MessageId,
         version: Option<ChatSeq>,
     );
-    /// Settle a stuck streak's durable stop when the model answered again.
-    fn recover_stuck(&mut self, at: UnixMs, author: AgentId, since: UnixMs);
 
     /// Change an agent's own words, except a message the user answered.
     /// The voice stays as it was posted.
@@ -1529,32 +1527,6 @@ impl MailWrite for WriteTxn {
             message: mail,
             version,
             author,
-        };
-        let seq = append(self, at, event.clone());
-        self.index_mail_event(seq, &event);
-    }
-
-    fn recover_stuck(&mut self, at: UnixMs, author: AgentId, since: UnixMs) {
-        let sender = Address::System {
-            agent: author,
-            stop: rho_agent_types::Stop::Stuck,
-            since,
-        };
-        let id = self.open_table(MAIL_LOG).iter().rev().find_map(|(key, row)| {
-            matches!(row.value().into_owned().event, ChatEvent::Posted { from, .. } if from == sender)
-                .then(|| MessageId(ChatSeq(key.value())))
-        });
-        let Some(mail) = id.and_then(|id| current_message(self, id)) else {
-            return;
-        };
-        if !mail.pings_user() || has_user_reply(self, &mail) {
-            return;
-        }
-        let event = ChatEvent::Recovered {
-            message: mail.id,
-            content: vec![ContentPart::Text {
-                text: "The model answered again. Work carried on.".into(),
-            }],
         };
         let seq = append(self, at, event.clone());
         self.index_mail_event(seq, &event);

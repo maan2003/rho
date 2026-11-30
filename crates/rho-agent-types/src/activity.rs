@@ -50,7 +50,9 @@ pub const STUCK_AFTER: Duration = Duration::from_secs(3 * 60);
 )]
 pub enum Stop {
     Failed,
-    /// Retrying for [`STUCK_AFTER`] or longer.
+    /// Retrying for [`STUCK_AFTER`] or longer. A cause outside the work:
+    /// its thread's work says it ([`crate::ThreadWork::Stuck`]), and no
+    /// stop mail is posted for it.
     Stuck,
     Lost,
 }

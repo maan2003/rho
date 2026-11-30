@@ -1,5 +1,5 @@
-//! Dealer focus (`deal.Card.set dealer focus`): what the deal, the lamp
-//! and the chime answer to for a while. Desk is one global glance and
+//! Dealer focus (`deal.Card.set dealer focus`): what the deal and the
+//! chime answer to for a while. Desk is one global glance and
 //! never narrows; only what deals and what signals does.
 //!
 //! The focus is a device's, kept with where the user was, since it says
@@ -11,7 +11,7 @@ use senax_encoder::{Decode, Encode};
 
 use crate::Address;
 
-/// What the deal, the lamp and the chime answer to.
+/// What the deal and the chime answer to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub enum DealerFocus {
     /// Every card deals and signals.
@@ -33,7 +33,7 @@ impl DealerFocus {
     }
 
     /// Whether the card at `card`, in `project`, deals on `space-j` and
-    /// may light the lamp or ring the chime. A project focus lets the
+    /// may ring the chime. A project focus lets the
     /// user's own due notes through, which belong to no project; a quiet
     /// holds everything until it ends.
     pub fn admits(&self, card: &Address, project: Option<&Address>, now: Timestamp) -> bool {

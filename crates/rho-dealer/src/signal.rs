@@ -1,294 +1,172 @@
-//! The lamp and the chime: what says, away from the desk, that a card
-//! waits. The lamp is lit while the card that presses
-//! most, of those that may signal, is past the lamp's line; the chime
-//! rings once for a card that crosses the chime's line.
+//! The chime: what says, away from the desk, that a live card came. A
+//! card is live while the user is in its conversation, or just after a
+//! reminder came due ([`crate::curve::LIVE_WINDOW`]); live cards deal
+//! first, the newest first, so the chime rings once for each new arrival
+//! and `space-j` then deals what chimed. Waiting that is not live never
+//! rings: a backlog grows quietly behind the deal.
 
-use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use crate::curve::{CHIME_THRESHOLD, LAMP_THRESHOLD};
+use jiff::Timestamp;
+
+use crate::Address;
 use crate::rank::{Card, Hand};
-use crate::{Address, Claim};
 
-/// The cards above the chime's line as last heard, so a crossing rings
-/// once.
+/// The live arrivals as last heard, so each rings once.
 #[derive(Debug, Default)]
 pub struct Signals {
-    /// Each card above the line by the claim that names it, in the order
-    /// of where the claims are in memory; `None` before the first hearing,
-    /// which rings for nothing. Held, no other claim can be where one of
-    /// these is, so the place is the claim.
-    above_chime: Option<Vec<Arc<Claim>>>,
-}
-
-/// What one hearing of the hand comes to.
-#[derive(Debug)]
-pub struct Heard<'a> {
-    /// Whether the lamp is lit: a card that may signal is past its line.
-    pub lamp: bool,
-    /// The card, of those that may signal, that crossed the chime's line
-    /// since the last hearing; the one that presses most, when several did.
-    pub crossed: Option<&'a Card>,
+    /// Each live card by its address and its newest arrival; `None`
+    /// before the first hearing, which rings for nothing.
+    live: Option<HashSet<(Address, Timestamp)>>,
 }
 
 impl Signals {
-    /// Hears `hand`: the chime's line is read on each card's
-    /// [`Card::awake_priority`]. `signals` says which cards may signal at
-    /// all, such as none on the desk, nor the card in view. A card that
-    /// crosses the line while it may not signal is still heard crossing,
-    /// so it rings no later.
-    pub fn hear<'a>(&mut self, hand: &'a Hand, signals: impl Fn(&Card) -> bool) -> Heard<'a> {
-        // A hand holds thousands, mostly above the line hearing after
-        // hearing and named by the claim they were last time. Those are
-        // told by where their claims are, without reading the claims; only
-        // a card whose claim is new is asked whether its address was above.
-        let mut above: Vec<&Card> = hand
-            .cards
-            .iter()
-            .filter(|card| card.awake_priority >= CHIME_THRESHOLD)
+    /// Hears `hand`, and says which card the chime rings for: the first in
+    /// deal order of the live cards that arrived since the last hearing
+    /// and may signal. `signals` says which may at all, such as none on
+    /// the desk, nor the card in view. A card that arrives while it may
+    /// not signal is still heard arriving, so it rings no later.
+    pub fn hear<'a>(
+        &mut self,
+        hand: &'a Hand,
+        signals: impl Fn(&Card) -> bool,
+    ) -> Option<&'a Card> {
+        // Live cards deal first: the rest of a hand of thousands is not
+        // read.
+        let live = hand.cards.iter().take_while(|card| card.live);
+        let now: HashSet<(Address, Timestamp)> = live
+            .clone()
+            .map(|card| (card.address().clone(), card.latest()))
             .collect();
-        above.sort_unstable_by_key(|card| Arc::as_ptr(card.named()));
-        let first = self.above_chime.is_none();
-        let before = self.above_chime.take().unwrap_or_default();
-        // The claims still above move over as they are: in a hand of
-        // thousands, a hearing where nothing crossed counts no references.
-        let mut kept = Vec::with_capacity(above.len());
-        let mut named_anew: Vec<&Card> = Vec::new();
-        let mut gone = HashSet::new();
-        let (mut now, mut then) = (above.iter().peekable(), before.into_iter().peekable());
-        loop {
-            match (now.peek(), then.peek()) {
-                (Some(card), Some(claim)) => {
-                    match Arc::as_ptr(card.named()).cmp(&Arc::as_ptr(claim)) {
-                        Ordering::Equal => {
-                            now.next();
-                            kept.extend(then.next());
-                        }
-                        Ordering::Less => named_anew.extend(now.next()),
-                        Ordering::Greater => {
-                            gone.extend(then.next().map(|claim| claim.address.clone()));
-                        }
-                    }
-                }
-                (Some(_), None) => named_anew.extend(now.next()),
-                (None, Some(_)) => gone.extend(then.next().map(|claim| claim.address.clone())),
-                (None, None) => break,
-            }
-        }
-        let risen: HashSet<&Address> = named_anew
-            .iter()
-            .map(|card| card.address())
-            .filter(|address| !gone.contains(*address))
-            .collect();
-        if !named_anew.is_empty() {
-            kept.extend(named_anew.iter().map(|card| Arc::clone(card.named())));
-            kept.sort_unstable_by_key(Arc::as_ptr);
-        }
-        self.above_chime = Some(kept);
-        let crossed = if first || risen.is_empty() {
-            None
-        } else {
-            hand.cards
-                .iter()
-                .filter(|card| risen.contains(card.address()))
-                .filter(|card| signals(card))
-                .max_by(|a, b| a.priority.total_cmp(&b.priority))
-        };
-        Heard {
-            lamp: hand
-                .cards
-                .iter()
-                .filter(|card| card.priority >= LAMP_THRESHOLD)
-                .any(signals),
-            crossed,
-        }
+        let before = self.live.replace(now)?;
+        live.filter(|card| !before.contains(&(card.address().clone(), card.latest())))
+            .find(|card| signals(card))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use jiff::SignedDuration;
+
     use super::*;
     use crate::Claim;
     use crate::curve::Curve;
     use crate::rank::CardKind;
 
-    fn card(key: &str, priority: f64) -> Card {
-        let now = jiff::Timestamp::UNIX_EPOCH;
+    fn at(minute: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + SignedDuration::from_mins(minute)
+    }
+
+    /// A card for thread `key` whose newest came at `minute`, live or not.
+    fn card(key: &str, minute: i64, live: bool) -> Card {
         let mut claim = Claim::new(
             Address::new("thread", key),
             Curve::Waiting {
                 head_start: 1.0,
-                since: now,
+                since: at(0),
             },
             CardKind::Waits,
             "",
         );
         claim.title = key.to_owned();
-        Card::new(std::sync::Arc::new(claim), priority, now)
+        claim.latest = at(minute);
+        let mut card = Card::new(Arc::new(claim), 1.0, at(minute));
+        card.live = live;
+        card
     }
 
     fn hand(cards: Vec<Card>) -> Hand {
-        Hand {
-            cards,
-            next_change: None,
-            ..Default::default()
-        }
+        Hand::of(cards, None)
     }
 
     fn everywhere(_: &Card) -> bool {
         true
     }
 
-    /// The first hearing only learns what is above the line: a window that
-    /// opens on old waiting rings nothing.
+    fn rings(signals: &mut Signals, cards: Vec<Card>) -> Option<String> {
+        let hand = hand(cards);
+        signals
+            .hear(&hand, everywhere)
+            .map(|card| card.title().to_owned())
+    }
+
+    /// The first hearing only learns what is live: a window that opens on
+    /// live cards rings nothing.
     #[test]
     fn the_first_hearing_rings_nothing() {
         let mut signals = Signals::default();
-        let hand = hand(vec![card("a", CHIME_THRESHOLD + 1.0)]);
-        let heard = signals.hear(&hand, everywhere);
-        assert!(heard.crossed.is_none());
-        assert!(heard.lamp);
+        assert_eq!(rings(&mut signals, vec![card("a", 1, true)]), None);
     }
 
-    /// A card rings once, when it crosses; heard again above the line it
-    /// rings no more.
+    /// A live card rings as it arrives, once; a newer message in it is a
+    /// new arrival and rings again.
     #[test]
-    fn a_card_rings_once_as_it_crosses() {
+    fn each_live_arrival_rings_once() {
         let mut signals = Signals::default();
-        let before = hand(vec![card("a", CHIME_THRESHOLD - 0.1)]);
-        signals.hear(&before, everywhere);
-        let after = hand(vec![card("a", CHIME_THRESHOLD + 0.1)]);
-        let heard = signals.hear(&after, everywhere);
-        assert_eq!(heard.crossed.map(|card| card.title()), Some("a"));
-        let heard = signals.hear(&after, everywhere);
-        assert!(heard.crossed.is_none());
-    }
-
-    /// A card that crossed where it could not signal, such as in view, is
-    /// heard crossing all the same and rings no later.
-    #[test]
-    fn a_crossing_in_view_never_rings() {
-        let mut signals = Signals::default();
-        let before = hand(vec![card("a", CHIME_THRESHOLD - 0.1)]);
-        signals.hear(&before, everywhere);
-        let after = hand(vec![card("a", CHIME_THRESHOLD + 0.1)]);
-        let heard = signals.hear(&after, |_| false);
-        assert!(heard.crossed.is_none());
-        assert!(!heard.lamp, "nothing may signal, so nothing lights");
-        let heard = signals.hear(&after, everywhere);
-        assert!(heard.crossed.is_none());
-        assert!(heard.lamp);
-    }
-
-    /// The chime's line is read on the cards as if the window had not
-    /// slept: a card that pressed past it only by the night's sleep does
-    /// not ring, while the lamp reads the hand as it is.
-    #[test]
-    fn the_chime_reads_the_hand_awake() {
-        let mut signals = Signals::default();
-        let before = hand(vec![card("a", 0.0)]);
-        signals.hear(&before, everywhere);
-        let mut slept = card("a", CHIME_THRESHOLD + 2.0);
-        slept.awake_priority = LAMP_THRESHOLD;
-        let after = hand(vec![slept]);
-        let heard = signals.hear(&after, everywhere);
-        assert!(heard.crossed.is_none());
-        assert!(heard.lamp);
-    }
-
-    /// Of two cards crossing at once the one that presses most rings; the
-    /// lamp stays dark below its line.
-    #[test]
-    fn the_card_that_presses_most_rings() {
-        let mut signals = Signals::default();
-        let quiet = hand(vec![card("a", 0.0), card("b", 0.0)]);
-        let heard = signals.hear(&quiet, everywhere);
-        assert!(!heard.lamp);
-        let loud = hand(vec![
-            card("a", CHIME_THRESHOLD + 0.5),
-            card("b", CHIME_THRESHOLD + 0.9),
-        ]);
-        let heard = signals.hear(&loud, everywhere);
-        assert_eq!(heard.crossed.map(|card| card.title()), Some("b"));
-    }
-
-    /// A card that fell back below the line, or left the hand, rings again
-    /// when it next crosses, while one that stayed above rings no more.
-    #[test]
-    fn a_card_that_fell_back_rings_again_as_it_crosses_again() {
-        let mut signals = Signals::default();
-        let above = |key| card(key, CHIME_THRESHOLD + 0.1);
-        let below = |key| card(key, CHIME_THRESHOLD - 0.1);
-        let crossed = |signals: &mut Signals, cards: Vec<Card>| {
-            let hand = hand(cards);
-            let heard = signals.hear(&hand, everywhere);
-            heard.crossed.map(|card| card.title().to_owned())
-        };
+        rings(&mut signals, vec![]);
         assert_eq!(
-            crossed(&mut signals, vec![above("a"), above("b"), above("c")]),
-            None
+            rings(&mut signals, vec![card("a", 1, true)]).as_deref(),
+            Some("a")
         );
-        assert_eq!(crossed(&mut signals, vec![above("a"), below("b")]), None);
+        assert_eq!(rings(&mut signals, vec![card("a", 1, true)]), None);
         assert_eq!(
-            crossed(&mut signals, vec![above("a"), above("b"), above("c")]).as_deref(),
-            Some("c")
-        );
-        assert_eq!(
-            crossed(&mut signals, vec![above("a"), above("b"), above("c")]),
-            None
-        );
-        assert_eq!(
-            crossed(&mut signals, vec![above("a"), below("b"), above("c")]),
-            None
-        );
-        assert_eq!(
-            crossed(&mut signals, vec![above("a"), above("b"), above("c")]).as_deref(),
-            Some("b")
+            rings(&mut signals, vec![card("a", 2, true)]).as_deref(),
+            Some("a")
         );
     }
 
-    proptest::proptest! {
-        /// A card rings as it crosses, as if every address above the line
-        /// were kept by its text: whether its claim is the one it was
-        /// heard by or a new one, and whatever claim now lies where a
-        /// dropped one was.
-        #[test]
-        fn a_crossing_is_heard_by_address_whatever_claim_names_it(
-            hearings in proptest::collection::vec(
-                proptest::collection::btree_map(0usize..6, (proptest::bool::ANY, proptest::bool::ANY), 0..6),
-                1..12,
-            ),
-        ) {
-            let now = jiff::Timestamp::UNIX_EPOCH;
-            let mut signals = Signals::default();
-            let mut named: std::collections::HashMap<usize, std::sync::Arc<Claim>> = Default::default();
-            let mut was_above: Option<std::collections::BTreeSet<usize>> = None;
-            for hearing in hearings {
-                let mut cards = Vec::new();
-                let mut above = std::collections::BTreeSet::new();
-                for (&key, &(is_above, same_claim)) in &hearing {
-                    let claim = match named.get(&key) {
-                        Some(claim) if same_claim => claim.clone(),
-                        _ => card(&key.to_string(), 0.0).named().clone(),
-                    };
-                    let priority = if is_above {
-                        above.insert(key);
-                        CHIME_THRESHOLD + 0.1 + key as f64 / 100.0
-                    } else {
-                        CHIME_THRESHOLD - 0.1
-                    };
-                    cards.push(Card::new(claim, priority, now));
-                }
-                // Only this hearing's claims are held here, so a dropped one's
-                // place may be a new claim's.
-                named = cards.iter().map(|card| (card.title().parse().unwrap(), card.named().clone())).collect();
-                let hand = hand(cards);
-                let heard = signals.hear(&hand, everywhere);
-                let rings = was_above.as_ref().and_then(|before| above.difference(before).max().copied());
-                proptest::prop_assert_eq!(heard.crossed.map(|card| card.title().parse::<usize>().unwrap()), rings);
-                was_above = Some(above);
-            }
-        }
+    /// Waiting that is not live never rings, however long it waits: there
+    /// is no cold chime.
+    #[test]
+    fn a_card_that_is_not_live_never_rings() {
+        let mut signals = Signals::default();
+        rings(&mut signals, vec![]);
+        assert_eq!(rings(&mut signals, vec![card("old", 1, false)]), None);
+        assert_eq!(rings(&mut signals, vec![card("old", 1, false)]), None);
+    }
+
+    /// A card that arrived where it could not signal, such as in view, is
+    /// heard arriving all the same and rings no later.
+    #[test]
+    fn an_arrival_in_view_never_rings() {
+        let mut signals = Signals::default();
+        rings(&mut signals, vec![]);
+        let hand = hand(vec![card("a", 1, true)]);
+        assert!(signals.hear(&hand, |_| false).is_none());
+        assert!(signals.hear(&hand, everywhere).is_none());
+    }
+
+    /// Of two arrivals the one that deals first rings, so `space-j` after
+    /// the chime deals what rang; one that may not signal gives way to the
+    /// next.
+    #[test]
+    fn the_arrival_that_deals_first_rings() {
+        let mut signals = Signals::default();
+        rings(&mut signals, vec![]);
+        let hand = hand(vec![card("b", 3, true), card("a", 2, true)]);
+        assert_eq!(signals.hear(&hand, everywhere).map(Card::title), Some("b"),);
+        let mut signals = Signals::default();
+        rings(&mut signals, vec![]);
+        assert_eq!(
+            signals
+                .hear(&hand, |card| card.title() != "b")
+                .map(Card::title),
+            Some("a"),
+        );
+    }
+
+    /// A card that stopped being live, or left the hand, rings again when
+    /// it next arrives live.
+    #[test]
+    fn a_card_that_comes_back_live_rings_again() {
+        let mut signals = Signals::default();
+        rings(&mut signals, vec![card("a", 1, true)]);
+        assert_eq!(rings(&mut signals, vec![]), None);
+        assert_eq!(
+            rings(&mut signals, vec![card("a", 1, true)]).as_deref(),
+            Some("a")
+        );
     }
 }

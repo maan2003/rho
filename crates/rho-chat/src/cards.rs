@@ -9,7 +9,7 @@ use std::ops::Bound;
 
 use jiff::Timestamp;
 use rho_agent_types::{
-    Address as Party, AgentId, ChatSeq, EndpointId, Message, MessageId, MessageVersion,
+    Address as Party, AgentId, ChatSeq, EndpointId, Message, MessageId, MessageVersion, UnixMs,
 };
 use rho_dealer::curve::{self, Curve};
 use rho_dealer::facts::{Facts, Seen};
@@ -103,6 +103,46 @@ pub fn claims(
         claims.push(claim);
     }
     claims
+}
+
+/// A card for each Claude account on the host whose allowance ran empty,
+/// while its agents wait for the user to switch the account: one, not a
+/// stop in each of their threads (`agents.system-cause stops stay out of
+/// thread messages`), saying how many threads wait, as
+/// `claude/work allowance empty · 14 threads wait`. It opens the usage
+/// chart, where the user reads the allowance and switches the account, so
+/// every host's and account's claim is one card there.
+pub fn allowance_claims(chat: &HostChat, host_name: &str) -> Vec<Claim> {
+    let mut accounts: BTreeMap<String, (usize, rho_agent_types::UnixMs)> = BTreeMap::new();
+    for (_, work) in chat.works() {
+        if let rho_agent_types::ThreadWork::AllowanceEmpty { account, since } = work {
+            let (threads, first) = accounts.entry(account).or_insert((0, since));
+            *threads += 1;
+            *first = (*first).min(since);
+        }
+    }
+    accounts
+        .into_iter()
+        .map(|(account, (threads, since))| {
+            let curve = Curve::Waiting {
+                head_start: curve::AGENT_BLOCKED_HEAD_START,
+                since: unix(since.0),
+            };
+            let mut claim = Claim::new(
+                rho_agents_client::charts::UsageChart::FIRST.address(),
+                curve,
+                CardKind::Stop("needs you"),
+                format!("claude/{account}/{}", since.0),
+            );
+            let wait = match threads {
+                1 => "1 thread waits".to_owned(),
+                threads => format!("{threads} threads wait"),
+            };
+            claim.title = format!("claude/{account} allowance empty · {wait}");
+            claim.context = host_name.to_owned();
+            claim
+        })
+        .collect()
 }
 
 /// Every thread that can hold a card ([`is_head`]), found without
@@ -207,35 +247,22 @@ pub(crate) fn thread_claim(
         Party::StartFailed => CardKind::Stop("failed"),
         _ => CardKind::Waits,
     };
-    let since = unix(
-        match oldest.from {
-            Party::System {
-                stop: rho_agent_types::Stop::Stuck,
-                since,
-                ..
-            } => since,
-            _ => waiting_since(oldest).1,
-        }
-        .0,
-    );
+    let since = unix(waiting_since(oldest).1.0);
     let curve = Curve::Waiting {
         head_start: curve::AGENT_BLOCKED_HEAD_START,
         since,
     };
     // The cursor locates the oldest unread mail and notices new pings,
     // not edits of a ping the user hasn't settled yet.
-    let cursor = format!("{}/{}", oldest.id.0.0, newest.0);
+    let cursor = format!("{}/{}", oldest.id.0.0, newest.0.0);
     let mut claim = Claim::new(address, curve, reason, cursor);
+    // A live card deals and chimes by its newest unread mail.
+    claim.latest = unix(newest.1.0).max(since);
     // Done or a reply reads the thread through its newest mail in
     // view, so every ping in it now is settled at once.
     claim.seen = Seen::Topic(mail.newest_version().expect("the thread has unread mail").0);
     claim.title = chat.name(thread).unwrap_or_default();
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
-    if let Some(spoke) = claim.spoke
-        && since.duration_since(spoke) <= curve::REPLY_BREAKTHROUGH
-    {
-        claim.breaks_snooze_set_by = Some(spoke);
-    }
     Some(claim)
 }
 
@@ -332,7 +359,7 @@ impl<'a> ThreadMail<'a> {
     /// has, without reading the rest: when nothing but how far the thread
     /// is read says what is, every ping posted after that is unread, and
     /// one posted before is only when it shows a later version.
-    fn unseen_ends(&self, seen: &SeenMail) -> Option<(&'a Message, ChatSeq)> {
+    fn unseen_ends(&self, seen: &SeenMail) -> Option<(&'a Message, (ChatSeq, UnixMs))> {
         if !seen.exact.is_empty() {
             return ends(&self.unseen(seen), seen);
         }
@@ -365,16 +392,16 @@ impl<'a> ThreadMail<'a> {
             .iter()
             .copied()
             .min_by_key(|mail| seen.waiting_since(mail).0)?;
-        let newest = unseen.iter().map(|mail| seen.waiting_since(mail).0).max()?;
+        let newest = unseen.iter().map(|mail| seen.waiting_since(mail)).max()?;
         Some((oldest, newest))
     }
 }
 
-/// The first of `unseen`, oldest waiting first, and how long the newest
-/// has waited.
-fn ends<'a>(unseen: &[&'a Message], seen: &SeenMail) -> Option<(&'a Message, ChatSeq)> {
+/// The first of `unseen`, oldest waiting first, and where and since when
+/// the newest has waited.
+fn ends<'a>(unseen: &[&'a Message], seen: &SeenMail) -> Option<(&'a Message, (ChatSeq, UnixMs))> {
     let oldest = *unseen.first()?;
-    let newest = unseen.iter().map(|mail| seen.waiting_since(mail).0).max()?;
+    let newest = unseen.iter().map(|mail| seen.waiting_since(mail)).max()?;
     Some((oldest, newest))
 }
 
@@ -461,13 +488,13 @@ mod tests {
 
     use jiff::{SignedDuration, Zoned};
     use rho_agent_types::{
-        AgentIdDomain, ChatEvent, ChatRecord, ContentPart, ProjectConfig, ProjectId, Stop, UnixMs,
-        Voice,
+        AgentIdDomain, ChatEvent, ChatRecord, ContentPart, ProjectConfig, ProjectId, Stop,
+        ThreadWork, UnixMs, Voice,
     };
     use rho_dealer::curve::*;
-    use rho_dealer::facts::{Device, Entry, EntryId, Fact};
+    use rho_dealer::facts::{Device, Dwell, Entry, EntryId, Fact};
     use rho_dealer::rank::{Card, Hand, Sources};
-    use rho_dealer::{Address, Skips, Until, rank};
+    use rho_dealer::{Address, Until, rank};
 
     use super::*;
 
@@ -479,7 +506,6 @@ mod tests {
         /// The one agent each thread was started with.
         agents: HashMap<MessageId, AgentId>,
         marks: Marks,
-        skips: Skips,
         now: Zoned,
         /// The logs of the window's other hosts, which only name projects.
         others: Vec<HostChat>,
@@ -500,7 +526,6 @@ mod tests {
             made: 0,
             agents: HashMap::new(),
             marks: Marks::default(),
-            skips: Skips::default(),
             others: Vec::new(),
             now: "2026-11-23T09:00:00Z"
                 .parse::<Timestamp>()
@@ -715,6 +740,22 @@ mod tests {
             });
         }
 
+        /// `space-j` over the thread's card as the hand holds it.
+        fn skip(&mut self, thread: MessageId, dwell: Dwell) -> EntryId {
+            let address = self.address(thread);
+            let card = self
+                .deal()
+                .cards
+                .into_iter()
+                .find(|card| *card.address() == address)
+                .expect("only a card is skipped");
+            self.tell(Fact::Skip {
+                node: address,
+                seen: card.seen(),
+                dwell,
+            })
+        }
+
         fn mute(&mut self, thread: MessageId) {
             self.tell(Fact::Mute {
                 node: self.address(thread),
@@ -750,14 +791,13 @@ mod tests {
             };
             let claims: Vec<_> = claims(&host, &self.marks, None, local_answers)
                 .into_iter()
+                .chain(allowance_claims(&self.chat, "lab"))
                 .map(std::sync::Arc::new)
                 .collect();
             rank(
                 &Sources {
                     claims: &claims,
                     saids: &rho_dealer::Saids::of(&self.marks),
-                    skips: &self.skips,
-                    awake: &rho_dealer::awake::Awake::default(),
                 },
                 &self.now,
             )
@@ -1037,10 +1077,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [new_ask, old_result, new_result, old_ask, stop].map(|thread| w.address(thread)),
         );
-        // Half a unit an hour, and the full bonus for words just written.
+        // Half a unit an hour; the thread just written in is live, which
+        // is its place in the deal, not a bonus.
         let waited = |mins: f64| AGENT_BLOCKED_HEAD_START + 0.5 * mins / 60.0;
+        assert!(hand.cards[0].live);
+        assert!(hand.cards[1..].iter().all(|card| !card.live));
         for (thread, priority) in [
-            (new_ask, AGENT_BLOCKED_HEAD_START + AGENT_RECENCY_BONUS),
+            (new_ask, AGENT_BLOCKED_HEAD_START),
             (old_result, waited(47.0)),
             (stop, waited(12.0)),
         ] {
@@ -1148,14 +1191,15 @@ mod tests {
         let a = w.agent("a");
         let b = w.agent("b");
         let ask = w.asks(a);
-        let stop = w.stop(b, Stop::Stuck);
+        // Hosts no longer recover a stop; an older one's log can.
+        let stop = w.stop(b, Stop::Lost);
         assert_eq!(w.deal().cards.len(), 2);
         w.record(ChatEvent::TakenBack {
             message: ask,
             version: ask.0,
             author: w.agents[&a],
         });
-        assert_eq!(w.hand(), "rho › b · stuck · now");
+        assert_eq!(w.hand(), "rho › b · lost · now");
         w.record(ChatEvent::Recovered {
             message: stop,
             content: vec![ContentPart::Text {
@@ -1165,6 +1209,95 @@ mod tests {
         assert_eq!(w.hand(), "");
         assert!(!w.chat.message(ask).unwrap().text().is_empty());
         assert_eq!(w.chat.message(stop).unwrap().text(), "Work carried on.");
+    }
+
+    /// An empty Claude allowance holding up fourteen threads is one card:
+    /// it opens the usage chart and names the account and how many
+    /// threads wait, while a failure of the work's own in another thread
+    /// still deals its own. Two accounts out are two claims on the one
+    /// chart, so still one card, and it goes once no agent waits on one.
+    #[test]
+    fn an_empty_allowance_is_one_card_for_every_thread_it_holds_up() {
+        let mut w = world();
+        let failing = w.agent("failing");
+        let held: Vec<MessageId> = (0..14).map(|n| w.agent(&format!("held {n}"))).collect();
+        let since = UnixMs(w.ms());
+        w.pass(mins(5));
+        w.stop(failing, Stop::Failed);
+        let waits = |account: &str| ThreadWork::AllowanceEmpty {
+            account: account.into(),
+            since,
+        };
+        w.chat
+            .set_work(held.iter().map(|thread| (*thread, waits("work"))).collect());
+        let chart = rho_agents_client::charts::UsageChart::FIRST.address();
+        let hand = w.deal();
+        let [allowance] = hand
+            .cards
+            .iter()
+            .filter(|card| *card.address() == chart)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{}", w.hand())
+        };
+        assert_eq!(allowance.kind(), CardKind::Stop("needs you"));
+        assert_eq!(
+            allowance.heading(),
+            "lab › claude/work allowance empty · 14 threads wait"
+        );
+        assert_eq!(allowance.label(), "needs you · 5m");
+        let failed: Vec<_> = hand
+            .cards
+            .iter()
+            .filter(|card| *card.address() != chart)
+            .map(|card| (card.address().clone(), card.kind()))
+            .collect();
+        assert_eq!(failed, [(w.address(failing), CardKind::Stop("failed"))]);
+
+        let mut work: Vec<_> = held[..13]
+            .iter()
+            .map(|thread| (*thread, waits("work")))
+            .collect();
+        work.push((held[13], waits("home")));
+        w.chat.set_work(work);
+        let titles: Vec<_> = allowance_claims(&w.chat, "lab")
+            .into_iter()
+            .map(|claim| (claim.address.clone(), claim.title))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                (
+                    chart.clone(),
+                    "claude/home allowance empty · 1 thread waits".to_owned()
+                ),
+                (
+                    chart.clone(),
+                    "claude/work allowance empty · 13 threads wait".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(w.deal().cards.len(), 2, "{}", w.hand());
+
+        w.chat.set_work(vec![
+            (held[0], ThreadWork::Working),
+            (held[1], ThreadWork::Stuck),
+        ]);
+        assert_eq!(w.hand(), "rho › failing · failed · now");
+    }
+
+    /// A stop older hosts posted for a model out of reach still reads in
+    /// its thread but deals no card; the thread's work says it now. A
+    /// lost agent's stop still deals.
+    #[test]
+    fn a_stop_older_hosts_posted_for_a_model_out_of_reach_deals_no_card() {
+        let mut w = world();
+        let stuck = w.agent("stuck");
+        let lost = w.agent("lost");
+        let old = w.stop(stuck, Stop::Stuck);
+        w.stop(lost, Stop::Lost);
+        assert_eq!(w.hand(), "rho › lost · lost · now");
+        assert!(w.chat.message(old).is_some(), "it still reads");
     }
 
     #[test]
@@ -1186,36 +1319,81 @@ mod tests {
         assert_eq!(unread_from(card), failure);
     }
 
+    /// An answer in a thread the user wrote in within the hour is live:
+    /// it deals ahead of older waiting, though it waited less, and a
+    /// snooze still holds it.
     #[test]
-    fn a7_an_answer_soon_after_the_users_words_deals_first_and_chimes() {
+    fn a7_an_answer_to_the_users_words_is_live_and_a_snooze_still_holds() {
         let mut w = world();
         let a = w.agent("a");
         let b = w.agent("b");
         w.asks(b);
+        w.pass(hours(2));
         w.writes_to(a);
         w.pass(mins(5));
         w.finishes(a);
-        assert_eq!(w.hand(), "rho › a · waits · now\nrho › b · waits · 5m");
-        assert!(w.priority(a).unwrap() >= CHIME_THRESHOLD);
-        assert!(w.priority(b).unwrap() < CHIME_THRESHOLD);
-        // Through a snooze said before the user wrote.
+        assert_eq!(w.hand(), "rho › a · waits · now\nrho › b · waits · 2.1h");
+        let live = |w: &World| {
+            w.deal()
+                .cards
+                .iter()
+                .map(|card| card.live)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(live(&w), [true, false]);
+        w.pass(mins(55));
+        assert_eq!(live(&w), [false, false], "an hour after the user wrote");
+        assert_eq!(w.hand(), "rho › b · waits · 3.0h\nrho › a · waits · 55m");
+
         w.snooze(a, hours(4));
         w.pass(mins(30));
         w.writes_to(a);
-        w.pass(mins(30));
+        w.pass(mins(1));
         w.asks(a);
         assert!(
-            w.priority(a).is_some(),
-            "a reply within the hour comes through"
+            w.priority(a).is_none(),
+            "an answer within the hour waits behind the snooze"
         );
-        w.snooze(b, hours(4));
-        w.writes_to(b);
-        w.pass(mins(61));
-        w.asks(b);
-        assert!(
-            w.priority(b).is_none(),
-            "an hour and more is not a conversation"
+    }
+
+    /// A skip holds the card out while the thread says the same, counted
+    /// apart; a flash is nothing new, while an edit of the mail or a newer
+    /// message brings it back at once.
+    #[test]
+    fn s3_a_skip_holds_until_a_newer_message_or_an_edit() {
+        let mut w = world();
+        let a = w.agent("a");
+        let ask = w.asks(a);
+        w.skip(a, Dwell::Read);
+        assert_eq!(w.hand(), "");
+        assert_eq!(w.deal().skipped, [w.address(a)]);
+        w.works(a);
+        w.pass(mins(19));
+        assert_eq!(w.hand(), "", "a flash is nothing new");
+        let author = w.agents[&a];
+        w.record(ChatEvent::Revised {
+            message: ask,
+            author,
+            content: vec![ContentPart::Text {
+                text: "the ask, put better".into(),
+            }],
+        });
+        assert_eq!(w.hand(), "rho › a · waits · 19m", "an edit breaks the skip");
+        assert!(w.deal().skipped.is_empty());
+
+        w.skip(a, Dwell::Glanced);
+        assert_eq!(w.hand(), "");
+        w.pass(mins(1));
+        w.asks(a);
+        assert_eq!(
+            w.hand(),
+            "rho › a · waits · 20m",
+            "a newer message breaks it"
         );
+        w.pass(mins(1));
+        w.skip(a, Dwell::Read);
+        w.pass(mins(20));
+        assert_eq!(w.hand(), "rho › a · waits · 41m", "and it runs out");
     }
 
     #[test]
@@ -1303,9 +1481,9 @@ mod tests {
         w.writes_to(b);
         assert_eq!(w.hand(), "");
         w.pass(mins(1));
-        let second = w.stop(a, Stop::Stuck);
+        let second = w.stop(a, Stop::Failed);
         w.done_through(a, Seen::Topic(first.0.0));
-        assert_eq!(w.hand(), "rho › a · stuck · now");
+        assert_eq!(w.hand(), "rho › a · failed · now");
         assert_eq!(unread_from(&w.deal().cards[0]), second);
     }
 
@@ -1545,7 +1723,7 @@ mod tests {
                         .collect();
                     unseen.sort_by_key(|mail| mail.ping_since(through).0);
                     let expected = unseen.first().map(|oldest| {
-                        let newest = unseen.iter().map(|mail| mail.ping_since(through).0).max();
+                        let newest = unseen.iter().map(|mail| mail.ping_since(through)).max();
                         (oldest.id, newest.unwrap())
                     });
                     assert_eq!(

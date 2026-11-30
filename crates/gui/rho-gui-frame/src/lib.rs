@@ -82,17 +82,17 @@ pub use system::{
 pub use theme::Theme;
 pub use view::{CSS, FrameView, Insets};
 
-/// Whether the lamp is lit: a card waits elsewhere, past the lamp's line.
-/// The system that deals publishes it ([`Frame::publish`]); the status
-/// bar shows it as `●`.
-#[derive(Clone, Copy)]
-pub struct Lamp(pub dioxus_native::prelude::Signal<bool>);
-
 /// The hand as last ranked: every card that waits, the one dealt next
 /// first. The system that deals publishes it; a screen reads its own
 /// card there, such as a thread's `approve push` marker.
 #[derive(Clone, Copy)]
 pub struct Dealt(pub dioxus_native::prelude::Signal<rho_dealer::Hand>);
+
+/// Whether an agent on an attached host cannot reach its model: it posts
+/// no stop and deals no card for it, so the chat system publishes this and
+/// the status bar says `model stuck`, quietly, like a host away.
+#[derive(Clone, Copy)]
+pub struct ModelStuck(pub dioxus_native::prelude::Memo<bool>);
 
 /// What the deal answers to while it is narrowed, such as `focus tide` or
 /// `quiet 45m`; `None` while every card counts. The system that deals

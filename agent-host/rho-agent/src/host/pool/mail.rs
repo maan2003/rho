@@ -1,6 +1,6 @@
 //! Mail state that is deliberately not in the chat log.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -21,7 +21,9 @@ pub(super) struct Mail {
     /// works there again.
     stopped: Mutex<BTreeMap<MessageId, AgentId>>,
     work_changed: watch::Sender<()>,
-    retry_checks: Mutex<HashMap<AgentId, tokio::task::JoinHandle<()>>>,
+    /// Each retrying agent's alarm at the instant it turns stuck, when no
+    /// status comes to say so.
+    stuck_alarms: Mutex<HashMap<AgentId, tokio::task::JoinHandle<()>>>,
 }
 
 impl Mail {
@@ -95,32 +97,32 @@ impl AgentPool {
         self.mail.work_changed.subscribe()
     }
 
-    /// What the agents of each thread do now. A stuck agent does not
-    /// work: its stop mail says so.
-    pub fn thread_work(&self) -> Vec<(MessageId, ThreadWork)> {
+    /// What the agents of each thread do now, read from what each does and
+    /// why it failed: a cause outside the work, a model out of reach or an
+    /// empty Claude allowance, is said here and posts no stop mail.
+    pub async fn thread_work(&self) -> Vec<(MessageId, ThreadWork)> {
         let at = UnixMs::now();
         let doing = self.doing.lock().expect("poison").clone();
-        let read = self.db.read();
-        let working = doing
-            .into_iter()
-            .filter(|(_, doing)| is_working(*doing, at))
-            .filter_map(|(agent, _)| thread_for(&read, agent))
-            .collect::<HashSet<_>>();
+        let allowance_empty = {
+            let agents = self.agents.lock().await;
+            doing
+                .iter()
+                .filter(|(_, doing)| doing.activity == Activity::Failed)
+                .filter_map(|(agent, _)| {
+                    let status = agents.get(agent)?.status_cell().borrow();
+                    let InferenceState::Failed { error, .. } = &status.runtime.inference else {
+                        return None;
+                    };
+                    let account = crate::worker::claude::empty_allowance_account(error)?;
+                    Some((*agent, account.to_owned()))
+                })
+                .collect()
+        };
         let stopped = self.mail.stopped.lock().expect("poison").clone();
-        let mut work = stopped
-            .into_keys()
-            // Another agent can still be working on the same thread.
-            .filter(|thread| !working.contains(thread))
-            .map(|thread| (thread, ThreadWork::StoppedByYou))
-            .chain(
-                working
-                    .iter()
-                    .copied()
-                    .map(|thread| (thread, ThreadWork::Working)),
-            )
-            .collect::<Vec<_>>();
-        work.sort_unstable_by_key(|(thread, _)| *thread);
-        work
+        let read = self.db.read();
+        work_of_threads(at, &doing, &allowance_empty, &stopped, |agent| {
+            thread_for(&read, agent)
+        })
     }
 
     pub(super) fn user_stopped(&self, agent: AgentId) {
@@ -300,63 +302,110 @@ impl AgentPool {
         });
     }
 
+    /// What the agent now does, as it changed: a stop of the work's own
+    /// posts its mail. A retry streak turns stuck with no status to say
+    /// so, so an alarm at that instant tells the thread's work it moved.
     pub(super) fn observe_stop(
         self: &Arc<Self>,
         agent: AgentId,
         doing: Doing,
         runtime: &RuntimeState,
     ) {
-        // Retry deadlines use the existing Doing clock, not a second
-        // definition of stuck. There is only one pending check per agent.
-        let mut checks = self.mail.retry_checks.lock().expect("poison");
-        if let Some(check) = checks.remove(&agent) {
-            check.abort();
+        // Stuck is read off the existing Doing clock, not a second
+        // definition of it. There is only one pending alarm per agent.
+        let mut alarms = self.mail.stuck_alarms.lock().expect("poison");
+        if let Some(alarm) = alarms.remove(&agent) {
+            alarm.abort();
         }
         let now = UnixMs::now();
-        let reason = match &runtime.inference {
-            InferenceState::Failed { error, .. }
-            | InferenceState::Lost { error, .. }
-            | InferenceState::Retrying { error, .. } => error.clone(),
-            _ => return,
-        };
         let weak = Arc::downgrade(self);
-        if let Some(stop) = doing.stop(now) {
+        if let Some((stop, reason)) = stop_mail(doing, runtime, now) {
             tokio::spawn(send_stop(weak, agent, doing, stop, reason));
-        } else if let Some(deadline) = doing.stuck_at() {
-            let check = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(deadline.0.saturating_sub(now.0))).await;
+        } else if let Some(deadline) = doing.stuck_at().filter(|deadline| *deadline > now) {
+            let alarm = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(deadline.0 - now.0)).await;
                 let Some(pool) = weak.upgrade() else { return };
-                {
-                    let mut checks = pool.mail.retry_checks.lock().expect("poison");
-                    let current = pool.doing.lock().expect("poison");
-                    if current.get(&agent) != Some(&doing) {
-                        return;
-                    }
+                let mut alarms = pool.mail.stuck_alarms.lock().expect("poison");
+                // A newer status replaced this alarm; never remove its one.
+                if pool.doing.lock().expect("poison").get(&agent) == Some(&doing) {
+                    alarms.remove(&agent);
                     pool.thread_work_changed();
-                    // Leave the write alone if the next status comes just
-                    // after this deadline; never remove a newer timer.
-                    checks.remove(&agent);
                 }
-                let latest = pool.get(agent).await.and_then(|client| {
-                    match client.status().runtime.inference {
-                        InferenceState::Retrying { since, error, .. } if since == doing.since => {
-                            Some(error)
-                        }
-                        _ => None,
-                    }
-                });
-                send_stop(
-                    Arc::downgrade(&pool),
-                    agent,
-                    doing,
-                    Stop::Stuck,
-                    latest.unwrap_or(reason),
-                )
-                .await;
             });
-            checks.insert(agent, check);
+            alarms.insert(agent, alarm);
         }
     }
+}
+
+/// The stop mail of what an agent now does, and its reason: a failure or
+/// loss of the work's own. A cause outside the work, a model out of reach
+/// or an empty Claude allowance, posts none; the thread's work says it
+/// ([`work_of_threads`]).
+fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop, String)> {
+    let stop = doing.stop(now)?;
+    let reason = match (stop, &runtime.inference) {
+        (Stop::Failed, InferenceState::Failed { error, .. })
+            if crate::worker::claude::empty_allowance_account(error).is_none() =>
+        {
+            error
+        }
+        (Stop::Lost, InferenceState::Lost { error, .. }) => error,
+        _ => return None,
+    };
+    Some((stop, reason.clone()))
+}
+
+/// What each thread's agents do, from what each agent does (`doing`), the
+/// Claude account each that failed for want of allowance ran on, and the
+/// threads whose agent the user stopped. Of two agents in one thread, the
+/// one at work says it, then one that waits on an allowance, then one that
+/// is stuck.
+fn work_of_threads(
+    now: UnixMs,
+    doing: &HashMap<AgentId, Doing>,
+    allowance_empty: &HashMap<AgentId, String>,
+    stopped: &BTreeMap<MessageId, AgentId>,
+    thread_of: impl Fn(AgentId) -> Option<MessageId>,
+) -> Vec<(MessageId, ThreadWork)> {
+    fn rank(work: &ThreadWork) -> (u8, Option<std::cmp::Reverse<(UnixMs, &str)>>) {
+        match work {
+            ThreadWork::StoppedByYou => (0, None),
+            ThreadWork::Stuck => (1, None),
+            // The one that has waited longest, so the thread says one.
+            ThreadWork::AllowanceEmpty { account, since } => {
+                (2, Some(std::cmp::Reverse((*since, account.as_str()))))
+            }
+            ThreadWork::Working => (3, None),
+        }
+    }
+    let mut work: BTreeMap<MessageId, ThreadWork> = stopped
+        .keys()
+        .map(|thread| (*thread, ThreadWork::StoppedByYou))
+        .collect();
+    for (&agent, &doing) in doing {
+        let said = if is_working(doing, now) {
+            ThreadWork::Working
+        } else if doing.stop(now) == Some(Stop::Stuck) {
+            ThreadWork::Stuck
+        } else if let Some(account) = allowance_empty.get(&agent) {
+            ThreadWork::AllowanceEmpty {
+                account: account.clone(),
+                since: doing.since,
+            }
+        } else {
+            continue;
+        };
+        let Some(thread) = thread_of(agent) else {
+            continue;
+        };
+        match work.get(&thread) {
+            Some(held) if rank(held) >= rank(&said) => {}
+            _ => {
+                work.insert(thread, said);
+            }
+        }
+    }
+    work.into_iter().collect()
 }
 
 fn record_agent_post(
@@ -422,13 +471,12 @@ async fn send_stop(
         let Some(head) = read.agent(agent) else {
             return;
         };
-        let thread = if stop == Stop::Stuck {
-            thread_for(&read, agent)
-        } else {
-            read.first_thread(agent)
-                .or_else(|| origin(&read, agent).map(|mail| read.mail_thread(&mail)))
+        let Some(thread) = read
+            .first_thread(agent)
+            .or_else(|| origin(&read, agent).map(|mail| read.mail_thread(&mail)))
+        else {
+            return;
         };
-        let Some(thread) = thread else { return };
         let failed_to_start = head
             .startup_failure
             .is_some_and(|failure| failure.since == doing.since);
@@ -436,11 +484,6 @@ async fn send_stop(
         (head.workset, thread, body)
     };
     let mut write = pool.db.write().await;
-    // Recovery can race the timer. Either the stop commits first and is
-    // edited by recovery, or we already know the streak ended and post none.
-    if stop == Stop::Stuck && pool.doing.lock().expect("poison").get(&agent) != Some(&doing) {
-        return;
-    }
     let sender = Address::System {
         agent,
         stop,
@@ -548,11 +591,7 @@ impl StopTail {
             }
         }
         let reason = stop_line(&reason, occurrences);
-        let word = match crate::worker::claude::allowance_empty(&reason) {
-            true => "stopped",
-            false => stop.word(),
-        };
-        let mut body = format!("{word} · {reason}");
+        let mut body = format!("{} · {reason}", stop.word());
         if failed_to_start {
             body.push_str("\n\nThis agent cannot start. Reply to retry, change its runtime, or start another agent.");
         }
@@ -621,16 +660,128 @@ mod tests {
         );
     }
 
-    /// An account's empty allowance is a stop, not a failure: the agent
-    /// goes on once the account resets or the user switches it.
+    fn failed(error: &str) -> RuntimeState {
+        RuntimeState {
+            inference: InferenceState::Failed {
+                error: error.into(),
+                since: Some(UnixMs(10)),
+            },
+            ..RuntimeState::default()
+        }
+    }
+
+    /// A failure of the work's own, and a lost agent, post their stop
+    /// mail; a model out of reach and an empty Claude allowance post none.
     #[test]
-    fn an_empty_allowance_stops_rather_than_fails() {
-        let reason = "claude/work allowance empty · resets 5:30pm (UTC)";
-        let mut tail = StopTail::default();
-        tail.push(reason);
+    fn only_a_stop_of_the_works_own_posts_mail() {
+        let at = |activity| Doing {
+            activity,
+            since: UnixMs(10),
+        };
+        let past_stuck = UnixMs(10) + rho_agent_types::STUCK_AFTER;
+        let retrying = RuntimeState {
+            inference: InferenceState::Retrying {
+                at: UnixMs(10),
+                error: "connection refused".into(),
+                since: UnixMs(10),
+            },
+            ..RuntimeState::default()
+        };
         assert_eq!(
-            tail.body(Stop::Failed, reason, false),
-            "stopped · claude/work allowance empty · resets 5:30pm (UTC)"
+            stop_mail(at(Activity::Retrying), &retrying, past_stuck),
+            None,
+            "stuck"
+        );
+        assert_eq!(
+            stop_mail(
+                at(Activity::Failed),
+                &failed("claude/work allowance empty · resets 5:30pm (UTC)"),
+                past_stuck
+            ),
+            None,
+            "an empty allowance"
+        );
+        assert_eq!(
+            stop_mail(
+                at(Activity::Failed),
+                &failed("cargo exited 101"),
+                UnixMs(11)
+            ),
+            Some((Stop::Failed, "cargo exited 101".to_owned()))
+        );
+        let lost = RuntimeState {
+            inference: InferenceState::Lost {
+                error: "worker exited".into(),
+                since: None,
+            },
+            ..RuntimeState::default()
+        };
+        assert_eq!(
+            stop_mail(at(Activity::Lost), &lost, UnixMs(11)),
+            Some((Stop::Lost, "worker exited".to_owned()))
+        );
+    }
+
+    /// Each thread says what its agents do: stuck once a retry streak
+    /// passes its deadline, waiting on the account an empty allowance
+    /// failed it on, and nothing for a failure of the work's own, which
+    /// its stop mail says. One agent at work in a thread outweighs another
+    /// that waits; a thread the user stopped says what an agent there
+    /// does since.
+    #[test]
+    fn each_thread_says_what_its_agents_do() {
+        use rho_agent_types::{AgentIdDomain, ChatSeq};
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(0)).unwrap();
+        let thread = |n| MessageId(ChatSeq(n));
+        let doing = |activity, since| Doing {
+            activity,
+            since: UnixMs(since),
+        };
+        let now = UnixMs(1_000) + rho_agent_types::STUCK_AFTER;
+        // Agent n works in thread n, but 5 and 6 share thread 5.
+        let thread_of = |agent_id: AgentId| {
+            (1..=7)
+                .find(|n| agent(*n) == agent_id)
+                .map(|n| thread(if n == 6 { 5 } else { n }))
+        };
+        let doing: HashMap<AgentId, Doing> = [
+            (agent(1), doing(Activity::Retrying, 1_000)),
+            (agent(2), doing(Activity::Retrying, 1_001)),
+            (agent(3), doing(Activity::Failed, 900)),
+            (agent(4), doing(Activity::Failed, 900)),
+            (agent(5), doing(Activity::Failed, 800)),
+            (agent(6), doing(Activity::Working, 950)),
+            (agent(7), doing(Activity::Failed, 700)),
+        ]
+        .into();
+        let allowance: HashMap<AgentId, String> = [
+            (agent(3), "work".to_owned()),
+            (agent(5), "home".to_owned()),
+            (agent(7), "home".to_owned()),
+        ]
+        .into();
+        let stopped: BTreeMap<MessageId, AgentId> = [(thread(7), agent(7))].into();
+        assert_eq!(
+            work_of_threads(now, &doing, &allowance, &stopped, thread_of),
+            [
+                (thread(1), ThreadWork::Stuck),
+                (thread(2), ThreadWork::Working),
+                (
+                    thread(3),
+                    ThreadWork::AllowanceEmpty {
+                        account: "work".into(),
+                        since: UnixMs(900),
+                    }
+                ),
+                (thread(5), ThreadWork::Working),
+                (
+                    thread(7),
+                    ThreadWork::AllowanceEmpty {
+                        account: "home".into(),
+                        since: UnixMs(700),
+                    }
+                ),
+            ]
         );
     }
 

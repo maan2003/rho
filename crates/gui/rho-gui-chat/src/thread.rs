@@ -1630,6 +1630,27 @@ mod tests {
         );
     }
 
+    /// A thread whose agent cannot reach its model says `stuck` in its
+    /// title row, quietly, as its host's work says it: there is no stop
+    /// mail, so no card's word comes before it.
+    #[test]
+    fn a_stuck_thread_says_so_quietly_in_its_title_row() {
+        let thread = rho_agent_types::MessageId(rho_agent_types::ChatSeq(3));
+        let mut chat = rho_chat::HostChat::default();
+        chat.set_work(vec![(thread, rho_agent_types::ThreadWork::Stuck)]);
+        let work = chat.work(thread).map(|work| work.words());
+        assert_eq!(
+            markers(
+                rho_dealer::facts::Facts(&[]),
+                None,
+                None,
+                work,
+                &Zoned::now()
+            ),
+            [("stuck".to_owned(), "quiet")]
+        );
+    }
+
     #[test]
     fn a_snooze_is_a_marker_until_it_ends() {
         use jiff::tz::TimeZone;

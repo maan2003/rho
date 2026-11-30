@@ -1058,12 +1058,7 @@ impl Agent {
             }
             match result {
                 Ok(step) => {
-                    if let Some(backoff) = self.backoff.take()
-                        && backoff.elapsed() >= rho_agent_types::STUCK_AFTER
-                    {
-                        self.publish().await?;
-                        self.notice(Notice::Recovered(backoff.since)).await?;
-                    }
+                    self.backoff = None;
                     Ok((step, streaming))
                 }
                 Err(error) => {

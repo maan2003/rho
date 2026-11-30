@@ -686,16 +686,23 @@ impl HostChat {
 
     /// The status words, at most [`STATUS_BYTES`], and the latest time the
     /// project wrote to this thread. A new user idea can change the status to
-    /// `working` without changing when the project last wrote.
+    /// `working` without changing when the project last wrote. A cause
+    /// outside the work, `stuck` or `allowance empty`, is said before all.
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
-        let Some(activity) = self.activity.get(&thread) else {
+        let work = self.work.get(&thread);
+        let activity = self.activity.get(&thread);
+        if let Some(blocked @ (ThreadWork::Stuck | ThreadWork::AllowanceEmpty { .. })) = work {
+            let written = activity.and_then(|activity| activity.written.last());
+            return (Some(blocked.words().to_owned()), written.map(|(at, _)| *at));
+        }
+        let Some(activity) = activity else {
             return (None, None);
         };
         let latest = self.message_of(activity.said.last().map(|(_, id)| *id));
         let latest_user = self.message_of(activity.user.last().map(|(_, id)| *id));
         let words = if let Some(flash) = self.latest_flash(thread) {
             Some(flash.headline_within(STATUS_BYTES))
-        } else if self.work.get(&thread) == Some(&ThreadWork::Working)
+        } else if work == Some(&ThreadWork::Working)
             && latest_user
                 .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
         {
@@ -766,14 +773,22 @@ impl HostChat {
     }
 
     pub fn work(&self, thread: MessageId) -> Option<ThreadWork> {
-        self.work.get(&thread).copied()
+        self.work.get(&thread).cloned()
+    }
+
+    /// Whether an agent on the host cannot reach its model, as the host
+    /// last said.
+    pub fn model_stuck(&self) -> bool {
+        self.work.values().any(|work| *work == ThreadWork::Stuck)
     }
 
     /// Every thread with work, as the host last said ([`Self::set_work`]
     /// says it whole and touches nothing): a reader keeps the last it saw
     /// to find what moved.
     pub fn works(&self) -> impl Iterator<Item = (MessageId, ThreadWork)> + '_ {
-        self.work.iter().map(|(&thread, &work)| (thread, work))
+        self.work
+            .iter()
+            .map(|(&thread, work)| (thread, work.clone()))
     }
 
     /// A project by its anchor, with the name used in its address.
@@ -1111,16 +1126,20 @@ mod tests {
             .reading_order(thread)
             .filter(|mail| mail.flash_deadline().is_some())
             .max_by_key(|mail| mail.id);
-        let words = if let Some(flash) = flash {
-            Some(flash.headline_within(STATUS_BYTES))
-        } else if log.work.get(&thread) == Some(&ThreadWork::Working)
-            && latest_user
-                .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
-        {
-            Some("working".into())
-        } else {
-            latest.map(|mail| mail.headline_within(STATUS_BYTES))
-        };
+        let work = log.work.get(&thread);
+        let words =
+            if let Some(blocked @ (ThreadWork::Stuck | ThreadWork::AllowanceEmpty { .. })) = work {
+                Some(blocked.words().to_owned())
+            } else if let Some(flash) = flash {
+                Some(flash.headline_within(STATUS_BYTES))
+            } else if work == Some(&ThreadWork::Working)
+                && latest_user
+                    .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
+            {
+                Some("working".into())
+            } else {
+                latest.map(|mail| mail.headline_within(STATUS_BYTES))
+            };
         (words, project_at)
     }
 
@@ -1214,6 +1233,14 @@ mod tests {
             log.set_work(vec![
                 (id(2), ThreadWork::Working),
                 (id(13), ThreadWork::Working),
+                (id(4), ThreadWork::Stuck),
+                (
+                    id(6),
+                    ThreadWork::AllowanceEmpty {
+                        account: "work".into(),
+                        since: UnixMs(1),
+                    },
+                ),
             ]);
             for thread in [1, 2, 3, 4, 6, 13, 14] {
                 assert_eq!(
@@ -1226,6 +1253,11 @@ mod tests {
         }
         // The checks saw something: the thread's newest project words.
         assert_eq!(log.thread_activity(id(13)).0.as_deref(), Some("working"));
+        assert_eq!(log.thread_activity(id(4)).0.as_deref(), Some("stuck"));
+        assert_eq!(
+            log.thread_activity(id(6)).0.as_deref(),
+            Some("allowance empty")
+        );
     }
 
     /// Folding a log costs what each record changes: flashes posted and

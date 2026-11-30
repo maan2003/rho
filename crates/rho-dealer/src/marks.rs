@@ -254,7 +254,8 @@ impl Marks {
                 | Fact::Settled { .. }
                 | Fact::Mute { .. }
                 | Fact::Unmute { .. }
-                | Fact::Read { .. } => marks.facts.push(entry.clone()),
+                | Fact::Read { .. }
+                | Fact::Skip { .. } => marks.facts.push(entry.clone()),
                 Fact::About { about, .. } => marks.about = about.clone(),
                 Fact::Wrote { text, created, .. } => {
                     marks.body = Some(text.clone());

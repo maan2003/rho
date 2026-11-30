@@ -11,7 +11,7 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 
 use super::*;
 use crate::curve::*;
-use crate::facts::{Device, Entry, Fact, Seen};
+use crate::facts::{Device, Dwell, Entry, Fact, Seen};
 use crate::until::Until;
 
 /// What the user says in these scenarios, about the address it is said to.
@@ -39,7 +39,6 @@ struct World {
     things: BTreeMap<Address, Thread>,
     seq: u64,
     marks: Marks,
-    skips: Skips,
     now: Zoned,
     names: HashMap<Address, String>,
     /// Everything the user said, for marks made again from it.
@@ -55,7 +54,6 @@ fn world_in(zone: TimeZone) -> World {
         things: BTreeMap::new(),
         seq: 0,
         marks: Marks::default(),
-        skips: Skips::default(),
         now: "2026-08-23T09:00:00Z"
             .parse::<Timestamp>()
             .unwrap()
@@ -189,6 +187,21 @@ impl World {
         self.say(address, Said::Done);
     }
 
+    /// Skips the card at `address` as it is dealt now, after `dwell`.
+    fn skip(&mut self, address: &Address, dwell: Dwell) {
+        let card = self
+            .deal()
+            .cards
+            .into_iter()
+            .find(|card| card.address() == address)
+            .expect("only a card is skipped");
+        self.tell(Fact::Skip {
+            node: address.clone(),
+            seen: card.seen(),
+            dwell,
+        });
+    }
+
     /// A deadline `hours` from now, as older builds wrote one.
     fn old_deadline(&mut self, address: &Address, hours: i64) {
         self.tell(Fact::Deadline {
@@ -233,7 +246,7 @@ impl World {
                 .iter()
                 .filter(|post| post.ask.is_some() && post.seq > seen)
                 .collect();
-            let (mention, curve, reason) =
+            let (_, curve, reason) =
                 if let Some(ask) = unseen.iter().find(|post| post.ask == Some(true)) {
                     (
                         *ask,
@@ -265,17 +278,22 @@ impl World {
                 unseen.last().unwrap().seq.to_string(),
             );
             claim.title = self.names[address].clone();
-            if let Some(spoke) = posts
+            // What done reads through: the newest mail that mentions the
+            // user, as the real source's newest version.
+            claim.seen = Seen::Topic(
+                posts
+                    .iter()
+                    .filter(|post| post.ask.is_some())
+                    .map(|post| post.seq)
+                    .max()
+                    .unwrap_or(0),
+            );
+            claim.latest = unseen.last().unwrap().at;
+            claim.spoke = posts
                 .iter()
                 .filter(|post| post.from_user)
                 .map(|post| post.at)
-                .max()
-            {
-                claim.spoke = Some(spoke);
-                if mention.at.duration_since(spoke) <= REPLY_BREAKTHROUGH {
-                    claim.breaks_snooze_set_by = Some(spoke);
-                }
-            }
+                .max();
             claims.push(Arc::new(claim));
         }
         // A note the user snoozed is a reminder, waiting from when it is
@@ -304,8 +322,6 @@ impl World {
             &Sources {
                 claims: &claims,
                 saids: &Saids::of(&self.marks),
-                skips: &self.skips,
-                awake: &crate::awake::Awake::default(),
             },
             &self.now,
         )
@@ -318,8 +334,6 @@ impl World {
             &Sources {
                 claims: &claims,
                 saids: &Saids::of(&self.marks),
-                skips: &self.skips,
-                awake: &crate::awake::Awake::default(),
             },
             &self.now,
             trace,
@@ -361,58 +375,100 @@ fn note(w: &mut World, name: &str) -> Address {
 
 // Threads
 
-/// The deal is by priority, not by arrival: the answer in a thread the
-/// user just wrote in comes ahead of mail that has waited an hour, and
-/// once the bonus has faded the older mail is on top again.
+/// A thread the user wrote in within the hour is live: its answer deals
+/// ahead of every card that is not, however long that waited, and of two
+/// live cards the newer deals first, so `space-j` after a chime deals what
+/// chimed. An hour after the user wrote, the card waits like any other.
 #[test]
-fn a7_a_thread_the_user_just_wrote_in_deals_ahead_until_its_bonus_fades() {
+fn a7_a_live_thread_deals_ahead_newest_first_for_the_hour() {
     let mut w = world();
     let old = w.agent("old");
     w.asks(&old);
-    w.pass(hours(1));
+    w.pass(hours(3));
     let recent = w.agent("recent");
     w.writes_to(&recent);
+    let spoke = w.at();
     w.pass(mins(5));
     w.asks(&recent);
-    // 1 + 0.5/h × 65 minutes, against 1 + 1.5 × (55/60)².
-    let old_now = 1.0 + 0.5 * 65.0 / 60.0;
-    let recent_now = 1.0 + 1.5 * (55.0f64 / 60.0).powi(2);
-    assert!(close(w.priority(&old).unwrap(), old_now));
-    assert!(close(w.priority(&recent).unwrap(), recent_now));
-    assert_eq!(w.hand(), "recent · waits · now\nold · waits · 1.1h");
-    assert!(recent_now >= CHIME_THRESHOLD);
+    assert_eq!(w.hand(), "recent · waits · now\nold · waits · 3.1h");
+    // No bonus: live is a place in the deal, not a score.
+    assert!(close(w.priority(&recent).unwrap(), 1.0));
+    assert!(close(w.priority(&old).unwrap(), 1.0 + 0.5 * 185.0 / 60.0));
+    let newer = w.agent("newer");
+    w.writes_to(&newer);
+    w.pass(mins(2));
+    w.asks(&newer);
+    assert_eq!(
+        w.hand(),
+        "newer · waits · now\nrecent · waits · 2m\nold · waits · 3.1h",
+        "the newest live card deals first, though it waited least"
+    );
+    let hand = w.deal();
+    assert_eq!(
+        hand.cards.iter().map(|card| card.live).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    assert_eq!(
+        hand.next_change,
+        Some(spoke + LIVE_WINDOW),
+        "the hand changes when the first stops being live"
+    );
 
-    // An hour on, the bonus is gone and the older wait is higher.
+    // An hour after the user wrote in each, both wait like any other.
     w.pass(hours(1));
-    assert!(close(w.priority(&recent).unwrap(), 1.5));
-    assert!(close(w.priority(&old).unwrap(), 1.0 + 0.5 * 125.0 / 60.0));
-    assert_eq!(w.hand(), "old · waits · 2.1h\nrecent · waits · 1.0h");
+    assert_eq!(
+        w.hand(),
+        "old · waits · 4.1h\nrecent · waits · 1.0h\nnewer · waits · 1.0h"
+    );
+    assert!(w.deal().cards.iter().all(|card| !card.live));
 }
 
-/// A claim says when the user wrote and the rank weighs the bonus at its
+/// A newer answer in a live thread makes it the newest again, though its
+/// oldest unread mail is older than another live card's.
+#[test]
+fn a7_a_newer_answer_brings_a_live_thread_back_to_the_top() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.writes_to(&a);
+    w.asks(&a);
+    w.pass(mins(1));
+    let b = w.agent("b");
+    w.writes_to(&b);
+    w.asks(&b);
+    assert_eq!(w.top().as_deref(), Some("b"));
+    w.pass(mins(1));
+    w.asks(&a);
+    assert_eq!(w.hand(), "a · waits · 2m\nb · waits · 1m");
+}
+
+/// A claim says when the user wrote and the rank reads the hour at its
 /// own time, so claims kept from before rank as fresh ones do.
 #[test]
-fn a7_kept_claims_fade_their_bonus_as_fresh_ones_do() {
+fn a7_kept_claims_stop_being_live_as_fresh_ones_do() {
     let mut w = world();
+    let old = w.agent("old");
+    w.asks(&old);
     let recent = w.agent("recent");
     w.writes_to(&recent);
     w.pass(mins(5));
     w.asks(&recent);
     let kept = w.claims(None);
-    w.pass(mins(30));
-    let hand = rank(
-        &Sources {
-            claims: &kept,
-            saids: &Saids::of(&w.marks),
-            skips: &w.skips,
-            awake: &crate::awake::Awake::default(),
-        },
-        &w.now,
-    );
-    // 1 + 0.5/h × 30 minutes, and 1.5 × (25/60)² left of the bonus.
-    let expected = 1.0 + 0.5 * 30.0 / 60.0 + 1.5 * (25.0f64 / 60.0).powi(2);
-    assert!(close(hand.cards[0].priority, expected), "{hand:?}");
-    assert!(close(w.priority(&recent).unwrap(), expected));
+    let rank_kept = |w: &World| {
+        rank(
+            &Sources {
+                claims: &kept,
+                saids: &Saids::of(&w.marks),
+            },
+            &w.now,
+        )
+    };
+    assert!(rank_kept(&w).cards[0].live);
+    assert_eq!(rank_kept(&w).cards[0].address(), &recent);
+    w.pass(mins(56));
+    let hand = rank_kept(&w);
+    assert_eq!(hand, w.deal());
+    assert_eq!(hand.cards[0].address(), &old);
+    assert!(hand.cards.iter().all(|card| !card.live));
 }
 
 /// Without a bonus, a wait rises half a unit an hour, so the older card
@@ -480,8 +536,10 @@ fn z3_a_snooze_ending_on_a_node_that_wants_nothing_brings_nothing() {
     assert_eq!(w.hand(), "");
 }
 
+/// A snooze is firm: neither the user's own words nor an answer within
+/// the hour of them bring the thread back before it ends.
 #[test]
-fn z4_a_reply_within_the_hour_of_the_users_message_comes_through_a_snooze() {
+fn z4_a_snooze_holds_through_the_users_own_words_and_the_answer() {
     let mut w = world();
     let a = w.agent("a");
     w.finishes(&a);
@@ -489,22 +547,14 @@ fn z4_a_reply_within_the_hour_of_the_users_message_comes_through_a_snooze() {
     w.pass(mins(30));
     w.writes_to(&a);
     w.works(&a);
-    w.pass(mins(30));
+    w.pass(mins(1));
     w.asks(&a);
+    assert_eq!(w.hand(), "", "the answer waits behind the snooze");
+    assert_eq!(w.deal().next_change, Some(w.at() + hours(4) - mins(31)));
+    w.pass(hours(4) - mins(31));
+    let hand = w.deal();
     assert_eq!(w.hand(), "a · waits · now");
-
-    let b = w.agent("b");
-    w.finishes(&b);
-    w.snooze(&b, hours(4));
-    w.pass(mins(30));
-    w.writes_to(&b);
-    w.works(&b);
-    w.pass(mins(61));
-    w.finishes(&b);
-    assert!(
-        w.priority(&b).is_none(),
-        "an hour and more is not a conversation"
-    );
+    assert!(!hand.cards[0].live, "the user wrote over an hour ago");
 }
 
 #[test]
@@ -644,6 +694,24 @@ fn n4_a_reminder_deals_when_due_until_done() {
     assert_eq!(w.deal().next_change, None);
 }
 
+/// A reminder come due is live for the hour: it deals ahead of mail that
+/// has waited longer, and after the hour it waits like any other.
+#[test]
+fn n5_a_reminder_come_due_is_live_for_the_hour() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    let n = note(&mut w, "call the dentist");
+    w.snooze(&n, hours(2));
+    w.pass(hours(2));
+    let hand = w.deal();
+    assert_eq!(w.hand(), "call the dentist · due · now\na · waits · 2.0h");
+    assert!(hand.cards[0].live);
+    assert_eq!(hand.next_change, Some(w.at() + LIVE_WINDOW));
+    w.pass(LIVE_WINDOW);
+    assert_eq!(w.hand(), "a · waits · 3.0h\ncall the dentist · due · 1.0h");
+}
+
 // Every history
 
 #[test]
@@ -655,47 +723,141 @@ fn x1_a_node_is_one_card_at_its_strongest() {
     assert_eq!(w.hand(), "a · waits · now");
 }
 
-#[test]
-fn x2_a_skip_sends_a_card_to_the_back_until_its_source_moves_or_it_runs_out() {
-    let mut w = world();
-    let a = w.agent("D1");
-    w.asks(&a);
-    w.pass(hours(3));
-    let b = w.agent("D2");
-    w.asks(&b);
-    w.pass(hours(1));
-    let c = w.agent("D3");
-    w.asks(&c);
-    let skip_top = |w: &mut World| {
-        let card = w.deal().cards[0].clone();
-        w.skips.skip(
-            card.address().clone(),
-            card.cursor().to_owned(),
-            w.now.timestamp(),
-        );
-        w.pass(mins(1));
-        w.top()
-    };
-    // D1 has waited hours longer than the others: a penalty would leave
-    // it on top. Each is dealt once before any comes round again, and
-    // then the longest-skipped first.
-    assert_eq!(w.top().as_deref(), Some("D1"));
-    assert_eq!(skip_top(&mut w).as_deref(), Some("D2"));
-    assert_eq!(skip_top(&mut w).as_deref(), Some("D3"));
-    assert_eq!(skip_top(&mut w).as_deref(), Some("D1"));
-    assert!(w.deal().cards.iter().all(|card| card.skipped));
+// Skips
 
+/// A skip after reading holds the card out of the deal, counted apart,
+/// for 20 minutes, then 40, 60 and 120 for each skip of the same words
+/// again, and never longer. The card comes back as it was: a skip reads
+/// nothing.
+#[test]
+fn s1_skips_after_reading_hold_longer_each_time_up_to_two_hours() {
+    let mut w = world();
+    let a = w.agent("a");
     w.asks(&a);
-    let first = w.deal().cards[0].clone();
-    assert!(
-        *first.address() == a && !first.skipped,
-        "something new voids the skip"
+    let b = w.agent("b");
+    w.pass(hours(1));
+    w.asks(&b);
+    for (round, hold) in [20, 40, 60, 120, 120].into_iter().enumerate() {
+        assert_eq!(w.top().as_deref(), Some("a"), "round {round}");
+        w.skip(&a, Dwell::Read);
+        let skipped = w.at();
+        let hand = w.deal();
+        assert_eq!(
+            hand.cards.iter().map(Card::address).collect::<Vec<_>>(),
+            [&b],
+            "round {round}"
+        );
+        assert_eq!(hand.skipped, std::slice::from_ref(&a), "round {round}");
+        assert!(hand.cards.iter().all(|card| card.address() != &a));
+        assert_eq!(
+            hand.next_change,
+            Some(skipped + mins(hold)),
+            "round {round}"
+        );
+        w.pass(mins(hold) - SignedDuration::from_millis(1));
+        assert_eq!(
+            w.deal().skipped,
+            std::slice::from_ref(&a),
+            "round {round}: still held"
+        );
+        w.pass(SignedDuration::from_millis(1));
+        assert!(w.deal().skipped.is_empty(), "round {round}: back");
+    }
+    assert_eq!(
+        w.marks.get(&a).facts().seen_topic(),
+        None,
+        "a skip reads nothing"
     );
-    w.pass(SKIP_HOLD);
-    assert!(
-        w.deal().cards.iter().all(|card| !card.skipped),
-        "a skip runs out"
+}
+
+/// A skip after a glance holds five minutes, and does not climb the
+/// ladder of skips after reading.
+#[test]
+fn s2_a_glance_holds_five_minutes_and_climbs_nothing() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    w.skip(&a, Dwell::Glanced);
+    assert_eq!(w.deal().next_change, Some(w.at() + GLANCE_SKIP));
+    assert_eq!(GLANCE_SKIP, mins(5));
+    w.pass(mins(5));
+    assert_eq!(w.hand(), "a · waits · 5m");
+    w.skip(&a, Dwell::Read);
+    assert_eq!(w.deal().next_change, Some(w.at() + mins(20)));
+    w.pass(mins(20));
+    w.skip(&a, Dwell::Glanced);
+    assert_eq!(w.deal().next_change, Some(w.at() + mins(5)));
+    w.pass(mins(5));
+    w.skip(&a, Dwell::Read);
+    assert_eq!(
+        w.deal().next_change,
+        Some(w.at() + mins(40)),
+        "the second skip after reading, a glance between"
     );
+}
+
+/// Anything newer in the card brings it back at once, and a skip of the
+/// new words starts the ladder again.
+#[test]
+fn s3_anything_new_breaks_a_skip() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    w.skip(&a, Dwell::Read);
+    w.pass(mins(20));
+    w.skip(&a, Dwell::Read);
+    w.pass(mins(1));
+    assert_eq!(w.hand(), "");
+    w.finishes(&a);
+    let hand = w.deal();
+    assert_eq!(
+        w.hand(),
+        "a · waits · 21m",
+        "back at once, waiting as before"
+    );
+    assert!(hand.skipped.is_empty());
+    w.skip(&a, Dwell::Read);
+    assert_eq!(
+        w.deal().next_change,
+        Some(w.at() + mins(20)),
+        "new words start the ladder again"
+    );
+}
+
+/// Undo retracts the skip: the card is back as it was, and the ladder
+/// forgets it.
+#[test]
+fn s4_undo_takes_a_skip_back() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    w.skip(&a, Dwell::Read);
+    let skip = w.told.last().unwrap().id();
+    assert_eq!(w.hand(), "");
+    w.tell(Fact::Retract { of: skip });
+    assert_eq!(w.hand(), "a · waits · now");
+    assert!(w.deal().skipped.is_empty());
+    w.skip(&a, Dwell::Read);
+    assert_eq!(w.deal().next_change, Some(w.at() + mins(20)));
+}
+
+/// Done after a skip settles the card, and a skip of later words starts
+/// the ladder from its first step.
+#[test]
+fn s5_done_takes_back_the_ladder() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    w.skip(&a, Dwell::Read);
+    w.pass(mins(20));
+    w.done(&a);
+    assert_eq!(w.hand(), "");
+    assert!(w.deal().skipped.is_empty(), "done is no skip");
+    w.asks(&a);
+    w.skip(&a, Dwell::Read);
+    w.pass(mins(20));
+    w.skip(&a, Dwell::Read);
+    assert_eq!(w.deal().next_change, Some(w.at() + mins(40)));
 }
 
 #[test]
@@ -717,14 +879,12 @@ fn x3_the_hand_says_when_it_next_changes() {
     w.pass(hours(2));
     assert_eq!(w.deal().cards[0].label(), "waits · 2.0h");
     assert_eq!(w.deal().next_change, None);
-    let cursor = w.deal().cards[0].cursor().to_owned();
+    w.skip(&d, Dwell::Glanced);
     let skipped = w.now.timestamp();
-    w.skips.skip(d, cursor, skipped);
-    w.pass(SKIP_HOLD - SignedDuration::from_secs(10));
     assert_eq!(
         w.deal().next_change,
-        Some(skipped + SKIP_HOLD),
-        "the skip runs out first"
+        Some(skipped + GLANCE_SKIP),
+        "the skip runs out"
     );
 }
 
@@ -760,7 +920,7 @@ enum Step {
     Snooze(usize, i64),
     Done(usize),
     Mute(usize),
-    SkipTop,
+    SkipTop(Dwell),
     /// A new note, snoozed this many minutes: a reminder.
     Remind(i64),
     /// The oldest note deleted.
@@ -781,7 +941,8 @@ fn step() -> impl proptest::strategy::Strategy<Value = Step> {
         ((0usize..3), (1i64..600)).prop_map(|(node, mins)| Step::Snooze(node, mins)),
         (0usize..3).prop_map(Step::Done),
         (0usize..3).prop_map(Step::Mute),
-        Just(Step::SkipTop),
+        Just(Step::SkipTop(Dwell::Glanced)),
+        Just(Step::SkipTop(Dwell::Read)),
         (1i64..600).prop_map(Step::Remind),
         Just(Step::DeleteNote),
         (0usize..3).prop_map(Step::Reload),
@@ -799,13 +960,9 @@ impl World {
             Step::Snooze(i, minutes) => self.snooze(&agents[i], mins(minutes)),
             Step::Done(i) => self.done(&agents[i]),
             Step::Mute(i) => self.say(&agents[i], Said::Mute),
-            Step::SkipTop => {
+            Step::SkipTop(dwell) => {
                 if let Some(card) = self.deal().cards.first().cloned() {
-                    self.skips.skip(
-                        card.address().clone(),
-                        card.cursor().to_owned(),
-                        self.now.timestamp(),
-                    );
+                    self.skip(card.address(), dwell);
                 }
             }
             Step::Remind(minutes) => {
@@ -894,7 +1051,7 @@ proptest::proptest! {
                 .collect();
             saids.follow(Saids::moved(&w.marks, followed));
             followed = Some(w.marks.revision());
-            let sources = Sources { claims: &claims, saids: &saids, skips: &w.skips, awake: &crate::awake::Awake::default() };
+            let sources = Sources { claims: &claims, saids: &saids };
             let warm = ranker.rank(&sources, &w.now);
             let whole = Saids::of(&w.marks);
             let cold = Sources { saids: &whole, ..sources };
@@ -925,7 +1082,7 @@ proptest::proptest! {
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
             let saids = Saids::of(&w.marks);
-            let sources = Sources { claims: &claims, saids: &saids, skips: &w.skips, awake: &crate::awake::Awake::default() };
+            let sources = Sources { claims: &claims, saids: &saids };
             let hand = ranker.rank(&sources, &w.now);
             let says = |card: &Card| (card.order(), card.label());
             proptest::prop_assert!(hand.cards.windows(2).all(|pair| pair[0].order() < pair[1].order()));
@@ -965,26 +1122,29 @@ proptest::proptest! {
             proptest::prop_assert_eq!(&hand, &w.deal());
             // X1: one card per address.
             proptest::prop_assert_eq!(addresses(&hand).len(), hand.cards.len());
-            // X2 and the deal order: every skipped card behind every card
-            // not skipped, and those highest priority first.
+            // X6 and the deal order: every live card ahead of every card
+            // that is not, the newest first, and the rest highest
+            // priority first.
             for pair in hand.cards.windows(2) {
-                proptest::prop_assert!(!pair[0].skipped || pair[1].skipped);
-                if !pair[1].skipped {
-                    proptest::prop_assert!(pair[0].priority >= pair[1].priority);
+                proptest::prop_assert!(pair[0].live || !pair[1].live);
+                match (pair[0].live, pair[1].live) {
+                    (true, true) => proptest::prop_assert!(pair[0].latest() >= pair[1].latest()),
+                    (false, false) => proptest::prop_assert!(pair[0].priority >= pair[1].priority),
+                    _ => {}
                 }
             }
             let at = w.now.timestamp();
             for card in &hand.cards {
                 let facts = w.marks.get(card.address()).facts();
                 proptest::prop_assert!(!facts.muted());
-                // Z1: nothing snoozed shows, but for an agent's quick reply.
-                if let Some(snooze) = facts.snooze() && at < snooze.until {
-                    let posts = &w.things[card.address()].posts;
-                    let spoke = posts.iter().rfind(|post| post.from_user).unwrap();
-                    proptest::prop_assert!(spoke.at >= snooze.set.timestamp());
-                    proptest::prop_assert!(posts.iter().any(|reply| reply.ask.is_some()
-                        && reply.seq > spoke.seq && reply.at.duration_since(spoke.at) <= hours(1)));
-                }
+                // Z1: nothing snoozed shows, whatever came since.
+                proptest::prop_assert!(facts.snooze().is_none_or(|snooze| snooze.until <= at));
+                // S1: nothing shows while a skip of what it says holds.
+                proptest::prop_assert!(facts.skip().is_none_or(|skip| skip.until <= at || skip.seen != card.seen()));
+            }
+            // A skipped address is no card.
+            for address in &hand.skipped {
+                proptest::prop_assert!(!addresses(&hand).contains(address));
             }
             // X3: nothing arrives by itself before the next change.
             let before = hand.next_change.map_or(at + hours(24), |next| next - SignedDuration::from_millis(1));
@@ -1031,84 +1191,4 @@ fn a_traced_deal_is_the_same_deal_and_says_what_it_left_out() {
             .any(|(key, _)| *key == "snooze")
     );
     assert!(!trace.nodes[&asking].parts.is_empty());
-}
-
-/// The chime reads each card as if the window had not slept: its waiting
-/// counts only while the window was awake, from a snooze's end on, and
-/// the part that presses most so counted decides, not the card's own.
-/// The window watched from 09:00 to 12:30 and slept until 20:30; it is
-/// 21:00.
-#[test]
-fn the_chime_counts_only_the_waiting_the_window_was_awake_for() {
-    let mut w = world();
-    let night = w.agent("night");
-    w.asks(&night);
-    let snoozed = w.agent("snoozed");
-    w.asks(&snoozed);
-    w.snooze(&snoozed, hours(2));
-    let watched_from = w.at();
-    let mut awake = crate::awake::Awake::default();
-    let awake_for = |minutes: u64| std::time::Duration::from_secs(minutes * 60);
-    awake.observe(watched_from, awake_for(0));
-    awake.observe(watched_from + mins(210), awake_for(210));
-    awake.observe(watched_from + hours(11) + mins(30), awake_for(210));
-    w.pass(hours(12));
-    awake.observe(w.at(), awake_for(240));
-    let deadline = Address::new("thread", "deadline");
-    let mut claims = w.claims(None);
-    for curve in [
-        // Strongest now (-5 + 0.5 × 12h), weakest awake (-5 + 0.5 × 4h).
-        Curve::Waiting {
-            head_start: -5.0,
-            since: watched_from,
-        },
-        // Half a day before it is due: -0.5, awake or not.
-        Curve::Deadline {
-            by: w.at() + hours(12),
-            lead_days: 1,
-        },
-    ] {
-        claims.push(Arc::new(Claim::new(
-            deadline.clone(),
-            curve,
-            CardKind::Waits,
-            "",
-        )));
-    }
-    let hand = |awake: &crate::awake::Awake| {
-        rank(
-            &Sources {
-                claims: &claims,
-                saids: &Saids::of(&w.marks),
-                skips: &w.skips,
-                awake,
-            },
-            &w.now,
-        )
-    };
-    let weighed = |hand: &Hand, address: &Address| {
-        let card = hand
-            .cards
-            .iter()
-            .find(|card| card.address() == address)
-            .unwrap();
-        (card.priority, card.awake_priority)
-    };
-    let slept = hand(&awake);
-    let (priority, awake_priority) = weighed(&slept, &night);
-    // Twelve hours waited, four of them awake.
-    assert!(close(priority, 1.0 + 0.5 * 12.0), "{priority}");
-    assert!(close(awake_priority, 1.0 + 0.5 * 4.0), "{awake_priority}");
-    // From the snooze's end at 11:00: ten hours waited, two of them awake.
-    let (priority, awake_priority) = weighed(&slept, &snoozed);
-    assert!(close(priority, 1.0 + 0.5 * 10.0), "{priority}");
-    assert!(close(awake_priority, 1.0 + 0.5 * 2.0), "{awake_priority}");
-    let (priority, awake_priority) = weighed(&slept, &deadline);
-    assert!(close(priority, 1.0), "{priority}");
-    assert!(close(awake_priority, -0.5), "{awake_priority}");
-    // A window that never slept hears the hand as it is.
-    let never = hand(&crate::awake::Awake::default());
-    for card in &never.cards {
-        assert_eq!(card.awake_priority, card.priority);
-    }
 }

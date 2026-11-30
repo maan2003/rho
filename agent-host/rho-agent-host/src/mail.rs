@@ -115,7 +115,7 @@ async fn follow(
         }
         if sent.is_some() && send_work {
             work_changed.borrow_and_update();
-            let threads = services.pool.thread_work();
+            let threads = services.pool.thread_work().await;
             if last_work.as_ref() != Some(&threads) {
                 if outgoing_tx
                     .send(ServerFrame::Work {

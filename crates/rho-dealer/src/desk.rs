@@ -62,6 +62,8 @@ impl DeskRow {
 pub struct DeskRows {
     /// Every card in the hand.
     pub wait_count: usize,
+    /// What a skip holds out of the hand, counted quietly beside it.
+    pub skipped: usize,
     /// The rows shown, at most seven.
     pub waiting: Vec<DeskRow>,
     pub overflow: Option<WaitingOverflow>,
@@ -222,6 +224,7 @@ pub fn desk_rows(
         .collect();
     DeskRows {
         wait_count: hand.cards.len(),
+        skipped: hand.skipped.len(),
         waiting,
         overflow,
     }

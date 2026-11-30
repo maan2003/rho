@@ -301,13 +301,7 @@ mod tests {
         assert_eq!(asked(), [2, 1], "only the system that read it");
 
         let before = claimed.claims();
-        dom.in_runtime(|| {
-            frame
-                .attention()
-                .write()
-                .skips
-                .clear(&Address::new("stand-in", "0-0"))
-        });
+        dom.in_runtime(|| frame.attention().write().said.clear());
         assert!(
             !refresh(&mut claimed),
             "claims said again as they were move nothing"

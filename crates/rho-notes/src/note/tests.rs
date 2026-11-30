@@ -137,13 +137,10 @@ fn minute(minute: i64) -> Zoned {
 /// The hand at `now`, as the notes claim it: `title · label`, top first.
 fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
     let claims = Reminders::default().claims(marks, [], |note| note_title(marks, &note.address()));
-    let skips = rho_dealer::Skips::default();
     let saids = rho_dealer::Saids::of(marks);
     let sources = rho_dealer::rank::Sources {
         claims: &claims,
         saids: &saids,
-        skips: &skips,
-        awake: &rho_dealer::awake::Awake::default(),
     };
     rho_dealer::rank(&sources, now)
         .cards

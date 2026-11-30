@@ -15,35 +15,31 @@ pub const WAITING_SLOPE_PER_DAY: f64 = 12.0;
 /// A project mail addressed to the user: an ask, result, or stop.
 pub const AGENT_BLOCKED_HEAD_START: f64 = 1.0;
 /// A note's reminder come due: the user asked to be brought it then, so
-/// it presses as mail addressed to them does, lighting the lamp at once.
+/// it presses as mail addressed to them does.
 pub const REMINDER_HEAD_START: f64 = 1.0;
 /// How many days before a deadline it starts to press, when the user did
 /// not say.
 pub const DEADLINE_LEAD_DAYS: u32 = 3;
-/// An agent's reply this soon after the user's own message reaches them
-/// through a snooze: they are in that conversation.
-pub const REPLY_BREAKTHROUGH: SignedDuration = SignedDuration::from_hours(1);
-/// How long a skipped card stays behind the rest, unless its source moves.
-pub const SKIP_HOLD: SignedDuration = SignedDuration::from_mins(30);
-/// Half a curve unit is enough to mark the hand visibly dirty without
-/// turning every newly-ripe reminder into persistent chrome.
-pub const LAMP_THRESHOLD: f64 = 0.5;
-/// At 1.2 curve units waiting mail chimes after 24 minutes unnoticed
-/// (`AGENT_BLOCKED_HEAD_START` plus the slope), and mail in a thread the
-/// user wrote in chimes at once while the recency bonus is above 0.2, the
-/// first 38 minutes after they wrote. Sound therefore marks pressure, not
-/// every new card.
-pub const CHIME_THRESHOLD: f64 = 1.2;
-/// The thread the user just wrote in gains 1.5 curve units: as much as
-/// three hours of waiting, so the answer to active work deals ahead of
-/// mail that has waited less. On its own it stays above the 1.2 chime
-/// threshold for about 6 minutes and above the 0.5 lamp threshold for
-/// about 25.
-pub const AGENT_RECENCY_BONUS: f64 = 1.5;
-/// The nudge is gone within the hour and falls steeply from the start
-/// (quadratic: 0.375 left at 30 minutes), so "just spoke to" means minutes,
-/// not a hidden hour-long preference.
-pub const AGENT_RECENCY_WINDOW: SignedDuration = SignedDuration::from_hours(1);
+/// How long a card stays live: a thread the user wrote in this recently,
+/// or a reminder this soon after it came due. A live card deals ahead of
+/// every card that is not, newest first, and it chimes as it arrives, so
+/// `space-j` after a chime deals what chimed (`deal.Card`). Waiting from
+/// before, or from a night away, is never live: a backlog does not chime.
+pub const LIVE_WINDOW: SignedDuration = SignedDuration::from_hours(1);
+/// How long a card had to be in view for skipping it to count as having
+/// read it; less is a glance.
+pub const READ_DWELL: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a skip after a glance holds the card out of the deal.
+pub const GLANCE_SKIP: SignedDuration = SignedDuration::from_mins(5);
+/// How long each skip after reading holds the card out of the deal, the
+/// first first, while the card says what it said: skipping the same words
+/// again holds them longer, up to the last.
+pub const READ_SKIPS: [SignedDuration; 4] = [
+    SignedDuration::from_mins(20),
+    SignedDuration::from_mins(40),
+    SignedDuration::from_mins(60),
+    SignedDuration::from_mins(120),
+];
 
 fn days(from: Timestamp, to: Timestamp) -> f64 {
     to.duration_since(from).as_secs_f64() / 86_400.0
@@ -118,21 +114,6 @@ impl Curve {
         }
     }
 
-    /// The curve as if the time the window slept through had not passed:
-    /// waiting starts later by what `slept` says was slept through since
-    /// it began. The chime hears waiting the user could have noticed, so a
-    /// night asleep does not ring the moment the window wakes; a deadline
-    /// is a time on the clock, sleep or not.
-    pub fn awake(self, slept: impl FnOnce(Timestamp) -> SignedDuration) -> Self {
-        match self {
-            Self::Waiting { head_start, since } => Self::Waiting {
-                head_start,
-                since: since + slept(since).max(SignedDuration::ZERO),
-            },
-            deadline @ Self::Deadline { .. } => deadline,
-        }
-    }
-
     /// The moments at which this curve jumps rather than slides: a
     /// deadline coming into view or passing.
     pub(crate) fn steps(&self) -> Vec<Timestamp> {
@@ -144,18 +125,6 @@ impl Curve {
             ],
         }
     }
-}
-
-/// What the user having just written to an agent adds to its card.
-pub fn recency_bonus(last: Timestamp, now: Timestamp) -> f64 {
-    fading(last, now, AGENT_RECENCY_WINDOW, AGENT_RECENCY_BONUS)
-}
-
-/// `size` at `from`, falling quadratically to nothing over `window`.
-pub(crate) fn fading(from: Timestamp, now: Timestamp, window: SignedDuration, size: f64) -> f64 {
-    let elapsed = now.duration_since(from).clamp(SignedDuration::ZERO, window);
-    let remaining = 1.0 - elapsed.as_secs_f64() / window.as_secs_f64();
-    size * remaining * remaining
 }
 
 /// How long since `since`, in the words every screen says it in: minutes
@@ -305,36 +274,6 @@ mod tests {
             since: ago(1.0 / 24.0),
         };
         assert!((hour_ago.priority(noon()) - (AGENT_BLOCKED_HEAD_START + 0.5)).abs() < 1e-9);
-    }
-
-    /// Time slept through does not press: an ask that waited an hour, half
-    /// of it with the window asleep, presses as half an hour awake does.
-    /// What the window was asleep for is asked from when the wait began,
-    /// and a deadline keeps its clock.
-    #[test]
-    fn waiting_slept_through_does_not_press() {
-        let waiting = Curve::Waiting {
-            head_start: AGENT_BLOCKED_HEAD_START,
-            since: ago(1.0 / 24.0),
-        };
-        let asked = std::cell::Cell::new(None);
-        let awake = waiting.awake(|since| {
-            asked.set(Some(since));
-            SignedDuration::from_mins(30)
-        });
-        assert_eq!(asked.get(), Some(ago(1.0 / 24.0)));
-        let half_hour = AGENT_BLOCKED_HEAD_START + WAITING_SLOPE_PER_DAY / 48.0;
-        assert!((awake.priority(noon()) - half_hour).abs() < 1e-9);
-        assert_eq!(
-            waiting.awake(|_| SignedDuration::from_mins(-5)),
-            waiting,
-            "a clock set back sleeps no time"
-        );
-        let deadline = Curve::Deadline {
-            by: ago(-1.0),
-            lead_days: 3,
-        };
-        assert_eq!(deadline.awake(|_| SignedDuration::from_hours(9)), deadline);
     }
 
     #[test]

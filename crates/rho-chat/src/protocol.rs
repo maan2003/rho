@@ -210,6 +210,14 @@ mod tests {
             threads: vec![
                 (MessageId(ChatSeq(14)), ThreadWork::Working),
                 (MessageId(ChatSeq(15)), ThreadWork::StoppedByYou),
+                (MessageId(ChatSeq(16)), ThreadWork::Stuck),
+                (
+                    MessageId(ChatSeq(17)),
+                    ThreadWork::AllowanceEmpty {
+                        account: "work".into(),
+                        since: UnixMs(1_764_500_000_000),
+                    },
+                ),
             ],
         });
         round_trips(ServerFrame::Work {

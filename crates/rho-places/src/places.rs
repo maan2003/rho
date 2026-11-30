@@ -45,6 +45,8 @@ pub struct Said {
     pub current: bool,
     pub muted: bool,
     pub snoozed: bool,
+    /// Out of the deal for a while by a skip that still holds.
+    pub skipped: bool,
     /// `lab away`, when the host it lives on is away: said in place of
     /// `working`, which the host can no longer vouch for.
     pub away: Option<String>,
@@ -64,39 +66,53 @@ pub struct Waits {
 
 impl Place {
     /// Whether `Places` finds it under `state`'s prefix: at work unless
-    /// its host is away, stopped by the user or by a card that says so,
-    /// muted or snoozed by the user.
+    /// its host is away, stopped by the user, by an empty allowance or by
+    /// a card that says so, muted, snoozed or skipped by the user.
     pub fn is(&self, state: PlaceState) -> bool {
-        let work = self.found.thread.as_ref().and_then(|thread| thread.work);
+        let work = self
+            .found
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.work.as_ref());
         match state {
-            PlaceState::Working => work == Some(ThreadWork::Working) && self.said.away.is_none(),
+            PlaceState::Working => work == Some(&ThreadWork::Working) && self.said.away.is_none(),
             PlaceState::Stopped => {
-                work == Some(ThreadWork::StoppedByYou)
-                    || self
-                        .said
-                        .waits
-                        .as_ref()
-                        .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
+                matches!(
+                    work,
+                    Some(ThreadWork::StoppedByYou | ThreadWork::AllowanceEmpty { .. })
+                ) || self
+                    .said
+                    .waits
+                    .as_ref()
+                    .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
             }
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
+            PlaceState::Skipped => self.said.skipped,
         }
     }
 }
 
 /// A state `Places` narrows to by a prefix (`window.Places`): the threads
-/// at work, those stopped or failed, and those the user muted or snoozed,
-/// so a muted thread is found again without its name.
+/// at work, those stopped or failed, and those the user muted, snoozed or
+/// skipped, so a muted thread is found again without its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceState {
     Working,
     Stopped,
     Muted,
     Snoozed,
+    Skipped,
 }
 
 impl PlaceState {
-    pub const ALL: [Self; 4] = [Self::Working, Self::Stopped, Self::Muted, Self::Snoozed];
+    pub const ALL: [Self; 5] = [
+        Self::Working,
+        Self::Stopped,
+        Self::Muted,
+        Self::Snoozed,
+        Self::Skipped,
+    ];
 
     fn bit(self) -> u8 {
         1 << self as u8
@@ -109,6 +125,7 @@ impl PlaceState {
             Self::Stopped => "stopped:",
             Self::Muted => "muted:",
             Self::Snoozed => "snoozed:",
+            Self::Skipped => "skipped:",
         }
     }
 }
@@ -501,7 +518,11 @@ pub struct Listing {
 
 /// Whether its agents are at work, as its source says.
 fn at_work(found: &Found) -> bool {
-    found.thread.as_ref().and_then(|thread| thread.work) == Some(ThreadWork::Working)
+    found
+        .thread
+        .as_ref()
+        .and_then(|thread| thread.work.as_ref())
+        == Some(&ThreadWork::Working)
 }
 
 /// The place a card waits in, as the card names it, for the deal to list
@@ -1951,28 +1972,43 @@ mod tests {
         Rc::make_mut(&mut place.found).address =
             Address::new("thread", format!("{project}/{title}"));
         Rc::make_mut(&mut place.found).thread = Some(FoundThread {
-            status: work.map(|work| work.words().to_owned()),
+            status: work.as_ref().map(|work| work.words().to_owned()),
             work,
         });
         Rc::make_mut(&mut place.found).recency = recency;
         place.said.muted = states.contains(&PlaceState::Muted);
         place.said.snoozed = states.contains(&PlaceState::Snoozed);
+        place.said.skipped = states.contains(&PlaceState::Skipped);
         place
     }
 
     fn states_listing() -> Listing {
-        use PlaceState::{Muted, Snoozed, Stopped};
+        use PlaceState::{Muted, Skipped, Snoozed, Stopped};
         use ThreadWork::StoppedByYou;
         const AT_WORK: Option<ThreadWork> = Some(ThreadWork::Working);
         const WORKING: PlaceState = PlaceState::Working;
+        let allowance_empty = ThreadWork::AllowanceEmpty {
+            account: "work".into(),
+            since: rho_agent_types::UnixMs(1),
+        };
         let mut note = stated("Call the plumber", "", None, &[Snoozed], 5);
         Rc::make_mut(&mut note.found).thread = None;
         listed(vec![
             stated("Flaky clock test", "tide", AT_WORK, &[WORKING], 10),
             stated("Clock drift", "reef", AT_WORK, &[WORKING, Muted], 30),
             stated("Retry window", "tide", Some(StoppedByYou), &[Stopped], 20),
+            stated(
+                "Big refactor",
+                "kelp",
+                Some(allowance_empty),
+                &[Stopped],
+                25,
+            ),
+            // Its model is out of reach: neither at work nor stopped.
+            stated("Model outage", "kelp", Some(ThreadWork::Stuck), &[], 60),
             stated("Lint the docs", "tide", None, &[Muted], 40),
             stated("Old clock idea", "reef", None, &[Snoozed], 1),
+            stated("Clock skew", "tide", None, &[Skipped], 3),
             note,
             stated("Quiet one", "kelp", None, &[], 50),
         ])
@@ -1995,7 +2031,10 @@ mod tests {
             titles(&listing, "working:"),
             ["Clock drift", "Flaky clock test"]
         );
-        assert_eq!(titles(&listing, "stopped:"), ["Retry window"]);
+        assert_eq!(
+            titles(&listing, "stopped:"),
+            ["Big refactor", "Retry window"]
+        );
         assert_eq!(
             titles(&listing, "muted:"),
             ["Lint the docs", "Clock drift"],
@@ -2005,6 +2044,11 @@ mod tests {
             titles(&listing, "snoozed:"),
             ["Call the plumber", "Old clock idea"],
             "notes as well as threads"
+        );
+        assert_eq!(
+            titles(&listing, "skipped:"),
+            ["Clock skew"],
+            "what a skip holds out of the deal is found again"
         );
         assert_eq!(titles(&listing, " Muted:  "), titles(&listing, "muted:"));
     }
@@ -2026,8 +2070,10 @@ mod tests {
         assert_eq!(titles(&listing, "stopped: retry"), ["Retry window"]);
         assert!(titles(&listing, "stopped: clock").is_empty());
         assert!(titles(&listing, "muted: kelp").is_empty());
+        assert_eq!(titles(&listing, "skipped: skew"), ["Clock skew"]);
+        assert!(titles(&listing, "skipped: drift").is_empty());
         // Without the prefix, `clock` finds them all, whatever their state.
-        assert_eq!(titles(&listing, "clock").len(), 3);
+        assert_eq!(titles(&listing, "clock").len(), 4);
     }
 
     /// A state is about places, not remembered words: no text search
@@ -2132,7 +2178,7 @@ mod tests {
         let mut claims: Vec<Arc<Claim>> = (0..count)
             .map(|index| claim(index, index as i64 * 7))
             .collect();
-        let (marks, skips) = (rho_dealer::Saids::default(), rho_dealer::Skips::default());
+        let marks = rho_dealer::Saids::default();
         let mut ranker = Ranker::default();
         let mut rank = |claims: &[Arc<Claim>], minutes: i64| {
             let now = (base + jiff::SignedDuration::from_mins(minutes))
@@ -2141,8 +2187,6 @@ mod tests {
             let sources = Sources {
                 claims,
                 saids: &marks,
-                skips: &skips,
-                awake: &rho_dealer::awake::Awake::default(),
             };
             ranker.rank(&sources, &now)
         };
@@ -2425,7 +2469,7 @@ mod tests {
         let mut moved = listed(places);
         let mut whole = moved.within(|_| true);
         let mut by_moves = 0;
-        let (marks, skips) = (rho_dealer::Saids::default(), rho_dealer::Skips::default());
+        let marks = rho_dealer::Saids::default();
         let mut ranker = Ranker::default();
         let mut claims: Vec<Option<Arc<Claim>>> = vec![None; 40];
         let said = |listing: &Listing| {
@@ -2458,8 +2502,6 @@ mod tests {
                 &Sources {
                     claims: &held,
                     saids: &marks,
-                    skips: &skips,
-                    awake: &rho_dealer::awake::Awake::default(),
                 },
                 &now,
             );

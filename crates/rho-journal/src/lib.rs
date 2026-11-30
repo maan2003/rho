@@ -296,23 +296,6 @@ pub enum SurfaceShowMethod {
 }
 
 #[derive(
-    Clone,
-    Copy,
-    Debug,
-    Serialize,
-    Deserialize,
-    PartialEq,
-    Eq,
-    senax_encoder::Encode,
-    senax_encoder::Decode,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SignalState {
-    On,
-    Off,
-}
-
-#[derive(
     Clone, Debug, Serialize, Deserialize, PartialEq, senax_encoder::Encode, senax_encoder::Decode,
 )]
 pub struct BuildIdentity {
@@ -326,11 +309,15 @@ pub struct BuildIdentity {
 pub struct DealerPolicySnapshot {
     pub blocked_reply_head_start: f64,
     pub blocked_reply_slope_per_day: f64,
-    pub skip_cooldown_minutes: i64,
-    pub lamp_threshold: f64,
-    pub chime_threshold: f64,
-    pub agent_recency_bonus: f64,
-    pub agent_recency_window_ms: i64,
+    /// How long a card stays live after the user wrote in it. Older
+    /// sessions recorded none of these three.
+    #[senax(default)]
+    pub live_window_ms: i64,
+    #[senax(default)]
+    pub glance_skip_minutes: i64,
+    /// Each skip after reading the same words, in turn.
+    #[senax(default)]
+    pub read_skip_minutes: Vec<i64>,
 }
 
 impl DealerPolicySnapshot {
@@ -338,13 +325,11 @@ impl DealerPolicySnapshot {
     pub fn current() -> Self {
         use rho_dealer::curve::*;
         Self {
-            skip_cooldown_minutes: SKIP_HOLD.as_mins(),
             blocked_reply_head_start: AGENT_BLOCKED_HEAD_START,
             blocked_reply_slope_per_day: WAITING_SLOPE_PER_DAY,
-            lamp_threshold: LAMP_THRESHOLD,
-            chime_threshold: CHIME_THRESHOLD,
-            agent_recency_bonus: AGENT_RECENCY_BONUS,
-            agent_recency_window_ms: AGENT_RECENCY_WINDOW.as_millis() as i64,
+            live_window_ms: LIVE_WINDOW.as_millis() as i64,
+            glance_skip_minutes: GLANCE_SKIP.as_mins(),
+            read_skip_minutes: READ_SKIPS.iter().map(|hold| hold.as_mins()).collect(),
         }
     }
 }
@@ -366,11 +351,6 @@ pub enum Event {
         timeout_s: u64,
     },
     UserResumed,
-    LampTransition {
-        state: SignalState,
-        top_priority: Option<f64>,
-        card: Option<DealerCardIdentity>,
-    },
     ChimeRing {
         top_priority: f64,
         card: DealerCardIdentity,
@@ -485,7 +465,6 @@ impl Event {
             Self::SessionStarted { .. } => "session_started",
             Self::UserIdle { .. } => "user_idle",
             Self::UserResumed => "user_resumed",
-            Self::LampTransition { .. } => "lamp_transition",
             Self::ChimeRing { .. } => "chime_ring",
             Self::SurfaceShown { .. } => "surface_shown",
             Self::SurfaceClosed { .. } => "surface_closed",
@@ -875,8 +854,9 @@ mod tests {
         assert!(error.to_string().contains("exit the GUI"));
     }
 
-    /// A session recorded with the retired channel policy, the deal floor
-    /// and result expiry still decodes.
+    /// A session recorded with the retired channel policy, the deal floor,
+    /// result expiry, the lamp, the chime's line, the recency bonus and
+    /// the skip cooldown still decodes.
     #[test]
     fn a_policy_with_retired_fields_still_decodes() {
         use bytes::BytesMut;
@@ -919,7 +899,8 @@ mod tests {
         let mut bytes = buffer.freeze();
         let policy = DealerPolicySnapshot::decode(&mut bytes).unwrap();
         assert_eq!(policy.blocked_reply_slope_per_day, 12.0);
-        assert_eq!(policy.skip_cooldown_minutes, 15);
+        assert_eq!(policy.blocked_reply_head_start, 1.0);
+        assert!(policy.read_skip_minutes.is_empty());
     }
 
     #[test]
@@ -932,11 +913,9 @@ mod tests {
             dealer_policy: DealerPolicySnapshot {
                 blocked_reply_head_start: 2.0,
                 blocked_reply_slope_per_day: 3.0,
-                skip_cooldown_minutes: 6,
-                lamp_threshold: 7.0,
-                chime_threshold: 8.0,
-                agent_recency_bonus: 9.0,
-                agent_recency_window_ms: 10,
+                live_window_ms: 3_600_000,
+                glance_skip_minutes: 5,
+                read_skip_minutes: vec![20, 40, 60, 120],
             },
         };
         let encoded = serde_json::to_string(&event).unwrap();
@@ -944,25 +923,16 @@ mod tests {
     }
 
     #[test]
-    fn signal_events_round_trip_the_top_card() {
-        let card = DealerCardIdentity {
-            host: 1,
-            node_id: NodeIdentity::Note { uuid: [3; 16] },
+    fn a_chime_round_trips_the_top_card() {
+        let event = Event::ChimeRing {
+            top_priority: 1.5,
+            card: DealerCardIdentity {
+                host: 1,
+                node_id: NodeIdentity::Note { uuid: [3; 16] },
+            },
         };
-        for event in [
-            Event::LampTransition {
-                state: SignalState::On,
-                top_priority: Some(1.5),
-                card: Some(card.clone()),
-            },
-            Event::ChimeRing {
-                top_priority: 1.5,
-                card,
-            },
-        ] {
-            let encoded = serde_json::to_string(&event).unwrap();
-            assert_eq!(serde_json::from_str::<Event>(&encoded).unwrap(), event);
-        }
+        let encoded = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&encoded).unwrap(), event);
     }
 
     #[test]

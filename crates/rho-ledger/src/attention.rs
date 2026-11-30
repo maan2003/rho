@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, mpsc};
 
 use futures::channel::mpsc::UnboundedReceiver;
-use rho_dealer::facts::{Device, Entry, EntryId, Fact, Seen};
-use rho_dealer::{Address, Marks, Skips, Until};
+use rho_dealer::facts::{Device, Dwell, Entry, EntryId, Fact, Seen};
+use rho_dealer::{Address, Marks, Until};
 
 use crate::stream::{LedgerEvent, LedgerStreams};
 use crate::{Channel, Item, Ledger, Pairing, Secret};
@@ -61,6 +61,9 @@ pub enum Verdict {
     Unmute,
     /// Out of the way until then.
     Snooze(Until),
+    /// Passed over, after this long in view: out of the way while it says
+    /// the same, for a while ([`rho_dealer::facts::Facts::skip`]).
+    Skip(Dwell),
 }
 
 /// What a window says once the ledger opens what the other devices wrote.
@@ -72,29 +75,20 @@ pub struct Attention {
     /// This device, as its entries name it.
     device: Device,
     pub marks: Marks,
-    pub skips: Skips,
     /// What the user said this session that `undo` takes back, the last
     /// last. Whoever says a verdict pushes it here, so one `undo` takes
     /// back the last of them, whichever screen said it.
     pub said: Vec<Said>,
 }
 
-/// One thing `undo` takes back: what was said, in the words that said it.
+/// One thing `undo` takes back: what was said, in the words that said it,
+/// and the retracts that take back the entries it wrote.
 #[derive(Clone, Debug)]
 pub struct Said {
     /// The verdict as the echo line names it: `done`, `snooze note`.
     pub verb: String,
     pub address: Address,
-    pub taken: Taken,
-}
-
-/// How a [`Said`] is taken back.
-#[derive(Clone, Debug)]
-pub enum Taken {
-    /// Retracting the entries it wrote.
-    Facts(Vec<Takeback>),
-    /// Clearing a skip, which lives in [`Attention::skips`] only.
-    Skip,
+    pub taken: Vec<Takeback>,
 }
 
 impl Said {
@@ -103,7 +97,7 @@ impl Said {
         Self {
             verb: verb.into(),
             address,
-            taken: Taken::Facts(taken),
+            taken,
         }
     }
 }
@@ -121,7 +115,6 @@ impl Attention {
             streams,
             device,
             marks,
-            skips: Skips::default(),
             said: Vec::new(),
         };
         (attention, events)
@@ -254,6 +247,7 @@ impl Attention {
             Verdict::Mute => Fact::Mute { node },
             Verdict::Unmute => Fact::Unmute { node },
             Verdict::Snooze(until) => Fact::Snooze { node, until },
+            Verdict::Skip(dwell) => Fact::Skip { node, seen, dwell },
         }
     }
 }
@@ -320,6 +314,31 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A skip is a fact like any verdict: in the marks at once, written
+    /// to the ledger, and taken back by `undo`'s retract.
+    #[test]
+    fn a_skip_is_said_and_taken_back_like_a_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("ledger.redb"));
+        let (mut attention, _events) = Attention::open(db);
+        let node = Address::new("thread", "clock");
+        let fact = Attention::fact(&node, &Verdict::Skip(Dwell::Read), Seen::Topic(9));
+        let (takeback, touched) = attention.say(vec![Write::Fact(fact)]);
+        assert!(touched.contains(&node));
+        let skip = attention.marks.get(&node).facts().skip().expect("skipped");
+        assert_eq!(skip.seen, Seen::Topic(9));
+        attention.say(takeback.into_iter().map(Takeback::write).collect());
+        assert_eq!(attention.marks.get(&node).facts().skip(), None);
+        attention.writes().flush();
+        let written = read_entries(&attention.streams.ledger().items(Channel::Facts));
+        assert!(matches!(
+            &written[..],
+            [skip, retract]
+                if matches!(skip.fact, Fact::Skip { dwell: Dwell::Read, .. })
+                    && retract.fact == Fact::Retract { of: skip.id() }
+        ));
+    }
 
     /// A verdict is in the marks when `say` returns, even while the disk
     /// is held by another write, and in the ledger once that lets go.
