@@ -202,6 +202,11 @@ impl Messages {
 /// How many kept messages a run of the shown ones is made of.
 const RUN: usize = 64;
 
+/// How many of a thread's messages are read at once: a long thread is
+/// read newest first, as its view shows the newest first, and the older
+/// in later reads ([`ThreadView::reading`]).
+const READ_AT_ONCE: usize = 256;
+
 /// One thread as the window shows it, kept as its host's log grows: it
 /// keeps the thread's messages in reading order and patches them where a
 /// record touched them ([`HostChat::touched_since`]), so mail coming into
@@ -214,7 +219,10 @@ const RUN: usize = 64;
 ///
 /// Deleted messages are not shown; a flash is the now, not news, so it
 /// moves neither how far the thread reads nor whose voice a message is in.
-#[derive(Default)]
+///
+/// A thread is read newest first, [`READ_AT_ONCE`] messages a read, as
+/// its view shows the newest first: a long one opens at once and reads
+/// its older mail in the reads after ([`ThreadView::reading`]).
 pub struct ThreadView {
     /// The thread, and how far its host's log was read.
     read: Option<(ThreadId, ChatSeq)>,
@@ -231,6 +239,27 @@ pub struct ThreadView {
     flashes: Fold<Place>,
     /// The kept messages as shown, a run for each [`RUN`] of them.
     runs: Vec<Run>,
+    /// Where the kept messages begin while older ones are still to read:
+    /// those before it in reading order are not kept yet.
+    unread: Option<Place>,
+    /// How many messages a read reads at once ([`READ_AT_ONCE`]).
+    at_once: usize,
+}
+
+impl Default for ThreadView {
+    fn default() -> Self {
+        ThreadView {
+            read: None,
+            kept: Vec::new(),
+            local: Rc::default(),
+            lines: HashMap::new(),
+            voices: Voices::default(),
+            flashes: Fold::default(),
+            runs: Vec::new(),
+            unread: None,
+            at_once: READ_AT_ONCE,
+        }
+    }
 }
 
 /// Where a message reads in its thread: its own message first, then
@@ -304,7 +333,12 @@ impl ThreadView {
         let mut flashed = HashMap::<AgentId, Option<Place>>::new();
         match self.read {
             Some((thread, read)) if thread == id && read <= chat.head => {
-                let touched: Vec<MessageId> = chat.touched_since(read).collect();
+                let unread = self.unread;
+                // What is still to read is read as it is then.
+                let touched: Vec<MessageId> = chat
+                    .touched_since(read)
+                    .filter(|message| unread.is_none_or(|unread| place(*message) >= unread))
+                    .collect();
                 for message in touched {
                     let at = self
                         .kept
@@ -370,27 +404,52 @@ impl ThreadView {
                 }
             }
             // Another thread, or a log read from its start again: read
-            // whole.
+            // afresh, newest first.
             _ => {
-                self.kept = chat
-                    .reading_order(id.message)
-                    .filter(|mail| mail.revision != Revision::Deleted)
-                    .map(|mail| {
-                        made(mail);
-                        Kept::of(chat, id, mail)
-                    })
-                    .collect();
+                self.kept.clear();
                 self.voices = Voices::default();
                 self.flashes = Fold::default();
-                for kept in &self.kept {
-                    self.voices.put(place(kept.said.id), &kept.said, true);
-                    if let Some(agent) = kept.flash() {
-                        self.flashes.put(agent, place(kept.said.id), true);
-                        flashed.insert(agent, None);
-                    }
-                }
+                self.unread = Some((true, MessageId(ChatSeq(u64::MAX))));
                 moved = None;
-                shifted = Some(0);
+            }
+        }
+        // The next older messages still to read, at once: read on until
+        // one is kept, so each read moves what the thread shows.
+        while let Some(unread) = self.unread {
+            let under = chat.children(Some(id.message));
+            let end = under.partition_point(|message| place(*message) < unread);
+            let from = end.saturating_sub(self.at_once);
+            let mut older: Vec<MessageId> = under[from..end].to_vec();
+            if from == 0 {
+                older.insert(0, id.message);
+            }
+            self.unread = (from > 0).then(|| place(under[from]));
+            let came: Vec<Kept> = older
+                .into_iter()
+                .filter_map(|message| chat.message(message).filter(shown))
+                .map(|mail| {
+                    made(mail);
+                    Kept::of(chat, id, mail)
+                })
+                .collect();
+            for came in &came {
+                let at = place(came.said.id);
+                self.voices.put(at, &came.said, true);
+                if let Some(agent) = came.flash() {
+                    flashed
+                        .entry(agent)
+                        .or_insert_with(|| self.flashes.newest(agent).copied());
+                    self.flashes.put(agent, at, true);
+                }
+                if let Some(moved) = &mut moved {
+                    moved.push(at);
+                }
+            }
+            let any = !came.is_empty();
+            self.kept.splice(0..0, came);
+            shifted = Some(0);
+            if any {
+                break;
             }
         }
         self.read = Some((id, chat.head));
@@ -482,6 +541,12 @@ impl ThreadView {
             .chain((!self.local.is_empty()).then(|| self.local.clone()))
             .collect();
         Some((name, Messages(runs), through))
+    }
+
+    /// Whether older messages of the thread are still to read: the next
+    /// read reads more of them.
+    pub fn reading(&self) -> bool {
+        self.unread.is_some()
     }
 
     /// Makes again the runs of the kept messages at the places `changed`,
@@ -1262,6 +1327,128 @@ mod tests {
                 ))
             );
         }
+    }
+
+    /// A long thread opens with its newest messages and reads the older
+    /// ones in the reads after, newest first; read to its start, with mail
+    /// coming in on the way to messages read and not yet read, it shows
+    /// what a thread read whole shows, voices and folded flashes too.
+    #[test]
+    fn a_long_thread_reads_newest_first_and_ends_as_one_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let domain = rho_agent_types::AgentIdDomain(1);
+        let a = AgentId::from_counter(1, &domain).unwrap();
+        let b = AgentId::from_counter(2, &domain).unwrap();
+        let from = |seq: u64, agent, voice| ChatRecord {
+            event: ChatEvent::Posted {
+                parent: Some(MessageId(ChatSeq(3))),
+                retry_of: None,
+                thread_reply: None,
+                from: Address::Agent(agent),
+                voice,
+                content: vec![ContentPart::Text {
+                    text: format!("said at {seq}"),
+                }],
+            },
+            ..posted(seq, None, Voice::Message, "")
+        };
+        let mut records = vec![
+            posted(1, None, Voice::Message, "reef"),
+            project(2, 1),
+            posted(3, Some(1), Voice::Message, "the thread"),
+        ];
+        // The user's last word is early, so who holds a live message is
+        // known only once the oldest are read.
+        records.extend((4..120).map(|seq| match seq {
+            seq if seq % 5 == 0 => from(seq, a, Voice::Flash),
+            seq if seq % 7 == 0 => from(seq, b, Voice::Flash),
+            seq if seq == 9 => posted(seq, Some(3), Voice::Message, "the user's"),
+            seq if seq % 11 == 0 => from(seq, a, Voice::ToAgent(b)),
+            seq if seq % 3 == 0 => from(seq, b, Voice::Message),
+            seq => from(seq, a, Voice::Message),
+        }));
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records,
+        });
+        let id = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(3)),
+        };
+        let none = HashSet::new();
+        let whole = |mailbox: &Mailbox| {
+            let mut view = ThreadView {
+                at_once: usize::MAX,
+                ..ThreadView::default()
+            };
+            let opened = view.read(mailbox, id, &|_, _| None, &none, |_| {}).unwrap();
+            assert!(!view.reading());
+            opened
+        };
+        let ids = |opened: &Opened| -> Vec<u64> {
+            opened
+                .1
+                .iter()
+                .map(|shown| shown.id.unwrap().message.0.0)
+                .collect()
+        };
+        let mut view = ThreadView {
+            at_once: 16,
+            ..ThreadView::default()
+        };
+        let first = view
+            .read(&mailbox, id, &|_, _| None, &none, |_| {})
+            .unwrap();
+        assert!(view.reading());
+        let all = ids(&whole(&mailbox));
+        let newest = ids(&first);
+        assert!(
+            !newest.is_empty() && newest.len() < all.len() && all.ends_with(&newest),
+            "the newest first: {newest:?}"
+        );
+        let mut reads = 1;
+        let mut seq = 120;
+        while view.reading() {
+            // Mail comes to a message not read yet, to one read, and as a
+            // new flash.
+            let edited = |message: u64, seq: u64| ChatRecord {
+                seq: ChatSeq(seq),
+                at: UnixMs(seq * 1000),
+                event: ChatEvent::Edited {
+                    message: MessageId(ChatSeq(message)),
+                    content: vec![ContentPart::Text {
+                        text: format!("edited at {seq}"),
+                    }],
+                },
+            };
+            mailbox.heard(MailEvent::Records {
+                host: HostId(0),
+                records: vec![
+                    edited(4 + reads, seq),
+                    edited(118 - reads, seq + 1),
+                    from(seq + 2, b, Voice::Flash),
+                ],
+            });
+            seq += 3;
+            view.read(&mailbox, id, &|_, _| None, &none, |_| {})
+                .unwrap();
+            reads += 1;
+        }
+        assert!(reads > 5, "read in {reads}");
+        let opened = view
+            .read(&mailbox, id, &|_, _| None, &none, |_| {})
+            .unwrap();
+        assert_eq!(opened, whole(&mailbox));
     }
 
     /// Threads are listed by their newest words, not by when they began;

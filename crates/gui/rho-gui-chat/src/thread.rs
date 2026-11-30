@@ -216,8 +216,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Kept as the host's log grows: mail coming in makes again only the
     // messages it touched.
     let thread_view = use_hook(|| Rc::new(RefCell::new(view::ThreadView::default())));
+    // A long thread opens with its newest mail and reads the older a read
+    // at a time, each in a poll of its own, so opening it holds no frame.
+    let mut older = use_signal(|| 0_u64);
+    let reading = thread_view.clone();
     let opened = use_shown_memo(move || {
         drawn_from.read();
+        older.read();
         let mailbox = mailbox.peek();
         // A message made again serves the images it attaches.
         let offer = |mail: &rho_agent_types::Message| {
@@ -240,6 +245,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 thread_view.read(&mailbox, id, &participants, &open, offer)
             }
             None => thread_view.read(&mailbox, id, &|_, _| None, &open, offer),
+        }
+    });
+    use_effect(move || {
+        opened.read();
+        if reading.borrow().reading() {
+            let next = frame
+                .runtime()
+                .spawn(async { tokio::time::sleep(std::time::Duration::ZERO).await });
+            spawn(async move {
+                let _ = next.await;
+                *older.write() += 1;
+            });
         }
     });
     // The project it is in, beside its name: named again only as its
