@@ -6,6 +6,7 @@ mod application;
 mod chime;
 #[cfg(test)]
 mod command_ranking;
+mod cores;
 mod fonts;
 mod idle;
 mod links;
@@ -156,6 +157,8 @@ fn main() {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init();
+    // This thread draws the frames.
+    cores::favor_this_thread();
     if let Err(error) = run() {
         eprintln!("rho-gui: {error:#}");
         std::process::exit(1);

@@ -11399,6 +11399,7 @@ dependencies = [
  "dirs 7.0.0",
  "flate2",
  "futures",
+ "libc",
  "parley",
  "rho-agent-hosts",
  "rho-agents-client",

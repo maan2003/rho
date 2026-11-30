@@ -48,6 +48,13 @@
 //!   to it, chosen to weigh the height lost against how empty the last column
 //!   is, keeping as many columns ([`balance_overflow`]).
 //!
+//! Deciding the first rule lays the content out at the box's width as well as
+//! at the column width, which for a long text is most of its layout. So a
+//! strip whose shaped text, unbroken, would be over twice the max height in
+//! lines of a column lays its columns out first, and measures one column only
+//! when they are not over twice the max height either: one column of the
+//! box's width is at least half as tall as one of the column width.
+//!
 //! Standard CSS has neither the first rule nor the count: `column-fill:
 //! balance` balances across all the columns that fit the box, even content
 //! that one column, or fewer than the box holds, would show whole. It is a
@@ -620,38 +627,17 @@ impl LayoutPassState<'_> {
             .strip_floor
             .zip(max_height)
             .filter(|_| definite_height.is_none());
-        if let Some((_, max)) = strip {
-            // Measured rather than laid out: a layout at the box's width would
-            // replace the children's layouts at the column width, and every
-            // relayout would then lay all of them out again at both widths.
-            // The max height is ignored while measuring, as it would clamp the
-            // very height measured.
-            let mut measure_inputs = inputs;
-            measure_inputs.run_mode = RunMode::ComputeSize;
-            measure_inputs.axis = taffy::RequestedAxis::Both;
-            measure_inputs.known_dimensions.width = outer_width;
-            let outer_strip = self.measured_strip.replace(node_id);
-            let measured = compute_block_layout(self, node_id, measure_inputs, None);
-            self.measured_strip = outer_strip;
-            let content = measured.size.height;
-            if content - pb_h <= max + EPS {
-                if std::env::var_os("BLITZ_MULTICOL_DEBUG").is_some()
-                    && inputs.run_mode == RunMode::PerformLayout
-                {
-                    eprintln!("multicol {node_id:?}: one column, height {content}");
-                }
-                if inputs.run_mode != RunMode::PerformLayout {
-                    let mut output = measured;
-                    output.size.height = content.min(max + pb_h);
-                    return output;
-                }
-                if let Some(el) = self.nodes[dom_id].element_data_mut() {
-                    el.multicol = None;
-                }
-                let mut block_inputs = inputs;
-                block_inputs.known_dimensions.width = outer_width;
-                return compute_block_layout(self, node_id, block_inputs, None);
-            }
+        // A strip whose text is far taller than its max height is laid out
+        // in columns: its flow is laid out first, and measured as one column
+        // only if the flow is not over twice the max height (below).
+        let flow_first = strip.is_some_and(|(_, max)| {
+            self.text_height_estimate(dom_id, column_width) > 2.0 * max
+        });
+        if let Some((_, max)) = strip
+            && !flow_first
+            && let Some(measured) = self.measure_one_column(node_id, inputs, outer_width, max, pb_h)
+        {
+            return self.lay_out_one_column(node_id, inputs, outer_width, max, pb_h, measured);
         }
         let mut spanner_ids = self.spanning_children(dom_id);
         let overhang = params.overhang.filter(|_| cfg!(feature = "floats"));
@@ -711,6 +697,24 @@ impl LayoutPassState<'_> {
                 .collect_breaks(dom_id, 0.0, &spanner_ids, &mut breaks, &mut atoms)
                 .max(pb.top);
             breaks.sort_by(|a, b| a.end.total_cmp(&b.end));
+            // Content in one column of the box's width is at least half as tall
+            // as at the column width: each of its lines breaks into at most two
+            // narrower ones, and an image is drawn narrower and lower. A flow
+            // over twice the max height cannot fit it in one column, then.
+            if rounds == 1
+                && flow_first
+                && let Some((_, max)) = strip
+                && flow_end - pb.top <= 2.0 * max + EPS
+            {
+                let fits = self.measure_one_column(node_id, inputs, outer_width, max, pb_h);
+                // The flow, laid out again or as one column, would otherwise be
+                // taken from its caches, for lines the measure broke anew.
+                self.clear_flow_caches_below(dom_id, 0.0);
+                if let Some(measured) = fits {
+                    return self.lay_out_one_column(node_id, inputs, outer_width, max, pb_h, measured);
+                }
+                continue;
+            }
 
             let spanners: Vec<SpannerInFlow> = spanner_ids
                 .iter()
@@ -932,6 +936,85 @@ impl LayoutPassState<'_> {
         inputs.known_dimensions.width =
             stretches.then(|| (page_width - margin.left - margin.right).max(0.0));
         Some(inputs)
+    }
+
+    /// How a rho strip measures laid out as an ordinary block at the box's
+    /// own width, if its content then fits its max height `max`.
+    fn measure_one_column(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::LayoutInput,
+        outer_width: Option<f32>,
+        max: f32,
+        pb_h: f32,
+    ) -> Option<taffy::LayoutOutput> {
+        // Measured rather than laid out: a layout at the box's width would
+        // replace the children's layouts at the column width, and every
+        // relayout would then lay all of them out again at both widths.
+        // The max height is ignored while measuring, as it would clamp the
+        // very height measured.
+        let mut measure_inputs = inputs;
+        measure_inputs.run_mode = RunMode::ComputeSize;
+        measure_inputs.axis = taffy::RequestedAxis::Both;
+        measure_inputs.known_dimensions.width = outer_width;
+        let outer_strip = self.measured_strip.replace(node_id);
+        let measured = compute_block_layout(self, node_id, measure_inputs, None);
+        self.measured_strip = outer_strip;
+        (measured.size.height - pb_h <= max + EPS).then_some(measured)
+    }
+
+    /// The layout of a rho strip that fits its max height `max` as one
+    /// column, measured so: that block.
+    fn lay_out_one_column(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::LayoutInput,
+        outer_width: Option<f32>,
+        max: f32,
+        pb_h: f32,
+        measured: taffy::LayoutOutput,
+    ) -> taffy::LayoutOutput {
+        let content = measured.size.height;
+        if std::env::var_os("BLITZ_MULTICOL_DEBUG").is_some()
+            && inputs.run_mode == RunMode::PerformLayout
+        {
+            eprintln!("multicol {node_id:?}: one column, height {content}");
+        }
+        if inputs.run_mode != RunMode::PerformLayout {
+            let mut output = measured;
+            output.size.height = content.min(max + pb_h);
+            return output;
+        }
+        if let Some(el) = self.nodes[dom_node_id(node_id)].element_data_mut() {
+            el.multicol = None;
+        }
+        let mut block_inputs = inputs;
+        block_inputs.known_dimensions.width = outer_width;
+        compute_block_layout(self, node_id, block_inputs, None)
+    }
+
+    /// About how tall the text in `dom_id` is broken at `width` (CSS px): the
+    /// lines its shaped text takes without breaking, at that width, of each
+    /// inline formatting context's line height. Inline boxes count as wide as
+    /// they were last laid out. Only chooses which of a strip's layouts goes
+    /// first.
+    fn text_height_estimate(&self, dom_id: DomNodeId, width: f32) -> f32 {
+        let node = &self.nodes[dom_id];
+        if let Some(text) = node
+            .element_data()
+            .and_then(|el| el.inline_layout_data.as_deref())
+        {
+            let line_height = node
+                .primary_styles()
+                .map_or(0.0, |s| crate::stylo_to_parley::line_height(&s));
+            let scale = self.viewport.scale();
+            let max_content = text.layout.calculate_content_widths().max / scale;
+            return (max_content / width.max(1.0)).ceil() * line_height;
+        }
+        let children = node.layout_children.borrow();
+        (children.iter().flatten())
+            .map(|&child| self.text_height_estimate(child, width))
+            .sum()
     }
 
     /// In-flow children of `dom_id` with `column-span: all`.
