@@ -989,7 +989,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             regions.items()
         }
     });
-    let window = use_list_window(items, Newest::Top);
+    let window = use_list_window(items, Newest::Top, frame.runtime());
     use_hook(|| {
         reader.list(Rc::new(listing::Listing {
             regions: regions.clone(),
