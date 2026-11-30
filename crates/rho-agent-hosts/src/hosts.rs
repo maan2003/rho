@@ -386,11 +386,7 @@ mod reach_tests {
         for (status, reach, words) in [
             (HostStatus::Online, Reach::Online, "online"),
             (HostStatus::Connecting, Reach::Connecting, "connecting"),
-            (
-                HostStatus::Recovering,
-                Reach::Away,
-                "away · reconnecting",
-            ),
+            (HostStatus::Recovering, Reach::Away, "away · reconnecting"),
             (
                 HostStatus::Disconnected("connection lost".into()),
                 Reach::Away,
