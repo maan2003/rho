@@ -11405,6 +11405,7 @@ dependencies = [
  "rho-agents-client",
  "rho-browser",
  "rho-db",
+ "rho-dealer",
  "rho-gui-agents",
  "rho-gui-chat",
  "rho-gui-content",

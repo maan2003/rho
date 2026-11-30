@@ -124,6 +124,9 @@ thread_local! {
     /// The mail copy, being read since the database opened; set and taken
     /// as [`START`] is, by [`chat`].
     static MAIL: RefCell<Option<rho_gui_chat::Reading>> = const { RefCell::new(None) };
+    /// A copy of the ledger's marks as it opened; set and taken as
+    /// [`START`] is, by [`desk`].
+    static MARKS: RefCell<Option<Arc<rho_dealer::Snapshot>>> = const { RefCell::new(None) };
     /// The links clicked in the window ([`links`]); set and taken as
     /// [`START`] is.
     static CLICKS: RefCell<Option<mpsc::UnboundedReceiver<String>>> = const { RefCell::new(None) };
@@ -138,9 +141,12 @@ fn chat(frame: Frame) -> std::rc::Rc<dyn System> {
 }
 
 /// The desk, with the chime this device sounds, telling the performance
-/// report of each rank.
+/// report of each rank, and the ledger's marks as it opened.
 fn desk(frame: Frame) -> std::rc::Rc<dyn System> {
-    rho_gui_desk::make(frame, chime::play, telemetry::ranked)
+    let marks = MARKS
+        .with(|slot| slot.borrow_mut().take())
+        .expect("main reads the ledger before the window makes its systems, once");
+    rho_gui_desk::make(frame, chime::play, telemetry::ranked, marks)
 }
 
 fn main() {
@@ -202,7 +208,8 @@ fn run() -> Result<()> {
     // at the door rather than running on with none of its own state.
     let db = rho_db::client::open_shared(&state_dir).context("open the client database")?;
     // The ledger is read on a thread of its own while the window is made,
-    // and the mail thread claims with a copy of its marks.
+    // and the mail thread claims with a copy of its marks, which the desk's
+    // rank reads whole on its own thread.
     let (marks, copied) = std::sync::mpsc::channel();
     let ledger = std::thread::Builder::new()
         .name("rho-gui ledger".into())
@@ -210,8 +217,9 @@ fn run() -> Result<()> {
             let db = db.clone();
             move || {
                 let opened = Attention::open(db);
-                let _ = marks.send(opened.0.marks.snapshot());
-                opened
+                let copy = Arc::new(opened.0.marks.snapshot());
+                let _ = marks.send(copy.clone());
+                (opened, copy)
             }
         })
         .context("start the thread to read the ledger on")?;
@@ -268,9 +276,10 @@ fn run() -> Result<()> {
     );
     LOOK.with(|slot| *slot.borrow_mut() = Some(look));
     FONTS.with(|slot| *slot.borrow_mut() = Some(rho_gui_editor::Fonts(font_ctx.clone())));
-    let attention = ledger
+    let (attention, copied) = ledger
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    MARKS.with(|slot| *slot.borrow_mut() = Some(copied));
     // What the user said is written down off the window's thread; the
     // window waits for it as it closes.
     let writes = attention.0.writes();

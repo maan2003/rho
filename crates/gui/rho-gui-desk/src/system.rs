@@ -33,7 +33,7 @@ use rho_dealer::focus::DealerFocus;
 use rho_dealer::rank::{CardKind, Hand};
 use rho_dealer::signal::Signals;
 use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
-use rho_dealer::{Address, Addressed as _, Card, Claim, MarksRevision, Saids, Until};
+use rho_dealer::{Address, Addressed as _, Card, Claim, Saids, Snapshot, Until};
 use rho_gui_frame::{
     CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Lamp, Project,
     ScreenProps, System, Target, Via,
@@ -123,8 +123,14 @@ pub enum Woke {
 
 /// Makes the desk system at the window's root; `chime` is what sounds
 /// when a card crosses the chime's line, which the binary picks for the
-/// device, and `ranked` hears each rank.
-pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
+/// device, and `ranked` hears each rank. `marks` is a copy of the ledger's
+/// marks as it opened, which the rank reads whole on its own thread.
+pub fn make(
+    frame: Frame,
+    chime: fn(),
+    ranked: fn(Ranked),
+    marks: Arc<Snapshot>,
+) -> Rc<dyn System> {
     let (woke, moved) = futures::channel::mpsc::unbounded();
     let desk = Desk {
         frame,
@@ -143,7 +149,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked)) -> Rc<dyn System> {
     frame.publish(Dealt(desk.hand));
     frame.publish(Lamp(desk.lamp));
     frame.publish(FocusNote(desk.focus_note));
-    spawn(desk.rank(woke, moved));
+    spawn(desk.rank(woke, moved, marks));
     Rc::new(DeskSystem { desk })
 }
 
@@ -162,8 +168,13 @@ impl Desk {
     /// Keeps [`Desk::hand`] ranked. The first rank comes once the window
     /// runs: the systems are still being made when the desk is. `moved`
     /// hears what `woke` says: a system's claims or the rank's own reads
-    /// moved.
-    async fn rank(self, woke: UnboundedSender<()>, mut moved: UnboundedReceiver<()>) {
+    /// moved. The rank reads `marks` whole, and then only what moved since.
+    async fn rank(
+        self,
+        woke: UnboundedSender<()>,
+        mut moved: UnboundedReceiver<()>,
+        marks: Arc<Snapshot>,
+    ) {
         // Set when what the rank itself read moves.
         let read_moved = Arc::new(AtomicBool::new(false));
         let watch = ReactiveContext::new_with_callback(
@@ -179,9 +190,9 @@ impl Desk {
         );
         let mut hand = self.hand;
         let mut signals = Signals::default();
-        let ranking = Ranking::start();
         // Where the ledger stood at the last ask: the next says what moved.
-        let mut followed: Option<MarksRevision> = None;
+        let mut followed = Some(marks.revision());
+        let ranking = Ranking::start(marks);
         let mut by = vec![Woke::Start];
         // When the last wake came, the clock's included, or was let rank.
         let mut woke_at = None;

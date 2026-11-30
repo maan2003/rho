@@ -3,8 +3,9 @@
 //! ([`Ranking::ask`]) with what it gathered there, the claims as they are
 //! and what the user said that moved, and the hand comes back when it is
 //! made. The thread keeps the [`Ranker`], which reads again only what
-//! moved, and the [`Saids`] it reads the user's words from, which follow
-//! the ledger by what moved in it.
+//! moved, and the [`Saids`] it reads the user's words from: read whole
+//! from a copy of the ledger's marks as it opened, then following them by
+//! what moved.
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use futures::channel::oneshot;
 use jiff::Zoned;
 use rho_dealer::awake::Awake;
 use rho_dealer::rank::{Hand, Ranker, SaidsMoved, Sources};
-use rho_dealer::{Claim, Saids, Skips};
+use rho_dealer::{Claim, Saids, Skips, Snapshot};
 
 /// What one rank reads, as the window's thread gathered it.
 pub(crate) struct Ask {
@@ -38,13 +39,16 @@ pub(crate) struct Ranking {
 }
 
 impl Ranking {
-    pub(crate) fn start() -> Self {
+    /// Starts the thread, which reads `marks` whole first: each ask then
+    /// says what moved since `marks` was copied.
+    pub(crate) fn start(marks: Arc<Snapshot>) -> Self {
         let (asks, asked) = mpsc::channel::<(Ask, oneshot::Sender<Made>)>();
         std::thread::Builder::new()
             .name("rho-rank".to_owned())
             .spawn(move || {
-                let (mut ranker, mut saids, mut awake) =
-                    (Ranker::default(), Saids::default(), Awake::default());
+                let mut saids = Saids::of(marks.marks());
+                drop(marks);
+                let (mut ranker, mut awake) = (Ranker::default(), Awake::default());
                 for (ask, made) in asked {
                     let at = Instant::now();
                     saids.follow(ask.saids);

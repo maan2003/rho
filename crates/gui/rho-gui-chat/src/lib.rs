@@ -70,7 +70,7 @@ pub struct Reading {
 /// on a thread of their own, then makes every thread's claim there with
 /// the `marks` the ledger sends ([`Logs::claim`]), so the desk's first
 /// rank makes only what moved since.
-pub fn read(db: rho_db::RhoDb, marks: std::sync::mpsc::Receiver<Snapshot>) -> Reading {
+pub fn read(db: rho_db::RhoDb, marks: std::sync::mpsc::Receiver<Arc<Snapshot>>) -> Reading {
     let (mailbox, unread) =
         Mailbox::start(db).expect("the mail copy opens: the database is the window's");
     let (folded, logs) = futures::channel::oneshot::channel();
