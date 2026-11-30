@@ -1,6 +1,6 @@
 # hosts
 
-A host is a machine where agents live and work: an always-on server, or the laptop itself. The window attaches to one or more hosts and shows their threads, labels, and actors together. A host also carries what the user says about cards, their notes, and their bookmarks between the user's paired devices, each a `Device`, sealed so the host cannot read them; see `deal.Verdict`.
+A host is a machine where agents live and work: an always-on server, or the laptop itself. The window attaches to one or more hosts and shows their threads and `:labels` together. A host also carries what the user says about cards, their `🔒` local private threads, and their bookmarks between the user's paired devices, each a `Device`, sealed so no remote host can read them; see `deal.Verdict`.
 
 ## bet Agents live on hosts, and the window attaches to many
 instead of: one server, or everything on the laptop.
@@ -15,10 +15,12 @@ because: a host runs code the user did not write, and an agent on it must never 
 costs: two devices agree only when both hold the user's secret phrase.
 
 ## bet The window holds the secrets
-instead of: a host holding the user's browser session or ssh login.
+instead of: a host holding the user's browser session or unrestricted push rights to protected branches.
 serves: Reach anything.
-because: the window is the user's own device, and an agent that needs the user's ssh login (or pushes to `main` / `master`) parks asynchronously at the top of its `chat.Thread` until the user explicitly approves it (`space a`), so no agent uses it without the user's word. Scoped platform tokens (such as `GITHUB_TOKEN` on `octo`, which blocks `main`/`master` and tags) may live on the host for feature-branch automation.
-costs: protected pushes wait until the user approves them on a device that holds their ssh login.
+because: the window is the user's own device. Remote host agents never see the user's browser session or `🔒` local private threads. Fetches and feature-branch pushes run freely via scoped host credentials (`octo`), while pushes to `main` / `master` require an active GUI-granted `allow main pushes` (`ship-it`) lease on that thread/repository.
+costs: an agent pushing `main` waits for the user to run `allow main pushes` (`ship-it`).
+todo:
+- trusted local device agents (on-device local LLMs with zero cloud/host egress) that may join `🔒` local threads and help control the user's local browser · 2026-11-30 · parked until local LLM agent runtime is designed
 
 ## journey A new machine
 goal: the user can put their first idea to work within minutes on a new machine.
@@ -26,15 +28,15 @@ starts when: the user opens rho for the first time on a new laptop, or sets up a
 steps:
 1. on first launch of a new device, rho asks once whether the user is new (generate a 12-word phrase) or existing (enter their 12-word phrase), `Pair this device`
 2. the user attaches the host, `Attach a host`
-3. the user puts their first thought to work directly on `desk.Desk`, `chat.Start a thread`
-done when: the user's first thread is at work within minutes, with verdicts/notes/bookmarks synced.
+3. the user starts their first thread (`i` on `desk.Desk` or `ctrl-alt-m`), `chat.Start a thread`
+done when: the user's first thread is at work within minutes, with verdicts/local threads/bookmarks synced.
 day: Turn ideas into work.
 
 ## journey The window wakes
 goal: the user wakes their laptop in the morning or after offline travel and picks up cleanly with zero false alarms and nothing lost.
 starts when: the laptop wakes from sleep or regains network after time away.
 steps:
-1. after more than ten minutes away, `desk.Desk` is on screen (`desk.a cold return opens the desk`) reflecting locally cached waiting mass (never flashing a false empty state while hosts connect) while `lab connecting` or `lab away` stays calmly in `quiet` in the Top-Right Global Status Bar — never red ticking counters across screens
+1. after more than ten minutes away, `desk.Desk` is on screen (`desk.a cold return opens the desk`) showing locally cached waiting rows (counted from cache — never flashing a false `0 wait` while hosts connect) while `lab connecting` or `lab away` stays calmly in `quiet` in the Top-Right Global Status Bar — never red ticking counters across screens
 2. queued offline thread starts and replies flush cleanly to hosts as they reconnect (any refused reply returns its card; any refused offline start surfaces locally as a `not sent` card with `write thread again`)
 3. overnight backlog does not blast chimes on wake (only live `< 1h` threads and due reminders chime)
 4. any host that actually needs the user's hand (`needs you` — security key touch or enrollment) surfaces clearly; the user clears what waits, `deal.Clear what waits`

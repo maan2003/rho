@@ -1,272 +1,214 @@
 # agents
 
-Agents do the work behind a thread's messages inside a workset. The user inspects the work in a per-workset transcript or live diff (`Change`) and reaches its tools (`Shell`, `Terminal`, `Desktop`) as flat peers of the `chat.Thread` and of each other.
+Agents do the work behind a thread's messages inside a host workset. Live tools (`Terminal`, `Desktop`) attach at the thread level on a horizontal strip right beside the thread's messages; when curious about raw tool calls or subagent prompts, `:log` opens a minimal raw monospace log stream.
 
 ## bet An agent is labour, not a colleague
 instead of: reaching an individually named agent from each thread.
 serves: Keep the work moving.
-because: the user cares about the work, not the worker. The thread speaks for the work, and every workset, transcript, diff, tool, and prompt is named by `<thread subject>` (with primary tag when present, such as `rho · Flaky clock test`, or the standing actor's name such as `roboman`) rather than opaque agent codes; short codes appear only as a quiet suffix when more than one agent runs in the same workset.
-costs: the user opens a peer view to see what a particular agent ran.
+because: the user cares about the work, not the worker. The thread speaks for the work, and every workset, log, tool, and prompt is named by `<thread subject>` (with primary `:label` when present, such as `rho · Flaky clock test`) rather than opaque agent codes; short codes appear only as a quiet suffix when more than one agent runs in the same workset.
+costs: the user opens `:log` to see which agent or subagent ran a particular tool call.
 
-## bet Trust by inspection
-instead of: agents that report what they did, which the user believes.
+## bet Trust by inspection and scoped leases
+instead of: agents that report what they did with no way to check, or interrupting every git fetch/push with a modal wall.
 serves: Keep the work moving.
-because: the user does not edit code by hand and must still know whether a result is right; `Change` (`open diff`) shows the real diff with `>` quoting back into the thread, the workset transcript shows how the work was done, and the shell, terminal, and desktop let the user stand beside the work.
-costs: inspecting a diff or transcript takes a deliberate open when prose proof is not enough.
+because: the user can slide horizontally to a thread's live `Terminal` or `Desktop`, or open `:log` when curious; fetches and feature-branch pushes run freely, and protected `main`/`master` pushes use a GUI-owned time-bounded `allow main pushes` (`ship-it`) lease on the thread rather than staged push-approval cards.
+costs: an unleased `main` push is refused until the user runs `allow main pushes` (`ship-it`).
 
 ## journey An agent in trouble gets back on track
 goal: the user gets the work going again so the result comes.
-starts when: an agent stops or fails.
+starts when: an agent stops or fails on work (or a Claude account allowance runs empty).
 steps:
-1. the user opens the stop message in its thread, `deal.Clear what waits`
+1. the user opens the work failure message in its thread (or the single runtime `needs you` allowance card in `usage.Chart`), `deal.Clear what waits`
 2. the user reads the reason, `chat.Answer a message`
-   - when they need more, the user opens the workset transcript, `Look into the work`
+   - if curious about raw tool calls or subagent prompts, the user runs `:log` (`open log`), `Inspect the raw log`
 3. the user replies with what should happen next, `chat.Answer a message`; replying wakes an existing `stopped` or `failed` agent in its own workset and runtime (or retries a refused start using the thread's recorded workspace and runtime)
 4. the user gets the result after the work carries on, `deal.Clear what waits`
 done when: the user sees the thread's result.
 day: Keep the work moving.
 
 ## journey Work beside an agent and check it by hand
-goal: the user inspects or fixes something directly in a workset's terminal, shell, or desktop and feeds back into the thread.
-starts when: the user wants to verify behavior with their own eyes or hands before merging.
+goal: the user inspects or fixes something directly in a thread's attached terminal or desktop and feeds back into the thread.
+starts when: the user wants to verify behavior with their own eyes or hands.
 steps:
-1. from the work's `chat.Thread` or `Transcript`, the user opens a tool (`open terminal`, `open shell`, or `open desktop`) via `window.Commands`, `Work beside an agent`
-2. the user works live in `INS` (or freezes and annotates a `Desktop` frame and copies it), pressing `escape` to enter rho `NOR` (and `physical-escape` to forward literal `escape` to the guest)
-3. the user flips back to the `chat.Thread` via `window.Places` (`space f` + `enter`) to reply or mark `done`
+1. from the `chat.Thread`, the user scrolls horizontally right onto an attached `Terminal` or `Desktop` (or attaches one via `open terminal` / `open desktop` in `window.Commands`), `Work beside an agent`
+2. the user works live in `Guest` `INS` (or freezes and annotates a `Desktop` frame and copies it), pressing `escape` to enter rho `NOR` (and `physical-escape` to forward literal `escape` to the guest)
+3. the user scrolls horizontally left back to the `chat.Thread` messages (or gives `space d` / `space s` directly in `NOR`)
 done when: the user has verified or fixed the issue and answered the thread.
 day: Reach anything.
 
 ## concept Workset
-purpose: group the work, its transcript, its live diff (`Change`), and its tools (`Shell`, `Terminal`, `Desktop`) into one inspectable unit alongside the `chat.Thread`.
-principle: one or more agents work on a flaky test inside a workset; the user opens the workset transcript or `Change` diff as a flat peer of the thread, reads the chronological log or changed lines, quotes lines straight into the thread draft, or opens its shell or desktop.
-sees: its label (`<tag> · <thread subject>` or `<thread subject>`), host, folder on the host, active agents and their states (`working`, `waiting`, `failed`, `retrying`, `stopped`, or `archived`), and its full chronological transcript.
+decided: 2026-11-30 · keep `Workset` strictly internal/separate from `window.Places` (delete `:worksets` list screen and `Workset` clutter from `Places`; delete `Change` / `open diff` and `Shell` completely); workset tools (`Terminal`, `Desktop`) attach horizontally to their `chat.Thread`, and raw activity is reached via `:log`
+purpose: hold the host-side workspace, agents, raw log, and live tools (`Terminal`, `Desktop`) behind a `chat.Thread` without becoming a separate place or dashboard in `window.Places`.
+principle: one or more agents work on a flaky test inside a host workset; the user never hunts for a workset in `Places` — live `Terminal` and `Desktop` sessions sit horizontally beside the thread, and `:log` opens the workset's raw log stream when curious.
+sees: never listed in `window.Places` and has no `:worksets` directory screen; its label (`<label> · <thread subject>` or `<thread subject>`) names its `:log` and attached tools.
 has:
 - many `Agent`
-- one `Change` (when backed by a repository)
-- one `Shell` (experimental)
-- many `Terminal`
-- many `Desktop`
+- one `Log`
+- many `Terminal` (attached on the thread's horizontal strip)
+- many `Desktop` (attached on the thread's horizontal strip)
 - many `chat.Thread`, the one it started from first
 does:
-- open `enter` on an agent message or `Flash` in `chat.Thread` (or `open transcript` from `window.Commands`): open the workset transcript at the step that wrote the message or flash (or the last error / newest step when opened by command); once visited, the open transcript stays in `window.Places` MRU recents
-- open diff, from `window.Commands` on a repo-backed thread or transcript: open `Change` showing the workset's live diff against its base ref
-- filter transcript, from `window.Commands` on the transcript: narrow the workset transcript to one `Agent`, or clear the filter to show the whole workset
-- open thread, from `window.Commands`: open the `chat.Thread` it started from
+- open log (`open log` / `:log` from `window.Commands`): open the workset's raw monospace `Log` stream
 todo:
-- workset lifecycle and cleanup (archiving finished clones/tools without a half-baked `finish work` command) · 2026-11-27 · design clean workset archival/cleanup later; removed ad-hoc `finish work` command
+- workset lifecycle and cleanup (archiving finished clones/tools without a half-baked `finish work` command) · 2026-11-27 · design clean workset archival/cleanup later
 rejected:
-- an ad-hoc `finish work` command · 2026-11-27 · collided with standing `one agent` worksets and felt awkward; revisit workset lifecycle properly under `todo:`
+- a `:worksets` list screen in `window.Places` · 2026-11-30 · violated `non-goal: An agent dashboard`; work is reached through its thread
+- `Change` (`open diff`) dedicated diff screen · 2026-11-30 · removed completely; not worth maintaining
+- `Shell` line-at-a-time shell (`rho-shell-view`) · 2026-11-30 · removed completely; private key world not worth it
+- an ad-hoc `finish work` command · 2026-11-27 · revisit under `todo:`
 
 ## concept Agent
 purpose: do a piece of the user's work inside a `Workset` on a host.
-principle: an agent works from the user's message about a flaky test; if it stalls or uses the wrong model, the user steers it from `window.Commands` anywhere (using natural verb-noun names or weighted aliases like `kill` or `model`, and overriding the context target inline when needed).
-sees: its work label (`<project> · <thread subject>` for per-idea worksets, `<project>` for standing `one agent` worksets, with its short code such as `eng-q9tz` as a quiet suffix only when >1 agent runs in the workset), runtime, and state (`working`, `waiting`, `failed`, `retrying`, `stopped`, or `archived`). There is no user-facing `idle` agent state or idle notice.
+principle: an agent works from the user's message about a flaky test; if it stalls or uses the wrong model, the user can stop, cancel, compact, or change its runtime from `window.Commands` anywhere.
+sees: its work label (`<label> · <thread subject>` or `<thread subject>`, with its short code such as `eng-q9tz` as a quiet suffix only when >1 agent runs in the workset), runtime, and state (`working`, `waiting`, `failed`, `retrying`, `stopped`, or `archived`). There is no user-facing `idle` agent state or idle notice.
 does:
-- rewind agent, from `window.Commands` anywhere: uses the agent in context by default (overridable inline) or prompts for the agent; takes back its last turn and waits for the user; the echo line reads `rewound one turn: tide · Flaky clock test · waiting for you`
-- rewind agent to here, from `window.Commands` on a `Transcript` step: rewinds the agent back to the selected step (taking back every turn after it)
-- compact agent, from `window.Commands` anywhere: shortens what the agent holds in mind; the echo reads `compacted: tide · Flaky clock test`
-- reset agent cache, from `window.Commands` anywhere: starts the agent's model cache afresh; the echo reads `reset cache: tide · Flaky clock test`
-- stop agent, from `window.Commands` anywhere (also matched by weighted aliases such as `kill`; supports inline target override like `:stop agent clock`): ends its work and keeps the transcript; the thread says `stopped by you`, with no new message; a later reply in the thread wakes it in its own workset and runtime
-- set agent runtime, from `window.Commands` anywhere (supports inline arg like `:model sol-medium`, or asks `runtime (current):` with the host's other models and efforts of its kind): switches the agent's runtime; a stopped agent that has never sent a request can also change to another kind; the echo reads `runtime: tide · Flaky clock test · sol-low (was sol-medium)`
-- cancel agent request, from `window.Commands` anywhere (also matched by weighted aliases such as `kill` / `abort`): stops what it is asking its model now; the echo reads `cancelled: tide · Flaky clock test` or `not cancelled: tide · Flaky clock test · it was not asking its model`
+- rewind agent, from `window.Commands` anywhere: takes back the agent's last turn and waits for the user
+- compact agent, from `window.Commands` anywhere: shortens what the agent holds in mind
+- reset agent cache, from `window.Commands` anywhere: starts the agent's model cache afresh
+- stop agent, from `window.Commands` anywhere (weighted alias `kill`; supports inline target override like `:stop agent clock`): ends its work and keeps the log; the thread says `stopped by you`, with no new message; a later reply wakes it in its own workset and runtime
+- set agent runtime, from `window.Commands` anywhere (supports inline arg like `:model sol-medium`, or asks `runtime (current):` with the host's other models and efforts of its kind): switches the agent's runtime
+- cancel agent request, from `window.Commands` anywhere (weighted aliases `kill` / `abort`): stops what it is asking its model now
 
 While the agent's host is `away`, each of these echoes `the agent's host is away`; when the host is not attached at all, it echoes `the agent's host is not attached`.
 todo:
-- meta-agent / supervisor that detects silent or dead agents (e.g. ending a turn with flashes only and no `chat.Message`) · 2026-11-27 · intentionally deferred; keep turn completion unblocked for now and revisit with a dedicated supervisor design later
+- meta-agent / supervisor that detects silent or dead agents (e.g. ending a turn with flashes only and no `chat.Message`) · 2026-11-27 · intentionally deferred
 
 ## concept Runtime
 purpose: choose the model an agent thinks with and how hard it thinks.
-principle: an agent starts on the host's default runtime (`opus-high` unless overridden inline with `:model <runtime>`); the user wants a cheaper one for a small piece of work already running, so they type `:model sol-medium` in `window.Commands`.
+principle: an agent starts on the host's default runtime (`opus-high` unless overridden inline with `:model <runtime>`); to switch a running agent, the user types `:model sol-medium` in `window.Commands`.
 sees: a name such as `sol-medium`, `opus-high`, or `fable-high`.
 
-## concept Change
-status: agreed design not built yet; queued to build alongside `open diff`.
-decided: 2026-11-28 · add a dedicated read-only Helix `Change` (`open diff`) outcome view on repo-backed threads with `>` quoting diff lines straight into the thread `chat.Draft`, while keeping staged protected push approvals (`space a` / `space x`) in `chat.Thread`
-purpose: let the user inspect the real code diff produced in a repository workset without wading through tool calls in the transcript or opening a terminal.
-principle: an agent reports that a refactor is ready; the user runs `open diff` from `window.Commands`, reads the unified diff across files in a `128 ch` Helix buffer, selects three questionable lines, presses `>` to quote them (`file:line` + lines) directly into the thread's `chat.Draft`, and replies.
-sees: a summary line of changed files and insertions/deletions at the top of the `128 ch` sheet, followed by the full unified diff against the workset's base ref (with syntax-clear added/removed lines and file headers), readable and searchable with standard Helix motions.
+## concept Log
+status: built code currently renders a heavy unshortened `Transcript` screen opened via `enter` on messages + `:worksets`; replacing with a minimal raw monospace `:log` stream with lightweight filters and removing `enter`-on-message and `:worksets`.
+decided: 2026-11-30 · replace heavy `Transcript` UI with a minimal raw monospace `:log` view (1-line-per-event live tail + lightweight filter & `/` search, `enter` expands a raw payload line; opened via `:log` only — never `enter` on a message, no steering chrome, no `rewind agent to here`, not listed in `Places`)
+purpose: give the user a fast, low-UI raw event log of a thread's workset for occasional live peeking or inspecting subagent prompts and tool calls.
+principle: an agent has been working for a few minutes, or the user is curious what prompt a subagent received; they run `:log`, filter by `prompt` or the subagent name, scan the plain 1-line entries, and hit `enter` on one line to see its full raw payload.
+sees: a plain monospace stream (`Read` surface, zero heavy boxes or chrome), one line per event (`time · agent · kind · summary`), live-tailing at the bottom when already at the end, plus a lightweight filter line (by subagent/agent, `prompt`, `tool`, `error`, or free text).
 does:
-- open diff, from `window.Commands` on any repo-backed `chat.Thread` or `Transcript`: open the workset's live `Change` view (refreshes as the workset changes; once visited, stays in `window.Places` MRU recents)
-- jump files or hunks `]f`, `[f`, `]c`, `[c`: move to the next or previous changed file or hunk
-- quote `>` on a selection: insert the selected diff lines with their file path and line range as a `>` quote block into the originating thread's `chat.Draft` and open the thread ready to comment
+- open log (`open log` / `:log` from `window.Commands` on a thread): open the workset's raw log stream
+- filter: narrow visible lines by agent/subagent, kind (`prompt`, `tool`, `error`), or text; `/` searches visible lines
+- expand `enter` (or `f` hint label) on a line: expand or collapse that line's full raw payload (such as a subagent's full prompt or a command's output)
+rejected:
+- an unshortened heavy `Transcript` screen opened by `enter` on every message, with brief dumps and per-step `rewind agent to here` steering · 2026-11-30 · felt like too much UI for what the user actually uses it for (occasional live peek and curiosity about subagent prompts/tool calls)
 
-## screen Change
-status: agreed design not built yet.
-decided: 2026-11-28 · 128ch read-only Helix diff buffer with file/hunk motions and `>` quoting into the thread draft
-answers: what exact code did this workset change?
+## screen Log
+status: migrating from heavy `Transcript` screen to minimal raw monospace `:log` stream.
+decided: 2026-11-30 · raw monospace 1-line-per-event live tail + lightweight filter, `Read` surface, opened via `:log` only
+answers: what raw events, tool calls, or subagent prompts ran in this thread's workset?
 shows:
-- top-left title row: `<workset label> · diff` and base ref / file count summary
-- inside the `128 ch` sheet: changed-file summary followed by the unified diff (full `128 ch` width, `0 px` square corners), searchable and copyable with standard Helix motions
+- top-left title row: `<workset label> · log` and runtime/activity marker
+- a minimal filter line and the raw monospace event stream (1 line per event, live-tailing at bottom, `enter` expands one raw line's payload)
 states:
-- empty: `no changes against <base>`
-- loading: `loading diff…` while querying the host
-- partial: large diffs bound very large generated/binary files with a quiet note (`binary` or `truncated · N lines`)
-- error: `<host> away` or `not a git repository`
-- full: full unified diff with file/hunk navigation and `>` quoting into the thread draft
+- empty: `no events yet`
+- loading: `loading log…`
+- partial: live events streaming in while the work runs
+- error: `<host> away` or `workset not found`
+- full: filterable raw monospace event lines
 keys:
-- `]f`, `[f`: next or previous changed file; `]c`, `[c`: next or previous hunk
-- `>`: quote selected diff lines (with file and line context) into the thread's `chat.Draft` and open the thread
-- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords on the workset's waiting thread when unambiguous)
+- `j`, `k`, `ctrl-d`, `ctrl-u`, `gg`, `G`: scroll (`G` re-attaches live tail)
+- `/`, `n`, `N`: search lines; filter input narrows by agent/kind/text
+- `]e`, `[e`: next or previous error line
+- `f` / `enter`: expand or collapse a line's raw payload
+- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus thread verdict chords when waiting)
 - `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
-starts: `Review the change`
-
-## flow Review the change
-status: agreed design not built yet.
-runs: 10 a day
-day: Keep the work moving.
-when: an agent finishes or proposes a repository change and the user wants to check the actual diff before answering or approving a push
-want: read the exact diff in the editor and comment on specific lines without leaving rho
-so that: the user trusts what merges and gives exact feedback in one gesture
-steps:
-1. from a repo-backed `chat.Thread` or `Transcript`, the user runs `open diff` in `window.Commands`
-2. the user reads and searches the diff with standard Helix motions (`/` search, `]f`/`[f` files, `]c`/`[c` hunks)
-3. if a line needs feedback, the user selects it and presses `>` to quote it (with file path and line numbers) directly into the thread's `chat.Draft` and writes their reply
-4. if everything looks right, the user marks `done` (`space d`) or returns to the thread (`q` / `space f`) to approve any staged push (`space a`)
-system: computes the live diff against the workset's base ref on the host, formats it in a read-only `128 ch` Helix buffer, and attaches file/line context when quoting into the thread's draft.
-user: the review judgement and any quoted feedback.
-cases: clean working tree with commits ahead of base; uncommitted changes in progress; binary or large generated file; host away.
-
-## concept Shell
-status: experimental.
-purpose: give the user one line-at-a-time shell beside a workset, with its output as text they can search.
-principle: the user opens the workset's shell from `window.Commands`, runs `git status`, and searches the output with `/` like any other text.
-sees: at the top, `<workset label> · shell`; every command run so far, with its output under it; at the bottom, the host's prompt, such as `> `, and the line being typed.
-does:
-- open shell, from `window.Commands` anywhere: opens the workset's shell (picking the workset in context or prompting by workset label), starting one when none runs; once visited, it appears in `window.Places` MRU recents
-- write `i`: type the next command; `escape` returns to `NOR` (output and window keys); `physical-escape` sends a literal `escape` while typing
-- recall `up` or `ctrl-p`, `down` or `ctrl-n` while typing: put the previous or next command on the input line; `enter` on an earlier command recalls that command without running it
-- run `enter`, while typing: run the line; the prompt reads `[sending] ` until the host has it
-- interrupt `ctrl-c`, while typing: stop the command that runs
-- end input `ctrl-d`, while typing on an empty line: tell the command there is no more input
-- more `alt-enter`, all `alt-a`, stop `alt-q`: answer a long output that the shell holds back, which says `[pager … paused on page … — Alt-Enter more · Alt-A all · Alt-Q stop]`
-- close shell, from `window.Commands`: end the shell on the host; the echo line reads `shell closed`
-
-While a command runs, the prompt reads `running · 4s`, counting up. Closing the shell's screen leaves the shell running on the host. When the shell ends, the prompt reads `[shell exited 0] `; when the host drops, it reads `[shell disconnected] `, and a line that did not reach the host goes back into the line being typed.
+starts: `Inspect the raw log`
 
 ## concept Terminal
-purpose: let the user type in a full terminal in a workset when a line-at-a-time shell is not enough.
-principle: the user opens a workset's terminal from `window.Commands`; it fills the window; they type commands; `escape` returns to rho `NOR` for scrollback and window navigation, `physical-escape` sends literal `escape` to the program inside, and `i` returns to typing.
-sees: the terminal, filling the window; at the top, `<workset label> · term <n>` and the title the program in it gives, such as `tide · Flaky clock test · term 0 · vim`; `INS` while typing and `NOR` while reading; `terminal exited (0)` or `terminal disconnected` along the bottom when it ends; `· · · 120 lines lost · · ·` where old lines were too many to keep.
+status: built terminals currently open as separate `Places` entries via `open terminal`; evolving so workset terminals attach horizontally to their `chat.Thread` (no laptop-owned terminals).
+decided: 2026-11-30 · host/workset terminals attach at the thread level on the thread's horizontal strip (scroll right from the thread to reach, left to return); no laptop-owned terminals; `space` verdicts stay active in `NOR`
+purpose: let the user type in a full host terminal beside a thread's workset.
+principle: an agent attaches a terminal to the thread (or the user runs `open terminal`); the user scrolls horizontally right from the thread straight into the live terminal (`Guest` `INS`), types commands, presses `escape` to enter rho `NOR` (for scrollback, thread verdicts, or scrolling left back to the thread), and presses `physical-escape` to forward literal `escape` to the program inside.
+sees: the terminal filling the window on the thread's horizontal strip; at the top, `<workset label> · term <n>` and the program's title; `INS` while typing and `NOR` while escaped; `terminal exited (0)` or `terminal disconnected` along the bottom when it ends; `· · · 120 lines lost · · ·` where old lines were trimmed.
 does:
-- open terminal, from `window.Commands` anywhere: opens a workset's running terminal (prompting when more than one runs, or starting one when none runs); once visited, it appears in `window.Places` MRU recents (never cluttering global `window.Places` search)
-- new terminal, from `window.Commands` anywhere: start another terminal, numbered after the others
-- type (`INS`): keys go to the terminal, except `escape` (enters rho `NOR`), `physical-escape` (forwards literal `escape` to the terminal), `ctrl-shift-v` (paste), `ctrl-shift-;` (opens `window.Commands`), `ctrl-alt-m` (blank new-thread draft), and `space-j` / `space-shift-j` (deal)
-- read (`NOR`): standard `window.Screen` keys (`space` leader for `f` places / `u` undo, `space-j` / `ctrl-j`, `tab`, `q`, `:`) plus scrollback (`j`, `k`, `ctrl-d`, `ctrl-u`, `gg`, `G`), search (`/`, `?`, `n`, `N`), and copy (`y`); `i` or `a` returns to typing
-- scroll with the wheel: move back through old lines, or send the wheel to the program when it asks for it
+- attach / open: agents can attach a running terminal to their `chat.Thread`'s horizontal strip, or the user can open/add one with `open terminal` / `new terminal` in `window.Commands` (never cluttering global `window.Places`)
+- live input (`Guest` `INS`): keys go to the terminal, except `escape` (enters rho `NOR`), `physical-escape` (forwards literal `escape`), `ctrl-shift-v` (paste), `ctrl-shift-;` (`window.Commands`), `ctrl-alt-m` (new unsent thread), and `space-j` / `space-shift-j` (deal)
+- normal (`NOR`): standard `window.Screen` keys (`space f` places, `space u` undo, thread verdict chords `space d` / `space m` / `space s`, `space-j`, `tab`, `q`, `:`), horizontal scroll left back to the thread, plus scrollback (`j`, `k`, `ctrl-d`, `ctrl-u`, `gg`, `G`) and search (`/`, `n`, `N`); `i` or clicking returns to `INS`
+rejected:
+- bare laptop-owned local PTY terminals · 2026-11-30 · owner never needed them; terminals stay host/workset-side
 
-Opening a terminal types in it (`INS`); one the window restores at start shows in `NOR`, so keys typed after a restart reach no shell. Closing a terminal's screen leaves it running on the host. While it connects, the screen reads `connecting to term 0 of …`, and `q` still closes it. A terminal open on two devices is the same terminal; it takes the size of the window the user types in.
+Closing or panning away leaves the terminal running on the host. A terminal restored at window start opens in `NOR`.
 
 ## concept Desktop
-purpose: let the user see and use a graphical app that a workset runs, such as a browser or the rho window itself.
-principle: an agent runs the window it is testing on a desktop of its own; the user opens `open desktop` from `window.Commands` and sees it live; they press `escape` to enter rho `NOR` (to leave, deal, or open `window.Places` / `window.Commands`), or `physical-escape` to send `escape` to the app; they freeze a frame, circle a button that is wrong, copy the picture, and paste it into the work's thread.
-sees: the app, live, scaled to fit the window; at the top, `<workset label> · desktop` and the desktop's name, with `INS` while live and `NOR` when escaped; `connecting to desktop … of …` while it opens; while drawing, a line along the bottom with `DRAW`, `u undo`, `y copy`, and `esc live`.
+status: built desktops currently open as separate `Places` entries via `open desktop`; evolving so workset desktops attach horizontally to their `chat.Thread`.
+decided: 2026-11-30 · workset desktops attach at the thread level on the thread's horizontal strip (scroll right from the thread to reach, left to return); `space` verdicts stay active in `NOR`
+purpose: let the user see and use a graphical app that a thread's workset runs, such as a browser or the rho window itself.
+principle: an agent runs the app it is testing and attaches its live desktop to the thread; the user scrolls horizontally right straight onto the live desktop, presses `escape` for rho `NOR` (to pan left back to the thread, deal, or give a thread verdict), or freezes a frame, circles a button, and copies the annotated image.
+sees: the app live, scaled to fit the window, on the thread's horizontal strip; at the top, `<workset label> · desktop` and its name, with `INS` while live and `NOR` when escaped; while drawing, a line along the bottom with `DRAW`, `u undo`, `y copy`, and `esc live`.
 does:
-- open desktop, from `window.Commands` anywhere: open the workset's desktop, or prompt `desktop:` when more than one runs; once visited, it appears in `window.Places` MRU recents (never cluttering global `window.Places` search)
-- live input (`INS`): keys (including `space`), clicks, and wheel go to the remote app without leaking reserved chords; `escape` enters rho `NOR`; `physical-escape` sends literal `escape` to the remote app; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly
-- normal (`NOR`): standard `window.Screen` keys (`space` leader for `f` places / `u` undo, `space-j` / `ctrl-j`, `tab`, `q`, `:`); `i` or clicking the app returns to live input
-- draw on desktop, from `window.Commands`: hold the picture still; dragging draws red lines on it
-- undo `u`, while drawing: take back the last line
-- copy `y`, while drawing: put the picture, with its lines, on the clipboard; the bottom line reads `Annotation copied`
-- back to live `escape` or `ctrl-g`, while drawing, or `back to live` from `window.Commands`: drop the lines and show the app live again
+- attach / open: agents can attach a live desktop to their `chat.Thread`'s horizontal strip, or the user can open one with `open desktop` in `window.Commands` (never cluttering global `window.Places`)
+- live input (`Guest` `INS`): keys (including `space`), clicks, and wheel go to the remote app; `escape` enters rho `NOR`; `physical-escape` forwards literal `escape`; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly
+- normal (`NOR`): standard `window.Screen` keys (including thread verdict chords `space d` / `space m` / `space s`), horizontal scroll left back to the thread; `i` or clicking returns to live input
+- draw on desktop, from `window.Commands`: hold the picture still; dragging draws red lines (`u` undo, `y` copy, `escape` / `ctrl-g` / `back to live` resumes live view)
 
-Opening a desktop makes it live (`INS`); one the window restores at start shows in `NOR`. Only a host reached over the network shows a desktop. From a host on this machine, the screen says that the live view needs a host reached over the network. When the window loses the keyboard, every key and button held on the desktop is let go.
+Only a host reached over the network shows a desktop. Opening a desktop from a restore starts in `NOR`. When the window loses keyboard focus, held keys/buttons are released.
 
-## screen Transcript
-answers: what happened in this workset, and on what brief?
-shows:
-- in the borderless Left Ear of `window.Status line`, `<workset label>` (and active agent filter if >1 agent), project, and runtime/model (such as `opus-high` — moved here from `chat.Thread`), plus host/folder/activity and any errors since its last successful step inside the `128 ch` transcript sheet
-- inside the editor buffer itself (never truncated or pinned outside it): the full brief once, then the chronological transcript — messages with `design.Message header` (`you · 12:22`), commands showing their whole wrapped line, output open, and repeated errors folded (`×7`); nothing the work was given is shortened, and everything is searchable and copyable with Helix motions
-states:
-- empty: the brief and workset state while no steps have run yet
-- loading: connecting to host / loading transcript without discarding the screen
-- partial: available events while syncing
-- error: host unreachable or workset missing
-- full: full brief and chronological transcript (optionally filtered to one `Agent`)
-keys:
-- `]e`, `[e`: the next or previous error
-- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords on the workset's waiting thread when unambiguous); the transcript stays open
-- `space-j` (`ctrl-j`), `tab`, `q`, `:`: `window.Screen`
-starts: `Steer an agent`, `Work beside an agent`
-captures: [message's writing step](design/laptop-agent.png).
-rejected:
-- pinning the brief in a fixed 4-line clamped header outside the editor · 2026-11-26 · truncates multi-paragraph briefs, breaks search and yank, and wastes viewport height
-- requiring navigation through an `Agent` screen before reaching `Shell`, `Terminal`, or `Desktop` · 2026-11-26 · all workset views are flat peers reachable directly from `chat.Thread` and `window.Commands`
-
-## flow Look into the work
-runs: 15 a day
-day: Keep the work moving.
-when: the user has a result or a report of trouble and wants to see how the work was done
-want: see what actually happened without making agent activity part of the thread
-so that: the user can trust the result or understand where the work is stuck
-steps:
-1. the user opens the work's `chat.Thread`
-2. the user presses `enter` on the message or `Flash` (or runs `open transcript` from `window.Commands`) to open the `Workset` transcript at the step that wrote it
-   - if multiple agents ran in the workset and the user wants only one, they run `filter transcript` from `window.Commands`
-3. the user reads what ran and what came back (and can run `rewind agent to here` on any step if needed)
-4. the user flips back to the thread via `window.Places` (`space` then `f` + `enter`) or `q`
-system: keeps the transcript with the work it explains, and keeps it open as a flat peer of the thread.
-user: the judgement.
-cases: a stopped agent; more than one agent worked in the workset; opening from a `Flash`.
-
-## flow Steer an agent
+## flow Inspect the raw log
+status: migrating from `Look into the work` (`Transcript` via `enter` on message) to `:log` raw monospace stream.
 runs: 3 a day
 day: Keep the work moving.
-when: an agent is stuck, going the wrong way, or on the wrong model
-want: change its course without starting over
-so that: its work goes on from a good point
+when: an agent has been working for a while or the user is curious about subagent prompts or tool calls
+want: skim raw events quickly with a lightweight filter without heavy UI
+so that: the user sees what is running or what prompt/tool was used and returns immediately
 steps:
-1. from anywhere (`chat.Thread`, `Transcript`, `desk.Desk`), the user opens `window.Commands` (`:`) and chooses `cancel agent request`, `stop agent`, `rewind agent`, `rewind agent to here`, `compact agent`, `reset agent cache`, or `set agent runtime` (optionally with an inline target or argument such as `:model sol-medium` or `:stop agent clock`)
-   - when one agent is unambiguous from context, the row shows it by default (overridable inline); otherwise a `window.Prompt` asks which agent (by workset label)
-2. if the work needs new instructions, the user writes in `chat.Thread`, `chat.Answer a message`
-system: carries the change to the agent's host.
-user: which change, and what to tell it.
+1. from a `chat.Thread`, the user runs `:log` (`open log`) in `window.Commands`
+2. the user watches the live tail or filters by subagent/agent, `prompt`, `tool`, `error`, or text (pressing `enter`/`f` on a line to expand its raw payload)
+3. the user returns to the thread with `q` or `space f` + `enter`
+system: streams raw workset events in a plain monospace log without cluttering `window.Places`.
+user: optional filter words.
 
 ## flow Work beside an agent
 runs: 3 a day
 day: Reach anything.
-when: the user wants to check or fix something in a workset with their own hands
-want: open its `Shell`, `Terminal`, or `Desktop` directly
-so that: the user sees what the agent sees and can act there
+when: the user wants to check or interact with a thread's `Terminal` or `Desktop` directly
+want: slide straight onto the live tool without hunting through commands or `Places`
+so that: the user sees what the agent sees, acts there, and slides right back to the thread
 steps:
-1. from `chat.Thread`, `Transcript`, or anywhere via `window.Commands`, the user chooses `open shell`, `open terminal`, `new terminal`, or `open desktop` (or flips back to a visited session in `window.Places` MRU recents)
-2. the user works there; pressing `escape` enters rho `NOR` (so `space f`, `tab`, `q`, `:` work identically everywhere), `physical-escape` sends a literal `escape` to the guest, and `space-j` deals directly
-system: starts a shell or terminal when none runs, keeps it running after the user leaves, and puts visited sessions into `window.Places` MRU recents.
-user: what to type.
-cases: more than one running terminal; the host is on this machine, where desktop does not open; the host drops while typing in the shell.
+1. from a `chat.Thread`, the user scrolls horizontally right onto an attached `Terminal` or `Desktop` (or attaches one via `open terminal` / `open desktop` in `window.Commands`)
+2. the user works live in `Guest` `INS`; `escape` enters rho `NOR` (where thread verdicts, `:`, `space f`, `tab`, and horizontal scroll left back to the thread all work identically), `physical-escape` sends literal `escape` to the guest, and `space-j` deals directly
+system: keeps attached terminals and desktops running on the host across pans and thread revisits, scoped cleanly to the thread without polluting global `window.Places`.
+user: what to type or click.
 
-## rule a terminal or desktop opened from a waiting card takes its verdicts
-status: clarification needed · `window.md` lists `agents.Terminal` and `agents.Desktop` among the non-card screens, but rho-gui lets them take the verdicts of the card the user stepped down from, as a `Transcript` does; which holds?
-when the user steps from a waiting card into its workset's `Terminal` or `Desktop` and that card still waits, then `space d` and `space s` there settle that card, as they do on its `Transcript`.
+## rule attached tools on a thread take its verdicts
+decided: 2026-11-30 · resolves previous `agents.md:238` seam cleanly by construction
+when the user is on a `chat.Thread`'s horizontal `Terminal` or `Desktop` (or its `:log`) in `NOR` and that thread waits, then `space d`, `space m`, and `space s` act on that thread's card.
 
 ## rule a new thread starts the work automatically
-when the user sends an opening `chat.Message` via `chat.Start a thread`, then if any standing actor `chat.Token` (`:roboman`, …) is named those actors join and subscribe to the thread; if no standing actor is named, rho starts a fresh isolated agent in its own workset (cloning any `:repo` or repo-bound `:label`, using any `:dir`, or starting in a scratch directory, on any `:model` override or the host default).
+when the user sends an opening `chat.Message` via `chat.Start a thread`, then any standing swarm `chat.Label` (`:roboman`, …) joins and subscribes to the thread; if no swarm label is named, rho starts a fresh isolated agent in its own workset (cloning any `:repo` or repo-bound `:label`, using any `:dir`, or starting in a scratch directory, on any `:model` override or the host default).
 
-## flow Approve a push or a fetch
+## flow Allow main pushes
+status: built code currently stages individual push/fetch approvals (`asks.rs`, `space a`/`space x`); migrating to GUI-owned `allow main pushes` (`ship-it`) thread leases and free fetches.
+decided: 2026-11-30 · delete staged-push UI (`asks.rs`), `space a`/`space x`, `CardKind::Approve`, and fetch approvals completely; fetches and feature-branch pushes run freely; protected `main`/`master` pushes use a GUI-owned `allow main pushes [duration]` lease (weighted alias `ship-it`, default `30m`, e.g. `2d`, via `Commands` or inline on send) scoped to `(thread/workset, repo)` (direct when 1 repo/workset or repo-bound label, prompts when >1 or ambiguous, shown calmly in title row, revocable); unleased `main` push is simply refused by host/octo so the agent asks in a normal `Message`
 runs: 3 a day
 day: Keep the work moving.
-when: an agent pushes to `main` or `master`, or pushes to / fetches from a repository that needs the user's ssh login
-want: see exactly which work asks, where it goes, and what it pushes, right in its thread, and say yes or no when ready — without being interrupted mid-typing or failing after a minute away
-so that: no agent pushes to a protected branch or uses the user's ssh login without their word, denying can carry instructions, and background work does not time out while the user is busy or away
+when: the user is ready for a thread's work to merge and push to `main` or `master`
+want: grant that thread time-bounded permission to push `main` in one command or reply — without approving every fetch or reading a raw 64 KB git dump
+so that: no agent pushes `main` without the user's explicit word, and shipping feels effortless
 steps:
-1. the host stages the exact push or fetch intent (target repository, ref changes including force-push dropped count, up to 50 commits, and bounded diff) and surfaces it right at the top of its originating user `chat.Thread` (a child agent's staged push bubbles up to the parent user thread so it never strands in an agent-to-agent thread; a thread the user explicitly muted stays silenced). Never pops a modal over what the user is typing; chimes gently only if the thread is live (`< 1h`)
-2. when the user deals or opens the thread, they inspect the repository, ref changes, commits, and diff in full thread context (and can open `Change` via `open diff` if needed) and give `approve` (`space` then `a`, refused if the host is `away`), `deny` (`space` then `x`, opening `:deny push ` prefilled with any current draft text so `enter` confirms), or `snooze` (`space` then `s` → `:snooze thread `); the thread never offers `done` or `mute` while a push/fetch awaits, and `approve`/`deny` are host-visible acting decisions (not undoable with `space u` once executed). Agents may also withdraw their own staged push so a plain reply can resolve it
-system: keeps the user uninterrupted; holds the staged push asynchronously with no 60-second timeout, also while no window is open; executes using the user's ssh login once approved only if Git sets the exact refs and commits shown; takes the pending push away when the agent's git goes away, such as when the agent is stopped. For non-`main`/non-`master` branches on GitHub, a host configured with `GITHUB_TOKEN` may push directly through `octo`, which refuses `main`, `master`, and tags.
-user: the approve or deny decision (plus optional draft instructions on deny).
-cases: two agents request protected pushes at once (two waiting threads in the deal); a push requested while the user is typing in a terminal or while the laptop is shut; denying with "push a branch and open a PR instead"; a push to a repository the user does not recognise.
+1. when an agent is ready to land on `main`/`master` (or hits the host's refusal `main push needs allow main pushes`), it asks in a normal `chat.Message`
+2. the user runs `allow main pushes` (weighted alias `ship-it`, default `30m`, or inline duration such as `:ship-it 2h` / `:ship-it 2d`) in `window.Commands` — or includes `:allow-main-pushes` / `:ship-it` directly in their reply (intercepted strictly by the GUI on send)
+   - if the thread has one repo/workset (or one unambiguous repo-bound `:label`), the lease grants directly and echoes `allowed main pushes on rho · 30m`
+   - if the thread spans more than one repo/workset (or is ambiguous), a `window.Prompt` asks which repo (or `all in this thread`) before granting
+3. the title row quietly notes `ship-it · 28m` while active; the agent pushes cleanly on its own (and the user can run `revoke main pushes` anytime to end the lease early)
+system: fetches and non-`main`/non-`master` branch pushes run freely through scoped host credentials (`octo`); `main`/`master` pushes are refused unless an active GUI-signed lease covers that `(thread/workset, repo)`. Neither an agent nor a `chat.Mock` can ever invoke or spoof a lease.
+user: the command (or inline token) and optional duration.
+cases: 1-repo thread (`ship-it` grants directly for 30m); multi-workset thread (prompts to pick repo); long lease (`:ship-it 2d`); revoking early; unleased agent hits refusal and asks cleanly in the thread.
 rejected:
-- a synchronous 60-second pop-over prompt over whatever screen is active · 2026-11-26 · stole keypresses, broke `One place, in focus`, and always timed out while away
-- a standalone push-approval card screen separate from its `chat.Thread`, with `space d` as deny · 2026-11-26 · `space d` collided with 50×/day `done` muscle memory, separated the push from its thread context, and couldn't attach reply instructions to a denial
+- staged per-push/per-fetch approval cards dumped below the thread `Draft` (`space a` / `space x`, 64 KB diff wall) · 2026-11-30 · noisy, buried the agent's message, interrupted routine fetches, and created an island spoofing surface; replaced by GUI-owned `allow main pushes` (`ship-it`) leases
+- a synchronous 60-second pop-over prompt over whatever screen is active · 2026-11-26 · stole keypresses and timed out while away
 
-## rule a push waits for the user
-when an `Agent` pushes to `main` or `master`, or pushes/fetches through the user's ssh login, then it parks asynchronously at the top of its originating `chat.Thread` until the user explicitly approves (`space a`) or denies (`space x`) it; without approval the push or fetch does not happen. An approved push goes only if Git sets exactly the refs, to exactly the commits, that the thread showed; otherwise it fails and the agent asks again. Feature-branch pushes to GitHub may run unprompted through a host-held `GITHUB_TOKEN` via `octo`, which enforces that only non-`main`/non-`master` branches may be pushed.
+## rule a main push needs a lease
+when an `Agent` pushes to `main` or `master`, then the host allows it only while an active GUI-granted `allow main pushes` (`ship-it`) lease covers that thread/workset and repository; otherwise the host refuses the push immediately so the agent asks the user in a normal `chat.Message`. Fetches and feature-branch pushes run freely without a lease.
 
 ## rule a refused start leaves a message
 when a start cannot use the requested repository, directory, or host before it creates an `Agent`, then the `chat.Thread` keeps a `failed` stop that names the place and the host and tells the user they can reply to retry (with corrected `:repo` / `:dir` / `:host` tokens if needed). A later start shows its own progress without erasing the stop from history.
 rejected:
 - telling the user to run `start agent here` · 2026-11-21 · no command has that name
 
-## rule a stuck agent asks
-when an `Agent` has been retrying its model for three minutes, then its thread says `stuck · can't reach its model` and the age of the retry, and sends one stop message. When the model answers again, it edits that stop and it no longer deals.
+## rule system-cause stops stay out of thread messages
+decided: 2026-11-30 · unreachable model = calm `stuck` status (no stop card storm); empty Claude allowance = single `needs you` card opening `usage.Chart`; work failures stay thread messages
+when an `Agent` cannot reach its model, then its thread shows a calm `stuck` marker in the title row and `window.Places` (and a quiet notice in the Top-Right Global Status Bar) without posting a stop message or dealing a card. When a Claude account's allowance runs empty, the host surfaces **one** `needs you` card naming the cause (`claude/work allowance empty · 14 threads wait`) that opens `usage.Chart` and clears when the user switches accounts. Actual work failures (`failed · cargo exited 101`) remain thread messages.
+rejected:
+- posting a stop message on every thread after three minutes stuck or when an account allowance empties · 2026-11-30 · exploded into N identical stop cards for a single upstream cause that one action fixes
 
 ## rule rewinding takes back its messages
-when `rewind agent` or `rewind agent to here` takes back a turn that wrote message, then the withdrawn message is still readable as `taken back` but no longer deals. Message since changed by another turn is not withdrawn.
+when `rewind agent` takes back a turn that wrote a message, then the withdrawn message is still readable as `taken back` but no longer deals. A message since changed by another turn is not withdrawn.

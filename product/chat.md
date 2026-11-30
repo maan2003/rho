@@ -1,117 +1,122 @@
 # chat
 
-Each piece of work is a thread, with a subject, optional inline tags and actors, and the messages so far. The user starts a new thread by typing directly on the blank `desk.Desk` canvas (or pressing `ctrl-alt-m` from anywhere) using inline `:foo` and `:foo <value>` tokens; while the work runs, the thread's latest message says what is happening now.
+Each piece of work — or personal local note — is a thread, with a subject, optional composable `:labels`, attached live tools on a horizontal strip, and the messages so far. The user starts a new thread from anywhere (`i` on `desk.Desk` or `ctrl-alt-m` globally) into a real unsent `Thread` using inline `:foo` and `:foo <value>` tokens; while the work runs, the thread's latest message says what is happening now.
 
 ## bet A message is the record, a flash is the now
+decided: 2026-11-30 · keep explicit `kind="message"` vs `kind="flash"` on agent sends
 instead of: a chat stream where everything an agent says has the same weight, or mail where every word is kept.
 serves: Keep the work moving.
-because: one thread keeps one piece of work together. Its subject identifies the work, and the thread speaks with one voice even when several agents do the work. What asks the user or hands them a result is a `Message`, kept and dealt. Everything else an agent says while it works is a `Flash`, seen if the user is there and gone in twenty minutes. Agents are trained to chat, and the flash is where that chat goes without a rule to learn.
-costs: the user opens the transcript to see which agent did what, and a flash they did not see is gone.
+because: one thread keeps one piece of work together. Its subject identifies the work, and the thread speaks with one voice even when several agents do the work. What asks the user or hands them a result is a `Message`, kept and dealt. Everything else an agent says while it works is a `Flash`, seen if the user is there and gone in twenty minutes.
+costs: the user opens `:log` to inspect raw tool calls or subagent prompts, and a flash they did not see is gone.
 
-An agent writes to another agent in a sub-thread or internal message; the user can read it one level down and never gets a `deal.Card` from it.
+An agent writes to another agent in a sub-thread or internal message; the user can inspect it in `:log` and never gets a `deal.Card` from it.
 
-## bet The thread asks in a message, even when an agent stops
+## bet The thread asks in a message, when the work itself stops
 instead of: attention coming from a mixture of mentions from named agents and notices about their state.
 serves: Know what wants them, and where they were.
-because: the user only needs what asks for them or returns a result, not each agent's progress. A stop or a pending push approval sits right in the thread as another thing to answer, not a separate kind of screen to watch.
-costs: a failure can still ask for the user when they have nothing to add.
+because: the user only needs what asks for them, returns a result, or reports a work failure (`failed · cargo exited 101`). System-wide runtime causes (unreachable models or empty account allowances) are handled as calm status or a single `needs you` card rather than N stop messages across threads.
+costs: a failure still asks when the work itself cannot go on without the user.
 
-## bet Flat threads with inline tokens, never projects or channels
-status: built code still uses host-side Projects and the separate `Write an idea` (`to:` / `in:` / `on:`) form; migrating to bare threads, inline `:foo` / `:foo <value>` tokens, standing host actors, and auto-registered labels.
-decided: 2026-11-28 · delete `Project` as a container/wizard and reject Slack-like channels with shared history; every piece of work starts as a blank `Thread` (flat, or nested via forked tangents), with one inline `:token` syntax for standing actors (`:roboman`), repo/workspace labels (`:rho`), and rare overrides (`:repo …`, `:dir …`, `:model …`, `:host …`)
+## bet Flat threads with composable `:labels`, never projects or channels
+status: built code still uses host-side Projects and the separate `Write an idea` (`to:` / `in:` / `on:`) form; migrating to real unsent threads, unified `:labels`, inline `:foo` / `:foo <value>` tokens, and auto-registered `:repo` labels.
+decided: 2026-11-30 · delete `Project` as a container/wizard and reject Slack-like channels with shared history; every new thread opens a real unsent `Thread` (flat, or nested via forked tangents) with one unified `Label` concept (`:rho` binds a repo, `:roboman` binds a standing swarm/actor, plain tags — freely composable like `:roboman :rho`) plus 4 value directives (`:repo`, `:dir`, `:model`, `:host`); known tokens highlight cleanly and unknown `:tokens` highlight distinctly while typing
 instead of: repo-locked `Project` containers with a 4-step creation wizard, or Slack-like channels with shared channel history.
 serves: Turn ideas into work.
-because: a repository is not the natural coordinate system for every piece of work, and channels with shared history turn into a feed to scan; separating *who works* (`:roboman` standing actor/swarm, or a fresh agent when none is mentioned), *where it works / how it is grouped* (`:rho`, `:repo …`, lightweight tags with zero channel history), and *rare runtime overrides* (`:model …`) lets any thought become a thread in one keystroke.
-costs: cross-thread defaults live in auto-registered labels and standing actors rather than a single per-project settings record.
+because: a repository is not the natural coordinate system for every piece of work, and channels with shared history turn into a feed to scan; one unified `Label` namespace lets any combination of repo context (`:rho`), swarm routing (`:roboman`), and rare inline overrides (`:model fable-high`, `:repo …`) live naturally in the opening words.
+costs: cross-thread defaults live in auto-registered labels and host swarms rather than a per-project settings record.
 
 ## journey An idea becomes a merged result
 goal: the user turns an idea into merged work.
 starts when: the user has an idea.
 steps:
-1. the user types on `desk.Desk` (or presses `ctrl-alt-m` from anywhere) with any inline `:tokens` needed, `Start a thread`
+1. the user opens a fresh unsent `Thread` (`i` on `desk.Desk` or `ctrl-alt-m` anywhere) and writes with any `:labels` or directives needed, `Start a thread`
 2. the user sees the work start, in the thread row's `working` word in `window.Places` (or by filtering `working:`), or by the thread's next message
 3. the user opens the thread's ask when it needs something, `deal.Clear what waits`
-4. the user answers the ask in its thread, `Answer a message`
-5. if the user wants to inspect the full change before merging, they open the diff view (`open diff`) and quote lines into the draft, `agents.Review the change`
-6. if merging pushes to `main`/`master` or needs ssh, the user inspects the staged refs/commits/diff right in the thread and approves (`space a`) or denies with words (`space x`), `agents.Approve a push or a fetch`
-7. the user opens the result, `deal.Clear what waits`
-8. the user looks into the work if they need to see how it was done, `agents.Look into the work`
-9. the user reads the result and says done, `deal.Clear what waits`
+4. the user answers the ask in its thread (or interacts directly with an agent's `Mock`), `Answer a message`
+5. if the user wants to inspect or work beside the agent, they scroll horizontally right to an attached `agents.Terminal` or `agents.Desktop`, or run `:log` for the raw trace, `agents.Work beside an agent`
+6. when ready to land on `main`/`master`, the user grants a push lease with `allow main pushes` (`ship-it`), `agents.Allow main pushes`
+7. the user reads the result and says done, `deal.Clear what waits`
 done when: the work is merged and nothing waits.
 day: Turn ideas into work.
 
-## concept Token
+## concept Label
 status: agreed design not built yet; replaces `Project` addresses and `to:` / `in:` / `on:` headers.
-decided: 2026-11-28 · unified inline `:foo` and `:foo <value>` syntax in Insert mode (after whitespace or line start) with live completion and subtle inline highlight; covers standing actors (`:roboman`), repo/workspace labels (`:rho`), plain tags, and value directives (`:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>`); `:repo <url>` silently auto-registers a short label (`:tide`, or `:org/tide` on collision) with zero wizard/popup
-purpose: let the user name who works, which repository or directory to use, lightweight labels, or a non-default model right inside their opening words — with one completion namespace and no separate form.
-principle: the user presses `i` on `desk.Desk` and writes `:rho fix the flaky clock test` (starting a fresh agent on `rho` tagged `rho`), or `:roboman :rho investigate the queue drop` (joining the `roboman` swarm on `rho`), or `:repo git@github.com:org/tide.git :model fable-high audit retries` (cloning `tide`, auto-registering `:tide` silently for next time, and starting on `fable-high`).
-sees: live completion while typing after whitespace/line-start in Insert mode, and a subtle inline highlight on resolved tokens so the user sees immediately what parsed as a directive vs plain prose (`Note:`, `12:30`, and URLs stay untouched). In Normal mode, `:` still opens `window.Commands`.
+decided: 2026-11-30 · unified `Label` concept (binds a repo/dir like `:rho`, a standing swarm/actor like `:roboman`, or a plain tag — freely composable like `:roboman :rho`) + 4 value directives (`:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>`); known `:tokens` highlight cleanly while typing, unknown `:tokens` highlight distinctly; `:repo <url>` silently auto-registers `:name`
+purpose: let the user name where work runs, which swarm/actor picks it up, lightweight labels, or a non-default model right inside their opening words — with one completion namespace and no separate form.
+principle: the user opens a fresh unsent thread and writes `:rho fix the flaky clock test` (fresh isolated agent on `rho`, tagged `:rho`), or `:roboman :rho investigate the queue drop` (routes `roboman` with `rho` context, tagged both), or `:repo git@github.com:org/tide.git :model fable-high audit retries` (clones `tide`, silently auto-registers `:tide` for next time, starts on `fable-high`).
+sees: live completion while typing `:` after whitespace/line-start in Insert mode; known `:tokens` highlight cleanly in muted accent, and unknown `:tokens` highlight distinctly (amber/warning) while typing so typos like `:rhoo` jump out immediately without blocking normal prose (`Note:`, `12:30`, URLs stay untouched). In Normal mode, `:` still opens `window.Commands`.
 does:
-- join an actor (`:roboman`, `:ops`, …): attach that standing host actor or agent swarm to the thread; the actor routes/splits work and may apply its own labels (such as `roboman`). Mentioning no actor starts a fresh isolated agent automatically on the default host
-- bind a label or repo shorthand (`:rho`, `:tide`, …): attach the label to the thread and, when the label is bound to a host repository or directory, start the work there (cloning a repository into a fresh workset or using the directory). Labels carry **no channel history** — they only bind workspace context, narrow `window.Places` search, and scope `:focus`
-- pass a value directive (`:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>`): consume the next single token as its value. Using `:repo` silently auto-registers a short label from the repository basename (falling back to `:org/name` only on collision) and echoes `started · :tide` so the label is ready in completion on the very next thread
-- manage labels (`rename label`, `remove label`, `list labels` in `window.Commands`): tucked-away housekeeping for auto-registered or custom labels
+- route or tag with composable labels (`:rho`, `:roboman`, …): a label bound to a standing swarm/actor joins that swarm to the thread; a label bound to a host repo/directory provides that workspace; omitting any swarm label starts a fresh isolated agent automatically on the default host. Labels carry **no channel history** — they only bind context/routing, narrow `window.Places` search, and scope `:focus`
+- pass a value directive (`:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>`): consumes the next single token as its value. Using `:repo` silently auto-registers a short label from the repository basename (falling back to `:org/name` only on collision) and echoes `started · :tide` so the label is ready in completion on the very next thread
+- manage labels (`list labels`, `rename label`, `remove label` in `window.Commands`): tucked-away housekeeping for auto-registered or custom labels
 rejected:
-- nested colon syntax (`:model:fable-high`) · 2026-11-28 · `:foo <value>` (`:model fable-high`, `:repo git@…`) is easier to type and read
+- splitting `Label` and `Standing actor` into two separate concepts · 2026-11-30 · one composable `Label` concept covers repos, swarms, and tags cleanly without `tag/actor` duality everywhere
+- restricting `:tokens` strictly to the leading words of line 1 · 2026-11-30 · highlighting known vs unknown `:tokens` live while typing catches typos and prose collisions without rigid placement rules
+- nested colon syntax (`:model:fable-high`) · 2026-11-28 · `:foo <value>` is easier to type and read
 - prompting "Create label `tide`? [y/n]" on `:repo` send · 2026-11-28 · interrupts the one-step start flow; auto-registering silently obeys `The system does what it can`
-- Slack-style channels with shared channel history · 2026-11-28 · channels with history turn into a feed to scan; labels stay strictly metadata + optional workspace trigger
+- Slack-style channels with shared channel history · 2026-11-28 · channels with history turn into a feed to scan
 
 ## concept Thread
-decided: 2026-11-28 · flat top-level threads + nested forked tangents (`↳ N tangents`) with optional tags/actors and no mandatory `Project` container
-purpose: keep one piece of work and the whole exchange about it together.
-principle: the user starts a thread about a flaky test (`:rho fix the clock test`); the work asks about the test, stages any protected push right in the thread, lets the user inspect its diff (`open diff`), and sends the result in the same thread, whatever agents did the work.
-sees: its subject and any attached tags/actors (such as `:rho`, `:roboman`); on a row in `window.Places`, what waits or the latest words when nothing waits (or `<host> away` when its host is away); open, the `Draft` first, any pending push/fetch approval item at the top, then its messages newest first, oldest last.
+decided: 2026-11-30 · flat top-level threads + nested forked tangents (`↳ N tangents`) + local-only sealed private threads (`🔒`) + thread-level horizontal strip for attached `Terminal` / `Desktop`; real unsent `Thread` on `i` / `ctrl-alt-m` / `fork`; cursorless `Read` history with single-key `f` hint labels
+purpose: keep one piece of work — or one personal local note — together with its exchange and any live tools attached to it.
+principle: the user opens a fresh unsent thread and writes `:rho fix the clock test`; the work asks a question (perhaps with an interactive `Mock`), attaches a live `Desktop` one horizontal scroll to the right, ships to `main` once the user runs `allow main pushes` (`ship-it`), and finishes in the same thread.
+sees: its subject, optional quiet `:labels` (`:rho`, `:roboman`), `🔒` marker if it is a sealed local private thread, and any active page markers (`muted`, `snoozed until …`, `ship-it · 28m`, `working`, `stopped by you`, `stuck`) in the top-left title row; on a row in `window.Places`, what waits or the latest words when nothing waits (or `<host> away` when its host is away); open, the editable `Draft` first on row 1, then its messages newest first, oldest last; when an agent attaches a live `agents.Terminal` or `agents.Desktop` at the thread level, a subtle right-edge indicator shows that scrolling horizontally right slides straight onto it.
 has:
 - many `Message`
-- many `Thread`, each a tangent under a message (shown as a quiet `↳ N tangents` line beneath the parent message; `enter` opens them)
+- many `Thread`, each a tangent under a message (shown as a quiet `↳ N tangents` line beneath the parent message; `f` picks it)
+- many attached `agents.Terminal` and `agents.Desktop` on the thread's horizontal strip
 - one `Draft` at the top of the thread
 does:
-- open: one uniform rule everywhere — (1) opening a full-text match from `window.Places` jumps directly to that matched message/line; (2) if a new message, edit, or pending push arrived since the user last viewed the thread, open at the top (`Draft` and newest item); (3) otherwise restore the thread's scroll position and cursor as left
+- open: one uniform rule everywhere — (1) opening a full-text match from `window.Places` jumps directly to that matched message/line; (2) if a new message or edit arrived since the user last viewed the thread, open at the top (`Draft` and newest item); (3) otherwise restore the thread's scroll position as left
 - reply: write in the `Draft` and send with `Message.reply`
-- open diff, from `window.Commands` (on any repo-backed thread): open `agents.Change` to read the workset's live diff and quote lines into the `Draft`
+- pan horizontally (scroll/swipe right or horizontal pan keys): slide from the thread column onto any attached `agents.Terminal` or `agents.Desktop` on the thread's horizontal strip, and slide left back to the messages (`space` verdicts remain active in `NOR`)
+- open raw log (`open log` / `:log` in `window.Commands`): open the thread's raw monospace `agents.Log` stream
+- allow main pushes (`allow main pushes [duration]` / `ship-it` in `window.Commands` or inline on send): grant a GUI-owned time-bounded lease to push `main`/`master`, as `agents.Allow main pushes`
 - rename thread, from `window.Commands` (inline `:rename New title` or prompt): change the thread's subject
-- fork thread, from `window.Commands` on a message: start a tangent `Thread` under that message, quoting it in the new draft
-- tag / untag thread, from `window.Commands` (or inline `:tokens` / agent instructions): add or remove lightweight labels on the thread
+- fork thread, from `window.Commands` (or on a message): open a fresh unsent tangent `Thread`
+- tag / untag thread, from `window.Commands` (or inline `:labels`): add or remove lightweight labels on the thread
+- start a local private thread (`new local thread`, alias `new note`, in `window.Commands`): open a fresh unsent `🔒` local-only thread synced sealed between paired devices, never sent to any remote host (`notes.Local thread`)
 
 ## concept Message
-decided: 2026-11-27 · agent is primary unmarked reading voice in one calm colour whether read or not, user is muted teal with 2px left gutter bar and 10px of air, no age on a message (2026-11-28), no date separators, no history folding
+decided: 2026-11-30 · agent is primary unmarked reading voice in one calm colour whether read or not, user is muted teal with 2px left gutter bar and 10px of air, no age on a message, no date separators, no history folding, cursorless `Read` surface (no `enter` on a message to open a transcript; `:log` opens the raw log)
 purpose: carry an idea, an ask, or a result in the thread's voice, keep it as the record of the work, and let the user answer in the thread.
-principle: an agent asks a question; the user reads it on top of the thread with earlier words one glance below, and replies without needing to know the writer's name.
+principle: an agent asks a question (optionally with a `Mock`); the user reads it on top of the thread with earlier words one glance below, and replies in the `Draft` or directly through the `Mock`.
 sees: the words, with the voice told by colour and gutter alone: the agent's message as the unmarked primary reading voice (one calm `design.reading text`, read or not), the user's own message in muted teal (`design.marked`) with a `2 px` teal left gutter bar; a quiet name line above a message from anyone else (or a quiet agent short code when more than one agent has a live message in the same thread); a quiet tag at the end of the text, such as `taken back`; what the message quotes; each image the agent attached, drawn where its words put it (`![alt](path)` with a path the agent can read), no wider than the column. An SVG the agent attached is drawn as a diagram: the host draws it on white, in rho's own font, from its own content alone, and the GUI shows that picture. Any other image is a link to its address, worded with its alt text, and nothing is loaded from it. Never inserts date separator lines or collapses older history.
 does:
 - ping: every agent `Message` pings the user. It is dealt as a `deal.Card` and reads `waits · 2h` on its row. An agent names the kind of everything it sends, `kind="message"` or `kind="flash"`, with no default, so it decides each time whether the user is needed
-- look into the work `enter` on an agent message or `Flash` (when cursor is not on a private reply or link): open the `agents.Workset` transcript at the step that produced its current words; a failed stop opens its error
-- reply: the user's words go into the thread, and every subscribed actor/agent in it reads them (mid-turn delivery is handled directly by the host harness, so the user does not need a separate cancel step); there is no addressee. With two asks open, the user names the agent in words (or uses an inline `:actor` token to pull a standing actor into an existing thread). If no agent exists yet (a refused start), replying retries using the thread's recorded directives/workspace (falling back to updated label/host settings); if an existing agent is `stopped` or `failed`, replying wakes it in its own workset on its own runtime (preserving any `set agent runtime` choice)
-- edit or delete: agents may change or take back their own messages, except that a message the user has answered stays as it was. A real edit shows no mark on the message, and deals the thread again (with a recovered system stop as the one clearing exception, see `agents.a stuck agent asks`)
-- reply privately `alt-r`: write a remark directly beneath this message, as in `notes.Reply privately`
+- reply: the user's words go into the thread, and every subscribed agent/swarm in it reads them (mid-turn delivery is handled directly by the host harness, so the user does not need a separate cancel step); there is no addressee. With two asks open, the user names the agent in words (or adds a `:label` to pull a swarm in). If no agent exists yet (a refused start), replying retries using the thread's recorded workspace & runtime; if an existing agent is `stopped` or `failed`, replying wakes it in its own workset on its own runtime (preserving any `set agent runtime` choice)
+- edit or delete: agents may change or take back their own messages, except that a message the user has answered stays as it was. A real edit shows no mark on the message, and deals the thread again
 rejected:
-- a required `## proof` section on every result message · 2026-11-26 · rigid templates fight different kinds of work; let agents back up results flexibly in prose, links, or captures, and use `agents.Change` (`open diff`) or the workset transcript when deeper inspection is needed
+- opening a workset transcript by pressing `enter` on a message · 2026-11-30 · `:log` is enough; removing `enter`-on-message removes the need for a text cursor on read-only messages
+- `Private reply` (`alt-r`) margin remarks under a message · 2026-11-30 · unused by the owner; personal memory lives in `🔒` local private threads
+- automatic turn-boundary `Message`/`Flash` split · 2026-11-30 · explicit `kind="message"|"flash"` works well and stays
+- a required `## proof` section on every result message · 2026-11-26 · rigid templates fight different kinds of work
 - replacing conversational request-response threads with a rigid mutable casefile state machine · 2026-11-26 · back-and-forth brainstorming and follow-ups need real conversation
 - kinds of message, `ask`, `result`, and `fyi` · 2026-11-20 · one yes or no, whether the message pings, does the job; a result waits like an ask
 - a relative age on each message and flash in a thread · 2026-11-28 · the user found it useless there; `window.Places` and the card say how long a thread waited
-- a message that is kept but does not ping · 2026-11-21 · anything worth the record is worth a card, and agents used it to be polite; progress is a `Flash`
-- a `## recap` section on a cold message, so it reads without the history · 2026-11-21 · with the newest message on top, the context is one glance below; the recap fold hid whole messages, and agents wrote it badly
-- a reply with an addressee: the draft answers one message, says so with an `answers …` line, `r` retargets, and the host delivers the words to that writer only · 2026-11-21 · a chat message has no target; every agent in the thread reads it and the user names one in words when it matters. The deal still settles the card the user came from
-- a header with the writer and the time above each message · 2026-11-20 · colour tells the voice, and the top line says how long the thread has waited
-- a status line kept apart from the messages, replaced rather than kept · 2026-11-20 · a `Flash`, replaced as the work moves, does the same job without a second surface
+- a message that is kept but does not ping · 2026-11-21 · anything worth the record is worth a card; progress is a `Flash`
+- a `## recap` section on a cold message · 2026-11-21 · with newest first, the context is one glance below
+- a reply with an addressee · 2026-11-21 · every agent in the thread reads the user's reply
 
 Agents can search messages. A message written while the host is away waits on the device and goes out when the host is back. A newly started thread sent offline says `queued` and enters `window.Places` MRU immediately (using its first line until titled) until the host's thread takes its place.
 
 ## concept Mock
-status: clarification needed · built, with two differences: the pick key is `g` then `f`, because `f` already finds a letter when reading a thread, and labels show only on the controls of mocks in view, not on the thread's links. Keep `f` and the links in the rule, or take the built behaviour?
-purpose: let an agent show a small working page inside its message, such as a form, a control or a chart, so the user tries it instead of imagining it.
-principle: an agent proposes a counter and puts it in the message as a mock; without touching the mouse, the user presses its `+` twice and types a name into its field, then replies with what felt wrong.
+status: built as read-only sandboxed Preact/Boa islands with `gf` picking; updating to single-key `f` picking (covering thread links, folds, tangents, and mock controls) and allowing agent-authored islands to send events/input back to their own originating agent/thread.
+decided: 2026-11-30 · agent-authored HTML/Preact islands can run anywhere in an agent thread (mainly `Message`, allowed in `Flash`) and can send input/events directly back to their **own originating agent/thread** (on user interaction or programmatically), while strictly isolated from other threads, local private threads, network/files/clipboard, and privileged rho verbs (`allow main pushes`, SSH); disabled/read-only on untrusted external messages; picked with single-key `f` hint labels
+purpose: let an agent show a live interactive page inside its message — such as a decision deck, visual lab, form, control, or chart — and receive the user's choices or measurements straight back without re-typing in prose or running a separate browser server.
+principle: an agent puts a 5-variant layout picker or form in its message as a `Mock`; the user presses `f` to pick controls right inside the thread, clicks their choice, and the mock sends the selection directly back to that agent in the thread.
 sees: the page drawn in place between the message's words, as tall as its content, in the thread's colours and the user's font at the thread's size and rows, its buttons, fields and tables too, unless the mock styles itself; once stopped, its last drawing stays to be read, with one quiet line under it, `mock stopped: busy for more than 2 s`, or `mock stopped: it failed` when it broke, and nothing in it answers keys or the mouse. A mock written inside a list or a quote shows as its code.
 does:
-- pick by label `f` (proposed key): every link in the thread and every control in its mocks shows a short label of home-row letters, a bigger target a shorter one, as in `browser.Page`; typing a label presses that control, or puts the keys in that field in `INS` until `escape`
+- pick by label `f` (single key on cursorless `Read`): every link, folded quote, tangent, and `Mock` control in view shows a short label of home-row letters (a bigger target gets a shorter one), as in `browser.Page`; typing a label presses that control, opens that target, or puts the keys into a mock field (`Guest` `INS`) until `escape`
 - press a control with the mouse or a label: it runs and holds the mock's focus ring, and the keys stay the thread's in `NOR`, so `j`, `/`, `space` and every other key act on the thread; `enter` presses the control holding the ring again, and `escape` takes the ring away
-- type into a field clicked or picked: the keys go to it in `INS`, as in the draft; `escape` returns to `NOR` with the ring still on the field, and `i`, `a` or `enter` there types on
-- move `tab` / `shift-tab` while a field has the keys: go to its mock's next or previous control; landing on a button returns to `NOR`
+- type into a field clicked or picked: the keys go to it in `Guest` `INS`, as in the draft; `escape` returns to `NOR` with the ring still on the field, and `i`, `a` or `enter` there types on
+- move `tab` / `shift-tab` while a field has the keys (`Guest` `INS`): go to its mock's next or previous control; landing on a button returns to `NOR`
+- talk back to its own agent/thread: an island authored by a host agent may send structured input/events back to its own originating agent/thread (both on user click/input and programmatically); it can never reach other threads, local private threads, or privileged rho verbs (`allow main pushes`, SSH)
 - stop by itself: a mock that keeps working for more than two seconds at a stretch is stopped, and the thread never waits for it
-- reach nothing: a mock loads nothing from the network or the user's files, opens no file picker or link, and cannot read or write the clipboard
+- reach nothing outside: a mock loads nothing from the network or the user's files, opens no file picker or link, and cannot read or write the clipboard. Islands in untrusted external messages (e.g. future third-party inbound messages) cannot send back
 
-## rule a message's markup never acts
-when a message's words hold HTML tags or a link to a script then the user sees the tags as typed text and the link as dead text; only a `Mock` runs, and only inside itself.
+## rule a message's markup never acts outside its island
+when a message's words hold raw HTML tags or a link to a script, then the user sees the tags as typed text and the link as dead text; only a fenced `Mock` island runs, inside its own sandboxed document, able at most to send events back to its own originating agent/thread and never to trigger privileged rho actions.
 
 ## rule a long message reads as a strip of columns
 when a `Message` is taller in one column than the thread's visible height less a row above and below, then its words are laid out in columns 32 px apart, two of which fill the words' box from its left edge to 24 px in from the window's right edge, or two `design.prose measure`s wide where the window is wider than that: about 594 px each on a 1280 px window, and one column the box's width where two would be narrower than 520 px. When they fit in two columns within that height, the two are balanced as tall as the words need, and nothing scrolls sideways. When they need three or more, the columns go on past the second as a strip that scrolls sideways: they are that height, or lower down to three quarters of it where that fills the last column better. While columns go on past the box's right edge, a chevron most of a row tall (`18 px`) in `design.attention`, with a fainter bar the strip's height along its edge, sits in the right margin beside the strip, and a matching pair in the left margin while columns are hidden past its left edge. The height follows the window as it is resized. The point reads through the columns in order, `j` off a column's last line going to the next column's first line and `k` back, and the strip scrolls sideways a column at a time to follow it, the point's column coming in at the edge it was past, so it always rests on columns' edges. When the wheel or a trackpad leaves the strip within a quarter of a column of resting on columns' edges, it settles there in a short eased scroll once the wheel is still: after the fingers lift, after momentum ends, or after a mouse wheel's notches stop; further away, it stays where it was left, and a gesture still moving is never pulled. In a strip, a `Mock` goes across the two columns of the page it falls in, at their top; in two balanced columns, across both between the words around it. Code wraps in its column like the words. An image wider than its column keeps its width up to 1.4 columns: it starts at its column's left edge and hangs into the next column, whose lines beside it start a column gap past its right edge, the lines below it at the column's edge, nothing under it. An image wider than that, alone in its paragraph, goes across the columns of its page like a `Mock`, as wide as it is up to their width; one among words is shrunk to its column, as is one in the last column, with no column to hang into.
@@ -136,7 +141,6 @@ principle: an agent writes `I plan to drop the cache layer, say no in 20 min` an
 sees: the words in `design.quiet` under the draft, newest first among the thread's messages; one open flash per agent, with its earlier fresh flashes folded under it as `+2 earlier`; on the thread's row in `window.Places`, the newest flash's first line as the latest words.
 does:
 - post, by an agent with `kind="flash"`: show it in the thread for twenty minutes from its first post, longer while it is the thread's newest item from either side; it goes when the clock has run and something newer exists, a message or a flash from anyone; then it is gone from every device, not kept as history
-- look into the work `enter` on a flash: open the `agents.Workset` transcript at the step that posted it
 - reply: the user's reply is an ordinary `Message` to the thread; it does not keep the flash
 - edit: the agent can change its words; the clock runs from the first post
 rejected:
@@ -144,116 +148,107 @@ rejected:
 - an `ephemeral=True` flag with `False` as the default · 2026-11-21 · a default lets the model skip the choice; a required `kind` makes it pick one every time
 - an `expires_in` parameter · 2026-11-21 · one clock is easier to trust than a number each agent tunes
 - a flash that fades on its clock even while it is the newest thing in the thread · 2026-11-21 · the user who opens the thread an hour later still wants the last state of the work; the next message or flash replaces it
-- a soft ask, a flash that pings and takes its card with it when it fades · 2026-11-21 · a card that vanishes breaks `nothing addressed to the user disappears unread`; what needs the user is a `Message`, so the agent names one of two kinds and nothing else
-- a kept message that does not ping, for progress · 2026-11-21 · see `Message`
+- a soft ask, a flash that pings and takes its card with it when it fades · 2026-11-21 · what needs the user is a `Message`
 
 ## concept Draft
-decided: 2026-11-28 · empty thread draft has zero placeholder text (just the 2px teal left gutter bar and cursor on row 1); new threads are drafted directly on the blank `desk.Desk` canvas with inline `:token` completion (no separate `Idea` screen or `to:`/`in:`/`on:` header)
-purpose: keep what the user wrote in a thread (or on the blank `desk.Desk` canvas) and has not sent, so leaving loses nothing.
-principle: the user is halfway through an answer (or a new thread on `desk.Desk`) when a card chimes; they deal it and answer it; later, on the same device, they return and the half-written draft is still waiting, even after a restart.
-sees: the unsent text in muted teal (`design.marked`), with a `2 px` teal bar in the left gutter, on row 1 at the top of a `Thread` (set apart from the newest message by space alone, no divider line) or directly on the blank `desk.Desk` canvas; when empty in a thread, shows no placeholder word at all — just the teal left gutter bar and cursor on a clean empty line. Inline `:tokens` carry a subtle highlight when recognized. When a thread draft's last line scrolls above the window, the draft becomes a `window.Edge-stuck excerpt` at the top edge, where the whole top zone of the window becomes one borderless canopy in its lifted tone (`design.Draft`).
+decided: 2026-11-30 · full Helix `Write` surface on row 1 of every `Thread` (including fresh unsent threads — no draft stuck on `Desk`), 2px teal left gutter bar, zero `reply` placeholder text, live highlight on known vs unknown `:tokens`
+purpose: keep what the user wrote in a thread (sent or unsent) and has not sent yet, so leaving the thread loses nothing.
+principle: the user is halfway through an answer or a fresh unsent thread when a card chimes; they deal it and answer it; later, on the same device, they return and the half-written draft is still waiting, even after a restart.
+sees: the unsent text in muted teal (`design.marked`), with a `2 px` teal bar in the left gutter, on row 1 at the top of a `Thread`, set apart from the newest message by space alone (no divider line); when empty, shows no placeholder word at all — just the teal left gutter bar and cursor on a clean empty line. Known `:tokens` highlight cleanly and unknown `:tokens` highlight distinctly while typing. When a thread draft's last line scrolls above the window, the draft becomes a `window.Edge-stuck excerpt` at the top edge, where the whole top zone of the window becomes one borderless canopy in its lifted tone (`design.Draft`).
 does:
-- edit `i`, `A`, `o`: write in place; `escape` returns to Normal with the cursor still in the draft
-- quote `>` on a selection in one read-only message (or in `agents.Change`): insert those lines with `> ` in front, just above the last draft cursor; resume beneath the quote in Normal (inside the editable `Draft`, `>` stays normal Helix indent)
-- send `ctrl-enter`: in an open thread, the words become the newest message right below the empty draft with nothing scrolling; on `desk.Desk` (or a blank thread started via `ctrl-alt-m`), starts a new `Thread` as `Start a thread` and clears the draft immediately
+- edit `i`, `A`, `o`: write in place (full Helix `Write` surface); `escape` returns to Normal with the cursor still in the draft
+- quote `>` on a selected excerpt from a message: insert those lines with `> ` in front in the draft (inside the editable `Draft`, `>` stays normal Helix indent)
+- send `ctrl-enter`: in an existing thread, the words become the newest message right below the empty draft with nothing scrolling; in a fresh unsent thread, starts the work as `Start a thread` (or saves the first entry in a `🔒` local private thread)
 - undo `u`, redo `shift-u`: the editor's undo while writing
 rejected:
-- quoting on `enter` when selection width is `> 1` char · 2026-11-26 · Helix motions (`w`, `e`, `b`, `x`, `/`) leave multi-char selections, causing accidental quotes when pressing `enter` on links or messages; `>` is dedicated to quoting on read-only messages
-- move the point to the next pinging message after sending · 2026-11-21 · the user stays in the draft; the history moves as needed
-- a separator line between the history and the draft · 2026-11-20 · the draft is the next message; a line of chrome on every thread costs more than it says
-- a `to:` / `in:` / `on:` header form for starting work · 2026-11-28 · replaced by inline `:foo` / `:foo <value>` tokens directly on the blank `desk.Desk` canvas
-- the draft as the last message at the end of the thread, stuck to the bottom while reading · 2026-11-21 · with the newest message first the draft leads, and no open or fill rule is needed
+- holding a single-slot new-thread draft on `desk.Desk` · 2026-11-30 · real unsent `Thread`s allow multiple half-written ideas, keep `Desk` a pure glance, and avoid Desk chime suppression
+- a `to:` / `in:` / `on:` header form for starting work · 2026-11-28 · replaced by inline `:foo` / `:foo <value>` tokens inside a real unsent `Thread`
+- a separator line between the history and the draft · 2026-11-20 · the draft is the next message; a line of chrome costs more than it says
+- the draft at the bottom of the thread · 2026-11-21 · newest-first puts the draft at row 1
 
-A thread (and the `desk.Desk` new-thread canvas) has one draft on each device, not shared with other devices.
+Each thread has one draft on each device, not shared with other devices. An unsent thread left empty disappears when closed.
 
 ## screen Thread
-decided: 2026-11-28 · subject and quiet tags/actors in Thread's top-left title row (no model name, no waits·age; muted / snoozed until … / approve push / working / stopped shown when active), Draft on row 1 with no placeholder, 128ch sheet with everything soft-wrapped at 80ch (from a 36 px left edge, not centered, 2026-11-29), Mono + Balanced, 0px square corners
+decided: 2026-11-30 · subject, quiet `:labels`, `🔒` (if local), and active markers (`muted`, `snoozed until …`, `ship-it · 28m`, `working`, `stopped by you`, `stuck`) in top-left title row; row 1 `Draft` (`Write` Helix surface) with zero placeholder; cursorless `Read` message history below (`128 ch` sheet from the `36 px` left `design.sheet edge`, not centered, 2026-11-29; `80 ch` wrap; single-key `f` hint labels over links/folds/tangents/Mock controls; no ages, no date separators); horizontal scroll right to attached live `Terminal`/`Desktop`
 answers: what is this piece of work waiting for from the user?
 shows:
-- the `Thread` subject, any quiet tags/actors (`:rho`, `:roboman`), and any active page marker (`muted`, `snoozed until …`, `approve push`, `working`, `stopped by you`, `stuck`) in Thread's top-left title row beside the notch (omitting redundant `waits · age` and model name, which lives in `agents.Transcript`)
-- inside the `128 ch` sheet from the `design.sheet edge` (every line, code and tables too, soft-wraps at `80 ch`):
-- the `Draft` first on row 1 (no `reply` placeholder, `2 px` teal left gutter bar, space alone below), or stuck to the top edge while the user reads history below
-- any pending staged push/fetch approval right below the draft (naming repo, refs, force-push dropped count, commits, bounded diff, and `space a approves · space x denies (with draft reply) · space s snoozes`)
-- the `Message` newest first, readable and copyable with the same motions and search as the `Draft`, but not editable; agent messages are the unmarked primary voice (one calm colour, read or not), user messages are muted teal with a `2 px` left gutter bar; no ages and no date separators and no collapsed history
-- the fresh `Flash` of each agent in `design.quiet`, in its place among the messages, with that agent's earlier fresh flashes folded under it
-- a `notes.Private reply` below its message, editable there; tangents appear as a quiet `↳ N tangents` line below their parent message and open as their own `Thread`
+- top-left title row beside the notch: `Thread` subject, quiet `:labels` (`:rho`, `:roboman`), `🔒` when local-only, and any active marker (`muted`, `snoozed until …`, `ship-it · 28m`, `working`, `stopped by you`, `stuck`) — omitting model name and `waits · age`
+- inside the `128 ch` sheet from the `design.sheet edge` (every line soft-wraps at `80 ch`):
+  - the `Draft` (`Write` surface) first on row 1 (`2 px` teal left gutter bar, space alone below), or stuck to the top edge as the unified tonal canopy while scrolled
+  - the `Message` list (`Read` surface, cursorless) newest first: agent messages as unmarked primary reading voice, user messages in muted teal with `2 px` teal gutter bar, inline `Mock` HTML islands, attached images/SVGs, folded multi-line quotes, and quiet `↳ N tangents` lines; no ages, no date separators, no collapsed history
+  - the fresh `Flash` of each agent in `design.quiet`, newest first among messages, with earlier fresh flashes folded under `+2 earlier`
+- on the thread's horizontal strip (to the right of the message column): any live `agents.Terminal` or `agents.Desktop` attached by the thread's agents or user, reached by scrolling/panning horizontally right
 states:
-- empty: the empty draft, then the opening message; a thread begins with a message
+- empty: a fresh unsent `Thread` — empty `Draft` in `INS` ready for opening words and `:tokens` (disappears if left empty)
 - loading: locally cached messages if available, or `connecting to <host>…` while syncing
 - partial: available messages with quiet `<host> away` note in the status line when offline
 - error: the thread is unavailable on an unreachable host
-- full: follows `Thread.open` — full-text match jumps to that line; unseen message/edit/push opens at top `Draft`; otherwise restores scroll & cursor as left
+- full: follows `Thread.open` — full-text match jumps to that line; unseen message or edit opens at top `Draft`; otherwise restores scroll as left
 keys:
-- `enter` on a message/item always opens what is under the cursor regardless of Helix selection width: (1) `notes.Private reply` → edit in place; (2) tangent line (`↳ N tangents`) → open tangent; (3) link → `browser.Page.open`; (4) agent `Message` or `Flash` → `Message.look into the work` (workset transcript at that step); a folded quote, or a `Flash`'s `+2 earlier` line, opens in place and folds again on a second `enter`
-- `>` on a selection in one read-only message: `Draft.quote` (inside `Draft`, `>` stays Helix indent)
-- `ctrl-u`, `ctrl-d` half a window, `ctrl-b`, `ctrl-f` a window, `ctrl-y`, `ctrl-e` a line: scroll history without moving the point out of the `Draft`; a point on a message the window leaves goes to the nearest line still in it
-- `zt`, `zz`, `zb` on a message: scroll its line to the window's top, middle or foot
-- `^`, `{`, `}`, `mm`, `alt-.`, `gj`, `gk` on a message, as in the draft: the line's first letter; the blank line or block before or after; the paired bracket; the last `f`/`t` again; a drawn line down or up
-- `gg`: go to the draft; `G`: go to the oldest message; `i`, `A` or `o`: `Draft.edit`; `ctrl-enter`: `Draft.send`
-- `alt-r` on a message: `notes.Private reply.reply privately`
-- in the draft, Normal keys are its own Helix keys (`v`, `w`, `f`, `x`, `r`, `u`, `shift-u`, counts and the rest), as one editor; only `j` off its last line, `k` off its first, `gg`, `G`, the scroll keys and the window's keys act on the thread
-- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords when waiting — or `space a` approve / `space x` deny / `space s` → `:snooze thread ` when a push/fetch awaits), anywhere in Normal mode
-- `:`: `window.Commands` (including `open diff` on repo-backed threads)
+- `i`, `A`, `o`: focus and edit `Draft` (`Write` Helix surface); `ctrl-enter`: `Draft.send`
+- `j`, `k`, `ctrl-d`, `ctrl-u`, `ctrl-b`, `ctrl-f`, `gg`, `G`: smooth scroll over cursorless `Read` history (without pulling focus out of `Draft` when using `ctrl-u`/`ctrl-d`)
+- `/`, `n`, `N`: search thread text
+- `f`: single-key home-row hint labels over every interactive target in view (links → `browser.Page.open`, folded quotes / `+N earlier` → toggle fold, `↳ N tangents` → open tangent, `Mock` controls → click or focus `Guest` `INS`)
+- horizontal scroll / pan right & left: slide onto an attached `agents.Terminal` or `agents.Desktop` and back
+- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus `deal.Verdict` chords `space d` done / `space m` mute / `space s` → `:snooze thread `), working in `NOR` across the thread and its horizontal attachments
+- `:`: `window.Commands` (including `:log` and `:ship-it` / `allow main pushes`)
 - `space-j` (`ctrl-j`), `tab`, `q`: `window.Screen`
-starts: `Answer a message`, `agents.Look into the work`, `agents.Review the change`, `agents.Approve a push or a fetch`, `notes.Reply privately`
+starts: `Answer a message`, `Start a thread`, `agents.Work beside an agent`, `agents.Allow main pushes`
 captures: [asking message](design/laptop-card.png), [an outcome with its proof](design/laptop-proof.png), [an older thread with history](design/laptop-reading.png), and [the notice in a stuck draft](design/laptop-reading-notice.png).
 rejected:
-- the message that pings at the top of the window · 2026-11-21 · open on what has been said since the user's last word, with the next reply ready in either way of opening
-- oldest message first, the draft at the end · 2026-11-21 · with newest first and the draft leading, open is always the top and the user's own last message separates new from history
-- the agent's transcript beside the message in a second column · 2026-11-20 · one place in focus; the transcript is a flat peer
-- the card alone, with the history folded · 2026-11-20 · a short history costs nothing and a long one is one scroll away
-- the agent's work folded under each message · 2026-11-20 · the transcript is `agents.Look into the work`
-- a split with a thread list at the left · 2026-11-20 · one screen at a time
-- marking the message under the point by brightness or a bar · 2026-11-20 · the cursor is enough
+- a text cursor walking read-only messages and `enter`-on-message opening a transcript · 2026-11-30 · cursorless `Read` + single-key `f` hint labels + `:log` is cleaner on HTML/Blitz and removes fake buffer cursor complexity
+- staged push/fetch approval cards embedded below the Draft · 2026-11-30 · replaced by GUI-owned `allow main pushes` (`ship-it`) thread leases
+- oldest message first, the draft at the end · 2026-11-21 · newest first keeps the draft at row 1
+- side-by-side splits with transcript or thread list · 2026-11-20 · one screen at a time; live tools sit on the thread's horizontal strip
 
-The point never rests on the blank line between two messages. A reply from a waiting thread (without a pending push/fetch) settles the visible waiting card whether the thread was opened by the deal or by name, and stays on the thread; the next card waits for `deal.Card.deal`.
+A reply from a waiting thread settles the visible waiting card whether the thread was opened by the deal or by name, and stays on the thread; the next card waits for `deal.Card.deal`.
 
 ## flow Answer a message
-status: the user's Slack is in the browser, and the bot is not built.
 runs: 100 a day
 day: Keep the work moving.
-when: an agent thread or the Slack bot has something that asks for the user, or the user opens a result
+when: an agent thread has something that asks for the user, or the user opens a result
 want: read what arrived and answer in place if needed
-so that: the person or agent that needs the user's words gets them, and the message no longer waits
+so that: the work gets the user's words and the message no longer waits
 steps:
 1. the user opens the thread by the deal or by name and reads what arrived since their last message
    - when there is nothing to say, the user gives `deal.Verdict.done` and stops here
-2. the user writes and edits an answer in the `Draft` at the top of the thread
+   - when the message includes an interactive `Mock`, the user presses `f` to interact directly and let the mock send their choice back to the agent
+2. otherwise, the user writes and edits an answer in the `Draft` at the top of the thread
 3. the user sends the answer with `Message.reply`; the reply settles the waiting card on this device even while it waits to be delivered. If the host refuses it, the card returns and the unsent answer stays in the thread, marked `not sent`; `write reply again` in `window.Commands` takes it back into the empty `Draft` to change and send again.
-system: opens at top `Draft` when new messages arrived (else restores view), with messages below newest first. The user's last message separates what arrived since they wrote from earlier history. The thread keeps the draft if the user leaves. The reply is delivered by the host harness to every subscribed actor/agent in the thread, waking any stopped/failed agent in its own workset & runtime (or retrying a refused start using the thread's recorded workspace & runtime).
-user: the words of the answer, or done when there are none.
-cases: a question answered after a day away, with earlier words one glance below; a result with proof; a colleague reached through `slack.Bot`; replying after returning via `window.Places`; replying while the host is away (queued offline).
+system: opens at top `Draft` when new messages arrived (else restores scroll), with messages below newest first. The user's last message separates what arrived since they wrote from earlier history. The thread keeps the draft if the user leaves. The reply is delivered by the host harness to every subscribed agent/swarm in the thread, waking any stopped/failed agent in its own workset & runtime.
+user: the words of the answer, a `Mock` choice, or done when there are none.
+cases: a question answered after a day away; a result with an interactive `Mock`; replying after returning via `window.Places`; replying while the host is away (queued offline).
 
 ## flow Start a thread
-status: built code currently uses a separate `Write an idea` screen with `to:` / `in:` / `on:` headers and `Project` setup; migrating to blank-canvas `desk.Desk` + inline `:foo` / `:foo <value>` tokens.
-decided: 2026-11-28 · start work by typing directly on `desk.Desk` (`i`) or jumping to the blank draft via `ctrl-alt-m` from any screen; inline `:foo` / `:foo <value>` tokens handle actors, repo/workspace labels, and rare overrides; no `Project` wizard and no `Idea` form
+status: built code currently uses a separate `Write an idea` screen with `to:` / `in:` / `on:` headers and `Project` setup; migrating to real unsent `Thread`s + inline `:foo` / `:foo <value>` tokens.
+decided: 2026-11-30 · `i` on `desk.Desk`, `ctrl-alt-m` anywhere, or `fork thread` opens a fresh unsent `Thread` in Insert mode (multiple unsent threads allowed; disappears if left empty); inline composable `:labels` and value directives with live known/unknown highlight; no `Project` wizard and no `Idea` form
 runs: 12 a day
 day: Turn ideas into work.
 when: the user has an idea or task, on `desk.Desk` or anywhere else in the window
 want: turn it into running work in one step without picking modes or filling out a form
 so that: work starts immediately and the user can carry on where they were
 steps:
-1. on `desk.Desk`, the user presses `i` (or `ctrl-alt-m` / `new thread` from any other screen to jump to the blank draft, reopening any unsent new-thread draft on this device)
-2. the user writes in the usual Helix modes, optionally using inline `Token` directives with live completion:
-   - `:roboman` (or another standing actor) to join that swarm/actor to the thread; omitting any actor starts a fresh isolated agent automatically
-   - `:rho` (or another known label/repo shorthand) to bind that workspace and tag the thread
-   - `:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>` when pointing at a new repo, directory, non-default model, or non-default host
-3. the user sends with `ctrl-enter` or `send`; the thread queues durably, enters `window.Places` MRU immediately (using its first line until titled), the draft clears immediately so another thread can be written even while offline, the echo names the started thread (and any newly auto-registered label such as `started · :tide`), and `desk.Desk` returns to calm ambient stillness (or the previous screen returns when started from elsewhere via `ctrl-alt-m`). If a queued offline start is later refused by the host before a host thread exists, it surfaces locally as a `not sent` card with `write thread again` in `window.Commands`
-system: parses inline `:foo` and `:foo <value>` tokens, routes to mentioned standing actors or starts a fresh isolated agent on the default host (in a clone of the named repo, the named directory, or a scratch workspace), silently auto-registers a short label when `:repo` is given, and preserves any explicit tokens for retry if the start fails.
-user: the words and, when non-default, any inline `:token` directives.
-cases: a plain thread with no tokens (fresh general agent); `:rho` tagging + cloning `rho`; `:roboman :rho` joining a standing swarm; `:repo git@github.com:org/tide.git` auto-registering `:tide` silently; `:model fable-high` overriding runtime inline; an unsent new-thread draft preserved on `desk.Desk` after jumping away with `space-j` or restarting; writing a second thread while the first is still queued offline; a refused unknown runtime keeping the draft intact.
+1. the user presses `i` on `desk.Desk` or `ctrl-alt-m` (`new thread`) from any screen; a fresh unsent `Thread` opens in Insert mode (carrying context labels when forked or started from a thread)
+2. the user writes in the `Draft` (full Helix `Write` surface), optionally using inline `:tokens` with live completion and known/unknown highlighting:
+   - composable `Label` tokens (`:rho` repo/workspace, `:roboman` standing swarm, plain tags); omitting any swarm label starts a fresh isolated agent automatically
+   - value directives (`:repo <url-or-path>`, `:dir <path>`, `:model <runtime>`, `:host <name>`) when pointing at a new repo, directory, non-default model, or non-default host
+3. the user sends with `ctrl-enter`; the thread queues durably, enters `window.Places` MRU immediately (using its first line until titled), the draft clears, and the echo names the started thread (and any newly auto-registered label such as `started · :tide`). If a queued offline start is later refused by the host before a host thread exists, it surfaces locally as a `not sent` card with `write thread again` in `window.Commands`
+system: parses inline `:labels` and `:foo <value>` directives, routes to named swarm labels or starts a fresh isolated agent on the default host (in a clone of the named repo, the named directory, or a scratch workspace), silently auto-registers a short label when `:repo` is given, and preserves any explicit directives for retry if the start fails. An unsent thread left empty disappears on close.
+user: the words and, when non-default, any inline `:labels` or directives.
+cases: a plain thread with no tokens (fresh general agent); `:rho` tagging + cloning `rho`; `:roboman :rho` composing swarm + repo; `:repo git@github.com:org/tide.git` auto-registering `:tide` silently; `:model fable-high` overriding runtime inline; typing typo `:rhoo` highlighted distinctly before send; holding two unsent threads in `Places` at once; offline queuing.
 rejected:
-- a separate `Write an idea` screen with `to:`, `in:`, and `on:` header lines · 2026-11-28 · typing directly on the blank `desk.Desk` canvas with inline `:tokens` eliminates the separate screen and form
-- a 4-step `Start a project` wizard asking place, mode (`one`/`per idea`), and runtime · 2026-11-28 · replaced by standing actors (`:roboman`), auto-registered repo labels (`:rho`), and inline `:model` overrides
+- holding a single-slot new-thread draft directly on `desk.Desk` · 2026-11-30 · real unsent `Thread`s allow multiple drafts, preserve Desk's chime suppression and pure glance, and remove return-destination state
+- a separate `Write an idea` screen with `to:`, `in:`, and `on:` header lines · 2026-11-28 · replaced by a real unsent `Thread` with inline `:tokens`
+- a 4-step `Start a project` wizard · 2026-11-28 · replaced by composable `:labels`, auto-registered `:repo` labels, and inline `:model` overrides
 
 ## rule the last message stays live
-when an agent has already sent a `Message` since the user's last message in the `Thread`, then rho refuses another from that agent, tells them which message to edit, and points them at `kind="flash"` for anything that does not need the user. Other agents can each send one message. A `Flash` never occupies the live message slot. A message that was deleted or taken back no longer occupies that place. A real edit shows no mark. An unchanged ask does not deal again after `done`; changed words do (with a recovered system stop as the one clearing exception). A reply is read by the thread's agents and settles the thread through the latest message visible when the user replied, freezing the messages already answered. A different question forks under the message that raised it. An agent-to-agent message stays in the thread without lighting the deal.
+when an agent has already sent a `Message` since the user's last message in the `Thread`, then rho refuses another from that agent, tells them which message to edit, and points them at `kind="flash"` for anything that does not need the user. Other agents can each send one message. A `Flash` never occupies the live message slot. A message that was deleted or taken back no longer occupies that place. A real edit shows no mark. An unchanged ask does not deal again after `done`; changed words do. A reply is read by the thread's agents and settles the thread through the latest message visible when the user replied, freezing the messages already answered. A different question forks under the message that raised it. An agent-to-agent message stays in the thread without lighting the deal.
 why: a thread of ten messages that each supersede the last is a feed; each agent has one place for current words, and the flash is where the rest goes.
 rejected:
 - a second send merges in place · 2026-11-21 · the agent has to choose to edit its existing message; another send must not silently change it
-- a cold message carries a `## recap`, and rho reminds the agent when it does not · 2026-11-21 · see `Message`
+- a cold message carries a `## recap` · 2026-11-21 · see `Message`
 
 ## rule new messages land below the draft
-when new `Message` arrives, the user's own or an agent's, or the newest message is edited, then it takes its place right below the `Draft` and the point does not move. With the window at the top, the user sees it at once and older messages move down. With the draft stuck to the top edge, the view stays where it is, and for an agent message the stuck draft shows a quiet `↑ new` at its right end until the user scrolls back to the top. Until then the user has not seen it: a reply or `deal.Verdict.done` leaves it waiting.
+when a new `Message` arrives, the user's own or an agent's, or the newest message is edited, then it takes its place right below the `Draft` and the view does not jump. With the window at the top, the user sees it at once and older messages move down. With the draft stuck to the top edge, the view stays where it is, and for an agent message the stuck draft shows a quiet `↑ new` at its right end until the user scrolls back to the top. Until then the user has not seen it: a reply or `deal.Verdict.done` leaves it waiting.
 rejected:
-- history pushes up to keep the draft in place at the tail, `↓ new` for an agent message when stuck at the bottom · 2026-11-21 · the mirror of this rule for the oldest-first order
+- history pushes up to keep the draft in place at the tail · 2026-11-21 · the mirror of this rule for the oldest-first order
