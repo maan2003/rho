@@ -1,101 +1,65 @@
 # rho
 
-rho is the one window where one person works with many AI agents, their personal memory, and the rest of their inbound world. It hands the user the next thing that wants them, lets them start new work from wherever they are, and gives them a way to inspect the work.
+rho is one window where one person works with many AI agents, keeps private personal notes, and handles the rest of their inbound world. It hands you the next thing that needs you, lets you start new work from anywhere in one step, and lets you inspect or step beside the work without leaving the window.
 
-## user
+## Who it is for
 
-One person, the only user. They run many threads of work at once across repositories and swarms of agents, keep private local threads for their own memory, and reach the web in rho's browser.
+One user on a 13" laptop (`MacBook Air M2`, Asahi Linux + Niri), living in rho 8–10 hours a day. You move constantly between threads (with their attached terminals and desktops), sealed local private threads, and pages in rho's browser — rarely editing code by hand.
 
-The laptop is rho. For eight to ten hours a day, everything they do on the laptop happens in this window. They do not come and go. They are here, and they move between places: a thread (with its attached terminals and desktops), a local private thread, or a page in the browser. Between two places, they look at what wants them. Sometimes they rest here too.
+One place fills the window at a time. While you are in one place, rho keeps track of everything else: what waits and since when, your verdicts, your unsent drafts (per device), and where you were.
 
-They rarely edit code by hand. When they must, they use an editor in a terminal. What rho has no place for yet, they reach through an agent, a terminal, or the browser. Over time, the things they use most become places of their own.
+## Daily jobs (in priority order)
 
-Ideas come to them anywhere, at the laptop or on the go. An idea must become an agent at work in one short step, from either device.
+1. **Keep the work moving** — answer asks, review results, steer or unblock agents, and know when work fails.
+2. **Turn ideas into work** — start an agent on any repo or swarm in one step from anywhere.
+3. **Answer the world** — Slack, email, and external pings *(parked under `todo:` in [slack.md](slack.md))*.
+4. **Reach anything** — live host terminals, desktops, and the local browser for whatever has no dedicated screen yet.
+5. **Keep personal memory** — rare; sealed local private threads (`🔒`) on your own devices.
 
-The phone is the same window, smaller, used with one thumb and a bar of buttons along the bottom edge. They use it ten to twenty minutes a day. On a day away, it is all they have, and they keep working from it. They answer what wants them, read, and start new work. The phone is as powerful as the laptop. They never have to say they cannot do something from the phone. What is common is easy there. What is rare may take longer there.
+Under all five, all day: **know what wants you, and get back to where you were in one move.**
 
-Both devices show the same places and the same hosts. Their verdicts, local private threads, and bookmarks are the same on both. Unsent drafts stay on the device where they were written.
+## Core laws
 
-todo:
-- the phone · 2026-11-29 · future work: rho has no phone build today, so the laptop is the only device; the phone above, "either device" and "both devices" here, in `day`, and in the values below describe the phone rho will have again
+- **Personal software for the long run.** rho has one user. We happily choose unusual designs that take longer to learn when they are faster and calmer after months of daily use.
+- **rho remembers, so you don't.** Waiting cards, verdicts, drafts, scroll positions, and agent states live in rho — never in your head. Defaults are chosen once in the product; nothing adapts mysteriously on its own.
+- **One place, in focus.** Nothing outside the open screen pulls at your eyes. A single gentle chime for active `<1h` threads, due local reminders, or an allowance card blocking live work is the only interruption allowed. No `●` waiting lamp, no cold-backlog chimes.
+- **Rare power, tucked away.** Keep common flows short and clean; put rare actions in `:` Commands by natural name.
+- **The system does what it can.** Never make the user answer a question or click a step the system can resolve safely on its own.
+- **Moving costs nothing.** Pure MRU navigation (`space f` Places, `tab` Desk, `space-j` Deal) — any place is one name away, the previous place is one gesture away (except after a batch of cards, when you name where to go), and nothing is lost in the place you left.
 
-One place fills the window.
+## Four surfaces, one key grammar
 
-While they are in a place, they do not watch the rest. The product keeps it for them: what waits and since when, and what they said about each card. It also keeps their unsent drafts, and where they were on each device.
+Every screen in rho is built from four surfaces, with consistent keys and no modal dialogs:
 
-## day
+- **`Write` (`Draft`):** Full Helix editor (`INS` ↔ `NOR`). `enter` sends (`ctrl-enter` alias), `shift-enter` inserts a newline (`o`/`O` in `NOR`), `j` past the last line steps down onto the first message.
+- **`Read` (`Thread` messages, `:log`, `Usage`):** Asymmetric item-level navigation — no flat character cursor walking across HTML, images, or widgets. `j`/`k` steps items, `h`/`l` steps multi-column pages, `enter` steps into an item (read-only Helix selection inside one message, expanded payload in `:log`, edit entry in a `🔒` local thread, switch account on `Usage`) and single `escape` steps back out. `/`/`?` searches (echoing `search wrapped`), and single-key `f` puts home-row hint labels on every clickable target in view.
+- **`Guest` (`Terminal`, `Desktop`, `Page`, focused `Mock` input):** Live raw keys until `escape` drops to rho `NOR` (`physical-escape` forwards literal `escape` to the guest). `Mock` inputs use plain browser typing (no Helix), keep `tab` inside the mock, and show mode **`MOCK`** (never `INS`).
+- **`Prompt` (`Places`, `Commands`, follow-up questions):** Single-line input with completion (`escape` cancels, `ctrl-u` clears).
 
-What the user does in rho, all day, in order of weight. Every flow in a module serves one of these.
+## Trust zones
 
-1. **Keep the work moving.** Answer what the work asks, check what was done, give it a new direction, and know when it stops.
-2. **Turn ideas into work.** An idea becomes an agent at work, in one step, from wherever the user is.
-3. **Answer the world.** Slack, and later email and the rest. *(Parked under `todo:` in `slack.md` · 2026-11-30.)*
-4. **Reach anything.** A terminal, a desktop, a page in the browser, for what has no place of its own yet.
-5. **Keep their own memory.** Rare. Private local threads sealed on the user's devices, hidden from every remote host agent.
+- **Everything displayed is untrusted** (agent output, transcripts, HTML mocks, Slack). Nothing displayed acts on rho without the user.
+- **Local zone (`🔒` local threads + local browser):** Holds your personal memory and browser logins on your own devices. Remote hosts and remote agents can never read or write them; `🔒` threads sync across paired devices sealed under your 12-word phrase.
+- **Remote hosts:** Run agents, repos, and tools. Fetches and feature-branch pushes run freely via scoped host credentials; protected-branch mutations (`main`/`master`, tags, PR merges) require an explicit GUI-granted `allow main pushes` (`ship-it`) lease.
 
-Under all five, all day, on both devices: **know what wants them, and where they were.**
+## How we make product decisions (two tiers)
 
-## value Personal software, built for the long run
-rho has one user, so it can make unusual choices that take longer to learn when they are better for that one person over months of daily use.
-test: Is this choice better for the user after a month of daily use, even if it costs more on the first day?
+To protect the owner's attention:
 
-## value rho remembers, so the user does not
-Anything the user would have to hold in their head between two places, rho holds for them, exactly and on every device. That is what waits and since when, what they said and chose, where they were, and what each agent is doing. The defaults are decided once, in the product, from how its one user works. Nothing adapts on its own.
-test: Is there anything the user must remember between two places that the product could keep for them? Does this change ever make that memory wrong, or lose it?
+- **Ask first:** Irreversible bets, trust/security boundaries, adding or deleting major concepts/screens, and tactile visual/interaction feel (prefer a live `Mock` or quick runnable branch over debating feel in prose).
+- **Build & veto:** Everything else — minor edge cases, exact echo wording, tie-break rules, and small error states. Builders pick the cleanest default consistent with this doc and list them as 1-line **vetoable calls** when reporting.
 
-## value One place, in focus
-The user works in one place for an hour at a time, on one of many threads of work. Every extra thing on the screen costs them attention, and anything that pulls at them from outside the place breaks their work. A single gentle chime for active work or a due reminder is the only pull allowed.
-test: Does every thing on this screen help with the step the user is on, and can they stay in this place for an hour without the rest of the world pulling at them?
+## Non-goals
 
-## value Rare power, neatly tucked away
-Advanced functions stay reachable, but out of sight, because they are rare. The common flow stays short and smooth.
-test: Can the user reach the rare function by name, without it adding a step or a thing on screen to the common flow?
+- A feed or inbox to scan top-to-bottom.
+- Sidebars, tabs, or fixed chrome around the screen.
+- An agent dashboard or `:worksets` directory.
+- Channels with shared history, sorting piles, or to-do lists (`:labels` route and filter without channel feeds).
+- Settings screens.
+- Multi-user features, accounts, or sharing.
+- A separate stripped-down phone app.
 
-## value The system does what it can
-Every screen and every flow is judged from the user's side: is there something the system could do for them here? On the phone, every step is a thumb's work, so the question is asked twice.
-test: Is there a step in this flow that the system could do or decide on its own instead of the user?
+## Later (`todo`)
 
-## value One grammar of keys, not an app
-decided: 2026-11-30 · asymmetric item-level grammar (`Write` Helix editor, `Read` item-level navigation with `j`/`k` items, `h`/`l` columns, `enter` in / `escape` out, `/`/`?` search, single-key `f` hint labels, `alt-h`/`alt-l` thread panes, `Guest` raw input until `escape`, `Prompt` single-line input)
-Every screen is built from the same small set of surfaces, and each takes the same keys everywhere. **`Write`** (`chat.Draft`) is a full Helix editor (`enter` sends, `shift-enter` inserts a newline). **`Read`** (`chat.Thread` messages, `agents.Log`, `usage.Chart`) moves at the item level rather than walking a character cursor across rendered HTML: `j`/`k` steps items (`Draft` ↔ `Message`s, log lines, account rows), `h`/`l` steps multi-column pages, `enter` steps into an item (exact read-only Helix selection inside one message, expanded payload in `:log`, edit entry in a `🔒` local thread, switch account on `usage.Chart`) and single `escape` steps back out, `/`/`?` searches, and single-key `f` opens home-row hint labels over every target in view (links, folded quotes, tangents, `chat.Mock` controls). **`Guest`** (`Terminal`, `Desktop`, `Page`, and a focused `chat.Mock` input) takes keys raw until `escape` (a `Mock` input shows mode `MOCK`, never `INS`). **`Prompt`** is a single-line input (`escape` cancels, `ctrl-u` clears). The echo line answers in the Top-Right Global Status Bar, and there are no dialogs or places with their own controls.
-test: Is each part of this screen one of these surfaces, with that surface's keys and no others, and without a dialog?
-
-## value Local memory and browser stay off remote hosts
-decided: 2026-11-30 · trust-zone split: remote host agents never see local private threads or the browser; future on-device local LLM agents may (parked under `todo:`)
-Private local threads and the browser hold the user's own memory and logins on their own devices. No remote host and no remote agent ever reads or writes them; local threads sync between paired devices sealed.
-test: Can any remote host or remote agent read or mutate a local private thread or the user's browser session?
-todo:
-- trusted local device agents (on-device local LLMs with zero cloud/host egress) that can join local private threads and help control the user's local browser · 2026-11-30 · parked until local LLM agent runtime is designed
-
-## value Moving between places costs nothing
-The user changes place hundreds of times a day. Any place is one name away, and the previous place is one gesture away (except after a batch of cards, when they name the place), with nothing lost in the place they left.
-test: Can the user reach this place by name from anywhere, and return in one gesture (or by name after a batch of cards), with the place they left as it was?
-
-## value The phone is a full device
-Every flow is possible on the phone. Where the thumb makes a flow longer, that is a cost chosen on purpose and written down, never a flow that the phone cannot do.
-test: Can the user finish this flow with one thumb? If not, is the cost chosen on purpose and written in the module?
-todo:
-- a phone build · 2026-11-29 · future work: there is no phone build today; this value applies again once there is one
-
-## non-goal A feed or inbox
-A feed or inbox that the user scans from top to bottom to find what needs them. The deal hands them the next card instead.
-
-## non-goal Fixed controls
-A sidebar, tabs, or other fixed controls around the screen.
-
-## non-goal An agent dashboard
-A list or dashboard of agents. Work is reached through its thread; a raw `:log` is one command away when curious.
-
-## non-goal Channels, piles, and to-do lists
-Channels with shared history, piles, and to-do lists for manual inbox sorting. Composable `:labels` (`:rho`, `:roboman`) bind repos/swarms and narrow search without creating a channel feed or sorting pile; a card is answered with a reply or a verdict and goes away.
-
-## non-goal Settings screens
-Settings screens.
-
-## non-goal Other people as users
-Other people as users. rho has no accounts, no sharing, and no view for anyone but its one user.
-
-## non-goal A second product for the phone
-A second product for the phone. The phone shows the same places and runs the same flows, with a thumb instead of keys.
-todo:
-- a phone build · 2026-11-29 · future work: there is no phone build today; when it comes, it is this same product
+- **Phone build** (2026-11-29): No phone build today; when it returns, it is the same window with one-thumb ergonomics and all flows reachable.
+- **Trusted local on-device LLM agents** (2026-11-30): On-device models (zero cloud/host egress) that can join `🔒` local threads and help drive the local browser.

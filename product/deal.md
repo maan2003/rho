@@ -1,89 +1,49 @@
 # deal
 
-The deal hands the user the one thing that wants them most. The usual answer is a reply; when there is nothing to say, the user says done.
+Instead of an inbox to scan, the deal hands you the single card that needs you most via `space-j`. You reply if you have words; otherwise you give a verdict (`done`, `snooze`, `mute`) or `space-j` to skip for a bit.
 
-## bet The deal, not an inbox
-instead of: a list of unread things the user scans from top to bottom and marks read.
-serves: Know what wants them, and where they were.
-because: between two places the user has a minute and no memory of what asked; dealing hands them the next thing to answer, and the product remembers the rest.
-costs: the `desk.Desk` shows only the top rows; the rest wait behind `space-j`.
+## What becomes a card
 
-## journey Back from an hour elsewhere
-goal: the user clears what wants them and gets back to their work.
-starts when: the user looks up after an hour in a terminal or a page.
-steps:
-1. the user glances at what waits on `desk.Desk`, `desk.Glance at what waits`
-2. the user clears it, `Clear what waits`
-3. the user types the name of the place they want in `window.Places` (`space` then `f`) or hits `tab`
-done when: nothing waits and the user is back in the place they want, as they left it.
-day: Know what wants them, and where they were.
+1. **Any `Thread` with a waiting agent `Message`** (ask, result, or work failure like `failed · cargo exited 101`).
+2. **Any `🔒` local private thread whose snooze came due.**
+3. **One per-account `needs you` card** when a Claude account's allowance hits 0% (opens `usage.Chart`), or a single card for a non-recoverable upstream model failure — never N per-thread stop cards (see [agents.md](agents.md)).
 
-## concept Card
-status: Wave 1 landed persisted sealed Smart Skip, lamp removal, live chime priority, firm Snooze, and N10 runtime cards (`65ee19a61`); remaining M5/M6 refinements (protect non-empty Draft from skip, `space m`/`space s` on any open thread, snoozable per-account allowance card) and Waves 2–5 (`:label` focus, local-thread unification, push-card deletion) are queued.
-decided: 2026-11-30 · keep `+0.5/h` backlog aging; strong priority boost + single gentle chime for live `<1h` threads, due snoozed local threads, and allowance cards blocking a live thread (so `space-j` right after a chime always deals what chimed); drop `●` lamp, 24m/38m cold chimes, staged push cards, and separate note-card kind; `space-j` on a card in view is a persisted sealed time-limited `done` through the last seen message (never skipping a thread with a non-empty `Draft`; breaks & resets backoff ladder on any new message/edit/reply; dwell-aware backoff `<3s` → `5m`, read → `20m → 40m → 60m → 120m` max `2h`; leaves waiting pile with quiet `· N skipped`; undoable via `space u`); single per-account runtime `needs you` card for empty allowance (snoozable until reset)
-purpose: put what wants the user in reach, without making them scan an inbox.
-principle: an agent asks whether a test can use a separate clock; the deal opens the thread at its top `chat.Draft` and newest message, the user replies, and its card goes away.
-sees: the `chat.Thread` subject (`🔒` if local), optional `:labels` (`:rho`, `:roboman`), and since when it waits, `waits · 2h` or a work failure `failed · 1h` (or a single per-account runtime allowance notice such as `claude/work allowance empty · 14 threads wait`); open, the `chat.Thread` (including `🔒` local private threads whose snooze came due) or `usage.Chart` for an empty allowance.
-has:
-- one `chat.Thread` (remote work thread or `🔒` local private thread) — or one runtime `needs you` cause (such as an empty Claude account allowance opening `usage.Chart`)
-does:
-- deal `space-j` (or `ctrl-j` in `NOR` or while typing): open the top card matching the active dealer focus (strictly respecting `focus <label>` and `quiet <duration>` — during `quiet`, opens Desk or echoes `quiet <remaining>`). If a waiting card is already in view **and its `chat.Draft` is empty**, `space-j` **skips** it as a persisted sealed time-limited `done` through the last message seen in the message column: any newer message, real edit, or reply breaks through immediately and resets the backoff ladder; while unchanged, it leaves the waiting pile (counted quietly as `skipped`, showing `skipped · 14m` if revisited, undoable with `space u`) for a dwell-aware backoff — `5m` on a quick glance (`< 3s` visible on screen), or `20m → 40m → 60m → 120m` (capped at `2h`) on repeated skips after reading (`≥ 3s` visible) — and echoes `skipped (20m): Flaky clock test`. A thread with a non-empty `chat.Draft` is never skipped (`space-j` deals the next card and leaves the half-written thread waiting). When the card in view is the only one waiting, it stays, nothing is skipped, and the echo says `only waiting card: Flaky clock test`. When nothing waits in focus, `desk.Desk` opens and the echo reads `nothing waits` (or `nothing waits · lab away` when a host is away, or `nothing waits in :rho` when focused on a label)
-- set dealer focus, from `window.Commands` (weighted aliases `focus`, `quiet`, `dnd`): scope the deal (`space-j`) and chime to `all` (default), a `chat.Label` (e.g. `:focus rho` or `:focus roboman` — ignores other remote threads, while due `🔒` local private threads still pass through), or `quiet <duration>` (e.g. `:quiet 45m` — holds everything until quiet ends). Active focus always shows in the Top-Right Global Status Bar on every screen (`focus :rho`, `quiet 32m`). `clear dealer focus` (`focus off`, `unfocus`) returns to `all`.
+*(Pre-2026-11-20 results that faded after 3 days stay counted as read.)*
 
-The highest-priority card deals first: waiting cards rise steadily with age (`+0.5/h`) so backlog never starves, while live threads (threads the user wrote in within the last hour) and due `🔒` local private threads receive a strong priority boost — and sound a single gentle chime when they arrive — so pressing `space-j` after a chime always hands the user what just chimed. Every deal re-evaluates to pull the top card at that moment. Cached waiting cards from an `away` host stay in the waiting pile and in normal deal order (`done` and `skip` work locally on the device; replies queue), **except** they never chime. A work failure (`failed · cargo exited 101`) is a message in its thread; system-wide runtime causes never spawn N thread cards (unreachable models stay calm `stuck`, and an empty Claude allowance spawns one `needs you` card opening `usage.Chart`). A card is answered with a reply or a `Verdict`.
-rejected:
-- staged push/fetch approval cards (`space a` / `space x`) · 2026-11-30 · replaced by GUI-owned `allow main pushes` (`ship-it`) leases; unleased `main` push is simply refused so the agent asks in a normal `Message`
-- a separate `notes.Note` card kind · 2026-11-30 · personal memory is a `🔒` local private `chat.Thread` using identical card and snooze rules
-- an always-on `●` waiting lamp in the status bar and `24m`/`38m` cold-backlog chimes · 2026-11-28 · removing the lamp and chiming only for live `<1h` answers and due local reminders keeps `One place, in focus` true and guarantees `space-j` opens what chimed
-- an in-memory 30m skip cooldown that kept skipped cards in the active waiting count · 2026-11-28 · persisted sealed time-limited `done` with dwell-aware backoff (`5m` quick glance; `20m → 40m → 60m → 120m` cap) acts as effortless micro-snooze without cluttering Desk or hiding new messages
-- strict oldest-first FIFO ordering · 2026-11-26 · priority + recency puts active work first while `+0.5/h` aging prevents starvation
-- `asks` and `result` as two kinds of card · 2026-11-20 · both wait the same way; the message either pings or it does not
-- duplicating `deal` at `space` then `n` · 2026-11-26 · `space-j` (`ctrl-j`) already deals from anywhere
-- a separate pre-deal return point or excluding dealt cards from `Places` MRU · 2026-11-28 · pure MRU is simpler and predictable
+## Priority & live chime
 
-## rule a result already gone before results waited stays gone
-Until 2026-11-20 a result faded and left the deal three days after it was written, with no verdict asked. A result that had already left by then counts as read, so the rule change does not bring months of old results back as cards. Asks and stops never faded, so they stay as they were.
+- **Live tier (deals first, newest first, chimes once on arrival):**
+  - Threads you wrote in within the last hour (`< 1h`)
+  - Due `🔒` local private threads
+  - An allowance `needs you` card blocking a live thread
+- **Backlog tier:** Rises steadily with age (`+0.5/h`) so old asks never starve. Never chimes.
+- **Guarantee:** Pressing `space-j` right after a chime always opens what chimed.
+- **Chime stays silent** on `Desk`, during `quiet`, when the thread's latest message is already visible in its message column, and for cached cards from `away` hosts. Cached `away`-host cards remain dealable and answerable (`done`/`skip` work locally; replies queue).
 
-## concept Verdict
-purpose: let the user say once what a card means to them, so rho remembers their answer.
-principle: the user replies if they have words; otherwise they say done, snooze, or mute. If they change their mind about a sealed verdict, they can take it back.
-sees: silent `space` prefix chords (`space m` mute and `space s` → `:snooze thread ` on any open thread; `space d` done on a waiting or skipped thread; `space u` undo anywhere; `space s` with an `until reset` preset on an active allowance card on `usage.Chart`), every verdict listed with its shortcut in `window.Commands` (`:`), and an echo in the Top-Right Global Status Bar naming the verdict and card, such as `done: Flaky clock test`.
-does:
-- reply: send the user's words and settle the thread through its latest message in view, as in `chat.Answer a message`; the thread stays on screen, and the next card waits for `Card.deal`
-- done `space` then `d` (or `done` in `window.Commands` — scoped to a waiting or skipped thread in view or its horizontal attachment/`:log`; elsewhere echoes `not waiting here`): the user has read through the latest message they had in view in the thread's message column and has nothing more to say; put the card away (only a newer message or edit deals a thread again), and if it was on screen, open the next card. A message or edit that came while scrolled below a stuck draft, or while on an attached `Terminal`/`Desktop`/`:log`, is not read: it still waits and deals (and `space d` from a pane slides to the message column rather than silently settling it)
-- mute `space` then `m` (or `mute` in `window.Commands` — works on any open `chat.Thread`, even before a card arrives): truly silences everything from the thread until unmuted; put any active card away, and if it was on screen, open the next one
-- unmute: reopen the thread in `window.Places` (or filter with `muted:`); its title row says `muted` and `window.Commands` offers `unmute`. Restore any message that still waits without leaving the thread.
-- snooze `space` then `s` (prefilling `:snooze thread ` in `window.Commands` — works on **any** open `chat.Thread`, waiting or not, and on an active allowance card on `usage.Chart`): opens the upper-third `Commands` panel with duration presets (`1h`, `3h`, `evening`, `tomorrow`, `next week`, `until reset` on allowance cards, plus `now` / `clear` when already snoozed) and live resolved timestamp previews as you type (`45m`, `2d`, `mon 9am`); hides a waiting thread or schedules a quiet thread (remote or `🔒` local) to deal at that time (showing `snoozed until …` visibly in the title row; unlike `skip`, an explicit snooze holds firmly until due). On an unsent `🔒` local thread, `space s` saves the non-empty `Draft` as the first entry first (or echoes `nothing to remind` if empty)
-- unsnooze (`unsnooze thread`, aliases `wake`, `clear reminder`, in `window.Commands`): wake a snoozed thread early without relying on `space u`
-- undo `space` then `u` (or `undo` in `window.Commands`): take back the last sealed verdict (`done`, `skip`, `mute`, `snooze`), bring the card back as it was, and jump to its thread; with nothing to take back, the echo line reads `nothing to undo`. Does not undo sent messages or push leases. Inside a draft, `shift-u` redoes the last edit.
-rejected:
-- `space a` / `space x` push approve/deny chords · 2026-11-30 · replaced by `allow main pushes` (`ship-it`) thread leases
-- a nested snooze sub-menu with count-digit prefixes (`space s 3 h`) · 2026-11-27 · `space s` opening `:snooze thread ` in `Commands` gives live resolved timestamp previews and one unified command UI
-- `space u` undoing a just-sent thread or reply · 2026-11-26 · the user tells the agent or runs `cancel agent request` rather than overloading verdict undo
+## Smart Skip (`space-j` on a waiting card in view)
 
-Sealed verdicts (`done`, `skip`, `mute`, `snooze`) are kept on the user's own devices. Between devices that hold the user's twelve-word secret phrase, they pass through attached hosts, sealed, so no host and no agent can read them; see `hosts.Device` and `hosts.Pair this device`. A device without the phrase keeps its verdicts to itself, and its status line says so.
+When a waiting card is open and its **`Draft` is empty**, pressing `space-j` deals the next card and seals a **persisted time-limited `done`** (`Fact::Skip`) through the last message seen in the message column:
+- **Dwell-aware backoff:** glanced (`< 3 s` in view) → **`5m`**; read (`≥ 3 s` in view) → **`20m → 40m → 60m → 120m`** (capped at `2h`) across repeated skips of the same unchanged message.
+- **Auto-breaks & resets ladder** immediately on any new message, real edit, or reply.
+- **While skipped:** leaves Desk's waiting rows (counted quietly as `· M skipped` in Desk's title row), shows `skipped · 14m` if revisited, is findable via `skipped:` in `Places`, and is undoable via `space u`.
+- **Protections:** Never skips a thread with a non-empty `Draft` (`space-j` just deals the next card and leaves your half-written thread waiting). If it's the only waiting card in focus, stays put and echoes `only waiting card: <title>`.
+- **Opening is not reading:** Leaving a thread via `tab`, `q`, or `space f` never marks it done or skipped.
 
-## flow Clear what waits
-runs: 50 a day
-day: Know what wants them, and where they were.
-when: the user has a few minutes and wants to clear what asks for them
-want: open each thing that needs them and either answer it or say what to do with it
-so that: nothing waits on the user without their knowing
-steps:
-1. the user deals the next `Card` with `space-j` (or clicks a row on `desk.Desk`)
-2. the user reads the message (or checks `usage.Chart` for an empty allowance) where the card opened
-3. the user replies, `chat.Answer a message`
-   - without a reply, they give `Verdict.done`, `Verdict.snooze` with a time, or `Verdict.mute` (or switch Claude account on an allowance card)
-4. the user continues until nothing waits in focus and the `desk.Desk` is on screen
-system: orders cards from messages that ping, work failures, due `🔒` local private threads, and runtime `needs you` allowance notices; respects active dealer focus and smart skips.
-user: the reply or verdict, and the time for a snooze.
-cases: a result from days ago that has not been read; a work failure reported as a message; an empty Claude allowance card; a snoozed thread or local reminder returns; a host is away (cached cards stay answerable).
+## Verdicts
 
-## rule undo brings the card back in view
-when the user takes back a verdict or a skip with `space u`, then the echo names what was taken back, such as `undid done: Flaky clock test`, and the card's thread opens, so the user sees what came back. One `undo` takes back the last verdict or skip, whichever screen said it.
+Verdicts (`done`, `skip`, `mute`, `snooze`) are stored sealed on your devices and synced sealed across paired devices (see [hosts.md](hosts.md)).
 
-## rule a reply settles the card
-when the user replies to a `chat.Thread` that waits, then the thread is settled through the latest message visible when they replied, and its `Card` goes away. The reply is a message in the thread, read by every agent in it; only a newer message or edit after that deals the thread again.
+- **Reply (`enter` / `ctrl-enter` in Draft):** Settles the card through the latest message visible in the message column and stays on the thread; next card waits for `space-j`.
+- **`space d` (`done`):** Settles a waiting or skipped thread through the last message actually seen in the message column and deals the next card. Any unseen message (arrived below a stuck draft or while on an attached `Terminal`/`Desktop`/`:log`) stays waiting — pressing `space d` from a pane slides to the message column and echoes instead of silently settling it.
+- **`space m` (`mute`):** Works on **any** open thread (waiting or not). Silences everything from the thread until `unmute` (`muted:` in `Places`, `muted` in title row); if it was on screen, deals the next card.
+- **`space s` (`snooze`):** Works on **any** open thread (waiting or not) and on an active allowance card on `usage.Chart`. Prefills `:snooze thread ` in `Commands` with presets (`1h`, `3h`, `evening`, `tomorrow`, `next week`, `until reset` on allowance cards, `now`/`clear` when snoozed) and live timestamp previews (`45m`, `2d`, `mon 9am`). Holds **firmly** until due (never breaks early on replies; wake early via `unsnooze thread`). On an unsent `🔒` local thread, saves the non-empty Draft as entry 1 first (or echoes `nothing to remind`).
+- **`space u` (`undo`):** Takes back the last sealed verdict or skip (`done`, `skip`, `mute`, `snooze`), echoes what returned, and **jumps to its thread**. Does not undo sent messages or push leases.
 
-## rule opening is not reading
-when the user opens a `chat.Thread` and leaves it without a `Verdict` or a reply, then its `Card` stays as it was.
+## Dealer focus (`:focus` / `:quiet`)
+
+- `set dealer focus` (`focus <label>`, `quiet <duration>`, `dnd`): Scopes `space-j` and chimes to one `:label` (due `🔒` local threads still pass through) or silences everything for `<duration>`. Always shown in the Top-Right Global Status Bar (`focus :rho`, `quiet 32m`). `clear dealer focus` (`focus off`) returns to `all`.
+
+## Decided & rejected
+
+- **Decided (2026-11-30):** Live `<1h` + due local + blocking allowance priority & single chime; persisted sealed dwell-aware Smart Skip (`5m` / `20m→2h`) never skipping non-empty Drafts; firm Snooze; `space m`/`space s` on any open thread; `space u` jumps to undone card; seen-through message watermark.
+- **Rejected:** Always-on `●` lamp and `24m`/`38m` cold-backlog chimes; in-memory 30m skip cooldown; 1h reply breakthrough on Snooze; staged push-approval cards (`space a`/`space x`); separate `Note` card kind; strict FIFO ordering; `ask`/`result`/`fyi` sub-kinds; `space n` duplicate deal chord; nested snooze menu (`space s 3 h`); `space u` undoing sent messages.

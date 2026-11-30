@@ -1,196 +1,55 @@
 # design
 
-The built window puts the work in one editor with sharp `0 px` square corners throughout (no rounded pills or cards), tuned primarily for a fullscreen 13" laptop display (`MacBook Air M2`, Asahi Linux + Niri, with a physical top-center camera notch). There is no frame-owned left header bar: each screen's own content fills 100% of the window from `y = 0` and reserves space for only two global top overlays — a **square black center notch mask** and the borderless **Top-Right Global Status Bar**, which has no field of its own and lies on the screen's own surface, so the top row reads as one seamless band split only by the notch. Colour values are for the bundled theme, Rho OKSolar P3; `"theme": "Rho OLED"` in `~/.config/rho-gui/settings.json` picks the true-black theme for an OLED display instead, and a theme name rho does not know draws in Rho OKSolar P3. Sizes are in logical pixels and the same in every theme. The [renders](design/README.md) show the states and how to reproduce them.
+Sharp `0 px` square corners everywhere (no rounded pills, cards, or shadows), tuned for a fullscreen 13" laptop (`MacBook Air M2`, Asahi Linux + Niri, with a physical top-center camera notch). Screen content fills 100% from `y = 0`; the frame paints only the center `#000` notch mask and the borderless Top-Right Global Status Bar directly on the screen's own surface.
 
-## token color
-- reading surface · `oklch(23.0% 0.018 150)` · the continuous field the user reads and writes on.
-- notch mask · `#000000` · solid square black rectangle framing the physical top-center notch so it reads as crisp square geometry.
-- reading text · `oklch(70.9% 0.012 95)` · every agent turn and body text, read or unread, in one calm OKSolar voice (no brightness split between unread and read).
-- title · `oklch(78.0% 0.012 95)` at the text's own weight · a page heading's title, one step brighter than the text.
-- quiet · `oklch(56.0% 0.012 110)` · context that can wait: settled things, Desk's `away` tag, host tags, calm `away` host notes in the Top-Right Global Status Bar, `NOR` mode, and hints.
-- attention · `oklch(79.5% 0.145 78)` · something to act on: `↑ new` in a stuck draft canopy, `MOCK` mode badge, or unrecognized `:tokens` while typing. Never a turn age; no `●` waiting lamp.
-- lost connection · `oklch(63.1% 0.160 21.6)` · a host the user cannot reach (`needs you`, or an `away` host required by the open screen).
-- failed · `oklch(75.0% 0.145 25)` · a step that did not finish successfully.
-- answer · `oklch(78.0% 0.105 230)` · short explanatory notices (`oklch(74.0% 0.130 145)` for positive echoes).
-- link · the words' own colour with a `1 px` `quiet` underline `3 px` below them · a link in a message reads as part of its sentence and does not pull the eye from the words around it (2026-11-29: the user found `answer`-coloured links too loud).
-- marked · `oklch(72.0% 0.072 185)` text with `oklch(60.0% 0.085 185)` `2 px` left gutter bar · muted teal marking the user's own Draft and messages in a thread, plus prompt query matches and choice keys.
-- search match · opaque `oklch(35.0% 0.085 85)` background highlight under the text's own color (at least `4:1` for both `reading text` and `marked`), also the selection, since a `/` match is selected · makes `/` and `?` matches stand out clearly inside both agent prose and muted-teal user messages.
-- keys in motion · `oklch(82.0% 0.125 185)` · font color only (never a background pill) for `INS` mode and active keyboard hints.
-- choice value · `oklch(66.0% 0.120 135)` · the value attached to a choice, not its name or key.
-- point · `oklch(78.0% 0.012 95)` · where the user's attention is in the editor, and marks that guide the eye through text.
-- current answer · `oklch(35.5% 0.022 150)` · the prompt row that Enter would take.
-- seam · `oklch(32.0% 0.018 150)` · a crisp `1 px` square boundary (`oklch(27.8% 0.016 150)` for soft internal dividers).
-- command strip · reading surface lifted slightly (`oklch(25.4% 0.019 150)`) · the area that takes a question or choice, and `chat.Thread`'s canopy while its draft is stuck.
-- behind the prompt · black at `35%` opacity · the laptop screen and the status right of the notch are still there while the prompt panel takes the keys.
+Color values below are the bundled **Rho OKSolar P3** theme; `"theme": "Rho OLED"` in `~/.config/rho-gui/settings.json` picks true black (unknown theme names fall back to Rho OKSolar P3). Sizes are logical pixels and identical across themes. See [design/README.md](design/README.md) for captures and repros.
 
-## token type
-- editor text · Rho Font, `15.5 px` (`31` device px at the laptop's 2x; UI text `14.5 px`), weight `400` · one crisp grid from the work to the prompt and top ears. A device may name another family and weight (`RHO_GUI_FONT_FAMILY`, `RHO_GUI_FONT_WEIGHT`), not another size (2026-11-28: sizes are rho's defaults, not a per-device scale).
-- reading rhythm · `1.55` times the editor text size, `24 px` (`48` device px) (`Balanced`) · comfortable breathing room for reading long threads.
-- emphasis · weight `650–700` · make an unread name, `INS` mode, or menu title findable without making it larger. Page heading titles stay at weight `400`: `title` color alone sets them apart.
-- prose breaking · ragged right, lines chosen together for the whole paragraph as TeX does (Knuth–Plass), never one short word alone on the last line, and English words of 6+ letters hyphenated rarely (never two lines running, never the line before the last; at least 2 letters before the hyphen and 3 after) · an even right edge without justifying. Code, links, and identifiers (words with `_`, `/`, `.`, digits, or inner capitals) are never hyphenated; code blocks wrap as they always did.
+## Colors (Rho OKSolar P3)
 
-## token space
-- corner radius · `0 px` · sharp square corners on every bar, border, notch mask, code block, table, and callout.
-- top line · `32–34 px` · global top overlays only: center square black notch mask (`~210 px`, toggleable via `toggle notch mask`) and the borderless Top-Right Global Status Bar (right of notch to window edge, on the screen's own surface). Screen content owns `100%` of the window from `y = 0`, reserving space for those overlays (raw guest surfaces start below the `34 px` top row, under a title row at top-left like any screen's).
-- top gap · `14 px` · air between the `top line` and row 1 of a screen's sheet (`sheet::page` screens and `desk.Desk`).
-- heading edge · a screen's top-left heading starts on its sheet's left edge (`sheet edge`, where the sheet's words start), and is cut a `same band gap` before the notch mask.
-- sheet edge · `36 px` from the window's left edge: the `reading inset`, then a `12 px` gutter that the user's bars hang in · the reading screens' sheets (`chat.Thread`, `agents.Log`) and their headings start there at any width, keeping Draft, text, gutter bars, and images on one straight left vertical edge near the window's left, so a wide window gives its width to the words and to long messages' columns rather than to a centered margin (2026-11-29: the user found the centered margin too wide).
-- sheet measure · `128 ch` from the `sheet edge` · the widest a sheet's own lines and inserts run; long messages' columns run past it (`chat.a long message reads as a strip of columns`).
-- prose measure · `80 ch` (a width: 80 times the advance of `0`, about 90 letters of Rho Font prose) · the editor soft-wraps every line of a thread at it, prose, quotes, code blocks, diffs, and tables alike, and the Draft too; message text is never hard-wrapped. A window narrower than the measure wraps at its own width.
-- same band gap · `12 px` · separate items inside each top ear.
-- reading inset · `24–28 px` · calm side breathing room from the window edge.
-- seam width · `1 px` · soft internal dividers and the prompt panel's faint edge.
-- command strip breath · `2 px` above and below · keep prompt and menu close to the text rhythm.
-- canopy band · one `reading rhythm` row below a stuck draft's last line · holds `↑ new` and ends the canopy on a row boundary, so the canopy's lower edge never cuts through a line of the history below it.
-- draft gutter stroke · `2 px` teal left gutter bar beside every line of the thread draft and user messages, with `10 px` of air before the first letter (a `12 px` sheet gutter) · keeps the left edge fixed while distinguishing user voice from agent voice.
-- row air · two text spaces · leave space between a row name and its words.
-- prompt panel · `104 ch` floating square panel with its top at `y = 92 px` (`58 px` below the `top line`), on a lifted `oklch(27.6% 0.020 150)` surface with a faint `1 px` `oklch(30.5% 0.016 150)` edge, a step lighter `oklch(33.5% 0.018 150)` on top, and no shadow, over the screen dimmed by `behind the prompt` · brings `Places`, `Commands`, and `:snooze` into natural eye line without jumping to the bottom edge.
-- prompt answers · up to eight visible rows · keep the answer being considered in sight without making a second screen.
+| Token | Value | Meaning |
+|---|---|---|
+| `reading surface` | `oklch(23.0% 0.018 150)` | Continuous reading/writing field |
+| `command strip` | `oklch(25.4% 0.019 150)` | Stuck draft canopy & lifted command strip |
+| `prompt surface` | `oklch(27.6% 0.020 150)` | Floating `Prompt` panel (`1 px` `oklch(30.5% 0.016 150)` edge, `oklch(33.5% 0.018 150)` top, no shadow) |
+| `current answer` | `oklch(35.5% 0.022 150)` | Highlighted `Prompt` row (`2 px` left `keys in motion` bar) |
+| `seam` | `oklch(32.0% 0.018 150)` | `1 px` crisp boundary (`oklch(27.8% 0.016 150)` soft divider) |
+| `behind the prompt` | `rgba(0,0,0,0.35)` | Uniform dim over screen, top-left heading, AND Top-Right Status Bar while a `Prompt` is open |
+| `notch mask` | `#000000` | Square mask (`~210 px × 32 px`) framing physical notch |
+| `reading text` | `oklch(70.9% 0.012 95)` | Agent prose & body text (one calm voice, read or unread) |
+| `title` | `oklch(78.0% 0.012 95)` | Page headings (weight `400`, color alone sets them apart) |
+| `quiet` | `oklch(56.0% 0.012 110)` | Settled context, `:labels`, `away`/`stuck` notices, `NOR`, `Flash`, overflow |
+| `attention` | `oklch(79.5% 0.145 78)` | `↑ new`, `MOCK` mode badge, column-strip chevron, unknown `:tokens` while typing, card wait words in `Places`. Never a turn age; no `●` lamp |
+| `lost connection` | `oklch(63.1% 0.160 21.6)` | `needs you` host state or an `away` host needed by the open screen |
+| `failed` | `oklch(75.0% 0.145 25)` | Failed stop / refusal echo |
+| `answer` | `oklch(78.0% 0.105 230)` | Explanatory echoes (`oklch(74.0% 0.130 145)` for positive confirmations) |
+| `link` | text's own color + `1 px` `quiet` underline `3 px` below | Reads naturally in prose without pulling the eye (2026-11-29) |
+| `marked` | `oklch(72.0% 0.072 185)` text + `oklch(60.0% 0.085 185)` `2 px` left gutter | User's `Draft` & sent messages, known `:tokens`, prompt query matches |
+| `keys in motion` | `oklch(82.0% 0.125 185)` | Font color only (never a pill) for `INS` mode, `f` hint labels, active choice bar |
+| `search match` | `oklch(35.0% 0.085 85)` fill under text's own color | High-contrast (`≥ 4:1`) `/` and `?` matches & selections |
+| `choice value` | `oklch(66.0% 0.120 135)` | Live argument/value preview on `Commands` rows |
+| `point` | `oklch(78.0% 0.012 95)` | Editor caret (never blinks, 2026-11-29) |
 
-## token time
-- echo life · `4 s` · long enough to see the result of the last action in the Top-Right Global Status Bar (temporarily hiding quiet notices; full history in `show messages`).
-- slow send · `2 s` · how long the user's sent words read as sent before they turn `quiet`; a host that takes them in time never shows a sending state.
-- age beat · `1 min` · refresh elapsed ages on thread summaries without a ticking clock on every row.
-- card age step · `now` during the first minute, nearest minute thereafter under an hour, tenth of an hour under a day, tenth of a day after that · change the words when the displayed age changes.
-- while needed · event-bound, no fixed duration · the signal or open choice stays while it is true or still takes the next action.
-- cut · immediate, no transition · hand the keys or the line to the newly active thing.
+## Type & prose breaking
 
-## part Status line
-decided: 2026-11-28 · no frame-owned left ear; active screen content fills 100% from y=0 and reserves space for only two global top overlays — center square `#000` notch mask (~210px × 32px) and the borderless Top-Right Global Status Bar (echo, active focus, host exceptions, quiet NOR / font-color-only teal INS with no pill — NO `●` waiting lamp) on the screen's own surface, dimmed with the screen when a prompt opens
-purpose: keep global rho status (echo, active focus, degraded hosts, mode) in the free top-right space next to the laptop's physical notch without adding a full-width chrome bar or stealing vertical pixels from the screen's own content.
-looks: the active screen fills 100% of the window from `y = 0` and owns the top-left zone beside the notch for its own content, starting on its sheet's left edge (`heading edge`): page title in `title` at weight `400`, quiet `:labels` / `🔒` / page markers (`desk · N wait · M skipped`, `ship-it · 28m`, `muted`, `snoozed until …`, `stuck`) — omitting model name and redundant `waits · 4m` on `chat.Thread`; `agents.Log` puts its runtime there. Over the top edge (`32–34 px`, `0 px` radius), the frame paints only:
-- **Center (notch mask):** a solid `notch mask` (`#000000`) square rectangle (`~210 px`) framing the physical top-center camera notch with crisp `0 px` square corners. Can be toggled off manually via `toggle notch mask` in `window.Commands` (when off, the black rectangle disappears cleanly).
-- **Top-Right Global Status Bar:** fills from the right edge of the notch mask to the right window edge with no field, border, or seam of its own: its words lie on whatever the screen paints there (`reading surface`, or `chat.Thread`'s canopy while its draft is stuck), so the top row reads as one seamless band split only by the notch. It holds the `Echo line` (which temporarily hides quiet notices during its `echo life` so it has full room), active dealer focus (`focus :rho` / `quiet 32m` in `quiet`), exception-only host/runtime notices (`<host> away` or `<host> · <provider> stuck · N` in `quiet`, `<host> needs you` in `lost connection`), and the mode word (`NOR` in `quiet`, `INS` in bold `keys in motion` font color only — never a background pill, `MOCK` in `attention` while typing in a `chat.Mock` input). No `●` waiting lamp.
-states:
-- ordinary: screen content owns the full canvas (including top-left title row beside the notch; raw guest surfaces like Terminal/Browser/Desktop start below the `32 px` top row with a quiet rho title row at top-left); the Top-Right Global Status Bar shows active dealer focus (when set) and `NOR` (`INS` while typing or in live raw places).
-- host state: silent when all hosts are online; an `away` host shows calmly in `quiet` in the Top-Right Global Status Bar (turning `lost connection` red only when a host is in `needs you` state or when an `away` host is required by the screen currently in view).
-- unpaired: a `quiet` notice in the Top-Right Global Status Bar that verdicts stay on this device.
-- echo: the `Echo line` appears in the Top-Right Global Status Bar, temporarily hiding quiet notices (`gpu-box away`, unpaired note) during its `echo life` without disturbing the screen's content or mode word; recent echoes remain readable via `show messages` in `window.Commands`.
-- prompt open: the `behind the prompt` dim covers the entire screen content layer and the Top-Right Global Status Bar alike (the screen's top-left title row and the status right of the notch dim together), leaving only the `104 ch` prompt panel and the center notch mask (if enabled) bright.
-used on: `window.Screen`, including `desk.Desk`, `chat.Thread`, `agents.Log`, `browser.Page`, and `usage.Chart`.
-captures: [dealt clock thread](design/laptop-card.png).
+- **Font:** Rho Font, `15.5 px` editor/reading (`14.5 px` UI), weight `400` (`650–700` for emphasis like `INS` or bold prose; headings stay `400`). Overridable via `RHO_GUI_FONT_FAMILY` / `RHO_GUI_FONT_WEIGHT`, not per-device size scale.
+- **Line height (`reading rhythm`):** `1.55×` (`24 px`).
+- **Prose breaking:** Knuth–Plass ragged-right paragraph breaking; never 1 short orphan word alone on the last line; rare English hyphenation on 6+ letter words (never 2 lines running, never the penultimate line, ≥2 before / ≥3 after; never hyphenating code, links, or identifiers).
 
-## part Echo line
-decided: 2026-11-26 · lives in the borderless Top-Right Global Status Bar, temporarily hiding quiet notices so it has full room; full history via `show messages`; leaves screen content untouched
-purpose: answer the action the user just took without opening anything or shifting screen content.
-looks: one line in `editor text` in the Top-Right Global Status Bar (`answer` / positive green for confirmations, `failed` for refusals), temporarily hiding quiet notices (`gpu-box away`) so it fits cleanly before the mode.
-states:
-- quiet: absent; the Top-Right Global Status Bar stays calm with focus, exception notices, and mode.
-- answer or refusal: the first line of the latest notice appears in the Top-Right Global Status Bar, then clears after `echo life` or on the next prompt/key; recent echoes stay available via `show messages`.
-used on: `window.Screen`, including `chat.Thread` and `desk.Desk`.
-captures: [done echo back on Desk](design/laptop-echo.png).
+## Geometry & layout
 
-## part Row
-decided: 2026-11-30 · keep the built simple view-only `92 ch` text list on `desk.Desk` (no cursor, no selection, no graphic widgets; `desk · N wait · M skipped` in top-left; up to 7 rows: subject · optional `failed`/`away` tag · quiet `:label` · quiet right age + `and N more`); `Places` and `Commands` live inside the upper-third `104 ch` square prompt panel with keys shown quietly flush-right
-purpose: let the user glance at waiting work on Desk or pick a place, command, or snooze time cleanly in tabular alignment.
-looks: one row of `editor text` (`0 px` corners).
-- on `desk.Desk`: pure view-only `92 ch` tabular text list starting on row 1 after the `top gap` (`desk · N wait` and quiet `· M skipped` sit in Desk's top-left title row on the table's left edge; `away` hosts stay in the Top-Right Global Status Bar). Up to seven 1-line rows in deal order: subject (`🔒` if local), optional exception tag (`failed` in `failed`, `away` in `quiet`), right-aligned `quiet` primary `:label`, and right-aligned `quiet` age; `and N more · …` sits quietly below. No cursor and no row selection.
-- on `window.Places`: inside the upper-third `104 ch` square prompt panel; columns show clean subject/name (`🔒` if local), `attention` card words or `quiet` latest words (or matched text snippet for full-text search), `quiet` `:labels`/kind, and flush-right key sequence if the place has a shortcut. Query matches use `marked`; the highlighted prompt row uses `current answer` fill with a `2 px` left `keys in motion` bar.
-- on `window.Commands`: inside the upper-third `104 ch` square prompt panel; lists **every** action in rho (including `deal next`, `close and deal`, `done`, `mute`, `unmute`, `snooze thread`, `unsnooze thread`, `undo`, `open log`, `allow main pushes`, `revoke main pushes`, `new thread`, `new local thread`, `open places`, `open desk`, `close screen`, `show messages`, `toggle notch mask`). Each row shows flat verb-noun command name in `reading text`, visually distinct parsed inline target/argument (or live resolved snooze timestamp preview), live target/current value in `quiet` / `choice value`, and its key sequence quietly flush-right. Query matches use `marked`.
-states:
-- desk: up to seven 1-line rows in deal order + quiet overflow (`and N more`); counts from local cache while hosts connect.
-- places (`window.Places`): MRU rows or search/full-text matches with highlighted matches.
-- commands (`window.Commands`): all rho commands (recents first when blank) with inline arguments, live target/preview, and flush-right shortcut keys.
-- empty: Desk reads `desk · 0 wait` in its top-left title row once all attached hosts answer; `Places` and `Commands` show `no match` when no row fits the query.
-used on: `desk.Desk`, `window.Places`, and `window.Commands`.
-captures: [laptop Desk columns](design/laptop-desk.png) and [matched palette row](design/laptop-prompt.png).
+- **Corner radius:** `0 px` everywhere.
+- **Top band:** `32–34 px` high (`14 px` `top gap` below it; `12 px` gap between items in top ears and before the notch mask). Raw `Guest` surfaces start below the `34 px` top band under their own top-left title row.
+- **Left `sheet edge` (`36 px` from window left = `24 px` inset + `12 px` gutter):** `Thread` and `:log` sheets — and their top-left headings — anchor at `36 px` at any window width (not centered, 2026-11-29), giving wide windows to text and multi-column strips.
+- **Measures:** `128 ch` sheet width from `sheet edge`; `80 ch` soft-wrap (`prose measure`) for prose, quotes, code blocks, and tables (never hard-wrapped; wraps at window width if narrower); `2 px` teal gutter bar + `10 px` air on Draft and user messages.
+- **Desk:** `92 ch` centered view-only tabular list (title row aligned to table's left edge).
+- **Prompt panel:** `104 ch` floating square panel at `y = 92 px`, up to `8` visible answer rows, over `behind the prompt` dim (only the prompt panel and notch mask stay bright).
+- **Unified Tonal Canopy (stuck Draft):** when `Draft` scrolls past top, the entire top zone from `y = 0` to one `24 px` row (`canopy band`) below Draft's last line lifts to `command strip` across full width — zero seam/shadow, `0 px` text shift, `↑ new` right-aligned in `attention` when unseen messages arrive.
+- **Sending feedback:** sent user messages appear immediately in final layout; only if delivery takes `> 2 s` (`slow send`) do they turn `quiet` until accepted (no `sending…` flicker tag).
+- **Quotes:** keep `>` marker inline on `reading surface`; multi-line quote blocks start folded to first line + `…`.
 
-## part Message header
-purpose: identify who wrote the message and when, before the user reads its words.
-looks: the name in `marked` with `emphasis`, then a centered dot and `quiet` time, on a line above the message in `editor text`.
-states:
-- delivered: `you` or the agent/actor name, and the time. An edit adds no mark.
-- sending: the header reads `you · sending…` in `quiet` until the host has the message.
-used on: `agents.Log` (expanded payloads). In `chat.Thread` the voice is told by colour, see `Message`.
-form: `you · 2m` or `clock@lab · 1m` above the words; see `Message` for the separate thread form.
+## Timing
 
-## part Message
-decided: 2026-11-27 · agent is primary unmarked reading voice in one calm `reading text` (no unread/read split); user is muted teal with 2px left gutter bar and 10px of air; no ages on messages or flashes (2026-11-28: the user does not use them); 128ch sheet, everything soft-wrapped at 80ch (code, diffs and tables too, 2026-11-28); the sheet from a 36 px left edge, not centered (2026-11-29); no date separators, no history folding
-purpose: let the user read an exchange and know who said what immediately, with nothing between messages but clean space.
-looks: laid out inside the `sheet measure` (`128 ch` from the `sheet edge`). Every line, prose, quotes, code blocks, diffs, and markdown tables, soft-wraps at `prose measure` (`80 ch`) on the same straight left edge (`0 px` corners); a wrapped list item or quote hangs under the words after its marker. The project/agent's message is the primary unmarked reading voice, in `reading text` whether read or not, with no bar; the user's own message uses muted teal (`marked`) with a `2 px` teal bar in the left gutter beside every line and `10 px` of air before the words. A message carries no age; the card and `window.Places` say how long a thread waited. No date separator rows and no collapsed history folds. A `quiet` name line appears above a message from a third voice (or agent short code when multiple agents speak live); `· taken back` sits in `quiet` at the end of the prose.
-states:
-- flash: a `chat.Flash` in `quiet`, with no age; an agent's earlier fresh flashes fold to one `quiet` line, `+2 earlier`.
-- sending: the user's words read as sent, in place and laid out as they will stay, so nothing moves when the host takes them. After `slow send` they turn `quiet` until the host has them. No `sending…` tag (2026-11-28: the tag came and went on every send and looked like a flicker).
-used on: `chat.Thread`.
-form: [project and user message on the laptop](design/laptop-card.png) and [the open thread](design/laptop-reading.png).
-
-## part Quote
-purpose: let the user read the words another message is answering without mistaking them for new words.
-looks: quoted Markdown keeps its `>` marker in the reading line. The words use `editor text` on the `reading surface`, without a separate quote panel.
-states:
-- plain: the body has no quote marker.
-- quoted: `>` starts the quoted line; a block of several lines starts folded to its first line and `…`. The reply can follow in ordinary text.
-used on: `chat.Thread` when the writer includes quoted Markdown.
-form:
-```text
-> Fix the clock test that fails one run in five.
-A separate clock per test should do it.
-```
-
-## part Draft
-decided: 2026-11-30 · full Helix `Write` surface on row 1 of every `Thread` (including fresh unsent threads — never stuck on `Desk`), 2px teal left gutter bar, zero `reply` placeholder text, 80ch wrap inside 128ch sheet, no divider line below it, live highlight on known vs unknown `:tokens`; stuck, lifts whole top zone into one borderless canopy
-purpose: let the user write the next message (or start a fresh unsent thread) without leaving the buffer.
-looks: the user's words in muted teal (`marked`), matching their sent messages, on row 1 at the top of the `128 ch` sheet (wrapping at the same `80 ch` as the messages), separated from the newest message below by space alone (a blank line, no divider line), with a `2 px` teal bar (`draft gutter stroke`) in the left gutter beside every line. Known `:tokens` highlight cleanly while typing; unknown `:tokens` highlight distinctly in `attention`.
-states:
-- empty: no `reply` placeholder text — just the `2 px` teal left gutter bar and the editor cursor on a clean empty line.
-- stuck in a thread (the Unified Tonal Canopy): the whole top zone, from `y = 0` down to one `canopy band` below the draft's last line, becomes one borderless canopy in `command strip` across the full window width. It takes in the thread's heading, the `top gap`, the draft, and the Top-Right Global Status Bar on the other side of the notch. Its tone alone sets it apart from the history below: no seam, no hairline, and no shadow. The draft's text and gutter bar keep the exact `x` and `y` they had inline (`0 px` shift), and no pixel of the history shows above the canopy's lower edge. The only words added are `↑ new`, right-aligned in `attention` in the band, when unseen messages arrive while scrolled; it moves neither the draft nor the history.
-- writing: the cursor sits in the draft and the Top-Right Global Status Bar's mode word says `INS` in teal font color (no pill); on return to `NOR`, the cursor remains in the draft.
-- after send: in an existing thread, the words become the newest message right below the draft, marked while on their way, with the draft empty and nothing scrolling. In a fresh unsent thread, the work starts and the echo names the started thread (and any auto-registered `:label`) in the Top-Right Global Status Bar.
-used on: `chat.Thread` (both remote work threads and `🔒` local private threads).
-form: [empty reply](design/laptop-card.png) and a [stuck reply with new message](design/laptop-reading-notice.png).
-
-## part Prompt
-decided: 2026-11-28 · floating 104ch square panel with its top at y = 92px, lifted above the screen by its 27.6% surface and a faint 1px edge (30.5%, 33.5% on top) with no shadow, over a 35% black dim of the screen, its heading AND the status right of the notch, so only the panel and the notch mask stay bright; Menu removed completely — space is a silent prefix key with no popup/hint, and space s prefills :snooze thread in this same Prompt
-purpose: ask for a line of text, pick a place, run any command, or pick a snooze duration in one consistent overlay.
-looks: a floating `prompt panel` (`104 ch` wide, `0 px` corners, top at `y = 92 px`, lifted surface, faint edge a step lighter on top, no shadow). Opening a prompt dims the screen body, its top-left heading, and the Top-Right Global Status Bar uniformly (`behind the prompt`), leaving only the prompt panel and the center notch mask at full brightness. Question/prefix and input line sit at the top separated by a soft `1 px` divider, with selected position/total in `quiet` at the right end, followed by candidate rows below.
-states:
-- blank query: question/prefix and initial answers (MRU places in `Places`, recent + all commands in `Commands`, or quick duration presets with live resolved timestamps when prefilled with `:snooze thread `).
-- typing: text narrows the list (or previews custom snooze times live); moving the selection keeps the `current answer` among `prompt answers`.
-- no match: `no match` below the input when a choice is required and none fits.
-- closed: the panel disappears immediately and keys return to the screen underneath.
-used on: `window.Places`, `window.Commands` (including `:snooze thread`), and other questions over `window.Screen`, as in `hosts.Attach a host`.
-form: [filtered palette](design/laptop-prompt.png).
-
-## part Card's words
-purpose: say how long a thread has waited for the user, or why the work stopped, when scanning rows in `window.Places`.
-looks: `waits`, or a stop's word, a centered dot, and the age in `attention`, on a thread row in `window.Places`. (Omitted from an open `chat.Thread`'s title row.)
-states:
-- waiting or stopped: the word and the age, not just the color.
-- snoozed thread: shows `snoozed` in `window.Places` and leaves `desk.Desk` until due.
-- nothing waiting: no card words; ordinary row information remains.
-used on: `window.Places`; not on an open `chat.Thread` title row.
-
-## part Allowance row
-purpose: say how much an account has left and when it resets without making the user read the picture.
-looks: one line of `editor text` per account above the picture, with `row air` before the share left and a centered dot before the reset time. The row uses its line's color, and `★` (adding host name like `★ lab` when more than one host is attached) marks the active account each host is using.
-states:
-- reported: `★ lab · gpt/work  66% left · resets in 5.0d`.
-- no reset time: `gpt/home  18% left · reset time not reported`.
-- reset time passed: `gpt/home  18% left · last report before reset`.
-- no allowance from this account yet: `gpt/home  allowance not reported`.
-used on: `usage.Chart`.
-form:
-```text
-★ lab · gpt/work  66% left · resets in 5.0d
-gpt/home  18% left · resets in 2.1d
-```
-
-## motion An answer shows in the status bar
-means: the last action has an answer; the Echo line shows in the Top-Right Global Status Bar (temporarily hiding quiet notices) without moving screen content, then clears automatically.
-lasts: `echo life`; a new answer replaces the old one and a prompt takes it away.
-
-## motion A live chime sounds
-decided: 2026-11-28 · no `●` waiting lamp; single gentle chime only for live `< 1h` threads and due reminders
-means: a thread the user was active in within the last hour just answered, or a scheduled reminder is due, and `space-j` will hand it to the user next.
-lasts: one chime per arrival; silent on `desk.Desk`, during `quiet`, on the card already in view, and for `away`-host cards.
-
-## motion The ages catch up
-means: relative ages change in place as the work waits, without moving the user's point.
-lasts: `age beat` on thread summaries; `card age step` for the deal's words.
-
-## motion A prompt takes the keys
-means: the upper-third square prompt panel is present while it takes a choice; it covers the dimmed work instead of reflowing it.
-lasts: `cut` on open, replacement, or close; otherwise `while needed`.
-
-## rule the echo lives in the top-right status bar
-when the `Echo line` answers, then it appears in the Top-Right Global Status Bar (temporarily hiding quiet notices during `echo life`) beside the mode without displacing the screen's title row.
+- `echo life`: `4 s` (cleared early by next prompt/key)
+- `slow send`: `2 s`
+- `age beat`: `1 min` on rows; card ages step `now` (<1m) → minutes (<1h) → tenths of hour (<1d) → tenths of day
+- Transitions: immediate cut (no decorative animation).

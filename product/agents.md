@@ -1,217 +1,53 @@
 # agents
 
-Agents do the work behind a thread's messages inside a host workset. Live tools (`Terminal`, `Desktop`) attach at the thread level on a horizontal strip right beside the thread's messages; when curious about raw tool calls or subagent prompts, `:log` opens a minimal raw monospace log stream.
+Agents do the work behind a `Thread` inside a host-side **Workset**. A workset is strictly internal — never listed in `Places`, with no `:worksets` dashboard. Everything is named by `<label> · <thread subject>` (or `<thread subject>`), adding a quiet short code (`eng-q9tz`) only when more than one agent speaks in the same workset.
 
-## bet An agent is labour, not a colleague
-instead of: reaching an individually named agent from each thread.
-serves: Keep the work moving.
-because: the user cares about the work, not the worker. The thread speaks for the work, and every workset, log, tool, and prompt is named by `<thread subject>` (with primary `:label` when present, such as `rho · Flaky clock test`) rather than opaque agent codes; short codes appear only as a quiet suffix when more than one agent runs in the same workset.
-costs: the user opens `:log` to see which agent or subagent ran a particular tool call.
+## Agent controls (`Commands` anywhere)
 
-## bet Trust by inspection and scoped leases
-instead of: agents that report what they did with no way to check, or interrupting every git fetch/push with a modal wall.
-serves: Keep the work moving.
-because: the user can slide horizontally to a thread's live `Terminal` or `Desktop`, or open `:log` when curious; fetches and feature-branch pushes run freely, and protected `main`/`master` pushes use a GUI-owned time-bounded `allow main pushes` (`ship-it`) lease on the thread rather than staged push-approval cards.
-costs: an unleased `main` push is refused until the user runs `allow main pushes` (`ship-it`).
+Every control acts on the open thread's agent by default (or takes an inline target/value override):
+- `set agent runtime` (`:model sol-medium`) — switch model/effort; default on new threads is host default (`opus-high`) unless overridden with `:model`.
+- `stop agent` (`kill`) — ends work cleanly, marks thread `stopped by you` (no message); a later reply wakes it in its own workset & runtime.
+- `cancel agent request` (`kill` / `abort`) — stops the in-flight model request.
+- `rewind agent` — takes back the last turn (withdrawn messages stay readable as `taken back` and no longer deal).
+- `compact agent` · `reset agent cache`.
+- While the host is `away`, echoes `the agent's host is away`.
 
-## journey An agent in trouble gets back on track
-goal: the user gets the work going again so the result comes.
-starts when: an agent stops or fails on work (or a Claude account allowance runs empty).
-steps:
-1. the user opens the work failure message in its thread (or the single runtime `needs you` allowance card in `usage.Chart`), `deal.Clear what waits`
-2. the user reads the reason, `chat.Answer a message`
-   - if curious about raw tool calls or subagent prompts, the user runs `:log` (`open log`), `Inspect the raw log`
-3. the user replies with what should happen next, `chat.Answer a message`; replying wakes an existing `stopped` or `failed` agent in its own workset and runtime (or retries a refused start using the thread's recorded workspace and runtime)
-4. the user gets the result after the work carries on, `deal.Clear what waits`
-done when: the user sees the thread's result.
-day: Keep the work moving.
+## Raw `:log` (`open log`)
 
-## journey Work beside an agent and check it by hand
-goal: the user inspects or fixes something directly in a thread's attached terminal or desktop and feeds back into the thread.
-starts when: the user wants to verify behavior with their own eyes or hands.
-steps:
-1. from the `chat.Thread`, the user scrolls horizontally right onto an attached `Terminal` or `Desktop` (or attaches one via `open terminal` / `open desktop` in `window.Commands`), `Work beside an agent`
-2. the user works live in `Guest` `INS` (or freezes and annotates a `Desktop` frame and copies it), pressing `escape` to enter rho `NOR` (and `physical-escape` to forward literal `escape` to the guest)
-3. the user scrolls horizontally left back to the `chat.Thread` messages (or gives `space d` / `space s` directly in `NOR`)
-done when: the user has verified or fixed the issue and answered the thread.
-day: Reach anything.
+Stripped-down monospace `tail -f` event stream for peeking at raw tool calls and subagent prompts — opened via `:log` only (never `enter` on a message, never in `Places`, no heavy chrome or per-step rewind).
+- **Display:** `<workset label> · log` + runtime/activity (plus `↑ new` if a newer message arrived in the thread), 1 line per event (`time · agent · kind · summary`), live-tailing at bottom (`G` re-attaches tail).
+- **Keys:** `j`/`k` step lines · `enter` or `f` expands raw payload (`escape` collapses) · `]e`/`[e` jump errors · `/`/`?` search · `s` or `:filter` opens `Prompt` to filter by subagent/`prompt`/`tool`/`error`/text · `space` verdicts (respecting seen-through watermark) · `q` returns to thread column.
 
-## concept Workset
-decided: 2026-11-30 · keep `Workset` strictly internal/separate from `window.Places` (delete `:worksets` list screen and `Workset` clutter from `Places`; delete `Change` / `open diff` and `Shell` completely); workset tools (`Terminal`, `Desktop`) attach horizontally to their `chat.Thread`, and raw activity is reached via `:log`
-purpose: hold the host-side workspace, agents, raw log, and live tools (`Terminal`, `Desktop`) behind a `chat.Thread` without becoming a separate place or dashboard in `window.Places`.
-principle: one or more agents work on a flaky test inside a host workset; the user never hunts for a workset in `Places` — live `Terminal` and `Desktop` sessions sit horizontally beside the thread, and `:log` opens the workset's raw log stream when curious.
-sees: never listed in `window.Places` and has no `:worksets` directory screen; its label (`<label> · <thread subject>` or `<thread subject>`) names its `:log` and attached tools.
-has:
-- many `Agent`
-- one `Log`
-- many `Terminal` (attached on the thread's horizontal strip)
-- many `Desktop` (attached on the thread's horizontal strip)
-- many `chat.Thread`, the one it started from first
-does:
-- open log (`open log` / `:log` from `window.Commands`): open the workset's raw monospace `Log` stream
-todo:
-- workset lifecycle and cleanup (archiving finished clones/tools without a half-baked `finish work` command) · 2026-11-27 · design clean workset archival/cleanup later
-rejected:
-- a `:worksets` list screen in `window.Places` · 2026-11-30 · violated `non-goal: An agent dashboard`; work is reached through its thread
-- `Change` (`open diff`) dedicated diff screen · 2026-11-30 · removed completely; not worth maintaining
-- `Shell` line-at-a-time shell (`rho-shell-view`) · 2026-11-30 · removed completely; private key world not worth it
-- an ad-hoc `finish work` command · 2026-11-27 · revisit under `todo:`
+## Thread-attached `Terminal` & `Desktop`
 
-## concept Agent
-purpose: do a piece of the user's work inside a `Workset` on a host.
-principle: an agent works from the user's message about a flaky test; if it stalls or uses the wrong model, the user can stop, cancel, compact, or change its runtime from `window.Commands` anywhere.
-sees: its work label (`<label> · <thread subject>` or `<thread subject>`, with its short code such as `eng-q9tz` as a quiet suffix only when >1 agent runs in the workset), runtime, and state (`working`, `waiting`, `failed`, `retrying`, `stopped`, or `archived`). There is no user-facing `idle` agent state or idle notice.
-does:
-- rewind agent, from `window.Commands` anywhere: takes back the agent's last turn and waits for the user
-- compact agent, from `window.Commands` anywhere: shortens what the agent holds in mind
-- reset agent cache, from `window.Commands` anywhere: starts the agent's model cache afresh
-- stop agent, from `window.Commands` anywhere (weighted alias `kill`; supports inline target override like `:stop agent clock`): ends its work and keeps the log; the thread says `stopped by you`, with no new message; a later reply wakes it in its own workset and runtime
-- set agent runtime, from `window.Commands` anywhere (supports inline arg like `:model sol-medium`, or asks `runtime (current):` with the host's other models and efforts of its kind): switches the agent's runtime
-- cancel agent request, from `window.Commands` anywhere (weighted aliases `kill` / `abort`): stops what it is asking its model now
+Host/workset live tools attach directly to their `Thread`'s horizontal strip (never cluttering `Places`; no bare laptop-owned terminals). Agents can attach them, or you can open one via `open terminal` / `new terminal` / `open desktop`.
+- **Navigation:** `alt-h` / `alt-l` (from any mode) or sideways swipe outside a multi-column message strip slides over and back. Panning onto a tool (or restoring at startup) always lands safely in **`NOR`** so an accidental swipe never types into a live shell; `i` or click enters `Guest` `INS`; `escape` returns to `NOR`; `physical-escape` forwards literal `escape`; `q` or `alt-h` returns to thread column. Panning away leaves the session running on the host.
+- **Terminal:** fills the window below `<workset label> · term <n>` + title (`↑ new` if newer thread message arrived), switches the window to the terminal's monospace face, supports `j`/`k`/`ctrl-d`/`ctrl-u`/`gg`/`G` scrollback and `/`/`?` search in `NOR`, `ctrl-shift-v` paste in `INS`.
+- **Desktop** (network hosts only): live scaled remote app; `draw on desktop` freezes the frame to annotate in red (`u` undo, `y` copy, `escape`/`back to live` resumes). Releases held keys/buttons when the window loses focus.
+- **Verdicts from tools/`:log`:** `space m` and `space s` act on the thread; `space d` settles only through the newest message actually seen in the thread's message column (if a newer ask arrived, `↑ new` shows and `space d` slides to the message column and echoes instead of silently settling it).
 
-While the agent's host is `away`, each of these echoes `the agent's host is away`; when the host is not attached at all, it echoes `the agent's host is not attached`.
-todo:
-- meta-agent / supervisor that detects silent or dead agents (e.g. ending a turn with flashes only and no `chat.Message`) · 2026-11-27 · intentionally deferred
+## `allow main pushes` (`ship-it`)
 
-## concept Runtime
-purpose: choose the model an agent thinks with and how hard it thinks.
-principle: an agent starts on the host's default runtime (`opus-high` unless overridden inline with `:model <runtime>`); to switch a running agent, the user types `:model sol-medium` in `window.Commands`.
-sees: a name such as `sol-medium`, `opus-high`, or `fable-high`.
+Fetches and feature-branch pushes run freely through scoped host credentials (`octo`). Protected-ref mutations (**`main`/`master` pushes, git tags, and PR merges via `octo`**) require an active GUI-signed time-bounded lease.
+- **Granting:** run `allow main pushes [duration]` (weighted alias **`ship-it`**, default `30m`, e.g. `:ship-it 2h` / `:ship-it 2d`) **strictly via `:` Commands** (never inline in message text). Multi-thread shared worksets are allowed.
+  - Defaults to the thread's most recently refused repo if any.
+  - Grants directly when unambiguous for a single workset + repo; opens a `Prompt` showing exact `(workset / agent id, repo)` (noting shared threads when a workset spans multiple threads) whenever ambiguous or shared.
+- **Visibility & revocation:** title row shows `ship-it · 28m` while active (`ship-it:` filter in `Places`); `revoke main pushes` ends it early. Neither an agent, a `Mock`, nor quoted draft text can invoke or spoof a lease.
+- **Refusal:** an unleased protected push/merge is refused immediately, recorded on the thread (`main push refused · 3m` in title row), and the agent asks in a normal `Message`.
 
-## concept Log
-status: built code currently renders a heavy unshortened `Transcript` screen opened via `enter` on messages + `:worksets`; replacing with a minimal raw monospace `:log` stream with lightweight filters and removing `enter`-on-message and `:worksets`.
-decided: 2026-11-30 · replace heavy `Transcript` UI with a minimal raw monospace `:log` view (1-line-per-event live tail + lightweight filter & `/` search, `enter` expands a raw payload line; opened via `:log` only — never `enter` on a message, no steering chrome, no `rewind agent to here`, not listed in `Places`)
-purpose: give the user a fast, low-UI raw event log of a thread's workset for occasional live peeking or inspecting subagent prompts and tool calls.
-principle: an agent has been working for a few minutes, or the user is curious what prompt a subagent received; they run `:log`, filter by `prompt` or the subagent name, scan the plain 1-line entries, and hit `enter` on one line to see its full raw payload.
-sees: a plain monospace stream (`Read` surface, zero heavy boxes or chrome), one line per event (`time · agent · kind · summary`), live-tailing at the bottom when already at the end, plus a lightweight filter line (by subagent/agent, `prompt`, `tool`, `error`, or free text).
-does:
-- open log (`open log` / `:log` from `window.Commands` on a thread): open the workset's raw log stream
-- filter: narrow visible lines by agent/subagent, kind (`prompt`, `tool`, `error`), or text; `/` searches visible lines
-- expand `enter` (or `f` hint label) on a line: expand or collapse that line's full raw payload (such as a subagent's full prompt or a command's output)
-rejected:
-- an unshortened heavy `Transcript` screen opened by `enter` on every message, with brief dumps and per-step `rewind agent to here` steering · 2026-11-30 · felt like too much UI for what the user actually uses it for (occasional live peek and curiosity about subagent prompts/tool calls)
+## System-cause stops vs work failures
 
-## screen Log
-status: migrating from heavy `Transcript` screen to minimal raw monospace `:log` stream.
-decided: 2026-11-30 · raw monospace 1-line-per-event live tail + Prompt filter, item-level `Read` surface (`j`/`k` steps events, `enter` expands / `escape` collapses), opened via `:log` only
-answers: what raw events, tool calls, or subagent prompts ran in this thread's workset?
-shows:
-- top-left title row: `<workset label> · log` and runtime/activity marker (plus `↑ new` when a newer message arrived in the thread)
-- an active filter indicator (if filtered) and the raw monospace event stream (1 line per event, live-tailing at bottom, `enter` expands one raw line's payload)
-states:
-- empty: `no events yet`
-- loading: `loading log…`
-- partial: live events streaming in while the work runs
-- error: `<host> away` or `workset not found`
-- full: filterable raw monospace event lines
-keys:
-- `j`, `k`: step event lines; `ctrl-d`, `ctrl-u`, `gg`, `G`: scroll (`G` re-attaches live tail)
-- `/`, `?`, `n`, `N`: search lines (echoes `search wrapped` on wrap); `s` (or `:filter`): open `window.Prompt` to filter by agent/subagent, `prompt`, `tool`, `error`, or text
-- `]e`, `[e`: next or previous error line
-- `enter` / `f`: expand a line's raw payload (`escape` collapses / steps back out)
-- `space`: silent `window.Screen` prefix (`space f` places, `space u` undo, plus thread verdicts through the thread's last seen message)
-- `q`: return to the thread's message column
-- `space-j` (`ctrl-j`), `tab`, `:`: `window.Screen`
-starts: `Inspect the raw log`
+- **Work failures** (`failed · cargo exited 101`) or **refused starts** (bad repo/dir/model/host) stay thread messages/cards; replying retries (with corrected tokens overriding failed start directives).
+- **Transient unreachable model (`stuck`):** agent keeps retrying automatically; thread shows calm `stuck` marker (`stuck:` in `Places`, `<host> · <provider> stuck · N` in Top-Right Global Status Bar) and clears itself on recovery — zero stop-card spam.
+- **Permanent upstream failure** (revoked key, retired/invalid `:model`, or prolonged outage past threshold): escalates to **one** card per cause (never N).
+- **Empty Claude allowance:** surfaces **one** per-account `needs you` card across attached hosts opening `usage.Chart` (see [usage.md](usage.md)).
 
-## concept Terminal
-status: built terminals currently open as separate `Places` entries via `open terminal`; evolving so workset terminals attach horizontally to their `chat.Thread` (no laptop-owned terminals).
-decided: 2026-11-30 · host/workset terminals attach at the thread level on the thread's horizontal strip (`alt-h`/`alt-l` and non-chaining sideways swipe, landing safely in `NOR`); no laptop-owned terminals; `space` verdicts stay active in `NOR`
-purpose: let the user type in a full host terminal beside a thread's workset.
-principle: an agent attaches a terminal to the thread (or the user runs `open terminal`); the user presses `alt-l` (or swipes right outside a column strip) to slide onto the terminal in `NOR` (safe from stray keys), presses `i` or clicks for live `Guest` `INS`, presses `escape` to return to `NOR` (or `alt-h` from any mode to peek back at the thread), and presses `physical-escape` to forward literal `escape` to the program inside.
-sees: the terminal filling the window on the thread's horizontal strip; at the top, `<workset label> · term <n>`, the program's title, and `↑ new` if a newer message arrived in the thread; `INS` while typing and `NOR` while escaped; `terminal exited (0)` or `terminal disconnected` along the bottom when it ends; `· · · 120 lines lost · · ·` where old lines were trimmed.
-does:
-- attach / open: agents can attach a running terminal to their `chat.Thread`'s horizontal strip, or the user can open/add one with `open terminal` / `new terminal` in `window.Commands` (never cluttering global `window.Places`)
-- live input (`Guest` `INS`): keys go to the terminal, except `escape` (enters rho `NOR`), `physical-escape` (forwards literal `escape`), `alt-h` / `alt-l` (slides between thread panes), `ctrl-shift-v` (paste), `ctrl-shift-;` (`window.Commands`), `ctrl-alt-m` (new unsent thread), and `space-j` / `space-shift-j` (deal)
-- normal (`NOR`): standard `window.Screen` keys (`space f` places, `space u` undo, thread verdict chords `space d` / `space m` / `space s`, `space-j`, `tab`, `:`), `alt-h` / `q` (return to thread column), plus scrollback (`j`, `k`, `ctrl-d`, `ctrl-u`, `gg`, `G`) and search (`/`, `?`, `n`, `N`); `i` or clicking returns to `INS`
-rejected:
-- bare laptop-owned local PTY terminals · 2026-11-30 · owner never needed them; terminals stay host/workset-side
+## Decided & rejected
 
-Closing or panning away leaves the terminal running on the host. Panning onto a terminal or restoring it at window start opens in `NOR`.
+- **Decided (2026-11-30):** Delete `:worksets` screen, `Change` (`open diff`), `Shell` (`rho-shell-view`), laptop-owned terminals, staged push/fetch approvals (`asks.rs`, `space a`/`space x`, `CardKind::Approve`), heavy `Transcript`, `enter`-on-message transcript open, and `rewind agent to here`; Commands-only `allow main pushes` (`ship-it`) covering `main`/tags/PR merges with multi-thread worksets allowed; minimal raw `:log`; thread-level horizontal `Terminal`/`Desktop` via `alt-h`/`alt-l` landing in `NOR`; calm `stuck` + single per-account allowance card.
+- **Rejected:** Inline `:ship-it` in draft text (quote/paste injection risk); synchronous 60s approval pop-over; ad-hoc `finish work` command; `idle` agent state; posting N stop messages for one upstream outage.
 
-## concept Desktop
-status: built desktops currently open as separate `Places` entries via `open desktop`; evolving so workset desktops attach horizontally to their `chat.Thread`.
-decided: 2026-11-30 · workset desktops attach at the thread level on the thread's horizontal strip (`alt-h`/`alt-l` and non-chaining sideways swipe, landing safely in `NOR`); `space` verdicts stay active in `NOR`
-purpose: let the user see and use a graphical app that a thread's workset runs, such as a browser or the rho window itself.
-principle: an agent runs the app it is testing and attaches its live desktop to the thread; the user presses `alt-l` to slide onto the desktop in `NOR`, clicks or presses `i` to drive it live, presses `escape` for `NOR` (or `alt-h` / `q` to return to the thread), or freezes a frame, circles a button, and copies the annotated image.
-sees: the app live, scaled to fit the window, on the thread's horizontal strip; at the top, `<workset label> · desktop`, its name, and `↑ new` if a newer message arrived in the thread, with `INS` while live and `NOR` when escaped; while drawing, a line along the bottom with `DRAW`, `u undo`, `y copy`, and `esc live`.
-does:
-- attach / open: agents can attach a live desktop to their `chat.Thread`'s horizontal strip, or the user can open one with `open desktop` in `window.Commands` (never cluttering global `window.Places`)
-- live input (`Guest` `INS`): keys (including `space`), clicks, and wheel go to the remote app; `escape` enters rho `NOR`; `physical-escape` forwards literal `escape`; `alt-h` / `alt-l` slides between thread panes; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly
-- normal (`NOR`): standard `window.Screen` keys (including thread verdict chords `space d` / `space m` / `space s`), `alt-h` / `q` return to thread column; `i` or clicking returns to live input
-- draw on desktop, from `window.Commands`: hold the picture still; dragging draws red lines (`u` undo, `y` copy, `escape` / `ctrl-g` / `back to live` resumes live view)
+## Later (`todo`)
 
-Only a host reached over the network shows a desktop. Panning onto a desktop or opening it from a restore starts in `NOR`. When the window loses keyboard focus, held keys/buttons are released.
-
-## flow Inspect the raw log
-status: migrating from `Look into the work` (`Transcript` via `enter` on message) to `:log` raw monospace stream.
-runs: 3 a day
-day: Keep the work moving.
-when: an agent has been working for a while or the user is curious about subagent prompts or tool calls
-want: skim raw events quickly with a lightweight filter without heavy UI
-so that: the user sees what is running or what prompt/tool was used and returns immediately
-steps:
-1. from a `chat.Thread`, the user runs `:log` (`open log`) in `window.Commands`
-2. the user watches the live tail or filters via `s` / `:filter` (`window.Prompt`), stepping events with `j`/`k` and pressing `enter` (or `f`) to expand a line's raw payload (`escape` collapses)
-3. the user returns to the thread's message column with `q`
-system: streams raw workset events in a plain monospace log without cluttering `window.Places`.
-user: optional filter words.
-
-## flow Work beside an agent
-runs: 3 a day
-day: Reach anything.
-when: the user wants to check or interact with a thread's `Terminal` or `Desktop` directly
-want: slide straight onto the live tool without hunting through commands or `Places`
-so that: the user sees what the agent sees, acts there, and slides right back to the thread
-steps:
-1. from a `chat.Thread`, the user presses `alt-l` (or swipes right outside a multi-column strip) to slide onto an attached `Terminal` or `Desktop` in `NOR` (or attaches one via `open terminal` / `open desktop` in `window.Commands`)
-2. the user presses `i` or clicks to work live in `Guest` `INS`; `escape` enters rho `NOR` (where thread verdicts, `:`, `space f`, `tab`, and `q` all work), `alt-h` slides right back to the thread from any mode, `physical-escape` sends literal `escape` to the guest, and `space-j` deals directly
-system: keeps attached terminals and desktops running on the host across pans and thread revisits, scoped cleanly to the thread without polluting global `window.Places`.
-user: what to type or click.
-
-## rule attached tools on a thread take its verdicts
-decided: 2026-11-30 · verdicts from attached panes/`:log` respect the thread's seen-through message watermark
-when the user is on a `chat.Thread`'s horizontal `Terminal` or `Desktop` (or its `:log`) in `NOR`, then `space m` and `space s` act on that thread, and `space d` settles only through the newest message the user actually saw in the thread's message column; if a newer unseen message arrived meanwhile, `↑ new` appears on the pane and `space d` slides to the message column and echoes that a newer message awaits instead of silently settling it.
-
-## rule a new thread starts the work automatically
-when the user sends an opening `chat.Message` via `chat.Start a thread`, then any standing swarm `chat.Label` (`:roboman`, …) joins and subscribes to the thread; if no swarm label is named, rho starts a fresh isolated agent in its own workset (cloning any `:repo` or repo-bound `:label`, using any `:dir`, or starting in a scratch directory, on any `:model` override or the host default).
-
-## flow Allow main pushes
-status: built code currently stages individual push/fetch approvals (`asks.rs`, `space a`/`space x`); migrating to GUI-owned `allow main pushes` (`ship-it`) leases via `Commands` and free fetches.
-decided: 2026-11-30 · delete staged-push UI (`asks.rs`), `space a`/`space x`, `CardKind::Approve`, and fetch approvals completely; fetches and feature-branch pushes run freely; protected-ref mutations (`main`/`master` pushes, tags, PR merges) use a GUI-owned `allow main pushes [duration]` lease (weighted alias `ship-it`, default `30m`, e.g. `2d`, strictly via `window.Commands` — never inline in message text); multi-thread worksets are allowed, and the grant clearly names/selects the workset/agent id + repo (warning when shared across threads), defaulting to any just-refused repo (`main push refused · 3m` in title row); unleased protected mutations are refused by host/octo so the agent asks in a normal `Message`
-runs: 3 a day
-day: Keep the work moving.
-when: the user is ready for a workset's work to merge and push to `main` or `master` (or tag / merge a PR)
-want: grant time-bounded permission in one command — without approving every fetch or reading a raw 64 KB git dump
-so that: no agent mutates `main` without the user's explicit word, and shipping feels effortless
-steps:
-1. when an agent is ready to land on `main`/`master` (or hits the host's refusal `main push needs allow main pushes`, which also marks the title row `main push refused · 3m`), it asks in a normal `chat.Message`
-2. the user runs `allow main pushes` (weighted alias `ship-it`, default `30m`, or inline duration such as `:ship-it 2h` / `:ship-it 2d`) in `window.Commands` (strictly `:` Commands — never inline in draft prose)
-   - the row and prompt clearly name the target `(workset / agent id, repo)` (defaulting to the most recently refused repo on this thread if any); if unambiguous for a single workset + repo, it grants directly and echoes `allowed main pushes on rho (workset …) · 30m`
-   - if the thread spans multiple repos/worksets, or if the chosen workset is shared across multiple threads, a `window.Prompt` lets the user confirm/pick the exact `(workset / agent id, repo)` (explicitly noting shared-workset threads) before granting
-3. the title row quietly notes `ship-it · 28m` while active (filterable via `ship-it:` in `window.Places`); the agent lands cleanly on its own (and the user can run `revoke main pushes` anytime to end the lease early)
-system: fetches and non-`main`/non-`master` branch pushes run freely through scoped host credentials (`octo`); protected-ref mutations (`main`/`master` pushes, tags, and PR merges via `octo`) are refused unless an active GUI-signed lease with an absolute expiry covers that `(workset, repo)`. Multi-thread shared worksets are allowed once selected/confirmed. Neither an agent nor a `chat.Mock` nor quoted draft text can ever invoke or spoof a lease.
-user: the command in `window.Commands`, optional duration, and target confirmation when multiple repos/worksets or shared worksets apply.
-cases: 1-repo thread (`ship-it` grants directly for 30m); multi-workset or shared-workset thread (shows workset/agent id + repo clearly); refused push auto-defaulting `:ship-it` to the refused repo; long lease (`:ship-it 2d`); revoking early; unleased agent hits refusal and asks cleanly in the thread.
-rejected:
-- inline `:ship-it` inside `chat.Draft` message text · 2026-11-30 · quoting or pasting agent text could spoof a lease; `:` Commands is 1 second away and 100% GUI-owned
-- staged per-push/per-fetch approval cards dumped below the thread `Draft` (`space a` / `space x`, 64 KB diff wall) · 2026-11-30 · noisy, buried the agent's message, interrupted routine fetches, and created an island spoofing surface; replaced by GUI-owned `allow main pushes` (`ship-it`) leases
-- a synchronous 60-second pop-over prompt over whatever screen is active · 2026-11-26 · stole keypresses and timed out while away
-
-## rule a main push needs a lease
-when an `Agent` pushes to `main` or `master`, pushes a tag, or merges a PR on a protected branch, then the host allows it only while an active GUI-granted `allow main pushes` (`ship-it`) lease covers that workset and repository; otherwise the host refuses immediately, records the refusal (`main push refused · 3m` in the thread title row), and the agent asks the user in a normal `chat.Message`. Fetches and feature-branch pushes run freely without a lease.
-
-## rule a refused start leaves a message
-when a start cannot use the requested repository, directory, model, or host before it creates an `Agent`, then the `chat.Thread` (including a locally queued offline start) keeps a `failed` stop that names the place and the host and tells the user they can reply to retry (with corrected `:repo` / `:dir` / `:model` / `:host` tokens overriding the failed ones). A later start shows its own progress without erasing the stop from history.
-rejected:
-- a separate `write thread again` command duplicating reply-to-retry · 2026-11-30 · replying on the placeholder thread with corrected tokens is one unified path
-- telling the user to run `start agent here` · 2026-11-21 · no command has that name
-
-## rule system-cause stops stay out of thread messages
-decided: 2026-11-30 · transient unreachable model = calm auto-retrying `stuck` status (`<host> · <provider> stuck · N`, self-clearing, `stuck:` filter), escalating to ONE card per cause only for non-recoverable failures (revoked key, bad `:model`, or prolonged outage); empty Claude allowance = single per-account `needs you` card opening `usage.Chart` (snoozable until reset, clears on switch OR reset); work failures stay thread messages
-when an `Agent` hits a transient unreachable model, then it keeps retrying automatically and its thread shows a calm `stuck` marker in the title row and `window.Places` (`stuck:` filter, plus `<host> · <provider> stuck · N` in the Top-Right Global Status Bar) that clears itself on recovery without posting stop messages or cards; only a non-recoverable upstream failure (such as a revoked key, retired/invalid model, or prolonged outage past threshold) escalates to **one** card per cause (never N). When a Claude account's allowance runs empty, rho surfaces **one** per-account `needs you` card across attached hosts (`claude/work allowance empty · 14 threads wait`) that opens `usage.Chart`, chimes if blocking a live thread, takes `space s` (`until reset` preset) and `space-j` skip, and clears automatically once the active account has room (by switching accounts or after reset). Actual work failures (`failed · cargo exited 101`) remain thread messages.
-rejected:
-- posting a stop message on every thread after three minutes stuck or when an account allowance empties · 2026-11-30 · exploded into N identical stop cards for a single upstream cause that one action fixes
-
-## rule rewinding takes back its messages
-when `rewind agent` takes back a turn that wrote a message, then the withdrawn message is still readable as `taken back` but no longer deals. A message since changed by another turn is not withdrawn.
+- **Workset lifecycle & cleanup** (2026-11-27): Clean archival/pruning of finished clones and tools.
+- **Meta-agent / supervisor** (2026-11-27): Detecting silent/spinning agents (e.g. ending a turn with flashes only and no message).

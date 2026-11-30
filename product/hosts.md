@@ -1,127 +1,36 @@
 # hosts
 
-A host is a machine where agents live and work: an always-on server, or the laptop itself. The window attaches to one or more hosts and shows their threads and `:labels` together. A host also carries what the user says about cards, their `🔒` local private threads, and their bookmarks between the user's paired devices, each a `Device`, sealed so no remote host can read them; see `deal.Verdict`.
+A **host** is a machine where agents, repos, and standing swarms live — either an always-on remote server or the laptop itself. The window attaches to one or more hosts and pools their threads and `:labels` together. Hosts do not trust each other; your verdicts, `🔒` local threads, and bookmarks pass through them **sealed**, so no host or agent can read them.
 
-## bet Agents live on hosts, and the window attaches to many
-instead of: one server, or everything on the laptop.
-serves: Keep the work moving.
-because: agents must run when the laptop is shut, and the user has more than one machine; the window reaches each host over the network, and hosts do not trust each other.
-costs: a host can be away, and the user must attach each host on each device.
+## Host states
 
-## bet The user's own state lives on their devices, sealed
-instead of: the host keeping what the user said about each card, their notes, and their bookmarks.
-serves: Know what wants them, and where they were.
-because: a host runs code the user did not write, and an agent on it must never read what the user decided or wrote for themselves; the hosts carry bytes they cannot open.
-costs: two devices agree only when both hold the user's secret phrase.
+- **`online`** — silent in the Top-Right Global Status Bar.
+- **`connecting` / `away`** — normal everyday offline state; noted calmly in `quiet` in the Top-Right Global Status Bar (`lab away`), never repeated inside Desk and never flashing red ticking counters. Turns red only if the screen currently open (or an action you just ran) requires that `away` host. Background reconnect retries automatically (up to 10s backoff).
+- **`needs you`** — waiting for a security key touch, device enrollment, or refused trust; shown in red in the Top-Right Global Status Bar and `list hosts`.
 
-## bet The window holds the secrets
-instead of: a host holding the user's browser session or unrestricted push rights to protected branches.
-serves: Reach anything.
-because: the window is the user's own device. Remote host agents never see the user's browser session or `🔒` local private threads. Fetches and feature-branch pushes run freely via scoped host credentials (`octo`), while pushes to `main` / `master` require an active GUI-granted `allow main pushes` (`ship-it`) lease on that thread/repository.
-costs: an agent pushing `main` waits for the user to run `allow main pushes` (`ship-it`).
-todo:
-- trusted local device agents (on-device local LLMs with zero cloud/host egress) that may join `🔒` local threads and help control the user's local browser · 2026-11-30 · parked until local LLM agent runtime is designed
+## Local cache & waking from sleep
 
-## journey A new machine
-goal: the user can put their first idea to work within minutes on a new machine.
-starts when: the user opens rho for the first time on a new laptop, or sets up a new host.
-steps:
-1. on first launch of a new device, rho asks once whether the user is new (generate a 12-word phrase) or existing (enter their 12-word phrase), `Pair this device`
-2. the user attaches the host, `Attach a host`
-3. the user starts their first thread (`i` on `desk.Desk` or `ctrl-alt-m`), `chat.Start a thread`
-done when: the user's first thread is at work within minutes, with verdicts/local threads/bookmarks synced.
-day: Turn ideas into work.
+Each device caches attached hosts' threads, waiting cards, and known runtimes locally (hosts remain source of truth for writes).
+- **Offline:** cached waiting cards stay visible on Desk (never flashing a false `0 wait` while hosts connect) and answerable (`done`/`skip` work locally; replies and new starts queue until reconnect), and threads show `<host> away` instead of `working`.
+- **On wake:** after `10 min` away, Desk is on screen; queued starts/replies flush automatically (refused replies return their card with `write reply again`; refused starts leave a `failed` stop on the placeholder thread so replying retries); overnight backlog never blasts chimes on wake.
 
-## journey The window wakes
-goal: the user wakes their laptop in the morning or after offline travel and picks up cleanly with zero false alarms and nothing lost.
-starts when: the laptop wakes from sleep or regains network after time away.
-steps:
-1. after more than ten minutes away, `desk.Desk` is on screen (`desk.a cold return opens the desk`) showing locally cached waiting rows (counted from cache — never flashing a false `0 wait` while hosts connect) while `lab connecting` or `lab away` stays calmly in `quiet` in the Top-Right Global Status Bar — never red ticking counters across screens
-2. queued offline thread starts and replies flush cleanly to hosts as they reconnect (any refused reply returns its card; any refused offline start leaves a `failed` stop on its placeholder thread so replying retries)
-3. overnight backlog does not blast chimes on wake (only live `< 1h` threads and due reminders chime)
-4. any host that actually needs the user's hand (`needs you` — security key touch or enrollment) surfaces clearly; the user clears what waits, `deal.Clear what waits`
-done when: hosts are reconnected or calmly noted as `away`, queued sends are delivered, and the user is dealing cleanly.
-day: Know what wants them, and where they were.
+## Attaching & managing hosts
 
-## concept Host
-purpose: be a place where the user's agents, repositories, and standing actors run, which the window can reach from any of the user's devices.
-principle: the user attaches the server as `lab`; its threads, auto-discovered repo labels (`:rho`), and standing actors (`:roboman`) are immediately available in `window.Places` and inline `:token` completion; when the host is away, the Top-Right Global Status Bar notes `lab away` calmly while locally cached threads and waiting cards remain readable and answerable.
-sees: its name, which the user chose (used with `:host <name>` when routing explicitly across multiple attached hosts); one unified state: `online`, `connecting`, `away` (normal everyday offline/reconnecting state — calm `quiet` tone with no ticking red counter on every screen, turning red only when the current screen or an attempted action needs that host), or `needs you` (waiting for a security key touch, device enrollment, or refused trust).
-has:
-- many `chat.Thread`
-- many `agents.Agent` (including standing actors/swarms and per-thread workers)
-does:
-- attach host, by opening a pairing link the host prints (which starts `rho://`), or from `window.Commands`: from a link, ask `name this host:` and attach the host under that name; from `window.Commands`, ask for a name and the way to reach the host, on one line, and show the form the line takes
-- detach host, from `window.Commands`: ask `detach host:`, listing the hosts with their state, and detach the one chosen, which `enter` takes from the list; the echo line reads `detached: rho`; its threads, agents, and their screens go from the window, and its messages come back from the host when it is attached again; drafts and unsent messages stay
-- list hosts, from `window.Commands`: lists each attached host with its state (`rho · online`, `lab · away · connection lost`, `lab · needs you · enroll`); picking an `away` or `needs you` host copies its enrollment command or triggers reconnect
-- list gccp agents / approve gccp agent / remove gccp agent, from `window.Commands` anywhere: list, approve, or remove external-harness (`GCCP`) agents on an attached host (prompting for host when more than one is attached)
+- **Trust modes:** same-user local machine (no key needed), SSH login, or hardware security key (asked once per window start; twice on first enroll). Same machine attached twice under two names stays attached once under the first name. Local-machine hosts show no `Desktop`.
+- **Commands:**
+  - `attach host` (or opening a one-time `rho://` pairing link) → asks `name this host:` and remembers it across restarts; if untrusted, enters `needs you` with the enrollment command.
+  - `detach host` → removes host's screens (drafts and unsent messages stay).
+  - `list hosts` → shows each host's state and latest drop reason; picking an `away`/`needs you` host reconnects or copies its enroll command.
+  - `list gccp agents` / `approve gccp agent` / `remove gccp agent` → manage external-harness (`GCCP`) agents on a host.
 
-## rule each device caches attached host state
-when a host is attached, then the device keeps a local copy of that host's threads, waiting cards, and known runtimes (the host remains the source of truth for writes). While the host is `away`, its waiting cards stay visible and answerable on `desk.Desk` (`done` works locally on the device; replies and ideas queue until reconnect), and its threads show `<host> away` instead of `working`.
+## Devices & sealed pairing (`12-word phrase`)
 
-A host is reached in one of three ways:
-- on this machine, where being the same user on the same machine is the trust
-- over the network through the user's own ssh login: each time the window connects, it logs in to the host and tells it to trust this window for that connection
-- over the network, with the user's security key: the window's identity comes from the key, so the host trusts the key and not a file on the device
+Every attached host mirrors your sealed ledger so no single host is special.
+- **First launch on a new device** (before any host is attached): rho asks once — **existing user** (`secret phrase:` with BIP39 word completion) or **new user** (generate a fresh 12-word phrase), with `escape` to stay unpaired locally. If entered before any host answers, the phrase stays unverified (writing no sealed records) until the first host ledger confirms it so a typo never splits your ledger.
+- **Unpaired device:** shows a quiet status note that verdicts stay local; `pair device` later merges pre-pairing verdicts and `🔒` local threads into the sealed ledger.
+- **Management:** `show secret phrase`, `list devices`, and `revoke device` (drops trust on attached hosts and re-seals if needed) in `Commands`.
 
-The hosts attached when the window last ran are attached again when it starts. The same machine attached twice under two names is attached once, under the first name.
+## Decided & rejected
 
-A pairing link saves typing where the host is. It works once, to make the host trust this device; after that the device's security key is enough. Nothing attaches until the user names the host. Opening a link while the window runs hands the link to that window, and the prompt opens there.
-
-A host on this machine shows no agent's desktop; see `agents.Desktop`.
-
-## concept Device
-purpose: make each laptop the user works on hold the same verdicts, `🔒` local threads, and bookmarks as the others, without any host being able to read them.
-principle: on first launch on a second laptop, the user chooses existing user and types their twelve-word secret phrase once; the cards they put away on the first laptop are away here too, and their `🔒` local threads and bookmarks are here. If a device is lost, they revoke it from another device.
-sees: until it is paired, the status line saying that its verdicts stay on this device.
-does:
-- list devices, from `window.Commands`: list devices trusted by attached hosts
-- revoke device, from `window.Commands`: revoke a lost or retired device so attached hosts stop trusting its key and re-seal under a fresh phrase if needed
-
-A device is paired once it holds the user's secret phrase; see `Pair this device`. Every attached host mirrors the sealed ledger so no single host is special.
-
-## flow Pair this device
-runs: 1 a quarter
-day: Know what wants them, and where they were.
-when: the user launches rho for the first time on a new device, or pairs an unpaired device later
-want: explicitly establish whether this is a new identity or an existing one holding their secret phrase — without rho ever guessing from an empty host
-so that: the user's verdicts, `🔒` local threads, and bookmarks stay in sync across devices and never accidentally split into two phrases
-steps:
-1. on **first launch of the GUI** on a new device (before any host is attached), rho asks once: existing user (`secret phrase:` with word completion) or new user (empty / generate a fresh twelve-word phrase to write down), with `escape` as the explicit choice to stay unpaired on this device only
-2. on an unpaired device, the status line reads `verdicts stay on this device until it is paired`, in muted text; the user can pair later via `pair device` in `window.Commands` (which merges any local verdicts and `🔒` local threads made before pairing into the sealed ledger)
-3. a word that is not a BIP39 phrase word, a wrong count, a checksum mismatch, or a phrase that opens nothing on attached hosts reopens the prompt with the reason and keeps the text; if entered on first launch before any host is attached, the device keeps the phrase unverified (writing no sealed records) until the first host ledger answers so a typo never splits the ledger
-4. the echo line reads `paired: this device holds what your other devices said and wrote`, and the notice goes
-system: asks explicitly on first GUI launch instead of guessing from an empty host or interrupting an open draft; mirrors the sealed ledger across every attached host; keeps no word of the phrase in prompt history.
-user: choosing new vs existing user, keeping the phrase, and typing it once per device.
-cases: a new laptop whose first attached host is also brand-new (never invents a second phrase by mistake); a user who stays unpaired and pairs later (pre-pairing verdicts merge); `show secret phrase` from `window.Commands` on any paired device; revoking a lost laptop via `revoke device`.
-rejected:
-- guessing "first device ever" when the first attached host holds nothing and popping an unsolicited phrase prompt · 2026-11-26 · split the user's ledger when attaching a brand-new host on a second laptop, and stole keypresses mid-idea
-
-## flow Attach a host
-runs: 1 a month
-day: Keep the work moving.
-when: the user sets up a new device, or has a new host
-want: have the window reach the host and show its threads, labels, and standing actors
-so that: the user can work with the agents on it from this device
-steps:
-1. the user gets a pairing link on the host and opens it on the device, as `Host.attach host`
-   - or the user opens `window.Commands`, chooses `attach host`, and types the name and the way to reach the host
-2. the user answers `name this host:` with a short name
-3. the user touches the security key when the desktop asks for it; the first time on a device it asks twice
-4. the host's threads, labels, and actors are available in `window.Places` and inline `:token` completion
-   - if the host does not trust this device yet, the host enters `needs you` state with the enrollment command and code; the user runs that command on the host, and the window connects within half a minute
-system: remembers the host for the next start, reconnects quietly by itself, and asks for the security key only once each time the window starts.
-user: the name, the touch of the key, and, without a link, the command on the host.
-cases: a host on this machine, which needs no key
-
-## flow Know my hosts are reachable
-runs: 1 a week
-day: Keep the work moving.
-when: the user wants details on an `away` host or sees a host in `needs you` state
-want: check each host's status and reconnect or enroll if needed
-so that: the user stays aware of host reachability without noisy red alarms for normal offline hosts
-steps:
-1. any `away` or `connecting` host appears calmly in `quiet` in the Top-Right Global Status Bar (never repeated inside Desk); any host in `needs you` state (key touch / enroll) or an `away` host needed by the current screen shows in red in the Top-Right Global Status Bar
-2. for full details and reasons, the user runs `list hosts` in `window.Commands`; each row shows host name, state, and drop reason, and picking it reconnects or copies its enrollment command
-system: reconnects quietly by itself in the background (waiting up to ten seconds between tries) and keeps the latest drop reason on the host's `list hosts` row.
-user: nothing for an `away` host; key touch or enrollment only for `needs you`.
+- **Decided (2026-11-30):** Explicit first-launch pairing prompt; calm `away` vs red `needs you` host states; local caching with offline queue; unified failed-start retry on placeholder thread.
+- **Rejected:** Guessing "first device ever" from an empty host and popping an unsolicited phrase prompt; red ticking offline counters across every screen; `write thread again` command.
