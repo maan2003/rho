@@ -185,14 +185,139 @@ impl<'a> Pattern<'a> {
     }
 }
 
+/// How many documents a chunk of [`Docs`] holds as it is made; one grows
+/// to twice that before it is split.
+const CHUNK: usize = 256;
+
+/// Documents in key order, each key once.
+type Chunk<K> = Vec<(K, Arc<Document>)>;
+
+/// The documents in key order, in chunks each shared on its own: a
+/// snapshot shares every chunk, and the owner's write while one is out
+/// copies only the chunk it writes and the list of chunks, not every
+/// document's entry. Each chunk is listed under its first key.
+#[derive(Clone)]
+struct Docs<K> {
+    chunks: Arc<BTreeMap<K, Arc<Chunk<K>>>>,
+}
+
+impl<K> Default for Docs<K> {
+    fn default() -> Self {
+        Self {
+            chunks: Arc::default(),
+        }
+    }
+}
+
+impl<K: Clone + Ord> Docs<K> {
+    /// From documents with keys in any order, each key once.
+    fn from_unsorted(mut docs: Chunk<K>) -> Self {
+        docs.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+        let mut chunks = BTreeMap::new();
+        for chunk in docs.chunks(CHUNK) {
+            Self::put(&mut chunks, Arc::new(chunk.to_vec()));
+        }
+        Self {
+            chunks: Arc::new(chunks),
+        }
+    }
+
+    /// The first key of the chunk `key` is or would be in.
+    fn chunk_of(&self, key: &K) -> Option<&K> {
+        (self.chunks.range(..=key).next_back())
+            .or_else(|| self.chunks.iter().next())
+            .map(|(first, _)| first)
+    }
+
+    fn get(&self, key: &K) -> Option<&Arc<Document>> {
+        let chunk = self.chunks.range(..=key).next_back()?.1;
+        let at = chunk.binary_search_by(|(other, _)| other.cmp(key)).ok()?;
+        Some(&chunk[at].1)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&K, &Arc<Document>)> {
+        (self.chunks.values())
+            .flat_map(|chunk| chunk.iter())
+            .map(|(key, doc)| (key, doc))
+    }
+
+    fn insert(&mut self, key: K, doc: Arc<Document>) {
+        let first = self.chunk_of(&key).cloned();
+        let chunks = Arc::make_mut(&mut self.chunks);
+        let mut chunk = first
+            .and_then(|first| chunks.remove(&first))
+            .unwrap_or_default();
+        let writing = Arc::make_mut(&mut chunk);
+        match writing.binary_search_by(|(other, _)| other.cmp(&key)) {
+            Ok(at) => writing[at].1 = doc,
+            Err(at) => writing.insert(at, (key, doc)),
+        }
+        if writing.len() > 2 * CHUNK {
+            let upper = writing.split_off(writing.len() / 2);
+            Self::put(chunks, Arc::new(upper));
+        }
+        Self::put(chunks, chunk);
+    }
+
+    /// Lists `chunk` under its first key, unless it is empty.
+    fn put(chunks: &mut BTreeMap<K, Arc<Chunk<K>>>, chunk: Arc<Chunk<K>>) {
+        if let Some((first, _)) = chunk.first() {
+            chunks.insert(first.clone(), chunk);
+        }
+    }
+
+    fn remove(&mut self, key: &K) {
+        if self.get(key).is_none() {
+            return;
+        }
+        let first = self
+            .chunk_of(key)
+            .cloned()
+            .expect("a document is in a chunk");
+        let chunks = Arc::make_mut(&mut self.chunks);
+        let mut chunk = chunks.remove(&first).expect("its chunk is listed");
+        Arc::make_mut(&mut chunk).retain(|(other, _)| other != key);
+        Self::put(chunks, chunk);
+    }
+
+    /// Keeps only the documents whose key `keep` accepts, and says whether
+    /// any went.
+    fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) -> bool {
+        if self.iter().all(|(key, _)| keep(key)) {
+            return false;
+        }
+        let mut chunks = BTreeMap::new();
+        for chunk in self.chunks.values() {
+            let mut chunk = chunk.clone();
+            if !chunk.iter().all(|(key, _)| keep(key)) {
+                Arc::make_mut(&mut chunk).retain(|(key, _)| keep(key));
+            }
+            Self::put(&mut chunks, chunk);
+        }
+        self.chunks = Arc::new(chunks);
+        true
+    }
+}
+
+impl<K: Clone + Ord> PartialEq for Docs<K> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.chunks, &other.chunks) || self.iter().eq(other.iter())
+    }
+}
+
 /// A copy-on-write projection of the current visible words. A snapshot,
-/// which every keystroke's search takes, shares the map; updating the
-/// owner copies it only while a search still holds one. An in-flight
+/// which every keystroke's search takes, shares the documents. They are
+/// kept in chunks, each shared on its own, so updating the owner while a
+/// search still holds one copies only the chunk it writes. An in-flight
 /// search keeps its old snapshot and cannot publish a narrowing cache for
 /// the new version.
 #[derive(Clone)]
 pub struct TextIndex<K: Clone + Ord> {
-    docs: Arc<BTreeMap<K, Arc<Document>>>,
+    docs: Docs<K>,
     previous: Arc<Mutex<Option<Previous<K>>>>,
     generation: Arc<()>,
 }
@@ -200,7 +325,7 @@ pub struct TextIndex<K: Clone + Ord> {
 impl<K: Clone + Ord> Default for TextIndex<K> {
     fn default() -> Self {
         Self {
-            docs: Arc::default(),
+            docs: Docs::default(),
             previous: Arc::default(),
             generation: Arc::default(),
         }
@@ -212,10 +337,16 @@ impl<K: Clone + Ord> Default for TextIndex<K> {
 impl<K: Clone + Ord> FromIterator<TextIndex<K>> for TextIndex<K> {
     fn from_iter<I: IntoIterator<Item = TextIndex<K>>>(parts: I) -> Self {
         Self {
-            docs: Arc::new(
+            docs: Docs::from_unsorted(
                 parts
                     .into_iter()
-                    .flat_map(|part| Arc::unwrap_or_clone(part.docs))
+                    .flat_map(|part| {
+                        let docs = part
+                            .docs
+                            .iter()
+                            .map(|(key, doc)| (key.clone(), doc.clone()));
+                        docs.collect::<Chunk<K>>()
+                    })
                     .collect(),
             ),
             ..Self::default()
@@ -247,7 +378,7 @@ impl<K: Clone + Ord> TextIndex<K> {
         {
             return;
         }
-        Arc::make_mut(&mut self.docs).insert(key, Arc::new(Document::new(text, time)));
+        self.docs.insert(key, Arc::new(Document::new(text, time)));
         self.invalidate();
     }
 
@@ -257,23 +388,21 @@ impl<K: Clone + Ord> TextIndex<K> {
     }
 
     pub fn remove(&mut self, key: &K) {
-        if self.docs.contains_key(key) {
-            Arc::make_mut(&mut self.docs).remove(key);
+        if self.docs.get(key).is_some() {
+            self.docs.remove(key);
             self.invalidate();
         }
     }
 
     /// Keeps only the documents whose key `keep` accepts.
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        if self.docs.keys().all(&mut keep) {
-            return;
+        if self.docs.retain(&mut keep) {
+            self.invalidate();
         }
-        Arc::make_mut(&mut self.docs).retain(|key, _| keep(key));
-        self.invalidate();
     }
 
     pub fn contains(&self, key: &K) -> bool {
-        self.docs.contains_key(key)
+        self.docs.get(key).is_some()
     }
 
     pub fn body(&self, key: &K) -> Option<&str> {
@@ -576,22 +705,128 @@ mod tests {
         assert!(run(&index, "cl oc k", 10).iter().any(|hit| hit.time() == 5));
     }
 
-    /// A keystroke's snapshot costs no copy of the map, and the owner's
-    /// update copies it only while a snapshot is out.
+    /// A keystroke's snapshot costs no copy of the documents, and the
+    /// owner's update while one is out copies only the chunk it writes.
     #[test]
-    fn a_snapshot_shares_the_map_until_the_owner_writes() {
+    fn a_snapshot_shares_the_documents_and_a_write_copies_one_chunk() {
         let mut index = TextIndex::default();
-        index.update(1, "clock".into(), 1);
-        let unshared = Arc::as_ptr(&index.docs);
-        index.update(2, "worker".into(), 2);
-        index.remove(&9);
-        assert_eq!(Arc::as_ptr(&index.docs), unshared, "no snapshot, no copy");
+        for id in 0..10 * CHUNK as u64 {
+            index.update(id, format!("note {id}"), id);
+        }
+        let chunks = |index: &TextIndex<u64>| -> Vec<_> {
+            index.docs.chunks.values().map(Arc::as_ptr).collect()
+        };
+        let unshared = Arc::as_ptr(&index.docs.chunks);
+        index.update(7, "worker".into(), 2);
+        index.remove(&99_999);
+        assert_eq!(
+            Arc::as_ptr(&index.docs.chunks),
+            unshared,
+            "no snapshot, no copy"
+        );
 
         let snapshot = index.clone();
-        assert!(Arc::ptr_eq(&snapshot.docs, &index.docs));
+        let before = chunks(&index);
+        index.update(3 * CHUNK as u64, "clock".into(), 3);
         index.remove(&1);
-        assert!(!Arc::ptr_eq(&snapshot.docs, &index.docs));
+        let after = chunks(&index);
+        let shared = after.iter().filter(|chunk| before.contains(chunk)).count();
+        assert_eq!(
+            shared,
+            before.len() - 2,
+            "the two chunks written were copied"
+        );
+        assert_eq!(
+            snapshot.body(&(3 * CHUNK as u64)),
+            Some(&*format!("note {}", 3 * CHUNK))
+        );
         assert!(snapshot.contains(&1) && !index.contains(&1));
+    }
+
+    /// The chunked documents are the documents a plain map holds after the
+    /// same updates, removals and retains, and a snapshot taken on the way
+    /// keeps reading as the map did then.
+    #[test]
+    fn chunked_documents_read_as_one_map() {
+        let mut seed = 9u64;
+        let mut next = move |below: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let mut index = TextIndex::default();
+        let mut model: BTreeMap<u64, String> = BTreeMap::new();
+        let mut snapshots: Vec<(TextIndex<u64>, BTreeMap<u64, String>)> = Vec::new();
+        let read = |index: &TextIndex<u64>| -> BTreeMap<u64, String> {
+            index
+                .docs
+                .iter()
+                .map(|(key, doc)| (*key, doc.text.clone()))
+                .collect()
+        };
+        for round in 0..6000 {
+            // Keys cluster, so chunks grow past twice their size and split,
+            // and empty, and a key lands before the first chunk.
+            let key = match next(3) {
+                0 => next(40),
+                1 => 1000 + next(3000),
+                _ => 1_000_000 - round,
+            };
+            match next(100) {
+                0..=69 => {
+                    let text = format!("t{round}");
+                    index.update(key, text.clone(), round);
+                    model.insert(key, text);
+                }
+                70..=89 => {
+                    index.remove(&key);
+                    model.remove(&key);
+                }
+                _ if next(30) != 0 => {}
+                _ => {
+                    let modulus = 2 + next(5);
+                    index.retain(|key| key % modulus != 0);
+                    model.retain(|key, _| key % modulus != 0);
+                }
+            }
+            if next(200) == 0 {
+                snapshots.push((index.clone(), model.clone()));
+            }
+            for key in [key, next(4000)] {
+                assert_eq!(
+                    index.body(&key),
+                    model.get(&key).map(String::as_str),
+                    "round {round}"
+                );
+            }
+        }
+        assert_eq!(read(&index), model);
+        let chunks = &index.docs.chunks;
+        assert!(
+            chunks.len() > 2,
+            "the documents span chunks: {} docs in {}",
+            model.len(),
+            chunks.len()
+        );
+        for (first, chunk) in chunks.iter() {
+            assert_eq!(
+                chunk.first().map(|(key, _)| key),
+                Some(first),
+                "a chunk is listed under its first key"
+            );
+            assert!(
+                chunk.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "a chunk is in key order"
+            );
+            assert!(chunk.len() <= 2 * CHUNK);
+        }
+        assert!(snapshots.len() > 10);
+        for (snapshot, then) in &snapshots {
+            assert_eq!(&read(snapshot), then);
+        }
+        let parts = [index.clone(), TextIndex::default()];
+        assert!(parts.into_iter().collect::<TextIndex<u64>>() == index);
     }
 
     #[test]
@@ -651,5 +886,48 @@ mod tests {
             hits.iter().map(TextHit::time).collect::<Vec<_>>(),
             [0, 30, 20]
         );
+    }
+
+    /// What one update costs while a search holds a snapshot, on an index
+    /// of a long history's messages.
+    #[test]
+    #[ignore]
+    fn bench_update_under_a_snapshot() {
+        let mut index = TextIndex::default();
+        for id in 0..100_000u64 {
+            index.update(id, format!("message {id} about the clock"), id);
+        }
+        let mut times = Vec::new();
+        for round in 0..50u64 {
+            let snapshot = index.clone();
+            let start = std::time::Instant::now();
+            index.update(round * 1999 % 100_000, format!("revised {round}"), round);
+            times.push(start.elapsed());
+            drop(snapshot);
+        }
+        times.sort();
+        eprintln!(
+            "update under a snapshot, 100k docs: p50 {:?}, max {:?}",
+            times[25], times[49]
+        );
+    }
+
+    /// What a search that matches nothing costs over a long history: every
+    /// document is looked at.
+    #[test]
+    #[ignore]
+    fn bench_search_every_document() {
+        let mut index = TextIndex::default();
+        for id in 0..100_000u64 {
+            index.update(id, format!("message {id} about the clock"), id);
+        }
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            let start = std::time::Instant::now();
+            assert!(run(&index, "clock zebra", 10).is_empty());
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("search of 100k docs: p50 {:?}", times[15]);
     }
 }

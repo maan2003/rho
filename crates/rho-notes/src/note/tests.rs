@@ -1,5 +1,7 @@
 //! The model of notes, as both windows read it.
 
+use std::collections::BTreeMap;
+
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_dealer::Until;
@@ -524,9 +526,11 @@ fn places_find_every_note_by_its_first_line() {
     let gone = world.note("gone");
     world.write(gone, "gone", true);
     world.write(older, "older, edited last", false);
-    let mut found = placed(&world.marks, |note| {
+    let PlacedNotes::Every(mut found) = placed(&world.marks, None, [], |note| {
         note_title(&world.marks, &note.address())
-    });
+    }) else {
+        panic!("never listed, so every note");
+    };
     found.sort_by_key(|found| std::cmp::Reverse(found.recency));
     let seen: Vec<(NoteId, &str, &str)> = found
         .iter()
@@ -540,6 +544,70 @@ fn places_find_every_note_by_its_first_line() {
             (reply, "a reply", "private reply"),
         ]
     );
+}
+
+/// Once listed, `Places` takes again only the notes that moved: one
+/// written again, one deleted, one typed into, but not one a mark on
+/// another node or nothing touched; folded over the last listing, they
+/// list what a listing read whole does.
+#[test]
+fn places_takes_again_only_the_notes_that_moved() {
+    let mut world = World::default();
+    let [still, edited, deleted, typed] =
+        ["still", "edited", "deleted", "typed"].map(|body| world.note(body));
+    /// What a note is called, as typed or else as written.
+    fn title<'a>(marks: &'a Marks, typing: &'a [(NoteId, &str)]) -> impl Fn(NoteId) -> String + 'a {
+        move |note| match typing.iter().find(|(typed, _)| *typed == note) {
+            Some((_, text)) => title_of(text),
+            None => note_title(marks, &note.address()),
+        }
+    }
+    let every = |marks: &Marks, typing: &[(NoteId, &str)]| match placed(
+        marks,
+        None,
+        [],
+        title(marks, typing),
+    ) {
+        PlacedNotes::Every(every) => every
+            .into_iter()
+            .map(|placed| (placed.note, placed))
+            .collect::<BTreeMap<_, _>>(),
+        moved => panic!("never listed, so every note: {moved:?}"),
+    };
+    let mut listing = every(&world.marks, &[]);
+    let listed = world.marks.revision();
+    world.write(edited, "edited again", false);
+    world.write(deleted, "deleted", true);
+    world.say(Fact::Settled {
+        node: thread(7),
+        seen: Seen::Whole,
+    });
+    let typing = [(typed, "typed on")];
+    let PlacedNotes::Moved {
+        placed: moved,
+        gone,
+    } = placed(
+        &world.marks,
+        Some(listed),
+        [typed],
+        title(&world.marks, &typing),
+    )
+    else {
+        panic!("listed, so only what moved");
+    };
+    let mut taken: Vec<NoteId> = moved.iter().map(|placed| placed.note).collect();
+    taken.sort();
+    let mut expected = vec![edited, typed];
+    expected.sort();
+    assert_eq!(taken, expected, "not {still:?}");
+    assert_eq!(gone, [deleted]);
+    for placed in moved {
+        listing.insert(placed.note, placed);
+    }
+    for note in gone {
+        listing.remove(&note);
+    }
+    assert_eq!(listing, every(&world.marks, &typing));
 }
 
 /// A reply's row says the mail's first words and the thread's subject,

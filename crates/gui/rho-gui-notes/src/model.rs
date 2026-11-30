@@ -73,6 +73,11 @@ impl Notes {
         self.typing.peek().typing(note)
     }
 
+    /// Every note the user typed into and is not written yet.
+    pub fn typed(&self) -> Vec<NoteId> {
+        self.typing.peek().notes().collect()
+    }
+
     /// The user typed: `text` is written once they stop.
     pub(crate) fn edited(&self, note: NoteId, text: String) {
         let mut typing = self.typing;

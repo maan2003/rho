@@ -514,7 +514,15 @@ impl Ranker {
         }
         self.marks = Some(marks.revision());
 
-        let mut heard = Vec::new();
+        // The first rank makes a node for nearly every claim: made room
+        // for at once, the tables are not grown and copied over and over.
+        if self.nodes.is_empty() {
+            let claims = sources.claims.len();
+            self.nodes.reserve(claims);
+            self.last.reserve(claims);
+            self.by_address.reserve(claims);
+        }
+        let mut heard = Vec::with_capacity(sources.claims.len());
         let mut claimed = Vec::with_capacity(sources.claims.len());
         for (index, claim) in sources.claims.iter().enumerate() {
             let node = match self.claimed.get(index) {
@@ -723,18 +731,42 @@ impl Ranker {
         // cards. Skipped cards go behind the rest, the longest-skipped first,
         // so every card is dealt once before any comes round again (X2).
         // Each address makes one card, so no two cards tie.
-        cards.sort_unstable_by(|(a_skipped, _, a), (b_skipped, _, b)| {
+        // The cards' keys are sorted apart from the cards, which then move
+        // once each: a card is large, and sorting the cards moved each of
+        // them many times. The keys are laid in the last hand's order, the
+        // cards new to it after: most keep their order, so the sort finds
+        // them nearly in order.
+        let mut at_last = vec![usize::MAX; self.nodes.len()];
+        for (at, &node) in self.dealt.iter().enumerate() {
+            at_last[node] = at;
+        }
+        let mut laid = vec![None; self.dealt.len()];
+        let mut new = Vec::new();
+        for (at, (skipped, node, card)) in cards.iter().enumerate() {
+            let key = (*skipped, card.priority, at);
+            match at_last[*node] {
+                usize::MAX => new.push(key),
+                last => laid[last] = Some(key),
+            }
+        }
+        let mut sorted: Vec<(Option<Timestamp>, f64, usize)> =
+            laid.into_iter().flatten().chain(new).collect();
+        sorted.sort_by(|(a_skipped, a_priority, a), (b_skipped, b_priority, b)| {
             match (a_skipped, b_skipped) {
                 (Some(a_skipped), Some(b_skipped)) => a_skipped.cmp(b_skipped),
                 (Some(_), None) => Ordering::Greater,
                 (None, Some(_)) => Ordering::Less,
-                (None, None) => b.priority.total_cmp(&a.priority),
+                (None, None) => b_priority.total_cmp(a_priority),
             }
-            .then_with(|| a.address().cmp(b.address()))
+            .then_with(|| cards[*a].2.address().cmp(cards[*b].2.address()))
         });
-        let mut cards: Vec<(usize, Card)> = cards
+        let mut cards: Vec<Option<(usize, Card)>> = cards
             .into_iter()
-            .map(|(_, node, card)| (node, card))
+            .map(|(_, node, card)| Some((node, card)))
+            .collect();
+        let mut cards: Vec<(usize, Card)> = sorted
+            .into_iter()
+            .map(|(_, _, at)| cards[at].take().expect("each card sorts once"))
             .collect();
         let number = HANDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
         let moves = self.order(&mut cards, number);

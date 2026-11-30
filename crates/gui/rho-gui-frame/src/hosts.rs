@@ -173,7 +173,7 @@ fn pick(frame: Frame, host: &HostView) {
                 format!("run it on {name}: {command}")
             }
         }
-        HostStatus::Disconnected(_) | HostStatus::Recovering(_) => {
+        HostStatus::Disconnected(_) | HostStatus::Recovering => {
             frame.dial_again(host.id);
             format!("{name}: dialing again")
         }

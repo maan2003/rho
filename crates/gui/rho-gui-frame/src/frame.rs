@@ -35,6 +35,9 @@ const KEPT: usize = 24;
 
 /// How long an echo stays before the status comes back.
 const ECHO: Duration = Duration::from_secs(4);
+/// How long the window rests before the screen ahead is made: making it
+/// in the frame of the key that asked would slow that key's own frame.
+const AHEAD_AFTER: Duration = Duration::from_millis(300);
 
 /// What the window starts with.
 pub struct Start {
@@ -125,6 +128,9 @@ pub struct Frame {
     echo: Signal<Option<String>>,
     echoes: Signal<u64>,
     asking: Signal<Option<Asking>>,
+    /// Whether a prompt is open, from [`Self::asking`]: it moves as the
+    /// prompt opens or closes, not with each key typed in it.
+    prompting: Memo<bool>,
     /// The open prompt's line, one for the window that each prompt starts
     /// anew.
     line: CopyValue<Rc<dyn Line>>,
@@ -137,6 +143,14 @@ pub struct Frame {
     notch_mask: Signal<bool>,
     /// Each kept place's screen, made when the place is opened.
     heres: Signal<HashMap<Address, Here>>,
+    /// The place a key is about to bring, such as the card a verdict
+    /// deals next: its screen is kept behind the one in view, made and
+    /// laid out, so it comes up within the key's frame ([`Frame::ready`]).
+    ahead: Signal<Option<Address>>,
+    /// Counts `ready` calls, so only the latest one is made after the rest.
+    readies: CopyValue<u64>,
+    /// When a key last came: the screen ahead waits for a rest from them.
+    keyed: CopyValue<Option<tokio::time::Instant>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
     /// The place a command typed with a place after its name runs at
@@ -168,17 +182,24 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         // scope, as a screen's hold is, so a task anywhere in the window
         // may read it.
         let window = ScopeId::ROOT;
+        let asking = Signal::new_in_scope(None::<Asking>, window);
+        // Made in the root component, which the window lives as long as.
+        let prompting = Memo::new(move || asking.read().is_some());
         let frame = Frame {
             recent: Signal::new_in_scope(Vec::new(), window),
             echo: Signal::new_in_scope(None, window),
             echoes: Signal::new_in_scope(0, window),
-            asking: Signal::new_in_scope(None, window),
+            asking,
+            prompting,
             line: CopyValue::new_in_scope(Rc::new(line) as Rc<dyn Line>, window),
             hosts: Signal::new_in_scope(Vec::new(), window),
             armed: Signal::new_in_scope(false, window),
             macros: Signal::new_in_scope(Macros::default(), window),
             notch_mask: Signal::new_in_scope(true, window),
             heres: Signal::new_in_scope(HashMap::new(), window),
+            ahead: Signal::new_in_scope(None, window),
+            readies: CopyValue::new_in_scope(0, window),
+            keyed: CopyValue::new_in_scope(None, window),
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             shared: CopyValue::new_in_scope(
@@ -767,9 +788,10 @@ impl Frame {
     }
 
     /// Whether a prompt has the keys. Reading it subscribes, so a screen
-    /// can hide its own point while one is open.
+    /// can hide its own point while one is open; typing in the prompt
+    /// does not draw it again.
     pub fn is_asking(&self) -> bool {
-        self.asking.read().is_some()
+        (self.prompting)()
     }
 
     pub(crate) fn shell(&self) -> Option<crate::hosts::Shell> {
@@ -819,28 +841,36 @@ impl Frame {
                 self.echo(format!("{}: {message}", self.host_name(host)));
                 return;
             }
-            ConnEvent::Recovering(elapsed) => HostStatus::Recovering(elapsed),
-            ConnEvent::Disconnected(reason) => {
-                // Away is an everyday state: said once, calmly.
-                self.echo(format!("{} away · {reason}", self.host_name(host)));
-                HostStatus::Disconnected(reason)
+            ConnEvent::Recovering(_) => HostStatus::Recovering,
+            ConnEvent::Disconnected(reason) => HostStatus::Disconnected(reason),
+            ConnEvent::Unenrolled { command } => HostStatus::Unenrolled(command),
+        };
+        let echo = match &status {
+            // Away is an everyday state: said once, calmly.
+            HostStatus::Disconnected(reason) => {
+                Some(format!("{} away · {reason}", self.host_name(host)))
             }
-            ConnEvent::Unenrolled { command } => {
-                let status = HostStatus::Unenrolled(command);
-                self.echo(format!(
-                    "{}: {}",
-                    self.host_name(host),
-                    rho_agent_hosts::hosts::status_words(&status)
-                ));
-                status
-            }
+            HostStatus::Unenrolled(_) => Some(format!(
+                "{}: {}",
+                self.host_name(host),
+                rho_agent_hosts::hosts::status_words(&status)
+            )),
+            HostStatus::Connecting | HostStatus::Online | HostStatus::Recovering => None,
         };
         let views = {
             let shared = self.shared.read();
             let mut shared = shared.borrow_mut();
-            shared.hosts.set_status(host, status);
+            // A host dialled again and again says the same each time: that
+            // is no change, said or shown, and wakes nothing that reads the
+            // hosts, such as the desk's rank.
+            if !shared.hosts.set_status(host, status) {
+                return;
+            }
             views(&shared.hosts)
         };
+        if let Some(echo) = echo {
+            self.echo(echo);
+        }
         let mut hosts = self.hosts;
         hosts.set(views);
     }
@@ -904,21 +934,77 @@ impl Frame {
     /// for each of.
     pub(crate) fn kept(&self) -> Vec<(Address, Here)> {
         let heres = self.heres.read();
-        self.recent
-            .read()
-            .iter()
-            .take(KEPT)
-            .filter_map(|place| Some((place.address.clone(), *heres.get(&place.address)?)))
+        self.kept_addresses()
+            .into_iter()
+            .filter_map(|address| Some((address.clone(), *heres.get(&address)?)))
             .collect()
     }
 
+    /// The recent places a screen is kept for, and the place ahead.
     fn kept_addresses(&self) -> Vec<Address> {
-        self.recent
+        let mut kept: Vec<Address> = self
+            .recent
             .read()
             .iter()
             .take(KEPT)
             .map(|place| place.address.clone())
-            .collect()
+            .collect();
+        if let Some(ahead) = self.ahead.read().clone()
+            && !kept.contains(&ahead)
+        {
+            kept.push(ahead);
+        }
+        kept
+    }
+
+    /// Keeps `place`'s screen made and laid out behind the one in view,
+    /// for the key about to bring it, such as the card the desk deals
+    /// next; it is not a recent place until it is brought. One place is
+    /// ahead at a time, made once neither a call nor a key has come for
+    /// `AHEAD_AFTER`, and `None` lets it go at once.
+    pub fn ready(&self, place: Option<Address>) {
+        let id = self.readies.peek().wrapping_add(1);
+        let mut readies = self.readies;
+        readies.set(id);
+        let Some(place) = place else {
+            self.set_ahead(None);
+            return;
+        };
+        if self.ahead.peek().as_ref() == Some(&place) {
+            return;
+        }
+        let frame = *self;
+        // Made on the runtime: a tokio timer needs one to exist.
+        let sleep = move |wait| {
+            frame
+                .runtime()
+                .spawn(async move { tokio::time::sleep(wait).await })
+        };
+        let mut rest = sleep(AHEAD_AFTER);
+        // The window's own: the rest outlives whichever screen asked.
+        dioxus_vdom::spawn_forever(async move {
+            loop {
+                let _ = rest.await;
+                if *frame.readies.peek() != id {
+                    return;
+                }
+                let rested = frame.keyed.peek().map_or(AHEAD_AFTER, |at| at.elapsed());
+                if rested >= AHEAD_AFTER {
+                    break;
+                }
+                rest = sleep(AHEAD_AFTER - rested);
+            }
+            frame.set_ahead(Some(place));
+        });
+    }
+
+    fn set_ahead(&self, place: Option<Address>) {
+        if *self.ahead.peek() == place {
+            return;
+        }
+        let mut ahead = self.ahead;
+        ahead.set(place);
+        self.keep_heres();
     }
 
     /// The window's root is in the document: it takes the keys, as it
@@ -1023,6 +1109,8 @@ impl Frame {
     /// A key, held or acted on; whether it was taken, so that no default
     /// action (such as typing it) follows.
     pub(crate) fn take(&self, key: &Rc<KeyboardData>) -> bool {
+        let mut keyed = self.keyed;
+        keyed.set(Some(tokio::time::Instant::now()));
         self.holds(key) || self.key(key)
     }
 

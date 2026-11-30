@@ -689,3 +689,95 @@ fn a_rho_strip_widened_by_a_column_keeps_its_columns_lines() {
     );
     assert_eq!(shown(&doc), shown(&new));
 }
+
+
+/// `paragraphs` paragraphs (`#p0`, `#p1`, ...) of twelve 49px words, each in
+/// a box, all but the last `margin` px apart: 20px lines of three words at
+/// the strip's 200px columns and of four as one column, where each is 210px
+/// wide.
+fn words_pulled_together(paragraphs: usize, margin: f32) -> String {
+    (0..paragraphs)
+        .map(|k| {
+            let margin = if k + 1 < paragraphs { margin } else { 0.0 };
+            format!(
+                "<div style='margin-bottom: {margin}px'>\
+                 <p id=p{k} style='margin: 0; max-width: 210px'>{}</p></div>",
+                twelve_words()
+            )
+        })
+        .collect()
+}
+
+fn twelve_words() -> String {
+    "<span style='display: inline-block; vertical-align: top; width: 49px; height: 20px'></span> "
+        .repeat(12)
+}
+
+/// How far each 49px word of `#mc` reaches into its column: its right edge,
+/// less the left edge of the 200px column (220px apart) it starts in. (A line
+/// across a column break, which the paragraphs pulled together have, is in
+/// both columns, and so is the box of a word on it.)
+fn reach_in_column(doc: &HtmlDocument) -> Vec<f64> {
+    let left = rect(doc, "#mc").0;
+    (doc.query_selector_all("#mc span").unwrap().into_iter())
+        .map(|word| (doc.get_client_bounding_rect(word).unwrap().x - left) % 220.0 + 49.0)
+        .collect()
+}
+
+/// Where the words of `#mc` show, and its box and columns.
+fn words_shown(doc: &HtmlDocument) -> (Vec<(f64, f64)>, (f64, f64, f64, f64), Option<String>) {
+    let words = (doc.query_selector_all("#mc span").unwrap().into_iter())
+        .map(|word| {
+            let r = doc.get_client_bounding_rect(word).unwrap();
+            (r.x, r.y)
+        })
+        .collect();
+    let columns = multicol(doc).map(|columns| {
+        format!("{} {} {:?}", columns.column_count, columns.column_width, columns.segments)
+    });
+    (words, rect(doc, "#mc"), columns)
+}
+
+/// The strip of [`words_pulled_together`] laid out again after its first
+/// paragraph's words are put in anew. The other paragraphs' words are then as
+/// wide as laid out, and their unbroken text over twice the strip's max
+/// height: the strip lays its flow out first, and measures one column only
+/// if the flow is not over twice the max height.
+fn words_put_in_anew(margin: f32) -> HtmlDocument {
+    let mut doc = rho_strip_in("{}", "0.5", &words_pulled_together(4, margin), true);
+    let p = id(&doc, "#p0");
+    doc.mutate().set_inner_html(p, &twelve_words());
+    doc.resolve(0.0);
+    doc
+}
+
+#[test]
+fn a_rho_strip_laid_out_in_columns_first_breaks_its_lines_at_the_column_width() {
+    // Four paragraphs of four lines are 320px, and pulled 42px together
+    // 194px: not over twice the 100px max height, so the strip is measured
+    // as one column, of three lines each, 114px: over the max height. The
+    // lines in its columns are those of 200px, three words each, not those
+    // the measure broke at 210px, as in a strip laid out anew.
+    let doc = words_put_in_anew(-42.0);
+    let new = rho_strip("0.5", &words_pulled_together(4, -42.0));
+    assert!(multicol(&doc).is_some());
+    assert_eq!(words_shown(&doc), words_shown(&new));
+    let reach = reach_in_column(&doc);
+    assert_eq!(reach.len(), 48);
+    let widest = reach.into_iter().fold(0.0, f64::max);
+    assert!(widest <= 200.0, "a word reaches {widest}px into its column");
+}
+
+#[test]
+fn a_rho_strip_laid_out_in_columns_first_that_fits_one_column_is_an_ordinary_block() {
+    // Pulled 50px together, the four paragraphs are 170px in columns and 90px
+    // as one column, which fits the 100px max height: the strip is one
+    // column, whose lines are of four words, 210px wide.
+    let doc = words_put_in_anew(-50.0);
+    let new = rho_strip("0.5", &words_pulled_together(4, -50.0));
+    assert!(multicol(&doc).is_none());
+    assert_eq!(words_shown(&doc), words_shown(&new));
+    assert_eq!(rect(&doc, "#mc").3, 90.0);
+    let widest = reach_in_column(&doc).into_iter().fold(0.0, f64::max);
+    assert!(widest > 200.0 && widest <= 210.0, "the widest line reaches {widest}px");
+}
