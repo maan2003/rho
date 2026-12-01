@@ -18,7 +18,8 @@ use rho_gui_frame::{
 use rho_local::{EntryId, LocalThread, LocalThreadId, LocalThreads, Placed, PlacedThreads, SEALED};
 use rho_places::Zone;
 
-use crate::view::{Messages, Shown, Standing, text_rows};
+use crate::key::ThreadKey;
+use crate::view::{Messages, Shown, Standing, Tangent, text_rows};
 
 /// What a local thread is called wherever it is named, `🔒` first.
 pub(crate) fn title(thread: Option<&LocalThread>) -> String {
@@ -34,10 +35,23 @@ pub(crate) fn name(thread: Option<&LocalThread>) -> &str {
 /// A thread's entries as its screen reads them, oldest first, each the
 /// user's, keyed by its own note's address. The oldest of an old private
 /// reply or a fork says quietly what it is about, `about`, above its
-/// words.
-pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> Messages {
+/// words; an entry forked from says its tangent under them.
+pub(crate) fn messages(
+    marks: &Marks,
+    thread: Option<&LocalThread>,
+    about: Option<String>,
+) -> Messages {
     let Some(thread) = thread else {
         return Messages::default();
+    };
+    let tangents = rho_local::tangents(marks);
+    let tangent = |entry: &EntryId| {
+        let fork = rho_local::thread(marks, *tangents.get(entry)?)?;
+        Some(Tangent {
+            thread: ThreadKey::Local(fork.id),
+            name: fork.title,
+            messages: fork.entries.len(),
+        })
     };
     let mut about = about;
     let shown: Rc<[Rc<Shown>]> = thread
@@ -59,7 +73,7 @@ pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> M
                 pasted: Vec::new(),
                 standing: Standing::Logged,
                 flash: None,
-                tangent: None,
+                tangent: tangent(&entry.id),
             })
         })
         .collect();

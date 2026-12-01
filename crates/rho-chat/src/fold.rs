@@ -981,12 +981,23 @@ impl HostChat {
         false
     }
 
-    /// A thread's name: as named, else its message's [`subject`].
+    /// A thread's name: as named, else the [`subject`] of its opening
+    /// words. A root opens with its own message, as an agent's brief to
+    /// the agent it made does; a tangent hangs under a message written
+    /// before it and opens with the first written under that, and is
+    /// called by that message's own words only while nothing is.
     pub fn name(&self, id: MessageId) -> Option<String> {
         if let Some(name) = self.names.get(&id) {
             return Some(name.clone());
         }
-        self.messages.get(&id).map(subject)
+        let message = self.messages.get(&id)?;
+        let tangent = message.parent.is_some() && !matches!(message.voice, Voice::ToAgent(_));
+        let opening = tangent.then(|| {
+            (self.children(Some(id)).iter())
+                .filter_map(|child| self.messages.get(child))
+                .find(|mail| mail.voice != Voice::Flash && counts(mail))
+        });
+        Some(subject(opening.flatten().unwrap_or(message)))
     }
 
     pub fn thread(&self, id: MessageId) -> Option<Thread> {
@@ -1951,14 +1962,15 @@ mod tests {
         assert_eq!(mail.subthread_of(id(5)), id(4));
         assert_eq!(mail.root_of(id(5)), id(1));
         assert_eq!(mail.name(id(2)).as_deref(), Some("Fixed it"));
-        assert_eq!(mail.name(id(4)).as_deref(), Some("on it"));
+        // A tangent no one named is called by its opening words.
+        assert_eq!(mail.name(id(4)).as_deref(), Some("deeper"));
         let thread = mail.thread(id(4)).unwrap();
         assert_eq!(
             thread.path,
             vec![
                 (id(1), "rho".into()),
                 (id(2), "Fixed it".into()),
-                (id(4), "on it".into())
+                (id(4), "deeper".into())
             ]
         );
         assert_eq!(thread.members, [a], "b left this branch");

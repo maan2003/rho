@@ -365,17 +365,6 @@ fn a_deleted_entry_comes_back_when_its_deletion_is_taken_back() {
     assert_eq!(texts(laptop.marks(), id), ["Clinic\nbring the signed copy"]);
 }
 
-/// Only a line of the user's own counts as written: a Draft holding the
-/// quote a fork opened it with, blank lines around it, says nothing.
-#[test]
-fn only_unquoted_words_say_anything() {
-    assert!(!says_anything(""));
-    assert!(!says_anything("> milk\n> eggs\n\n"));
-    assert!(!says_anything("  >indented quote\n   \n"));
-    assert!(says_anything("> milk\n\nand bread"));
-    assert!(says_anything("a > b"));
-}
-
 /// A rename names the thread over its first line until it is taken back;
 /// a first line of nothing is `untitled`. Tags are the last set said,
 /// each once.
@@ -573,6 +562,75 @@ fn a_fork_is_its_own_thread_about_the_entry_it_came_from() {
     assert_eq!(world.texts(from), ["and the charger", "pack for the trip"]);
     assert_eq!(thread(&world.marks, from).unwrap().about, None);
     assert_eq!(threads(&world.marks).len(), 3);
+}
+
+/// Each entry has the one tangent forked from it, while that fork is a
+/// thread: a fork never sent is none, and one whose every entry was
+/// deleted is none again. The tangents are by entry, never by thread.
+#[test]
+fn an_entry_has_the_tangent_forked_from_it_while_it_is_a_thread() {
+    let mut world = World::default();
+    let from = world.note("pack for the trip");
+    let later = world.entry(from, "and the charger");
+    let never_sent = LocalThreadId(uuid::Uuid::new_v4());
+    world.say(fact(forked(never_sent, EntryId(from.0))));
+    assert_eq!(tangents(&world.marks), BTreeMap::new());
+
+    let fork = LocalThreadId(uuid::Uuid::new_v4());
+    world.say(fact(forked(fork, later)));
+    world.write(fork.0, "the big bag");
+    assert_eq!(tangents(&world.marks), BTreeMap::from([(later, fork)]));
+
+    world.delete(fork.0);
+    assert_eq!(tangents(&world.marks), BTreeMap::new());
+}
+
+/// `fork thread` on an entry with a tangent opens it; on another entry,
+/// or with no entry under the point, it opens a fresh thread with the
+/// thread's tags, said about the entry only when forked from one.
+#[test]
+fn a_second_fork_from_an_entry_opens_its_tangent() {
+    let mut world = World::default();
+    let from = world.note("pack for the trip");
+    let later = world.entry(from, "and the charger");
+    world.say(fact(tag(from, [LabelName::kept("home").unwrap()])));
+    let Fork::New {
+        fork: first,
+        writes,
+    } = fork(&world.marks, from, Some(later))
+    else {
+        panic!("the entry has no tangent yet");
+    };
+    let said: Vec<Fact> = writes.into_iter().map(fact).collect();
+    assert!(
+        matches!(&said[..], [
+        Fact::Tagged { node, tags },
+        Fact::Forked { node: forked_node, from: about },
+    ] if *node == first.address() && tags == &["home"]
+        && *forked_node == first.address() && *about == later.address()),
+        "{said:?}"
+    );
+    // Opened but never sent, it is no tangent: forking again opens another.
+    for fact in said {
+        world.say(fact);
+    }
+    assert!(
+        matches!(fork(&world.marks, from, Some(later)), Fork::New { fork, .. } if fork != first)
+    );
+    world.write(first.0, "the big bag");
+    assert!(
+        matches!(fork(&world.marks, from, Some(later)), Fork::Tangent(tangent) if tangent == first)
+    );
+    // The thread's first entry has a tangent of its own, still to fork.
+    assert!(matches!(
+        fork(&world.marks, from, Some(EntryId(from.0))),
+        Fork::New { .. }
+    ));
+    let Fork::New { writes, .. } = fork(&world.marks, from, None) else {
+        panic!("no entry, no tangent");
+    };
+    let said: Vec<Fact> = writes.into_iter().map(fact).collect();
+    assert!(matches!(&said[..], [Fact::Tagged { .. }]), "{said:?}");
 }
 
 /// A snooze on an old note, a local thread now, is no card until it is

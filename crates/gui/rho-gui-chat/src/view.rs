@@ -16,6 +16,7 @@ use rho_chat::voices::{Said, Voiced, Voices, short_tag};
 use rho_chat::{HostChat, ThreadId};
 use rho_gui_content::Attached;
 
+use crate::key::ThreadKey;
 use crate::thread::flashes::{Flash, Fold};
 
 /// The thread `cause` holds up that was written in last, of every
@@ -120,7 +121,7 @@ pub struct Shown {
     /// Set on an agent's flash (`chat.Flash`): the now, quiet.
     pub flash: Option<Flash>,
     /// The tangent that starts at it, when messages were written under
-    /// it: a thread of its own, which [`Shown::id`] opens.
+    /// it: a thread of its own.
     pub tangent: Option<Tangent>,
 }
 
@@ -128,6 +129,8 @@ pub struct Shown {
 /// `↳ name · 3 messages`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tangent {
+    /// The thread it is, which picking its line opens.
+    pub(crate) thread: ThreadKey,
     pub name: String,
     /// How many messages were written right under the message.
     pub messages: usize,
@@ -761,6 +764,10 @@ fn tangent(chat: &HostChat, thread: ThreadId, mail: &Message) -> Option<Tangent>
         return None;
     }
     Some(Tangent {
+        thread: ThreadKey::Remote(ThreadId {
+            host: thread.host,
+            message: mail.id,
+        }),
         name: chat.name(mail.id).unwrap_or_default(),
         messages: under.len(),
     })
@@ -961,7 +968,13 @@ mod tests {
                 (
                     "a reply",
                     Some(Tangent {
-                        name: "a reply".to_owned(),
+                        thread: ThreadKey::Remote(ThreadId {
+                            host: ENDPOINT,
+                            message: MessageId(ChatSeq(4)),
+                        }),
+                        // Called by its opening words, not the reply it
+                        // hangs under.
+                        name: "aside one".to_owned(),
                         messages: 2,
                     })
                 ),

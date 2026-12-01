@@ -387,6 +387,7 @@ mod tests {
             }),
         });
         middle.tangent = Some(Tangent {
+            thread: crate::key::ThreadKey::Local(rho_chat::LocalThreadId(uuid::Uuid::from_u128(1))),
             name: "aside".to_owned(),
             messages: 3,
         });
@@ -533,6 +534,7 @@ mod tests {
         let long = "word ".repeat(40);
         let mut tangent = message("t", "one");
         tangent.tangent = Some(Tangent {
+            thread: crate::key::ThreadKey::Local(rho_chat::LocalThreadId(uuid::Uuid::from_u128(1))),
             name: "aside".to_owned(),
             messages: 1,
         });

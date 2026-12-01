@@ -125,7 +125,8 @@ opening leads with, and tries again only a failure that may pass. The model
 is the fast one of a provider the host has a login for, the provider of the
 thread's own agent first, so a host without one provider still names; a name
 anyone gives wins over it, before or after. Until then the GUI shows the
-opening's first line after those tokens. Nothing resolves a thread: an agent says done with a
+opening's first line after those tokens. The host names no tangent: a tangent's
+opening is the first message under the one it hangs under, never that message. Nothing resolves a thread: an agent says done with a
 message, and the user says so in the ledger, which is theirs
 ([rho2](../../docs/rho2.md)). What the user has read is the user's, not the
 host's: it lives with the dealer's marks in the GUI's synced ledger.

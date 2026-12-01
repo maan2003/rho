@@ -1772,6 +1772,81 @@ mod tests {
         );
     }
 
+    /// An entry a fork was forked from says its one tangent under it, by
+    /// the fork's own name and its entries; no other entry says one.
+    #[test]
+    fn a_local_entry_says_the_tangent_forked_from_it() {
+        let at = jiff::Timestamp::from_second(1_800_000_000)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC);
+        let said = |minutes: i64, fact| rho_dealer::facts::Entry {
+            device: rho_dealer::facts::Device([1; 16]),
+            at: at
+                .checked_add(jiff::SignedDuration::from_mins(minutes))
+                .unwrap(),
+            fact,
+        };
+        let wrote = |minutes: i64, note: uuid::Uuid, text: &str| {
+            said(
+                minutes,
+                rho_dealer::facts::Fact::Wrote {
+                    note,
+                    text: text.into(),
+                    created: at
+                        .checked_add(jiff::SignedDuration::from_mins(minutes))
+                        .unwrap()
+                        .timestamp(),
+                },
+            )
+        };
+        let about = |minutes: i64, entry: uuid::Uuid, thread: uuid::Uuid| {
+            said(
+                minutes,
+                rho_dealer::facts::Fact::About {
+                    node: rho_dealer::Address::note(entry),
+                    about: Some(rho_dealer::Address::note(thread)),
+                },
+            )
+        };
+        let (thread, later) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (fork, more) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut marks = Marks::default();
+        marks.apply([
+            wrote(0, thread, "pack for the trip"),
+            about(1, later, thread),
+            wrote(2, later, "and the charger"),
+            said(
+                3,
+                rho_dealer::facts::Fact::Forked {
+                    node: rho_dealer::Address::note(fork),
+                    from: rho_dealer::Address::note(later),
+                },
+            ),
+            wrote(4, fork, "which charger\nthe usb-c one"),
+            about(5, more, fork),
+            wrote(6, more, "and its cable"),
+        ]);
+        let read = rho_local::thread(&marks, LocalThreadId(thread));
+        let messages = local::messages(&marks, read.as_ref(), None);
+        let tangents: Vec<_> = (messages.iter())
+            .map(|shown| (shown.text.as_str(), shown.tangent.clone()))
+            .collect();
+        assert_eq!(
+            tangents,
+            [
+                ("pack for the trip", None),
+                (
+                    "and the charger",
+                    Some(view::Tangent {
+                        thread: ThreadKey::Local(LocalThreadId(fork)),
+                        name: "which charger".into(),
+                        messages: 2,
+                    })
+                ),
+            ]
+        );
+    }
+
     /// A retry starts the thread again on its own host: `:host` naming
     /// that host, in any case, retries; naming another attached host, or
     /// a workspace only another has, refuses, never dropped and never sent

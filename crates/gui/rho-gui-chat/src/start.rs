@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use rho_agent_types::{Directives, EndpointId, LabelBinding, LabelName, MessageId};
-use rho_chat::draft::{Draft, LocalDraft, Unsent, UnsentState};
+use rho_chat::draft::{Draft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
 use rho_dealer::Addressed as _;
@@ -334,47 +334,23 @@ pub(crate) fn fork_remote(
     frame.open(id.address());
 }
 
-/// `fork thread` from a `🔒` thread: another `🔒` thread, with its tags;
-/// from the entry under the point, `from`, its Draft quotes it and the
-/// fork is about it (`about · …`).
-pub(crate) fn fork_local(
-    frame: Frame,
-    mut mailbox: Signal<Mailbox>,
-    thread: LocalThreadId,
-    from: Option<(EntryId, String)>,
-) {
-    let fork = LocalThreadId(uuid::Uuid::new_v4());
-    let tags = {
+/// `fork thread` from a `🔒` thread: from the entry under the point,
+/// `from`, the tangent forked from it, or another `🔒` thread, with its
+/// tags, about that entry (`about · …`) ([`rho_local::fork`]).
+pub(crate) fn fork_local(frame: Frame, thread: LocalThreadId, from: Option<EntryId>) {
+    let fork = {
         let attention = frame.attention();
-        let marks = &attention.peek().marks;
-        rho_local::thread(marks, thread).map_or_else(Vec::new, |thread| thread.tags)
+        rho_local::fork(&attention.peek().marks, thread, from)
     };
-    let mut writes = Vec::new();
-    if !tags.is_empty() {
-        writes.push(rho_local::tag(fork, tags));
+    match fork {
+        rho_local::Fork::Tangent(tangent) => frame.open(tangent.address()),
+        rho_local::Fork::New { fork, writes } => {
+            if !writes.is_empty() {
+                frame.say(writes);
+            }
+            frame.open(fork.address());
+        }
     }
-    if let Some((entry, _)) = &from {
-        writes.push(rho_local::forked(fork, *entry));
-    }
-    if !writes.is_empty() {
-        frame.say(writes);
-    }
-    if let Some((_, quoted)) = from {
-        let mut text: String = quoted.lines().map(|line| format!("> {line}\n")).collect();
-        text.push('\n');
-        mailbox.write().set_local_draft(
-            fork,
-            LocalDraft {
-                draft: Draft {
-                    text,
-                    pasted: Vec::new(),
-                    images: Vec::new(),
-                },
-                editing: None,
-            },
-        );
-    }
-    frame.open(fork.address());
 }
 
 /// Every command that opens a thread to write, everywhere.

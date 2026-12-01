@@ -170,8 +170,7 @@ fn set_draft_of(mailbox: &mut Mailbox, key: ThreadKey, draft: Draft) {
 /// What closing `key`'s screen leaves: an unsent thread with nothing
 /// written in it but the labels it was opened with goes; a `🔒` one never
 /// sent keeps what was written in it as its first entry, which these
-/// writes say, and one with none of the user's own words in it, only the
-/// quote a fork opened it with, was never anything.
+/// writes say, and one with nothing written in it was never anything.
 pub(crate) fn closed(mailbox: &mut Mailbox, marks: &Marks, key: ThreadKey) -> Vec<Write> {
     match key {
         ThreadKey::Remote(_) => Vec::new(),
@@ -185,12 +184,9 @@ pub(crate) fn closed(mailbox: &mut Mailbox, marks: &Marks, key: ThreadKey) -> Ve
             if rho_local::thread(marks, thread).is_some() {
                 return Vec::new();
             }
-            let text = mailbox.local_draft(thread).draft.text.trim_end().to_owned();
+            let text = mailbox.local_draft(thread).draft.text.trim().to_owned();
             mailbox.set_local_draft(thread, LocalDraft::default());
-            match rho_local::says_anything(&text) {
-                true => rho_local::send(marks, thread, None, text),
-                false => Vec::new(),
-            }
+            rho_local::send(marks, thread, None, text)
         }
     }
 }
@@ -273,7 +269,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     .map(|about| local::about(&mailbox.read(), &attention.marks, about));
                 return Some((
                     local::name(thread.as_ref()).to_owned(),
-                    local::messages(thread.as_ref(), about),
+                    local::messages(&attention.marks, thread.as_ref(), about),
                     0,
                 ));
             }
@@ -884,10 +880,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         } else if let Some(tangent) = marked
             .strip_prefix(TANGENT_PICK)
             .and_then(|message| shown.iter().find(|shown| shown.key == message))
-            .filter(|shown| shown.tangent.is_some())
-            .and_then(|shown| shown.id)
+            .and_then(|shown| shown.tangent.as_ref())
         {
-            frame.open(tangent.address());
+            frame.open(tangent.thread.address());
         }
     });
     // `enter` on a `🔒` entry: it is written again in the Draft, and
@@ -1429,10 +1424,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         }));
                     }
                     ThreadKey::Local(thread) => {
-                        let from = on_entry();
+                        let from = on_entry().map(|(entry, _)| entry);
                         commands.push(
                             Command::new(&FORK_THREAD, move |frame, _, _| {
-                                start::fork_local(frame, mailbox, thread, from.clone())
+                                start::fork_local(frame, thread, from)
                             })
                             .here(),
                         );
@@ -2575,11 +2570,11 @@ mod tests {
         Messages::new(vec![shown.iter().cloned().collect()])
     }
 
-    /// Closed before its first entry, a `🔒` fork holding only the quote it
-    /// opened with leaves nothing; with words of the user's own under the
-    /// quote, they are its first entry.
+    /// Closed before its first entry, a `🔒` thread with nothing written
+    /// in it leaves nothing; with words, they are its first entry, without
+    /// the blank lines around them.
     #[test]
-    fn a_local_fork_closed_with_only_its_quote_leaves_nothing() {
+    fn a_local_thread_closed_unsent_keeps_only_its_words() {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
@@ -2593,17 +2588,20 @@ mod tests {
             },
             editing: None,
         };
-        mailbox.set_local_draft(fork, drafted("> milk\n> eggs\n\n"));
+        mailbox.set_local_draft(fork, drafted(" \n\n"));
         assert!(closed(&mut mailbox, &marks, key).is_empty());
-        assert!(mailbox.local_draft(fork).is_empty(), "the quote goes too");
+        assert!(
+            mailbox.local_draft(fork).is_empty(),
+            "the blank lines go too"
+        );
 
-        mailbox.set_local_draft(fork, drafted("> milk\n\nand bread\n"));
+        mailbox.set_local_draft(fork, drafted("\n  the big bag\n\n"));
         let writes = closed(&mut mailbox, &marks, key);
         assert!(
             matches!(
                 writes.as_slice(),
                 [Write::Note { note, body: Some(body), .. }]
-                    if *note == fork.0 && body == "> milk\n\nand bread"
+                    if *note == fork.0 && body == "the big bag"
             ),
             "{writes:?}"
         );
@@ -2634,6 +2632,7 @@ mod tests {
     #[test]
     fn a_tangent_line_is_its_name_and_its_messages() {
         let tangent = |messages| Tangent {
+            thread: ThreadKey::Local(LocalThreadId(uuid::Uuid::from_u128(1))),
             name: "aside".into(),
             messages,
         };

@@ -175,16 +175,6 @@ fn title_of(text: &str) -> String {
     }
 }
 
-/// Whether `text` holds words of the user's own: a line that is neither
-/// blank nor quoted (`> `). A Draft holding only the quote a fork opened
-/// it with is no entry when the thread is closed unsent.
-pub fn says_anything(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim();
-        !line.is_empty() && !line.starts_with('>')
-    })
-}
-
 /// What sending `text` from the thread's Draft says: a new entry, or with
 /// `editing`, that entry's text replaced in place, and sent empty, the
 /// entry deleted. The first entry of a thread with none is the root note
@@ -274,6 +264,51 @@ pub fn forked(fork: LocalThreadId, entry: EntryId) -> Write {
         node: fork.address(),
         from: entry.address(),
     })
+}
+
+/// What `fork thread` from `thread` does.
+#[derive(Debug)]
+pub enum Fork {
+    /// Opens the tangent already forked from the entry.
+    Tangent(LocalThreadId),
+    /// Opens a fresh thread, which these writes give the thread's tags
+    /// and, forked from an entry, say is about it. Its Draft starts empty:
+    /// its `about ·` line says what it came from, so no quote of the entry
+    /// stands in its words to become its subject.
+    New {
+        fork: LocalThreadId,
+        writes: Vec<Write>,
+    },
+}
+
+/// `fork thread` from `thread`, from the entry under the point, `from`,
+/// when there is one: one tangent to an entry.
+pub fn fork(marks: &Marks, thread: LocalThreadId, from: Option<EntryId>) -> Fork {
+    if let Some(tangent) = from.and_then(|from| tangents(marks).remove(&from)) {
+        return Fork::Tangent(tangent);
+    }
+    let fork = LocalThreadId(uuid::Uuid::new_v4());
+    let tags = self::thread(marks, thread).map_or_else(Vec::new, |thread| thread.tags);
+    let tagged = (!tags.is_empty()).then(|| tag(fork, tags));
+    let writes = tagged
+        .into_iter()
+        .chain(from.map(|from| forked(fork, from)))
+        .collect();
+    Fork::New { fork, writes }
+}
+
+/// The one tangent each entry has, by the entry: the thread forked from
+/// it, while that is a thread. An entry forked twice before forks were
+/// one to an entry keeps the fork first by id.
+pub fn tangents(marks: &Marks) -> BTreeMap<EntryId, LocalThreadId> {
+    let mut tangents = BTreeMap::new();
+    for fork in threads(marks) {
+        let from = marks.get(&fork.address()).forked.as_ref();
+        if let Some(from) = from.and_then(EntryId::from_address) {
+            tangents.entry(from).or_insert(fork);
+        }
+    }
+    tangents
 }
 
 /// Every local thread with an entry with text.
