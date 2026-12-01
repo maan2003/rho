@@ -101,5 +101,7 @@
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
 .draft.here { caret-color: var(--keys-in-motion); }
+/* A refused reply written again in place: its message's bar is the draft's. */
+.message .draft { margin: 0; border-left: none; padding-left: 0; }
 /* In `NOR`, the point on the draft is a block as on the letters below. */
 .draft.here.reading { caret-color: var(--title); }

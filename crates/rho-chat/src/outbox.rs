@@ -15,6 +15,12 @@ use rho_agent_types::{
 };
 use senax_encoder::{Decode, Encode};
 
+/// One message in the outbox, by the client id its host logs it under
+/// once: what the window names a reply its host refused by, to write it
+/// again in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OutgoingId(pub(crate) u64);
+
 /// One message on disk until its host takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Outgoing {
@@ -215,11 +221,7 @@ impl Outbox {
 
     /// The newest reply into `parent` on `endpoint` that its host refused,
     /// for the user to write it again.
-    pub(crate) fn refused_reply(
-        &self,
-        endpoint: EndpointId,
-        parent: MessageId,
-    ) -> Option<(u64, &Outgoing)> {
+    pub(crate) fn refused_reply(&self, endpoint: EndpointId, parent: MessageId) -> Option<u64> {
         self.waiting
             .iter()
             .rev()
@@ -228,7 +230,7 @@ impl Outbox {
                     && outgoing.parent() == Some(parent)
                     && matches!(outgoing.state, OutgoingState::Refused { .. })
             })
-            .map(|(_, id, outgoing)| (*id, outgoing))
+            .map(|(_, id, _)| *id)
     }
 
     pub(crate) fn settlements(&self, endpoint: EndpointId) -> impl Iterator<Item = MessageVersion> {
@@ -253,11 +255,15 @@ impl Outbox {
     }
 
     /// The still-local mail under one parent on one host, oldest first.
-    pub fn local_under(&self, endpoint: EndpointId, parent: Option<MessageId>) -> Vec<&Outgoing> {
+    pub fn local_under(
+        &self,
+        endpoint: EndpointId,
+        parent: Option<MessageId>,
+    ) -> Vec<(OutgoingId, &Outgoing)> {
         self.waiting
             .iter()
             .filter(|(host, _, outgoing)| *host == endpoint && outgoing.parent() == parent)
-            .map(|(_, _, outgoing)| outgoing)
+            .map(|(_, id, outgoing)| (OutgoingId(*id), outgoing))
             .collect()
     }
 
@@ -318,10 +324,10 @@ mod tests {
         }
     }
 
-    fn texts(outgoing: Vec<&Outgoing>) -> Vec<String> {
+    fn texts(outgoing: Vec<(OutgoingId, &Outgoing)>) -> Vec<String> {
         outgoing
             .iter()
-            .map(|outgoing| rho_agent_types::transcript::text_content(&outgoing.content))
+            .map(|(_, outgoing)| rho_agent_types::transcript::text_content(&outgoing.content))
             .collect()
     }
 

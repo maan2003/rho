@@ -32,7 +32,7 @@ use crate::cache::{Cache, Writes};
 use crate::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
 use crate::fold::HostChat;
 use crate::names::LabelNames;
-use crate::outbox::{self, Outbox, Outgoing, OutgoingState, Receipt};
+use crate::outbox::{self, Outbox, Outgoing, OutgoingId, OutgoingState, Receipt};
 use crate::protocol::{
     CreateLabel, Name, Post, RemoveLabel, RenameLabel, RetryStart, StartThread, TagThread,
 };
@@ -325,6 +325,15 @@ pub enum Said {
     /// again, its words as they were; a reply stays in the outbox,
     /// marked, and is not sent again.
     Refused { what: Sent, reason: String },
+}
+
+/// What a reply was written in: the thread's draft, or one of its replies
+/// the host refused, written again in place (`chat.flow Answer a
+/// message`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    Draft,
+    Refused(OutgoingId),
 }
 
 /// What the user sent that a host refused.
@@ -1025,21 +1034,22 @@ impl Mailbox {
         self.next_delivery(host)
     }
 
-    /// Whether a reply in `thread` was refused by its host and waits to
-    /// be written again.
-    pub fn has_refused_reply(&self, thread: ThreadId) -> bool {
-        self.outbox
-            .refused_reply(thread.host, thread.message)
-            .is_some()
+    /// The newest reply in `thread` its host refused, which waits, marked
+    /// `not sent`, to be written again in place.
+    pub fn refused_reply(&self, thread: ThreadId) -> Option<OutgoingId> {
+        (self.outbox.refused_reply(thread.host, thread.message)).map(OutgoingId)
     }
 
-    /// `write reply again`: the newest reply in `thread` its host refused
-    /// leaves the outbox, so the thread no longer shows it as not sent,
-    /// and its words and images become the thread's draft, the words
-    /// returned.
-    pub fn write_reply_again(&mut self, thread: ThreadId) -> Option<String> {
-        let (id, outgoing) = self.outbox.refused_reply(thread.host, thread.message)?;
-        let text = rho_agent_types::content_text(&outgoing.content);
+    /// The words and images of `refused`, a reply in `thread` its host
+    /// refused, as written: what writing it again in place starts from.
+    pub fn refused(&self, thread: ThreadId, refused: OutgoingId) -> Option<Draft> {
+        let (host, outgoing) = self.outbox.get(refused.0)?;
+        let mine = host == thread.host
+            && outgoing.parent() == Some(thread.message)
+            && matches!(outgoing.state, OutgoingState::Refused { .. });
+        if !mine {
+            return None;
+        }
         let images = (outgoing.content.iter())
             .filter_map(|part| match part {
                 ContentPart::Image {
@@ -1048,22 +1058,29 @@ impl Mailbox {
                 ContentPart::Text { .. } => None,
             })
             .collect();
-        let (endpoint, kept) = self.outbox.withdraw_refused(id)?;
+        Some(Draft {
+            text: rho_agent_types::content_text(&outgoing.content),
+            pasted: Vec::new(),
+            images,
+        })
+    }
+
+    /// `refused`, written again and sent empty, leaves the thread: it
+    /// goes from the outbox, never sent. Whether it was there.
+    pub fn drop_refused(&mut self, thread: ThreadId, refused: OutgoingId) -> bool {
+        if self.refused(thread, refused).is_none() {
+            return false;
+        }
+        let Some((endpoint, kept)) = self.outbox.withdraw_refused(refused.0) else {
+            return false;
+        };
         self.cache.write_outbox(endpoint, kept);
-        self.set_draft(
-            thread,
-            Draft {
-                text: text.clone(),
-                pasted: Vec::new(),
-                images,
-            },
-        );
-        Some(text)
+        true
     }
 
     /// What the user wrote in `thread` that its host has not logged yet,
     /// oldest first.
-    pub fn local_in(&self, thread: ThreadId) -> Vec<&Outgoing> {
+    pub fn local_in(&self, thread: ThreadId) -> Vec<(OutgoingId, &Outgoing)> {
         self.outbox.local_under(thread.host, Some(thread.message))
     }
 
@@ -1104,19 +1121,22 @@ impl Mailbox {
         claims
     }
 
-    /// Writes `text` in `thread`, with the images its draft holds: it goes
-    /// in the outbox, onto disk, and to
-    /// the host as soon as nothing else of the host's is on its way. The
-    /// thread's draft is spent. `labels` are what its words named, which
-    /// the thread carries from then on. `seen` is how far the user had
-    /// read the thread when they wrote, as a card says it: the reply
-    /// settles every ping in view (`deal.a reply settles the card`).
+    /// Writes `text` in `thread`, with the images of what it was written
+    /// in, `written`: it goes in the outbox, onto disk, and to the host as
+    /// soon as nothing else of the host's is on its way. What it was
+    /// written in is spent: the thread's draft, or a refused reply written
+    /// again in place, which leaves the thread as its words go again. `labels`
+    /// are what its words named, which the thread carries from then on.
+    /// `seen` is how far the user had read the thread when they wrote, as a
+    /// card says it: the reply settles every ping in view (`deal.a reply
+    /// settles the card`).
     pub fn reply(
         &mut self,
         thread: ThreadId,
         labels: Vec<LabelName>,
         text: String,
         seen: Option<Seen>,
+        written: Written,
     ) -> Option<Delivery> {
         let settles =
             seen.and_then(|seen| cards::answered(self.chat(thread.host)?, thread.message, seen));
@@ -1124,6 +1144,7 @@ impl Mailbox {
             thread,
             labels,
             text,
+            written,
             outbox::Delivery::Mail {
                 parent: thread.message,
                 settles,
@@ -1148,11 +1169,13 @@ impl Mailbox {
         labels: Vec<LabelName>,
         directives: Directives,
         text: String,
+        written: Written,
     ) -> Option<Delivery> {
         self.send_reply(
             thread,
             labels,
             text,
+            written,
             outbox::Delivery::Retry {
                 thread: thread.message,
                 failed_start,
@@ -1166,9 +1189,21 @@ impl Mailbox {
         thread: ThreadId,
         labels: Vec<LabelName>,
         text: String,
+        written: Written,
         delivery: outbox::Delivery,
     ) -> Option<Delivery> {
-        let content = self.draft(thread).content(text);
+        let content = match written {
+            Written::Draft => {
+                let content = self.draft(thread).content(text);
+                self.set_draft(thread, Draft::default());
+                content
+            }
+            Written::Refused(refused) => {
+                let content = self.refused(thread, refused)?.content(text);
+                self.drop_refused(thread, refused);
+                content
+            }
+        };
         let (_, kept) = self.outbox.keep(
             thread.host,
             rand::random(),
@@ -1181,7 +1216,6 @@ impl Mailbox {
             },
         );
         self.cache.write_outbox(thread.host, kept);
-        self.set_draft(thread, Draft::default());
         self.next_delivery(thread.host)
     }
 
@@ -1735,7 +1769,7 @@ mod tests {
         mailbox
             .local_in(THREAD)
             .into_iter()
-            .map(|outgoing| {
+            .map(|(_, outgoing)| {
                 (
                     rho_agent_types::content_text(&outgoing.content),
                     outgoing.state.clone(),
@@ -1754,7 +1788,13 @@ mod tests {
         let mut mailbox = attached(dir.path());
         mailbox.set_draft(THREAD, draft("first"));
         let delivery = mailbox
-            .reply(THREAD, vec![label("flaky")], "first".into(), None)
+            .reply(
+                THREAD,
+                vec![label("flaky")],
+                "first".into(),
+                None,
+                Written::Draft,
+            )
             .expect("sent at once");
         assert_eq!(delivery.endpoint, ENDPOINT);
         assert_eq!(
@@ -1762,10 +1802,10 @@ mod tests {
             &Draft::default(),
             "sending spends the draft"
         );
-        assert_eq!(mailbox.local_in(THREAD)[0].labels, [label("flaky")]);
+        assert_eq!(mailbox.local_in(THREAD)[0].1.labels, [label("flaky")]);
         assert!(
             mailbox
-                .reply(THREAD, Vec::new(), "second".into(), None)
+                .reply(THREAD, Vec::new(), "second".into(), None, Written::Draft)
                 .is_none(),
             "one post per host at a time"
         );
@@ -1801,7 +1841,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox
-            .reply(THREAD, Vec::new(), "hello?".into(), None)
+            .reply(THREAD, Vec::new(), "hello?".into(), None, Written::Draft)
             .expect("sent at once");
         let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("timed out")));
         assert!(matches!(after, Then::Retry(ENDPOINT)), "tried again later");
@@ -2054,7 +2094,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox
-            .reply(THREAD, Vec::new(), "no".into(), None)
+            .reply(THREAD, Vec::new(), "no".into(), None, Written::Draft)
             .expect("sent at once");
         let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
         mailbox.set_unsent_draft(id, draft(":tide check"));
@@ -2070,7 +2110,7 @@ mod tests {
                 .is_none(),
             "the reply is on its way"
         );
-        mailbox.reply(THREAD, Vec::new(), "yes".into(), None);
+        mailbox.reply(THREAD, Vec::new(), "yes".into(), None, Written::Draft);
         let next = mailbox.delivered(ENDPOINT, refused("thread is closed"));
         assert!(matches!(next, Then::Deliver(_)), "the start goes next");
         let next = mailbox.delivered(ENDPOINT, refused("no label tide"));
@@ -2173,6 +2213,7 @@ mod tests {
             Vec::new(),
             Directives::default(),
             "try ~/src/tide".into(),
+            Written::Draft,
         );
         assert!(!carded(&mailbox), "the retry answers it");
         mailbox.heard(MailEvent::Records {
@@ -2188,37 +2229,69 @@ mod tests {
         assert_eq!(mailbox.failed_start(thread), None, "an agent took it up");
     }
 
-    /// `write reply again` takes the refused reply back into the draft:
-    /// it leaves the outbox, on disk too, and the reply still queued
-    /// stays.
+    /// A refused reply written again in place goes again as written, and
+    /// leaves the outbox, on disk too, without touching the draft; sent
+    /// empty, it only leaves. The reply still queued stays.
     #[test]
-    fn a_refused_reply_written_again_is_the_draft_and_leaves_the_outbox() {
+    fn a_refused_reply_written_again_in_place_goes_again_and_leaves_the_draft() {
         let dir = tempfile::tempdir().unwrap();
         {
             let mut mailbox = attached(dir.path());
-            assert_eq!(mailbox.write_reply_again(THREAD), None, "nothing refused");
-            mailbox.reply(THREAD, Vec::new(), "no".into(), None);
-            mailbox.reply(THREAD, Vec::new(), "yes".into(), None);
+            assert_eq!(mailbox.refused_reply(THREAD), None, "nothing refused");
+            mailbox.reply(THREAD, Vec::new(), "no".into(), None, Written::Draft);
+            mailbox.reply(THREAD, Vec::new(), "yes".into(), None, Written::Draft);
+            mailbox.reply(THREAD, Vec::new(), "maybe".into(), None, Written::Draft);
             mailbox.delivered(ENDPOINT, refused("thread is closed"));
-            assert!(mailbox.has_refused_reply(THREAD));
-            assert_eq!(mailbox.write_reply_again(THREAD), Some("no".to_owned()));
-            assert_eq!(mailbox.draft(THREAD), &draft("no"));
-            assert!(!mailbox.has_refused_reply(THREAD));
-            assert_eq!(local(&mailbox), [("yes".to_owned(), OutgoingState::Queued)]);
+            mailbox.delivered(ENDPOINT, refused("thread is closed"));
+            mailbox.set_draft(THREAD, draft("half a thought"));
+            let newest = mailbox.refused_reply(THREAD).expect("refused");
+            assert_eq!(mailbox.refused(THREAD, newest), Some(draft("yes")));
+            let other = ThreadId {
+                host: ENDPOINT,
+                message: MessageId(ChatSeq(99)),
+            };
+            assert_eq!(mailbox.refused(other, newest), None, "not that thread's");
+            mailbox.reply(
+                THREAD,
+                Vec::new(),
+                "yes, now".into(),
+                None,
+                Written::Refused(newest),
+            );
+            assert_eq!(mailbox.draft(THREAD), &draft("half a thought"));
+            let oldest = mailbox.refused_reply(THREAD).expect("the other one");
+            assert_eq!(mailbox.refused(THREAD, oldest), Some(draft("no")));
+            assert!(mailbox.drop_refused(THREAD, oldest));
+            assert!(!mailbox.drop_refused(THREAD, oldest), "gone already");
+            assert_eq!(mailbox.refused_reply(THREAD), None);
+            assert_eq!(
+                local(&mailbox),
+                [
+                    ("maybe".to_owned(), OutgoingState::Queued),
+                    ("yes, now".to_owned(), OutgoingState::Queued)
+                ]
+            );
             mailbox.cache.flush();
         }
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mailbox, _events) = Mailbox::open(db).unwrap();
+        // Written in the same millisecond, they read back in either order.
+        let mut kept = local(&mailbox);
+        kept.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            local(&mailbox),
-            [("yes".to_owned(), OutgoingState::Queued)],
-            "the copy forgot it too"
+            kept,
+            [
+                ("maybe".to_owned(), OutgoingState::Queued),
+                ("yes, now".to_owned(), OutgoingState::Queued)
+            ],
+            "the copy follows"
         );
+        assert_eq!(mailbox.draft(THREAD), &draft("half a thought"));
     }
 
     /// A reply carries the images its draft holds after its words, and a
-    /// start the images of its unsent thread; refused and written again,
-    /// a reply's images are its draft's again, through a restart.
+    /// start the images of its unsent thread; refused and written again in
+    /// place, a reply keeps its images, through a restart.
     #[test]
     fn the_images_a_draft_holds_go_with_its_words() {
         let dir = tempfile::tempdir().unwrap();
@@ -2236,15 +2309,13 @@ mod tests {
         {
             let mut mailbox = attached(dir.path());
             mailbox.set_draft(THREAD, pictured.clone());
-            mailbox.reply(THREAD, Vec::new(), "see".into(), None);
+            mailbox.reply(THREAD, Vec::new(), "see".into(), None, Written::Draft);
             assert_eq!(
-                mailbox.local_in(THREAD)[0].content,
+                mailbox.local_in(THREAD)[0].1.content,
                 [ContentPart::Text { text: "see".into() }, part(1), part(2)]
             );
             assert_eq!(mailbox.draft(THREAD), &Draft::default());
             mailbox.delivered(ENDPOINT, refused("image too large"));
-            assert_eq!(mailbox.write_reply_again(THREAD), Some("see".to_owned()));
-            assert_eq!(mailbox.draft(THREAD), &pictured);
 
             let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
             let alone = Draft {
@@ -2264,8 +2335,28 @@ mod tests {
             mailbox.cache.flush();
         }
         let db = rho_db::client::open(dir.path()).unwrap();
-        let (mailbox, _events) = Mailbox::open(db).unwrap();
-        assert_eq!(mailbox.draft(THREAD), &pictured, "kept through a restart");
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        let refused = mailbox
+            .refused_reply(THREAD)
+            .expect("kept through a restart");
+        assert_eq!(mailbox.refused(THREAD, refused), Some(pictured));
+        mailbox.reply(
+            THREAD,
+            Vec::new(),
+            "see these".into(),
+            None,
+            Written::Refused(refused),
+        );
+        assert_eq!(
+            mailbox.local_in(THREAD)[0].1.content,
+            [
+                ContentPart::Text {
+                    text: "see these".into()
+                },
+                part(1),
+                part(2)
+            ]
+        );
     }
 
     /// What is unsent and what is drafted survive a restart: the copy
@@ -2283,7 +2374,7 @@ mod tests {
         let note = LocalThreadId::from_rest(&format!("{:032x}", 9)).unwrap();
         let (writing, sending) = {
             let mut mailbox = attached(dir.path());
-            mailbox.reply(THREAD, Vec::new(), "kept".into(), None);
+            mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
             mailbox.set_draft(THREAD, pasted.clone());
             mailbox.set_local_draft(
                 note,
@@ -2354,7 +2445,7 @@ mod tests {
     fn a_detached_host_takes_its_mail_and_leaves_the_users_words() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
-        mailbox.reply(THREAD, Vec::new(), "kept".into(), None);
+        mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
         mailbox.set_draft(THREAD, draft("half written"));
         assert_eq!(mailbox.host_of(ENDPOINT), Some(HOST));
         assert_eq!(mailbox.detached(HOST), Some(ENDPOINT));
@@ -2376,7 +2467,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let mut mailbox = attached(dir.path());
-            mailbox.reply(THREAD, Vec::new(), "kept".into(), None);
+            mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
             mailbox.set_draft(THREAD, draft("half written"));
             mailbox.cache.flush();
         }
@@ -2412,7 +2503,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let mut mailbox = attached(dir.path());
-            mailbox.reply(THREAD, Vec::new(), "kept".into(), None);
+            mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
             mailbox.cache.flush();
         }
         let start = || {
@@ -2582,9 +2673,15 @@ mod tests {
         assert_eq!(claims[0].labels, ["rho"]);
         let seen = claims[0].seen;
 
-        mailbox.reply(clock, Vec::new(), "without reading".into(), None);
+        mailbox.reply(
+            clock,
+            Vec::new(),
+            "without reading".into(),
+            None,
+            Written::Draft,
+        );
         assert_eq!(mailbox.claims(&marks).len(), 1, "it saw nothing");
-        mailbox.reply(clock, Vec::new(), "yes".into(), Some(seen));
+        mailbox.reply(clock, Vec::new(), "yes".into(), Some(seen), Written::Draft);
         assert_eq!(mailbox.claims(&marks), [], "the reply answers the ask");
     }
 
@@ -2623,7 +2720,13 @@ mod tests {
                     .collect();
             assert_eq!(claims.len(), 4, "{claims:?}");
             let replied = claims[&thread(14).address()].seen;
-            mailbox.reply(thread(14), Vec::new(), "yes".into(), Some(replied));
+            mailbox.reply(
+                thread(14),
+                Vec::new(),
+                "yes".into(),
+                Some(replied),
+                Written::Draft,
+            );
             mailbox.cache.flush();
             claims
         };
@@ -2871,6 +2974,7 @@ mod tests {
             Vec::new(),
             "yes".into(),
             Some(seen),
+            Written::Draft,
         );
         let replied = check(&mailbox, &marks, "a reply in the outbox");
         assert!(at(&replied, 7).is_none(), "{replied:?}");

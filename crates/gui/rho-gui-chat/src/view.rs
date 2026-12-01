@@ -11,7 +11,7 @@ use rho_agent_types::{
 };
 use rho_chat::cards::ModelCause;
 use rho_chat::mailbox::Mailbox;
-use rho_chat::outbox::OutgoingState;
+use rho_chat::outbox::{OutgoingId, OutgoingState};
 use rho_chat::voices::{Said, Voiced, Voices, short_tag};
 use rho_chat::{HostChat, ThreadId};
 use rho_gui_content::Attached;
@@ -78,8 +78,12 @@ pub enum Standing {
     TakenBack,
     /// The user's, not yet in the host's log.
     Sending,
-    /// The user's, and the host would not take it.
-    Refused(String),
+    /// The user's, and the host would not take it: `not sent`, until the
+    /// user writes it again in place.
+    Refused {
+        reply: OutgoingId,
+        reason: String,
+    },
 }
 
 /// One message as the thread shows it.
@@ -486,7 +490,7 @@ impl ThreadView {
             .local_in(id)
             .into_iter()
             .enumerate()
-            .map(|(at, outgoing)| {
+            .map(|(at, (reply, outgoing))| {
                 let text = content_text(&outgoing.content);
                 let now = Shown {
                     key: format!("local-{}", outgoing.at.0),
@@ -502,7 +506,10 @@ impl ThreadView {
                     pasted: Vec::new(),
                     standing: match &outgoing.state {
                         OutgoingState::Queued => Standing::Sending,
-                        OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
+                        OutgoingState::Refused { reason } => Standing::Refused {
+                            reply,
+                            reason: reason.clone(),
+                        },
                     },
                     flash: None,
                     tangent: None,

@@ -165,17 +165,29 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                         });
                     }
                     Said::Refused { what, reason } => {
-                        let what = match what {
-                            Sent::Unsent(_) => "not started",
-                            Sent::Reply(_) => "reply not sent",
-                        };
-                        frame.echo(format!("{what}: {}", rho_agent_types::one_line(&reason)));
+                        frame.echo(refused_echo(&mailbox.peek(), what, &reason));
                     }
                 }
             }
         }
         if moved.next().await.is_none() {
             return;
+        }
+    }
+}
+
+/// What the echo line says of something the host refused: a start, or a
+/// reply, which names its thread, as the user may be anywhere by then
+/// (`not sent` in the thread itself).
+fn refused_echo(mailbox: &Mailbox, what: Sent, reason: &str) -> String {
+    let reason = rho_agent_types::one_line(reason);
+    match what {
+        Sent::Unsent(_) => format!("not started: {reason}"),
+        Sent::Reply(thread) => {
+            let name = (mailbox.chat(thread.host))
+                .and_then(|chat| chat.name(thread.message))
+                .unwrap_or_else(|| "its thread".to_owned());
+            format!("reply not sent to {name}: {reason}")
         }
     }
 }
@@ -1527,6 +1539,33 @@ mod tests {
                 labels: vec![label("rho"), label("urgent")],
                 directives: Default::default(),
             }
+        );
+    }
+
+    /// A refused reply's echo names its thread, as the user may be in
+    /// another by then; a refused start's says it did not start.
+    #[test]
+    fn a_refused_reply_echo_names_its_thread() {
+        let (_dir, mailbox) = mailbox(vec![posted(2, None, From::User, "clock drift")]);
+        let thread = ThreadId {
+            host: HOST,
+            message: id(2),
+        };
+        assert_eq!(
+            refused_echo(&mailbox, Sent::Reply(thread), "thread is closed\nby lab"),
+            "reply not sent to clock drift: thread is closed"
+        );
+        let gone = ThreadId {
+            host: HOST,
+            message: id(9),
+        };
+        assert_eq!(
+            refused_echo(&mailbox, Sent::Reply(gone), "no agent in this thread"),
+            "reply not sent to its thread: no agent in this thread"
+        );
+        assert_eq!(
+            refused_echo(&mailbox, Sent::Unsent(UnsentId(4)), "no label tide"),
+            "not started: no label tide"
         );
     }
 
