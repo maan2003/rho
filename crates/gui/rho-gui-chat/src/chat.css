@@ -21,6 +21,12 @@
   position: absolute; right: 24px; bottom: 0; height: var(--row); line-height: var(--row);
   color: var(--attention);
 }
+/* The images pasted into the draft, small, in a row under its words. */
+.chat-thread .canopy .attached { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
+.chat-thread .canopy .attached img { max-height: calc(var(--row) * 4); max-width: 24ch; }
+/* The images pasted with a message's words, under them. */
+.chat-thread .pasted { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
+.chat-thread .pasted img { max-height: calc(var(--row) * 12); max-width: 100%; }
 /* The view the mail scrolls in, which the labels of `f` lie over. */
 .chat-thread .view { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .chat-thread .scroll { flex: 1; min-height: 0; overflow-y: auto; }

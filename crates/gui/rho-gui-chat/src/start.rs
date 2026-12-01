@@ -340,6 +340,7 @@ pub(crate) fn fork_local(
                 draft: Draft {
                     text,
                     pasted: Vec::new(),
+                    images: Vec::new(),
                 },
                 editing: None,
             },

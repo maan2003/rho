@@ -42,6 +42,13 @@ pub static FORK_THREAD: Spelling = Spelling {
     argument: None,
 };
 
+/// `drop images`: the images pasted into the draft go, its words stay.
+pub static DROP_IMAGES: Spelling = Spelling {
+    name: "drop images",
+    aliases: &[("remove images", 8), ("detach images", 7)],
+    argument: None,
+};
+
 pub static CANCEL_EDIT: Spelling = Spelling {
     name: "cancel edit",
     aliases: &[("stop editing", 8), ("discard edit", 7)],

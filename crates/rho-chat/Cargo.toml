@@ -12,6 +12,7 @@ version.workspace = true
 [features]
 client = [
   "dep:anyhow",
+  "dep:blake3",
   "dep:futures",
   "dep:jiff",
   "dep:rand",
@@ -28,6 +29,7 @@ client = [
 ]
 
 [dependencies]
+blake3 = { workspace = true, optional = true }
 bytes.workspace = true
 comrak = { version = "0.56", default-features = false }
 rho-agent-types.workspace = true

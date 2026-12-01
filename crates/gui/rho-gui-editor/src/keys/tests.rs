@@ -2,6 +2,7 @@
 //! is after them and what they select, anchor then head, both letters
 //! taken.
 
+use blitz_traits::events::ClipboardImage;
 use kurbo::Size;
 
 use super::*;
@@ -667,7 +668,7 @@ fn put(nor: &mut Nor, keys: &str, pasted: &str) {
 
 fn pasted_text(text: &str, request: Option<ClipboardRequest>) -> BlitzPasteEvent {
     BlitzPasteEvent {
-        text: Some(text.into()),
+        content: Some(Pasted::Text(text.into())),
         request,
     }
 }
@@ -835,7 +836,7 @@ fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
     nor.press("p");
     let request = nor.core.keys.awaits_paste();
     let empty = |request| BlitzPasteEvent {
-        text: None,
+        content: None,
         request,
     };
     said(&mut changed);
@@ -848,12 +849,64 @@ fn a_clipboard_without_text_says_so_once_for_the_key_that_asked() {
     nor.core.paste(&empty(request));
     assert_eq!(
         said(&mut changed),
-        [Ask::Echo("paste: the clipboard holds no text")]
+        [Ask::Echo("paste: the clipboard holds no text or image")]
     );
     assert_eq!(nor.text(), "ab");
     assert_eq!(nor.core.keys.awaits_paste(), None, "nothing waits on it");
     nor.core.paste(&pasted_text("X", None));
     assert_eq!(said(&mut changed), [], "text says nothing");
+}
+
+/// An image the clipboard holds, answering the key that asked, is handed
+/// to the screen to attach, whatever the key would have put; the text
+/// stays as it was, and a read only editor takes no image.
+#[test]
+fn a_pasted_image_is_asked_to_be_attached_and_puts_no_text() {
+    for read_only in [false, true] {
+        let (changes, mut changed) = futures::channel::mpsc::unbounded();
+        let shell = std::sync::Arc::new(Clipboard::default());
+        let options = Options::new("ab", Height::Content);
+        let options = if read_only {
+            options.read_only()
+        } else {
+            options
+        };
+        let core = Core::new(
+            &options,
+            Some(shell),
+            None,
+            Registers::default(),
+            rho_gui_frame::NextKey::default(),
+            changes,
+        );
+        let mut nor = Nor {
+            core,
+            extending: false,
+        };
+        // A read only editor asks for none: the window's paste is handed
+        // to it.
+        nor.press("p");
+        let request = nor.core.keys.awaits_paste();
+        assert_eq!(request.is_some(), !read_only, "p asks for the clipboard");
+        let image = ClipboardImage {
+            mime: "image/png",
+            bytes: vec![1, 2, 3],
+        };
+        nor.core.paste(&BlitzPasteEvent {
+            content: Some(Pasted::Image(image.clone())),
+            request,
+        });
+        let said: Vec<Ask> = std::iter::from_fn(|| changed.try_recv().ok())
+            .filter_map(|change| change.asks)
+            .collect();
+        let expected = match read_only {
+            false => vec![Ask::Attach(image)],
+            true => Vec::new(),
+        };
+        assert_eq!(said, expected, "read only: {read_only}");
+        assert_eq!(nor.text(), "ab");
+        assert_eq!(nor.core.keys.awaits_paste(), None, "nothing waits on it");
+    }
 }
 
 #[test]
@@ -900,9 +953,7 @@ impl blitz_traits::shell::ShellProvider for Clipboard {
         Ok(())
     }
 
-    fn request_clipboard_text(
-        &self,
-    ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
+    fn request_clipboard(&self) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
         Ok(ClipboardRequest::next())
     }
 }

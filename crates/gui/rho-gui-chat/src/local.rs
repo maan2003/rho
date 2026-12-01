@@ -55,6 +55,7 @@ pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> M
                 version: at,
                 rows: text_rows(&entry.text),
                 images: Vec::new(),
+                pasted: Vec::new(),
                 standing: Standing::Logged,
                 flash: None,
                 tangent: None,

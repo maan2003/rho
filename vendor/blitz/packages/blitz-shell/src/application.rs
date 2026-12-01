@@ -1,7 +1,7 @@
 use crate::event::{BlitzShellEvent, BlitzShellProxy};
 
 use crate::ShellRenderer;
-use blitz_traits::events::BlitzPasteEvent;
+use blitz_traits::events::{BlitzPasteEvent, ClipboardImage, Pasted};
 use blitz_traits::shell::ClipboardRequest;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
@@ -27,9 +27,9 @@ pub struct BlitzApplication<Rend: ShellRenderer> {
     pub pending_windows: Vec<WindowConfig<Rend>>,
     pub proxy: BlitzShellProxy,
     pub event_queue: Receiver<BlitzShellEvent>,
-    /// Reads of the clipboard's text that started, by the serial their data arrives with.
-    pending_clipboard: HashMap<AsyncRequestSerial, ClipboardRead>,
-    /// Reads of the clipboard's text that could not start yet, tried again until they do.
+    /// Reads of the clipboard that started, by the serial their data arrives with.
+    pending_clipboard: HashMap<AsyncRequestSerial, (ClipboardRead, Reading)>,
+    /// Reads of the clipboard that could not start yet, tried again until they do.
     unstarted_clipboard: Vec<ClipboardRead>,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
@@ -44,12 +44,53 @@ const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(1);
 /// How often a read of the clipboard that could not start is tried again.
 const CLIPBOARD_RETRY: Duration = Duration::from_millis(20);
 
-/// One read of the clipboard's text: the window and request it answers, and when it was asked.
+/// One read of the clipboard: the window and request it answers, and when it was asked.
 #[derive(Clone, Copy)]
 struct ClipboardRead {
     window_id: WindowId,
     request: ClipboardRequest,
     since: Instant,
+}
+
+/// What a read of the clipboard fetches: its text, or, when it holds none, an image, by its
+/// MIME type.
+#[derive(Clone, Copy)]
+enum Reading {
+    Text,
+    Image(&'static str),
+}
+
+/// The image types a paste takes from a clipboard that holds no text, as winit hints them and
+/// by their MIME types, in the order it prefers them.
+const PASTED_IMAGES: [(&str, &str); 5] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("webp", "image/webp"),
+    ("gif", "image/gif"),
+    ("svg", "image/svg+xml"),
+];
+
+/// What to fetch of the clipboard `id`: its text if it holds any, else the image it holds of a
+/// type a paste takes. A platform that cannot list the clipboard's types has its text read, as
+/// before images could be pasted; one that lists neither has nothing to read yet.
+fn clipboard_reading(
+    event_loop: &dyn ActiveEventLoop,
+    id: winit::data_transfer::DataTransferId,
+) -> Option<(TypeHint, Reading)> {
+    let Ok(source) = event_loop.data_transfer(id) else {
+        return Some((TypeHint::Plaintext, Reading::Text));
+    };
+    if source.has_type(&TypeHint::Plaintext) {
+        return Some((TypeHint::Plaintext, Reading::Text));
+    }
+    PASTED_IMAGES.iter().find_map(|&(extension, mime)| {
+        let hint = TypeHint::Image {
+            extension_hint: Some(extension),
+        };
+        source
+            .has_type(&hint)
+            .then_some((hint, Reading::Image(mime)))
+    })
 }
 
 /// Whether a document or (recursively) any of its sub-documents has the
@@ -98,9 +139,10 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
     /// Starts `read`, or keeps it to try again (see [`CLIPBOARD_PATIENCE`]).
     fn start_clipboard_read(&mut self, event_loop: &dyn ActiveEventLoop, read: ClipboardRead) {
         if let Ok(Some(id)) = event_loop.clipboard()
-            && let Ok(serial) = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext)
+            && let Some((hint, reading)) = clipboard_reading(event_loop, id)
+            && let Ok(serial) = event_loop.fetch_data_transfer(id, &hint)
         {
-            self.pending_clipboard.insert(serial, read);
+            self.pending_clipboard.insert(serial, (read, reading));
         } else {
             self.unstarted_clipboard.push(read);
         }
@@ -123,11 +165,11 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         let expired: Vec<AsyncRequestSerial> = self
             .pending_clipboard
             .iter()
-            .filter(|(_, read)| now >= read.since + CLIPBOARD_PATIENCE)
+            .filter(|(_, (read, _))| now >= read.since + CLIPBOARD_PATIENCE)
             .map(|(serial, _)| *serial)
             .collect();
         for serial in expired {
-            if let Some(read) = self.pending_clipboard.remove(&serial) {
+            if let Some((read, _)) = self.pending_clipboard.remove(&serial) {
                 self.answer_paste(read, None);
             }
         }
@@ -135,7 +177,7 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         let expiry = self
             .pending_clipboard
             .values()
-            .map(|read| read.since + CLIPBOARD_PATIENCE)
+            .map(|(read, _)| read.since + CLIPBOARD_PATIENCE)
             .min();
         retry.into_iter().chain(expiry).min()
     }
@@ -149,11 +191,11 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
             .min()
     }
 
-    /// Answers `read` with the clipboard's `text`, or with none when it could not be read.
-    fn answer_paste(&mut self, read: ClipboardRead, text: Option<String>) {
+    /// Answers `read` with what the clipboard held, or with nothing when it could not be read.
+    fn answer_paste(&mut self, read: ClipboardRead, content: Option<Pasted>) {
         #[cfg(feature = "tracing")]
-        if text.is_none() {
-            tracing::warn!("could not read the clipboard's text");
+        if content.is_none() {
+            tracing::warn!("could not read the clipboard");
         }
         let Some(window) = self.windows.get_mut(&read.window_id) else {
             return;
@@ -161,7 +203,7 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
         window
             .doc
             .handle_ui_event(blitz_traits::events::UiEvent::Paste(BlitzPasteEvent {
-                text,
+                content,
                 request: Some(read.request),
             }));
         window.request_redraw();
@@ -194,7 +236,7 @@ impl<Rend: ShellRenderer> BlitzApplication<Rend> {
                     tracing::error!("Failed to set clipboard: {_error}");
                 }
             }
-            BlitzShellEvent::RequestClipboardText { window_id, request } => {
+            BlitzShellEvent::RequestClipboard { window_id, request } => {
                 self.start_clipboard_read(
                     event_loop,
                     ClipboardRead {
@@ -312,9 +354,14 @@ impl<Rend: ShellRenderer> ApplicationHandler for BlitzApplication<Rend> {
         event: WindowEvent,
     ) {
         if let WindowEvent::DataTransferReceived { serial, value, .. } = &event
-            && let Some(&read) = self.pending_clipboard.get(serial)
+            && let Some(&(read, reading)) = self.pending_clipboard.get(serial)
         {
-            let result = value.try_as_string();
+            let result = match reading {
+                Reading::Text => value.try_as_string().map(Pasted::Text),
+                Reading::Image(mime) => value.try_as_bytes().map(|bytes| {
+                    Pasted::Image(ClipboardImage { mime, bytes })
+                }),
+            };
             if result
                 .as_ref()
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)

@@ -157,6 +157,7 @@ mod tests {
             version: 0,
             rows: 1,
             images: Vec::new(),
+            pasted: Vec::new(),
             standing: Standing::Logged,
             flash: flash.map(|agent| Flash {
                 agent,

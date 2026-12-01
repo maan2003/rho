@@ -1,5 +1,5 @@
 use blitz_test_harness::{Harness, key_event};
-use blitz_traits::events::{BlitzPasteEvent, KeyState, UiEvent};
+use blitz_traits::events::{BlitzPasteEvent, KeyState, Pasted, UiEvent};
 use keyboard_types::{Key, Modifiers};
 
 #[cfg(target_os = "macos")]
@@ -26,7 +26,7 @@ fn shortcut(key: &str) -> [UiEvent; 2] {
 /// Clipboard text that answers no request, as a test or the platform hands it.
 fn paste(text: &str) -> UiEvent {
     UiEvent::Paste(BlitzPasteEvent {
-        text: Some(text.into()),
+        content: Some(Pasted::Text(text.into())),
         request: None,
     })
 }

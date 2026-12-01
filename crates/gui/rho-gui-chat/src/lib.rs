@@ -209,6 +209,7 @@ pub static SPELLINGS: &[&Spelling] = &[
     &thread::commands::SEND_MESSAGE,
     &thread::commands::FORK_THREAD,
     &thread::commands::CANCEL_EDIT,
+    &thread::commands::DROP_IMAGES,
 ];
 
 /// What an unsent thread is called: its first written line, else what it
@@ -1335,7 +1336,7 @@ mod tests {
             rho_chat::draft::LocalDraft {
                 draft: Draft {
                     text: ":tide :repo github.com/acme/tide fix it".into(),
-                    pasted: Vec::new(),
+                    ..Draft::default()
                 },
                 editing: None,
             },
@@ -1383,7 +1384,7 @@ mod tests {
             written,
             Draft {
                 text: ":tide fix the clock".into(),
-                pasted: Vec::new(),
+                ..Draft::default()
             },
         );
         let marks = Marks::default();
@@ -1527,6 +1528,7 @@ mod tests {
         let written = Draft {
             text: ":rho fix it".into(),
             pasted: Vec::new(),
+            images: Vec::new(),
         };
         mailbox.set_unsent_draft(unsent, written.clone());
         assert_eq!(
@@ -1548,6 +1550,7 @@ mod tests {
         let after = Draft {
             text: "and log".into(),
             pasted: Vec::new(),
+            images: Vec::new(),
         };
         mailbox.set_unsent_draft(unsent, after.clone());
         assert_eq!(thread::draft_of(&mailbox, key), after);
@@ -1640,6 +1643,7 @@ mod tests {
             Draft {
                 text: "half".into(),
                 pasted: Vec::new(),
+                images: Vec::new(),
             },
         );
         let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
@@ -1648,6 +1652,7 @@ mod tests {
             Draft {
                 text: "go".into(),
                 pasted: Vec::new(),
+                images: Vec::new(),
             },
         );
         mailbox.start_thread(sent, HOST, Vec::new(), Default::default(), "go".into());

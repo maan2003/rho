@@ -171,12 +171,12 @@ impl ShellProvider for BlitzShellProvider {
             .send_event(BlitzShellEvent::OpenDevtools { doc_id });
     }
 
-    fn request_clipboard_text(
+    fn request_clipboard(
         &self,
     ) -> Result<blitz_traits::shell::ClipboardRequest, blitz_traits::shell::ClipboardError> {
         let request = blitz_traits::shell::ClipboardRequest::next();
         self.proxy
-            .send_event(BlitzShellEvent::RequestClipboardText {
+            .send_event(BlitzShellEvent::RequestClipboard {
                 window_id: self.window.id(),
                 request,
             });

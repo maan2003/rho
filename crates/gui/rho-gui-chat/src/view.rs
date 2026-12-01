@@ -109,6 +109,9 @@ pub struct Shown {
     pub rows: usize,
     /// The images its words show ([`attached`]).
     pub images: Vec<Attached>,
+    /// The images pasted with its words, which they do not show: drawn
+    /// under them ([`pasted`]).
+    pub pasted: Vec<Attached>,
     pub standing: Standing,
     /// Set on an agent's flash (`chat.Flash`): the now, quiet.
     pub flash: Option<Flash>,
@@ -496,6 +499,7 @@ impl ThreadView {
                     // A message on its way keeps its words.
                     version: 0,
                     images: Vec::new(),
+                    pasted: Vec::new(),
                     standing: match &outgoing.state {
                         OutgoingState::Queued => Standing::Sending,
                         OutgoingState::Refused { reason } => Standing::Refused(reason.clone()),
@@ -673,23 +677,35 @@ pub fn text_rows(text: &str) -> usize {
 /// with its bytes. Each version of a message has its own URLs, so an
 /// edit shows the images it attached.
 pub fn attached(host: EndpointId, mail: &Message) -> impl Iterator<Item = (Attached, &[u8])> {
+    served(host, mail)
+        .filter_map(|(name, key, data)| Some((Attached::new(name?.clone(), &key), data)))
+}
+
+/// The images pasted into `mail`, from `host`, with its words, which no
+/// words show: drawn under them, each with its bytes.
+pub fn pasted(host: EndpointId, mail: &Message) -> impl Iterator<Item = (Attached, &[u8])> {
+    served(host, mail)
+        .filter(|(name, _, _)| name.is_none())
+        .map(|(_, key, data)| (Attached::new(String::new(), &key), data))
+}
+
+/// Each image in `mail`, from `host`: the name its words show it by, if
+/// any, the key its URL is made of and its bytes.
+fn served(
+    host: EndpointId,
+    mail: &Message,
+) -> impl Iterator<Item = (Option<&String>, String, &[u8])> {
     let (version, _) = mail.version();
     mail.content
         .iter()
         .enumerate()
         .filter_map(move |(index, part)| match part {
-            ContentPart::Image {
-                data,
-                name: Some(name),
-                ..
-            } => Some((
-                Attached::new(
-                    name.clone(),
-                    &format!("{host}/{}/{}/{index}", mail.id.0.0, version.0),
-                ),
+            ContentPart::Image { data, name, .. } => Some((
+                name.as_ref(),
+                format!("{host}/{}/{}/{index}", mail.id.0.0, version.0),
                 data.as_slice(),
             )),
-            _ => None,
+            ContentPart::Text { .. } => None,
         })
 }
 
@@ -710,6 +726,7 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         images: attached(thread.host, mail)
             .map(|(image, _)| image)
             .collect(),
+        pasted: pasted(thread.host, mail).map(|(image, _)| image).collect(),
         standing: match mail.revision {
             // An edit shows no mark: the words are what the message says now.
             Revision::Original | Revision::Edited { .. } | Revision::Recovered { .. } => {
@@ -769,6 +786,54 @@ mod tests {
                 content: vec![ContentPart::Text { text: text.into() }],
             },
         }
+    }
+
+    /// An image the words show by its name is theirs to draw; one pasted
+    /// with them, unnamed, is drawn under them; each at a URL of its own.
+    #[test]
+    fn a_pasted_image_is_drawn_under_the_words_a_named_one_in_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", Some(ENDPOINT), &Link::detached());
+        let image = |byte: u8, name: Option<&str>| ContentPart::Image {
+            media_type: "image/png".into(),
+            data: vec![byte],
+            name: name.map(str::to_owned),
+        };
+        let mut record = posted(1, None, Voice::Message, "");
+        if let ChatEvent::Posted { content, .. } = &mut record.event {
+            *content = vec![
+                ContentPart::Text {
+                    text: "see ![a chart](chart.png)".into(),
+                },
+                image(1, None),
+                image(2, Some("chart.png")),
+                image(3, None),
+            ];
+        }
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records: vec![record],
+        });
+        let chat = mailbox.chat(ENDPOINT).unwrap();
+        let mail = chat.message(MessageId(ChatSeq(1))).unwrap();
+        let named: Vec<(String, Vec<u8>)> = attached(ENDPOINT, mail)
+            .map(|(image, data)| (image.name, data.to_vec()))
+            .collect();
+        assert_eq!(named, [("chart.png".to_owned(), vec![2])]);
+        let pasted: Vec<(Attached, Vec<u8>)> = pasted(ENDPOINT, mail)
+            .map(|(image, data)| (image, data.to_vec()))
+            .collect();
+        let bytes: Vec<Vec<u8>> = pasted.iter().map(|(_, data)| data.clone()).collect();
+        assert_eq!(bytes, [vec![1], vec![3]]);
+        let mut srcs: Vec<String> = attached(ENDPOINT, mail)
+            .chain(pasted.into_iter().map(|(image, _)| (image, &[][..])))
+            .map(|(image, _)| image.src)
+            .collect();
+        srcs.sort();
+        srcs.dedup();
+        assert_eq!(srcs.len(), 3, "each at its own URL");
     }
 
     /// A thread shows its flashes, each marked with its agent, but a

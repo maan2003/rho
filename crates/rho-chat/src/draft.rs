@@ -6,46 +6,125 @@
 //! way and no path sends it to a host.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use rho_agent_types::{EndpointId, UnixMs};
+use rho_agent_types::{ContentPart, EndpointId, UnixMs};
 use rho_local::EntryId;
 
 use crate::ThreadId;
 
-/// A thread's unsent words.
+/// A thread's unsent words, and the images pasted with them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     pub text: String,
     /// The byte ranges of `text` the user pasted, which the editor tracks:
     /// a `:token` never acts inside one.
     pub pasted: Vec<Range<usize>>,
+    /// The images pasted into it, in the order they were, which go with
+    /// the words when they are sent.
+    pub images: Vec<DraftImage>,
+}
+
+/// An image pasted into a draft, as the clipboard held it. Named by its
+/// bytes' hash, which the disk keeps it by: the draft's words are written
+/// on every letter typed, its images once.
+#[derive(Clone)]
+pub struct DraftImage {
+    media_type: String,
+    /// Shared, as the draft is copied on every letter typed.
+    data: Arc<[u8]>,
+    key: ImageKey,
+}
+
+/// The BLAKE3 hash of an image's bytes.
+pub type ImageKey = [u8; 32];
+
+impl DraftImage {
+    /// `data`, encoded as the MIME type `media_type` says: `image/png`.
+    pub fn new(media_type: String, data: Arc<[u8]>) -> Self {
+        let key = *blake3::hash(&data).as_bytes();
+        Self {
+            media_type,
+            data,
+            key,
+        }
+    }
+
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    pub fn data(&self) -> &Arc<[u8]> {
+        &self.data
+    }
+
+    /// The hash of its bytes, which names it.
+    pub fn key(&self) -> ImageKey {
+        self.key
+    }
+}
+
+/// The same bytes of the same type, by their hash.
+impl PartialEq for DraftImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.media_type == other.media_type
+    }
+}
+
+impl Eq for DraftImage {}
+
+impl std::fmt::Debug for DraftImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DraftImage")
+            .field("media_type", &self.media_type)
+            .field("bytes", &self.data.len())
+            .finish()
+    }
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.text.is_empty() && self.images.is_empty()
+    }
+
+    /// What sending it says: `text`, the words as they go, then each
+    /// image. A pasted image has no name: no Markdown in the words shows
+    /// it.
+    pub fn content(&self, text: String) -> Vec<ContentPart> {
+        let words = (!text.is_empty()).then_some(ContentPart::Text { text });
+        let images = self.images.iter().map(|image| ContentPart::Image {
+            media_type: image.media_type.clone(),
+            data: image.data.to_vec(),
+            name: None,
+        });
+        words.into_iter().chain(images).collect()
     }
 
     /// This draft, and `then` on a line after it, its pasted ranges where
-    /// they are now; either alone when the other is empty.
-    pub fn then(mut self, then: Draft) -> Draft {
-        if then.text.trim().is_empty() {
-            return self;
-        }
-        if self.text.trim().is_empty() {
-            return then;
-        }
-        if !self.text.ends_with('\n') {
-            self.text.push('\n');
-        }
-        let shift = self.text.len();
-        self.text.push_str(&then.text);
-        self.pasted.extend(
-            then.pasted
-                .into_iter()
-                .map(|range| range.start + shift..range.end + shift),
-        );
-        self
+    /// they are now; either's words alone when the other's are empty.
+    /// Its images, then `then`'s.
+    pub fn then(mut self, mut then: Draft) -> Draft {
+        let mut images = std::mem::take(&mut self.images);
+        images.append(&mut then.images);
+        let mut joined = if then.text.trim().is_empty() {
+            self
+        } else if self.text.trim().is_empty() {
+            then
+        } else {
+            if !self.text.ends_with('\n') {
+                self.text.push('\n');
+            }
+            let shift = self.text.len();
+            self.text.push_str(&then.text);
+            self.pasted.extend(
+                then.pasted
+                    .into_iter()
+                    .map(|range| range.start + shift..range.end + shift),
+            );
+            self
+        };
+        joined.images = images;
+        joined
     }
 }
 
@@ -108,7 +187,7 @@ impl Unsent {
             at: UnixMs::now(),
             draft: Draft {
                 text: carried.clone(),
-                pasted: Vec::new(),
+                ..Draft::default()
             },
             carried,
             origin,
@@ -128,10 +207,11 @@ impl Unsent {
     }
 
     /// Whether the user wrote nothing in it: no words, or only the labels
-    /// it was opened with. Such a thread goes when it is closed.
+    /// it was opened with, and no image. Such a thread goes when it is
+    /// closed.
     pub fn is_empty(&self) -> bool {
         let text = self.draft.text.trim();
-        text.is_empty() || text == self.carried.trim()
+        self.draft.images.is_empty() && (text.is_empty() || text == self.carried.trim())
     }
 }
 
@@ -151,10 +231,12 @@ mod tests {
         let sent = Draft {
             text: ":rho fix it".into(),
             pasted: vec![5..8],
+            images: Vec::new(),
         };
         let after = Draft {
             text: "and log it".into(),
             pasted: vec![4..7],
+            images: Vec::new(),
         };
         let both = sent.clone().then(after.clone());
         assert_eq!(both.text, ":rho fix it\nand log it");
@@ -162,6 +244,25 @@ mod tests {
         assert_eq!(&both.text[both.pasted[1].clone()], "log");
         assert_eq!(sent.clone().then(Draft::default()), sent);
         assert_eq!(Draft::default().then(after.clone()), after);
+    }
+
+    /// Joined, two drafts keep every image, the first's before the
+    /// second's, whichever's words are empty.
+    #[test]
+    fn a_draft_then_another_keeps_both_their_images() {
+        let pictured = |text: &str, byte: u8| Draft {
+            text: text.into(),
+            images: vec![image("image/png", &[byte])],
+            ..Draft::default()
+        };
+        for (first, second) in [("sent", "after"), ("sent", ""), ("", "after"), ("", "")] {
+            let both = pictured(first, 1).then(pictured(second, 2));
+            assert_eq!(
+                both.images,
+                [image("image/png", &[1]), image("image/png", &[2])],
+                "{first:?} then {second:?}"
+            );
+        }
     }
 
     #[test]
@@ -185,5 +286,42 @@ mod tests {
         assert!(blank.is_empty());
         blank.draft.text = "x".into();
         assert!(!blank.is_empty());
+        // An image pasted alone is something written.
+        let mut pictured = Unsent::new(":rho ".into(), None, None);
+        pictured.draft.images.push(image("image/png", &[1]));
+        assert!(!pictured.is_empty());
+    }
+
+    fn image(media_type: &str, data: &[u8]) -> DraftImage {
+        DraftImage::new(media_type.into(), data.into())
+    }
+
+    /// Sent, a draft says its words first and then its images in the
+    /// order they were pasted, unnamed; an image sent alone says no
+    /// empty words.
+    #[test]
+    fn a_draft_sends_its_words_then_its_images() {
+        let mut draft = Draft::default();
+        draft.images = vec![image("image/png", &[1, 2]), image("image/jpeg", &[3])];
+        let sent = |media_type: &str, data: &[u8]| ContentPart::Image {
+            media_type: media_type.into(),
+            data: data.to_vec(),
+            name: None,
+        };
+        assert_eq!(
+            draft.content("look".into()),
+            vec![
+                ContentPart::Text {
+                    text: "look".into()
+                },
+                sent("image/png", &[1, 2]),
+                sent("image/jpeg", &[3]),
+            ]
+        );
+        assert_eq!(
+            draft.content(String::new()),
+            vec![sent("image/png", &[1, 2]), sent("image/jpeg", &[3])]
+        );
+        assert!(!draft.is_empty());
     }
 }

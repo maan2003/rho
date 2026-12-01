@@ -29,7 +29,7 @@ use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved, Snapshot};
 use rho_rpc::protocol::Answer;
 
 use crate::cache::{Cache, Writes};
-use crate::draft::{Draft, LocalDraft, Unsent, UnsentState};
+use crate::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
 use crate::fold::HostChat;
 use crate::names::LabelNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingState, Receipt};
@@ -944,13 +944,14 @@ impl Mailbox {
         if unsent.state != UnsentState::Writing || unsent.under.is_some() {
             return None;
         }
+        let content = unsent.draft.content(text);
         self.send_unsent(
             id,
             host,
             Outgoing {
                 at: UnixMs::now(),
                 labels,
-                content: vec![ContentPart::Text { text }],
+                content,
                 delivery: outbox::Delivery::Start { directives },
                 state: OutgoingState::Queued,
             },
@@ -971,13 +972,14 @@ impl Mailbox {
             return None;
         }
         let under = unsent.under?;
+        let content = unsent.draft.content(text);
         self.send_unsent(
             id,
             under.host,
             Outgoing {
                 at: UnixMs::now(),
                 labels,
-                content: vec![ContentPart::Text { text }],
+                content,
                 delivery: outbox::Delivery::Mail {
                     parent: under.message,
                     settles: None,
@@ -1011,10 +1013,19 @@ impl Mailbox {
 
     /// `write reply again`: the newest reply in `thread` its host refused
     /// leaves the outbox, so the thread no longer shows it as not sent,
-    /// and its words become the thread's draft, returned.
+    /// and its words and images become the thread's draft, the words
+    /// returned.
     pub fn write_reply_again(&mut self, thread: ThreadId) -> Option<String> {
         let (id, outgoing) = self.outbox.refused_reply(thread.host, thread.message)?;
         let text = rho_agent_types::content_text(&outgoing.content);
+        let images = (outgoing.content.iter())
+            .filter_map(|part| match part {
+                ContentPart::Image {
+                    media_type, data, ..
+                } => Some(DraftImage::new(media_type.clone(), data.as_slice().into())),
+                ContentPart::Text { .. } => None,
+            })
+            .collect();
         let (endpoint, kept) = self.outbox.withdraw_refused(id)?;
         self.cache.write_outbox(endpoint, kept);
         self.set_draft(
@@ -1022,6 +1033,7 @@ impl Mailbox {
             Draft {
                 text: text.clone(),
                 pasted: Vec::new(),
+                images,
             },
         );
         Some(text)
@@ -1070,7 +1082,8 @@ impl Mailbox {
         claims
     }
 
-    /// Writes `text` in `thread`: it goes in the outbox, onto disk, and to
+    /// Writes `text` in `thread`, with the images its draft holds: it goes
+    /// in the outbox, onto disk, and to
     /// the host as soon as nothing else of the host's is on its way. The
     /// thread's draft is spent. `labels` are what its words named, which
     /// the thread carries from then on. `seen` is how far the user had
@@ -1133,13 +1146,14 @@ impl Mailbox {
         text: String,
         delivery: outbox::Delivery,
     ) -> Option<Delivery> {
+        let content = self.draft(thread).content(text);
         let (_, kept) = self.outbox.keep(
             thread.host,
             rand::random(),
             Outgoing {
                 at: UnixMs::now(),
                 labels,
-                content: vec![ContentPart::Text { text }],
+                content,
                 delivery,
                 state: OutgoingState::Queued,
             },
@@ -1399,6 +1413,7 @@ impl Mailbox {
 static NO_DRAFT: Draft = Draft {
     text: String::new(),
     pasted: Vec::new(),
+    images: Vec::new(),
 };
 
 /// A `🔒` thread's draft before the user writes any.
@@ -1406,6 +1421,7 @@ static NO_LOCAL_DRAFT: LocalDraft = LocalDraft {
     draft: Draft {
         text: String::new(),
         pasted: Vec::new(),
+        images: Vec::new(),
     },
     editing: None,
 };
@@ -1495,7 +1511,7 @@ mod tests {
     fn draft(text: &str) -> Draft {
         Draft {
             text: text.into(),
-            pasted: Vec::new(),
+            ..Draft::default()
         }
     }
 
@@ -2139,6 +2155,58 @@ mod tests {
         );
     }
 
+    /// A reply carries the images its draft holds after its words, and a
+    /// start the images of its unsent thread; refused and written again,
+    /// a reply's images are its draft's again, through a restart.
+    #[test]
+    fn the_images_a_draft_holds_go_with_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = |byte: u8| DraftImage::new("image/png".into(), vec![byte; 2].into());
+        let part = |byte: u8| ContentPart::Image {
+            media_type: "image/png".into(),
+            data: vec![byte; 2],
+            name: None,
+        };
+        let pictured = Draft {
+            text: "see".into(),
+            pasted: Vec::new(),
+            images: vec![image(1), image(2)],
+        };
+        {
+            let mut mailbox = attached(dir.path());
+            mailbox.set_draft(THREAD, pictured.clone());
+            mailbox.reply(THREAD, Vec::new(), "see".into(), None);
+            assert_eq!(
+                mailbox.local_in(THREAD)[0].content,
+                [ContentPart::Text { text: "see".into() }, part(1), part(2)]
+            );
+            assert_eq!(mailbox.draft(THREAD), &Draft::default());
+            mailbox.delivered(ENDPOINT, refused("image too large"));
+            assert_eq!(mailbox.write_reply_again(THREAD), Some("see".to_owned()));
+            assert_eq!(mailbox.draft(THREAD), &pictured);
+
+            let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            let alone = Draft {
+                images: vec![image(3)],
+                ..Draft::default()
+            };
+            mailbox.set_unsent_draft(id, alone);
+            mailbox.start_thread(
+                id,
+                ENDPOINT,
+                Vec::new(),
+                Directives::default(),
+                String::new(),
+            );
+            let (_, start) = mailbox.outbox.get(id.0).expect("in the outbox");
+            assert_eq!(start.content, [part(3)], "an image alone says no words");
+            mailbox.cache.flush();
+        }
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mailbox, _events) = Mailbox::open(db).unwrap();
+        assert_eq!(mailbox.draft(THREAD), &pictured, "kept through a restart");
+    }
+
     /// What is unsent and what is drafted survive a restart: the copy
     /// holds them, pasted ranges and all, a `🔒` local thread's draft
     /// beside them, and the next hello sends what waits, a sent unsent
@@ -2149,6 +2217,7 @@ mod tests {
         let pasted = Draft {
             text: "see: a log".into(),
             pasted: vec![0..3, 5..10],
+            images: Vec::new(),
         };
         let note = LocalThreadId::from_rest(&format!("{:032x}", 9)).unwrap();
         let (writing, sending) = {

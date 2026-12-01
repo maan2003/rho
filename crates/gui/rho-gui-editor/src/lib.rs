@@ -39,6 +39,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub use blitz_traits::events::ClipboardImage;
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -170,6 +171,9 @@ pub struct TextEditor {
     /// takes it rather than doing what it does otherwise, such as sending
     /// a draft. Set by whatever offers completions.
     completion: CopyValue<Option<Rc<dyn Fn() -> bool>>>,
+    /// Takes an image pasted into the text ([`Self::attach_with`]); none
+    /// where no image goes.
+    attach: CopyValue<Option<Rc<dyn Fn(ClipboardImage)>>>,
 }
 
 /// A search `n` goes on with.
@@ -217,7 +221,9 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             frame: CopyValue::new(frame),
             searched: Signal::new(None),
             completion: CopyValue::new(None),
+            attach: CopyValue::new(None),
         };
+        let attach = editor.attach;
         // What the widget did while it had the keys or the mouse, told
         // here, where signals may be written.
         spawn(async move {
@@ -230,12 +236,15 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
                 {
                     height.set(rows);
                 }
-                if let Some(frame) = frame {
-                    match change.asks {
-                        Some(Ask::Normal) => frame.normal(),
-                        Some(Ask::Echo(words)) => frame.echo(words),
-                        None => {}
+                let attach = attach.read().clone();
+                match (change.asks, attach, frame) {
+                    (Some(Ask::Attach(image)), Some(attach), _) => attach(image),
+                    (Some(Ask::Attach(_)), None, Some(frame)) => {
+                        frame.echo("paste: the clipboard holds no text")
                     }
+                    (Some(Ask::Normal), _, Some(frame)) => frame.normal(),
+                    (Some(Ask::Echo(words)), _, Some(frame)) => frame.echo(words),
+                    _ => {}
                 }
             }
         });
@@ -673,6 +682,13 @@ impl TextEditor {
     /// the one open, returning whether there was one.
     pub fn complete_with(&mut self, accept: impl Fn() -> bool + 'static) {
         self.completion.set(Some(Rc::new(accept)));
+    }
+
+    /// Sets what takes an image pasted into the text, as text would be
+    /// pasted: the clipboard holds an image and no text. Without it, the
+    /// editor says the clipboard holds no text.
+    pub fn attach_with(&mut self, attach: impl Fn(ClipboardImage) + 'static) {
+        self.attach.set(Some(Rc::new(attach)));
     }
 
     /// Accepts the completion open over the text, as `enter` does before

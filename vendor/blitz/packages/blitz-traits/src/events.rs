@@ -1023,14 +1023,40 @@ pub struct BlitzKeyEvent {
     pub text: Option<SmolStr>,
 }
 
-/// Text pasted into the document
+/// Text, or an image, pasted into the document
 #[derive(Debug, Clone)]
 pub struct BlitzPasteEvent {
-    /// The clipboard's text; `None` when the shell could not read any, so that the node that
+    /// What the clipboard held; `None` when the shell could not read it, so that the node that
     /// asked can say so rather than wait
-    pub text: Option<String>,
+    pub content: Option<Pasted>,
     /// The request for the clipboard it answers; `None` for a paste that answers no request
     pub request: Option<crate::shell::ClipboardRequest>,
+}
+
+impl BlitzPasteEvent {
+    /// The text pasted, if it is text
+    pub fn text(&self) -> Option<&str> {
+        match &self.content {
+            Some(Pasted::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// What a paste puts in: the clipboard's text, or the image it holds when it holds no text
+#[derive(Debug, Clone)]
+pub enum Pasted {
+    Text(String),
+    Image(ClipboardImage),
+}
+
+/// An image read from the clipboard
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardImage {
+    /// Its MIME type, such as `image/png`
+    pub mime: &'static str,
+    /// Its encoded bytes
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]

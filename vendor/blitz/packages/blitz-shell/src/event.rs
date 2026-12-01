@@ -17,7 +17,7 @@ pub enum BlitzShellEvent {
         hint: winit::data_transfer::TypeHint,
         bytes: Vec<u8>,
     },
-    RequestClipboardText {
+    RequestClipboard {
         window_id: WindowId,
         request: blitz_traits::shell::ClipboardRequest,
     },

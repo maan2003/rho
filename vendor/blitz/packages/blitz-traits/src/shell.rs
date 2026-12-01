@@ -6,9 +6,9 @@ use cursor_icon::CursorIcon;
 // TODO: fill out with meaningful errors
 pub struct ClipboardError;
 
-/// One request for the clipboard's text ([`ShellProvider::request_clipboard_text`]). The
-/// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that answers it carries it, so the text
-/// goes to the node that asked and to no other.
+/// One request for the clipboard ([`ShellProvider::request_clipboard`]). The
+/// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that answers it carries it, so what was
+/// pasted goes to the node that asked and to no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClipboardRequest(u64);
 
@@ -39,10 +39,11 @@ pub trait ShellProvider: Send + Sync + 'static {
         let _ = width;
         let _ = height;
     }
-    /// Request clipboard text, delivered asynchronously to the document as a
-    /// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that carries the returned request.
-    /// The text goes to the node that made the request, if it still waits on it.
-    fn request_clipboard_text(&self) -> Result<ClipboardRequest, ClipboardError> {
+    /// Request what the clipboard holds: its text, or, when it holds none, an image. It is
+    /// delivered asynchronously to the document as a
+    /// [`UiEvent::Paste`](crate::events::UiEvent::Paste) that carries the returned request,
+    /// and goes to the node that made the request, if it still waits on it.
+    fn request_clipboard(&self) -> Result<ClipboardRequest, ClipboardError> {
         Err(ClipboardError)
     }
     fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {

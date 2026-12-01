@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use blitz_dom::Widget;
 use blitz_test_harness::Harness;
-use blitz_traits::events::{BlitzPasteEvent, UiEvent};
+use blitz_traits::events::{self, BlitzPasteEvent, UiEvent};
 use blitz_traits::shell::ClipboardRequest;
 
 struct Pasted {
@@ -20,7 +20,7 @@ impl Widget for Pasted {
         if let UiEvent::Paste(paste) = event {
             self.pastes
                 .borrow_mut()
-                .push(paste.text.clone().unwrap_or_default());
+                .push(paste.text().unwrap_or_default().to_owned());
             self.awaits = None;
         }
     }
@@ -32,7 +32,7 @@ impl Widget for Pasted {
 
 fn paste(text: &str, request: Option<ClipboardRequest>) -> UiEvent {
     UiEvent::Paste(BlitzPasteEvent {
-        text: Some(text.into()),
+        content: Some(events::Pasted::Text(text.into())),
         request,
     })
 }
@@ -114,7 +114,7 @@ fn a_paste_answering_a_request_no_one_waits_on_goes_nowhere() {
 struct Requests(std::sync::Mutex<Vec<ClipboardRequest>>);
 
 impl blitz_traits::shell::ShellProvider for Requests {
-    fn request_clipboard_text(
+    fn request_clipboard(
         &self,
     ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
         let request = ClipboardRequest::next();
@@ -186,7 +186,7 @@ fn an_answer_with_no_text_ends_the_inputs_request_and_types_nothing() {
     let asked = requests.0.lock().unwrap().clone();
     // The shell could not read the clipboard: the request is answered, with no text.
     let events = harness.dispatch_recorded([UiEvent::Paste(BlitzPasteEvent {
-        text: None,
+        content: None,
         request: Some(asked[0]),
     })]);
     assert!(events.is_empty(), "{events:?}");

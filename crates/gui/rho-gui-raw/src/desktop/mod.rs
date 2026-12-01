@@ -300,7 +300,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                             if crate::terminal::keys::is_paste(&key, event.modifiers()) {
                                 live.borrow_mut().paste = shell
                                     .as_ref()
-                                    .and_then(|shell| shell.request_clipboard_text().ok());
+                                    .and_then(|shell| shell.request_clipboard().ok());
                                 return Keyed::Handled;
                             }
                             if key != Key::Named(rho_gui_frame::keys::os::PHYSICAL_ESCAPE) {

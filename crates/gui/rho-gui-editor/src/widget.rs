@@ -8,7 +8,9 @@ use std::sync::Arc;
 use anyrender::{RenderContext, Scene};
 use blitz_dom::Widget;
 use blitz_dom::node::{ComputedStyles, TextInk};
-use blitz_traits::events::{BlitzImeEvent, BlitzWheelDelta, KeyState, MouseEventButton, UiEvent};
+use blitz_traits::events::{
+    BlitzImeEvent, BlitzWheelDelta, ClipboardImage, KeyState, MouseEventButton, UiEvent,
+};
 use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{
     Key as DomKey, Modifiers as DomModifiers, NamedKey,
@@ -36,12 +38,15 @@ pub(crate) struct Change {
 }
 
 /// What the editor asks of the screen it is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// `ctrl-c` while writing: back to `NOR`.
     Normal,
     /// Say this on the echo line.
     Echo(&'static str),
+    /// Attach this image the clipboard held, pasted where text would be
+    /// ([`crate::TextEditor::attach_with`]).
+    Attach(ClipboardImage),
 }
 
 /// The editor's state, shared by the widget (events, paint) and the
@@ -234,7 +239,7 @@ impl Core {
     /// Asks the shell for the clipboard's text, which comes back as a
     /// `UiEvent::Paste` that answers the request ([`Core::paste`]).
     pub(crate) fn request_clipboard(&self) -> Option<ClipboardRequest> {
-        self.shell.as_ref()?.request_clipboard_text().ok()
+        self.shell.as_ref()?.request_clipboard().ok()
     }
 
     /// A key handed over without the focus (`TextEditor::write_key`), as
@@ -966,7 +971,7 @@ mod tests {
         assert!(request.is_some(), "the clipboard is asked for");
         core.paste(&blitz_traits::events::BlitzPasteEvent {
             request,
-            text: Some("1\n2".into()),
+            content: Some(blitz_traits::events::Pasted::Text("1\n2".into())),
         });
         assert_eq!(core.editor.text(), "1one!a2");
     }
@@ -986,7 +991,7 @@ mod tests {
             Ok(())
         }
 
-        fn request_clipboard_text(
+        fn request_clipboard(
             &self,
         ) -> Result<ClipboardRequest, blitz_traits::shell::ClipboardError> {
             Ok(ClipboardRequest::next())

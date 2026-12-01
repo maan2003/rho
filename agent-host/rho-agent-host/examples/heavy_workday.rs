@@ -1205,7 +1205,7 @@ fn seed_device(rig: &Path, now: UnixMs, ids: &Ids, gpu_log: Vec<ChatRecord>) -> 
         &ids.address("lab/flaky"),
         rho_chat::draft::Draft {
             text: "Merge it, but keep the old clock behind `legacy-clock` for one release.\nAnd add a line about ManualClock to the 0.9 release notes.".into(),
-            pasted: Vec::new(),
+            ..Default::default()
         },
     );
     cache.flush();

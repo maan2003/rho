@@ -236,7 +236,7 @@ pub fn TerminalPlace(
                                 // (`Grid::awaits_paste`).
                                 live.borrow_mut().paste = shell
                                     .as_ref()
-                                    .and_then(|shell| shell.request_clipboard_text().ok());
+                                    .and_then(|shell| shell.request_clipboard().ok());
                                 return Keyed::Handled;
                             }
                             let Some(keystroke) = keys::keystroke(&key, modifiers) else {

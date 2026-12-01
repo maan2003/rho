@@ -64,7 +64,7 @@ use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
-use rho_chat::draft::{Draft, LocalDraft, Unsent, UnsentState};
+use rho_chat::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::main_pushes::{MainPushes, Mark};
 use rho_chat::outbox::Outgoing;
@@ -96,7 +96,9 @@ pub(crate) mod commands;
 pub(crate) mod flashes;
 mod listing;
 
-use commands::{CANCEL_EDIT, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
+use commands::{
+    CANCEL_EDIT, DROP_IMAGES, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
+};
 
 /// What `space u` names the deletion of a `🔒` entry as it takes it back.
 const DELETE_ENTRY: &str = "delete entry";
@@ -214,6 +216,7 @@ fn unsent_opened(unsent: &Unsent) -> view::Opened {
             version: 0,
             rows: view::text_rows(&unsent.draft.text),
             images: Vec::new(),
+            pasted: Vec::new(),
             standing: Standing::Sending,
             flash: None,
             tangent: None,
@@ -281,10 +284,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         drawn_from.read();
         older.read();
         let mailbox = mailbox.peek();
-        // A message made again serves the images it attaches.
+        // A message made again serves the images it attaches, and those
+        // pasted with its words.
         let offer = |mail: &rho_agent_types::Message| {
             if let Some(images) = &images {
-                for (image, data) in view::attached(id.host, mail) {
+                let pasted = view::pasted(id.host, mail);
+                for (image, data) in view::attached(id.host, mail).chain(pasted) {
                     images.offer(&image, data);
                 }
             }
@@ -428,15 +433,57 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         editor.set_pasted(draft.pasted);
         editor.select(end, end);
     });
+    // The editor holds the words; the images pasted with them are the
+    // draft's alone.
     use_effect(move || {
+        let (text, pasted) = (editor.text(), editor.pasted());
+        let kept = draft_of(&mailbox.peek(), which);
         let draft = Draft {
-            text: editor.text(),
-            pasted: editor.pasted(),
+            text,
+            pasted,
+            images: kept.images.clone(),
         };
-        if draft_of(&mailbox.peek(), which) != draft {
+        if kept != draft {
             let mut mailbox = mailbox;
             set_draft_of(&mut mailbox.write(), which, draft);
         }
+    });
+    // An image pasted where the words are goes with them; a `🔒` thread
+    // keeps words alone.
+    use_hook(move || {
+        let mut editor = editor;
+        editor.attach_with(move |image| {
+            if which.is_local() {
+                return frame.echo("a 🔒 thread keeps words, not images");
+            }
+            let mut mailbox = mailbox;
+            let mut draft = draft_of(&mailbox.peek(), which);
+            let data = image.bytes.into();
+            draft
+                .images
+                .push(DraftImage::new(image.mime.to_owned(), data));
+            set_draft_of(&mut mailbox.write(), which, draft);
+        });
+    });
+    // `drop images`: the draft's words stay, its images go.
+    let drop_images = move || {
+        let mut mailbox = mailbox;
+        let mut draft = draft_of(&mailbox.peek(), which);
+        let count = std::mem::take(&mut draft.images).len();
+        set_draft_of(&mut mailbox.write(), which, draft);
+        frame.echo(match count {
+            1 => "dropped the image".to_owned(),
+            count => format!("dropped {count} images"),
+        });
+    };
+    // The images the draft holds, each served from its bytes.
+    let server = use_hook(try_consume_context::<Images>);
+    let attached = use_memo(move || {
+        let pasted = draft_of(&mailbox.read(), which).images;
+        let shown: Vec<Attached> = (pasted.iter())
+            .map(|image| draft_image(server.as_ref(), image))
+            .collect();
+        shown
     });
     // The `:tokens` that act, coloured as they are known or not, and what
     // the one at the caret completes to; none in a `🔒` thread.
@@ -786,7 +833,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         let draft = Draft {
             text: text.clone(),
-            pasted: Vec::new(),
+            ..Draft::default()
         };
         mailbox.write().set_local_draft(
             thread,
@@ -843,7 +890,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 }
                 true
             }
-            _ if text.is_empty() => return,
+            // An image alone is something to send.
+            _ if text.is_empty() && draft.images.is_empty() => return,
             _ => {
                 let plan = {
                     let held = held.peek().as_deref() == Some(draft.text.as_str());
@@ -1112,6 +1160,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .commands(move || {
                 let message = under();
                 let mut commands = Vec::new();
+                if !draft_of(&mailbox.peek(), which).images.is_empty() {
+                    commands.push(Command::new(&DROP_IMAGES, move |_, _, _| drop_images()).here());
+                }
                 if message.is_some() {
                     commands.push(
                         Command::new(&QUOTE_MESSAGE, move |_, _, _| reader.quote())
@@ -1269,6 +1320,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             (false, true) => "draft here reading",
                             (false, false) => "draft",
                         },
+                    }
+                    if !attached.read().is_empty() {
+                        div { class: "attached",
+                            for image in attached.read().iter() {
+                                img { key: "{image.src}", src: "{image.src}" }
+                            }
+                        }
                     }
                     if stuck && news() {
                         div { class: "news", "↑ new" }
@@ -1681,6 +1739,13 @@ fn MessageView(shown: Rc<Shown>) -> Element {
                     talks: talks_back(&shown),
                 }
             }
+            if !shown.pasted.is_empty() {
+                div { class: "pasted",
+                    for image in shown.pasted.iter() {
+                        img { key: "{image.src}", src: "{image.src}" }
+                    }
+                }
+            }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
                 Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
@@ -1694,6 +1759,21 @@ fn MessageView(shown: Rc<Shown>) -> Element {
             TangentLine { message: shown.key.clone(), tangent: tangent.clone() }
         }
     }
+}
+
+/// An image pasted into the draft, served from its bytes at a URL its
+/// hash makes: the same image is fetched once however often it is drawn.
+fn draft_image(images: Option<&Images>, image: &DraftImage) -> Attached {
+    let hash: String = image
+        .key()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let attached = Attached::new(String::new(), &format!("draft/{hash}"));
+    if let Some(images) = images {
+        images.offer(&attached, image.data());
+    }
+    attached
 }
 
 /// The quiet line under a message a tangent starts at, as rho-gui drew
@@ -2131,6 +2211,7 @@ mod tests {
             version: 9,
             rows: 1,
             images: Vec::new(),
+            pasted: Vec::new(),
             standing,
             flash: None,
             tangent: None,
@@ -2162,7 +2243,7 @@ mod tests {
         let drafted = |text: &str| LocalDraft {
             draft: Draft {
                 text: text.into(),
-                pasted: Vec::new(),
+                ..Draft::default()
             },
             editing: None,
         };

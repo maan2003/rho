@@ -509,7 +509,7 @@ impl Widget for View {
                         .browsing
                         .shell
                         .as_ref()
-                        .and_then(|shell| shell.request_clipboard_text().ok())
+                        .and_then(|shell| shell.request_clipboard().ok())
                 {
                     return self.paste.ask(request, keycode, Instant::now());
                 }
@@ -529,7 +529,7 @@ impl Widget for View {
                 let Some(keys) = self.paste.answer(answer.request) else {
                     return;
                 };
-                if let Some(text) = &answer.text {
+                if let Some(text) = answer.text() {
                     browser.offer_clipboard(guest.page, text);
                 }
                 Self::send(&mut guest, &mut browser, keys);

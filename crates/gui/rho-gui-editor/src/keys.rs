@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use blitz_traits::events::BlitzPasteEvent;
+use blitz_traits::events::{BlitzPasteEvent, Pasted};
 use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
 use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Movement};
@@ -1060,10 +1060,21 @@ impl Core {
                 _ => return,
             },
         };
-        let Some(text) = &paste.text else {
-            // The shell could not read the clipboard's text
-            self.ask(Ask::Echo("paste: the clipboard holds no text"));
-            return;
+        let text = match &paste.content {
+            Some(Pasted::Text(text)) => text,
+            // An image goes to what the editor is in, which attaches it
+            // if it takes images, wherever the paste would put text.
+            Some(Pasted::Image(image)) => {
+                if !self.read_only {
+                    self.ask(Ask::Attach(image.clone()));
+                }
+                return;
+            }
+            // The shell could not read the clipboard
+            None => {
+                self.ask(Ask::Echo("paste: the clipboard holds no text or image"));
+                return;
+            }
         };
         let response = match then {
             Paste::Put(put, count) => {

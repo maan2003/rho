@@ -25,7 +25,7 @@ use rho_dealer::Addressed as _;
 use rho_local::EntryId;
 use senax_encoder::{Decode, Encode};
 
-use crate::draft::{Draft, LocalDraft, Unsent, UnsentState};
+use crate::draft::{Draft, DraftImage, ImageKey, LocalDraft, Unsent, UnsentState};
 use crate::fold::{Facts, HostChat, Joins};
 use crate::outbox::{Kept, Outgoing};
 use crate::{LocalThreadId, ThreadId, UnsentId};
@@ -57,6 +57,11 @@ const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> = TableDefinition::new
 /// thread's address: a host's `thread:` or a local thread's `note:`.
 /// Sending moves it to the outbox.
 const DRAFTS: TableDefinition<&str, Sen<DraftRow>> = TableDefinition::new("chat4_draft");
+/// The bytes of the images pasted into drafts, by their hash, which a
+/// draft in [`DRAFTS`] or [`UNSENT`] names them by: the words are written
+/// on every letter, an image once. Those no draft names any longer go as
+/// the copy opens.
+const DRAFT_IMAGES: TableDefinition<ImageKey, &[u8]> = TableDefinition::new("chat4_draft_images");
 /// The threads this device is writing that no host has yet, by their id.
 const UNSENT: TableDefinition<u64, Sen<UnsentRow>> = TableDefinition::new("chat4_unsent");
 /// The runtimes each host said it offers in its last hello, so `:model`
@@ -73,6 +78,9 @@ struct DraftRow {
     /// ([`LocalDraft`]); none on any other draft.
     #[senax(default)]
     editing: Option<String>,
+    /// The images pasted into it, their bytes kept in [`DRAFT_IMAGES`].
+    #[senax(default)]
+    images: Vec<ImageRef>,
 }
 
 impl DraftRow {
@@ -85,6 +93,14 @@ impl DraftRow {
                 .map(|range| (range.start, range.end))
                 .collect(),
             editing: None,
+            images: draft
+                .images
+                .iter()
+                .map(|image| ImageRef {
+                    media_type: image.media_type().to_owned(),
+                    key: image.key(),
+                })
+                .collect(),
         }
     }
 
@@ -95,17 +111,18 @@ impl DraftRow {
         }
     }
 
-    fn local_draft(self) -> LocalDraft {
+    fn local_draft(self, bytes: &ImageBytes) -> LocalDraft {
         let editing = (self.editing.as_deref())
             .and_then(rho_dealer::Address::parse)
             .and_then(|address| EntryId::from_address(&address));
         LocalDraft {
-            draft: self.draft(),
+            draft: self.draft(bytes),
             editing,
         }
     }
 
-    fn draft(self) -> Draft {
+    /// The draft, its images' bytes found in `bytes`.
+    fn draft(self, bytes: &ImageBytes) -> Draft {
         Draft {
             text: self.text,
             pasted: self
@@ -113,9 +130,27 @@ impl DraftRow {
                 .into_iter()
                 .map(|(start, end)| start..end)
                 .collect(),
+            images: self
+                .images
+                .into_iter()
+                .filter_map(|image| {
+                    let data = bytes.get(&image.key)?.clone();
+                    Some(DraftImage::new(image.media_type, data))
+                })
+                .collect(),
         }
     }
 }
+
+/// A [`DraftImage`] as a draft on disk names it.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+struct ImageRef {
+    media_type: String,
+    key: ImageKey,
+}
+
+/// What [`DRAFT_IMAGES`] holds, read whole as the copy loads.
+type ImageBytes = HashMap<ImageKey, std::sync::Arc<[u8]>>;
 
 /// An [`Unsent`] thread on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -149,18 +184,18 @@ impl UnsentRow {
         }
     }
 
-    fn unsent(self) -> Unsent {
+    fn unsent(self, bytes: &ImageBytes) -> Unsent {
         let thread = |(host, message)| ThreadId { host, message };
         Unsent {
             at: self.at,
-            draft: self.draft.draft(),
+            draft: self.draft.draft(bytes),
             carried: self.carried,
             origin: self.origin.map(thread),
             under: self.under.map(thread),
             state: self
                 .sending
                 .map_or(UnsentState::Writing, UnsentState::Sending),
-            reply: self.reply.draft(),
+            reply: self.reply.draft(bytes),
         }
     }
 }
@@ -392,7 +427,7 @@ mod legacy {
             at,
             draft: Draft {
                 text,
-                pasted: Vec::new(),
+                ..Draft::default()
             },
             carried: String::new(),
             origin,
@@ -517,7 +552,7 @@ mod legacy {
                     thread.address().to_string(),
                     Draft {
                         text,
-                        pasted: Vec::new(),
+                        ..Draft::default()
                     },
                 ));
             }
@@ -595,7 +630,8 @@ enum Write {
     Outbox(Host, Kept),
     /// A thread's draft, by its address, as it stands; an empty one goes.
     /// A thread's draft by its address; none once it is empty.
-    Draft(String, Option<DraftRow>),
+    /// Its images go with it, their bytes kept once.
+    Draft(String, Option<DraftRow>, Vec<DraftImage>),
     /// An unsent thread as it stands; `None` once it is gone.
     Unsent(UnsentId, Option<Unsent>),
     /// The runtimes a host said it offers.
@@ -699,9 +735,11 @@ impl Cache {
             open_or_rebuild(&mut write, CURSOR);
             write.open_table(OUTBOX);
             write.open_table(DRAFTS);
+            write.open_table(DRAFT_IMAGES);
             write.open_table(UNSENT);
             open_or_rebuild(&mut write, RUNTIMES);
             converted.write(&mut write);
+            drop_unnamed_images(&mut write);
             write.commit();
         });
         let (sender, receiver) = mpsc::channel();
@@ -718,6 +756,11 @@ impl Cache {
 
     pub fn load(&self) -> Loaded {
         let read = self.db.read();
+        let bytes: ImageBytes = read
+            .open_table(DRAFT_IMAGES)
+            .iter()
+            .map(|(key, data)| (key.value(), data.value().into()))
+            .collect();
         let mut drafts = Vec::new();
         let mut local_drafts = Vec::new();
         for (key, row) in read.open_table(DRAFTS).iter() {
@@ -726,9 +769,9 @@ impl Cache {
                 continue;
             };
             if let Some(thread) = ThreadId::from_address(&address) {
-                drafts.push((thread, row.draft()));
+                drafts.push((thread, row.draft(&bytes)));
             } else if let Some(local) = LocalThreadId::from_address(&address) {
-                local_drafts.push((local, row.local_draft()));
+                local_drafts.push((local, row.local_draft(&bytes)));
             }
         }
         Loaded {
@@ -750,7 +793,10 @@ impl Cache {
             unsent: read
                 .open_table(UNSENT)
                 .iter()
-                .map(|(id, row)| (UnsentId(id.value()), row.value().into_owned().unsent()))
+                .map(|(id, row)| {
+                    let unsent = row.value().into_owned().unsent(&bytes);
+                    (UnsentId(id.value()), unsent)
+                })
                 .collect(),
             runtimes: read
                 .open_table(RUNTIMES)
@@ -810,13 +856,14 @@ impl Cache {
     /// it.
     pub fn write_draft(&self, thread: &rho_dealer::Address, draft: Draft) {
         let row = (!draft.is_empty()).then(|| DraftRow::of(&draft));
-        self.send(Write::Draft(thread.to_string(), row));
+        self.send(Write::Draft(thread.to_string(), row, draft.images));
     }
 
     /// A `🔒` local thread's draft, with the entry it edits.
     pub fn write_local_draft(&self, thread: LocalThreadId, draft: &LocalDraft) {
         let row = (!draft.is_empty()).then(|| DraftRow::of_local(draft));
-        self.send(Write::Draft(thread.address().to_string(), row));
+        let images = draft.draft.images.clone();
+        self.send(Write::Draft(thread.address().to_string(), row, images));
     }
 
     /// An unsent thread as it stands; `None` once it is sent or gone.
@@ -1010,7 +1057,8 @@ fn apply(
         Write::Outbox(host, Kept::Gone(id)) => {
             transaction.open_table(OUTBOX).remove((host, id));
         }
-        Write::Draft(thread, row) => {
+        Write::Draft(thread, row, images) => {
+            keep_images(transaction, &images);
             let mut drafts = transaction.open_table(DRAFTS);
             match row {
                 None => drafts.remove(thread.as_str()),
@@ -1018,6 +1066,8 @@ fn apply(
             };
         }
         Write::Unsent(id, Some(unsent)) => {
+            keep_images(transaction, &unsent.draft.images);
+            keep_images(transaction, &unsent.reply.images);
             transaction
                 .open_table(UNSENT)
                 .insert(id.0, SenValue::Owned(UnsentRow::of(&unsent)));
@@ -1031,6 +1081,43 @@ fn apply(
                 .insert(host, SenValue::Owned(runtimes));
         }
         Write::Flush(done) => flushed.push(done),
+    }
+}
+
+/// Writes the bytes of each of `images` [`DRAFT_IMAGES`] does not hold
+/// yet: the same image is written once, however often its draft is.
+fn keep_images(transaction: &mut rho_db::WriteTxn, images: &[DraftImage]) {
+    let mut table = transaction.open_table(DRAFT_IMAGES);
+    for image in images {
+        if table.get(image.key()).is_none() {
+            table.insert(image.key(), &**image.data());
+        }
+    }
+}
+
+/// Lets go of the images in [`DRAFT_IMAGES`] that no draft names any
+/// longer, sent or let go: a draft's words are written on every letter,
+/// so its images are not taken out with each write but here, as the copy
+/// opens.
+fn drop_unnamed_images(write: &mut rho_db::WriteTxn) {
+    let mut named = HashSet::new();
+    for (_, row) in write.open_table(DRAFTS).iter() {
+        let row = row.value().into_owned();
+        named.extend(row.images.iter().map(|image| image.key));
+    }
+    for (_, row) in write.open_table(UNSENT).iter() {
+        let row = row.value().into_owned();
+        let refs = row.draft.images.iter().chain(&row.reply.images);
+        named.extend(refs.map(|image| image.key));
+    }
+    let mut images = write.open_table(DRAFT_IMAGES);
+    let unnamed: Vec<ImageKey> = images
+        .iter()
+        .map(|(key, _)| key.value())
+        .filter(|key| !named.contains(key))
+        .collect();
+    for key in unnamed {
+        images.remove(key);
     }
 }
 
@@ -1295,11 +1382,12 @@ mod tests {
         let mut bytes = senax_encoder::encode(&old).unwrap();
         let read: super::DraftRow = senax_encoder::decode(&mut bytes).unwrap();
         assert_eq!(
-            read.local_draft(),
+            read.local_draft(&ImageBytes::new()),
             LocalDraft {
                 draft: Draft {
                     text: "half".into(),
                     pasted: vec![0..2],
+                    images: Vec::new(),
                 },
                 editing: None,
             }
@@ -1700,7 +1788,7 @@ mod tests {
                 thread(6),
                 Draft {
                     text: "under six".into(),
-                    pasted: Vec::new()
+                    ..Draft::default()
                 }
             )]
         );
@@ -1841,6 +1929,7 @@ mod tests {
         let draft = |words: &str, pasted: Vec<std::ops::Range<usize>>| Draft {
             text: words.into(),
             pasted,
+            images: Vec::new(),
         };
         cache.write_draft(
             &thread(1).address(),
@@ -1919,6 +2008,77 @@ mod tests {
         // nothing is dropped.
         let _cache = Cache::open_on(db.clone()).unwrap();
         assert_eq!(ids(&read_mail(&db, H2, ChatSeq(2))), [1]);
+    }
+
+    /// A draft's images come back with it, an image's bytes written once
+    /// however often its words are; once no draft or unsent thread names
+    /// an image, sent or let go, the copy lets its bytes go as it opens.
+    #[test]
+    fn a_drafts_images_are_kept_with_it_and_go_once_no_draft_names_them() {
+        let (_dir, db, cache) = open();
+        let thread = |message| ThreadId {
+            host: H1,
+            message: MessageId(ChatSeq(message)),
+        };
+        let image = |byte: u8| DraftImage::new("image/png".into(), vec![byte; 3].into());
+        let pictured = |text: &str, images: Vec<DraftImage>| Draft {
+            text: text.into(),
+            images,
+            ..Draft::default()
+        };
+        // Written on every letter, the same image is kept once.
+        for text in ["l", "lo", "loo", "look"] {
+            cache.write_draft(
+                &thread(1).address(),
+                pictured(text, vec![image(1), image(2)]),
+            );
+        }
+        let kept = pictured("look", vec![image(1), image(2)]);
+        // An image alone is a draft; the same bytes in two drafts are one.
+        let alone = pictured("", vec![image(3), image(1)]);
+        cache.write_draft(&thread(2).address(), alone.clone());
+        // Sent: no draft names its image.
+        cache.write_draft(&thread(3).address(), pictured("gone", vec![image(4)]));
+        cache.write_draft(&thread(3).address(), Draft::default());
+        // An unsent thread's images, written and written after it was
+        // sent, are kept; one let go names none.
+        let mut unsent = Unsent {
+            state: UnsentState::Sending(H2),
+            reply: pictured("and", vec![image(7)]),
+            ..Unsent::new(String::new(), None, None)
+        };
+        unsent.draft.images = vec![image(5)];
+        cache.write_unsent(UnsentId(1), Some(unsent.clone()));
+        let mut gone = Unsent::new(String::new(), None, None);
+        gone.draft.images = vec![image(6)];
+        cache.write_unsent(UnsentId(2), Some(gone));
+        cache.write_unsent(UnsentId(2), None);
+        cache.flush();
+        let held = |db: &rho_db::RhoDb| -> Vec<u8> {
+            let read = db.read();
+            let table = read.open_table(DRAFT_IMAGES);
+            let mut first: Vec<u8> = table.iter().map(|(_, data)| data.value()[0]).collect();
+            first.sort();
+            first
+        };
+        assert_eq!(held(&db), [1, 2, 3, 4, 5, 6, 7], "each once");
+
+        let mut loaded = cache.load();
+        loaded.drafts.sort_by_key(|(thread, _)| *thread);
+        assert_eq!(
+            loaded.drafts,
+            [(thread(1), kept.clone()), (thread(2), alone.clone())]
+        );
+        assert_eq!(loaded.drafts[0].1.images[1].data()[..], [2, 2, 2]);
+        assert_eq!(loaded.unsent, [(UnsentId(1), unsent.clone())]);
+        drop(cache);
+
+        let cache = Cache::open_on(db.clone()).unwrap();
+        assert_eq!(held(&db), [1, 2, 3, 5, 7], "what no draft names goes");
+        let mut loaded = cache.load();
+        loaded.drafts.sort_by_key(|(thread, _)| *thread);
+        assert_eq!(loaded.drafts, [(thread(1), kept), (thread(2), alone)]);
+        assert_eq!(loaded.unsent, [(UnsentId(1), unsent)]);
     }
 
     /// The mail the copy kept, read back without the log, is the forest

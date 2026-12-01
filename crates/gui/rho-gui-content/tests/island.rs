@@ -288,7 +288,7 @@ struct GenerousShell {
 }
 
 impl ShellProvider for GenerousShell {
-    fn request_clipboard_text(&self) -> Result<ClipboardRequest, ClipboardError> {
+    fn request_clipboard(&self) -> Result<ClipboardRequest, ClipboardError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(ClipboardRequest::next())
     }

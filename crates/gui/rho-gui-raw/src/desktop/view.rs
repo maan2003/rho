@@ -229,8 +229,8 @@ impl View {
                     return;
                 }
                 live.paste = None;
-                if let Some(text) = paste.text.clone().filter(|text| !text.is_empty()) {
-                    live.type_text(text);
+                if let Some(text) = paste.text().filter(|text| !text.is_empty()) {
+                    live.type_text(text.to_owned());
                 }
             }
             UiEvent::KeyUp(key) => {

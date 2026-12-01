@@ -154,11 +154,11 @@ impl Widget for Grid {
                 }
                 live.paste = None;
                 // The shell could not read the clipboard's text
-                let Some(text) = &paste.text else {
+                let Some(text) = paste.text() else {
                     return;
                 };
                 live.viewport.show_live();
-                live.send(TermClientFrame::Paste(text.clone()));
+                live.send(TermClientFrame::Paste(text.to_owned()));
                 crate::place::repaint(self.generation);
             }
             UiEvent::Wheel(wheel) => self.wheel(wheel),

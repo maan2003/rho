@@ -414,7 +414,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 {
                     input.paste_request = None;
                 }
-                if let Some(text) = paste.text {
+                if let Some(blitz_traits::events::Pasted::Text(text)) = paste.content {
                     super::ime::handle_ime_event(
                         &mut doc,
                         blitz_traits::events::BlitzImeEvent::Commit(text),

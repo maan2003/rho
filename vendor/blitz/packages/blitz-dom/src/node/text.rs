@@ -307,7 +307,7 @@ impl TextInputData {
                         driver.delete_selection()
                     }
                     "v" => {
-                        self.paste_request = shell_provider.request_clipboard_text().ok();
+                        self.paste_request = shell_provider.request_clipboard().ok();
                         return None;
                     }
                     _ => unreachable!(),

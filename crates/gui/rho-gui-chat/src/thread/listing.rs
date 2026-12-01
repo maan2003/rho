@@ -308,6 +308,7 @@ mod tests {
             version: 0,
             rows: text_rows(text),
             images: Vec::new(),
+            pasted: Vec::new(),
             standing: Standing::Logged,
             flash: None,
             tangent: None,
