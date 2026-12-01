@@ -21,8 +21,12 @@ pub use state::{Gate, GitAccess, TokenProvider};
 pub fn router(token_provider: TokenProvider, gate: Gate, github_api_url: Url) -> Router {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let state = Arc::new(AppState {
+        // No overall deadline: a clone or push may stream for long. A
+        // GitHub that stops answering fails instead of holding the agent.
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(std::time::Duration::from_secs(120))
             .build()
             .expect("static Octo HTTP client configuration is valid"),
         token_provider,

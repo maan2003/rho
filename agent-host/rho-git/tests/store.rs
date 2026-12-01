@@ -68,6 +68,73 @@ async fn ensure_refetches_after_the_debounce_only() {
     );
 }
 
+/// A remote that cannot be reached leaves a mirror that has the repository
+/// served as last fetched, and the next request tries the remote again.
+#[tokio::test]
+async fn an_unreachable_remote_serves_the_mirror_as_it_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let (source, remote) = setup_remote(temp.path());
+    let url = remote.to_str().unwrap();
+    let store = store(&temp.path().join("stores"), Duration::ZERO);
+    let mirror = store.ensure(url).await.unwrap();
+    let first = git(&mirror, &["rev-parse", "refs/heads/main"]);
+    let away = temp.path().join("away.git");
+    std::fs::rename(&remote, &away).unwrap();
+    assert_eq!(store.ensure(url).await.unwrap(), mirror);
+    assert_eq!(git(&mirror, &["rev-parse", "refs/heads/main"]), first);
+    std::fs::rename(&away, &remote).unwrap();
+    let second = push_commit(&source, "two\n");
+    store.ensure(url).await.unwrap();
+    assert_eq!(
+        git(&mirror, &["rev-parse", "refs/heads/main"]).trim(),
+        second,
+        "back online, it fetches"
+    );
+}
+
+/// Past 32 packs the mirror's packs are made one, and an object no ref
+/// reaches any more, which a clone may borrow, stays.
+#[tokio::test]
+async fn many_fetches_are_repacked_without_pruning() {
+    let temp = tempfile::tempdir().unwrap();
+    let (source, remote) = setup_remote(temp.path());
+    let url = remote.to_str().unwrap();
+    let store = store(&temp.path().join("stores"), Duration::ZERO);
+    let mirror = store.ensure(url).await.unwrap();
+    // A branch that is fetched, then deleted upstream.
+    git(&source, &["checkout", "-q", "-b", "gone"]);
+    let orphan = push_commit(&source, "orphan\n");
+    git(&source, &["push", "-q", "origin", "gone"]);
+    store.ensure(url).await.unwrap();
+    git(&source, &["checkout", "-q", "main"]);
+    git(&source, &["push", "-q", "origin", "--delete", "gone"]);
+    let packs = || {
+        std::fs::read_dir(mirror.join("objects/pack"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "pack")
+            })
+            .count()
+    };
+    let mut most = 0;
+    for round in 0..40 {
+        push_commit(&source, &format!("{round}\n"));
+        store.ensure(url).await.unwrap();
+        most = most.max(packs());
+    }
+    assert!(most <= 33, "{most} packs");
+    assert!(packs() < 33, "{} packs", packs());
+    assert_eq!(
+        git(&mirror, &["cat-file", "-t", orphan.trim()]).trim(),
+        "commit"
+    );
+}
+
 #[tokio::test]
 async fn a_failed_init_leaves_no_store_behind() {
     let temp = tempfile::tempdir().unwrap();

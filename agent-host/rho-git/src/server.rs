@@ -18,7 +18,11 @@
 //!
 //! **The mirror never prunes objects.** Clones borrow them through
 //! alternates, so a pruned object would corrupt every clone. Ref pruning is
-//! fine; object bytes stay.
+//! fine; object bytes stay. Its packs are made one when they grow many,
+//! keeping what no ref reaches.
+//!
+//! A fetch that stalls or runs too long fails, and a mirror whose remote
+//! cannot be reached is served as last fetched.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -49,6 +53,15 @@ impl Default for Refresh {
         }
     }
 }
+
+/// How long a fetch may go without receiving a byte.
+const STALL: Duration = Duration::from_secs(120);
+/// How long a fetch may take at all, however it streams.
+const FETCH_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long asking the remote for its default branch may take.
+const LIST_LIMIT: Duration = Duration::from_secs(60);
+/// How many packs a mirror keeps before they are made one.
+const MAX_PACKS: usize = 32;
 
 /// Owns a store root: serializes work per mirror and remembers when each
 /// was last fetched.
@@ -124,8 +137,15 @@ impl MirrorStore {
         let store = self.store_dir(url);
         if store.join("url").is_file() {
             if last.is_none_or(|at| at.elapsed() >= self.refresh.debounce) {
-                self.fetch_mirror(&store.join("git")).await?;
-                *last = Some(Instant::now());
+                match self.fetch_mirror(&store.join("git")).await {
+                    Ok(()) => *last = Some(Instant::now()),
+                    // Offline, or the remote is down: the mirror has what
+                    // it had, which is what a clone gets. The next request
+                    // tries the remote again.
+                    Err(error) => eprintln!(
+                        "rho-git: serving {url} as last fetched; fetching failed: {error:#}"
+                    ),
+                }
             }
         } else {
             self.init(url, &store).await?;
@@ -199,15 +219,30 @@ impl MirrorStore {
     /// The network half: branches, tags, the remote's default branch, then
     /// packed refs so listing them never reads an object.
     async fn fetch_mirror(&self, mirror: &Path) -> anyhow::Result<()> {
-        self.git(
+        // Each fetch keeps its pack whole, however small, so what the
+        // mirror holds is counted in packs, which `repack` bounds.
+        self.network(
             mirror,
-            ["fetch", "--quiet", "--prune", "--no-tags", "origin"],
+            FETCH_LIMIT,
+            [
+                "-c",
+                "fetch.unpackLimit=1",
+                "fetch",
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "origin",
+            ],
         )
         .await?;
         // HEAD follows the remote's default branch, which is what clones
         // check out. Best effort: an empty remote has none.
         if let Ok(listing) = self
-            .git_output(mirror, ["ls-remote", "--symref", "origin", "HEAD"])
+            .network(
+                mirror,
+                LIST_LIMIT,
+                ["ls-remote", "--symref", "origin", "HEAD"],
+            )
             .await
         {
             let head = listing.lines().find_map(|line| {
@@ -219,7 +254,57 @@ impl MirrorStore {
                 self.git(mirror, ["symbolic-ref", "HEAD", &target]).await?;
             }
         }
-        self.git(mirror, ["pack-refs", "--all"]).await
+        self.git(mirror, ["pack-refs", "--all"]).await?;
+        self.repack(mirror).await
+    }
+
+    /// Every fetch leaves a pack, and the mirror never collects garbage, so
+    /// past [`MAX_PACKS`] its packs are made one again. Nothing is pruned:
+    /// objects no ref reaches stay, for the clones that borrow them.
+    async fn repack(&self, mirror: &Path) -> anyhow::Result<()> {
+        let packs = match std::fs::read_dir(mirror.join("objects/pack")) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+                .count(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
+        };
+        if packs <= MAX_PACKS {
+            return Ok(());
+        }
+        self.git(
+            mirror,
+            ["repack", "-a", "-d", "--keep-unreachable", "--quiet"],
+        )
+        .await
+    }
+
+    /// A git command that reaches the remote: one that stalls for
+    /// [`STALL`] or runs past `limit` fails, rather than holding every
+    /// clone of the repository behind it.
+    async fn network<const N: usize>(
+        &self,
+        mirror: &Path,
+        limit: Duration,
+        args: [&str; N],
+    ) -> anyhow::Result<String> {
+        let stall = STALL.as_secs().to_string();
+        let mut command = self.command(mirror);
+        command
+            .args(["-c", "http.lowSpeedLimit=1", "-c"])
+            .arg(format!("http.lowSpeedTime={stall}"))
+            .args(args);
+        tokio::time::timeout(limit, self.output(command, mirror, &args))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "git {} in {} took longer than {}s",
+                    args.join(" "),
+                    mirror.display(),
+                    limit.as_secs()
+                )
+            })?
     }
 
     async fn git<const N: usize>(&self, mirror: &Path, args: [&str; N]) -> anyhow::Result<()> {
@@ -231,6 +316,13 @@ impl MirrorStore {
         mirror: &Path,
         args: [&str; N],
     ) -> anyhow::Result<String> {
+        let mut command = self.command(mirror);
+        command.args(args);
+        self.output(command, mirror, &args).await
+    }
+
+    /// Git on `mirror`, in the keeper's environment.
+    fn command(&self, mirror: &Path) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.git);
         if !self.environment.is_empty() {
             command.env_clear();
@@ -239,9 +331,18 @@ impl MirrorStore {
         command
             .arg("--git-dir")
             .arg(mirror)
-            .args(args)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        command
+    }
+
+    /// Runs `command`, git `args` on `mirror`, for its output.
+    async fn output(
+        &self,
+        mut command: tokio::process::Command,
+        mirror: &Path,
+        args: &[&str],
+    ) -> anyhow::Result<String> {
         let output = command
             .output()
             .await
