@@ -55,6 +55,7 @@ fn keeps() -> u32 {
 
 /// Claims what [`Claims`] holds; each place is its own card.
 struct StandIn {
+    frame: Frame,
     claims: Signal<Vec<Claim>>,
     drafts: Signal<Vec<(Address, String)>>,
     /// Whether it is still reading what it claims from.
@@ -100,6 +101,22 @@ impl System for StandIn {
 
     fn is_pane(&self, address: &Address) -> bool {
         address.rest().ends_with("/pane")
+    }
+
+    /// A card `needs/<key>` has no screen of its own, as a host's that
+    /// needs the user: opening it only says so. One `for/<key>` opens the
+    /// card `key` in its stead, as a model's cause opens the thread it
+    /// holds up.
+    fn visit(&self, address: &Address) -> bool {
+        if let Some(needs) = address.rest().strip_prefix("needs/") {
+            self.frame.echo(format!("{needs}: dialing again"));
+            return true;
+        }
+        if let Some(held) = address.rest().strip_prefix("for/") {
+            self.frame.open(stand_in(held));
+            return true;
+        }
+        false
     }
 }
 
@@ -173,13 +190,14 @@ fn window() -> Element {
             db,
             runtime: tokio::runtime::Handle::current(),
             systems: vec![
-                |_| {
+                |frame| {
                     let (claims, drafts) = (Signal::new(Vec::new()), Signal::new(Vec::new()));
                     provide_context(Claims(claims, drafts));
                     provide_context(Stuck(Signal::new(false)));
                     let reading = Signal::new(false);
                     provide_context(Reading(reading));
                     Rc::new(StandIn {
+                        frame,
                         claims,
                         drafts,
                         reading,
@@ -496,6 +514,88 @@ fn space_j_skips_the_card_in_view_and_space_u_takes_it_back() {
     window.until("the new message", |hand| {
         hand.skipped.is_empty() && cards(hand).contains(&"ask")
     });
+}
+
+/// A card with no screen of its own, as a host's that needs the user,
+/// above a thread: `space-j` deals it, which only says so, and the next
+/// `space-j` skips it and opens the thread below, as it would a thread.
+#[test]
+fn space_j_passes_over_a_card_with_no_screen() {
+    let mut window = Window::open();
+    window.claim(vec![
+        waits("needs/lab", 3.0, 1, 10),
+        waits("ask", 1.0, 2, 10),
+    ]);
+    window.until("both cards", |hand| cards(hand) == ["needs/lab", "ask"]);
+
+    window.deal_next();
+    assert_eq!(window.in_view(), Some(Address::new(DESK, "")), "no screen");
+    assert_eq!(window.echoed().as_deref(), Some("lab: dialing again"));
+    window.deal_next();
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "the card below opens"
+    );
+    assert!(
+        near(window.skip_left("needs/lab"), 5),
+        "the host card is skipped"
+    );
+    assert_eq!(window.skip_left("ask"), None);
+    window.until("the skip", |hand| skipped(hand) == ["needs/lab"]);
+
+    // Once the user moves on, it is no longer what is in view.
+    window.undo();
+    window.until("the card back", |hand| cards(hand) == ["needs/lab", "ask"]);
+    window.act(|frame| frame.open(stand_in("ask")));
+    window.act(|frame| frame.open(Address::new(DESK, "")));
+    window.deal_next();
+    assert_eq!(
+        window.skip_left("needs/lab"),
+        None,
+        "dealt again, not skipped"
+    );
+}
+
+/// A card that opens another screen in its stead, as a model's cause
+/// opens the thread it holds up, is what `space-j` passes over there, and
+/// what `space s` snoozes, not the thread in view, and the next card
+/// opens.
+#[test]
+fn a_card_that_opens_another_is_the_one_passed_over_and_snoozed() {
+    use crate::spell::SNOOZE_THREAD;
+    let mut window = Window::open();
+    window.claim(vec![
+        waits("for/held", 3.0, 1, 10),
+        waits("ask", 1.0, 2, 10),
+    ]);
+    window.until("both cards", |hand| cards(hand) == ["for/held", "ask"]);
+
+    window.deal_next();
+    assert_eq!(window.in_view(), Some(stand_in("held")), "its thread opens");
+    window.deal_next();
+    assert_eq!(window.in_view(), Some(stand_in("ask")), "the next card");
+    assert!(
+        near(window.skip_left("for/held"), 5),
+        "the cause is skipped"
+    );
+
+    window.undo();
+    window.until("the cause back", |hand| hand.cards.len() == 2);
+    window.act(|frame| frame.open(Address::new(DESK, "")));
+    window.deal_next();
+    assert_eq!(window.in_view(), Some(stand_in("held")));
+    window.run(SNOOZE_THREAD.name, Some("1h"));
+    assert!(window.facts("for/held", |facts| facts.snooze().is_some()));
+    assert!(
+        window.facts("held", |facts| facts.0.is_empty()),
+        "the thread is neither snoozed nor reminded of"
+    );
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "the next card opens"
+    );
 }
 
 /// A thread the user wrote in within the hour, that has a new answer,

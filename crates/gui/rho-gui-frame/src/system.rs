@@ -80,7 +80,9 @@ pub trait System: 'static {
 
     /// Opening `address` does something other than show a screen, such as
     /// a bookmark opening its page: the system does it and says `true`,
-    /// and `address` never enters the places the user has been.
+    /// and `address` never enters the places the user has been. A card
+    /// visited so is the card in view until the places move
+    /// ([`Frame::visited`]): a pull passes over it.
     fn visit(&self, _address: &Address) -> bool {
         false
     }

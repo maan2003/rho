@@ -393,14 +393,27 @@ impl Desk {
     }
 
     /// The card the screen in view is: a thread, a `🔒` one too, or the notice
-    /// at a chart's point. A verdict on it puts the screen away.
+    /// at a chart's point; or the screenless card dealt last, while the
+    /// user stays ([`Self::visited`]). A verdict on it puts the screen
+    /// away.
     fn own_card(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Notice => self.frame.point(),
             // A pane is its thread's: put away, the thread is.
-            CardHere::Itself | CardHere::Attached => self.frame.here(),
-            CardHere::None => None,
+            CardHere::Itself | CardHere::Attached => self.visited().or_else(|| self.frame.here()),
+            CardHere::None => self.visited(),
         }
+    }
+
+    /// The card with no screen of its own that was dealt last, such as a
+    /// host that needs the user or a model's cause, while the user has not
+    /// moved since ([`Frame::visited`]): what was dealt is in view, though
+    /// the screen is another's, so a pull passes over it and `space s`
+    /// snoozes it.
+    fn visited(&self) -> Option<Address> {
+        self.frame
+            .visited()
+            .filter(|address| self.waiting(address).is_some())
     }
 
     /// The card the reader is on: the screen in view's own, or the thread
@@ -755,7 +768,9 @@ impl Desk {
     /// not (a quiet one deals when the snooze ends), or the notice at the
     /// chart's point while it is a card.
     fn snoozable(&self) -> Option<Address> {
-        self.thread_here().or_else(|| self.notice_here())
+        self.visited()
+            .or_else(|| self.thread_here())
+            .or_else(|| self.notice_here())
     }
 
     /// What `unsnooze thread` wakes: the thread in view, or the notice at

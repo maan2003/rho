@@ -181,7 +181,10 @@ pub struct Frame {
     readies: CopyValue<u64>,
     /// When a key last came: the screen ahead waits for a rest from them.
     keyed: CopyValue<Option<tokio::time::Instant>>,
-    /// The place in view, and since when it has been.
+    /// The place in view, and since when it has been; or the card a
+    /// visit answered for ([`System::visit`]), which has no screen of its
+    /// own, from when it was dealt until the places next move
+    /// ([`Frame::visited`]).
     shown: CopyValue<Option<(Address, tokio::time::Instant)>>,
     /// The user's own facts and marks, synced sealed between devices.
     attention: Signal<Attention>,
@@ -550,9 +553,36 @@ impl Frame {
             .system_of(&address)
             .is_some_and(|system| system.visit(&address))
         {
+            // Its system answered it where the user is, or opened another
+            // place for it: it is the card in view all the same, until the
+            // places move again.
+            let mut shown = self.shown;
+            shown.set(Some((address, tokio::time::Instant::now())));
             return;
         }
         self.bring(address);
+    }
+
+    /// The card with no screen of its own that the last visit answered
+    /// ([`System::visit`]), such as a host that needs the user, while the
+    /// places have not moved since: it is the card in view, which a pull
+    /// passes over and a verdict lands on, though the screen in view is
+    /// another's.
+    pub fn visited(&self) -> Option<Address> {
+        if self.acting.peek().is_some() {
+            return None;
+        }
+        let in_view = self
+            .recent
+            .peek()
+            .first()
+            .map(|place| place.in_view().clone());
+        self.shown
+            .peek()
+            .as_ref()
+            .map(|(address, _)| address)
+            .filter(|shown| Some(*shown) != in_view.as_ref())
+            .cloned()
     }
 
     fn bring(&self, address: Address) {
@@ -754,7 +784,8 @@ impl Frame {
             .map_or(std::time::Duration::ZERO, |(_, since)| since.elapsed())
     }
 
-    /// Notes when the place in view came into view, as the places move.
+    /// Notes when the place in view came into view, as the places move;
+    /// a card visited before is no longer in view.
     fn note_shown(&self) {
         let here = self
             .recent
