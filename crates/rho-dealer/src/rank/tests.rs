@@ -24,6 +24,8 @@ enum Said {
 /// One thing a stand-in source holds.
 struct Thread {
     posts: Vec<Post>,
+    /// The user's draft in it holds words.
+    drafted: bool,
 }
 
 struct Post {
@@ -87,8 +89,13 @@ impl World {
 
     fn agent(&mut self, name: &str) -> Address {
         let address = Address::new("thread", format!("0/{}", self.things.len() + 1));
-        self.things
-            .insert(address.clone(), Thread { posts: Vec::new() });
+        self.things.insert(
+            address.clone(),
+            Thread {
+                posts: Vec::new(),
+                drafted: false,
+            },
+        );
         self.names.insert(address.clone(), name.into());
         address
     }
@@ -96,7 +103,7 @@ impl World {
     fn post_in(&mut self, address: &Address, from_user: bool, ask: Option<bool>) {
         self.seq += 1;
         let at = self.at();
-        let Some(Thread { posts, .. }) = self.things.get_mut(address) else {
+        let Some(Thread { posts, drafted }) = self.things.get_mut(address) else {
             panic!("not a thread")
         };
         posts.push(Post {
@@ -105,6 +112,15 @@ impl World {
             from_user,
             ask,
         });
+        // What the user sends is their draft, which empties.
+        if from_user {
+            *drafted = false;
+        }
+    }
+
+    /// The user's draft in `address` comes to hold words, or none.
+    fn drafts(&mut self, address: &Address, words: bool) {
+        self.things.get_mut(address).expect("a thread").drafted = words;
     }
 
     fn finishes(&mut self, address: &Address) {
@@ -233,7 +249,7 @@ impl World {
     /// these cases.
     fn claims(&self) -> Vec<Arc<Claim>> {
         let mut claims = Vec::new();
-        for (address, Thread { posts }) in &self.things {
+        for (address, Thread { posts, drafted }) in &self.things {
             let facts = self.marks.get(address).facts();
             // Done, or the user's own words, see through to there.
             let seen = facts.seen_topic().unwrap_or(0).max(
@@ -293,6 +309,7 @@ impl World {
                 .filter(|post| post.from_user)
                 .map(|post| post.at)
                 .max();
+            claim.drafted = *drafted;
             claims.push(Arc::new(claim));
         }
         // A note the user snoozed is a `🔒` local thread's reminder: a
@@ -481,6 +498,72 @@ fn a1_waits_rise_with_age_and_equal_ones_deal_by_address() {
         w.hand(),
         "b · waits · 2.5h\na · waits · 2.5h\nc · waits · 30m"
     );
+}
+
+/// A waiting thread the user began an answer to deals ahead of every
+/// waiting card they have not touched, though those waited longer, and
+/// behind a live one. Sent or emptied, the draft leaves it to its wait.
+#[test]
+fn a18_a_drafted_thread_deals_ahead_of_untouched_waits() {
+    let mut w = world();
+    let old = w.agent("old");
+    w.asks(&old);
+    w.pass(hours(3));
+    let flaky = w.agent("flaky");
+    w.asks(&flaky);
+    w.pass(mins(10));
+    assert_eq!(w.hand(), "old · waits · 3.2h\nflaky · waits · 10m");
+    w.drafts(&flaky, true);
+    assert_eq!(
+        w.hand(),
+        "flaky · waits · 10m\nold · waits · 3.2h",
+        "the drafted card deals first, though it waited least"
+    );
+    assert!(w.deal().cards[0].drafted);
+    // No bonus: drafted is a place in the deal, as live is.
+    assert!(close(w.priority(&flaky).unwrap(), 1.0 + 0.5 * 10.0 / 60.0));
+    // Two drafted cards deal by their wait between them.
+    w.drafts(&old, true);
+    assert_eq!(w.hand(), "old · waits · 3.2h\nflaky · waits · 10m");
+    w.drafts(&old, false);
+    // A live card still deals first.
+    let live = w.agent("live");
+    w.writes_to(&live);
+    w.pass(mins(1));
+    w.asks(&live);
+    assert_eq!(
+        w.hand(),
+        "live · waits · now\nflaky · waits · 11m\nold · waits · 3.2h"
+    );
+    w.drafts(&flaky, false);
+    assert_eq!(
+        w.hand(),
+        "live · waits · now\nold · waits · 3.2h\nflaky · waits · 11m"
+    );
+}
+
+/// A drafted card is skipped like any other: `space-j` holds it out for
+/// a while (S1), so two cards no longer deal each other back and forth.
+#[test]
+fn a18_a_drafted_card_is_skipped_like_any() {
+    let mut w = world();
+    let flaky = w.agent("flaky");
+    w.asks(&flaky);
+    let retry = w.agent("retry");
+    w.asks(&retry);
+    w.drafts(&flaky, true);
+    assert_eq!(w.top().as_deref(), Some("flaky"));
+    w.skip(&flaky, Dwell::Read);
+    let hand = w.deal();
+    assert_eq!(
+        hand.cards.iter().map(Card::address).collect::<Vec<_>>(),
+        [&retry]
+    );
+    assert_eq!(hand.skipped, [flaky.clone()]);
+    w.skip(&retry, Dwell::Read);
+    assert_eq!(w.hand(), "", "neither deals the other back");
+    w.pass(mins(20));
+    assert_eq!(w.top().as_deref(), Some("flaky"), "back, drafted, first");
 }
 
 // Snoozes
@@ -966,6 +1049,9 @@ enum Step {
     Asks(usize),
     Works(usize),
     WritesTo(usize),
+    /// The user's draft in this agent's thread comes to hold words, or
+    /// none.
+    Drafts(usize, bool),
     Snooze(usize, i64),
     Done(usize),
     Mute(usize),
@@ -987,6 +1073,7 @@ fn step() -> impl proptest::strategy::Strategy<Value = Step> {
         (0usize..3).prop_map(Step::Asks),
         (0usize..3).prop_map(Step::Works),
         (0usize..3).prop_map(Step::WritesTo),
+        ((0usize..3), any::<bool>()).prop_map(|(node, words)| Step::Drafts(node, words)),
         ((0usize..3), (1i64..600)).prop_map(|(node, mins)| Step::Snooze(node, mins)),
         (0usize..3).prop_map(Step::Done),
         (0usize..3).prop_map(Step::Mute),
@@ -1006,6 +1093,7 @@ impl World {
             Step::Asks(i) => self.asks(&agents[i]),
             Step::Works(i) => self.works(&agents[i]),
             Step::WritesTo(i) => self.writes_to(&agents[i]),
+            Step::Drafts(i, words) => self.drafts(&agents[i], words),
             Step::Snooze(i, minutes) => self.snooze(&agents[i], mins(minutes)),
             Step::Done(i) => self.done(&agents[i]),
             Step::Mute(i) => self.say(&agents[i], Said::Mute),
@@ -1174,13 +1262,18 @@ proptest::proptest! {
             // X1: one card per address.
             proptest::prop_assert_eq!(addresses(&hand).len(), hand.cards.len());
             // X6 and the deal order: every live card ahead of every card
-            // that is not, the newest first, and the rest highest
-            // priority first.
+            // that is not, the newest first, then every drafted card
+            // (A18), and the rest highest priority first.
             for pair in hand.cards.windows(2) {
                 proptest::prop_assert!(pair[0].live || !pair[1].live);
                 match (pair[0].live, pair[1].live) {
                     (true, true) => proptest::prop_assert!(pair[0].latest() >= pair[1].latest()),
-                    (false, false) => proptest::prop_assert!(pair[0].priority >= pair[1].priority),
+                    (false, false) => {
+                        proptest::prop_assert!(pair[0].drafted || !pair[1].drafted);
+                        if pair[0].drafted == pair[1].drafted {
+                            proptest::prop_assert!(pair[0].priority >= pair[1].priority);
+                        }
+                    }
                     _ => {}
                 }
             }

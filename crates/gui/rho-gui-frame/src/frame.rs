@@ -1090,15 +1090,6 @@ impl Frame {
         self.behaviour().point.and_then(|point| point())
     }
 
-    /// The words the user has half written at `address`, such as a
-    /// thread's draft, by the system that keeps them: a pull never skips a
-    /// thread whose draft holds any.
-    pub fn draft(&self, address: &Address) -> Option<String> {
-        self.system_of(address)?
-            .draft(address)
-            .filter(|draft| !draft.trim().is_empty())
-    }
-
     /// Keeps what the screen in view is writing, before a snooze, and says
     /// whether it holds anything to be reminded of ([`Behaviour::keep`]).
     pub fn keep(&self) -> bool {

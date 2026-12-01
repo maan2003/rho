@@ -282,13 +282,6 @@ impl System for Chat {
         }
     }
 
-    /// A thread's draft, as the mailbox keeps it for the editor: a host
-    /// thread's, an unsent one's or a `🔒` one's.
-    fn draft(&self, address: &Address) -> Option<String> {
-        let key = ThreadKey::from_address(address)?;
-        Some(thread::draft_of(&self.mailbox.peek(), key).text)
-    }
-
     fn streams(
         &self,
         host: HostId,
@@ -484,8 +477,35 @@ impl System for Chat {
         }
         let mut claims = mailbox.claims(marks);
         claims.extend(self.locals.claims(marks));
+        // A thread the user began an answer to deals ahead of those they
+        // did not touch, so they finish it (`rho-dealer` A18). Few threads
+        // hold a draft; the claims of the rest are handed out as they are.
+        let drafted: HashSet<Address> = mailbox
+            .drafts()
+            .map(|(thread, draft)| (thread.address(), draft))
+            .chain(
+                mailbox
+                    .local_drafts()
+                    .map(|(thread, draft)| (thread.address(), draft)),
+            )
+            .filter(|(_, draft)| holds_words(draft))
+            .map(|(address, _)| address)
+            .collect();
+        if !drafted.is_empty() {
+            for claim in &mut claims {
+                if drafted.contains(&claim.address) {
+                    Arc::make_mut(claim).drafted = true;
+                }
+            }
+        }
         Some(claims)
     }
+}
+
+/// Whether `draft` holds anything the user would send: words other than
+/// spaces, or an image.
+fn holds_words(draft: &rho_chat::draft::Draft) -> bool {
+    !draft.text.trim().is_empty() || !draft.images.is_empty()
 }
 
 /// `rename thread` on a host's thread or a `🔒` one, and `discard thread`

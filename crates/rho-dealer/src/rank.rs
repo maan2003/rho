@@ -70,6 +70,10 @@ pub struct Claim {
     /// the card is live. A snooze that ends speaks for the user as it
     /// does: they asked to be brought it then.
     pub spoke: Option<Timestamp>,
+    /// Whether the user began an answer to it that they have not sent:
+    /// its thread's draft holds words. A drafted card deals ahead of every
+    /// card the user has not touched, so they finish what they began.
+    pub drafted: bool,
 }
 
 impl Claim {
@@ -89,6 +93,7 @@ impl Claim {
             seen: Seen::Whole,
             latest,
             spoke: None,
+            drafted: false,
         }
     }
 }
@@ -111,6 +116,9 @@ pub struct Card {
     /// Live ([`curve::LIVE_WINDOW`]): it deals ahead of every card that is
     /// not, the newest first, and chimes as it comes.
     pub live: bool,
+    /// The user began an answer to it ([`Claim::drafted`]): it deals ahead
+    /// of every card that is neither live nor drafted (A18).
+    pub drafted: bool,
     /// When the newest of what it waits for came, counted from a snooze's
     /// end (Z2).
     latest: Timestamp,
@@ -130,6 +138,7 @@ impl PartialEq for Card {
             && self.ranked_at == other.ranked_at
             && self.priority == other.priority
             && self.live == other.live
+            && self.drafted == other.drafted
             && self.latest == other.latest
     }
 }
@@ -141,6 +150,7 @@ impl Card {
             named: claim.clone(),
             curve: claim.curve,
             latest: claim.latest,
+            drafted: claim.drafted,
             claim,
             ranked_at,
             priority,
@@ -686,6 +696,7 @@ impl Ranker {
             }
             let live = part.live_until(at);
             steps.extend(live);
+            let drafted = address_parts.iter().any(|part| part.claim.drafted);
             cards.push((
                 node,
                 Card {
@@ -695,13 +706,15 @@ impl Ranker {
                     ranked_at: at,
                     priority,
                     live: live.is_some(),
+                    drafted,
                     latest: part.latest,
                     order: 0,
                 },
             ));
         }
         // Live cards deal first, the newest first, so the card that just
-        // chimed is the one `space-j` deals (A7, N4). The rest deal highest
+        // chimed is the one `space-j` deals (A7, N4). Then the cards the user
+        // began an answer to, so they finish it (A18). The rest deal highest
         // priority first: waiting rises with age, so nothing starves (A1).
         // Each address makes one card, so no two cards tie.
         // The cards' keys are sorted apart from the cards, which then move
@@ -716,27 +729,36 @@ impl Ranker {
         let mut laid = vec![None; self.dealt.len()];
         let mut new = Vec::new();
         for (at, (node, card)) in cards.iter().enumerate() {
-            let key = (card.live.then_some(card.latest), card.priority, at);
+            let key = (
+                card.live.then_some(card.latest),
+                card.drafted,
+                card.priority,
+                at,
+            );
             match at_last[*node] {
                 usize::MAX => new.push(key),
                 last => laid[last] = Some(key),
             }
         }
-        let mut sorted: Vec<(Option<Timestamp>, f64, usize)> =
+        let mut sorted: Vec<(Option<Timestamp>, bool, f64, usize)> =
             laid.into_iter().flatten().chain(new).collect();
-        sorted.sort_by(|(a_live, a_priority, a), (b_live, b_priority, b)| {
-            match (a_live, b_live) {
-                (Some(a_latest), Some(b_latest)) => b_latest.cmp(a_latest),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => b_priority.total_cmp(a_priority),
-            }
-            .then_with(|| cards[*a].1.address().cmp(cards[*b].1.address()))
-        });
+        sorted.sort_by(
+            |(a_live, a_drafted, a_priority, a), (b_live, b_drafted, b_priority, b)| {
+                match (a_live, b_live) {
+                    (Some(a_latest), Some(b_latest)) => b_latest.cmp(a_latest),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => b_drafted
+                        .cmp(a_drafted)
+                        .then_with(|| b_priority.total_cmp(a_priority)),
+                }
+                .then_with(|| cards[*a].1.address().cmp(cards[*b].1.address()))
+            },
+        );
         let mut cards: Vec<Option<(usize, Card)>> = cards.into_iter().map(Some).collect();
         let mut cards: Vec<(usize, Card)> = sorted
             .into_iter()
-            .map(|(_, _, at)| cards[at].take().expect("each card sorts once"))
+            .map(|(_, _, _, at)| cards[at].take().expect("each card sorts once"))
             .collect();
         let number = HANDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
         let moves = self.order(&mut cards, number);

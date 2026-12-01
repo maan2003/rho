@@ -34,10 +34,9 @@ fn chimes() -> u32 {
     CHIMES.with(Cell::get)
 }
 
-/// What the stand-in system claims, and the drafts its places hold, for
-/// the test to change.
+/// What the stand-in system claims, for the test to change.
 #[derive(Clone, Copy)]
-struct Claims(Signal<Vec<Claim>>, Signal<Vec<(Address, String)>>);
+struct Claims(Signal<Vec<Claim>>);
 
 /// Whether a card's column is held where it is, as a thread's is while
 /// its draft is stuck and new messages land below it (`↑ new`).
@@ -57,7 +56,6 @@ fn keeps() -> u32 {
 struct StandIn {
     frame: Frame,
     claims: Signal<Vec<Claim>>,
-    drafts: Signal<Vec<(Address, String)>>,
     /// Whether it is still reading what it claims from.
     reading: Signal<bool>,
 }
@@ -81,14 +79,6 @@ impl System for StandIn {
     fn claims(&self, _marks: &Marks) -> Option<Vec<Arc<Claim>>> {
         let reading = *self.reading.read();
         (!reading).then(|| self.claims.read().iter().cloned().map(Arc::new).collect())
-    }
-
-    fn draft(&self, address: &Address) -> Option<String> {
-        self.drafts
-            .peek()
-            .iter()
-            .find(|(at, _)| at == address)
-            .map(|(_, draft)| draft.clone())
     }
 
     /// Every card has a terminal beside it, `<card>/pane`.
@@ -130,7 +120,7 @@ fn pane_of(key: &str) -> Address {
 /// reads.
 #[allow(non_snake_case)]
 fn CardScreen(props: ScreenProps) -> Element {
-    let Claims(claims, _) = use_context();
+    let Claims(claims) = use_context();
     let Stuck(stuck) = use_context();
     let here = use_here();
     let mut shown = use_signal(|| None::<Seen>);
@@ -191,15 +181,14 @@ fn window() -> Element {
             runtime: tokio::runtime::Handle::current(),
             systems: vec![
                 |frame| {
-                    let (claims, drafts) = (Signal::new(Vec::new()), Signal::new(Vec::new()));
-                    provide_context(Claims(claims, drafts));
+                    let claims = Signal::new(Vec::new());
+                    provide_context(Claims(claims));
                     provide_context(Stuck(Signal::new(false)));
                     let reading = Signal::new(false);
                     provide_context(Reading(reading));
                     Rc::new(StandIn {
                         frame,
                         claims,
-                        drafts,
                         reading,
                     })
                 },
@@ -257,7 +246,6 @@ struct Window {
     dom: VirtualDom,
     frame: Frame,
     claims: Signal<Vec<Claim>>,
-    drafts: Signal<Vec<(Address, String)>>,
     stuck: Signal<bool>,
 }
 
@@ -275,14 +263,13 @@ impl Window {
         };
         dom.render_immediate_to_vec();
         let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
-        let Claims(claims, drafts) = dom.in_scope(ScopeId::APP, consume_context);
+        let Claims(claims) = dom.in_scope(ScopeId::APP, consume_context);
         let Stuck(stuck) = dom.in_scope(ScopeId::APP, consume_context);
         Self {
             runtime,
             dom,
             frame,
             claims,
-            drafts,
             stuck,
         }
     }
@@ -326,13 +313,6 @@ impl Window {
             }
         }
         panic!("the hand never came to {what}: {:?}", self.hand());
-    }
-
-    /// The user writes `draft` in the place at `key`, unsent.
-    fn draft(&mut self, key: &str, draft: &str) {
-        let mut drafts = self.drafts;
-        let draft = (stand_in(key), draft.to_owned());
-        self.act(|_| drafts.write().push(draft));
     }
 
     /// Runs the command spelled `name`, with `typed` after it.
@@ -675,46 +655,38 @@ fn a_live_answer_chimes_once_and_space_j_opens_it() {
     assert_eq!(chimes(), 2, "and the next answer rings");
 }
 
-/// `space-j` over a card whose thread holds a half-written draft deals
-/// the next card and leaves it waiting, unskipped; over the next, whose
-/// draft is empty, it skips as ever. A draft of spaces is no draft.
+/// `space-j` over a card whose thread holds a half-written draft skips it
+/// like any other: the drafted card deals first, and once passed over
+/// stays out for its skip, so two cards never deal each other back and
+/// forth (`Flaky → Retry → Flaky…`).
 #[test]
-fn space_j_never_skips_a_half_written_thread() {
+fn space_j_skips_a_half_written_thread_like_any() {
     let mut window = Window::open();
-    window.claim(vec![
-        waits("drafted", 3.0, 7, 10),
-        waits("empty", 2.0, 2, 10),
-        waits("last", 1.0, 2, 10),
-    ]);
-    window.until("three cards", |hand| hand.cards.len() == 3);
-    window.draft("drafted", "Half an answer");
-    window.draft("empty", "  \n ");
+    let mut flaky = waits("flaky", 1.0, 7, 10);
+    flaky.drafted = true;
+    window.claim(vec![waits("retry", 3.0, 2, 10), flaky]);
+    window.until("two cards", |hand| hand.cards.len() == 2);
+    assert_eq!(
+        cards(&window.hand()),
+        ["flaky", "retry"],
+        "the drafted card deals first, though it waited less"
+    );
 
     window.deal_next();
-    assert_eq!(window.in_view(), Some(stand_in("drafted")));
+    assert_eq!(window.in_view(), Some(stand_in("flaky")));
     window.deal_next();
-    assert_eq!(
-        window.in_view(),
-        Some(stand_in("empty")),
-        "the next card opens"
-    );
-    assert_eq!(
-        window.skip_left("drafted"),
-        None,
-        "a drafted thread is not skipped"
-    );
-    window.deal_next();
-    assert_eq!(
-        window.in_view(),
-        Some(stand_in("drafted")),
-        "it still deals first"
-    );
+    assert_eq!(window.in_view(), Some(stand_in("retry")));
     assert!(
-        near(window.skip_left("empty"), 5),
-        "an empty draft is skipped"
+        window.skip_left("flaky").is_some(),
+        "a drafted thread is skipped"
     );
-    let hand = window.until("the one skip", |hand| skipped(hand) == ["empty"]);
-    assert_eq!(cards(&hand), ["drafted", "last"]);
+    window.until("the skip", |hand| skipped(hand) == ["flaky"]);
+    window.deal_next();
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("retry")),
+        "the drafted thread does not deal back"
+    );
 }
 
 /// `space m` and `space s` land on a thread in view whether or not it

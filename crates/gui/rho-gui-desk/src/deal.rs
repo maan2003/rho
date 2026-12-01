@@ -21,13 +21,10 @@ pub(crate) enum Pull {
 
 /// One pull over the cards `dealing` ([`dealing`]). Nothing is retained
 /// between pulls: reading a card and pulling again is what a skip is, and
-/// the skip is what moves the next pull on. A card in view whose thread
-/// holds a half-written draft (`drafted`) is passed over but never
-/// skipped: it still waits, for the user to come back and send it.
+/// the skip is what moves the next pull on, a drafted card's as any.
 pub(crate) fn pull<'a>(
     dealing: impl IntoIterator<Item = &'a Card>,
     in_view: Option<&Address>,
-    drafted: bool,
 ) -> Pull {
     let (mut held, mut next) = (None, None);
     for card in dealing {
@@ -40,7 +37,7 @@ pub(crate) fn pull<'a>(
         (Some(held), None) => Pull::Only(held.clone()),
         (held, next) => Pull::Deal {
             next: next.cloned(),
-            skip: held.filter(|_| !drafted).cloned(),
+            skip: held.cloned(),
         },
     }
 }
@@ -104,7 +101,7 @@ mod tests {
             card("b", 2.0, CardKind::Waits),
         ]);
         assert_eq!(
-            pull(&hand.cards, None, false),
+            pull(&hand.cards, None),
             Pull::Deal {
                 next: Some(hand.cards[0].clone()),
                 skip: None,
@@ -121,7 +118,7 @@ mod tests {
             card("b", 2.0, CardKind::Waits),
         ]);
         assert_eq!(
-            pull(&hand.cards, Some(&at("a")), false),
+            pull(&hand.cards, Some(&at("a"))),
             Pull::Deal {
                 next: Some(hand.cards[1].clone()),
                 skip: Some(hand.cards[0].clone()),
@@ -133,38 +130,8 @@ mod tests {
     fn the_only_card_waiting_stays_in_view() {
         let hand = hand(vec![card("a", 3.0, CardKind::Waits)]);
         assert_eq!(
-            pull(&hand.cards, Some(&at("a")), false),
+            pull(&hand.cards, Some(&at("a"))),
             Pull::Only(hand.cards[0].clone())
-        );
-    }
-
-    /// A card in view whose thread holds a half-written draft is passed
-    /// over for the next and stays in the hand, unskipped, while an empty
-    /// draft's card is skipped as ever; alone, either stays in view.
-    #[test]
-    fn a_pull_never_skips_a_half_written_thread() {
-        let hand = hand(vec![
-            card("a", 3.0, CardKind::Waits),
-            card("b", 2.0, CardKind::Waits),
-        ]);
-        assert_eq!(
-            pull(&hand.cards, Some(&at("a")), true),
-            Pull::Deal {
-                next: Some(hand.cards[1].clone()),
-                skip: None,
-            }
-        );
-        assert_eq!(
-            pull(&hand.cards, Some(&at("a")), false),
-            Pull::Deal {
-                next: Some(hand.cards[1].clone()),
-                skip: Some(hand.cards[0].clone()),
-            }
-        );
-        let alone = Hand::of(vec![card("a", 3.0, CardKind::Waits)], None);
-        assert_eq!(
-            pull(&alone.cards, Some(&at("a")), true),
-            Pull::Only(alone.cards[0].clone())
         );
     }
 
@@ -173,14 +140,14 @@ mod tests {
     fn a_pull_on_a_screen_that_does_not_wait_skips_nothing() {
         let hand = hand(vec![card("a", 3.0, CardKind::Waits)]);
         assert_eq!(
-            pull(&hand.cards, Some(&at("elsewhere")), false),
+            pull(&hand.cards, Some(&at("elsewhere"))),
             Pull::Deal {
                 next: Some(hand.cards[0].clone()),
                 skip: None,
             }
         );
         assert_eq!(
-            pull(&Hand::default().cards, Some(&at("elsewhere")), false),
+            pull(&Hand::default().cards, Some(&at("elsewhere"))),
             Pull::Deal {
                 next: None,
                 skip: None,
@@ -206,7 +173,7 @@ mod tests {
         let dealt: Vec<&Address> = dealing(&hand, &aside).map(Card::address).collect();
         assert_eq!(dealt, [&at("b")]);
         assert_eq!(
-            pull(dealing(&hand, &aside), Some(&at("b")), false),
+            pull(dealing(&hand, &aside), Some(&at("b"))),
             Pull::Only(hand.cards[1].clone()),
             "the card in view, all that is left, stays"
         );

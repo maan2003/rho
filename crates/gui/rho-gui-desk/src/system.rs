@@ -627,15 +627,11 @@ impl Desk {
         }
         let in_view = self.in_view();
         let now = Timestamp::now();
-        // A thread with words half written stays as it is, waiting.
-        let drafted = in_view
-            .as_ref()
-            .is_some_and(|address| self.frame.draft(address).is_some());
         let pulled = {
             let (hand, aside) = (self.hand.peek(), self.aside.peek());
             // Only what the focus lets deal is dealt; the desk keeps the hand.
             let admitted = deal::dealing(&hand, &aside).filter(|card| self.admits(card, now));
-            deal::pull(admitted, in_view.as_ref(), drafted)
+            deal::pull(admitted, in_view.as_ref())
         };
         match pulled {
             Pull::Only(card) => {

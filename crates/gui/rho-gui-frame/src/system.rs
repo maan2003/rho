@@ -128,12 +128,6 @@ pub trait System: 'static {
         Some(Vec::new())
     }
 
-    /// The words the user has half written at `address`, such as a
-    /// thread's draft, kept until sent; `None` where there are none.
-    fn draft(&self, _address: &Address) -> Option<String> {
-        None
-    }
-
     /// What the window calls an agent, such as `eng-b8os`, where a host
     /// names it by its id; `None` from a system that does not hold it.
     fn agent_name(&self, _agent: AgentId) -> Option<String> {
