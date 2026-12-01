@@ -102,29 +102,21 @@ fn fetch_of_network_and_file_urls_fails_but_shipped_preact_loads() {
     );
 }
 
+/// A loop runs as long as it needs: no count of iterations cuts it short
+/// (only the worker's watchdog stops a script, after two seconds, and
+/// then the whole island). Two million iterations is past the per-call
+/// count an island once had, which ended a busy handler silently.
 #[test]
-fn an_infinite_loop_is_stopped_and_later_scripts_still_run() {
-    let started = Instant::now();
+fn a_long_loop_runs_to_its_end() {
     let mut document = run(r#"
-        <script>while (true) {}</script>
         <script>
-          function spin() { for (;;) {} }
-          try { spin(); } catch (e) { __blitz_send_message("caught"); }
+          let i = 0;
+          while (i < 2000000) { i++; }
+          __blitz_send_message(String(i));
         </script>
-        <script>__blitz_send_message("after")</script>
     "#);
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(messages(&mut document), vec!["after"]);
-    let errors = document.take_js_errors();
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(
-        errors.iter().all(|e| e.contains("RuntimeLimitError")),
-        "{errors:?}"
-    );
+    assert_eq!(messages(&mut document), vec!["2000000"]);
+    assert_eq!(document.take_js_errors(), Vec::<String>::new());
 }
 
 const COUNTER: &str = r#"

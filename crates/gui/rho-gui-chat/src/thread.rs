@@ -2228,7 +2228,7 @@ fn Words(
                 Part::Html(html) => rsx! {
                     div { key: "{version}/{at}", class: "part rho-message", onmousedown: point.clone(), dangerous_inner_html: html }
                 },
-                Part::Island(block) => rsx! { Mock { key: "{version}/{at}", block, talks } },
+                Part::Island(block) => rsx! { Mock { key: "{version}/{at}", block, talks, region: region.clone() } },
             }
         }
     }
@@ -2441,7 +2441,7 @@ fn talk_back(
 /// An `html` block, run sandboxed off the window's thread while its thread
 /// is in view; hidden, it runs nothing, and shown again it starts afresh.
 #[component]
-fn Mock(block: HtmlBlock, talks: Option<Origin>) -> Element {
+fn Mock(block: HtmlBlock, talks: Option<Origin>, region: String) -> Element {
     let here = use_here();
     let shown = use_memo(move || here.shown());
     // Hidden, it keeps the room it took, so the thread is laid out as it
@@ -2450,13 +2450,20 @@ fn Mock(block: HtmlBlock, talks: Option<Origin>) -> Element {
     if !shown() {
         return rsx! { div { class: "rho-island", style: "height: {height}px;" } };
     }
-    rsx! { LiveMock { block, talks, height } }
+    rsx! { LiveMock { block, talks, region, height } }
 }
 
-/// A running island. A press in it, by a click or a pick, leaves the keys
-/// with the thread in `NOR`; a field takes them, in `MOCK`, until `escape`.
+/// A running island in the message `region`. A press in it, by a click or
+/// a pick, leaves the keys with the thread in `NOR`; a field takes them,
+/// in `MOCK`, until `escape`. The focus moving to another message takes
+/// its focus ring away, so `enter` there is that message's.
 #[component]
-fn LiveMock(block: HtmlBlock, talks: Option<Origin>, height: Signal<f32>) -> Element {
+fn LiveMock(
+    block: HtmlBlock,
+    talks: Option<Origin>,
+    region: String,
+    height: Signal<f32>,
+) -> Element {
     let frame = use_frame();
     let mailbox = use_mailbox();
     let island = use_island(
@@ -2491,6 +2498,17 @@ fn LiveMock(block: HtmlBlock, talks: Option<Origin>, height: Signal<f32>) -> Ele
         if island.focused_now() == Some(TargetAction::Focus) {
             mode.set(Mode::Mock);
             island.take_keys();
+        }
+    });
+    // `j`, `k` or any other move of the thread's focus to another message
+    // leaves the island: nothing in it keeps the focus, and `enter` and
+    // `escape` are the thread's again.
+    let reader = use_context::<Reader>();
+    use_effect(move || {
+        let on = reader.focused();
+        if on.as_deref() != Some(region.as_str()) && *held.peek() == Some(Held::Live(island)) {
+            island.blur();
+            held.set(None);
         }
     });
     // Gone while it held the keys: they do nothing until `escape`.

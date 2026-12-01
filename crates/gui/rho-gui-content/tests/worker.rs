@@ -83,16 +83,46 @@ fn a_loop_calling_a_loop_is_dropped_within_the_limit_and_the_window_keeps_going(
     );
 }
 
+/// A click handler that keeps busy for longer than the limit stops the
+/// whole island, not just itself: no more frames, no more timer words,
+/// and the window learns why. Its loop is no loop of loops: a limit on
+/// loop iterations would cut it short well inside two seconds, silently,
+/// and the island's timer would go on.
 #[test]
-fn an_infinite_loop_inside_a_called_function_ends_at_the_loop_limit() {
-    // `f`'s own frame reaches the limit, whose error no frame can catch,
-    // so the script ends and the island draws.
-    let (_control, mut updates) =
-        start("<p id=p>before</p><script>function f(){ for (;;) {} } for (;;) { f() }</script>");
-    let (update, elapsed, _) = window_until(&mut updates, ISLAND_TIME_LIMIT * 3, |_| true);
+fn a_busy_click_handler_stops_the_whole_island_timers_and_all() {
+    let (control, mut updates) = start(
+        r#"<button id="b">busy</button>
+        <script>
+          setInterval(() => rho.send("beat"), 50);
+          document.getElementById("b").addEventListener("click", () => {
+            const end = Date.now() + 6000;
+            while (Date.now() < end) {}
+            rho.send("done");
+          });
+        </script>"#,
+    );
+    let first = next_frame(&mut updates);
+    control.activate(first.generation, 0);
+    let mut said_after = Vec::new();
+    let (update, elapsed, _) = window_until(&mut updates, ISLAND_TIME_LIMIT * 2, |update| {
+        if let IslandUpdate::Said(payload, _) = update {
+            said_after.push(payload.as_str().to_owned());
+        }
+        is_stopped(update)
+    });
+    let Some(IslandUpdate::Stopped(reason)) = update else {
+        panic!("not stopped after {elapsed:?}");
+    };
+    assert_eq!(reason, "mock stopped: busy for more than 2 s");
+    assert!(elapsed >= ISLAND_TIME_LIMIT, "{elapsed:?}");
     assert!(
-        matches!(update, Some(IslandUpdate::Frame(_))),
-        "{elapsed:?}"
+        !said_after.iter().any(|said| said == r#""done""#),
+        "the handler ran to its end: {said_after:?}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        matches!(updates.try_recv(), Err(TryRecvError::Closed)),
+        "its timer goes on"
     );
 }
 
@@ -382,6 +412,39 @@ fn tab_in_a_field_moves_the_focus_to_the_next_control() {
     let tabbed = next_frame(&mut updates);
     assert_eq!(tabbed.focused, Some(TargetAction::Click));
     assert!(!tabbed.pressed, "a tab is no press");
+}
+
+/// A field that holds `8`, picked by its label: the caret goes after the
+/// `8`, so `backspace` and `16` leave `16`, not `168`. The island grows
+/// 10 px a character the field holds once it is typed into.
+#[test]
+fn a_field_picked_by_its_label_types_after_what_it_holds() {
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
+    let (control, mut updates) = start(
+        r#"<input id="field" value="8" style="display: block; height: 20px"><div id="len" style="height: 0px"></div>
+        <script>
+          document.getElementById("field").addEventListener("input", (e) => {
+            document.getElementById("len").style.height = (10 * e.target.value.length) + "px";
+          });
+        </script>"#,
+    );
+    let first = next_frame(&mut updates);
+    control.activate(first.generation, 0);
+    assert_eq!(next_frame(&mut updates).focused, Some(TargetAction::Focus));
+    control.event(UiEvent::KeyDown(BlitzKeyEvent {
+        key: Key::Named(NamedKey::Backspace),
+        code: Code::Backspace,
+        modifiers: Modifiers::empty(),
+        location: Location::Standard,
+        is_auto_repeating: false,
+        is_composing: false,
+        state: KeyState::Pressed,
+        text: None,
+    }));
+    type_text(&control, "16");
+    let typed = next_frame(&mut updates);
+    assert_eq!(typed.height, first.height + 20.0, "the field holds `16`");
 }
 
 /// Everything the island said until its next frame, in order, with what

@@ -8,7 +8,7 @@ The content crate now renders **Markdown**, keeps raw HTML as text, and runs
 |---|---|---|
 | prose | escaped HTML | no raw HTML, no `javascript:` links |
 | ```` ```typst ```` | code, for now | — |
-| ```` ```html ```` | an island | no network, no files, loop limit |
+| ```` ```html ```` | an island | no network, no files, 2 s busy limit |
 
 - [x] escape raw HTML
 - [x] islands with Preact

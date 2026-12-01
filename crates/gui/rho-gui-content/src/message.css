@@ -64,8 +64,12 @@
 /* A label over an island's target while picking by keys, as rho-browser's. */
 .rho-island { position: relative; }
 .rho-island-label {
-  position: absolute; padding: 1px 3px; border-radius: 2px;
+  position: absolute; padding: 1px 3px; border-radius: 0;
   background: var(--attention); color: var(--reading-surface);
   font-size: 12px; line-height: 1.2; font-weight: 700; text-transform: uppercase;
 }
+/* Over a mock's control, it sits on the control's top edge, its bottom
+   in the border and padding above the control's words, so it covers
+   none of them: not a button label's first letter, nor a field's value. */
+.rho-island > .rho-island-label { transform: translateY(calc(4px - 100%)); }
 .rho-island-label b { color: var(--failed); }

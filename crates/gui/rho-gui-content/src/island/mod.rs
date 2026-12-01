@@ -13,19 +13,20 @@
 //!   src="preact-hooks.js">` (Preact 10.29.4 and its hooks, UMD builds defining
 //!   the globals `preact` and `preactHooks`). Inline scripts need no fetch and
 //!   run. `fetch()` and `import` of anything else reject with a `TypeError`.
-//! - **CPU.** Boa bounds loops per function call ([`LOOP_ITERATION_LIMIT`]) and
-//!   keeps its default recursion depth (512) and VM stack limits. A script past
-//!   a limit stops with an uncatchable `RuntimeLimitError`, reported through
-//!   [`ScriptDocument::take_js_errors`]. Those limits count per call: a
-//!   function that loops calling another that loops can still run for (limit
-//!   squared) iterations. What bounds the time is the worker: when one job
-//!   (running scripts, an event, a timer) takes longer than
-//!   [`ISLAND_TIME_LIMIT`], the island is stopped. Its watchdog sets the
-//!   engine's interrupt flag, the script throws at its next loop iteration or
-//!   call, and the worker's thread ends. Native code that never calls back into
-//!   script, such as one regular expression match, runs to its end first.
+//! - **CPU.** What bounds the time is the worker: when one job (running
+//!   scripts, an event, a timer) takes longer than [`ISLAND_TIME_LIMIT`], the
+//!   whole island is stopped, timers and all (`chat.Mock`: `mock stopped: busy
+//!   for more than 2 s`). Its watchdog sets the engine's interrupt flag, the
+//!   script throws at its next loop iteration or call, and the worker's thread
+//!   ends. Native code that never calls back into script, such as one regular
+//!   expression match, runs to its end first. Boa counts no loop iterations: a
+//!   limit on them would cut a busy handler short silently, long before the
+//!   watchdog, and leave the island running. It keeps its default recursion
+//!   depth (512) and VM stack limits; a script past one stops with an
+//!   uncatchable `RuntimeLimitError`, reported through
+//!   [`ScriptDocument::take_js_errors`].
 //! - **Memory.** Boa holds a script to [`HEAP_LIMIT`] of garbage collected
-//!   boxes, past which it throws as at the loop limit. Array elements and
+//!   boxes, past which it throws as at the recursion limit. Array elements and
 //!   string characters live outside those boxes and are not counted.
 //! - **No shell.** The document gets no shell provider, so file dialogs,
 //!   clipboard reads and writes, cursor and window calls do nothing.
@@ -149,7 +150,7 @@ impl IslandLook {
 const CONTROLS: &str = "\
     button, input, select, textarea { font-family: inherit; font-size: inherit; \
       font-weight: inherit; line-height: inherit; color: var(--title); \
-      border: 1px solid var(--quiet); border-radius: 3px; }\n\
+      border: 1px solid var(--quiet); border-radius: 0; }\n\
     button, input[type=button], input[type=submit], input[type=reset] { \
       background: var(--seam); padding: 0 8px; }\n\
     input, select, textarea { background: var(--command-strip); padding: 0 6px; }\n\
@@ -163,17 +164,11 @@ const CONTROLS: &str = "\
 /// The URL every island document lives at.
 pub const ISLAND_BASE_URL: &str = "rho-island:///";
 
-/// Boa's loop limit for island scripts: iterations per function call.
-/// Generous for real rendering (Preact's loops run over children and
-/// props), small enough that a runaway loop stops within a second in a debug
-/// build.
-pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
-
 /// Boa's heap limit for island scripts, in bytes of garbage collected boxes
 /// on the island's thread. Best effort: Boa counts each box, not storage it
 /// owns, so an array's elements and a string's characters escape it, and
 /// garbage not collected yet counts until it is. A script past it throws,
-/// as at the loop limit.
+/// as at the recursion limit.
 pub const HEAP_LIMIT: usize = 64 << 20;
 
 const PREACT: &str = include_str!("../../assets/preact/preact.min.js");
@@ -228,7 +223,6 @@ pub fn island_document(
     );
     let mut document = ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher);
     let limits = document.runtime_limits_mut();
-    limits.set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
     limits.set_heap_size_limit(HEAP_LIMIT);
     document
 }
@@ -437,15 +431,21 @@ fn is_text_entry(element: &blitz_dom::node::ElementData) -> bool {
     }
 }
 
-/// Does what picking `target` means: focus it, and click it unless it
-/// takes typing.
+/// Does what picking `target` means: focus it, with the caret after what
+/// a field holds, and click it unless it takes typing.
 pub fn activate_target(document: &mut ScriptDocument, target: &IslandTarget) {
     let focusable = document
         .inner()
         .get_node(target.node)
         .is_some_and(|node| node.is_focussable());
     if focusable {
-        document.inner_mut().set_focus_to(target.node);
+        let mut doc = document.inner_mut();
+        doc.set_focus_to(target.node);
+        // Picked, a field is typed into after what it holds, as the
+        // reader means to add to it or take from its end.
+        if target.action == TargetAction::Focus {
+            doc.with_text_input(target.node, |mut driver| driver.move_to_text_end());
+        }
     }
     if target.action == TargetAction::Click {
         let event = {
