@@ -3,10 +3,7 @@
 //! A client sees only bytes this prepared.
 
 use anyhow::Context as _;
-use rho_agent_types::ContentPart;
-
-const MAX_INPUT_IMAGES: usize = 20;
-const MAX_IMAGE_BASE64_BYTES: usize = 10 * 1024 * 1024;
+use rho_agent_types::{ContentPart, MAX_IMAGE_BASE64_BYTES, MAX_INPUT_IMAGES, base64_len};
 
 /// Validate image inputs before they enter an agent queue or persistent log.
 /// The aggregate bound leaves room for content tags and framing inside the
@@ -34,7 +31,7 @@ fn validate(content: &[ContentPart]) -> anyhow::Result<()> {
         if data.is_empty() {
             anyhow::bail!("image attachment is empty");
         }
-        let encoded = data.len().div_ceil(3).saturating_mul(4);
+        let encoded = base64_len(data.len());
         if encoded > MAX_IMAGE_BASE64_BYTES {
             anyhow::bail!("image attachment exceeds the 10 MiB encoded limit");
         }
@@ -67,7 +64,7 @@ pub async fn prepare_content(content: &mut [ContentPart]) -> anyhow::Result<()> 
                 Some(name) => format!("image {name}"),
                 None => "image attachment".to_owned(),
             })?;
-        let encoded = prepared.content.data.len().div_ceil(3).saturating_mul(4);
+        let encoded = base64_len(prepared.content.data.len());
         if encoded > MAX_IMAGE_BASE64_BYTES {
             anyhow::bail!("prepared image exceeds the 10 MiB encoded limit");
         }
@@ -79,9 +76,9 @@ pub async fn prepare_content(content: &mut [ContentPart]) -> anyhow::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::ContentPart;
+    use rho_agent_types::{ContentPart, MAX_IMAGE_BASE64_BYTES, MAX_INPUT_IMAGES};
 
-    use super::{MAX_IMAGE_BASE64_BYTES, MAX_INPUT_IMAGES, prepare_content, validate};
+    use super::{prepare_content, validate};
 
     #[test]
     fn image_input_validation_enforces_format_count_and_encoded_size() {

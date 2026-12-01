@@ -132,6 +132,19 @@ pub enum ContentPart {
     },
 }
 
+/// The most images one message carries: a host refuses more, and the
+/// window takes no more into a draft.
+pub const MAX_INPUT_IMAGES: usize = 20;
+
+/// The most one image weighs as base64 encodes it ([`base64_len`]): a
+/// host refuses a heavier one, and the window takes none into a draft.
+pub const MAX_IMAGE_BASE64_BYTES: usize = 10 * 1024 * 1024;
+
+/// How long base64 makes `bytes` bytes, padding included.
+pub fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3).saturating_mul(4)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "snake_case")]
 pub enum MessagePhase {

@@ -469,6 +469,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
             let mut mailbox = mailbox;
             let mut draft = draft_of(&mailbox.peek(), which);
+            if let Some(refused) = refuses_image(draft.images.len(), image.bytes.len()) {
+                return frame.echo(refused);
+            }
             let data = image.bytes.into();
             draft
                 .images
@@ -1772,6 +1775,24 @@ fn MessageView(shown: Rc<Shown>) -> Element {
     }
 }
 
+/// Why a draft holding `held` images takes no other of `bytes` bytes,
+/// as its host would refuse the message (`MAX_INPUT_IMAGES`,
+/// `MAX_IMAGE_BASE64_BYTES`): said as it is pasted, not after the send.
+fn refuses_image(held: usize, bytes: usize) -> Option<String> {
+    use rho_agent_types::{MAX_IMAGE_BASE64_BYTES, MAX_INPUT_IMAGES, base64_len};
+    if held >= MAX_INPUT_IMAGES {
+        return Some(format!(
+            "image not attached: a message takes {MAX_INPUT_IMAGES} at most"
+        ));
+    }
+    (base64_len(bytes) > MAX_IMAGE_BASE64_BYTES).then(|| {
+        format!(
+            "image not attached: larger than {} MiB",
+            MAX_IMAGE_BASE64_BYTES / (1024 * 1024)
+        )
+    })
+}
+
 /// An image pasted into the draft, served from its bytes at a URL its
 /// hash makes: the same image is fetched once however often it is drawn.
 fn draft_image(images: Option<&Images>, image: &DraftImage) -> Attached {
@@ -2573,5 +2594,22 @@ mod tests {
         assert_eq!(snoozed(snooze(&at(29, 9, 59)), &now), None);
         assert_eq!(snoozed(snooze(&now), &now), None);
         assert_eq!(snoozed(None, &now), None);
+    }
+
+    /// The 21st image, or one whose base64 is over 10 MiB, is refused as
+    /// it is pasted; the 20th, and one exactly at the limit, are taken.
+    #[test]
+    fn a_draft_takes_images_up_to_what_its_host_takes() {
+        let at_limit = 10 * 1024 * 1024 / 4 * 3;
+        assert_eq!(refuses_image(19, 1), None);
+        assert_eq!(refuses_image(0, at_limit), None);
+        assert_eq!(
+            refuses_image(20, 1).as_deref(),
+            Some("image not attached: a message takes 20 at most")
+        );
+        assert_eq!(
+            refuses_image(0, at_limit + 1).as_deref(),
+            Some("image not attached: larger than 10 MiB")
+        );
     }
 }
