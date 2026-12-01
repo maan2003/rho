@@ -6,6 +6,11 @@
 
 #![cfg(target_os = "linux")]
 
+mod clipboard;
+mod text_input;
+
+pub use text_input::Composed;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -322,6 +327,8 @@ impl Drop for DmaBufFrame {
 pub enum BrowserEvent {
     Scene(SceneUpdate),
     Cursor(BrowserCursor),
+    /// Chrome copied this text: the window's clipboard is to hold it.
+    Copied(Arc<str>),
     FrameRetired(u64),
     ToplevelReady,
     Closed,
@@ -574,6 +581,8 @@ enum PageCommand {
         keycode: u32,
         pressed: bool,
     },
+    Clipboard(Arc<str>),
+    Compose(Composed),
     InputBarrier(u64, async_channel::Sender<()>),
     UnfreezeInput(u64),
     Close,
@@ -582,10 +591,19 @@ enum PageCommand {
 #[derive(Debug)]
 enum OrderedInput {
     PointerMotion(ResolvedPointerMotion),
-    PointerButton { button: u32, pressed: bool },
+    PointerButton {
+        button: u32,
+        pressed: bool,
+    },
     PointerAxis(PointerAxisFrame),
     Pinch(PinchGesture),
-    Key { keycode: u32, pressed: bool },
+    Key {
+        keycode: u32,
+        pressed: bool,
+    },
+    /// The window's clipboard, offered before the paste that follows.
+    Clipboard(Arc<str>),
+    Compose(Composed),
     InputBarrier(async_channel::Sender<()>),
 }
 
@@ -709,6 +727,16 @@ impl<K: BrowserPageKey> BrowserSession<K> {
     }
     pub fn key(&self, keycode: u32, pressed: bool) {
         self.send(PageCommand::Key { keycode, pressed })
+    }
+    /// Makes `text` what Chrome pastes, in order with the keys: the
+    /// window's clipboard, offered as a paste chord goes to Chrome.
+    pub fn offer_clipboard(&self, text: Arc<str>) {
+        self.send(PageCommand::Clipboard(text))
+    }
+    /// What the window's input method composed, for the text field Chrome
+    /// has the focus in.
+    pub fn compose(&self, composed: Composed) {
+        self.send(PageCommand::Compose(composed))
     }
     pub fn input_barrier(
         &self,
@@ -879,10 +907,13 @@ struct State<K: BrowserPageKey> {
     _viewporter: ViewporterState,
     _pointer_gestures: PointerGesturesState,
     _cursor_shape: CursorShapeManagerState,
+    _text_input: smithay::reexports::wayland_server::backend::GlobalId,
     presentation: Option<PresentationState>,
     seat_state: SeatState<Self>,
-    _seat: Seat<Self>,
+    seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
+    selections: clipboard::Selections,
+    text_inputs: text_input::TextInputs,
     pointer: PointerHandle<Self>,
     serial: u32,
     windows: HashMap<K, WindowState>,
@@ -2188,7 +2219,12 @@ impl<K: BrowserPageKey> SeatHandler for State<K> {
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seat_state
     }
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    /// The clipboard and the text inputs follow the keyboard.
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
+        clipboard::focus(self, seat, client);
+        self.text_inputs.focus(focused);
+    }
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         let cursor = browser_cursor(image);
         for window in self.windows.values() {
@@ -2488,10 +2524,13 @@ fn run<K: BrowserPageKey>(
         _viewporter: ViewporterState::new::<State<K>>(&dh),
         _pointer_gestures: PointerGesturesState::new::<State<K>>(&dh),
         _cursor_shape: CursorShapeManagerState::new::<State<K>>(&dh),
+        _text_input: dh.create_global::<State<K>, smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3, _>(1, ()),
         presentation: None,
         seat_state,
-        _seat: seat,
+        seat,
         keyboard,
+        selections: clipboard::Selections::new::<K>(&dh),
+        text_inputs: text_input::TextInputs::default(),
         pointer,
         serial: 1,
         windows: HashMap::new(),
@@ -2836,6 +2875,8 @@ fn handle_page_command<K: BrowserPageKey>(state: &mut State<K>, id: K, c: PageCo
         }
         PageCommand::PointerAxis(frame) => queue_input(state, id, OrderedInput::PointerAxis(frame)),
         PageCommand::Pinch(gesture) => queue_input(state, id, OrderedInput::Pinch(gesture)),
+        PageCommand::Clipboard(text) => queue_input(state, id, OrderedInput::Clipboard(text)),
+        PageCommand::Compose(composed) => queue_input(state, id, OrderedInput::Compose(composed)),
         PageCommand::Key { keycode, pressed } => {
             queue_input(state, id, OrderedInput::Key { keycode, pressed })
         }
@@ -3173,6 +3214,12 @@ fn deliver_input<K: BrowserPageKey>(state: &mut State<K>, id: K, input: OrderedI
         OrderedInput::PointerAxis(frame) => deliver_pointer_axis(state, id, frame),
         OrderedInput::Pinch(gesture) => pointer_pinch(state, id, gesture),
         OrderedInput::Key { keycode, pressed } => keyboard_key(state, id, keycode, pressed),
+        OrderedInput::Clipboard(text) => clipboard::offer(state, text),
+        OrderedInput::Compose(composed) => {
+            if !state.text_inputs.compose(&composed) {
+                tracing::debug!("composed text with no text field enabled in Chrome");
+            }
+        }
         OrderedInput::InputBarrier(acknowledge) => {
             release_active_input(state, id);
             let _ = state.display_handle.flush_clients();

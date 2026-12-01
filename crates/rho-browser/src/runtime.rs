@@ -77,6 +77,10 @@ impl BrowserRuntime {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .arg("--ozone-platform=wayland")
+            // Text composed in the window reaches a text field over
+            // `zwp_text_input_v3`, which Chrome speaks only when asked.
+            .arg("--enable-wayland-ime")
+            .arg("--wayland-text-input-version=3")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--restore-last-session")

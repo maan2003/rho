@@ -9027,6 +9027,8 @@ dependencies = [
  "libc",
  "smithay",
  "tracing",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

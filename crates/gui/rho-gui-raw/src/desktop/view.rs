@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
-use blitz_traits::events::{BlitzWheelDelta, MouseEventButton, UiEvent};
+use blitz_traits::events::{BlitzImeEvent, BlitzWheelDelta, MouseEventButton, UiEvent};
+use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::*;
 use kurbo::{Affine, Rect};
 use peniko::{Color, Fill, ImageBrush, ImageQuality};
@@ -188,12 +189,19 @@ impl Widget for View {
         }
     }
 
+    /// The answer to `ctrl-shift-v` comes here, though the page has the
+    /// focus.
+    fn awaits_paste(&self) -> Option<ClipboardRequest> {
+        self.live.try_borrow().ok()?.paste
+    }
+
     /// The window lost the keyboard: the app is let go of what it held.
+    /// Focused, the window's input method composes for the app.
     fn focus_changed(&mut self, focused: bool) -> bool {
         if !focused {
             self.live.borrow_mut().release_all();
         }
-        false
+        true
     }
 }
 
@@ -208,6 +216,21 @@ impl View {
                         code,
                         pressed: true,
                     });
+                }
+            }
+            // Composed text is typed as it is done; the app shows no
+            // composition.
+            UiEvent::Ime(BlitzImeEvent::Commit(text)) if self.live() && !text.is_empty() => {
+                self.live.borrow_mut().type_text(text.clone());
+            }
+            UiEvent::Paste(paste) => {
+                let mut live = self.live.borrow_mut();
+                if paste.request.is_none() || paste.request != live.paste {
+                    return;
+                }
+                live.paste = None;
+                if let Some(text) = paste.text.clone().filter(|text| !text.is_empty()) {
+                    live.type_text(text);
                 }
             }
             UiEvent::KeyUp(key) => {

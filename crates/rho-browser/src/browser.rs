@@ -20,7 +20,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use rho_browser_wayland::{
     BrowserCursor, BrowserEvent, BrowserEventReceiver, BrowserRenderConfig, BrowserSession,
-    BufferImport, PointerAxisFrame, SceneNode,
+    BufferImport, Composed, PointerAxisFrame, SceneNode,
 };
 
 use crate::bookmarks::BookmarkId;
@@ -112,6 +112,10 @@ struct Running {
     owner: Option<PageId>,
     /// The newest scene the owner was asked to paint.
     scheduled_scene: Option<u64>,
+    /// The text Chrome's clipboard holds, as last copied in Chrome or
+    /// offered to it: a paste of the same text keeps Chrome's own copy,
+    /// which may say more than its text.
+    clipboard: Option<Arc<str>>,
 }
 
 impl Browser {
@@ -356,6 +360,38 @@ impl Browser {
         true
     }
 
+    /// Just before a paste chord reaches `page`: `text`, the window's
+    /// clipboard, becomes what Chrome pastes, unless Chrome holds it.
+    pub fn offer_clipboard(&mut self, page: PageId, text: &str) {
+        let Some(running) = self
+            .running
+            .as_mut()
+            .filter(|running| running.presents(page))
+        else {
+            return;
+        };
+        if running.clipboard.as_deref() == Some(text) {
+            return;
+        }
+        let Some(session) = &running.session else {
+            return;
+        };
+        let text: Arc<str> = text.into();
+        session.offer_clipboard(text.clone());
+        running.clipboard = Some(text);
+    }
+
+    /// What the window's input method composed, for the text field the
+    /// page has the focus in.
+    pub fn compose(&self, page: PageId, composed: Composed) {
+        if let Some(session) = self
+            .presenting(page)
+            .and_then(|running| running.session.as_ref())
+        {
+            session.compose(composed);
+        }
+    }
+
     fn presenting(&self, page: PageId) -> Option<&Running> {
         self.running
             .as_ref()
@@ -387,6 +423,7 @@ impl Running {
             input_freeze: None,
             owner: None,
             scheduled_scene: None,
+            clipboard: None,
         }
     }
 
@@ -655,6 +692,12 @@ impl Running {
             }
             BrowserEvent::Cursor(cursor) => {
                 self.cursor = cursor;
+                false
+            }
+            // The window's clipboard takes it too, where the events are
+            // heard.
+            BrowserEvent::Copied(text) => {
+                self.clipboard = Some(text);
                 false
             }
             BrowserEvent::ToplevelReady => {

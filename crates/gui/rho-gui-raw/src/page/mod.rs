@@ -21,7 +21,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
@@ -32,7 +34,7 @@ use rho_browser::{
     PLACE, PageId, Typed, bookmark_page, live_pages, page_open_echo, recent_pages, title,
     typed_page, typed_url,
 };
-use rho_browser_wayland::BrowserCursor;
+use rho_browser_wayland::{BrowserCursor, BrowserEvent};
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_frame::{
     Answer, Behaviour, Command, Found, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, Spelling,
@@ -89,6 +91,9 @@ pub(crate) struct Browsing {
     heard: Signal<u64>,
     /// The extension's revision of the tabs' metadata, as last read.
     tabs: Signal<u64>,
+    /// The window's clipboard, which Chrome's copies go to and its pastes
+    /// come from.
+    shell: Option<Arc<dyn ShellProvider>>,
 }
 
 /// Where the browser keeps its extension, lock and socket: where the gpui
@@ -115,6 +120,7 @@ impl Browsing {
                 rho_browser::native_host::page_metadata_revision(),
                 ScopeId::ROOT,
             ),
+            shell: try_consume_context::<Arc<dyn ShellProvider>>(),
         };
         dioxus_vdom::spawn_forever(browsing.clone().run(work));
         dioxus_vdom::spawn_forever(browsing.clone().read_tabs());
@@ -184,6 +190,12 @@ impl Browsing {
                     let this = self.clone();
                     Box::pin(async move {
                         while let Ok(event) = events.recv().await {
+                            if let BrowserEvent::Copied(text) = &event
+                                && let Some(shell) = &this.shell
+                                && shell.set_clipboard_text(text.to_string()).is_err()
+                            {
+                                tracing::warn!("the window's clipboard took no copy");
+                            }
                             let ended = this.browser.borrow_mut().heard(run, event);
                             let mut heard = this.heard;
                             heard += 1;

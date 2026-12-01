@@ -4,6 +4,11 @@
 //! Input the page cannot take yet (its tab is still being brought to the
 //! window) waits in a [`QueuedInput`] and replays in order once the page
 //! is painted, or is dropped when another page took the window meanwhile.
+//!
+//! The page shares the window's clipboard: a paste chord waits for the
+//! window's clipboard, which is offered to Chrome first, so the site pastes
+//! what the user copied anywhere. What the window's input method composes
+//! goes to the site as composed text.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -13,13 +18,19 @@ use std::time::Instant;
 
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
-use blitz_traits::events::{BlitzWheelDelta, MouseEventButton, UiEvent};
+use blitz_traits::events::{
+    BlitzImeEvent, BlitzKeyEvent, BlitzWheelDelta, MouseEventButton, UiEvent,
+};
+use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::*;
+use keyboard_types::{Code, Modifiers};
 use kurbo::{Affine, Rect};
 use peniko::{Fill, ImageBrush, ImageQuality};
 use rho_browser::browser::{Browser, Pixels};
 use rho_browser::{InputReplayState, PageId, QueuedInput, QueuedInputEvent};
-use rho_browser_wayland::{PointerAxisDirection, PointerAxisFrame, PointerAxisSource, SceneNode};
+use rho_browser_wayland::{
+    Composed, PointerAxisDirection, PointerAxisFrame, PointerAxisSource, SceneNode,
+};
 use rho_gui_frame::Mode;
 
 use super::Browsing;
@@ -28,6 +39,25 @@ use crate::place::PaintTimes;
 
 /// The pixels a wheel line moves, as libinput counts a wheel click.
 const LINE: f64 = 15.0;
+
+/// Whether `key` pastes in a site: `ctrl-v`, `ctrl-shift-v` or
+/// `shift-insert`, where the keys are.
+fn is_paste(key: &BlitzKeyEvent) -> bool {
+    let chord = key.modifiers & (Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT);
+    match key.code {
+        Code::KeyV => chord == Modifiers::CONTROL || chord == Modifiers::CONTROL | Modifiers::SHIFT,
+        Code::Insert => chord == Modifiers::SHIFT,
+        _ => false,
+    }
+}
+
+/// A paste chord held back until the window's clipboard answers.
+struct Paste {
+    request: ClipboardRequest,
+    keycode: u32,
+    /// The key was let go before the answer came.
+    released: bool,
+}
 
 /// What the site holds from this screen, and what waits for it.
 pub(crate) struct Guest {
@@ -304,6 +334,7 @@ pub struct View {
     browsing: Browsing,
     guest: Rc<RefCell<Guest>>,
     mode: Signal<Mode>,
+    paste: Option<Paste>,
     /// Each buffer as an image, made once: the renderer keeps what it
     /// made of an image by the image's identity.
     images: HashMap<u64, (Arc<Vec<u8>>, peniko::ImageData)>,
@@ -317,6 +348,7 @@ impl View {
             browsing,
             guest,
             mode,
+            paste: None,
             images: HashMap::new(),
             started: Instant::now(),
             paint_times: PaintTimes::new("page view scene"),
@@ -343,6 +375,17 @@ impl View {
 
     fn live(&self) -> bool {
         *self.mode.peek() == Mode::Insert
+    }
+
+    /// Holds a paste chord back and asks for the window's clipboard; with
+    /// no clipboard to ask, the chord goes on as it is.
+    fn ask_paste(browsing: &Browsing, keycode: u32) -> Option<Paste> {
+        let request = browsing.shell.as_ref()?.request_clipboard_text().ok()?;
+        Some(Paste {
+            request,
+            keycode,
+            released: false,
+        })
     }
 
     fn time(&self) -> u32 {
@@ -409,14 +452,61 @@ impl Widget for View {
                 if key.is_auto_repeating || key.is_composing {
                     return;
                 }
-                if let Some(keycode) = evdev(key.code) {
-                    guest.key_down(&mut browser, keycode);
+                let Some(keycode) = evdev(key.code) else {
+                    return;
+                };
+                if self.paste.is_some() {
+                    return;
                 }
+                if is_paste(key)
+                    && let Some(paste) = Self::ask_paste(&self.browsing, keycode)
+                {
+                    self.paste = Some(paste);
+                    return;
+                }
+                guest.key_down(&mut browser, keycode);
             }
             UiEvent::KeyUp(key) => {
-                if let Some(keycode) = evdev(key.code) {
-                    guest.key_up(&browser, keycode);
+                let Some(keycode) = evdev(key.code) else {
+                    return;
+                };
+                if let Some(paste) = self.paste.as_mut().filter(|paste| paste.keycode == keycode) {
+                    paste.released = true;
+                    return;
                 }
+                guest.key_up(&browser, keycode);
+            }
+            // The window's clipboard answered: Chrome holds it, then the
+            // chord pastes it.
+            UiEvent::Paste(answer) => {
+                let Some(paste) = self
+                    .paste
+                    .take_if(|paste| answer.request == Some(paste.request))
+                else {
+                    return;
+                };
+                if let Some(text) = &answer.text {
+                    browser.offer_clipboard(guest.page, text);
+                }
+                guest.key_down(&mut browser, paste.keycode);
+                if paste.released {
+                    guest.key_up(&browser, paste.keycode);
+                }
+            }
+            UiEvent::Ime(ime) if self.live() => {
+                let composed = match ime {
+                    BlitzImeEvent::Preedit(text, cursor) => Composed::Preedit {
+                        text: text.clone(),
+                        cursor: *cursor,
+                    },
+                    BlitzImeEvent::Commit(text) => Composed::Commit(text.clone()),
+                    BlitzImeEvent::Disabled => Composed::Preedit {
+                        text: String::new(),
+                        cursor: None,
+                    },
+                    BlitzImeEvent::Enabled | BlitzImeEvent::DeleteSurrounding { .. } => return,
+                };
+                browser.compose(guest.page, composed);
             }
             UiEvent::PointerMove(pointer) => {
                 let position = (
@@ -460,13 +550,19 @@ impl Widget for View {
         }
     }
 
+    fn awaits_paste(&self) -> Option<ClipboardRequest> {
+        self.paste.as_ref().map(|paste| paste.request)
+    }
+
     /// The window lost the keyboard: the site is let go of what it held.
+    /// Focused, the window's input method composes for the site.
     fn focus_changed(&mut self, focused: bool) -> bool {
         if !focused {
+            self.paste = None;
             let browser = self.browsing.browser.borrow();
             self.guest.borrow_mut().release_input(&browser);
         }
-        false
+        true
     }
 }
 

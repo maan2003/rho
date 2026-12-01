@@ -6,7 +6,9 @@
 //! window's keys work, and the app goes on live but hears no keys. `i`
 //! gives it the keys (`INS`), and a click on the app does too. Live, every
 //! key the frame passes goes to the app by its physical position (`keys`),
-//! and the physical `escape` reaches the app as its `escape`.
+//! and the physical `escape` reaches the app as its `escape`; what the
+//! window's input method composes is typed into it as text, and so is the
+//! window's clipboard on `ctrl-shift-v`.
 //!
 //! The picture comes over the host's media transport, so only a host
 //! reached over the network shows one. The screen holds a view only while
@@ -23,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use blitz_traits::shell::ShellProvider;
+use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::CustomWidgetAttr;
 use dioxus_native::prelude::*;
 use futures::channel::oneshot;
@@ -115,6 +117,9 @@ pub(crate) struct Live {
     pub(crate) held: keys::Held,
     /// A picture held still to draw on, instead of the live one.
     pub(crate) drawing: Option<draw::Drawing>,
+    /// `ctrl-shift-v` asked for the clipboard: the paste answering it is
+    /// typed into the app.
+    pub(crate) paste: Option<ClipboardRequest>,
 }
 
 impl Live {
@@ -125,7 +130,15 @@ impl Live {
             error: None,
             held: keys::Held::default(),
             drawing: None,
+            paste: None,
         }
+    }
+
+    /// Types `text` into the app, which is let go of every key first:
+    /// the user's `ctrl-shift` would make chords of it.
+    pub(crate) fn type_text(&mut self, text: String) {
+        self.release_all();
+        self.send(Input::Text(text));
     }
 
     /// A view opened, whose input goes to `input` and the pointer to
@@ -282,6 +295,14 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                         // never passes on. Every other key the window
                         // leaves reaches the view, which sends it.
                         Mode::Insert => {
+                            // `ctrl-shift-v` types the window's clipboard
+                            // into the app (the view takes the answer).
+                            if crate::terminal::keys::is_paste(&key, event.modifiers()) {
+                                live.borrow_mut().paste = shell
+                                    .as_ref()
+                                    .and_then(|shell| shell.request_clipboard_text().ok());
+                                return Keyed::Handled;
+                            }
                             if key != Key::Named(rho_gui_frame::keys::os::PHYSICAL_ESCAPE) {
                                 return Keyed::Passed;
                             }
