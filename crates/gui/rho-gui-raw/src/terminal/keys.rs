@@ -1,9 +1,9 @@
 //! A key as a terminal hears it, and the keys of a terminal in `NOR`.
 //!
 //! In `INS` the frame passes every key it does not keep (`rho_gui_frame::
-//! keys`), and every one goes to the pty as a [`TermKeystroke`] in gpui's
-//! vocabulary, which the host encodes against the terminal's live modes.
-//! The physical `escape` ([`os::PHYSICAL_ESCAPE`]) is the guest's escape.
+//! keys`), and every one goes to the pty as a [`TermKeystroke`], which the host
+//! encodes against the terminal's live modes. The physical `escape`
+//! ([`os::PHYSICAL_ESCAPE`]) is the guest's escape.
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{Key, Modifiers};
@@ -108,7 +108,7 @@ mod tests {
             sent(&ch("a"), Modifiers::empty()),
             ("a".into(), false, false, false, Some("a".into()))
         );
-        // Shifted: gpui's key name stays lower case; the text is upper.
+        // Shifted: the key name stays lower case; the text is upper.
         assert_eq!(
             sent(&ch("A"), Modifiers::SHIFT),
             ("a".into(), false, false, true, Some("A".into()))

@@ -98,7 +98,7 @@ const MAX_POPUP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SCENE_SHM_BYTES: usize = 32 * 1024 * 1024;
 const MAX_BROWSER_TIMINGS: usize = 4_096;
 
-/// One stage in the Chromium-to-GPUI scene presentation pipeline.
+/// One stage in the Chromium-to-window scene presentation pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BrowserTimingKind {
@@ -231,7 +231,7 @@ pub struct ShmFrame {
     pub width: u32,
     pub height: u32,
     /// Straight-alpha BGRA pixels in Wayland SHM's native little-endian layout.
-    /// The GPUI view converts them to RGBA at the `RgbaImage` boundary.
+    /// The page view paints them as they are, as a BGRA image.
     pub pixels: Vec<u8>,
 }
 
@@ -1587,7 +1587,8 @@ impl<K: BrowserPageKey> State<K> {
             })
         });
 
-        // PopupManager yields topmost first; GPUI paints bottom-to-top.
+        // PopupManager yields topmost first; the page view paints
+        // bottom-to-top.
         let mut popups = PopupManager::popups_for_surface(&root).collect::<Vec<_>>();
         popups.reverse();
         for (popup, offset) in popups {
@@ -1660,8 +1661,9 @@ impl<K: BrowserPageKey> State<K> {
                     .callbacks,
             )
         });
-        // Hit nodes and GPUI use the same window-local coordinate space. The
-        // root's XDG geometry offset is already represented by its node origin.
+        // Hit nodes and the page view use the same window-local coordinate
+        // space. The root's XDG geometry offset is already represented
+        // by its node origin.
         let pointer_frame = PointerFrame;
         window.pointer_frames.insert(scene_id, pointer_frame);
         window.hit_scenes.insert(scene_id, hits);
@@ -1814,7 +1816,7 @@ impl<K: BrowserPageKey> CompositorHandler for State<K> {
 
         // A synchronized child's current state is applied by Smithay when its
         // effectively-unsynchronized ancestor commits. Taking it here would
-        // split one Wayland transaction into unrelated GPUI frames.
+        // split one Wayland transaction into unrelated window frames.
         if is_sync_subsurface(surface) {
             if let Some(id) = self.window_id_for_surface(surface) {
                 let window = &self.windows[&id];
@@ -2489,7 +2491,7 @@ fn run<K: BrowserPageKey>(
                 })
                 .collect::<Vec<_>>();
             if fs.is_empty() {
-                bail!("GPUI did not provide any importable DMA-BUF formats");
+                bail!("the window offered no importable DMA-BUF formats");
             }
             let feedback = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(
                 config.device_id as libc::dev_t,

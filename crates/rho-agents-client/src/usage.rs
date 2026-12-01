@@ -7,8 +7,8 @@
 //! as the screen is open. Everything here runs once per arrival instead, and
 //! what comes out is already the size of the picture.
 //!
-//! Nothing here knows about gpui. A summary is arithmetic on quota and cost —
-//! agents' own facts — so it lives beside the rest of what this crate knows
+//! Nothing here knows about the GUI. A summary is arithmetic on quota and cost
+//! — agents' own facts — so it lives beside the rest of what this crate knows
 //! about them, and the screen above only paints. The one thing the caller
 //! must tell it is `columns`: how many points the chart can show. That is a
 //! count, not a pixel, and a chart that grows wider than the count it was

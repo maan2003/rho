@@ -50,8 +50,9 @@ use crate::desk::DeskScreen;
 use crate::ranker::{Ask, Ranking};
 use crate::spell::{DONE, MUTE, OPEN_USAGE, SNOOZE_THREAD, UNDO, UNMUTE, UNSNOOZE_THREAD};
 
-/// The longest the hand goes unranked with nobody touching anything: a
-/// claim's recency bonus fades by the minute.
+/// The longest the hand goes unranked with nobody touching anything:
+/// waiting raises each card's pressure all the time, so the order can
+/// change with nothing else happening.
 const RANK_AT_LEAST_EVERY: Duration = Duration::from_secs(60);
 /// The least time between two ranks in a run of wakes; the first wake
 /// after a rest ranks at once. What waits is seen this much late at

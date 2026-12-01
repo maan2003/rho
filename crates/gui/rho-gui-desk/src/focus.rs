@@ -1,5 +1,5 @@
-//! Dealer focus in rho-gui (`deal.Card.set dealer focus`): what the deal,
-//! the lamp and the chime answer to for a while. The focus itself is the
+//! Dealer focus in rho-gui (`deal.Card.set dealer focus`): what the deal
+//! and the chime answer to for a while. The focus itself is the
 //! dealer's ([`rho_dealer::focus`]); this is where the window keeps it and
 //! how the user sets it.
 //!
@@ -49,7 +49,7 @@ fn keep(db: RhoDb, runtime: &tokio::runtime::Handle, focus: DealerFocus) {
 }
 
 impl Desk {
-    /// The focus the deal, the lamp and the chime answer to now.
+    /// The focus the deal and the chime answer to now.
     pub(crate) fn focus_now(&self, now: Timestamp) -> DealerFocus {
         self.focus.peek().at(now).clone()
     }

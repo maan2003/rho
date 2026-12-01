@@ -109,7 +109,7 @@ pub enum TermClientFrame {
     },
 }
 
-/// A key event in gpui keystroke vocabulary: `key` is a lowercase key name
+/// A key event: `key` is a lowercase key name
 /// ("a", "enter", "up", "pageup", "f5"), modifiers carried separately.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub struct TermKeystroke {

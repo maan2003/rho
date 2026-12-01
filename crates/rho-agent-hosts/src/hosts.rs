@@ -138,11 +138,11 @@ impl HostsAway {
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
-    /// What the echo line says when a deal finds nothing: in the project
+    /// What the echo line says when a deal finds nothing: in the `:label`
     /// the deal is focused on, when it is.
-    pub fn nothing_waits(&self, in_project: Option<&str>) -> String {
-        let nothing = match in_project {
-            Some(project) => format!("nothing waits in {project}"),
+    pub fn nothing_waits(&self, focus: Option<&str>) -> String {
+        let nothing = match focus {
+            Some(label) => format!("nothing waits in {label}"),
             None => "nothing waits".to_owned(),
         };
         match self.note() {
@@ -311,10 +311,6 @@ impl Hosts {
         self.hosts.iter().find(|entry| entry.target.key() == *key)
     }
 
-    pub fn by_name(&self, name: &str) -> Option<&Host> {
-        self.hosts.iter().find(|entry| entry.name == name)
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &Host> {
         self.hosts.iter()
     }
@@ -351,12 +347,6 @@ impl Hosts {
         self.get(host).is_some_and(|entry| entry.status.is_online())
     }
 
-    /// Any host answering at all: the weakest precondition, for actions that
-    /// pick their own host later.
-    pub fn any_online(&self) -> bool {
-        self.hosts.iter().any(|host| host.status.is_online())
-    }
-
     /// Every host id, in the order they were added.
     pub fn ids(&self) -> Vec<HostId> {
         self.hosts.iter().map(|host| host.id).collect()
@@ -373,23 +363,6 @@ impl Hosts {
             }
             _ => false,
         }
-    }
-
-    /// The status line for the bottom strip: the unhealthiest host, with its
-    /// name when there is more than one to tell apart.
-    pub fn worst_status(&self) -> Option<(String, HostStatus)> {
-        let rank = |status: &HostStatus| match status {
-            HostStatus::Disconnected(_) | HostStatus::Refused(_) | HostStatus::Unenrolled(_) => 3,
-            HostStatus::Recovering => 2,
-            HostStatus::Connecting => 1,
-            HostStatus::Online => 0,
-        };
-        let host = self
-            .hosts
-            .iter()
-            .filter(|host| rank(&host.status) > 0)
-            .max_by_key(|host| rank(&host.status))?;
-        Some((host.name.clone(), host.status.clone()))
     }
 
     /// What this host is called where a name has to say which machine.
@@ -505,17 +478,17 @@ mod reach_tests {
         assert_eq!(hosts.nothing_waits(None), "nothing waits · sea away");
     }
 
-    /// An empty focused deal names the project it looked in.
+    /// An empty focused deal names the label it looked in.
     #[test]
-    fn an_empty_focused_deal_names_its_project() {
+    fn an_empty_focused_deal_names_its_label() {
         let lab_away = away(&[("lab", HostStatus::Disconnected("refused".into()))]);
         assert_eq!(
-            lab_away.nothing_waits(Some("tide")),
-            "nothing waits in tide · lab away"
+            lab_away.nothing_waits(Some(":tide")),
+            "nothing waits in :tide · lab away"
         );
         assert_eq!(
-            away(&[]).nothing_waits(Some("tide")),
-            "nothing waits in tide"
+            away(&[]).nothing_waits(Some(":tide")),
+            "nothing waits in :tide"
         );
     }
 

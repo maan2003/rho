@@ -296,7 +296,7 @@ fn searched(words: &Words, terms: &[String]) -> Option<(Tier, u8)> {
 }
 
 /// How `typed` names `words` outright, if it does: as many words, each
-/// the start of its own (`set proj run` for `set project runtime`).
+/// the start of its own (`set ag run` for `set agent runtime`).
 /// `Some(true)` when every word is whole.
 fn names(typed: &[String], words: &[String]) -> Option<bool> {
     (typed.len() == words.len()
@@ -392,7 +392,7 @@ mod tests {
                 "stop" = 5
             ),
             spelled!("set agent runtime", "model" = 9, "runtime" = 8, "switch model" = 8; "runtime"),
-            spelled!("set project runtime", "model" = 5, "runtime" = 5; "runtime"),
+            spelled!("set dealer focus", "focus" = 9, "quiet" = 9; "focus"),
             spelled!(
                 "reset agent cache",
                 "clear cache" = 9,
@@ -404,11 +404,10 @@ mod tests {
             spelled!("open shell", "sh" = 8),
             spelled!("open page", "open" = 8, "url" = 9, "web" = 8, "go" = 7; "address"),
             spelled!("rename thread", "rename" = 9, "title" = 8, "subject" = 8; "subject"),
-            spelled!("snooze"; "time"),
+            spelled!("snooze thread", "snooze" = 9; "time"),
             spelled!("quit", "exit" = 9),
             spelled!("bookmark page", "bookmark" = 9; "name"),
             spelled!("remove bookmark"; "name"),
-            spelled!("set project place"; "place"),
         ]
     }
 
@@ -483,10 +482,6 @@ mod tests {
             names(&commands, "kill")[..2],
             ["stop agent", "cancel agent request"]
         );
-        assert_eq!(
-            names(&commands, "model")[..2],
-            ["set agent runtime", "set project runtime"]
-        );
         assert_eq!(first(&commands, "exit").0, "quit");
     }
 
@@ -502,7 +497,7 @@ mod tests {
                 "set agent runtime",
                 "opus-high",
             ),
-            ("set proj run sol-high", "set project runtime", "sol-high"),
+            ("set deal foc :rho", "set dealer focus", ":rho"),
             ("rename Fix the  clock ", "rename thread", "Fix the  clock"),
             (
                 "open https://example.com/a b",
@@ -584,23 +579,17 @@ mod tests {
         assert_eq!(first(&commands, "q").0, "quit");
     }
 
+    /// The name begun picks among the commands that start alike: `set`
+    /// alone is either `set` command, by name; a word more is one of them.
     #[test]
-    fn model_means_the_agents_runtime_then_the_projects() {
+    fn a_name_begun_picks_among_names_alike() {
         let commands = ranked(&[], &[]);
         assert_eq!(
-            names(&commands, "model"),
-            ["set agent runtime", "set project runtime"]
-        );
-        assert_eq!(
-            names(&commands, "runtime")[..2],
-            ["set agent runtime", "set project runtime"]
-        );
-        // The name, begun, is still the name.
-        assert_eq!(
-            names(&commands, "set proj"),
-            ["set project place", "set project runtime"]
+            names(&commands, "set")[..2],
+            ["set agent runtime", "set dealer focus"]
         );
         assert_eq!(names(&commands, "set ag")[0], "set agent runtime");
+        assert_eq!(names(&commands, "set de")[0], "set dealer focus");
     }
 
     #[test]
@@ -647,10 +636,13 @@ mod tests {
         let commands = ranked(&[], &[]);
         assert_eq!(
             names(&commands, "model sol-medium"),
-            ["set agent runtime", "set project runtime"],
-            "both runtimes take it, the agent's first"
+            ["set agent runtime"],
+            "only the command the alias names takes it"
         );
-        assert_eq!(first(&commands, "snooze 3h"), ("snooze", Some("3h".into())));
+        assert_eq!(
+            first(&commands, "snooze 3h"),
+            ("snooze thread", Some("3h".into()))
+        );
         assert_eq!(
             names(&commands, "open https://example.com/a?b=C"),
             ["open page"],
@@ -663,8 +655,8 @@ mod tests {
             Some("https://example.com/a?b=C")
         );
         assert_eq!(
-            names(&commands, "set project runtime sol-high"),
-            ["set project runtime"]
+            names(&commands, "set dealer focus quiet 45m"),
+            ["set dealer focus"]
         );
         assert_eq!(
             first(&commands, "bookmark Slack"),
@@ -693,8 +685,8 @@ mod tests {
         );
         // The whole line naming the command is no argument.
         assert_eq!(
-            first(&commands, "set project runtime"),
-            ("set project runtime", None)
+            first(&commands, "set dealer focus"),
+            ("set dealer focus", None)
         );
     }
 

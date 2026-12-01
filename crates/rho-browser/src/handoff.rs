@@ -1,4 +1,4 @@
-//! Handing the one browser window from page to page, gpui-free.
+//! Handing the one browser window from page to page, free of the GUI.
 //!
 //! Chrome shows one tab at a time in its one window. A screen that shows a
 //! page asks the extension to focus its tab, then waits for a frame that

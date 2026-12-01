@@ -96,10 +96,10 @@ pub(crate) struct Browsing {
     shell: Option<Arc<dyn ShellProvider>>,
 }
 
-/// Where the browser keeps its extension, lock and socket: where the gpui
-/// rho-gui kept them, so a window of that build still running and this
-/// one share the lock on the one browser profile both drive, and the
-/// second says so instead of fighting over it.
+/// Where the browser keeps its extension, lock and socket: one place for
+/// every rho-gui on this machine, so two windows share the lock on the one
+/// browser profile both drive, and the second says so instead of fighting
+/// over it.
 fn state_dir() -> Option<PathBuf> {
     Some(dirs::state_dir()?.join("rho"))
 }
