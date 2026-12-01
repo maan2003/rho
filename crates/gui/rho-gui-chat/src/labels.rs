@@ -367,13 +367,40 @@ fn binding_of(
 /// is made on the host named, else the host of the thread in view, else
 /// the only host attached.
 fn create_label(frame: Frame, mailbox: Signal<Mailbox>, typed: Option<String>) {
+    match typed.filter(|typed| !typed.trim().is_empty()) {
+        Some(typed) => label_named(frame, mailbox, typed),
+        None => ask_label_name(frame, mailbox, String::new()),
+    }
+}
+
+/// `create label:`, its line starting with `line`.
+fn ask_label_name(frame: Frame, mailbox: Signal<Mailbox>, line: String) {
+    frame.ask(
+        Prompt::new(
+            format!("{}:", CREATE_LABEL.name),
+            |_| Vec::new(),
+            move |frame, line, _| label_named(frame, mailbox, line),
+        )
+        .line(line),
+    );
+}
+
+/// `create label` with the name `typed`: what it binds is asked next. A
+/// name that cannot be one says why and is asked again, as typed, to be
+/// put right.
+fn label_named(frame: Frame, mailbox: Signal<Mailbox>, typed: String) {
     let what = CREATE_LABEL.name;
-    let named = move |frame: Frame, line: String| {
-        let line = line.trim().trim_start_matches(':');
+    let again = typed.clone();
+    let refuse = move |frame: Frame, why: String| {
+        frame.echo(format!("{what}: {why}"));
+        ask_label_name(frame, mailbox, again.clone());
+    };
+    {
+        let line = typed.trim().trim_start_matches(':');
         let (name, alias) = line.split_once('@').unwrap_or((line, ""));
         let name = match LabelName::parse(name) {
             Ok(name) => name,
-            Err(why) => return frame.echo(format!("{what}: {why}")),
+            Err(why) => return refuse(frame, why),
         };
         let here = frame
             .here()
@@ -398,14 +425,14 @@ fn create_label(frame: Frame, mailbox: Signal<Mailbox>, typed: Option<String>) {
         };
         let host = match host {
             Ok(host) => host,
-            Err(why) => return frame.echo(format!("{what}: {why}")),
+            Err(why) => return refuse(frame, why),
         };
         if mailbox
             .peek()
             .chat(host)
             .is_some_and(|chat| chat.binding(&name).is_some())
         {
-            return frame.echo(format!("{what}: :{name} exists"));
+            return refuse(frame, format!("the label :{name} exists"));
         }
         // A swarm is the one agent of the thread in view, on its host.
         let swarm = move || -> Result<rho_agent_types::AgentId, &'static str> {
@@ -461,15 +488,7 @@ fn create_label(frame: Frame, mailbox: Signal<Mailbox>, typed: Option<String>) {
                 called(frame, call, what, shown);
             },
         ));
-    };
-    if let Some(typed) = typed.filter(|typed| !typed.trim().is_empty()) {
-        return named(frame, typed);
     }
-    frame.ask(Prompt::new(
-        format!("{what}:"),
-        |_| Vec::new(),
-        move |frame, line, _| named(frame, line),
-    ));
 }
 
 /// `tag thread` and `untag thread` on a host's thread: its labels whole,
@@ -499,6 +518,9 @@ pub(crate) fn tag_remote(
         let mut labels = chat.labels_of(chat.thread_of(thread.message)).to_vec();
         let shown = mailbox.label_shown(thread.host, &name);
         let new = chat.binding(&name).is_none();
+        if add && let Some(why) = second_workspace(&mailbox, thread.host, &labels, &name) {
+            return frame.echo(format!("{what}: {why}"));
+        }
         let done = match add {
             true if labels.contains(&name) => return frame.echo(format!("already :{shown}")),
             true if new => {
@@ -539,6 +561,50 @@ pub(crate) fn tag_remote(
     ));
 }
 
+/// Why a host's thread labelled `labels` cannot be tagged `name` as well:
+/// it works in one workspace (`concept Label`), so a second label that
+/// binds a repository or a directory does not go on it.
+pub(crate) fn second_workspace(
+    mailbox: &Mailbox,
+    host: EndpointId,
+    labels: &[LabelName],
+    name: &LabelName,
+) -> Option<String> {
+    let chat = mailbox.chat(host)?;
+    let workspace = |label: &LabelName| {
+        matches!(
+            chat.binding(label),
+            Some(LabelBinding::Repo(_) | LabelBinding::Dir(_))
+        )
+    };
+    if !workspace(name) {
+        return None;
+    }
+    let had = labels
+        .iter()
+        .find(|label| *label != name && workspace(label))?;
+    Some(format!(
+        "one workspace per thread · this one works in :{}",
+        mailbox.label_shown(host, had)
+    ))
+}
+
+/// Why a `🔒` thread cannot be tagged `name`: its tags are plain names
+/// sealed with it, so a name an attached host binds to a workspace or a
+/// swarm, which would read as working there, is that host's.
+pub(crate) fn host_bound(mailbox: &Mailbox, name: &LabelName) -> Option<String> {
+    let what = mailbox.hosts().into_iter().find_map(|(host, _)| {
+        match mailbox.chat(host)?.binding(name)? {
+            LabelBinding::Repo(_) | LabelBinding::Dir(_) => Some("workspace"),
+            LabelBinding::Swarm(_) => Some("swarm"),
+            LabelBinding::Tag => None,
+        }
+    })?;
+    Some(format!(
+        ":{name} is a host's {what} · a 🔒 thread takes plain tags"
+    ))
+}
+
 /// The label of `host` a line or a chosen row names; a name `host` has
 /// no label of is a plain tag to make, as tagging with it makes it.
 fn on_host(
@@ -573,7 +639,13 @@ fn on_host(
 
 /// `tag thread` and `untag thread` on a `🔒` thread: its tags are plain
 /// names, sealed with it, which no host's labels are.
-pub(crate) fn tag_local(frame: Frame, thread: LocalThreadId, typed: Option<String>, add: bool) {
+pub(crate) fn tag_local(
+    frame: Frame,
+    mailbox: Signal<Mailbox>,
+    thread: LocalThreadId,
+    typed: Option<String>,
+    add: bool,
+) {
     let what = if add {
         TAG_THREAD.name
     } else {
@@ -589,6 +661,9 @@ pub(crate) fn tag_local(frame: Frame, thread: LocalThreadId, typed: Option<Strin
         // Untagging names a tag the thread has, made perhaps when one
         // letter was a name.
         let line = line.trim().trim_start_matches(':');
+        if add && line.contains('@') {
+            return frame.echo(format!("{what}: a 🔒 thread takes plain tags, no host's"));
+        }
         let name = match if add {
             LabelName::parse(line)
         } else {
@@ -597,6 +672,9 @@ pub(crate) fn tag_local(frame: Frame, thread: LocalThreadId, typed: Option<Strin
             Ok(name) => name,
             Err(why) => return frame.echo(format!("{what}: {why}")),
         };
+        if add && let Some(why) = host_bound(&mailbox.peek(), &name) {
+            return frame.echo(format!("{what}: {why}"));
+        }
         let mut now = tags();
         match add {
             true if now.contains(&name) => return frame.echo(format!("already :{name}")),

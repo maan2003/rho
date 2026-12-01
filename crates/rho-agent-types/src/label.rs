@@ -38,7 +38,7 @@ impl LabelName {
         let name = Self::kept(text)?;
         if name.0.len() < Self::MIN_LEN {
             return Err(format!(
-                "`{name}` is no label: a name has {} letters or more",
+                "{name} is no label: a name has {} letters or more",
                 Self::MIN_LEN
             ));
         }
@@ -51,12 +51,15 @@ impl LabelName {
     /// made when one letter was enough still goes by its name.
     pub fn kept(text: &str) -> Result<Self, String> {
         let name = text.trim();
+        if name.is_empty() {
+            return Err("a label needs a name".to_owned());
+        }
         let inner = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_./".contains(c);
         let edge =
             |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
         if !edge(name.chars().next()) || !edge(name.chars().last()) || !name.chars().all(inner) {
             return Err(format!(
-                "`{name}` is no label: use lowercase letters, digits, and - _ . / inside"
+                "{name} is no label: use lowercase letters, digits, and - _ . / inside"
             ));
         }
         if DIRECTIVES.contains(&name) {
@@ -235,7 +238,15 @@ mod tests {
             senax_encoder::unpack::<LabelName>(&mut packed.as_ref()).unwrap(),
             old
         );
-        assert!(LabelName::parse("p").is_err());
+        // What the echo line says, in plain words: no code ticks.
+        assert_eq!(
+            LabelName::parse("p"),
+            Err("p is no label: a name has 2 letters or more".to_owned())
+        );
+        assert_eq!(
+            LabelName::parse("  "),
+            Err("a label needs a name".to_owned())
+        );
         assert!(LabelName::kept("P").is_err());
         assert!(LabelName::kept("dir").is_err());
     }

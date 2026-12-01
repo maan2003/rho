@@ -1443,10 +1443,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             );
                         }
                         commands.push(Command::new(&TAG_THREAD, move |frame, _, typed| {
-                            labels::tag_local(frame, thread, typed, true)
+                            labels::tag_local(frame, mailbox, thread, typed, true)
                         }));
                         commands.push(Command::new(&UNTAG_THREAD, move |frame, _, typed| {
-                            labels::tag_local(frame, thread, typed, false)
+                            labels::tag_local(frame, mailbox, thread, typed, false)
                         }));
                     }
                     ThreadKey::Unsent(_) => {}

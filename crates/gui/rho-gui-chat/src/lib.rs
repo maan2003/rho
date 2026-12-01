@@ -219,15 +219,11 @@ pub static SPELLINGS: &[&Spelling] = &[
     &thread::commands::DROP_IMAGES,
 ];
 
-/// What an unsent thread is called: its first written line, else what it
-/// is.
+/// What an unsent thread is called, queued or not, as a started one is
+/// ([`rho_tokens::subject`]): the first line of its words after the
+/// `:tokens` they start with, else what it is.
 fn unsent_title(unsent: &Unsent) -> String {
-    let written = unsent
-        .draft
-        .text
-        .strip_prefix(unsent.carried.as_str())
-        .unwrap_or(&unsent.draft.text);
-    match view::first_line(written) {
+    match view::first_line(rho_tokens::subject(&unsent.draft.text)) {
         line if !line.is_empty() => line,
         _ if unsent.under.is_some() => "new tangent".to_owned(),
         _ => "new thread".to_owned(),
@@ -1374,6 +1370,118 @@ mod tests {
             ),
             ("", "", None, None)
         );
+    }
+
+    /// A workspace label another attached host has too is carried as the
+    /// window shows it, `:tide@lab`, so the new thread works where this
+    /// one did and not on whichever host has a `tide`.
+    #[test]
+    fn a_new_thread_carries_a_shared_label_with_its_host() {
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+            posted(2, None, From::User, "clock drift"),
+            tagged(3, 2, &["tide"]),
+        ]);
+        let thread = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(2),
+        });
+        assert_eq!(start::opened_from(&mailbox, Some(thread)).carried, ":tide ");
+        const BOX: EndpointId = EndpointId([9; 32]);
+        mailbox.streams(HostId(1), "gpu-box", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(1),
+            endpoint: BOX,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        mailbox.heard(MailEvent::Records {
+            host: HostId(1),
+            records: vec![labelled(
+                1,
+                "tide",
+                LabelBinding::Repo("github.com/other/tide".into()),
+            )],
+        });
+        let unsent = start::opened_from(&mailbox, Some(thread));
+        assert_eq!(unsent.carried, ":tide@lab ");
+        // What it carries acts, and on lab.
+        let id = mailbox.new_unsent(unsent);
+        let catalog = start::catalog(&mailbox, ThreadKey::Unsent(id)).unwrap();
+        let opening = rho_tokens::opening(":tide@lab fix it", &[], &catalog);
+        assert_eq!(
+            rho_tokens::resolve_host(&opening, &catalog).map(|resolved| resolved.host),
+            Ok(HOST)
+        );
+    }
+
+    /// `tag thread` keeps a host's thread to one workspace: a second label
+    /// that binds a repository or a directory does not go on it, a plain
+    /// tag or a swarm's does, and the one it works in may be named again.
+    /// A `🔒` thread takes no host's workspace or swarm, only plain tags.
+    #[test]
+    fn tagging_keeps_one_workspace_and_seals_plain_tags() {
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+        let (_dir, mailbox) = mailbox(vec![
+            labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+            labelled(2, "docs", LabelBinding::Dir("~/docs".into())),
+            labelled(3, "roboman", LabelBinding::Swarm(agent)),
+            labelled(4, "flaky", LabelBinding::Tag),
+        ]);
+        let on_tide = [label("tide"), label("flaky")];
+        let tag = |labels: &[LabelName], name: &str| {
+            labels::second_workspace(&mailbox, HOST, labels, &label(name))
+        };
+        assert_eq!(
+            tag(&on_tide, "docs").as_deref(),
+            Some("one workspace per thread · this one works in :tide")
+        );
+        assert_eq!(tag(&on_tide, "tide"), None);
+        assert_eq!(tag(&on_tide, "flaky"), None);
+        assert_eq!(tag(&on_tide, "urgent"), None, "a new plain tag");
+        assert_eq!(tag(&[label("flaky")], "docs"), None, "no workspace yet");
+        let sealed = |name: &str| labels::host_bound(&mailbox, &label(name));
+        assert_eq!(
+            sealed("tide").as_deref(),
+            Some(":tide is a host's workspace · a 🔒 thread takes plain tags")
+        );
+        assert_eq!(
+            sealed("roboman").as_deref(),
+            Some(":roboman is a host's swarm · a 🔒 thread takes plain tags")
+        );
+        assert_eq!(sealed("flaky"), None);
+        assert_eq!(sealed("ideas"), None);
+    }
+
+    /// An unsent thread, written or queued, is called by its words after
+    /// the `:tokens` they start with, as a started one is; tokens alone
+    /// call it what it is.
+    #[test]
+    fn an_unsent_thread_is_called_by_its_words_not_its_tokens() {
+        let title = |carried: &str, text: &str| {
+            let mut unsent = Unsent::new(carried.into(), None, None);
+            unsent.draft.text = text.into();
+            unsent_title(&unsent)
+        };
+        assert_eq!(title(":tide ", ":tide "), "new thread");
+        assert_eq!(title(":tide ", ":tide :rho "), "new thread");
+        assert_eq!(title("", ":rho :repo git@x:o/t.git "), "new thread");
+        assert_eq!(
+            title(":tide ", ":tide :rho fix the clock\nmore"),
+            "fix the clock"
+        );
+        assert_eq!(title("", ":rho :p"), ":p");
+        assert_eq!(title("", "why :rho fails"), "why :rho fails");
+        let tangent = Unsent::new(
+            String::new(),
+            None,
+            Some(ThreadId {
+                host: HOST,
+                message: id(1),
+            }),
+        );
+        assert_eq!(unsent_title(&tangent), "new tangent");
     }
 
     /// Nothing about a `🔒` thread's Draft is a way to a host: it has no
