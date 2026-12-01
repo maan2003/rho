@@ -14,7 +14,7 @@ use rho_agent_types::{
 use rho_agents_client::charts::EmptyAllowance;
 use rho_dealer::curve::{self, Curve};
 use rho_dealer::facts::{Facts, Seen};
-use rho_dealer::rank::{CardKind, Trace};
+use rho_dealer::rank::CardKind;
 use rho_dealer::{Addressed, Claim, Marks};
 
 use crate::fold::{Asks, HostChat, replied_through};
@@ -66,7 +66,6 @@ pub(crate) fn unix(ms: u64) -> Timestamp {
 pub fn claims(
     host: &Host<'_>,
     marks: &Marks,
-    mut trace: Option<&mut Trace>,
     local_answers: impl IntoIterator<Item = MessageVersion>,
 ) -> Vec<Claim> {
     let chat = host.chat;
@@ -84,9 +83,7 @@ pub fn claims(
         .address();
         let facts = marks.get(&address).facts();
         let replied = replied.get(&thread).copied();
-        let Some(mut claim) =
-            thread_claim(chat, thread, address, facts, replied, trace.as_deref_mut())
-        else {
+        let Some(mut claim) = thread_claim(chat, thread, address, facts, replied) else {
             continue;
         };
         claim.labels = labels.of(host, thread);
@@ -314,38 +311,16 @@ pub(crate) fn thread_claim(
     address: rho_dealer::Address,
     facts: Facts<'_>,
     replied: Option<ChatSeq>,
-    mut trace: Option<&mut Trace>,
 ) -> Option<Claim> {
     let mail = ThreadMail::of(chat, thread);
     let replied = mail.replied().max(replied);
     let user_wrote = mail.user_wrote();
     let seen = SeenMail::new(facts, replied);
     let waiting_since = |message: &Message| message.ping_since(seen.through(message.id));
-    let ends = match trace.as_deref_mut() {
-        Some(trace) => {
-            let unseen = mail.unseen(&seen);
-            trace.input(
-                &address,
-                "unseen mentions",
-                format!(
-                    "{:?}",
-                    unseen.iter().map(|mail| mail.id).collect::<Vec<_>>()
-                ),
-            );
-            trace.input(&address, "read", format!("{seen:?}"));
-            ends(&unseen, &seen)
-        }
-        None => mail.unseen_ends(&seen),
-    };
+    let ends = mail.unseen_ends(&seen);
     // The card waits from the oldest mail not yet read.
     let Some((oldest, newest)) = ends else {
-        let reminder = reminder_claim(chat, thread, address.clone(), facts, user_wrote);
-        if reminder.is_none()
-            && let Some(trace) = trace.as_deref_mut()
-        {
-            trace.outcome(&address, "no card: nothing unread".to_owned());
-        }
-        return reminder;
+        return reminder_claim(chat, thread, address.clone(), facts, user_wrote);
     };
     let reason = match oldest.from {
         Party::System { stop, .. } => CardKind::Stop(stop.word()),
@@ -887,7 +862,7 @@ mod tests {
                 name: "lab",
                 names: &names,
             };
-            let claims: Vec<_> = claims(&host, &self.marks, None, local_answers)
+            let claims: Vec<_> = claims(&host, &self.marks, local_answers)
                 .into_iter()
                 .chain(outside_claims([(&self.chat, "lab")]))
                 .map(std::sync::Arc::new)

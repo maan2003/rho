@@ -1240,7 +1240,6 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
                                 names: &rho_chat::names::LabelNames::default(),
                             },
                             &rho_dealer::Marks::default(),
-                            None,
                             [],
                         );
                         assert!(claims.is_empty(), "a message to an agent made a card");

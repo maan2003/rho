@@ -228,9 +228,8 @@ impl World {
 
     /// What the stand-in sources claim, the way the real ones do for
     /// these cases.
-    fn claims(&self, trace: Option<&mut Trace>) -> Vec<Arc<Claim>> {
+    fn claims(&self) -> Vec<Arc<Claim>> {
         let mut claims = Vec::new();
-        let mut trace = trace;
         for (address, Thread { posts }) in &self.things {
             let facts = self.marks.get(address).facts();
             // Done, or the user's own words, see through to there.
@@ -266,9 +265,6 @@ impl World {
                         CardKind::Waits,
                     )
                 } else {
-                    if let Some(trace) = trace.as_deref_mut() {
-                        trace.outcome(address, "no card: nothing unread".to_owned());
-                    }
                     continue;
                 };
             let mut claim = Claim::new(
@@ -318,26 +314,13 @@ impl World {
     }
 
     fn deal(&self) -> Hand {
-        let claims = self.claims(None);
+        let claims = self.claims();
         rank(
             &Sources {
                 claims: &claims,
                 saids: &Saids::of(&self.marks),
             },
             &self.now,
-        )
-    }
-
-    fn traced(&self) -> (Hand, Trace) {
-        let mut trace = Trace::default();
-        let claims = self.claims(Some(&mut trace));
-        Ranker::default().rank_traced(
-            &Sources {
-                claims: &claims,
-                saids: &Saids::of(&self.marks),
-            },
-            &self.now,
-            trace,
         )
     }
 
@@ -453,7 +436,7 @@ fn a7_kept_claims_stop_being_live_as_fresh_ones_do() {
     w.writes_to(&recent);
     w.pass(mins(5));
     w.asks(&recent);
-    let kept = w.claims(None);
+    let kept = w.claims();
     let rank_kept = |w: &World| {
         rank(
             &Sources {
@@ -1074,7 +1057,7 @@ proptest::proptest! {
         for step in steps {
             w.take(step, &agents, &mut notes);
             let claims: Vec<Arc<Claim>> = w
-                .claims(None)
+                .claims()
                 .into_iter()
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
@@ -1106,7 +1089,7 @@ proptest::proptest! {
         for step in steps {
             w.take(step, &agents, &mut notes);
             let claims: Vec<Arc<Claim>> = w
-                .claims(None)
+                .claims()
                 .into_iter()
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
@@ -1186,38 +1169,4 @@ proptest::proptest! {
             }
         }
     }
-}
-
-#[test]
-fn a_traced_deal_is_the_same_deal_and_says_what_it_left_out() {
-    let mut w = world();
-    let asking = w.agent("asking");
-    w.asks(&asking);
-    let snoozed = w.agent("snoozed");
-    w.asks(&snoozed);
-    w.snooze(&snoozed, hours(1));
-    let quiet = w.agent("a");
-    w.finishes(&quiet);
-    w.done(&quiet);
-    let (hand, trace) = w.traced();
-    assert_eq!(hand, w.deal());
-    let outcome = |address: &Address| trace.nodes[address].outcome.clone();
-    assert!(
-        outcome(&asking).starts_with("card at "),
-        "{}",
-        outcome(&asking)
-    );
-    assert!(outcome(&snoozed).starts_with("no card: snoozed until"));
-    assert_eq!(
-        outcome(&quiet),
-        "no card: nothing unread",
-        "what the source said stays"
-    );
-    assert!(
-        trace.nodes[&asking]
-            .inputs
-            .iter()
-            .any(|(key, _)| *key == "snooze")
-    );
-    assert!(!trace.nodes[&asking].parts.is_empty());
 }

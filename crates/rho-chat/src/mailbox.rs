@@ -284,7 +284,7 @@ impl<C: HeldClaim> Claimed<C> {
                 .address();
                 let facts = marks.get(&address).facts();
                 let replied = replied.get(&thread).copied();
-                let mut claim = cards::thread_claim(chat, thread, address, facts, replied, None)?;
+                let mut claim = cards::thread_claim(chat, thread, address, facts, replied)?;
                 claim.labels = cards::labels(&host, thread);
                 Some(claim)
             };
@@ -2510,7 +2510,6 @@ mod tests {
             claims.extend(cards::claims(
                 &host,
                 marks,
-                None,
                 mailbox.outbox.settlements(*endpoint),
             ));
         }

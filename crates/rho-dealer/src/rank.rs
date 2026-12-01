@@ -12,7 +12,7 @@
 //! under its name.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU64};
 
@@ -57,7 +57,7 @@ pub struct Claim {
     pub labels: Vec<String>,
     pub curve: Curve,
     pub kind: CardKind,
-    /// Where the source stands, in its own words, for a trace to say.
+    /// Where the source stands, in its own words.
     pub cursor: String,
     /// What the user would have seen when dealing this claim: a skip holds
     /// only while the claim still says it.
@@ -303,36 +303,6 @@ impl Hand {
     }
 }
 
-/// Everything one deal weighed, for the journal: every address that came
-/// up, what became of it, and what it was weighed from. Free-form text,
-/// for reading back a bad deal, never for deciding anything.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Trace {
-    pub nodes: BTreeMap<Address, Weighed>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Weighed {
-    pub outcome: String,
-    pub inputs: Vec<(&'static str, String)>,
-    pub parts: Vec<String>,
-}
-
-impl Trace {
-    /// What a source weighed on the way to a claim, or to none.
-    pub fn input(&mut self, address: &Address, key: &'static str, value: String) {
-        self.nodes
-            .entry(address.clone())
-            .or_default()
-            .inputs
-            .push((key, value));
-    }
-
-    pub fn outcome(&mut self, address: &Address, outcome: String) {
-        self.nodes.entry(address.clone()).or_default().outcome = outcome;
-    }
-}
-
 /// Everything [`rank`] reads. The claims are shared with their source,
 /// which hands out the same one while it stands, and with the cards.
 pub struct Sources<'a> {
@@ -573,23 +543,6 @@ impl Saids {
 }
 
 impl Ranker {
-    /// The hand right now.
-    pub fn rank(&mut self, sources: &Sources<'_>, now: &Zoned) -> Hand {
-        self.rank_into(sources, now, None)
-    }
-
-    /// [`Ranker::rank`], with everything it weighed, added to what the
-    /// sources wrote into `trace` on their way to their claims.
-    pub fn rank_traced(
-        &mut self,
-        sources: &Sources<'_>,
-        now: &Zoned,
-        mut trace: Trace,
-    ) -> (Hand, Trace) {
-        let hand = self.rank_into(sources, now, Some(&mut trace));
-        (hand, trace)
-    }
-
     /// Sorts the claims to their nodes, and says which nodes claim this
     /// rank, each once.
     fn hear(&mut self, sources: &Sources<'_>) -> Vec<usize> {
@@ -656,12 +609,8 @@ impl Ranker {
         node
     }
 
-    fn rank_into(
-        &mut self,
-        sources: &Sources<'_>,
-        now: &Zoned,
-        mut trace: Option<&mut Trace>,
-    ) -> Hand {
+    /// The hand right now.
+    pub fn rank(&mut self, sources: &Sources<'_>, now: &Zoned) -> Hand {
         let at = now.timestamp();
         let heard = self.hear(sources);
 
@@ -687,50 +636,13 @@ impl Ranker {
                     .iter()
                     .map(|&claim| Part::claimed(&sources.claims[claim])),
             );
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.input(address, "said", format!("{said:?}"));
-                let weighed = trace.nodes.entry((*address).clone()).or_default();
-                weighed.parts = address_parts
-                    .iter()
-                    .map(|part| {
-                        format!(
-                            "{:?} {:?} priority {:.3} cursor {} seen {:?} latest {} spoke {:?}",
-                            part.claim.kind,
-                            part.curve,
-                            part.curve.priority(at),
-                            part.claim.cursor,
-                            part.claim.seen,
-                            part.latest,
-                            part.spoke,
-                        )
-                    })
-                    .collect();
-            }
             let (snooze, skip) = match said {
-                Said::Deleted | Said::Muted => {
-                    if let Some(trace) = trace.as_deref_mut() {
-                        let why = match said {
-                            Said::Deleted => "deleted",
-                            _ => "muted",
-                        };
-                        trace.outcome(address, format!("no card: {why}"));
-                    }
-                    continue;
-                }
+                Said::Deleted | Said::Muted => continue,
                 Said::Open { snooze, skip } => (&*snooze, &*skip),
             };
             // Z1: a snooze holds until it ends, whatever comes meanwhile.
             if let Some(snooze) = snooze.as_ref().filter(|snooze| at < snooze.until) {
                 steps.push(snooze.until);
-                if let Some(trace) = trace.as_deref_mut() {
-                    trace.outcome(
-                        address,
-                        format!(
-                            "no card: snoozed until {} (said {})",
-                            snooze.until, snooze.set
-                        ),
-                    );
-                }
                 continue;
             }
             // Z2: an address back from a snooze counts from the snooze's
@@ -763,28 +675,10 @@ impl Ranker {
             {
                 steps.push(skip.until);
                 skipped.push(address.clone());
-                if let Some(trace) = trace.as_deref_mut() {
-                    trace.outcome(address, format!("no card: skipped until {}", skip.until));
-                }
                 continue;
             }
             let live = part.live_until(at);
             steps.extend(live);
-            if let Some(trace) = trace.as_deref_mut() {
-                let snooze = snooze.as_ref().map_or_else(
-                    || "none".to_owned(),
-                    |snooze| format!("until {} (said {})", snooze.until, snooze.set),
-                );
-                trace.input(address, "snooze", snooze);
-                trace.outcome(
-                    address,
-                    format!(
-                        "card at {:.3}{}",
-                        priority,
-                        live.map_or(String::new(), |until| format!(", live until {until}"))
-                    ),
-                );
-            }
             cards.push((
                 node,
                 Card {
