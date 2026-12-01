@@ -63,12 +63,12 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 ## part Status line
 decided: 2026-11-28 · no frame-owned left ear; active screen content fills 100% from y=0 and reserves space for only two global top overlays — center square `#000` notch mask (~210px × 32px) and the borderless Top-Right Global Status Bar (echo, active focus, host exceptions, quiet NOR / font-color-only teal INS with no pill — NO `●` waiting lamp) on the screen's own surface, dimmed with the screen when a prompt opens
 purpose: keep global rho status (echo, active focus, degraded hosts, mode) in the free top-right space next to the laptop's physical notch without adding a full-width chrome bar or stealing vertical pixels from the screen's own content.
-looks: the active screen fills 100% of the window from `y = 0` and owns the top-left zone beside the notch for its own content, starting on its sheet's left edge (`heading edge`): page title in `title` at weight `400`, quiet `:labels` / `🔒` / page markers (`desk · N wait · M skipped`, `ship-it · 28m`, `muted`, `snoozed until …`, `stuck`) — omitting model name and redundant `waits · 4m` on `chat.Thread`; `agents.Log` puts its runtime there. Over the top edge (`32–34 px`, `0 px` radius), the frame paints only:
+looks: the active screen fills 100% of the window from `y = 0` and owns the top-left zone beside the notch for its own content, starting on its sheet's left edge (`heading edge`): page title in `title` at weight `400`, quiet `:labels` / `🔒` / page markers (`desk · N wait · M skipped`, `ship-it · 28m`, `muted`, `snoozed · 2h`, `stuck`) — omitting model name and redundant `waits · 4m` on `chat.Thread`; `agents.Log` puts its runtime there. Over the top edge (`32–34 px`, `0 px` radius), the frame paints only:
 - **Center (notch mask):** a solid `notch mask` (`#000000`) square rectangle (`~210 px`) framing the physical top-center camera notch with crisp `0 px` square corners. Can be toggled off manually via `toggle notch mask` in `window.Commands` (when off, the black rectangle disappears cleanly).
 - **Top-Right Global Status Bar:** fills from the right edge of the notch mask to the right window edge with no field, border, or seam of its own: its words lie on whatever the screen paints there (`reading surface`, or `chat.Thread`'s canopy while its draft is stuck), so the top row reads as one seamless band split only by the notch. It holds the `Echo line` (which temporarily hides quiet notices during its `echo life` so it has full room), active dealer focus (`focus :rho` / `quiet 32m` in `quiet`), exception-only host/runtime notices (`<host> away` or `<host> · <provider> stuck · N` in `quiet`, `<host> needs you` in `lost connection`), and the mode word (`NOR` in `quiet`, `INS` in bold `keys in motion` font color only — never a background pill, `MOCK` in `attention` while typing in a `chat.Mock` input). No `●` waiting lamp.
 states:
 - ordinary: screen content owns the full canvas (including top-left title row beside the notch; raw guest surfaces like Terminal/Browser/Desktop start below the `32 px` top row with a quiet rho title row at top-left); the Top-Right Global Status Bar shows active dealer focus (when set) and `NOR` (`INS` while typing or in live raw places).
-- host state: silent when all hosts are online; an `away` host shows calmly in `quiet` in the Top-Right Global Status Bar (turning `lost connection` red only when a host is in `needs you` state or when an `away` host is required by the screen currently in view).
+- host state: silent when all hosts are online; a host going away is not echoed, and an `away` host shows calmly in `quiet` in the Top-Right Global Status Bar (turning `lost connection` red only when a host is in `needs you` state or when an `away` host is required by the screen currently in view).
 - unpaired: a `quiet` notice in the Top-Right Global Status Bar that verdicts stay on this device.
 - echo: the `Echo line` appears in the Top-Right Global Status Bar, temporarily hiding quiet notices (`gpu-box away`, unpaired note) during its `echo life` without disturbing the screen's content or mode word; recent echoes remain readable via `show messages` in `window.Commands`.
 - prompt open: the `behind the prompt` dim covers the entire screen content layer and the Top-Right Global Status Bar alike (the screen's top-left title row and the status right of the notch dim together), leaving only the `104 ch` prompt panel and the center notch mask (if enabled) bright.
@@ -168,9 +168,9 @@ used on: `window.Places`; not on an open `chat.Thread` title row.
 
 ## part Allowance row
 purpose: say how much an account has left and when it resets without making the user read the picture.
-looks: one line of `editor text` per account above the picture, with `row air` before the share left and a centered dot before the reset time. The row uses its line's color, and `★` (adding host name like `★ lab` when more than one host is attached) marks the active account each host is using.
+looks: one line of `editor text` per account above the picture, each starting with a slot for `★`, which marks the active account each host is using; with more than one host attached every row names its host the same way (`lab · fable/home`). The shares left line up in one column after `row air`, and a centered dot comes before the reset time. The row uses its line's color; the point is a lit row, with no block cursor, and `f` labels sit in the star slot.
 states:
-- reported: `★ lab · gpt/work  66% left · resets in 5.0d`.
+- reported: `★ lab · fable/work  87% left · resets in 4.2d`, and below it `  lab · fable/home  56% left · resets in 1.3d`.
 - no reset time: `gpt/home  18% left · reset time not reported`.
 - reset time passed: `gpt/home  18% left · last report before reset`.
 - no allowance from this account yet: `gpt/home  allowance not reported`.
@@ -178,7 +178,7 @@ used on: `usage.Chart`.
 form:
 ```text
 ★ lab · gpt/work  66% left · resets in 5.0d
-gpt/home  18% left · resets in 2.1d
+  lab · gpt/home  18% left · resets in 2.1d
 ```
 
 ## motion An answer shows in the status bar

@@ -24,16 +24,16 @@ A usage chart is not a thread card: `space` in `NOR` offers `f` places and `u` u
 ## screen Chart
 answers: How much allowance is left on each account, and when does it reset?
 shows:
-- `Chart`: its name and window, then `design.Allowance row` for each account (marking each host's active account with `★`, Claude and GPT alike), or the spending totals and the models that contributed
+- `Chart`: its name and window in the title row (`usage  rate limit  7d`, with no line under it repeating them; the spending charts keep their totals line, such as `$3.20 estimated API cost · 12 requests`), then `design.Allowance row` for each account (marking each host's active account with `★`, Claude and GPT alike), or the spending totals and the models that contributed
 - `Chart`: the picture with valued marks at the left and named days below
 states:
 - empty: `no account has reported its allowance yet`, or `nothing spent in the last 7 days` (or 30); no empty picture
 - loading: `waiting for the agent hosts' answer`
 - partial: a known account without a report says `allowance not reported` beside accounts that have reported; any attached host that returned an error appears as one quiet row (`lab · no answer: no such method`) that stays while true
-- error: `no agent host is attached`; while the chart is in view, an away host shows in red in the Top-Right Global Status Bar, since the chart needs every attached host's answer
+- error: `no agent host is attached`; while the chart is in view, an away host whose answers the chart shows (and may be stale) shows in red in the Top-Right Global Status Bar, while one the chart holds nothing from stays the calm quiet notice
 - full: the allowance rows or spending totals, then the picture
 keys:
-- `j`, `k`: step through allowance rows (the point stays on its row as percentages update); `enter`, or `f` with a label on each account row: switch that row's host to that Claude account
+- `j`, `k`: step through the rows (allowance rows and `lab · no answer: …` rows, stopping on the first and the last, never on the words above them; the point stays on its row as percentages update); `enter`, or `f` with a label on each account row: switch that row's host to that Claude account
 - `/`, `?`, `n`, `N`: search chart text (echoes `search wrapped` on wrap)
 - `] w`, `[ w`: switch between `7d` and `30d` in place
 - `] v`, `[ v`: switch to the next or previous chart in place
