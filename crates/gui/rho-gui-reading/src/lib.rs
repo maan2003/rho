@@ -1330,7 +1330,7 @@ impl Reader {
             {
                 // Laid out as it is now, not as it was last drawn.
                 doc.resolve(0.0);
-                hold(&mut doc, &regions, scroller, &key, was);
+                hold_scrolled(&mut doc, &regions, scroller, &key, was);
             }
             state.held = top_region(&doc, &regions, scroller);
             return None;
@@ -2892,6 +2892,25 @@ fn top_region(
 
 /// Scrolls `scroller` so the region `key` starts `below` the window's top
 /// again.
+/// [`hold`], unless the window is at the top: there a hold keeps
+/// nothing, so mail landing above the window is in view at once and moves
+/// the rest down (`chat.new messages land below the draft`), even when
+/// the region it kept was taken before the window went to the top.
+fn hold_scrolled(
+    doc: &mut BaseDocument,
+    regions: &[(String, NodeId)],
+    scroller: NodeId,
+    key: &str,
+    below: f64,
+) {
+    let at_top = doc
+        .get_node(scroller)
+        .is_none_or(|node| node.scroll_offset().y <= 0.0);
+    if !at_top {
+        hold(doc, regions, scroller, key, below);
+    }
+}
+
 fn hold(
     doc: &mut BaseDocument,
     regions: &[(String, NodeId)],
@@ -3001,8 +3020,8 @@ mod tests {
     use super::page::Page;
     use super::{
         Act, At, Focus, Listed, Near, Selection, Sought, State, Step, Tally, Took, hold,
-        inside_key, item_key, landed, landing, letter_colour, motion, quoted_lines, reveal_across,
-        search_said, seek, step_column, step_item, top_region, whole,
+        hold_scrolled, inside_key, item_key, landed, landing, letter_colour, motion, quoted_lines,
+        reveal_across, search_said, seek, step_column, step_item, top_region, whole,
     };
 
     /// Regions `r0`, `r1`, … whose model text is `texts`.
@@ -3277,6 +3296,43 @@ mod tests {
             top_region(&inner, &regions, window),
             Some(("m6".to_owned(), -5.0))
         );
+    }
+
+    /// At the top a hold keeps nothing, though it kept a region before
+    /// the window went there: the mail that lands above is in view.
+    #[test]
+    fn at_the_top_mail_landing_above_is_in_view() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(mail),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner_mut().resolve(0.0);
+        let window = doc.inner().query_selector("#window").unwrap().unwrap();
+        doc.inner_mut()
+            .scroll_to(window, 0.0, 95.0, blitz_dom::ScrollBehavior::Instant);
+        let held = top_region(&doc.inner(), &regions(&doc.inner()), window).unwrap();
+        // Back to the top, as a deal brings the thread back to its newest.
+        doc.inner_mut()
+            .scroll_to(window, 0.0, 0.0, blitz_dom::ScrollBehavior::Instant);
+        doc.vdom
+            .in_scope(ScopeId::APP, || consume_context::<Signal<usize>>().set(2));
+        doc.poll(None);
+        let mut inner = doc.inner_mut();
+        inner.resolve(0.0);
+        let regions = regions(&inner);
+        hold_scrolled(&mut inner, &regions, window, &held.0, held.1);
+        assert_eq!(inner.get_node(window).unwrap().scroll_offset().y, 0.0);
+        let (top, _) = top_region(&inner, &regions, window).unwrap();
+        assert_ne!(top, held.0, "the landed mail is at the top");
+        // Scrolled, it holds as ever.
+        inner.scroll_to(window, 0.0, 95.0, blitz_dom::ScrollBehavior::Instant);
+        let kept = top_region(&inner, &regions, window).unwrap();
+        hold_scrolled(&mut inner, &regions, window, &kept.0, kept.1);
+        assert_eq!(top_region(&inner, &regions, window), Some(kept));
     }
 
     #[test]

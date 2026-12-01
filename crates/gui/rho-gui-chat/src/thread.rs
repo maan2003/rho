@@ -794,7 +794,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 Some((seen, left)) if seen == through => reader.back(left),
                 _ => reader.first(),
             },
-            Some(before) if !before.shown && before.through != through => {
+            // Brought back into view after news, from a deal or Places,
+            // it opens on the newest: as the page reads it, or as the hand
+            // knows of it before the page, hidden, has read it.
+            Some(before)
+                if !before.shown
+                    && (before.through != through || frame.unseen(&which.address())) =>
+            {
                 hid.set(None);
                 reader.leave();
                 reader.first();
