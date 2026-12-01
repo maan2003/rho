@@ -67,7 +67,20 @@ struct Host(std::process::Child);
 impl Host {
     /// Starts the host on `directory`'s store and returns once it listens.
     fn start(directory: &Path) -> Self {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        // A test that fails here ends without its drops: the host must not
+        // outlive it, stopped or not.
+        // SAFETY: prctl only, which is async-signal-safe, between fork and
+        // exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
             .args([
                 "--exact",
                 "connection::restart_tests::host",
@@ -283,8 +296,9 @@ fn a_host_killed_and_left_down_is_reported_within_seconds() {
 
 /// Frozen, as a host is whose machine slept or whose network went: no
 /// close reaches the client, and its process is still there. The client
-/// says it is not answering once, gives the connection up within seconds
-/// rather than wait on it, and connects again when the host thaws.
+/// says it is not answering once, gives the connection up ten seconds after
+/// it last heard the host rather than wait on it, and connects again when
+/// the host thaws.
 #[test]
 fn a_host_gone_silent_is_given_up_and_dialled_again() {
     let (directory, runtime) = rig();
@@ -296,18 +310,21 @@ fn a_host_gone_silent_is_given_up_and_dialled_again() {
 
     host.signal("STOP");
     let frozen = std::time::Instant::now();
-    let before = runtime
-        .block_on(heard.until(
-            Duration::from_secs(40),
-            |event| matches!(event, ConnEvent::Disconnected(reason) if reason == "not answering"),
-        ))
-        .unwrap_or_else(|heard| panic!("no drop within 40s; heard {heard:?}"));
+    let dropped = runtime.block_on(heard.until(
+        Duration::from_secs(40),
+        |event| matches!(event, ConnEvent::Disconnected(reason) if reason == "not answering"),
+    ));
     let took = frozen.elapsed();
+    // Thawed before anything is asserted, so a failure leaves no host
+    // stopped behind it.
+    host.signal("CONT");
+    let before = dropped.unwrap_or_else(|heard| panic!("no drop within 40s; heard {heard:?}"));
     eprintln!("dropped {took:?} after the freeze; heard {before:?}");
     assert_eq!(before, ["recovering"], "said quiet once, then dropped");
+    // Ten seconds after the host was last heard, checked every second;
+    // the rest is room for a loaded machine.
     assert!(took < Duration::from_secs(15), "took {took:?}");
 
-    host.signal("CONT");
     let thawed = std::time::Instant::now();
     let before = runtime
         .block_on(heard.until(Duration::from_secs(30), is_ready))

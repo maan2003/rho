@@ -408,19 +408,20 @@ enum Ended {
     Unreached,
     /// The host answered, and then the connection ended.
     Lost,
-    /// The host answered, then said nothing until the connection gave up
-    /// on it ([`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`]).
+    /// The host answered, then said nothing until the connection was given
+    /// up on: by this side ([`GIVE_UP_AFTER`]), or by the transport.
     Silent,
 }
 
 impl Ended {
     fn of(error: &anyhow::Error, connected: bool) -> Self {
-        let timed_out = error.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref::<iroh::endpoint::ConnectionError>(),
-                Some(iroh::endpoint::ConnectionError::TimedOut)
-            )
-        });
+        let timed_out = error.is::<Silent>()
+            || error.chain().any(|cause| {
+                matches!(
+                    cause.downcast_ref::<iroh::endpoint::ConnectionError>(),
+                    Some(iroh::endpoint::ConnectionError::TimedOut)
+                )
+            });
         match (connected, timed_out) {
             (false, _) => Self::Unreached,
             (true, false) => Self::Lost,
@@ -543,33 +544,17 @@ async fn run(
         .clone()
         .context("connected without a dialer")?;
 
-    let health_task = {
-        let events = events.clone();
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-            let mut quiet = Quiet::new(
-                connection.stats().authenticated_packets,
-                tokio::time::Instant::now(),
-            );
-            loop {
-                interval.tick().await;
-                let heard = connection.stats().authenticated_packets;
-                if let Some(event) = quiet.observe(heard, tokio::time::Instant::now())
-                    && events.unbounded_send(event).is_err()
-                {
-                    break;
-                }
-            }
-        })
-    };
-
-    // The connection lasts until it closes, its host process goes, or the
-    // user dials again; a stream that ends meanwhile opens again alone.
+    // The connection lasts until it closes, its host goes silent or its
+    // process goes, or the user dials again; a stream that ends meanwhile
+    // opens again alone.
     let mut stream_tasks = tokio::task::JoinSet::new();
     let ended = tokio::select! {
         never = keep_streams(streams, streams_dialer, &mut stream_tasks) => match never {},
         reason = connection.closed() => anyhow::Error::new(reason).context("the connection closed"),
+        () = hear(&connection, events) => {
+            connection.close(0u32.into(), b"not answering");
+            Silent.into()
+        }
         gone = exited(process) => {
             connection.close(0u32.into(), b"the agent host process exited");
             gone
@@ -580,17 +565,57 @@ async fn run(
         }
     };
     abort_tasks(&mut stream_tasks).await;
-    health_task.abort();
-    let _ = health_task.await;
     Err(ended)
 }
 
+/// Watches what the host sends for as long as the connection is up: says
+/// when it goes quiet and when it speaks again, and ends once it has said
+/// nothing for [`GIVE_UP_AFTER`].
+async fn hear(connection: &iroh::endpoint::Connection, events: &EventSink) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut quiet = Quiet::new(
+        connection.stats().authenticated_packets,
+        tokio::time::Instant::now(),
+    );
+    loop {
+        interval.tick().await;
+        let now = tokio::time::Instant::now();
+        if let Some(event) = quiet.observe(connection.stats().authenticated_packets, now)
+            && events.unbounded_send(event).is_err()
+        {
+            // Nobody listens: the connection ends some other way.
+            return futures::future::pending().await;
+        }
+        if quiet.given_up(now) {
+            return;
+        }
+    }
+}
+
+/// The host said nothing for [`GIVE_UP_AFTER`], and the connection was
+/// given up.
+#[derive(Debug)]
+struct Silent;
+
+impl std::fmt::Display for Silent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the host said nothing for ten seconds")
+    }
+}
+
+impl std::error::Error for Silent {}
+
 /// How long a connected host may say nothing before the window shows it
 /// as not answering. Iroh's heartbeat reaches us from a live host at least
-/// every five seconds, so this is one missed. The connection itself is given
-/// up, and the host dialled again, once it has been silent for
-/// [`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`].
+/// every five seconds, so this is one missed.
 const QUIET_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
+/// How long a connected host may say nothing before its connection is
+/// given up and the host dialled again: two heartbeats missed.
+const GIVE_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+// The transport's own limit is only a backstop: it counts from what this
+// side last sent after hearing, so it may run a heartbeat longer.
+const _: () =
+    assert!(GIVE_UP_AFTER.as_secs() < rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT.as_secs());
 
 /// Whether a connected host has gone quiet, from how many packets it has
 /// sent so far. It says only when that changes.
@@ -625,6 +650,11 @@ impl Quiet {
             true => ConnEvent::Recovering,
             false => ConnEvent::Recovered,
         })
+    }
+
+    /// Whether the host has said nothing for [`GIVE_UP_AFTER`] at `now`.
+    fn given_up(&self, now: tokio::time::Instant) -> bool {
+        now.duration_since(self.heard_at) >= GIVE_UP_AFTER
     }
 }
 
@@ -721,7 +751,7 @@ const HOST_PROCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(1
 /// host sends no close over the IPC socket, and one started again at the
 /// same identity ignores what was meant for the old one: without this the
 /// connection would end only once it gave up on a silent host
-/// ([`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`]).
+/// ([`GIVE_UP_AFTER`]).
 async fn exited(process: Option<rho_rpc::OwnerWatch>) -> anyhow::Error {
     let Some(process) = process else {
         return futures::future::pending().await;
@@ -985,10 +1015,29 @@ mod shutdown_tests {
     /// when the user says so: a security key this process cannot use (no
     /// database for its credential) asks once, not every few seconds.
     ///
-    /// One test, because `close` is process-wide; it closes at once, while
-    /// the restart tests' hosts are still starting.
+    /// One test, in a process of its own: `close` is process-wide, and
+    /// would end every other test's supervisor caught in it.
     #[test]
     fn retry_and_close_cut_a_supervisors_reconnect_delay_short() {
+        const ALONE: &str = "RHO_AGENT_HOSTS_TEST_CLOSE_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "connection::shutdown_tests::retry_and_close_cut_a_supervisors_reconnect_delay_short",
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            return;
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1098,6 +1147,9 @@ mod tests {
         assert_eq!(heard, ["recovering"], "said once through 27 silent seconds");
         assert_eq!(name(quiet.observe(12, at(40))), "recovered");
         assert_eq!(name(quiet.observe(12, at(41))), "");
+        // Given up ten seconds after it was last heard, not before.
+        assert!(!quiet.given_up(at(40) + std::time::Duration::from_millis(9_999)));
+        assert!(quiet.given_up(at(50)));
     }
 
     /// A connection that gave up on a silent host reads `not answering`;
@@ -1113,6 +1165,7 @@ mod tests {
         assert_eq!(Ended::of(&timed_out, true), Ended::Silent);
         assert_eq!(Ended::of(&reset, true), Ended::Lost);
         assert_eq!(Ended::of(&timed_out, false), Ended::Unreached);
+        assert_eq!(Ended::of(&super::Silent.into(), true), Ended::Silent);
 
         let mut said = Said::Nothing;
         assert!(matches!(

@@ -25,11 +25,12 @@ const AUTH_REQUEST_V1: &[u8] = b"rho-auth-v1\n";
 const AUTH_ACK: &[u8] = b"ack\n";
 const MAX_AUTH_RESPONSE_LEN: usize = 128;
 
-/// How long an authenticated connection may go silent before either peer
-/// gives it up. Iroh sends a heartbeat every five seconds each way, so a live
-/// peer is heard from at least that often: two heartbeats missed means it
-/// died or its network did, and the client dials again rather than wait.
-pub const AUTHENTICATED_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+/// How long an authenticated connection may go silent before the transport
+/// gives it up, on either side. Iroh sends a heartbeat every five seconds
+/// each way, so a live peer is heard from at least that often: a peer this
+/// silent died or lost its network. A host lets go of a dead window this
+/// soon; a window gives a silent host up sooner, by itself.
+pub const AUTHENTICATED_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Result of the mandatory auth-only first stream on an iroh connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
