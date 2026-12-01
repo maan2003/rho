@@ -15,7 +15,7 @@ use senax_encoder::{Decode, Encode};
 use uuid::Uuid;
 
 use crate::entry::{Notice, RequestNotice, ResponseUsage};
-use crate::inference::config::{InferenceModel, InferenceProfile};
+use crate::inference::config::{InferenceModel, InferenceProfile, Provider};
 use crate::inference::{Carry, PromptCacheKey};
 use crate::log::{AgentUsageBucket, ClaudeRewind, TranscriptCall};
 
@@ -215,15 +215,11 @@ impl Runtime {
         }
     }
 
-    /// Whose model it runs, as the window names the provider in its
-    /// status bar: `gpt`, `gemini` or `claude`.
-    pub fn provider(&self) -> &'static str {
+    /// Whose model it runs.
+    pub fn provider(&self) -> Provider {
         match self {
-            Self::Native { model, .. } => match model {
-                InferenceModel::Sol | InferenceModel::Terra | InferenceModel::Astra => "gpt",
-                InferenceModel::Hydrogen | InferenceModel::Neon => "gemini",
-            },
-            Self::Claude { .. } => "claude",
+            Self::Native { model, .. } => model.provider(),
+            Self::Claude { .. } => Provider::Claude,
         }
     }
 

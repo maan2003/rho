@@ -151,6 +151,13 @@ impl ClaudePaths {
         Ok(names)
     }
 
+    /// Whether Claude has logged the account in: its login is the
+    /// `.credentials.json` Claude writes into the config directory.
+    pub fn logged_in(&self, name: &str) -> bool {
+        self.account_dir(name)
+            .is_ok_and(|dir| dir.join(".credentials.json").is_file())
+    }
+
     /// Makes the account directory and the paths the namespace mounts land
     /// on. Bind mounts need their targets to exist already, and `projects/`
     /// must be a real directory for the shared transcript tree to cover it.

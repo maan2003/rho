@@ -134,6 +134,25 @@ impl Session {
         let answer = post(&self.http, "generateContent", &auth.access_token, &body).await?;
         wire::step(&answer, wire::compacting(&request.items))
     }
+
+    /// One text answer to `input` under `instructions`, with no history.
+    pub(crate) async fn text(
+        &self,
+        instructions: Arc<str>,
+        input: String,
+    ) -> anyhow::Result<String> {
+        let request = agent::Request::new(
+            instructions,
+            vec![agent::Item::User {
+                text: input,
+                images: Vec::new(),
+            }],
+            agent::CacheKey::default(),
+        );
+        let step = self.step(request).await?;
+        anyhow::ensure!(step.call.is_none(), "text completion returned a tool call");
+        Ok(step.prose)
+    }
 }
 
 impl agent::Session for Session {

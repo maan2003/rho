@@ -121,7 +121,9 @@ or delete only mail they wrote, and mail with a user reply cannot change.
 Search uses the current bodies
 and subjects, not the original text of edited or deleted mail. The host names a thread once, as it starts, from a
 model's reading of the start of its opening, without the `:tokens` a user's
-opening leads with, and tries again only a failure that may pass; a name
+opening leads with, and tries again only a failure that may pass. The model
+is the fast one of a provider the host has a login for, the provider of the
+thread's own agent first, so a host without one provider still names; a name
 anyone gives wins over it, before or after. Until then the GUI shows the
 opening's first line after those tokens. Nothing resolves a thread: an agent says done with a
 message, and the user says so in the ledger, which is theirs

@@ -34,7 +34,13 @@ impl agent::Backend for crate::Inference {
         Box::pin(async move {
             match model {
                 agent::InferenceModel::Hydrogen | agent::InferenceModel::Neon => {
-                    anyhow::bail!("no text exchange with {}", model.as_str())
+                    let profile = agent::InferenceProfile {
+                        effort: agent::config::ReasoningEffort::Low,
+                        fast_mode: true,
+                    };
+                    crate::gemini::Session::new(self.clone(), profile, model)
+                        .text(instructions, input)
+                        .await
                 }
                 agent::InferenceModel::Sol
                 | agent::InferenceModel::Terra

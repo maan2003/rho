@@ -12,7 +12,7 @@ pub mod config;
 #[cfg(test)]
 pub mod testing;
 pub use cache_key::PromptCacheKey;
-pub use config::{InferenceModel, InferenceProfile};
+pub use config::{InferenceModel, InferenceProfile, Provider};
 pub type Inference = Arc<dyn Backend>;
 pub type InferenceSession = Arc<dyn Session>;
 
@@ -276,6 +276,10 @@ pub type WorkerFactory = fn(&str, PolicySender) -> anyhow::Result<WorkerInferenc
 pub type Accounts = Arc<dyn InferenceHost>;
 pub trait InferenceHost: Send + Sync {
     fn client(&self) -> Inference;
+    /// The providers [`Self::client`] has a login for on this host, of
+    /// [`Provider::Gpt`] and [`Provider::Gemini`]: Claude's logins are the
+    /// Claude accounts'.
+    fn providers(&self) -> Vec<Provider>;
     fn responses_base_url(&self) -> &str;
     fn serve_policy(
         &self,

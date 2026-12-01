@@ -44,7 +44,45 @@ pub enum InferenceModel {
     Neon,
 }
 
+/// Whose models an agent runs on, as the window names it in its status
+/// bar: each is a login of its own on the host.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Provider {
+    Claude,
+    Gpt,
+    Gemini,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Gpt => "gpt",
+            Self::Gemini => "gemini",
+        }
+    }
+}
+
 impl InferenceModel {
+    /// The model by the name policy Python gives it: `sol`, `hydrogen`.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "sol" => Self::Sol,
+            "terra" => Self::Terra,
+            "astra" => Self::Astra,
+            "hydrogen" => Self::Hydrogen,
+            "neon" => Self::Neon,
+            _ => return None,
+        })
+    }
+
+    pub fn provider(self) -> Provider {
+        match self {
+            Self::Sol | Self::Terra | Self::Astra => Provider::Gpt,
+            Self::Hydrogen | Self::Neon => Provider::Gemini,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sol => "gpt-6.2-sol",

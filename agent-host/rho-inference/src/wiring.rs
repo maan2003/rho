@@ -11,6 +11,22 @@ impl InferenceHost for Accounts {
         Arc::new(self.client())
     }
 
+    fn providers(&self) -> Vec<rho_agent::inference::Provider> {
+        use rho_agent::inference::Provider;
+        let state = self.state();
+        let gpt = state
+            .namespaces
+            .iter()
+            .any(|namespace| !state.disabled_namespaces.contains(namespace));
+        [
+            (Provider::Gpt, gpt),
+            (Provider::Gemini, self.has_gemini_login()),
+        ]
+        .into_iter()
+        .filter_map(|(provider, logged_in)| logged_in.then_some(provider))
+        .collect()
+    }
+
     fn responses_base_url(&self) -> &str {
         self.responses_base_url()
     }

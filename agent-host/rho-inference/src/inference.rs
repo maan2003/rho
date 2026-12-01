@@ -162,6 +162,11 @@ impl Accounts {
         })
     }
 
+    /// Whether the host has an Antigravity login to reach Gemini through.
+    pub fn has_gemini_login(&self) -> bool {
+        self.0.gemini.exists()
+    }
+
     /// The Antigravity login's token, renewed here when it is due.
     pub(crate) async fn gemini_auth(&self) -> anyhow::Result<crate::gemini::GeminiAuth> {
         self.0.gemini.resolve().await

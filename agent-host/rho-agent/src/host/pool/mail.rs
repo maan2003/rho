@@ -145,7 +145,7 @@ impl AgentPool {
             &outside,
             &ended,
             |agent| thread_for(&read, agent),
-            |agent| read.agent(agent).map(|head| head.spec.runtime.provider()),
+            |agent| read.agent(agent).map(|head| head.spec.runtime.provider().name()),
         )
     }
 

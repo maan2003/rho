@@ -1844,7 +1844,7 @@ mod tests {
         );
     }
 
-    async fn open_pool(dir: &std::path::Path, db: RhoDb) -> Arc<AgentPool> {
+    pub(super) async fn open_pool(dir: &std::path::Path, db: RhoDb) -> Arc<AgentPool> {
         let worksets = Worksets::open(
             dir.join("state"),
             rho_fs_view::UserEnvironment::new(Vec::new()),
@@ -1891,7 +1891,7 @@ mod tests {
             .unwrap();
     }
 
-    fn user_words(text: &str) -> crate::store::NewMessage {
+    pub(super) fn user_words(text: &str) -> crate::store::NewMessage {
         crate::store::NewMessage {
             from: rho_agent_types::Address::User,
             voice: rho_agent_types::Voice::Message,

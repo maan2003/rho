@@ -92,6 +92,11 @@ impl Login {
         }
     }
 
+    /// Whether the login file is there to resolve.
+    pub(crate) fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
     /// A token good for at least [`REFRESH_WINDOW`], and its project.
     pub(crate) async fn resolve(&self) -> anyhow::Result<GeminiAuth> {
         let mut resolved = self.resolved.lock().await;

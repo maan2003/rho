@@ -181,6 +181,48 @@ impl ClaudeCodeOptions {
     }
 }
 
+/// One text answer from `model` on the account at `account_dir`, to
+/// `input` under `instructions`, with no tools and no session kept. Claude
+/// Code tries a failed request again itself, so a failure here is final.
+/// Dropping the future kills the process.
+pub async fn text(
+    account_dir: &camino::Utf8Path,
+    model: Model,
+    instructions: &str,
+    input: String,
+) -> Result<String> {
+    let mut command = Command::new(DEFAULT_COMMAND);
+    command
+        .args([
+            "--print",
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+        ])
+        .args(["--tools", "", "--strict-mcp-config"])
+        .args(["--model", model.as_arg(), "--system-prompt", instructions])
+        // Outside any project, so no project's CLAUDE.md is read.
+        .current_dir(std::env::temp_dir())
+        .env("CLAUDE_CONFIG_DIR", account_dir)
+        .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+        .env_remove("NODE_OPTIONS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn().context("spawn Claude Code")?;
+    let mut stdin = child.stdin.take().context("Claude Code stdin")?;
+    stdin.write_all(input.as_bytes()).await?;
+    drop(stdin);
+    let output = child.wait_with_output().await?;
+    let result: protocol::ResultMessage = serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("Claude Code exited with {} and no result", output.status))?;
+    if result.is_error || result.subtype != protocol::ResultSubtype::Success {
+        bail!("{}", result.failure_message());
+    }
+    result.result.context("Claude Code's result has no text")
+}
+
 impl ClaudeCode {
     pub async fn spawn_command(mut command: Command) -> Result<Self> {
         #[cfg(target_os = "linux")]
@@ -405,6 +447,25 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A one-shot answer on a real account, kept nowhere.
+    #[tokio::test]
+    #[ignore = "manual: needs a Claude login at ~/.claude-accounts/default"]
+    async fn live_text_answers_on_an_account() {
+        let home = Utf8PathBuf::from(std::env::var("HOME").unwrap());
+        let answer = text(
+            &home.join(".claude-accounts/default"),
+            Model::Haiku,
+            "Answer with the one word the user asks for, alone.",
+            "Say: lighthouse".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer.trim().trim_end_matches('.').to_lowercase(),
+            "lighthouse"
+        );
+    }
 
     #[test]
     fn initialize_registers_sdk_mcp_servers() {

@@ -7,24 +7,55 @@
 //! `:tokens` a user's opening leads with, and keeps it only if nothing
 //! named the thread meanwhile. A name the user gives wins, before or after
 //! ([ARCH-agent-host](../../../../specs/ARCH-agent-host.md)).
+//!
+//! The name comes from a fast model of a provider the host has a login
+//! for, the thread's own agent's provider first: a host that cannot reach
+//! one provider still names its threads with another.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use rho_agent_types::{Address, Message, MessageId, UnixMs, Voice};
+use futures::future::BoxFuture;
+use rho_agent_types::{Address, Message, MessageId, RuntimeKind, UnixMs, Voice};
 
 use super::AgentPool;
-use crate::inference::{Backend, InferenceModel};
-use crate::store::{MailRead as _, MailWrite as _};
+use crate::db::AgentReadTxnExt as _;
+use crate::inference::{InferenceModel, Provider};
+use crate::store::{LabelRead as _, MailRead as _, MailWrite as _, StoreRead as _};
 
 const INSTRUCTIONS: &str = "You name chat threads. The input is the opening message of a \
 thread, cut short when it is long. Answer with a name for the thread: at most six words that \
 say what it is about, in the language of the message. Plain words only, with no quotes, no \
 trailing period and no markdown. Answer with the name alone.";
 
-/// The model a name comes from: a fast one, as a name is worth seconds,
-/// not a strong model's minutes.
-const MODEL: InferenceModel = InferenceModel::Terra;
+/// A model a name can come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamingModel {
+    Native(InferenceModel),
+    Claude(rho_claude::Model),
+}
+
+/// The model a name comes from: a provider's fast one, as a name is worth
+/// seconds, not a strong model's minutes; its default when it has no fast
+/// tier.
+fn fast_model(provider: Provider) -> NamingModel {
+    match provider {
+        Provider::Claude => NamingModel::Claude(rho_claude::Model::Haiku),
+        Provider::Gpt => NamingModel::Native(InferenceModel::Terra),
+        // No fast tier: the first Gemini in the runtime catalogue.
+        Provider::Gemini => NamingModel::Native(InferenceModel::Hydrogen),
+    }
+}
+
+/// The naming model for a thread whose own agent runs on `own`, on a host
+/// with logins for `runnable`, in its order: `own` when the host has it,
+/// else the first.
+fn naming_model(own: Option<Provider>, runnable: &[Provider]) -> Option<NamingModel> {
+    let provider = own
+        .filter(|own| runnable.contains(own))
+        .or_else(|| runnable.first().copied())?;
+    Some(fast_model(provider))
+}
 
 /// How much of the opening the model reads, in chars: what a thread is
 /// about is said at its start, and a pasted log after it says nothing more.
@@ -67,12 +98,76 @@ impl AgentPool {
     }
 
     async fn name_thread(&self, thread: MessageId, input: String) -> anyhow::Result<()> {
-        let name = ask_name(&*self.inference.client(), input, &RETRIES).await?;
+        let (model, claude_account) = self.naming_model_for(thread)?;
+        let model = model.ok_or_else(|| anyhow::anyhow!("the host has no model to name with"))?;
+        let backend = self.inference.client();
+        let instructions: Arc<str> = Arc::from(INSTRUCTIONS);
+        let text = |input: String| -> BoxFuture<'_, anyhow::Result<String>> {
+            match model {
+                NamingModel::Native(model) => backend.text(model, instructions.clone(), input),
+                NamingModel::Claude(model) => Box::pin(rho_claude::text(
+                    &claude_account,
+                    model,
+                    INSTRUCTIONS,
+                    input,
+                )),
+            }
+        };
+        let name = ask_name(&text, input, &RETRIES).await?;
         let mut write = self.db.write().await;
         if write.name_unnamed(UnixMs::now(), thread, name)? {
             write.commit();
         }
         Ok(())
+    }
+}
+
+impl AgentPool {
+    /// The model to name `thread` with, if the host has one, and the
+    /// directory of the Claude account a Claude model answers on.
+    fn naming_model_for(
+        &self,
+        thread: MessageId,
+    ) -> anyhow::Result<(Option<NamingModel>, camino::Utf8PathBuf)> {
+        let read = self.db.read();
+        let account = read.claude_account();
+        let model = naming_model(own_provider(&read, thread), &self.runnable(&account));
+        Ok((model, self.claude.account_dir(&account)?))
+    }
+
+    /// The providers this host has a login for, in the runtime catalogue's
+    /// order, with Claude's through the Claude `account` agents run on.
+    fn runnable(&self, account: &str) -> Vec<Provider> {
+        let native = self.inference.providers();
+        [Provider::Claude, Provider::Gpt, Provider::Gemini]
+            .into_iter()
+            .filter(|provider| match provider {
+                Provider::Claude => self.claude.logged_in(account),
+                _ => native.contains(provider),
+            })
+            .collect()
+    }
+}
+
+/// The provider of `thread`'s own agent: the first agent in it, else the
+/// agent that opened it, else the one its start asks for.
+fn own_provider(read: &rho_db::ReadTxn, thread: MessageId) -> Option<Provider> {
+    let opener = match read.message(thread)?.from {
+        Address::Agent(agent) => Some(agent),
+        _ => None,
+    };
+    if let Some(head) = read
+        .members_under(Some(thread))
+        .into_iter()
+        .chain(opener)
+        .find_map(|agent| read.agent(agent))
+    {
+        return Some(head.spec.runtime.provider());
+    }
+    let runtime = read.start_directives(thread)?.model.unwrap_or_default();
+    match runtime.kind() {
+        RuntimeKind::Claude => Some(Provider::Claude),
+        RuntimeKind::Rho => InferenceModel::named(runtime.model()).map(InferenceModel::provider),
     }
 }
 
@@ -92,23 +187,24 @@ fn opening_input(message: &Message) -> Option<String> {
     (!input.trim().is_empty()).then_some(input)
 }
 
-/// A name for the thread `input` opens, tried again after each pause in
-/// `retries` while the failure is one worth trying again.
-async fn ask_name(
-    model: &dyn Backend,
+/// A name for the thread `input` opens, as `text` answers it, tried again
+/// after each pause in `retries` while the failure is one worth trying
+/// again.
+async fn ask_name<'a>(
+    text: &'a (dyn Fn(String) -> BoxFuture<'a, anyhow::Result<String>> + Sync),
     input: String,
     retries: &[Duration],
 ) -> anyhow::Result<String> {
     let mut pauses = retries.iter();
     loop {
-        let answer = tokio::time::timeout(
-            TIMEOUT,
-            model.text(MODEL, Arc::from(INSTRUCTIONS), input.clone()),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(crate::inference::Retryable(format!("no answer in {}s", TIMEOUT.as_secs())).into())
-        });
+        let answer = tokio::time::timeout(TIMEOUT, text(input.clone()))
+            .await
+            .unwrap_or_else(|_| {
+                Err(
+                    crate::inference::Retryable(format!("no answer in {}s", TIMEOUT.as_secs()))
+                        .into(),
+                )
+            });
         let error = match answer {
             Ok(answer) => {
                 return thread_name(&answer)
@@ -146,7 +242,6 @@ fn thread_name(answer: &str) -> Option<String> {
 mod tests {
     use std::sync::Mutex;
 
-    use futures::future::BoxFuture;
     use rho_agent_types::{AgentId, ChatRecord, ChatSeq, ContentPart};
 
     use super::*;
@@ -181,6 +276,60 @@ mod tests {
         .unwrap();
         message.parent = parent.map(|seq| MessageId(ChatSeq(seq)));
         message
+    }
+
+    /// The thread's own agent's provider names it when the host has a
+    /// login for it; else the host's first, each by its fast model, or its
+    /// default when it has none.
+    #[test]
+    fn a_name_comes_from_a_provider_the_host_runs_its_own_first() {
+        use Provider::{Claude, Gemini, Gpt};
+        let haiku = NamingModel::Claude(rho_claude::Model::Haiku);
+        let terra = NamingModel::Native(InferenceModel::Terra);
+        assert_eq!(naming_model(Some(Gpt), &[Claude, Gpt]), Some(terra));
+        assert_eq!(naming_model(Some(Claude), &[Claude, Gpt]), Some(haiku));
+        assert_eq!(naming_model(Some(Gemini), &[Gpt, Claude]), Some(terra));
+        assert_eq!(naming_model(None, &[Claude, Gpt]), Some(haiku));
+        assert_eq!(
+            naming_model(Some(Gemini), &[Gemini]),
+            Some(NamingModel::Native(InferenceModel::Hydrogen))
+        );
+        assert_eq!(naming_model(Some(Gpt), &[]), None);
+    }
+
+    /// A host whose one login is Claude's names with Haiku, a thread that
+    /// starts a GPT agent as well, and names nothing before that login.
+    #[tokio::test]
+    async fn a_host_with_only_claude_names_with_claudes_fast_model() {
+        use crate::store::LabelWrite as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("db"));
+        let pool = super::super::tests::open_pool(dir.path(), db.clone()).await;
+        let words = super::super::tests::user_words;
+        let mut write = db.write().await;
+        let on_gpt = write.post(UnixMs(1), None, words("fix it"), None).unwrap();
+        write.record_start(
+            on_gpt,
+            &rho_agent_types::Directives {
+                model: Some(rho_agent_types::RuntimeLabel::parse("sol-high").unwrap()),
+                ..Default::default()
+            },
+        );
+        let on_default = write
+            .post(UnixMs(2), None, words("and this"), None)
+            .unwrap();
+        write.record_start(on_default, &Default::default());
+        write.commit();
+
+        let (model, account) = pool.naming_model_for(on_gpt).unwrap();
+        assert_eq!(model, None, "no login, no name");
+        std::fs::write(account.join(".credentials.json"), "{}").unwrap();
+        for thread in [on_gpt, on_default] {
+            assert_eq!(
+                pool.naming_model_for(thread).unwrap().0,
+                Some(NamingModel::Claude(rho_claude::Model::Haiku))
+            );
+        }
     }
 
     /// The model reads a thread's opening, the user's leading `:tokens`
@@ -226,24 +375,12 @@ mod tests {
     /// A model that fails as its script says, then answers.
     struct Scripted {
         failures: Mutex<Vec<anyhow::Error>>,
-        asked: Mutex<Vec<(InferenceModel, String)>>,
+        asked: Mutex<Vec<String>>,
     }
 
-    impl Backend for Scripted {
-        fn session(
-            &self,
-            _: crate::inference::InferenceProfile,
-            _: InferenceModel,
-        ) -> crate::inference::InferenceSession {
-            unreachable!("naming asks for text alone")
-        }
-        fn text(
-            &self,
-            model: InferenceModel,
-            _: Arc<str>,
-            input: String,
-        ) -> BoxFuture<'_, anyhow::Result<String>> {
-            self.asked.lock().unwrap().push((model, input));
+    impl Scripted {
+        fn text(&self, input: String) -> BoxFuture<'_, anyhow::Result<String>> {
+            self.asked.lock().unwrap().push(input);
             let failure = self.failures.lock().unwrap().pop();
             Box::pin(async move {
                 match failure {
@@ -251,9 +388,6 @@ mod tests {
                     None => Ok("\"Flaky clock fix.\"".to_owned()),
                 }
             })
-        }
-        fn web_credentials(&self) -> BoxFuture<'_, anyhow::Result<rho_web_search::Credentials>> {
-            unreachable!("naming needs no credentials")
         }
     }
 
@@ -277,24 +411,27 @@ mod tests {
         let model = scripted(vec![retryable("503"), retryable("reset")]);
         let started = tokio::time::Instant::now();
         assert_eq!(
-            ask_name(&model, "fix it".into(), &pauses).await.unwrap(),
+            ask_name(&|input| model.text(input), "fix it".into(), &pauses)
+                .await
+                .unwrap(),
             "Flaky clock fix"
         );
         assert_eq!(started.elapsed(), Duration::from_secs(12));
-        assert_eq!(
-            *model.asked.lock().unwrap(),
-            vec![(MODEL, "fix it".to_owned()); 3]
-        );
+        assert_eq!(*model.asked.lock().unwrap(), vec!["fix it".to_owned(); 3]);
 
         let model = scripted(vec![retryable("503"), retryable("503"), retryable("503")]);
-        let error = ask_name(&model, "fix it".into(), &pauses)
+        let error = ask_name(&|input| model.text(input), "fix it".into(), &pauses)
             .await
             .unwrap_err();
         assert!(crate::inference::is_retryable(&error));
         assert_eq!(model.asked.lock().unwrap().len(), 3, "once and two more");
 
         let model = scripted(vec![anyhow::anyhow!("401 key refused")]);
-        assert!(ask_name(&model, "fix it".into(), &pauses).await.is_err());
+        assert!(
+            ask_name(&|input| model.text(input), "fix it".into(), &pauses)
+                .await
+                .is_err()
+        );
         assert_eq!(model.asked.lock().unwrap().len(), 1, "a refusal is final");
     }
 
@@ -302,20 +439,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_model_that_does_not_answer_is_tried_again() {
         struct Silent(Mutex<usize>);
-        impl Backend for Silent {
-            fn session(
-                &self,
-                _: crate::inference::InferenceProfile,
-                _: InferenceModel,
-            ) -> crate::inference::InferenceSession {
-                unreachable!()
-            }
-            fn text(
-                &self,
-                _: InferenceModel,
-                _: Arc<str>,
-                _: String,
-            ) -> BoxFuture<'_, anyhow::Result<String>> {
+        impl Silent {
+            fn text(&self) -> BoxFuture<'_, anyhow::Result<String>> {
                 let mut asked = self.0.lock().unwrap();
                 *asked += 1;
                 let first = *asked == 1;
@@ -326,14 +451,9 @@ mod tests {
                     Ok("Named".to_owned())
                 })
             }
-            fn web_credentials(
-                &self,
-            ) -> BoxFuture<'_, anyhow::Result<rho_web_search::Credentials>> {
-                unreachable!()
-            }
         }
         let model = Silent(Mutex::new(0));
-        let name = ask_name(&model, "x".into(), &[Duration::from_secs(1)])
+        let name = ask_name(&|_| model.text(), "x".into(), &[Duration::from_secs(1)])
             .await
             .unwrap();
         assert_eq!(name, "Named");

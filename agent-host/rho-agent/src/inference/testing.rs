@@ -47,6 +47,9 @@ impl InferenceHost for FakeHost {
     fn client(&self) -> Inference {
         self.0.clone()
     }
+    fn providers(&self) -> Vec<super::Provider> {
+        Vec::new()
+    }
     fn responses_base_url(&self) -> &str {
         "http://127.0.0.1:1"
     }

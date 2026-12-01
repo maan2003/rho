@@ -1450,14 +1450,8 @@ fn spec_from_py(spec: &Bound<'_, PyDict>, current: Option<&AgentSpec>) -> PyResu
     let effort: String = item(&runtime, "effort")?;
     let runtime = match kind.as_str() {
         "native" => {
-            let model = match model.as_str() {
-                "sol" => InferenceModel::Sol,
-                "terra" => InferenceModel::Terra,
-                "astra" => InferenceModel::Astra,
-                "hydrogen" => InferenceModel::Hydrogen,
-                "neon" => InferenceModel::Neon,
-                _ => return Err(PyValueError::new_err(format!("no native model {model:?}"))),
-            };
+            let model = InferenceModel::named(&model)
+                .ok_or_else(|| PyValueError::new_err(format!("no native model {model:?}")))?;
             let effort = match effort.as_str() {
                 "low" => ReasoningEffort::Low,
                 "medium" => ReasoningEffort::Medium,
