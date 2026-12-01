@@ -590,7 +590,10 @@ fn thread_commands(mailbox: Signal<Mailbox>, key: ThreadKey) -> Vec<Command> {
                         on_its_way.map_or_else(String::new, |host| mailbox.peek().host_name(host));
                     return frame.echo(format!("discard thread: on its way to {host} already"));
                 }
+                // Gone, it leaves the user on the Desk, as `done` does,
+                // rather than in whichever thread was open before it.
                 frame.close_place(&id.address());
+                frame.open(Address::new(rho_gui_frame::DESK, ""));
                 frame.echo("discarded");
             })
             .here(),

@@ -553,10 +553,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .collect();
         shown
     });
+    let here = use_here();
+    let mode = here.mode;
     // The `:tokens` that act, coloured as they are known or not, and what
-    // the one at the caret completes to; none in a `🔒` thread.
+    // the one at the caret completes to while writing; none in a `🔒`
+    // thread. `escape` out of `INS` takes the completion away with it.
     use_effect(move || {
         let (text, pasted) = (editor.text(), editor.pasted());
+        let writing = mode() == Mode::Insert;
         let Some(catalog) = start::catalog(&mailbox.peek(), which) else {
             return;
         };
@@ -574,6 +578,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .collect();
         editor.set_line_spans(rho_gui_editor::line_spans(&text, &marks));
         let ghost = rho_tokens::completion(&text, editor.caret(), &pasted, &catalog)
+            .filter(|_| writing)
             .and_then(|completion| completion.ghost(&text).map(str::to_owned));
         editor.set_ghost(ghost);
     });
@@ -614,8 +619,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             editor.accept_ghost()
         });
     });
-    let here = use_here();
-    let mode = here.mode;
     let islands = use_context_provider(|| Islands {
         focused: Signal::new(false),
         held: Signal::new(None),
@@ -1096,9 +1099,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if sent {
             editor.set_text("");
             reader.leave();
-            // An unsent thread's Draft is its thread's next words now:
-            // writing on, the keys go on into it, not to `NOR`'s commands.
-            if !matches!(which, ThreadKey::Unsent(_)) {
+            // An unsent thread's Draft is its thread's next words now, and
+            // a `🔒` thread's its next entry: writing on, the keys go on
+            // into it, not to `NOR`'s commands.
+            if matches!(which, ThreadKey::Remote(_)) {
                 mode.set(Mode::Normal);
             }
         }
