@@ -4,12 +4,13 @@
 //! sends.
 //!
 //! It comes into view in `NOR`, so a slide onto it types into no shell;
-//! `i` or a click types (`INS`). Typing, every key the frame passes
-//! goes to the pty, and the physical `escape` reaches the program as its
-//! `escape`; the wheel moves through the scrollback, or reaches a program that
-//! asks for it. In `NOR` the window's keys work over a read-only copy of the
-//! screen and its scrollback ([`reader`]), made again as the terminal goes
-//! on: the Helix moves, `/` and `?` search,
+//! `i` or a click types (`INS`). Once the terminal exits it is back in
+//! `NOR` and stays there: nothing could take the keys. Typing, every key the
+//! frame passes goes to the pty, and the physical `escape` reaches the program
+//! as its `escape`; the wheel moves through the scrollback, or reaches a
+//! program that asks for it. In `NOR` the window's keys work over a read-only
+//! copy of the screen and its scrollback ([`reader`]), made again as the
+//! terminal goes on: the Helix moves, `/` and `?` search,
 //! `n` and `N`, `y`; `i` or `a` types again, back on the live screen.
 //!
 //! The screen holds no stream to the host while it is not mounted: it
@@ -280,10 +281,7 @@ pub fn TerminalPlace(
                                         Keyed::Handled
                                     }
                                     NormalKey::Insert => {
-                                        live.borrow_mut().viewport.show_live();
-                                        let mut mode = mode;
-                                        mode.set(Mode::Insert);
-                                        repaint(generation);
+                                        type_again(&live, mode, generation);
                                         Keyed::Handled
                                     }
                                 },
@@ -339,6 +337,12 @@ pub fn TerminalPlace(
                 }
             };
             dialing.set(false);
+            if let Ended::Exited = ended {
+                // Nothing types into it any more: the keys are the
+                // window's again, so the next `q` or `alt-h` is not dropped.
+                let mut mode = mode;
+                mode.set(Mode::Normal);
+            }
             if let Ended::Dropped { heard } = ended {
                 if heard {
                     wait.set(REDIAL_FIRST);
@@ -474,12 +478,7 @@ pub fn TerminalPlace(
                         // A click types again, on the live screen, as `i` does.
                         onclick: {
                             let live = live.clone();
-                            move |_| {
-                                live.borrow_mut().viewport.show_live();
-                                let mut mode = mode;
-                                mode.set(Mode::Insert);
-                                repaint(generation);
-                            }
+                            move |_| type_again(&live, mode, generation)
                         },
                         Editor { editor, caret: true, class: "raw-guest raw-copy" }
                     }
@@ -517,6 +516,21 @@ pub fn TerminalPlace(
     }
 }
 
+/// `i` or a click: types again, on the live screen. A terminal that
+/// exited takes no keys, so it stays in `NOR` and the echo says why.
+fn type_again(live: &Rc<RefCell<Live>>, mut mode: Signal<Mode>, generation: Signal<u64>) {
+    let mut live = live.borrow_mut();
+    if live.screen.exited.is_some() {
+        if let Some(ended) = live.ended() {
+            live.frame.echo(ended);
+        }
+        return;
+    }
+    live.viewport.show_live();
+    mode.set(Mode::Insert);
+    repaint(generation);
+}
+
 /// The keys `NOR` takes before the copy's editor does: `ctrl-d` and
 /// `ctrl-u` move half a page (the terminal's `rows`), and `enter` does
 /// nothing. `None` for any other key.
@@ -550,8 +564,8 @@ fn css(color: peniko::Color) -> String {
 }
 
 /// Shows an attached terminal and folds in what its host says, until the
-/// terminal exits or the stream ends. Attached again after a drop, it
-/// shows on the screen and grid it had.
+/// terminal exits or the stream ends.
+/// Attached again after a drop, it shows on the screen and grid it had.
 async fn attached(
     channel: TerminalChannel,
     size: (u16, u16),
