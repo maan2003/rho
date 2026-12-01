@@ -595,6 +595,19 @@ impl Context {
         &mut self.vm.runtime_limits
     }
 
+    /// Sets the flag that stops the running script: once another thread
+    /// stores `true` in it, the next loop iteration or call throws an
+    /// uncatchable [`RuntimeLimitError::Interrupted`](crate::error::RuntimeLimitError).
+    /// Native code that does not call back into the engine, such as a
+    /// regular expression match, runs to its end first.
+    #[inline]
+    pub fn set_interrupt_flag(
+        &mut self,
+        flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        self.vm.interrupt = flag;
+    }
+
     /// Returns `true` if this context can be suspended by an `Atomics.wait` call.
     #[inline]
     #[must_use]

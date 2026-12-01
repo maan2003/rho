@@ -530,6 +530,17 @@ impl Collector {
     }
 }
 
+/// The bytes of garbage collected boxes this thread holds, live or not
+/// yet collected. Only each box counts, not storage it owns elsewhere.
+#[must_use]
+pub fn allocated_bytes() -> usize {
+    BOA_GC.with(|current| {
+        current
+            .try_borrow()
+            .map_or(0, |gc| gc.runtime.bytes_allocated)
+    })
+}
+
 /// Forcefully runs a garbage collection of all inaccessible nodes.
 pub fn force_collect() {
     BOA_GC.with(|current| {

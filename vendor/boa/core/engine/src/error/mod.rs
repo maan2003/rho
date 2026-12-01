@@ -314,6 +314,12 @@ pub enum RuntimeLimitError {
     /// Error for reaching the maximum stack size
     #[error("reached the maximum stack size on this execution")]
     StackSize,
+    /// Error for passing the heap size limit.
+    #[error("reached the maximum heap size on this execution")]
+    HeapSize,
+    /// The embedder set the context's interrupt flag.
+    #[error("execution interrupted by the host")]
+    Interrupted,
 }
 
 /// Internal panic error.

@@ -12,6 +12,9 @@ pub struct RuntimeLimits {
 
     /// Max function recursion limit
     recursion: usize,
+
+    /// Max bytes of garbage collected boxes on this thread.
+    heap_size: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -22,6 +25,7 @@ impl Default for RuntimeLimits {
             recursion: 512,
             backtrace_limit: 50,
             stack_size: 1024 * 10,
+            heap_size: usize::MAX,
         }
     }
 }
@@ -93,5 +97,25 @@ impl RuntimeLimits {
     #[inline]
     pub fn set_recursion_limit(&mut self, value: usize) {
         self.recursion = value;
+    }
+
+    /// Get the heap size limit.
+    #[inline]
+    #[must_use]
+    pub const fn heap_size_limit(&self) -> usize {
+        self.heap_size
+    }
+
+    /// Set the heap size limit: the bytes of garbage collected boxes this
+    /// thread may hold ([`boa_gc::allocated_bytes`]) before a loop
+    /// iteration or a call throws an uncatchable error.
+    ///
+    /// The count covers each box itself, not storage it owns, such as an
+    /// array's elements or a string's characters, and it includes
+    /// garbage not collected yet. Setting it to [`usize::MAX`] means that
+    /// there is no limit.
+    #[inline]
+    pub fn set_heap_size_limit(&mut self, value: usize) {
+        self.heap_size = value;
     }
 }

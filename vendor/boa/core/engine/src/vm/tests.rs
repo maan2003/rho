@@ -344,6 +344,66 @@ fn loop_runtime_limit() {
 }
 
 #[test]
+fn interrupt_flag_stops_a_running_script() {
+    use crate::error::EngineError;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let interrupted = |result: crate::JsResult<JsValue>| {
+        matches!(
+            result.expect_err("the script is stopped").as_engine(),
+            Some(EngineError::RuntimeLimit(RuntimeLimitError::Interrupted))
+        )
+    };
+    let context = &mut Context::default();
+    // A loop calling a function that loops resets the per-frame loop count
+    // on every call: the loop limit alone never stops it.
+    context.runtime_limits_mut().set_loop_iteration_limit(1_000);
+    let flag = Arc::new(AtomicBool::new(false));
+    context.set_interrupt_flag(Some(flag.clone()));
+    context
+        .eval(Source::from_bytes(
+            "function inner() { for (let i = 0; i < 500; ++i) { } }",
+        ))
+        .expect("defines inner");
+    let set_later = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        set_later.store(true, Ordering::Relaxed);
+    });
+    // Nor can the script catch it.
+    assert!(interrupted(context.eval(Source::from_bytes(
+        "try { while (true) { inner() } } catch (e) { }"
+    ))));
+    // A call without a loop of its own is stopped too.
+    assert!(interrupted(context.eval(Source::from_bytes("inner()"))));
+    flag.store(false, Ordering::Relaxed);
+    assert_eq!(
+        context.eval(Source::from_bytes("inner(); 1")).unwrap(),
+        JsValue::new(1)
+    );
+}
+
+#[test]
+fn heap_size_limit() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            let limit = boa_gc::allocated_bytes() + 4 * 1024 * 1024;
+            context.runtime_limits_mut().set_heap_size_limit(limit);
+        }),
+        TestAction::assert_eq(
+            "const few = []; for (let i = 0; i < 100; ++i) { few.push({}) }; few.length",
+            JsValue::new(100),
+        ),
+        TestAction::assert_runtime_limit_error(
+            "const kept = []; while (true) { kept.push({}) }",
+            RuntimeLimitError::HeapSize,
+        ),
+    ]);
+}
+
+#[test]
 fn recursion_runtime_limit() {
     run_test_actions([
         TestAction::run(indoc! {r#"

@@ -17,6 +17,8 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, Trace, custom_trace};
 use shadow_stack::ShadowStack;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{future::Future, ops::ControlFlow, path::Path, pin::Pin, task};
 
 #[cfg(feature = "trace")]
@@ -93,6 +95,10 @@ pub struct Vm {
     /// [`JsObject::call`](crate::object::JsObject::call) and
     /// [`JsObject::construct`](crate::object::JsObject::construct).
     pub(crate) host_call_depth: usize,
+
+    /// Set from any thread to stop the running script
+    /// ([`Context::set_interrupt_flag`]).
+    pub(crate) interrupt: Option<Arc<AtomicBool>>,
 
     pub(crate) shadow_stack: ShadowStack,
 
@@ -420,6 +426,7 @@ impl Vm {
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
             host_call_depth: 0,
+            interrupt: None,
             shadow_stack: ShadowStack::default(),
             #[cfg(feature = "trace")]
             trace: false,
@@ -1028,7 +1035,22 @@ impl Context {
         if self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len() {
             return Err(RuntimeLimitError::StackSize.into());
         }
+        self.check_host_limits()
+    }
 
+    /// Checks the limits the host sets on a running script as a whole,
+    /// polled on every loop iteration and call: its interrupt flag and
+    /// its heap size.
+    pub(crate) fn check_host_limits(&self) -> JsResult<()> {
+        if let Some(interrupt) = &self.vm.interrupt
+            && interrupt.load(Ordering::Relaxed)
+        {
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        let heap_size = self.vm.runtime_limits.heap_size_limit();
+        if heap_size != usize::MAX && boa_gc::allocated_bytes() > heap_size {
+            return Err(RuntimeLimitError::HeapSize.into());
+        }
         Ok(())
     }
 }
