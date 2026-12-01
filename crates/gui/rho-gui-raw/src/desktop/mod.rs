@@ -97,6 +97,9 @@ impl Picture {
 const REDIAL_FIRST: Duration = Duration::from_millis(500);
 const REDIAL_MOST: Duration = Duration::from_secs(10);
 
+/// What the desktop says over its picture while no view is open.
+const DISCONNECTED: &str = "desktop disconnected";
+
 /// The way back to the app while a view is open.
 struct Viewing {
     input: mpsc::Sender<Input>,
@@ -173,9 +176,11 @@ impl Live {
         let Some(viewing) = &self.viewing else {
             return;
         };
+        // Input the host cannot keep up with ends the view, which is
+        // dialed again as any dropped one is.
         if viewing.input.try_send(input).is_err() {
             self.cut();
-            self.error = Some("Viewer disconnected because input could not be delivered".into());
+            self.error = Some(DISCONNECTED.to_owned());
         }
     }
 
@@ -618,7 +623,7 @@ async fn attached(
         let mut live = live.borrow_mut();
         live.viewing = None;
         if !cut && live.error.is_none() {
-            live.error = Some("desktop disconnected".to_owned());
+            live.error = Some(DISCONNECTED.to_owned());
         }
     }
     repaint(generation);
@@ -698,5 +703,25 @@ async fn made(
             _ = heard.recv() => continue,
         }
         repaint(generation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Input the host does not take in time ends the view, which says
+    /// `desktop disconnected` as a dropped one does, not why.
+    #[test]
+    fn input_that_overflows_ends_the_view_as_disconnected() {
+        let mut live = Live::new();
+        let (input, _held) = mpsc::channel(1);
+        let (motion, _) = watch::channel(None);
+        let mut ended = live.open(input, motion);
+        live.send(Input::ReleaseAll);
+        assert_eq!(live.error, None, "taken");
+        live.send(Input::ReleaseAll);
+        assert_eq!(live.error.as_deref(), Some("desktop disconnected"));
+        assert_eq!(ended.try_recv(), Ok(Some(())), "the view is cut");
     }
 }
