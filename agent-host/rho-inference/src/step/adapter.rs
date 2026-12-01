@@ -95,6 +95,12 @@ async fn classify(
     };
     if retryable {
         agent::Retryable(format!("{error:#}")).into()
+    } else if let Some(trouble) = super::refusal(&error) {
+        agent::Refused {
+            trouble,
+            said: format!("{error:#}"),
+        }
+        .into()
     } else {
         error
     }

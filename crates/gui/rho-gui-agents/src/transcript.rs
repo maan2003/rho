@@ -4,11 +4,12 @@
 //! since their last good step; the sheet holds the brief once, then every
 //! step in order, nothing shortened, laid out as rho-gui's transcript was.
 //!
-//! The point reads the text with Helix's keys as rho-gui's transcript
-//! buffer did ([`rho_gui_reading`]); on the newest step it follows what
-//! comes next. `]e`/`[e` go to the next or previous error. A transcript
-//! opened at a message lands on the step that wrote it, else on the last
-//! error when the work is in trouble, else on the newest step.
+//! The steps read as a `Read` surface ([`rho_gui_reading`]): `j` and `k`
+//! step from step to step, `enter` steps into one for Helix's keys, and
+//! `/` searches them all; on the newest step it follows what comes next.
+//! `]e`/`[e` go to the next or previous error. A transcript opened at a message
+//! lands on the step that wrote it, else on the last error when the work is in
+//! trouble, else on the newest step.
 //!
 //! Only the steps near the view are in the page: they are drawn in runs,
 //! and a [`ListWindow`] mounts the runs within a view and a half of it. A
@@ -285,7 +286,7 @@ fn region_part(key: &str) -> Option<(BlockId, usize)> {
 
 /// The step the point is in.
 fn at_point(reader: Reader, steps: &Steps) -> Option<usize> {
-    let (block, part) = region_part(&reader.point()?)?;
+    let (block, part) = region_part(&reader.focused()?)?;
     steps.of_part(block, part)
 }
 
@@ -314,7 +315,7 @@ fn land(frame: Frame, reader: Reader, shown: Memo<Rc<Shown>>, at: usize) {
                 .runtime()
                 .spawn(async { tokio::time::sleep(Duration::from_millis(50)).await })
                 .await;
-            let on = reader.point().as_ref() == Some(&key);
+            let on = reader.focused().as_ref() == Some(&key);
             if there && !on {
                 break;
             }
@@ -544,7 +545,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
     use_effect(move || {
         let shown = shown.read();
         let old = std::mem::replace(&mut *before.write(), shown.steps.clone());
-        let Some(at) = reader.point().and_then(|key| region_block(&key)) else {
+        let Some(at) = reader.focused().and_then(|key| region_block(&key)) else {
             return;
         };
         if let Some(to) = lines::moved_point(&old, &shown.steps, at) {
@@ -612,7 +613,7 @@ pub fn TranscriptScreen(ScreenProps { address }: ScreenProps) -> Element {
         } else if !*follow_queued.peek()
             && newest.peek().is_some()
             && newest.peek().as_ref() != Some(&last)
-            && reader.point() == *newest.peek()
+            && reader.focused() == *newest.peek()
         {
             // Once a frame, to the newest step then: steps can come
             // faster than frames, and each move reads the page. A move

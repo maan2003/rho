@@ -12,21 +12,9 @@ use rho_agents_client::protocol::{
     ClaudeAccountList, ClaudeAccounts, QuotaSummary, SetClaudeAccount,
 };
 use rho_agents_client::remote::AgentsLink;
-use rho_gui_frame::{Answer, Command, Frame, HostView, Prompt, Spelling, Target};
+use rho_gui_frame::{Answer, Command, Frame, HostView, Prompt, SWITCH_CLAUDE_ACCOUNT, Target};
 
 use crate::model::Model;
-
-pub static SWITCH_CLAUDE_ACCOUNT: Spelling = Spelling {
-    name: "switch claude account",
-    aliases: &[
-        ("claude account", 9),
-        ("change account", 8),
-        ("account", 7),
-        ("log in", 4),
-        ("out of quota", 5),
-    ],
-    argument: Some("account"),
-};
 
 const COMMAND: &str = SWITCH_CLAUDE_ACCOUNT.name;
 
@@ -36,19 +24,48 @@ const ALLOWANCES: [&str; 3] = ["session", "opus", "fable"];
 
 /// The window's own command: no screen hides it. An account typed after
 /// its name is switched to without a prompt, once the host is known. Its
-/// row names the host it acts on.
+/// row names the host it acts on: while agents wait on an empty
+/// allowance, every host they wait on, each switched to the account typed
+/// without asking which; otherwise the one host, or the one the user picks.
 pub fn command(frame: Frame, model: Model) -> Command {
-    let on = match frame.hosts().as_slice() {
-        [] => "no host attached".to_owned(),
-        [host] => host.name.clone(),
-        _ => "pick host…".to_owned(),
+    let empty = empty_hosts(frame);
+    let on = match (empty.as_slice(), frame.hosts().as_slice()) {
+        (_, []) => "no host attached".to_owned(),
+        ([_, ..], _) => empty
+            .iter()
+            .map(|host| host.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        ([], [host]) => host.name.clone(),
+        ([], _) => "pick host…".to_owned(),
     };
     Command::new(&SWITCH_CLAUDE_ACCOUNT, move |frame, _, typed| {
-        choose_host(frame, move |frame, host| {
-            accounts(frame, model, host, typed.clone())
-        })
+        let empty = empty_hosts(frame);
+        match (typed, empty.is_empty()) {
+            (Some(typed), false) => {
+                for host in empty {
+                    accounts(frame, model, host, Some(typed.clone()));
+                }
+            }
+            (typed, _) => choose_host(frame, move |frame, host| {
+                accounts(frame, model, host, typed.clone())
+            }),
+        }
     })
     .target(Target::Shown(on))
+}
+
+/// The attached hosts with agents that wait on an empty Claude allowance.
+fn empty_hosts(frame: Frame) -> Vec<HostView> {
+    let Some(mailbox) = crate::mailbox(frame) else {
+        return Vec::new();
+    };
+    let empty = mailbox.peek().empty_allowances();
+    frame
+        .hosts()
+        .into_iter()
+        .filter(|host| empty.iter().any(|(on, _)| *on == host.id))
+        .collect()
 }
 
 /// Runs `then` on the one host attached, or on the one the user names.

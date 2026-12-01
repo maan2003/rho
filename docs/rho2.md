@@ -188,8 +188,8 @@ hold are Linked Specs beside the code (`agent-host/specs`,
   message log screen went the same day: what rho says is the echo line
   and the process log.
 - Address kinds: `thread:<endpoint>/<id>`, `agent:<id>` with its
-  terminals, shell and desktops as parts under it (`agent:<id>/term/<n>`,
-  `agent:<id>/shell`, `agent:<id>/desktop/<name>`), `note:<uuid>`,
+  terminals and desktops as parts under it (`agent:<id>/term/<n>`,
+  `agent:<id>/desktop/<name>`), `note:<uuid>`,
   `usage:<chart>/<days>`, `page:<uuid>`. The forms that no one crate owns
   are Linked Specs beside their crates.
 - iroh is the one transport. A host always binds its endpoint; a peer on

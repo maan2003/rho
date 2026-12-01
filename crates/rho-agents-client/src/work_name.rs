@@ -54,7 +54,7 @@ impl WorkName {
 }
 
 /// A tool of the workset whose work is `work`: `tide · Flaky clock test ·
-/// term 0`, `… · shell`, `… · desktop browser`.
+/// term 0`, `… · desktop browser`.
 pub fn tool_title(work: &str, part: &Part) -> String {
     format!("{work} · {part}")
 }
@@ -139,8 +139,8 @@ mod tests {
         assert_eq!(shared.work(), "tide");
         assert_eq!(shared.agent(), "tide · eng-q9tz");
         assert_eq!(
-            tool_title(&shared.work(), &crate::address::Part::Shell),
-            "tide · shell"
+            tool_title(&shared.work(), &crate::address::Part::Terminal(1)),
+            "tide · term 1"
         );
         // Before the log names the project, the code stands in.
         let early = WorkName {
@@ -187,10 +187,6 @@ mod tests {
             assert_eq!(
                 tool_title(&work, &Part::Terminal(0)),
                 "tide · Flaky clock test · term 0"
-            );
-            assert_eq!(
-                tool_title(&work, &Part::Shell),
-                "tide · Flaky clock test · shell"
             );
             assert_eq!(
                 tool_title(&work, &Part::Desktop("browser".into())),

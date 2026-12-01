@@ -10,12 +10,13 @@ use blitz_traits::events::BlitzPasteEvent;
 use blitz_traits::shell::ClipboardRequest;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Key, Modifiers, NamedKey};
 use parley_code_editor::{Command, EditCommand, EditorInput, EditorResponse, Movement};
+use rho_gui_frame::search;
 use rho_gui_motion::{Find, Indent, Letters as _, Object, Selection, letter_end as after};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::Height;
 use crate::registers::{Kept, Register};
 use crate::widget::{Ask, Core};
-use crate::{Height, search};
 
 /// What the editor did with a key in `NOR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

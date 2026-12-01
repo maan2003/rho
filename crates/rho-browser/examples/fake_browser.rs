@@ -11,6 +11,7 @@
 //!
 //! ```text
 //! {"open": {"url": "https://docs.rs/tokio", "title": "tokio", "opened_from": "last"}}
+//! {"navigate": {"page_id": "web-<uuid>", "url": "https://…", "title": "…"}}
 //! {"close": "web-<uuid>"}
 //! {"list": true}
 //! ```
@@ -40,7 +41,23 @@ struct Tab {
     url: String,
     title: String,
     opened_from: Option<Uuid>,
+    /// The bookmark that opened it, as `create` said, which every word
+    /// about the tab repeats as the extension does.
+    bookmark: Option<String>,
     created_at_ms: u64,
+}
+
+impl Tab {
+    fn metadata(&self) -> Value {
+        json!({
+            "event": "page-metadata",
+            "page_id": format!("web-{}", self.id),
+            "title": self.title,
+            "url": self.url,
+            "opened_from": self.opened_from.map(|origin| format!("web-{origin}")).unwrap_or_default(),
+            "bookmark": self.bookmark.clone().unwrap_or_default(),
+        })
+    }
 }
 
 struct Browser {
@@ -51,24 +68,42 @@ struct Browser {
 impl Browser {
     /// Opens a tab and tells the client about it, in that order: the client
     /// learns a tab exists only from the metadata event.
-    fn open(&self, url: String, title: Option<String>, opened_from: Option<Uuid>) -> Result<Uuid> {
+    fn open(
+        &self,
+        url: String,
+        title: Option<String>,
+        opened_from: Option<Uuid>,
+        bookmark: Option<String>,
+    ) -> Result<Uuid> {
         let id = Uuid::new_v4();
         let title = title.unwrap_or_else(|| title_for(&url));
-        self.tabs.lock().unwrap().push(Tab {
+        let tab = Tab {
             id,
-            url: url.clone(),
-            title: title.clone(),
+            url,
+            title,
             opened_from,
+            bookmark,
             created_at_ms: now_ms(),
-        });
-        self.send(&json!({
-            "event": "page-metadata",
-            "page_id": format!("web-{id}"),
-            "title": title,
-            "url": url,
-            "opened_from": opened_from.map(|origin| format!("web-{origin}")).unwrap_or_default(),
-        }))?;
+        };
+        let metadata = tab.metadata();
+        self.tabs.lock().unwrap().push(tab);
+        self.send(&metadata)?;
         Ok(id)
+    }
+
+    /// The reader followed a link inside the tab: same tab, new address.
+    fn navigate(&self, id: Uuid, url: String, title: Option<String>) -> Result<()> {
+        let metadata = {
+            let mut tabs = self.tabs.lock().unwrap();
+            let tab = tabs
+                .iter_mut()
+                .find(|tab| tab.id == id)
+                .context("no such tab")?;
+            tab.title = title.unwrap_or_else(|| title_for(&url));
+            tab.url = url;
+            tab.metadata()
+        };
+        self.send(&metadata)
     }
 
     fn close(&self, id: Uuid) -> Result<()> {
@@ -131,7 +166,11 @@ impl Browser {
                     .get("url")
                     .and_then(Value::as_str)
                     .context("create needs a url")?;
-                let id = self.open(url.to_owned(), None, None)?;
+                let bookmark = params
+                    .get("bookmark")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let id = self.open(url.to_owned(), None, None, bookmark)?;
                 self.record(id).context("created tab vanished")
             }
             "focus" | "close" => {
@@ -175,8 +214,28 @@ impl Browser {
                 Some(id) => Some(id.strip_prefix("web-").unwrap_or(id).parse()?),
             };
             let title = open.get("title").and_then(Value::as_str).map(str::to_owned);
-            let id = self.open(url.to_owned(), title, origin)?;
+            let id = self.open(url.to_owned(), title, origin, None)?;
             return Ok(json!({"page_id": format!("web-{id}")}));
+        }
+        if let Some(navigate) = command.get("navigate") {
+            let id = navigate
+                .get("page_id")
+                .and_then(Value::as_str)
+                .context("navigate needs a page_id")?;
+            let url = navigate
+                .get("url")
+                .and_then(Value::as_str)
+                .context("navigate needs a url")?;
+            let title = navigate
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            self.navigate(
+                id.strip_prefix("web-").unwrap_or(id).parse()?,
+                url.to_owned(),
+                title,
+            )?;
+            return Ok(json!({"navigated": id}));
         }
         if let Some(id) = command.get("close").and_then(Value::as_str) {
             self.close(id.strip_prefix("web-").unwrap_or(id).parse()?)?;
@@ -191,6 +250,7 @@ impl Browser {
                         "title": tab.title,
                         "url": tab.url,
                         "opened_from": tab.opened_from.map(|origin| format!("web-{origin}")),
+                        "bookmark": tab.bookmark,
                     })
                 })
                 .collect(),

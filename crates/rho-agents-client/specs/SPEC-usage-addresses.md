@@ -18,6 +18,10 @@ alone.
   `/`) is not a usage address and opens nothing, because two addresses are
   the same thing only when their text is, and a verdict or a note filed
   under one spelling would be lost under another.
+- A Claude account whose allowance ran empty is the notice
+  `allowance:<account>`, one for the account however many hosts hold
+  agents on it, so a snooze or skip said of it holds wherever the
+  account's agents wait. It opens the `rate-limit` chart over `7` days.
 - An address names a picture over a window that ends now, not a snapshot:
   opening it after a restart or on another device asks the attached hosts
   again, and what it shows is what they answer.

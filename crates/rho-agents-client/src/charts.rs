@@ -181,6 +181,38 @@ impl UsageChart {
     }
 }
 
+/// A Claude account whose allowance ran empty while agents wait on it, as
+/// the one notice the deal hands the user for it across every host:
+/// `allowance:<account>` (`SPEC-usage-addresses`). It opens the rate
+/// limit chart on the account's row, where the user switches Claude to an
+/// account with room.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EmptyAllowance {
+    /// The account's name, as in `claude/<account>`.
+    pub account: String,
+}
+
+impl Addressed for EmptyAllowance {
+    const KIND: &'static str = "allowance";
+
+    fn rest(&self) -> String {
+        self.account.clone()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        (!rest.is_empty()).then(|| Self {
+            account: rest.to_owned(),
+        })
+    }
+}
+
+impl EmptyAllowance {
+    /// `claude/work allowance empty`.
+    pub fn title(&self) -> String {
+        format!("claude/{} allowance empty", self.account)
+    }
+}
+
 /// What a chart asks every host for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {

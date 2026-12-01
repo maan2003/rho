@@ -34,13 +34,15 @@ fn chimes() -> u32 {
     CHIMES.with(Cell::get)
 }
 
-/// What the stand-in system claims, for the test to change.
+/// What the stand-in system claims, and the drafts its places hold, for
+/// the test to change.
 #[derive(Clone, Copy)]
-struct Claims(Signal<Vec<Claim>>);
+struct Claims(Signal<Vec<Claim>>, Signal<Vec<(Address, String)>>);
 
 /// Claims what [`Claims`] holds; each place is its own card.
 struct StandIn {
     claims: Signal<Vec<Claim>>,
+    drafts: Signal<Vec<(Address, String)>>,
 }
 
 impl System for StandIn {
@@ -54,6 +56,14 @@ impl System for StandIn {
 
     fn claims(&self, _marks: &Marks) -> Vec<Arc<Claim>> {
         self.claims.read().iter().cloned().map(Arc::new).collect()
+    }
+
+    fn draft(&self, address: &Address) -> Option<String> {
+        self.drafts
+            .peek()
+            .iter()
+            .find(|(at, _)| at == address)
+            .map(|(_, draft)| draft.clone())
     }
 }
 
@@ -90,9 +100,9 @@ fn window() -> Element {
             runtime: tokio::runtime::Handle::current(),
             systems: vec![
                 |_| {
-                    let claims = Signal::new(Vec::new());
-                    provide_context(Claims(claims));
-                    Rc::new(StandIn { claims })
+                    let (claims, drafts) = (Signal::new(Vec::new()), Signal::new(Vec::new()));
+                    provide_context(Claims(claims, drafts));
+                    Rc::new(StandIn { claims, drafts })
                 },
                 |frame| crate::make(frame, chime, |_| {}, Arc::new(Marks::default().snapshot())),
             ],
@@ -148,6 +158,7 @@ struct Window {
     dom: VirtualDom,
     frame: Frame,
     claims: Signal<Vec<Claim>>,
+    drafts: Signal<Vec<(Address, String)>>,
 }
 
 impl Window {
@@ -164,12 +175,13 @@ impl Window {
         };
         dom.render_immediate_to_vec();
         let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
-        let Claims(claims) = dom.in_scope(ScopeId::APP, consume_context);
+        let Claims(claims, drafts) = dom.in_scope(ScopeId::APP, consume_context);
         Self {
             runtime,
             dom,
             frame,
             claims,
+            drafts,
         }
     }
 
@@ -212,6 +224,27 @@ impl Window {
             }
         }
         panic!("the hand never came to {what}: {:?}", self.hand());
+    }
+
+    /// The user writes `draft` in the place at `key`, unsent.
+    fn draft(&mut self, key: &str, draft: &str) {
+        let mut drafts = self.drafts;
+        let draft = (stand_in(key), draft.to_owned());
+        self.act(|_| drafts.write().push(draft));
+    }
+
+    /// Runs the command spelled `name`, with `typed` after it.
+    fn run(&mut self, name: &str, typed: Option<&str>) {
+        self.act(|frame| frame.run_named(name, typed.map(str::to_owned)));
+    }
+
+    /// What the user said of `key`, as the ledger reads it.
+    fn facts<T>(&mut self, key: &str, read: impl FnOnce(rho_dealer::facts::Facts<'_>) -> T) -> T {
+        self.act(|frame| {
+            let attention = frame.attention();
+            let attention = attention.peek();
+            read(attention.marks.get(&stand_in(key)).facts())
+        })
     }
 
     fn deal_next(&mut self) {
@@ -388,4 +421,80 @@ fn a_live_answer_chimes_once_and_space_j_opens_it() {
         hand.cards.iter().any(|card| card.seen() == Seen::Topic(3))
     });
     assert_eq!(chimes(), 2, "and the next answer rings");
+}
+
+/// `space-j` over a card whose thread holds a half-written draft deals
+/// the next card and leaves it waiting, unskipped; over the next, whose
+/// draft is empty, it skips as ever. A draft of spaces is no draft.
+#[test]
+fn space_j_never_skips_a_half_written_thread() {
+    let mut window = Window::open();
+    window.claim(vec![
+        waits("drafted", 3.0, 7, 10),
+        waits("empty", 2.0, 2, 10),
+        waits("last", 1.0, 2, 10),
+    ]);
+    window.until("three cards", |hand| hand.cards.len() == 3);
+    window.draft("drafted", "Half an answer");
+    window.draft("empty", "  \n ");
+
+    window.deal_next();
+    assert_eq!(window.here(), Some(stand_in("drafted")));
+    window.deal_next();
+    assert_eq!(
+        window.here(),
+        Some(stand_in("empty")),
+        "the next card opens"
+    );
+    assert_eq!(
+        window.skip_left("drafted"),
+        None,
+        "a drafted thread is not skipped"
+    );
+    window.deal_next();
+    assert_eq!(
+        window.here(),
+        Some(stand_in("drafted")),
+        "it still deals first"
+    );
+    assert!(
+        near(window.skip_left("empty"), 5),
+        "an empty draft is skipped"
+    );
+    let hand = window.until("the one skip", |hand| skipped(hand) == ["empty"]);
+    assert_eq!(cards(&hand), ["drafted", "last"]);
+}
+
+/// `space m` and `space s` land on a thread in view whether or not it
+/// waits: a snooze of a quiet one is a reminder, which deals it then,
+/// and the user stays where they are. `space d` there is no verdict.
+#[test]
+fn a_quiet_thread_takes_mute_and_snooze_but_not_done() {
+    use crate::spell::{DONE, MUTE, SNOOZE_THREAD};
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 7, 10)]);
+    window.until("the card", |hand| hand.cards.len() == 1);
+    window.act(|frame| frame.open(stand_in("quiet")));
+
+    window.run(DONE.name, None);
+    assert!(
+        window.facts("quiet", |facts| facts.0.is_empty()),
+        "done says nothing"
+    );
+
+    window.run(SNOOZE_THREAD.name, Some("3h"));
+    assert_eq!(window.here(), Some(stand_in("quiet")), "the user stays");
+    let reminder = window.facts("quiet", |facts| facts.reminder());
+    let left = reminder.map(|reminder| Timestamp::now().duration_until(reminder.until));
+    assert!(near(left, 180), "a reminder three hours on: {left:?}");
+
+    window.run(MUTE.name, None);
+    assert!(window.facts("quiet", |facts| facts.muted()));
+    assert_eq!(window.here(), Some(stand_in("quiet")));
+
+    // Over a card that waits, a snooze holds it back, and is no reminder.
+    window.act(|frame| frame.open(stand_in("ask")));
+    window.run(SNOOZE_THREAD.name, Some("1h"));
+    assert!(window.facts("ask", |facts| facts.snooze().is_some()
+        && facts.reminder().is_none()));
 }

@@ -1,21 +1,21 @@
 //! A thread's flashes (`chat.Flash`): each agent's newest fresh flash in
 //! its place among the messages, quiet, with that agent's earlier fresh
 //! flashes folded under it to one quiet line, `+2 earlier`, as rho-gui
-//! showed them (`design.flash`). `enter` on the line shows the earlier
-//! ones in their places and the line reads `−2 earlier`; again folds them.
-//! The point steps over the line as over any other, a line of its own.
+//! showed them (`design.flash`). Picking the line by its label (`f`)
+//! shows the earlier ones in their places and the line reads `−2
+//! earlier`; again folds them.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 use rho_agent_types::AgentId;
-use rho_gui_reading::Reader;
 
 use crate::view::Shown;
 
-/// A reader region's key for an agent's fold line.
-const EARLIER_REGION: &str = "earlier-";
+/// What an agent's fold line is marked with to pick it by its label
+/// ([`rho_gui_content::PICK`]), before the agent.
+const EARLIER_PICK: &str = "earlier-";
 
 /// What a shown flash is: whose now it says, and on that agent's newest
 /// flash, the earlier ones folded under it.
@@ -33,21 +33,21 @@ pub struct Earlier {
     pub open: bool,
 }
 
-/// The reader region of `agent`'s fold line.
-pub(crate) fn earlier_region(agent: AgentId) -> String {
-    format!("{EARLIER_REGION}{}", agent.encoded())
+/// What `agent`'s fold line is marked with to pick it.
+pub(crate) fn earlier_pick(agent: AgentId) -> String {
+    format!("{EARLIER_PICK}{}", agent.encoded())
 }
 
-/// The agent whose fold line the region `key` is, of those in `shown`.
+/// The agent whose fold line is marked `key`, of those in `shown`.
 pub(crate) fn earlier_at<'a>(
     shown: impl IntoIterator<Item = &'a Rc<Shown>>,
     key: &str,
 ) -> Option<AgentId> {
-    key.strip_prefix(EARLIER_REGION)?;
+    key.strip_prefix(EARLIER_PICK)?;
     shown
         .into_iter()
         .filter_map(|shown| shown.flash)
-        .find(|flash| flash.earlier.is_some() && earlier_region(flash.agent) == key)
+        .find(|flash| flash.earlier.is_some() && earlier_pick(flash.agent) == key)
         .map(|flash| flash.agent)
 }
 
@@ -125,15 +125,10 @@ impl<P: Ord> Fold<P> {
 /// fold under it, `+` while folded and `−` while open.
 #[component]
 pub(crate) fn EarlierLine(agent: AgentId, earlier: Earlier) -> Element {
-    let reader = use_context::<Reader>();
-    let region = earlier_region(agent);
+    let pick = earlier_pick(agent);
     let line = super::listing::earlier_line(earlier);
     rsx! {
-        div {
-            class: "earlier",
-            onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
-            "{line}"
-        }
+        div { class: "earlier", "data-pick": pick, "{line}" }
     }
 }
 
@@ -267,8 +262,8 @@ mod tests {
             ],
             &HashSet::new(),
         );
-        assert_eq!(earlier_at(&shown, &earlier_region(a)), Some(a));
-        assert_eq!(earlier_at(&shown, &earlier_region(b)), None);
+        assert_eq!(earlier_at(&shown, &earlier_pick(a)), Some(a));
+        assert_eq!(earlier_at(&shown, &earlier_pick(b)), None);
         assert_eq!(earlier_at(&shown, "a2"), None);
     }
 }

@@ -374,15 +374,26 @@ impl BaseDocument {
     }
 
     /// Whether `overscroll-behavior` stops scroll chaining out of `target` on the x and y axes.
-    /// The property applies to scroll containers only.
+    /// The property applies to scroll containers only, and only on an axis the user can scroll
+    /// them on: one with nothing to scroll there leaves the scroll to what holds it, as browsers
+    /// do, so a box can contain the scroll it has without trapping the scroll it has not.
     fn contains_scroll(&self, target: ScrollTarget) -> Point<bool> {
         let ScrollTarget::Node(node_id) = target else {
             return Point { x: false, y: false };
         };
-        self.nodes
+        let Some(node) = self
+            .nodes
             .get(node_id)
             .filter(|node| node.is_scroll_container())
-            .map_or(Point { x: false, y: false }, Node::contains_overscroll)
+        else {
+            return Point { x: false, y: false };
+        };
+        let contains = node.contains_overscroll();
+        let (min, max) = node_scroll_range(node, false);
+        Point {
+            x: contains.x && min.x < max.x,
+            y: contains.y && min.y < max.y,
+        }
     }
 
     /// The scroller which unconsumed scroll is transferred to: the node's parent, or the

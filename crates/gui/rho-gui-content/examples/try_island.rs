@@ -15,7 +15,7 @@ use std::sync::Arc;
 use blitz_dom::FontContext;
 use dioxus_native::prelude::*;
 use parley::fontique::Blob;
-use rho_gui_content::{Island, IslandLook, Part, render_message, use_island, use_island_picker};
+use rho_gui_content::{Island, IslandLook, PagePick, Part, render_message, use_island, use_picker};
 
 /// rho-gui-frame's design tokens, read from their one home.
 const TOKENS: &str = concat!(
@@ -65,7 +65,7 @@ fn app() -> Element {
     let family =
         use_hook(|| std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned()));
     let parts = use_hook(|| render_message(&message(), &[]).parts);
-    let picker = use_island_picker();
+    let picker = use_picker();
     let root: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 
     let keys = move |event: KeyboardEvent| {
@@ -81,10 +81,11 @@ fn app() -> Element {
                     });
                 }
             }
-            Key::Character(text) if text == "f" && picker.any() => {
+            Key::Character(text) if text == "f" => {
                 if let Some(root) = root.peek().clone() {
                     event.prevent_default();
-                    picker.start(root);
+                    // The page's own links open nothing here.
+                    picker.start(root, Callback::new(|_: PagePick| {}));
                 }
             }
             _ => {}
@@ -124,7 +125,15 @@ fn app() -> Element {
 
 #[component]
 fn Mock(block: rho_gui_content::HtmlBlock) -> Element {
-    let island = use_island(move || block.clone());
+    // What the island sends its agent goes to the terminal here.
+    let island = use_island(
+        move || block.clone(),
+        || {
+            Some(Box::new(|payload: rho_gui_content::MockPayload| {
+                println!("said {}", payload.as_str())
+            }))
+        },
+    );
     rsx! { Island { island } }
 }
 

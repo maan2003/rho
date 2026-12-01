@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use rho_agent_types::{
     Address as Party, AgentId, ChatSeq, EndpointId, Message, MessageId, MessageVersion, UnixMs,
 };
+use rho_agents_client::charts::EmptyAllowance;
 use rho_dealer::curve::{self, Curve};
 use rho_dealer::facts::{Facts, Seen};
 use rho_dealer::rank::{CardKind, Trace};
@@ -105,41 +106,158 @@ pub fn claims(
     claims
 }
 
-/// A card for each Claude account on the host whose allowance ran empty,
-/// while its agents wait for the user to switch the account: one, not a
-/// stop in each of their threads (`agents.system-cause stops stay out of
-/// thread messages`), saying how many threads wait, as
-/// `claude/work allowance empty · 14 threads wait`. It opens the usage
-/// chart, where the user reads the allowance and switches the account, so
-/// every host's and account's claim is one card there.
-pub fn allowance_claims(chat: &HostChat, host_name: &str) -> Vec<Claim> {
-    let mut accounts: BTreeMap<String, (usize, rho_agent_types::UnixMs)> = BTreeMap::new();
-    for (_, work) in chat.works() {
-        if let rho_agent_types::ThreadWork::AllowanceEmpty { account, since } = work {
-            let (threads, first) = accounts.entry(account).or_insert((0, since));
-            *threads += 1;
-            *first = (*first).min(since);
+/// What stops agents from outside their work, as one notice the deal
+/// hands the user for it across every host: not a stop in each of their
+/// threads (`agents.system-cause stops stay out of thread messages`) nor
+/// one per host.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Outside {
+    /// A Claude account's allowance ran empty; switching it, or its reset,
+    /// lets the agents go on.
+    Allowance(EmptyAllowance),
+    /// A model refuses or has not answered for long: a cause the user
+    /// mends once for every thread it holds.
+    Cause(ModelCause),
+}
+
+impl Outside {
+    fn of(work: rho_agent_types::ThreadWork) -> Option<(Self, UnixMs)> {
+        match work {
+            rho_agent_types::ThreadWork::AllowanceEmpty { account, since } => {
+                Some((Self::Allowance(EmptyAllowance { account }), since))
+            }
+            rho_agent_types::ThreadWork::Stuck {
+                provider,
+                trouble,
+                since,
+            } if trouble.escalates() => {
+                Some((Self::Cause(ModelCause { provider, trouble }), since))
+            }
+            _ => None,
         }
     }
-    accounts
+
+    fn address(&self) -> rho_dealer::Address {
+        match self {
+            Self::Allowance(notice) => notice.address(),
+            Self::Cause(cause) => cause.address(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Self::Allowance(notice) => notice.title(),
+            Self::Cause(cause) => cause.title(),
+        }
+    }
+}
+
+/// A model trouble that holds agents up past retrying as an address,
+/// `stuck:<provider>/<trouble>`, as `stuck:gpt/key`: the one card for it
+/// across every host, which opens the threads it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModelCause {
+    /// Whose model, as the window names it: `gpt`, `gemini`, `claude`.
+    pub provider: String,
+    pub trouble: rho_agent_types::ModelTrouble,
+}
+
+impl Addressed for ModelCause {
+    const KIND: &'static str = "stuck";
+
+    fn rest(&self) -> String {
+        format!("{}/{}", self.provider, self.trouble.slug())
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        let (provider, trouble) = rest.split_once('/')?;
+        (!provider.is_empty()).then_some(())?;
+        Some(Self {
+            provider: provider.to_owned(),
+            trouble: rho_agent_types::ModelTrouble::from_slug(trouble)?,
+        })
+    }
+}
+
+impl ModelCause {
+    /// `gpt key refused`.
+    pub fn title(&self) -> String {
+        format!("{} {}", self.provider, self.trouble.words())
+    }
+
+    /// Whether `work` is a thread this cause holds up.
+    pub fn holds(&self, work: &rho_agent_types::ThreadWork) -> bool {
+        matches!(work, rho_agent_types::ThreadWork::Stuck { provider, trouble, .. }
+            if *provider == self.provider && *trouble == self.trouble)
+    }
+}
+
+/// A `needs you` card for each cause from outside their work that holds
+/// agents up across every host, saying how many threads wait, as
+/// `claude/work allowance empty · 14 threads wait` or `gpt key refused ·
+/// 5 threads wait`. A Claude account's empty allowance opens the usage
+/// chart on the account's row ([`EmptyAllowance`]); it goes once no agent
+/// waits on the account, as the user switched every host on it or its
+/// allowance reset. A model's trouble ([`ModelCause`]) opens the threads
+/// it holds; a model that may answer any moment is no card, only `stuck`
+/// where its threads are. While a cause holds up a thread the user wrote
+/// in within the hour it is live, as that thread would be.
+pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str)>) -> Vec<Claim> {
+    /// What waits on one cause.
+    struct Held<'a> {
+        threads: usize,
+        since: UnixMs,
+        latest: UnixMs,
+        spoke: Option<UnixMs>,
+        hosts: Vec<&'a str>,
+    }
+    let mut causes: BTreeMap<Outside, Held<'a>> = BTreeMap::new();
+    for (chat, name) in hosts {
+        for (thread, work) in chat.works() {
+            let Some((cause, since)) = Outside::of(work) else {
+                continue;
+            };
+            let held = causes.entry(cause).or_insert(Held {
+                threads: 0,
+                since,
+                latest: since,
+                spoke: None,
+                hosts: Vec::new(),
+            });
+            held.threads += 1;
+            held.since = held.since.min(since);
+            held.latest = held.latest.max(since);
+            let spoke = ThreadMail::of(chat, thread)
+                .user_wrote()
+                .map(|wrote| wrote.at);
+            held.spoke = held.spoke.max(spoke);
+            if !held.hosts.contains(&name) {
+                held.hosts.push(name);
+            }
+        }
+    }
+    causes
         .into_iter()
-        .map(|(account, (threads, since))| {
+        .map(|(cause, held)| {
             let curve = Curve::Waiting {
                 head_start: curve::AGENT_BLOCKED_HEAD_START,
-                since: unix(since.0),
+                since: unix(held.since.0),
             };
+            let address = cause.address();
             let mut claim = Claim::new(
-                rho_agents_client::charts::UsageChart::FIRST.address(),
+                address.clone(),
                 curve,
                 CardKind::Stop("needs you"),
-                format!("claude/{account}/{}", since.0),
+                format!("{address}/{}", held.threads),
             );
-            let wait = match threads {
+            let wait = match held.threads {
                 1 => "1 thread waits".to_owned(),
                 threads => format!("{threads} threads wait"),
             };
-            claim.title = format!("claude/{account} allowance empty · {wait}");
-            claim.context = host_name.to_owned();
+            claim.title = format!("{} · {wait}", cause.title());
+            claim.context = held.hosts.join(", ");
+            claim.latest = unix(held.latest.0);
+            claim.spoke = held.spoke.map(|spoke| unix(spoke.0));
             claim
         })
         .collect()
@@ -237,10 +355,13 @@ pub(crate) fn thread_claim(
     };
     // The card waits from the oldest mail not yet read.
     let Some((oldest, newest)) = ends else {
-        if let Some(trace) = trace.as_deref_mut() {
+        let reminder = reminder_claim(chat, thread, address.clone(), facts, user_wrote);
+        if reminder.is_none()
+            && let Some(trace) = trace.as_deref_mut()
+        {
             trace.outcome(&address, "no card: nothing unread".to_owned());
         }
-        return None;
+        return reminder;
     };
     let reason = match oldest.from {
         Party::System { stop, .. } => CardKind::Stop(stop.word()),
@@ -261,6 +382,32 @@ pub(crate) fn thread_claim(
     // Done or a reply reads the thread through its newest mail in
     // view, so every ping in it now is settled at once.
     claim.seen = Seen::Topic(mail.newest_version().expect("the thread has unread mail").0);
+    claim.title = chat.name(thread).unwrap_or_default();
+    claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
+    Some(claim)
+}
+
+/// The card a quiet thread the user snoozed comes to as the snooze ends
+/// (`deal.Verdict.snooze`: it schedules a quiet thread to deal then,
+/// [`Facts::reminder`]): it waits from then until done, a mute or the
+/// user's own words in it after then. There is nothing unread to read
+/// through, so done reads nothing.
+fn reminder_claim(
+    chat: &HostChat,
+    thread: MessageId,
+    address: rho_dealer::Address,
+    facts: Facts<'_>,
+    user_wrote: Option<&Message>,
+) -> Option<Claim> {
+    let snooze = facts.reminder()?;
+    if user_wrote.is_some_and(|wrote| unix(wrote.at.0) >= snooze.until) {
+        return None;
+    }
+    let curve = Curve::Waiting {
+        head_start: curve::AGENT_BLOCKED_HEAD_START,
+        since: snooze.until,
+    };
+    let mut claim = Claim::new(address, curve, CardKind::Waits, "snoozed");
     claim.title = chat.name(thread).unwrap_or_default();
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
     Some(claim)
@@ -791,7 +938,7 @@ mod tests {
             };
             let claims: Vec<_> = claims(&host, &self.marks, None, local_answers)
                 .into_iter()
-                .chain(allowance_claims(&self.chat, "lab"))
+                .chain(outside_claims([(&self.chat, "lab")]))
                 .map(std::sync::Arc::new)
                 .collect();
             rank(
@@ -1212,10 +1359,10 @@ mod tests {
     }
 
     /// An empty Claude allowance holding up fourteen threads is one card:
-    /// it opens the usage chart and names the account and how many
+    /// it opens the account's notice and names the account and how many
     /// threads wait, while a failure of the work's own in another thread
-    /// still deals its own. Two accounts out are two claims on the one
-    /// chart, so still one card, and it goes once no agent waits on one.
+    /// still deals its own. Two accounts out are a card each, and one goes
+    /// once no agent waits on its account.
     #[test]
     fn an_empty_allowance_is_one_card_for_every_thread_it_holds_up() {
         let mut w = world();
@@ -1230,12 +1377,17 @@ mod tests {
         };
         w.chat
             .set_work(held.iter().map(|thread| (*thread, waits("work"))).collect());
-        let chart = rho_agents_client::charts::UsageChart::FIRST.address();
+        let notice = |account: &str| {
+            EmptyAllowance {
+                account: account.into(),
+            }
+            .address()
+        };
         let hand = w.deal();
         let [allowance] = hand
             .cards
             .iter()
-            .filter(|card| *card.address() == chart)
+            .filter(|card| *card.address() == notice("work"))
             .collect::<Vec<_>>()[..]
         else {
             panic!("{}", w.hand())
@@ -1246,10 +1398,11 @@ mod tests {
             "lab › claude/work allowance empty · 14 threads wait"
         );
         assert_eq!(allowance.label(), "needs you · 5m");
+        assert!(!allowance.live, "no thread it holds up was written in");
         let failed: Vec<_> = hand
             .cards
             .iter()
-            .filter(|card| *card.address() != chart)
+            .filter(|card| *card.address() != notice("work"))
             .map(|card| (card.address().clone(), card.kind()))
             .collect();
         assert_eq!(failed, [(w.address(failing), CardKind::Stop("failed"))]);
@@ -1260,7 +1413,7 @@ mod tests {
             .collect();
         work.push((held[13], waits("home")));
         w.chat.set_work(work);
-        let titles: Vec<_> = allowance_claims(&w.chat, "lab")
+        let titles: Vec<_> = outside_claims([(&w.chat, "lab")])
             .into_iter()
             .map(|claim| (claim.address.clone(), claim.title))
             .collect();
@@ -1268,22 +1421,188 @@ mod tests {
             titles,
             [
                 (
-                    chart.clone(),
+                    notice("home"),
                     "claude/home allowance empty · 1 thread waits".to_owned()
                 ),
                 (
-                    chart.clone(),
+                    notice("work"),
                     "claude/work allowance empty · 13 threads wait".to_owned()
                 ),
             ]
         );
-        assert_eq!(w.deal().cards.len(), 2, "{}", w.hand());
+        assert_eq!(w.deal().cards.len(), 3, "{}", w.hand());
 
         w.chat.set_work(vec![
             (held[0], ThreadWork::Working),
-            (held[1], ThreadWork::Stuck),
+            (
+                held[1],
+                ThreadWork::Stuck {
+                    provider: "gpt".into(),
+                    trouble: rho_agent_types::ModelTrouble::Unreachable,
+                    since: UnixMs(1),
+                },
+            ),
         ]);
         assert_eq!(w.hand(), "rho › failing · failed · now");
+    }
+
+    /// Two hosts whose agents wait on the same empty account are one card
+    /// for it, counting both hosts' threads. Switching one host leaves the
+    /// card while the other still has agents waiting on the account, and
+    /// switching that one too takes it away; a thread the user wrote in
+    /// within the hour makes it live, so it chimes and deals first.
+    #[test]
+    fn hosts_on_one_empty_account_share_its_card_until_none_waits() {
+        let mut lab = world();
+        let mut home = world();
+        let a = lab.agent("a");
+        let b = lab.agent("b");
+        let c = home.agent("c");
+        let since = UnixMs(lab.ms());
+        let waits = ThreadWork::AllowanceEmpty {
+            account: "work".into(),
+            since,
+        };
+        lab.chat
+            .set_work(vec![(a, waits.clone()), (b, waits.clone())]);
+        home.chat.set_work(vec![(c, waits.clone())]);
+        let claims = |lab: &HostChat, home: &HostChat| {
+            outside_claims([(lab, "lab"), (home, "home")])
+                .into_iter()
+                .map(|claim| (claim.title, claim.context, claim.spoke.is_some()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            claims(&lab.chat, &home.chat),
+            [(
+                "claude/work allowance empty · 3 threads wait".to_owned(),
+                "lab, home".to_owned(),
+                true
+            )],
+            "one card for the account, the user's start of each thread its words"
+        );
+        // `lab` switched: its agents work again.
+        lab.chat
+            .set_work(vec![(a, ThreadWork::Working), (b, ThreadWork::Working)]);
+        assert_eq!(
+            claims(&lab.chat, &home.chat),
+            [(
+                "claude/work allowance empty · 1 thread waits".to_owned(),
+                "home".to_owned(),
+                true
+            )]
+        );
+        home.chat.set_work(vec![(c, ThreadWork::Working)]);
+        assert_eq!(claims(&lab.chat, &home.chat), []);
+
+        // Written in within the hour, a held thread makes the card live.
+        home.writes_to(c);
+        home.chat.set_work(vec![(c, waits)]);
+        let claims: Vec<_> = outside_claims([(&lab.chat, "lab"), (&home.chat, "home")])
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
+        let hand = rank(
+            &Sources {
+                claims: &claims,
+                saids: &rho_dealer::Saids::default(),
+            },
+            &home.now,
+        );
+        assert!(hand.cards[0].live, "it holds up a live thread");
+    }
+
+    /// A model that refused the key holds five threads on two hosts: one
+    /// card for the cause, not five, and none for a model that may answer
+    /// any moment, nor for one only begun to be out; an outage is a cause
+    /// of its own.
+    #[test]
+    fn one_cause_that_will_not_mend_is_one_card_whatever_it_holds() {
+        use rho_agent_types::ModelTrouble::{Key, Outage, Unreachable};
+        let mut lab = world();
+        let mut home = world();
+        let stuck = |provider: &str, trouble, at: u64| ThreadWork::Stuck {
+            provider: provider.into(),
+            trouble,
+            since: UnixMs(at),
+        };
+        let lab_threads: Vec<_> = (0..4).map(|n| lab.agent(&format!("lab {n}"))).collect();
+        let home_threads: Vec<_> = (0..3).map(|n| home.agent(&format!("home {n}"))).collect();
+        let at = lab.ms();
+        lab.chat.set_work(vec![
+            (lab_threads[0], stuck("gpt", Key, at)),
+            (lab_threads[1], stuck("gpt", Key, at + 5)),
+            (lab_threads[2], stuck("gpt", Key, at)),
+            (lab_threads[3], stuck("gemini", Unreachable, at)),
+        ]);
+        home.chat.set_work(vec![
+            (home_threads[0], stuck("gpt", Key, at + 9)),
+            (home_threads[1], stuck("gpt", Key, at)),
+            (home_threads[2], stuck("gemini", Unreachable, at)),
+        ]);
+        let claims = |lab: &HostChat, home: &HostChat| {
+            outside_claims([(lab, "lab"), (home, "home")])
+                .into_iter()
+                .map(|claim| {
+                    (
+                        claim.address.to_string(),
+                        claim.title,
+                        claim.context,
+                        claim.latest,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            claims(&lab.chat, &home.chat),
+            [(
+                "stuck:gpt/key".to_owned(),
+                "gpt key refused · 5 threads wait".to_owned(),
+                "lab, home".to_owned(),
+                unix(at + 9),
+            )],
+            "one card, its newest thread its latest; a transient trouble none"
+        );
+        let cause = ModelCause::from_address(&rho_dealer::Address::parse("stuck:gpt/key").unwrap());
+        assert_eq!(
+            cause,
+            Some(ModelCause {
+                provider: "gpt".into(),
+                trouble: Key,
+            })
+        );
+        assert!(cause.unwrap().holds(&stuck("gpt", Key, 1)));
+        assert!(
+            !ModelCause {
+                provider: "gpt".into(),
+                trouble: Key
+            }
+            .holds(&stuck("gemini", Key, 1))
+        );
+
+        // Unreachable only, on both hosts: no card at all.
+        lab.chat
+            .set_work(vec![(lab_threads[3], stuck("gemini", Unreachable, at))]);
+        home.chat
+            .set_work(vec![(home_threads[2], stuck("gpt", Unreachable, at))]);
+        assert_eq!(claims(&lab.chat, &home.chat), []);
+        assert!(
+            !lab.deal()
+                .cards
+                .iter()
+                .any(|card| card.address().kind() == ModelCause::KIND),
+            "{}",
+            lab.hand()
+        );
+
+        // Out past the outage threshold, it is a cause of its own.
+        lab.chat
+            .set_work(vec![(lab_threads[3], stuck("gemini", Outage, at))]);
+        let titles: Vec<_> = claims(&lab.chat, &home.chat)
+            .into_iter()
+            .map(|(_, title, ..)| title)
+            .collect();
+        assert_eq!(titles, ["gemini outage · 1 thread waits"]);
     }
 
     /// A stop older hosts posted for a model out of reach still reads in
@@ -1298,6 +1617,89 @@ mod tests {
         w.stop(lost, Stop::Lost);
         assert_eq!(w.hand(), "rho › lost · lost · now");
         assert!(w.chat.message(old).is_some(), "it still reads");
+    }
+
+    /// Skips of the same words read climb 20, 40, 60 minutes; opening
+    /// the thread again between them says nothing and climbs on, while a
+    /// newer message, an edit of the one skipped, or a reply starts the
+    /// ladder again at 20.
+    #[test]
+    fn s6_the_skip_ladder_starts_again_on_anything_new_but_not_on_a_reopen() {
+        let mut w = world();
+        let a = w.agent("a");
+        let ask = w.asks(a);
+        let held = |w: &mut World| {
+            w.skip(a, Dwell::Read);
+            let skip = w.marks.get(&w.address(a)).facts().skip().unwrap();
+            skip.until.duration_since(w.now.timestamp()).as_mins()
+        };
+        assert_eq!(held(&mut w), 20);
+        w.pass(mins(21));
+        // The thread opened again and read: nothing is said of it.
+        assert_eq!(held(&mut w), 40, "a reopen climbs on");
+        w.pass(mins(41));
+        assert_eq!(held(&mut w), 60);
+        w.pass(mins(61));
+
+        w.asks(a);
+        assert_eq!(held(&mut w), 20, "a newer message starts again");
+        w.pass(mins(21));
+        assert_eq!(held(&mut w), 40);
+        w.pass(mins(41));
+        let author = w.agents[&a];
+        w.record(ChatEvent::Revised {
+            message: ask,
+            author,
+            content: vec![ContentPart::Text {
+                text: "the ask, put better".into(),
+            }],
+        });
+        assert_eq!(held(&mut w), 20, "an edit starts again");
+        w.pass(mins(21));
+        assert_eq!(held(&mut w), 40);
+        w.pass(mins(41));
+        w.answers(a, ask);
+        w.pass(mins(1));
+        w.asks(a);
+        assert_eq!(held(&mut w), 20, "a reply starts again");
+    }
+
+    /// A snooze on a quiet thread schedules it: no card until it ends,
+    /// then the thread deals until done or the user writes in it; `now`
+    /// or `clear` schedules nothing, and a plain snooze, as said over a
+    /// card that waited, deals nothing once what waited is answered.
+    #[test]
+    fn z7_a_snoozed_quiet_thread_deals_when_the_snooze_ends() {
+        let mut w = world();
+        let a = w.agent("a");
+        let b = w.agent("b");
+        let c = w.agent("c");
+        let d = w.agent("d");
+        let ask = w.asks(d);
+        assert_eq!(w.hand(), "rho › d · waits · now");
+        let remind = |w: &mut World, thread, until| {
+            w.tell(Fact::Remind {
+                node: w.address(thread),
+                until: Until::In(until),
+            });
+        };
+        remind(&mut w, a, hours(3));
+        remind(&mut w, b, SignedDuration::ZERO);
+        remind(&mut w, c, hours(1));
+        w.snooze(d, hours(1));
+        w.pass(mins(30));
+        w.answers(d, ask);
+        // Before it is due, the user's words leave a reminder as it was.
+        w.writes_to(c);
+        w.pass(mins(90));
+        assert_eq!(w.hand(), "rho › c · waits · 1.0h", "c is due, a not yet");
+        w.pass(hours(1) + mins(5));
+        assert_eq!(w.hand(), "rho › c · waits · 2.1h\nrho › a · waits · 5m");
+        w.done(a);
+        w.writes_to(c);
+        assert_eq!(w.hand(), "", "done or the user's words take it back");
+        w.pass(hours(5));
+        assert_eq!(w.hand(), "");
     }
 
     #[test]

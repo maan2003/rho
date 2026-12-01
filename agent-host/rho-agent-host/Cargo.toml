@@ -46,7 +46,6 @@ rho-openai-realtime.workspace = true
 rho-profiling.workspace = true
 rho-rpc = { workspace = true, features = ["server"] }
 rho-rtc.workspace = true
-rho-shell-view.workspace = true
 rho-terminal.workspace = true
 rho-visualizations.workspace = true
 rustix = { version = "1", features = ["process"] }
@@ -76,7 +75,6 @@ rho-dealer.workspace = true
 rho-fake-model.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 rho-rpc = { workspace = true, features = ["native-client", "server"] }
-rho-shell.workspace = true
 senax-encoder.workspace = true
 
 [[test]]

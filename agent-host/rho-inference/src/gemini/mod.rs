@@ -45,6 +45,12 @@ fn refusal(status: reqwest::StatusCode, body: &[u8]) -> anyhow::Error {
     let error = format!("Gemini refused the request: {status}: {message}");
     if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
         agent::Retryable(error).into()
+    } else if let Some(trouble) = crate::step::refusal_of(status.as_u16()) {
+        agent::Refused {
+            trouble,
+            said: error,
+        }
+        .into()
     } else {
         anyhow::anyhow!(error)
     }

@@ -11,7 +11,6 @@ use crate::ipc::workset::{Action, Attach, Message, Reply, decode, encode};
 /// Root-owned retained execution, independent of loaded agent handles.
 pub(crate) struct Execution {
     pub terminals: Arc<crate::worker::terminal::TerminalRegistry>,
-    pub shells: Arc<crate::worker::shell::ShellRegistry>,
     pub clients: Arc<Mutex<HashMap<Port, mpsc::Sender<bytes::Bytes>>>>,
 }
 impl Execution {
@@ -80,40 +79,6 @@ impl Execution {
                     })
                     .collect(),
             ),
-            Action::ShellList => Reply::Shells(
-                self.shells
-                    .list()
-                    .await
-                    .into_iter()
-                    .map(|entry| rho_shell_view::protocol::ShellInfo {
-                        agent: entry.agent_id.encoded(),
-                        clients: entry.clients as u32,
-                    })
-                    .collect(),
-            ),
-            Action::ShellStart {
-                agent,
-                cwd,
-                program,
-                pager,
-            } => {
-                self.shells
-                    .start(
-                        agent,
-                        crate::worker::shell::ShellSpawn {
-                            cwd,
-                            program: program.into_os_string(),
-                            args: Vec::new(),
-                            pager_program: pager.into_os_string(),
-                        },
-                    )
-                    .await?;
-                Reply::Done
-            }
-            Action::ShellClose { agent } => {
-                self.shells.close(agent).await?;
-                Reply::Done
-            }
         })
     }
 
@@ -199,128 +164,8 @@ impl Execution {
                 };
                 tokio::select! { result = output => result, result = input => result }
             }
-            Attach::Shell { agent } => {
-                let client = self.shells.attach(agent).await?;
-                sender
-                    .send(
-                        Port::Workset,
-                        encode(&Message::Reply {
-                            id: match port {
-                                Port::Shell(id) => id,
-                                _ => unreachable!(),
-                            },
-                            body: Reply::Done,
-                        })?,
-                    )
-                    .await?;
-                serve_shell(client, incoming, sender, port).await
-            }
         }
     }
-}
-
-async fn serve_shell(
-    client: crate::worker::shell::ShellClient,
-    mut incoming: mpsc::Receiver<bytes::Bytes>,
-    sender: Sender,
-    port: Port,
-) -> anyhow::Result<()> {
-    use rho_shell_view::protocol::{ShellClientFrame as C, ShellServerFrame as S};
-
-    use crate::worker::shell::{ShellControl, ShellSubmitError};
-    let crate::worker::shell::ShellClient {
-        mut frames,
-        mut exit,
-        submit,
-        control,
-    } = client;
-    let (accepted, mut accepting) = mpsc::channel(crate::worker::shell::SUBMIT_QUEUE);
-    let output = async {
-        loop {
-            while let Ok((submission, execution)) = accepting.try_recv() {
-                sender
-                    .send(
-                        port,
-                        encode(&S::Accepted {
-                            submission,
-                            execution,
-                        })?,
-                    )
-                    .await?;
-            }
-            let ended = { exit.borrow_and_update().clone() };
-            if let Some(ended) = ended {
-                sender
-                    .send(
-                        port,
-                        encode(&S::Snapshot {
-                            state: ended.state.clone(),
-                        })?,
-                    )
-                    .await?;
-                sender
-                    .send(
-                        port,
-                        encode(&S::Exited {
-                            status: ended.status,
-                        })?,
-                    )
-                    .await?;
-                return Ok::<(), anyhow::Error>(());
-            }
-            tokio::select! {
-                biased;
-                result = exit.changed() => { if result.is_err() { return Ok(()); } }
-                message = accepting.recv() => {
-                    let Some((submission, execution)) = message else { return Ok(()); };
-                    sender.send(port, encode(&S::Accepted { submission, execution })?).await?;
-                }
-                frame = frames.recv() => {
-                    let Some(frame) = frame else { return Ok(()); };
-                    sender.send(port, encode(&frame)?).await?;
-                }
-            }
-        }
-    };
-    let input = async {
-        while let Some(bytes) = incoming.recv().await {
-            match decode::<C>(&bytes)? {
-                C::Submit {
-                    submission,
-                    command,
-                } => {
-                    let execution = submit.try_send(command).map_err(|error| {
-                        anyhow::anyhow!(match error {
-                            ShellSubmitError::Full => "shell command queue is full",
-                            ShellSubmitError::Closed => "shell closed",
-                            ShellSubmitError::Exhausted => "shell execution ids exhausted",
-                            ShellSubmitError::TooLarge => "shell command exceeds the input limit",
-                        })
-                    })?;
-                    accepted.send((submission, execution)).await?;
-                }
-                C::Interrupt => control
-                    .send(ShellControl::Interrupt)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("shell closed"))?,
-                C::Eof => control
-                    .send(ShellControl::Eof)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("shell closed"))?,
-                C::PagerAction {
-                    execution,
-                    pager,
-                    page,
-                    action,
-                } => control
-                    .pager_action(execution, pager, page, action)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("shell closed"))?,
-            }
-        }
-        Ok::<(), anyhow::Error>(())
-    };
-    tokio::select! { result = output => result, result = input => result }
 }
 
 // Advertisements are ephemeral: starting a desktop atomically publishes one,

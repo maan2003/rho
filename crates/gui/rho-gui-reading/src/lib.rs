@@ -1,13 +1,20 @@
-//! Reading a screen's laid-out text with the keys, as rho-gui read a
-//! thread when it was a read-only Helix buffer: a point on a letter, a
-//! selection, search with every match lit, `y` to copy and `>` to quote.
-//! The text stays the page's HTML; the reader moves over it as laid out.
+//! Reading a screen's laid-out text with the keys (`window.Screen`'s
+//! `Read` surface): its items as a whole first, and the exact letters of
+//! one of them only once the user steps into it. The text stays the
+//! page's HTML; the reader moves over it as laid out.
 //!
-//! A screen hands the reader its scrolling element and each part of it
-//! the point moves through (a region, such as a message), and passes it
-//! the `NOR` keys it does not take itself. The point is in a region or
-//! above them all (`None`), where a thread has its draft: `k` from the
-//! first line leaves to there, and `j` or `G` from there come back.
+//! A screen hands the reader its scrolling element and each item of it
+//! (a region, such as a message), and passes it the `NOR` keys it does
+//! not take itself. The focus ([`Focus`]) is above the regions, where a
+//! thread has its draft, or on one region: `j` and `k` step from region
+//! to region, scrolling through one taller than the window first; `h`
+//! and `l` step a strip of columns in it sideways a column at a time; `y`
+//! copies it whole and `>` quotes it whole; `/`, `?`, `n` and `N` search
+//! every region and land on the one holding the match. `enter` steps
+//! into the focused region: a read-only Helix point and selection, with
+//! its motions, `/`, `y` and `>`, that never leave it, for `j` off a
+//! column's last line goes on in the next column; `escape` steps back
+//! out onto the region.
 //!
 //! ```ignore
 //! let reader = use_reader(Some(Callback::new(|quote: Quote| ...)));
@@ -18,13 +25,13 @@
 //! A screen that draws only the regions near the view (a
 //! `rho_gui_frame::ListWindow`) tells the reader of all of them
 //! ([`Reader::list`]): a key that reaches a region not in the page, such
-//! as `G`, `gg` or a search, has it mounted first and acts once it is
-//! laid out.
+//! as `G`, `j` past the last drawn or a search, has it mounted first and
+//! acts once it is laid out.
 //!
 //! Each key is acted on once the window is done dispatching it, in the
 //! order typed: the page's layout cannot be read while a key is being
-//! dispatched. So [`Reader::point`] and [`Reader::link`] say where the
-//! point was after the keys already acted on.
+//! dispatched. So [`Reader::focus`] says where the focus was after the
+//! keys already acted on, and [`Reader::busy`] that some still wait.
 
 mod motion;
 mod page;
@@ -37,9 +44,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use blitz_dom::util::ToColorColor as _;
-use blitz_dom::{
-    BaseDocument, CopyStyleGetters as _, Node, NodeId, ScrollBehavior, TextHighlight, local_name,
-};
+use blitz_dom::{BaseDocument, CopyStyleGetters as _, Node, NodeId, ScrollBehavior, TextHighlight};
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
@@ -50,7 +55,7 @@ use motion::{EDGE, Find, Object, Selection};
 use page::{At, Page};
 use peniko::Color;
 use rho_gui_editor::{Register, Registers, use_registers};
-use rho_gui_frame::{Frame, Keyed, Prompt, use_frame, use_here, use_shown_effect};
+use rho_gui_frame::{Frame, Keyed, Prompt, search, use_frame, use_here, use_shown_effect};
 
 /// The selection, and every `/` match: `design.search match`, under the
 /// text's own colour.
@@ -122,7 +127,46 @@ pub trait Listed {
     fn mount(&self, index: usize) -> Option<f64>;
 }
 
-/// Where a key moves the point.
+/// Where the reader's focus is: which item, and whether the user stepped
+/// into it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Focus {
+    /// Above every region, where a thread has its draft.
+    #[default]
+    Above,
+    /// On the region of this key, as a whole.
+    On(String),
+    /// Stepped into the region of this key (`enter`): the point and the
+    /// selection are on its letters and stay in it.
+    In(String),
+}
+
+impl Focus {
+    /// The key of the region it is on or in; `None` above them.
+    pub fn region(&self) -> Option<&str> {
+        match self {
+            Focus::Above => None,
+            Focus::On(key) | Focus::In(key) => Some(key),
+        }
+    }
+
+    /// Whether the user stepped into a region.
+    pub fn inside(&self) -> bool {
+        matches!(self, Focus::In(_))
+    }
+
+    /// Where `enter` steps to: into the region it is on.
+    fn stepped_in(&self) -> Option<Focus> {
+        self.region().map(|key| Focus::In(key.to_owned()))
+    }
+
+    /// Where `escape` steps back out to: onto the region it is in.
+    fn stepped_out(&self) -> Option<Focus> {
+        self.region().map(|key| Focus::On(key.to_owned()))
+    }
+}
+
+/// Where a key moves the point inside a region.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Motion {
     Left,
@@ -143,9 +187,9 @@ enum Motion {
     LineEnd,
     FirstLetter,
     All,
-    /// `G`: the start of the last region.
-    LastRegion,
-    /// `ge`: the last line.
+    /// `gg`: the first line.
+    FirstLine,
+    /// `G`, `ge`: the last line.
     LastLine,
     /// `f`, `t`, `F`, `T` and their letter.
     Find {
@@ -219,13 +263,38 @@ pub enum SearchEnd {
 /// What a key asks of the reader.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
-    Move(Motion, usize),
-    /// `gg`: above the regions.
+    /// `j` (`down`) or `k` on the regions as items: through the one the
+    /// focus is on while it goes on past the window's edge, then to the
+    /// next; `k` from the first goes above them.
+    Item {
+        down: bool,
+        count: usize,
+    },
+    /// `h` or `l` (`right`) on a region: its strip of columns a column
+    /// sideways.
+    Column {
+        right: bool,
+        count: usize,
+    },
+    /// `gg` on the items: above the regions.
     Top,
+    /// `G` on the items: the last region.
+    Last,
+    /// `enter`: into the region the focus is on.
+    Enter,
+    /// `escape` inside a region: back out onto it.
+    Out,
+    /// `y` on an item: all of it, into the register named before it or
+    /// the clipboard.
+    YankItem(Register),
+    /// `>` on an item: all of it.
+    QuoteItem,
+    /// Inside a region: the point moves.
+    Move(Motion, usize),
     Collapse,
     Flip,
-    /// The window moves, not the point, unless the window leaves it
-    /// behind: then it goes to the line nearest it in the window.
+    /// The window moves, not the focus, unless the window leaves it
+    /// behind: then it goes to what is nearest in the window.
     Scroll {
         by: Scroll,
         down: bool,
@@ -233,7 +302,7 @@ enum Act {
     /// The window moves so the point's line is at its top, middle or
     /// foot.
     Align(Align),
-    /// A search as typed: lit, and the point on the match nearest after
+    /// A search as typed: lit, and the focus on the match nearest after
     /// where it started.
     Search {
         query: String,
@@ -255,10 +324,12 @@ enum Act {
     },
     /// `*`: search for the selection.
     SearchSelection,
-    /// `y`, into the register named before it or the clipboard.
+    /// `y` inside a region, into the register named before it or the
+    /// clipboard.
     Yank(Register),
+    /// `>` inside a region: the lines the selection touches.
     Quote,
-    /// `escape`: the matches unlit, the selection back to the point.
+    /// `escape` on the items: the matches unlit.
     Clear,
     /// [`Reader::to`].
     To(String),
@@ -270,12 +341,6 @@ enum Act {
     Extend,
     /// [`Reader::redraw`].
     Redraw,
-    /// [`Reader::to_enclosed`].
-    ToEnclosed {
-        region: String,
-        class: &'static str,
-        index: usize,
-    },
     /// [`Reader::click`].
     Click {
         region: String,
@@ -297,6 +362,268 @@ impl Act {
     }
 }
 
+/// What a key is to the reader.
+#[derive(Debug, PartialEq)]
+enum Took {
+    Act(Act),
+    /// `/` or `?`: ask what to find.
+    Ask {
+        backward: bool,
+    },
+    /// It waits for the key after it, or counts.
+    Waits,
+    /// Not the reader's.
+    Not,
+}
+
+/// A key on the items: the focus above them or on one.
+fn item_key(
+    state: &mut State,
+    waiting: Option<Pending>,
+    character: Option<&str>,
+    pending: Option<usize>,
+    key: &KeyboardData,
+    ctrl: bool,
+    focus: &Focus,
+) -> Took {
+    let count = pending.unwrap_or(1);
+    let on = matches!(focus, Focus::On(_));
+    if let Some(waiting) = waiting {
+        return match (waiting, character) {
+            (Pending::Goto, Some("g")) => Took::Act(Act::Top),
+            (Pending::Register, _) => {
+                state.register = character
+                    .and_then(|c| c.chars().next())
+                    .and_then(Register::named);
+                // The count goes on to the key after the register.
+                state.count = pending;
+                Took::Waits
+            }
+            _ => Took::Waits,
+        };
+    }
+    if let Some(digit) = character.and_then(|c| c.parse::<usize>().ok())
+        && (digit > 0 || pending.is_some())
+        && on
+    {
+        state.count = Some(pending.unwrap_or(0) * 10 + digit);
+        return Took::Waits;
+    }
+    let alt = key.modifiers().contains(Modifiers::ALT);
+    let act = match (key.key(), ctrl, alt) {
+        (Key::Named(NamedKey::ArrowDown), _, _) => Act::Item { down: true, count },
+        (Key::Named(NamedKey::ArrowUp), _, _) => Act::Item { down: false, count },
+        (Key::Named(NamedKey::ArrowLeft), _, _) if on => Act::Column {
+            right: false,
+            count,
+        },
+        (Key::Named(NamedKey::ArrowRight), _, _) if on => Act::Column { right: true, count },
+        (Key::Named(NamedKey::Escape), _, _) => Act::Clear,
+        (Key::Named(NamedKey::Enter), false, false) if on => Act::Enter,
+        (Key::Character(c), true, false) => match scroll_key(&c, count) {
+            Some(act) => act,
+            None => return Took::Not,
+        },
+        (Key::Character(c), false, false) => match c.as_str() {
+            "j" => Act::Item { down: true, count },
+            "k" => Act::Item { down: false, count },
+            "h" if on => Act::Column {
+                right: false,
+                count,
+            },
+            "l" if on => Act::Column { right: true, count },
+            "G" => Act::Last,
+            "g" => {
+                state.pending = Some(Pending::Goto);
+                return Took::Waits;
+            }
+            "n" => Act::Next {
+                backward: false,
+                count,
+            },
+            "N" => Act::Next {
+                backward: true,
+                count,
+            },
+            "y" if on => Act::YankItem(state.register.take().unwrap_or(Register::Clipboard)),
+            "\"" if on => {
+                state.pending = Some(Pending::Register);
+                state.count = pending;
+                return Took::Waits;
+            }
+            ">" if on => Act::QuoteItem,
+            "/" | "?" => return Took::Ask { backward: c == "?" },
+            _ => return Took::Not,
+        },
+        _ => return Took::Not,
+    };
+    Took::Act(act)
+}
+
+/// `ctrl-d`, `ctrl-u`, `ctrl-f`, `ctrl-b`, `ctrl-e` and `ctrl-y`, on the
+/// items or inside one.
+fn scroll_key(c: &str, count: usize) -> Option<Act> {
+    let (by, down) = match c {
+        "d" => (Scroll::Half, true),
+        "u" => (Scroll::Half, false),
+        "f" => (Scroll::Windows(count), true),
+        "b" => (Scroll::Windows(count), false),
+        "e" => (Scroll::Lines(count), true),
+        "y" => (Scroll::Lines(count), false),
+        _ => return None,
+    };
+    Some(Act::Scroll { by, down })
+}
+
+/// A key inside a region: Helix's, read-only.
+fn inside_key(
+    state: &mut State,
+    waiting: Option<Pending>,
+    character: Option<&str>,
+    pending: Option<usize>,
+    key: &KeyboardData,
+    ctrl: bool,
+    alt: bool,
+) -> Took {
+    // One `escape` steps out, whatever waits: a letter for `f`, the
+    // selection `v` left.
+    if key.key() == Key::Named(NamedKey::Escape) {
+        return Took::Act(Act::Out);
+    }
+    let count = pending.unwrap_or(1);
+    if let Some(waiting) = waiting {
+        let letter = character.and_then(|c| c.chars().next());
+        let act = match (waiting, character) {
+            (Pending::Goto, Some("g")) => Act::Move(Motion::FirstLine, 1),
+            (Pending::Goto, Some("e")) => Act::Move(Motion::LastLine, 1),
+            (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
+            (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
+            (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
+            // The point goes by drawn line already.
+            (Pending::Goto, Some("j")) => Act::Move(Motion::Down, count),
+            (Pending::Goto, Some("k")) => Act::Move(Motion::Up, count),
+            (Pending::Find(find), Some(_)) => {
+                let motion = Motion::Find {
+                    find,
+                    target: letter.expect("a character has a letter"),
+                };
+                state.last_find = Some(motion);
+                Act::Move(motion, count)
+            }
+            (Pending::Match, Some("m")) => Act::Move(Motion::Bracket, 1),
+            (Pending::Match, Some("i")) => {
+                state.pending = Some(Pending::Object { around: false });
+                return Took::Waits;
+            }
+            (Pending::Match, Some("a")) => {
+                state.pending = Some(Pending::Object { around: true });
+                return Took::Waits;
+            }
+            (Pending::Object { around }, Some(c)) => match Object::of(c) {
+                Some(object) => Act::Move(Motion::Object { object, around }, 1),
+                None => return Took::Waits,
+            },
+            (Pending::View, Some("t")) => Act::Align(Align::Top),
+            (Pending::View, Some("z")) => Act::Align(Align::Center),
+            (Pending::View, Some("b")) => Act::Align(Align::Bottom),
+            (Pending::Register, _) => {
+                state.register = letter.and_then(Register::named);
+                // The count goes on to the key after the register.
+                state.count = pending;
+                return Took::Waits;
+            }
+            _ => return Took::Waits,
+        };
+        return Took::Act(act);
+    }
+    if let Some(digit) = character.and_then(|c| c.parse::<usize>().ok())
+        && (digit > 0 || pending.is_some())
+    {
+        state.count = Some(pending.unwrap_or(0) * 10 + digit);
+        return Took::Waits;
+    }
+    let act = match (key.key(), ctrl, alt) {
+        (Key::Named(NamedKey::ArrowLeft), _, _) => Act::Move(Motion::Left, count),
+        (Key::Named(NamedKey::ArrowRight), _, _) => Act::Move(Motion::Right, count),
+        (Key::Named(NamedKey::ArrowDown), _, _) => Act::Move(Motion::Down, count),
+        (Key::Named(NamedKey::ArrowUp), _, _) => Act::Move(Motion::Up, count),
+        (Key::Named(NamedKey::Home), _, _) => Act::Move(Motion::LineStart, 1),
+        (Key::Named(NamedKey::End), _, _) => Act::Move(Motion::LineEnd, 1),
+        (Key::Character(c), true, false) => match scroll_key(&c, count) {
+            Some(act) => act,
+            None => return Took::Not,
+        },
+        (Key::Character(c), false, true) if c == ";" => Act::Flip,
+        // `alt-.`: the last `f`, `t`, `F` or `T` again.
+        (Key::Character(c), false, true) if c == "." => match state.last_find {
+            Some(motion) => Act::Move(motion, count),
+            None => return Took::Waits,
+        },
+        (Key::Character(c), false, false) => match c.as_str() {
+            "h" => Act::Move(Motion::Left, count),
+            "l" => Act::Move(Motion::Right, count),
+            "j" => Act::Move(Motion::Down, count),
+            "k" => Act::Move(Motion::Up, count),
+            "w" => Act::Move(Motion::WordStart { big: false }, count),
+            "e" => Act::Move(Motion::WordEnd { big: false }, count),
+            "b" => Act::Move(Motion::WordBack { big: false }, count),
+            "W" => Act::Move(Motion::WordStart { big: true }, count),
+            "E" => Act::Move(Motion::WordEnd { big: true }, count),
+            "B" => Act::Move(Motion::WordBack { big: true }, count),
+            "x" => Act::Move(Motion::Line, count),
+            "^" => Act::Move(Motion::FirstLetter, 1),
+            "}" => Act::Move(Motion::Paragraph { forward: true }, count),
+            "{" => Act::Move(Motion::Paragraph { forward: false }, count),
+            "%" => Act::Move(Motion::All, 1),
+            "G" => Act::Move(Motion::LastLine, 1),
+            "g" => {
+                state.pending = Some(Pending::Goto);
+                // For the key that ends it, as `3gj`.
+                state.count = pending;
+                return Took::Waits;
+            }
+            "z" => {
+                state.pending = Some(Pending::View);
+                return Took::Waits;
+            }
+            "f" | "t" | "F" | "T" | "m" => {
+                state.pending = Some(match c.as_str() {
+                    "f" => Pending::Find(Find::To),
+                    "t" => Pending::Find(Find::Till),
+                    "F" => Pending::Find(Find::BackTo),
+                    "T" => Pending::Find(Find::BackTill),
+                    _ => Pending::Match,
+                });
+                // The count is for the key that ends it.
+                state.count = pending;
+                return Took::Waits;
+            }
+            "v" => Act::Extend,
+            ";" => Act::Collapse,
+            "n" => Act::Next {
+                backward: false,
+                count,
+            },
+            "N" => Act::Next {
+                backward: true,
+                count,
+            },
+            "*" => Act::SearchSelection,
+            "y" => Act::Yank(state.register.take().unwrap_or(Register::Clipboard)),
+            "\"" => {
+                state.pending = Some(Pending::Register);
+                state.count = pending;
+                return Took::Waits;
+            }
+            ">" => Act::Quote,
+            "/" | "?" => return Took::Ask { backward: c == "?" },
+            _ => return Took::Not,
+        },
+        _ => return Took::Not,
+    };
+    Took::Act(act)
+}
+
 /// A letter as kept between keys: by its region's key, so it stays put
 /// as the page is drawn again.
 #[derive(Clone, Debug, PartialEq)]
@@ -313,11 +640,13 @@ struct Kept {
     head: Spot,
 }
 
-/// Where the reader was left ([`Reader::left`]): the selection, by the
-/// keys of its regions, and how far the regions were scrolled, by the
-/// region then at the top of the window where there was one.
+/// Where the reader was left ([`Reader::left`]): the focus and the
+/// selection, by the keys of their regions, and how far the regions were
+/// scrolled, by the region then at the top of the window where there was
+/// one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Left {
+    focus: Focus,
     selection: Option<Kept>,
     scrolled: f64,
     /// The region at the top of the window, and how far below the
@@ -330,6 +659,8 @@ pub struct Left {
 struct State {
     regions: Vec<(String, Rc<MountedData>)>,
     scroller: Option<Rc<MountedData>>,
+    /// The point and the selection, in the region the focus is in, or, on
+    /// a region, where a search landed in it.
     selection: Option<Kept>,
     /// Where `j` and `k` keep the point across the lines.
     column: Option<f32>,
@@ -343,15 +674,11 @@ struct State {
     /// The last search, for `n` and `N`.
     search: Option<(String, bool)>,
     /// Where the point was as a search started, for `escape`.
-    before_search: Option<Option<Kept>>,
-    link: Option<String>,
+    before_search: Option<(Focus, Option<Kept>)>,
     /// The point and selection are not drawn ([`Reader::show`]).
     hidden: bool,
     /// How far the scroller is scrolled ([`Reader::scrolled`]).
     scrolled: f64,
-    /// The classes [`Reader::enclosing`] answers for, and, for each, the
-    /// element of it the point is in: its place among the region's.
-    enclosed: Vec<(&'static str, Option<usize>)>,
     sets: Sets,
     /// An [`Act::Redraw`] waits in the queue.
     redraw_queued: bool,
@@ -374,6 +701,35 @@ struct State {
     tally: Tally,
 }
 
+impl State {
+    /// Nothing selected or waiting, above every region.
+    fn new() -> Self {
+        State {
+            regions: Vec::new(),
+            scroller: None,
+            selection: None,
+            column: None,
+            pending: None,
+            count: None,
+            register: None,
+            last_find: None,
+            search: None,
+            before_search: None,
+            hidden: false,
+            scrolled: 0.0,
+            sets: Sets::new(),
+            redraw_queued: false,
+            hold_queued: false,
+            behind: false,
+            awaited: None,
+            held: None,
+            listed: None,
+            sought: None,
+            tally: Tally::default(),
+        }
+    }
+}
+
 /// One screen's reader. Cheap to copy.
 #[derive(Clone, Copy)]
 pub struct Reader {
@@ -382,8 +738,8 @@ pub struct Reader {
     /// Told as the region [`Reader::await_region`] names mounts, so the
     /// waiting act goes before the frame is drawn.
     mounts: CopyValue<UnboundedSender<()>>,
-    /// The key of the region the point is in.
-    point: Signal<Option<String>>,
+    /// Where the focus is.
+    focus: Signal<Focus>,
     /// `v`: motions move the point and keep the anchor.
     extending: Signal<bool>,
     /// The regions are scrolled to their top ([`Reader::at_top`]).
@@ -407,34 +763,10 @@ pub fn use_reader(quote: Option<Callback<Quote>>) -> Reader {
         let (acts, mut queue) = unbounded();
         let (mounts, mut mounted) = unbounded();
         let reader = Reader {
-            state: CopyValue::new(Rc::new(RefCell::new(State {
-                regions: Vec::new(),
-                scroller: None,
-                selection: None,
-                column: None,
-                pending: None,
-                count: None,
-                register: None,
-                last_find: None,
-                search: None,
-                before_search: None,
-                link: None,
-                hidden: false,
-                scrolled: 0.0,
-                enclosed: Vec::new(),
-                sets: Sets::new(),
-                redraw_queued: false,
-                hold_queued: false,
-                behind: false,
-                awaited: None,
-                held: None,
-                listed: None,
-                sought: None,
-                tally: Tally::default(),
-            }))),
+            state: CopyValue::new(Rc::new(RefCell::new(State::new()))),
             acts: CopyValue::new(acts),
             mounts: CopyValue::new(mounts),
-            point: Signal::new(None),
+            focus: Signal::new(Focus::Above),
             extending: Signal::new(false),
             at_top: Signal::new(true),
             moving: Signal::new(0),
@@ -576,21 +908,22 @@ impl Reader {
         let state = self.state.read().clone();
         let state = state.borrow();
         Left {
+            focus: self.focus.peek().clone(),
             selection: state.selection.clone(),
             scrolled: state.scrolled,
             held: state.held.clone(),
         }
     }
 
-    /// Puts the point, the selection and the scroll back where `left`
-    /// says, when the region the point was in is still here; otherwise
-    /// the point stays above the regions.
+    /// Puts the focus, the selection and the scroll back where `left`
+    /// says, when the region the focus was on is still here; otherwise
+    /// the focus stays above the regions.
     pub fn back(&self, left: Left) {
         self.queue(Act::Back(left));
     }
 
-    /// A region the point moves through, from its `onmounted`; its key
-    /// names it to [`Reader::point`] and [`Reader::to`].
+    /// A region the focus steps through, from its `onmounted`; its key
+    /// names it to [`Reader::focus`] and [`Reader::to`].
     pub fn region(&self, key: String, element: Rc<MountedData>) {
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
@@ -601,44 +934,47 @@ impl Reader {
         state.regions.push((key, element));
     }
 
-    /// The key of the region the point is in; `None` above them all.
-    /// Reading it subscribes to its changes.
-    pub fn point(&self) -> Option<String> {
-        (self.point)()
+    /// Where the focus is. Reading it subscribes to its changes.
+    pub fn focus(&self) -> Focus {
+        (self.focus)()
+    }
+
+    /// The key of the region the focus is on or in; `None` above them
+    /// all. Reading it subscribes to its changes.
+    pub fn focused(&self) -> Option<String> {
+        self.focus.read().region().map(str::to_owned)
     }
 
     /// A click at `(x, y)`, in viewport pixels, in the region `key`: the
-    /// point goes to the letter there.
+    /// user steps into it, the point on the letter there.
     pub fn click(&self, key: String, x: f32, y: f32) {
         self.queue(Act::Click { region: key, x, y });
     }
 
-    /// Puts the point at the start of the region `key`.
+    /// Puts the focus on the region `key`.
     pub fn to(&self, key: String) {
         self.queue(Act::To(key));
     }
 
-    /// Puts the point above the regions, as on a thread's draft, and
+    /// Puts the focus above the regions, as on a thread's draft, and
     /// scrolls to the top.
     pub fn leave(&self) {
         self.queue(Act::Top);
     }
 
-    /// `>`: quotes the lines the selection touches, or the point's line.
+    /// `>`: quotes the region the focus is on whole, or inside it the
+    /// lines the selection touches.
     pub fn quote(&self) {
-        self.queue(Act::Quote);
+        self.queue(match self.focus.peek().inside() {
+            true => Act::Quote,
+            false => Act::QuoteItem,
+        });
     }
 
     /// Draws the point and the selection, or keeps them but draws neither,
     /// as while the user writes elsewhere on the screen.
     pub fn show(&self, shown: bool) {
         self.queue(Act::Show(shown));
-    }
-
-    /// Whether a `g` waits for its second key: the screen takes `gf`
-    /// itself, before it hands the `f` here.
-    pub fn goto_pending(&self) -> bool {
-        self.state.read().borrow().pending == Some(Pending::Goto)
     }
 
     /// Whether a key waits for the one after it, such as `g` or `f`.
@@ -671,44 +1007,6 @@ impl Reader {
         self.queue(Act::Redraw);
     }
 
-    /// Follows the elements of `class` around the point, for
-    /// [`Reader::enclosing`].
-    pub fn enclose(&self, class: &'static str) {
-        let state = self.state.read().clone();
-        let mut state = state.borrow_mut();
-        if !state.enclosed.iter().any(|(kept, _)| *kept == class) {
-            state.enclosed.push((class, None));
-        }
-    }
-
-    /// The element of `class` (see [`Reader::enclose`]) the point is in,
-    /// as its place among the elements of that class in the point's
-    /// region, in document order: which of a message's quotes.
-    pub fn enclosing(&self, class: &str) -> Option<usize> {
-        let state = self.state.read().clone();
-        let state = state.borrow();
-        state
-            .enclosed
-            .iter()
-            .find(|(kept, _)| *kept == class)
-            .and_then(|(_, index)| *index)
-    }
-
-    /// Puts the point on the first letter in the `index`th element of
-    /// `class` in the region `key`, once it is drawn.
-    pub fn to_enclosed(&self, key: String, class: &'static str, index: usize) {
-        self.queue(Act::ToEnclosed {
-            region: key,
-            class,
-            index,
-        });
-    }
-
-    /// The web link the point is on: the `href` of the `a` it is in.
-    pub fn link(&self) -> Option<String> {
-        self.state.read().borrow().link.clone()
-    }
-
     /// A key in `NOR` the screen does not take itself.
     pub fn key(&self, key: &KeyboardData) -> Keyed {
         // A modifier pressed on its way to a letter, such as the shift of
@@ -726,171 +1024,54 @@ impl Reader {
         }
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        // A key typed before the ones ahead of it were acted on may find
-        // the point inside by then.
-        let inside = self.point.peek().is_some() || *self.moving.peek() > 0;
+        let focus = self.focus.peek().clone();
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
         let pending = state.count.take();
-        let count = pending.unwrap_or(1);
         let waiting = state.pending.take();
         let character = match key.key() {
             Key::Character(c) if !ctrl => Some(c),
             _ => None,
         };
-        if let Some(waiting) = waiting {
-            let letter = character.as_deref().and_then(|c| c.chars().next());
-            let act = match (waiting, character.as_deref()) {
-                (Pending::Goto, Some("g")) => Act::Top,
-                (Pending::Goto, Some("e")) => Act::Move(Motion::LastLine, 1),
-                (Pending::Goto, Some("h")) => Act::Move(Motion::LineStart, 1),
-                (Pending::Goto, Some("l")) => Act::Move(Motion::LineEnd, 1),
-                (Pending::Goto, Some("s")) => Act::Move(Motion::FirstLetter, 1),
-                // The point goes by drawn line already.
-                (Pending::Goto, Some("j")) => Act::Move(Motion::Down, count),
-                (Pending::Goto, Some("k")) => Act::Move(Motion::Up, count),
-                // `gf` is the screen's, after [`Reader::goto_pending`].
-                (Pending::Goto, Some("f")) => return Keyed::Passed,
-                (Pending::Find(find), Some(_)) => {
-                    let motion = Motion::Find {
-                        find,
-                        target: letter.expect("a character has a letter"),
-                    };
-                    state.last_find = Some(motion);
-                    Act::Move(motion, count)
-                }
-                (Pending::Match, Some("m")) => Act::Move(Motion::Bracket, 1),
-                (Pending::Match, Some("i")) => {
-                    state.pending = Some(Pending::Object { around: false });
-                    return Keyed::Handled;
-                }
-                (Pending::Match, Some("a")) => {
-                    state.pending = Some(Pending::Object { around: true });
-                    return Keyed::Handled;
-                }
-                (Pending::Object { around }, Some(c)) => match Object::of(c) {
-                    Some(object) => Act::Move(Motion::Object { object, around }, 1),
-                    None => return Keyed::Handled,
-                },
-                (Pending::View, Some("t")) => Act::Align(Align::Top),
-                (Pending::View, Some("z")) => Act::Align(Align::Center),
-                (Pending::View, Some("b")) => Act::Align(Align::Bottom),
-                (Pending::Register, _) => {
-                    state.register = letter.and_then(Register::named);
-                    // The count goes on to the key after the register.
-                    state.count = pending;
-                    return Keyed::Handled;
-                }
-                _ => return Keyed::Handled,
-            };
-            drop(state);
-            return self.send(act, inside);
-        }
-        if let Some(digit) = character.as_deref().and_then(|c| c.parse::<usize>().ok())
-            && (digit > 0 || pending.is_some())
-            && inside
-        {
-            state.count = Some(pending.unwrap_or(0) * 10 + digit);
-            return Keyed::Handled;
-        }
-        let act = match (key.key(), ctrl, alt) {
-            (Key::Named(NamedKey::ArrowLeft), _, _) => Act::Move(Motion::Left, count),
-            (Key::Named(NamedKey::ArrowRight), _, _) => Act::Move(Motion::Right, count),
-            (Key::Named(NamedKey::ArrowDown), _, _) => Act::Move(Motion::Down, count),
-            (Key::Named(NamedKey::ArrowUp), _, _) => Act::Move(Motion::Up, count),
-            (Key::Named(NamedKey::Home), _, _) => Act::Move(Motion::LineStart, 1),
-            (Key::Named(NamedKey::End), _, _) => Act::Move(Motion::LineEnd, 1),
-            (Key::Named(NamedKey::Escape), _, _) => {
-                self.extend(false);
-                Act::Clear
-            }
-            (Key::Character(c), true, false) => {
-                let (by, down) = match c.as_str() {
-                    "d" => (Scroll::Half, true),
-                    "u" => (Scroll::Half, false),
-                    "f" => (Scroll::Windows(count), true),
-                    "b" => (Scroll::Windows(count), false),
-                    "e" => (Scroll::Lines(count), true),
-                    "y" => (Scroll::Lines(count), false),
-                    _ => return Keyed::Passed,
-                };
-                Act::Scroll { by, down }
-            }
-            (Key::Character(c), false, true) if c == ";" => Act::Flip,
-            // `alt-.`: the last `f`, `t`, `F` or `T` again.
-            (Key::Character(c), false, true) if c == "." && inside => match state.last_find {
-                Some(motion) => Act::Move(motion, count),
-                None => return Keyed::Handled,
-            },
-            (Key::Character(c), false, false) => match c.as_str() {
-                "h" => Act::Move(Motion::Left, count),
-                "l" => Act::Move(Motion::Right, count),
-                "j" => Act::Move(Motion::Down, count),
-                "k" => Act::Move(Motion::Up, count),
-                "w" => Act::Move(Motion::WordStart { big: false }, count),
-                "e" => Act::Move(Motion::WordEnd { big: false }, count),
-                "b" => Act::Move(Motion::WordBack { big: false }, count),
-                "W" => Act::Move(Motion::WordStart { big: true }, count),
-                "E" => Act::Move(Motion::WordEnd { big: true }, count),
-                "B" => Act::Move(Motion::WordBack { big: true }, count),
-                "x" => Act::Move(Motion::Line, count),
-                "^" => Act::Move(Motion::FirstLetter, 1),
-                "}" => Act::Move(Motion::Paragraph { forward: true }, count),
-                "{" => Act::Move(Motion::Paragraph { forward: false }, count),
-                "%" => Act::Move(Motion::All, 1),
-                "G" => Act::Move(Motion::LastRegion, 1),
-                "g" => {
-                    state.pending = Some(Pending::Goto);
-                    // For the key that ends it, as `3gj`.
-                    state.count = pending;
-                    return Keyed::Handled;
-                }
-                "z" if inside => {
-                    state.pending = Some(Pending::View);
-                    return Keyed::Handled;
-                }
-                "f" | "t" | "F" | "T" | "m" if inside => {
-                    state.pending = Some(match c.as_str() {
-                        "f" => Pending::Find(Find::To),
-                        "t" => Pending::Find(Find::Till),
-                        "F" => Pending::Find(Find::BackTo),
-                        "T" => Pending::Find(Find::BackTill),
-                        _ => Pending::Match,
-                    });
-                    // The count is for the key that ends it.
-                    state.count = pending;
-                    return Keyed::Handled;
-                }
-                "v" => Act::Extend,
-                ";" => Act::Collapse,
-                "n" => Act::Next {
-                    backward: false,
-                    count,
-                },
-                "N" => Act::Next {
-                    backward: true,
-                    count,
-                },
-                "*" => Act::SearchSelection,
-                "y" => Act::Yank(state.register.take().unwrap_or(Register::Clipboard)),
-                "\"" if inside => {
-                    state.pending = Some(Pending::Register);
-                    state.count = pending;
-                    return Keyed::Handled;
-                }
-                ">" => Act::Quote,
-                "/" | "?" => {
-                    drop(state);
-                    self.ask_search(c == "?");
-                    return Keyed::Handled;
-                }
-                _ => return Keyed::Passed,
-            },
-            _ => return Keyed::Passed,
+        let took = match focus.inside() {
+            true => inside_key(
+                &mut state,
+                waiting,
+                character.as_deref(),
+                pending,
+                key,
+                ctrl,
+                alt,
+            ),
+            false => item_key(
+                &mut state,
+                waiting,
+                character.as_deref(),
+                pending,
+                key,
+                ctrl,
+                &focus,
+            ),
         };
-        state.register = None;
+        let act = match took {
+            Took::Act(act) => act,
+            Took::Ask { backward } => {
+                drop(state);
+                self.ask_search(backward);
+                return Keyed::Handled;
+            }
+            Took::Waits => return Keyed::Handled,
+            Took::Not => return Keyed::Passed,
+        };
+        if !matches!(act, Act::Yank(_) | Act::YankItem(_)) {
+            state.register = None;
+        }
         drop(state);
-        self.send(act, inside)
+        if matches!(act, Act::Out | Act::Clear) {
+            self.extend(false);
+        }
+        self.queue(act);
+        Keyed::Handled
     }
 
     /// Leaves `act`, which follows the layout, until the screen is shown
@@ -954,23 +1135,6 @@ impl Reader {
         let _ = self.acts.read().unbounded_send(act);
     }
 
-    /// Queues `act`, if it means anything where the point is.
-    fn send(&self, act: Act, inside: bool) -> Keyed {
-        let outside = matches!(
-            act,
-            Act::Move(Motion::Down | Motion::LastRegion | Motion::LastLine, _)
-                | Act::Top
-                | Act::Scroll { .. }
-                | Act::Next { .. }
-                | Act::Clear
-        );
-        if !inside && !outside {
-            return Keyed::Passed;
-        }
-        self.queue(act);
-        Keyed::Handled
-    }
-
     /// A search, as `/` (or `?`, `backward`) types it, for a screen that
     /// asks for it itself: the matches of `query` lit and the point on
     /// the one nearest after where the point was as the search began.
@@ -980,8 +1144,7 @@ impl Reader {
             let state = self.state.read().clone();
             let mut state = state.borrow_mut();
             if state.before_search.is_none() {
-                let selection = state.selection.clone();
-                state.before_search = Some(selection);
+                state.before_search = Some((self.focus.peek().clone(), state.selection.clone()));
             }
         }
         self.queue(Act::Search {
@@ -1004,8 +1167,7 @@ impl Reader {
         {
             let state = self.state.read().clone();
             let mut state = state.borrow_mut();
-            let selection = state.selection.clone();
-            state.before_search = Some(selection);
+            state.before_search = Some((self.focus.peek().clone(), state.selection.clone()));
         }
         let reader = *self;
         let question = if backward { "rsearch:" } else { "search:" };
@@ -1111,9 +1273,7 @@ impl Reader {
             }
             return None;
         }
-        let Some(handle) = self.handle() else {
-            return None;
-        };
+        let handle = self.handle()?;
         let (mut regions, scroller) = {
             let state = self.state.read().clone();
             let state = state.borrow();
@@ -1148,9 +1308,7 @@ impl Reader {
             });
         }
         if let Act::Note | Act::Hold = act {
-            let Some(scroller) = scroller else {
-                return None;
-            };
+            let scroller = scroller?;
             let state = self.state.read().clone();
             let mut state = state.borrow_mut();
             if act == Act::Hold {
@@ -1166,6 +1324,43 @@ impl Reader {
             state.held = top_region(&doc, &regions, scroller);
             return None;
         }
+        let focus = self.focus.peek().clone();
+        // Stepped into a region, the page is that region alone: no motion,
+        // search or copy leaves it.
+        let confined = match &focus {
+            Focus::In(key)
+                if !matches!(
+                    act,
+                    Act::Out | Act::To(_) | Act::Back(_) | Act::Click { .. } | Act::Top
+                ) =>
+            {
+                Some(key.clone())
+            }
+            _ => None,
+        };
+        let all = self.state.read().borrow().listed.clone();
+        let listed = match &confined {
+            Some(key) => {
+                regions.retain(|(kept, _)| kept == key);
+                // Scrolled out of the page, it is mounted again first.
+                if regions.is_empty()
+                    && let Some(all) = &all
+                    && let Some(index) = all.index(key)
+                {
+                    let state = self.state.read().clone();
+                    mount(
+                        &mut doc,
+                        scroller,
+                        all.as_ref(),
+                        index,
+                        &mut state.borrow_mut(),
+                    );
+                    return Some(act);
+                }
+                None
+            }
+            None => all,
+        };
         let offset = |doc: &BaseDocument| {
             scroller
                 .and_then(|scroller| doc.get_node(scroller))
@@ -1177,10 +1372,103 @@ impl Reader {
             .map(|view| (view.y as f32, (view.y + view.height) as f32));
         // A scroll key scrolls first, so the page is read as it is then.
         let left = match act {
-            Act::Scroll { by, down } => self.scroll(&mut doc, &regions, scroller, by, down),
+            Act::Scroll { by, down } => {
+                self.scroll(&mut doc, &regions, listed.as_deref(), scroller, by, down)
+            }
             _ => None,
         };
-        let listed = self.state.read().borrow().listed.clone();
+        // The acts on the items move the window, or a strip in it, before
+        // the page is read.
+        let mut stepped = None;
+        match &act {
+            &Act::Item { down, count } => {
+                let (order, row) = {
+                    let page = read_page(&doc, &regions, listed.as_deref());
+                    let order: Vec<String> = page
+                        .regions
+                        .iter()
+                        .map(|region| region.key.clone())
+                        .collect();
+                    (order, page_row(&page))
+                };
+                let mut on = focus.region().map(str::to_owned);
+                for done in 0..count {
+                    let near = Near {
+                        order: &order,
+                        regions: &regions,
+                        listed: listed.as_deref(),
+                    };
+                    match step_item(&mut doc, near, scroller, on.as_deref(), down, row) {
+                        Step::Through => {}
+                        Step::To(key) => on = key,
+                        Step::Stay => break,
+                        // The region past the page's edge is mounted, the
+                        // focus on the way to it: the step goes on from
+                        // there once it is laid out.
+                        Step::Mount(next) => {
+                            if let Some(listed) = &listed
+                                && let Some(index) = listed.index(&next)
+                            {
+                                let state = self.state.read().clone();
+                                mount(
+                                    &mut doc,
+                                    scroller,
+                                    listed.as_ref(),
+                                    index,
+                                    &mut state.borrow_mut(),
+                                );
+                                self.set_focus(on.map_or(Focus::Above, Focus::On));
+                                return Some(Act::Item {
+                                    down,
+                                    count: count - done,
+                                });
+                            }
+                            break;
+                        }
+                    }
+                }
+                stepped = Some(on.map_or(Focus::Above, Focus::On));
+            }
+            &Act::Column { right, count } => {
+                if let Some(&(_, node)) = focus
+                    .region()
+                    .and_then(|key| regions.iter().find(|(kept, _)| kept == key))
+                {
+                    let lefts = {
+                        let page = read_page(&doc, &regions, listed.as_deref());
+                        page.regions
+                            .iter()
+                            .position(|region| Some(region.key.as_str()) == focus.region())
+                            .map_or_else(Vec::new, |index| line_lefts(&page, index))
+                    };
+                    for _ in 0..count {
+                        step_column(&mut doc, node, &lefts, right);
+                    }
+                }
+            }
+            Act::Last => {
+                let last = match &listed {
+                    Some(listed) => listed.len().checked_sub(1).map(|index| listed.key(index)),
+                    None => {
+                        let page = read_page(&doc, &regions, None);
+                        page.regions.last().map(|region| region.key.clone())
+                    }
+                };
+                if let Some(key) = &last
+                    && let Some(&(_, node)) = regions.iter().find(|(kept, _)| kept == key)
+                {
+                    reveal_item(&mut doc, scroller, node, true);
+                }
+                stepped = last.map(Focus::On);
+            }
+            Act::To(key) => {
+                if let Some(&(_, node)) = regions.iter().find(|(kept, _)| kept == key) {
+                    reveal_item(&mut doc, scroller, node, true);
+                    stepped = Some(Focus::On(key.clone()));
+                }
+            }
+            _ => {}
+        }
         let page = read_page(&doc, &regions, listed.as_deref());
         let state = self.state.read().clone();
         let mut state = state.borrow_mut();
@@ -1191,7 +1479,7 @@ impl Reader {
         // first, and the act done again once it is laid out.
         if let Some(listed) = &listed
             && state.sought.is_none()
-            && let Some(index) = reaches(&act, &state, listed.as_ref())
+            && let Some(index) = reaches(&act, &focus, &state, listed.as_ref())
             && !page
                 .regions
                 .iter()
@@ -1200,27 +1488,11 @@ impl Reader {
             mount(&mut doc, scroller, listed.as_ref(), index, &mut state);
             return Some(act);
         }
-        // A selection whose anchor is in a region mounted no more is drawn
-        // from the page's edge on its side, and kept where it was.
-        let mut anchor_off = None;
         let selection = state.selection.as_ref().and_then(|kept| {
-            let head = find(&page, &kept.head)?;
-            let anchor = match find(&page, &kept.anchor) {
-                Some(anchor) => anchor,
-                None => {
-                    let listed = listed.as_ref()?;
-                    let before =
-                        listed.index(&kept.anchor.region)? < listed.index(&kept.head.region)?;
-                    let edge = if before { page.first()? } else { page.last()? };
-                    anchor_off = Some(AnchorOff {
-                        edge,
-                        spot: kept.anchor.clone(),
-                        before,
-                    });
-                    edge
-                }
-            };
-            Some(Selection { anchor, head })
+            Some(Selection {
+                anchor: find(&page, &kept.anchor)?,
+                head: find(&page, &kept.head)?,
+            })
         });
         // A search finds its own.
         let mut found = match act {
@@ -1239,6 +1511,10 @@ impl Reader {
             },
             false => to,
         };
+        // Where the focus goes, when the act moves it from one region to
+        // another; a search on the items goes on to the region it landed
+        // in.
+        let mut to_focus = None;
         let mut column = None;
         let mut reveal = true;
         let mut quoted = None;
@@ -1247,6 +1523,70 @@ impl Reader {
         // The region to keep where it was below the window's top.
         let mut keep_top = None;
         let next = match act {
+            Act::Item { .. } => {
+                reveal = false;
+                to_top = stepped == Some(Focus::Above);
+                to_focus = stepped.clone();
+                // Off the region, the point a search left in it goes.
+                match stepped.as_ref() == Some(&focus) {
+                    true => selection,
+                    false => None,
+                }
+            }
+            Act::Column { .. } => {
+                reveal = false;
+                selection
+            }
+            Act::Top => {
+                to_top = true;
+                to_focus = Some(Focus::Above);
+                None
+            }
+            Act::Last => {
+                reveal = false;
+                to_focus = stepped.clone();
+                None
+            }
+            Act::Enter => {
+                let Some(key) = focus.region() else {
+                    return None;
+                };
+                to_focus = focus.stepped_in();
+                // On the match a search left in it, or its first letter.
+                selection
+                    .filter(|selection| page.region(selection.head).key == key)
+                    .or_else(|| page.region_start(key).map(Selection::point))
+            }
+            Act::Out => {
+                reveal = false;
+                self.extend(false);
+                to_focus = focus.stepped_out();
+                selection.map(|selection| Selection::point(selection.head))
+            }
+            Act::YankItem(register) => {
+                reveal = false;
+                if let Some(text) = focus
+                    .region()
+                    .and_then(|key| whole(&page, listed.as_deref(), key))
+                    && let Some(text) = self.registers.peek().write(register, vec![text], true)
+                    && let Some(clipboard) = clipboard
+                {
+                    let _ = clipboard.set_clipboard_text(text);
+                }
+                selection
+            }
+            Act::QuoteItem => {
+                reveal = false;
+                let quote = quote?;
+                if let Some(text) = focus
+                    .region()
+                    .and_then(|key| whole(&page, listed.as_deref(), key))
+                {
+                    let (text, lines) = quoted_lines(&text);
+                    quoted = Some((quote, Quote { text, lines }));
+                }
+                selection
+            }
             Act::Move(motion, count) => {
                 let mut next = selection;
                 for _ in 0..count {
@@ -1254,10 +1594,6 @@ impl Reader {
                     column = keep.or(column);
                     match to {
                         Some(to) => next = Some(moved(to)),
-                        None if motion == Motion::Up => {
-                            next = None;
-                            break;
-                        }
                         None => break,
                     }
                 }
@@ -1269,11 +1605,11 @@ impl Reader {
                 }
                 next
             }
-            Act::Top => {
-                to_top = true;
+            Act::To(_) => {
+                reveal = false;
+                to_focus = stepped.clone();
                 None
             }
-            Act::To(key) => page.region_start(&key).map(Selection::point).or(selection),
             Act::Extend => {
                 reveal = false;
                 self.extend(selection.is_some() && !extending);
@@ -1284,36 +1620,24 @@ impl Reader {
                 reveal = false;
                 selection
             }
-            Act::ToEnclosed {
-                region,
-                class,
-                index,
-            } => regions
-                .iter()
-                .find(|(key, _)| *key == region)
-                .and_then(|&(_, node)| nth_of_class(&doc, node, class, index))
-                .and_then(|element| {
-                    let root = page
-                        .roots
-                        .iter()
-                        .position(|root| is_within(&doc, root.node, element))?;
-                    Some(Selection::point(page.root_start(root)))
-                })
-                .or(selection),
             Act::Click { region, x, y } => {
                 reveal = false;
-                page.hit(&region, x, y).map(Selection::point).or(selection)
+                match page.hit(&region, x, y) {
+                    Some(at) => {
+                        to_focus = Some(Focus::In(region));
+                        Some(Selection::point(at))
+                    }
+                    None => selection,
+                }
             }
             Act::Back(left) => {
                 reveal = false;
-                let back = match &left.selection {
-                    None => Some(None),
-                    Some(kept) => find(&page, &kept.anchor)
-                        .zip(find(&page, &kept.head))
-                        .map(|(anchor, head)| Some(Selection { anchor, head })),
-                };
-                match back {
-                    Some(back) => {
+                let here = left
+                    .focus
+                    .region()
+                    .is_none_or(|key| regions.iter().any(|(kept, _)| kept == key));
+                match here {
+                    true => {
                         match left
                             .held
                             .filter(|(key, _)| regions.iter().any(|(kept, _)| kept == key))
@@ -1321,9 +1645,15 @@ impl Reader {
                             Some(held) => keep_top = Some(held),
                             None => scroll = Some(left.scrolled),
                         }
-                        back
+                        to_focus = Some(left.focus.clone());
+                        left.selection.as_ref().and_then(|kept| {
+                            Some(Selection {
+                                anchor: find(&page, &kept.anchor)?,
+                                head: find(&page, &kept.head)?,
+                            })
+                        })
                     }
-                    None => selection,
+                    false => selection,
                 }
             }
             Act::Show(shown) => {
@@ -1337,34 +1667,55 @@ impl Reader {
                 head: selection.anchor,
             }),
             Act::Clear => {
+                reveal = false;
                 state.search = None;
                 found.clear();
-                selection.map(|selection| Selection::point(selection.head))
+                selection
             }
             Act::Scroll { by, down } => {
-                // Left where it is, it is either in the window or was not
-                // in it before.
                 reveal = false;
-                let to = left.zip(window).and_then(|((y, x), window)| {
-                    let line = |at: At| page.line_box((at.root, page.place(at).0));
-                    match by {
-                        Scroll::Half => motion::at_y(&page, y, x),
-                        // A window up leaves the point on its last line, as
-                        // Vim's `ctrl-b` does.
-                        Scroll::Windows(_) if !down => motion::in_window(&page, window, true, x),
-                        _ => {
-                            let (top, bottom) = line(selection?.head);
-                            if top < window.0 {
-                                motion::in_window(&page, window, false, x)
-                            } else if bottom > window.1 {
-                                motion::in_window(&page, window, true, x)
-                            } else {
-                                None
+                match &confined {
+                    // Left where it is, it is either in the window or was
+                    // not in it before.
+                    Some(_) => {
+                        let to = left.zip(window).and_then(|((y, x), window)| {
+                            let line = |at: At| page.line_box((at.root, page.place(at).0));
+                            match by {
+                                Scroll::Half => motion::at_y(&page, y, x),
+                                // A window up leaves the point on its last
+                                // line, as Vim's `ctrl-b` does.
+                                Scroll::Windows(_) if !down => {
+                                    motion::in_window(&page, window, true, x)
+                                }
+                                _ => {
+                                    let (top, bottom) = line(selection?.head);
+                                    if top < window.0 {
+                                        motion::in_window(&page, window, false, x)
+                                    } else if bottom > window.1 {
+                                        motion::in_window(&page, window, true, x)
+                                    } else {
+                                        None
+                                    }
+                                }
                             }
+                        });
+                        to.map(|to| moved(Selection::point(to))).or(selection)
+                    }
+                    // On the items, the focus stays on its region while any
+                    // of it is in the window, and goes to the nearest that
+                    // is otherwise; above them it stays, as on a draft.
+                    None => {
+                        if let (Some(key), Some(scroller)) = (focus.region(), scroller)
+                            && let Some(nearest) =
+                                nearest_in_view(&doc, &regions, scroller, key, down)
+                        {
+                            to_focus = Some(Focus::On(nearest));
+                            None
+                        } else {
+                            selection
                         }
                     }
-                });
-                to.map(|to| moved(Selection::point(to))).or(selection)
+                }
             }
             Act::Align(align) => {
                 reveal = false;
@@ -1381,16 +1732,20 @@ impl Reader {
                 selection
             }
             Act::Search { query, backward } => {
-                let began = state.before_search.clone().flatten();
+                let began = state.before_search.clone().and_then(|(_, kept)| kept);
                 let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
                 found = motion::find(&page, &query);
                 let sought = match &listed {
                     Some(listed) if !query.is_empty() => {
                         let cursor = match state.sought {
                             Some(index) => Some((index, None, true)),
-                            None => began.as_ref().and_then(|kept| {
-                                Some((listed.index(&kept.head.region)?, from, false))
-                            }),
+                            None => {
+                                let focus = state
+                                    .before_search
+                                    .as_ref()
+                                    .map_or(&focus, |(focus, _)| focus);
+                                search_cursor(listed.as_ref(), began.as_ref(), from, focus, true)
+                            }
                         };
                         seek(&page, listed.as_ref(), &found, &query, cursor, backward)
                     }
@@ -1401,7 +1756,7 @@ impl Reader {
                     state.sought = Some(*index);
                     return Some(Act::Search { query, backward });
                 }
-                // Nothing matches: the point goes back to where the search
+                // Nothing matches: the focus goes back to where the search
                 // began, which the window may have left.
                 if sought.is_none()
                     && let (Some(listed), Some(began)) = (&listed, &began)
@@ -1412,30 +1767,31 @@ impl Reader {
                     return Some(Act::Search { query, backward });
                 }
                 state.search = (!query.is_empty()).then_some((query, backward));
-                sought
-                    .and_then(|sought| match sought {
-                        Sought::Here(found) => Some(found),
-                        Sought::Mount(_) => None,
-                    })
-                    .or_else(|| {
-                        state
-                            .before_search
-                            .clone()
-                            .flatten()
-                            .and_then(|kept| Some(Selection::point(find(&page, &kept.head)?)))
-                    })
-                    .or(selection)
+                match sought {
+                    Some(Sought::Here(found)) => Some(found),
+                    _ => {
+                        to_focus = state.before_search.clone().map(|(focus, _)| focus);
+                        began.and_then(|kept| Some(Selection::point(find(&page, &kept.head)?)))
+                    }
+                }
             }
             Act::Commit => {
                 reveal = false;
-                let began = state.before_search.take().flatten();
-                let from = began.as_ref().and_then(|kept| find(&page, &kept.head));
+                let began = state.before_search.take();
+                let began_at = began.clone().and_then(|(_, kept)| kept);
+                let from = began_at.as_ref().and_then(|kept| find(&page, &kept.head));
                 if let Some((query, backward)) = state.search.clone() {
                     match &listed {
                         Some(listed) => {
-                            let began = began
-                                .as_ref()
-                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
+                            let focus = began.as_ref().map_or(&focus, |(focus, _)| focus);
+                            let began = search_cursor(
+                                listed.as_ref(),
+                                began_at.as_ref(),
+                                from,
+                                focus,
+                                true,
+                            )
+                            .map(|(index, at, _)| (index, at));
                             let landing =
                                 landing(&page, listed.as_ref(), &found, selection, began, backward);
                             self.say_count(&mut state, listed.as_ref(), &query, landing);
@@ -1453,35 +1809,39 @@ impl Reader {
                     state.search = None;
                     found.clear();
                 }
-                state
-                    .before_search
-                    .take()
-                    .flatten()
+                let began = state.before_search.take();
+                if let Some((focus, _)) = &began {
+                    to_focus = Some(focus.clone());
+                }
+                began
+                    .and_then(|(_, kept)| kept)
                     .and_then(|kept| Some(Selection::point(find(&page, &kept.head)?)))
             }
             Act::Next { backward, count } => {
-                let Some((_, forward_was_back)) = state.search.clone() else {
+                let Some((query, forward_was_back)) = state.search.clone() else {
                     return None;
                 };
                 let back = backward != forward_was_back;
                 let mut next = selection;
+                let began = match &listed {
+                    Some(listed) => match state.sought {
+                        Some(index) => Some((index, None, true)),
+                        None => {
+                            let at = selection.map(|selection| selection.start());
+                            search_cursor(
+                                listed.as_ref(),
+                                state.selection.as_ref(),
+                                at,
+                                &focus,
+                                false,
+                            )
+                        }
+                    },
+                    None => None,
+                };
                 match &listed {
                     Some(listed) => {
-                        let query = state
-                            .search
-                            .clone()
-                            .map(|(query, _)| query)
-                            .unwrap_or_default();
-                        let mut cursor = match state.sought {
-                            Some(index) => Some((index, None, true)),
-                            None => state.selection.as_ref().and_then(|kept| {
-                                Some((
-                                    listed.index(&kept.head.region)?,
-                                    selection.map(|selection| selection.start()),
-                                    false,
-                                ))
-                            }),
-                        };
+                        let mut cursor = began;
                         for done in 0..count {
                             match seek(&page, listed.as_ref(), &found, &query, cursor, back) {
                                 Some(Sought::Here(found)) => {
@@ -1509,29 +1869,21 @@ impl Reader {
                         }
                     }
                 }
-                if let Some((query, _)) = state.search.clone() {
-                    let from = selection.map(|selection| selection.start());
-                    match &listed {
-                        Some(listed) => {
-                            let began = state
-                                .selection
-                                .as_ref()
-                                .and_then(|kept| Some((listed.index(&kept.head.region)?, from)));
-                            let landing =
-                                landing(&page, listed.as_ref(), &found, next, began, back);
-                            self.say_count(&mut state, listed.as_ref(), &query, landing);
-                        }
-                        None => self
-                            .frame
-                            .echo(search_said(&query, landed(&found, next, from, back))),
+                let from = selection.map(|selection| selection.start());
+                match &listed {
+                    Some(listed) => {
+                        let began = began.map(|(index, at, _)| (index, at.or(from)));
+                        let landing = landing(&page, listed.as_ref(), &found, next, began, back);
+                        self.say_count(&mut state, listed.as_ref(), &query, landing);
                     }
+                    None => self
+                        .frame
+                        .echo(search_said(&query, landed(&found, next, from, back))),
                 }
                 next
             }
             Act::SearchSelection => {
-                let Some(selection) = selection else {
-                    return None;
-                };
+                let selection = selection?;
                 let query = page.text(selection.start(), selection.end());
                 found = motion::find(&page, &query);
                 state.search = Some((query, false));
@@ -1541,12 +1893,7 @@ impl Reader {
                 if let Some(selection) = selection
                     && let Some(text) = self.registers.peek().write(
                         register,
-                        vec![yanked(
-                            &page,
-                            listed.as_deref(),
-                            selection,
-                            anchor_off.as_ref(),
-                        )],
+                        vec![page.text(selection.start(), selection.end())],
                         true,
                     )
                     && let Some(clipboard) = clipboard
@@ -1556,9 +1903,7 @@ impl Reader {
                 selection
             }
             Act::Quote => {
-                let Some(quote) = quote else {
-                    return None;
-                };
+                let quote = quote?;
                 match selection.and_then(|selection| motion::quote(&page, selection)) {
                     Some((text, lines)) => {
                         quoted = Some((quote, Quote { text, lines }));
@@ -1571,37 +1916,29 @@ impl Reader {
                 }
             }
         };
+        // A search on the items lands on the region its match is in;
+        // inside one it stays there.
+        let to_focus = to_focus.or_else(|| match (&focus, next) {
+            (Focus::In(_), _) => None,
+            (_, Some(next)) => Some(Focus::On(page.region(next.head).key.clone())),
+            (_, None) => None,
+        });
+        let now = to_focus.unwrap_or_else(|| focus.clone());
+        // The point is drawn only inside a region; on the items, only a
+        // match a search lit shows where it is.
+        let inside = now.inside();
         state.column = column;
         state.selection = next.map(|now| Kept {
-            anchor: match &anchor_off {
-                // Still the page's edge: the anchor stays off the page.
-                Some(off) if now.anchor == off.edge && (extending || Some(now) == selection) => {
-                    off.spot.clone()
-                }
-                _ => spot(&page, now.anchor),
-            },
+            anchor: spot(&page, now.anchor),
             head: spot(&page, now.head),
         });
-        if next.is_none() {
+        if next.is_none() || !inside {
             self.extend(false);
         }
-        state.link = next.and_then(|selection| link(&doc, &page, selection.head));
-        let around = next.and_then(|selection| {
-            let key = &page.region(selection.head).key;
-            let &(_, region) = regions.iter().find(|(kept, _)| kept == key)?;
-            Some((region, page.root(selection.head).node))
-        });
-        for (class, index) in &mut state.enclosed {
-            *index = around.and_then(|(region, root)| enclosing(&doc, region, root, class));
-        }
-        let shown = next.filter(|_| !state.hidden);
+        let shown = next.filter(|_| !state.hidden && inside);
         let sets = state.sets.clone();
         drop(state);
-        let point = next.map(|selection| page.region(selection.head).key.clone());
-        if *self.point.peek() != point {
-            let mut signal = self.point;
-            signal.set(point);
-        }
+        self.set_focus(now);
         // The window and a window's height above and below it.
         let window = scroller
             .and_then(|scroller| doc.get_client_bounding_rect(scroller))
@@ -1626,17 +1963,15 @@ impl Reader {
             hold(&mut doc, &regions, scroller, &key, below);
         }
         if let Some(scroller) = scroller
-            && reveal
+            && (reveal || to_top)
         {
-            if let Some((node, across)) = head_across {
+            if let Some((node, across)) = head_across.filter(|_| !to_top) {
                 reveal_across(&mut doc, node, scroller, across);
             }
-            match head_line {
+            match head_line.filter(|_| !to_top) {
                 Some(line) => reveal_line(&mut doc, scroller, line),
                 // Left above the regions: to the top, where they start.
-                None if to_top || selection.is_some() => {
-                    doc.scroll_to(scroller, 0.0, 0.0, ScrollBehavior::Instant)
-                }
+                None if to_top => doc.scroll_to(scroller, 0.0, 0.0, ScrollBehavior::Instant),
                 None => {}
             }
         }
@@ -1661,6 +1996,13 @@ impl Reader {
         None
     }
 
+    fn set_focus(&self, focus: Focus) {
+        if *self.focus.peek() != focus {
+            let mut signal = self.focus;
+            signal.set(focus);
+        }
+    }
+
     /// Where `motion` takes the selection, and the column `j` and `k`
     /// keep, if it is one of theirs.
     fn motion(
@@ -1670,27 +2012,14 @@ impl Reader {
         motion: Motion,
         column: Option<f32>,
     ) -> (Option<Selection>, Option<f32>) {
-        let last_region = || {
-            let region = page
-                .regions
-                .iter()
-                .rev()
-                .find(|region| !region.roots.is_empty())?;
-            Some(page.root_start(region.roots.start))
-        };
         let last_line = || {
             let root = page.roots.len().checked_sub(1)?;
             Some(page.at_x((root, page.roots[root].line_count() - 1), 0.0))
         };
-        let Some(selection) = selection else {
-            // Above the regions: only coming down into them.
-            let to = match motion {
-                Motion::Down => page.first(),
-                Motion::LastRegion => last_region(),
-                Motion::LastLine => last_line(),
-                _ => None,
-            };
-            return (to.map(Selection::point), None);
+        // The page is the region stepped into: a point lost from it, its
+        // words drawn again, starts again at its first letter.
+        let Some(selection) = selection.or_else(|| page.first().map(Selection::point)) else {
+            return (None, None);
         };
         let head = selection.head;
         let point = |at: Option<At>| at.map(Selection::point);
@@ -1713,7 +2042,7 @@ impl Reader {
                 (Some(anchor), Some(head)) => (Some(Selection { anchor, head }), None),
                 _ => (None, None),
             },
-            Motion::LastRegion => (point(last_region()), None),
+            Motion::FirstLine => (point(page.first()), None),
             Motion::LastLine => (point(last_line()), None),
             Motion::Find { find, target } => (motion::find_letter(page, head, find, target), None),
             Motion::Object { object, around } => (motion::object(page, head, object, around), None),
@@ -1731,10 +2060,12 @@ impl Reader {
     /// in the window, as the top of its line and its letter's place in
     /// the line, so it can be kept in the window; nothing if it was not
     /// in it.
+    #[allow(clippy::too_many_arguments)]
     fn scroll(
         &self,
         doc: &mut BaseDocument,
         regions: &[(String, NodeId)],
+        listed: Option<&dyn Listed>,
         scroller: Option<NodeId>,
         by: Scroll,
         down: bool,
@@ -1749,8 +2080,7 @@ impl Reader {
             .selection
             .clone()
             .map(|kept| kept.head);
-        let listed = self.state.read().borrow().listed.clone();
-        let page = read_page(doc, regions, listed.as_deref());
+        let page = read_page(doc, regions, listed);
         let was = head.and_then(|head| {
             let head = find(&page, &head)?;
             let (top, bottom) = page.line_box((head.root, page.place(head).0));
@@ -1812,72 +2142,324 @@ fn mount(
 
 /// The region of all [`Listed`] ones `act` reaches, which must be in the
 /// page for it to act; `None` for an act that goes on from wherever the
-/// point is, or follows the page.
-fn reaches(act: &Act, state: &State, listed: &dyn Listed) -> Option<usize> {
-    let head = state.selection.as_ref().map(|kept| &kept.head);
-    let first = (listed.len() > 0).then_some(0);
+/// focus is, or follows the page. `j` and `k` mount the region they step
+/// to themselves, as they step.
+fn reaches(act: &Act, focus: &Focus, state: &State, listed: &dyn Listed) -> Option<usize> {
     match act {
-        Act::Top => first,
-        Act::Move(Motion::LastRegion | Motion::LastLine, _) => listed.len().checked_sub(1),
-        Act::Move(Motion::Down, _) if head.is_none() => first,
-        Act::To(key) | Act::ToEnclosed { region: key, .. } | Act::Click { region: key, .. } => {
-            listed.index(key)
+        Act::Last => listed.len().checked_sub(1),
+        Act::To(key) | Act::Click { region: key, .. } => listed.index(key),
+        Act::Back(left) => listed.index(left.focus.region()?),
+        Act::Restore { .. } => listed.index(state.before_search.as_ref()?.0.region()?),
+        Act::Enter | Act::YankItem(_) | Act::QuoteItem | Act::Column { .. } => {
+            listed.index(focus.region()?)
         }
-        Act::Back(left) => listed.index(&left.selection.as_ref()?.head.region),
-        Act::Restore { .. } => listed.index(&state.before_search.clone().flatten()?.head.region),
-        Act::Search { .. }
-        | Act::Commit
-        | Act::Next { .. }
-        | Act::Scroll { .. }
-        | Act::Show(_)
-        | Act::Redraw
-        | Act::Note
-        | Act::Hold
-        | Act::Tally => None,
-        _ => listed.index(&head?.region),
+        _ => None,
     }
 }
 
-/// A selection's anchor in a region no longer in the page: drawn from
-/// the page's `edge` on its side, `before` the head or after it.
-struct AnchorOff {
-    edge: At,
-    spot: Spot,
-    before: bool,
+/// Where a search goes on from among every [`Listed`] region (see
+/// [`seek`]): the point's region and letter at `at`, or the region the
+/// focus is on, its own matches counting when `inclusive`; from the start
+/// above the regions.
+fn search_cursor(
+    listed: &dyn Listed,
+    kept: Option<&Kept>,
+    at: Option<At>,
+    focus: &Focus,
+    inclusive: bool,
+) -> Option<(usize, Option<At>, bool)> {
+    match kept.and_then(|kept| listed.index(&kept.head.region)) {
+        Some(index) => Some((index, at, false)),
+        None => Some((listed.index(focus.region()?)?, None, inclusive)),
+    }
 }
 
-/// What `y` copies of `selection`. An anchor off the page adds the model
-/// text of the regions from its own to the page's edge: the page text at
-/// the ends and the model's between them, a region's Markdown as the
-/// model holds it, and all of the anchor's region.
-fn yanked(
-    page: &Page,
-    listed: Option<&dyn Listed>,
-    selection: Selection,
-    off: Option<&AnchorOff>,
-) -> String {
-    let text = page.text(selection.start(), selection.end());
-    let (Some(listed), Some(off)) = (listed, off) else {
-        return text;
+/// The regions as the items `j` and `k` step through: those in the page in
+/// reading order, and every one when a list holds them.
+#[derive(Clone, Copy)]
+struct Near<'a> {
+    order: &'a [String],
+    regions: &'a [(String, NodeId)],
+    listed: Option<&'a dyn Listed>,
+}
+
+impl Near<'_> {
+    /// The region after `key` (before it, `!down`); the first when `key`
+    /// is `None`, above them.
+    fn next(&self, key: Option<&str>, down: bool) -> Option<String> {
+        match self.listed {
+            Some(listed) => {
+                let index = match key {
+                    None if down => 0,
+                    None => return None,
+                    Some(key) => {
+                        let index = listed.index(key)?;
+                        match down {
+                            true => index + 1,
+                            false => index.checked_sub(1)?,
+                        }
+                    }
+                };
+                (index < listed.len()).then(|| listed.key(index))
+            }
+            None => {
+                let index = match key {
+                    None if down => 0,
+                    None => return None,
+                    Some(key) => {
+                        let index = self.order.iter().position(|kept| kept == key)?;
+                        match down {
+                            true => index + 1,
+                            false => index.checked_sub(1)?,
+                        }
+                    }
+                };
+                self.order.get(index).cloned()
+            }
+        }
+    }
+
+    fn node(&self, key: &str) -> Option<NodeId> {
+        self.regions
+            .iter()
+            .find(|(kept, _)| kept == key)
+            .map(|&(_, node)| node)
+    }
+}
+
+/// What a step of `j` or `k` did.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Scrolled on through the region the focus is on, taller than the
+    /// window.
+    Through,
+    /// To the region of this key, or above them all.
+    To(Option<String>),
+    /// Nowhere further: the last region, or above them.
+    Stay,
+    /// To the region of this key, which is not in the page.
+    Mount(String),
+}
+
+/// One step of `j` (`down`) or `k` from the region `on`, or from above
+/// them: a region going on past the window's foot (`j`) or top (`k`) is
+/// scrolled through, a window less a `row` at a time, before the focus
+/// leaves it; the region stepped to is brought into view.
+fn step_item(
+    doc: &mut BaseDocument,
+    near: Near<'_>,
+    scroller: Option<NodeId>,
+    on: Option<&str>,
+    down: bool,
+    row: f64,
+) -> Step {
+    let view =
+        scroller.and_then(|scroller| Some((scroller, doc.get_client_bounding_rect(scroller)?)));
+    if let (Some(key), Some((scroller, view))) = (on, view)
+        && let Some(node) = near.node(key)
+        && let Some(rect) = doc.get_client_bounding_rect(node)
+    {
+        let step = (view.height - row).max(row);
+        // How far it goes on past the edge it is read towards.
+        let past = match down {
+            true => rect.y + rect.height - (view.y + view.height),
+            false => view.y - rect.y,
+        };
+        if past > f64::from(EDGE)
+            && let Some(at) = doc.get_node(scroller).map(|node| node.scroll_offset().y)
+        {
+            let by = past.min(step) * if down { 1.0 } else { -1.0 };
+            doc.scroll_to(scroller, 0.0, (at + by).max(0.0), ScrollBehavior::Instant);
+            let now = doc
+                .get_node(scroller)
+                .map_or(at, |node| node.scroll_offset().y);
+            if now != at {
+                return Step::Through;
+            }
+        }
+    }
+    let Some(next) = near.next(on, down) else {
+        return match (on, down) {
+            // `k` from the first region: above them.
+            (Some(_), false) => Step::To(None),
+            _ => Step::Stay,
+        };
     };
-    let index = |region: Option<&page::Region>| listed.index(&region?.key);
-    let (Some(anchor), Some(first), Some(last)) = (
-        listed.index(&off.spot.region),
-        index(page.regions.first()),
-        index(page.regions.last()),
+    match near.node(&next) {
+        Some(node) => {
+            if let Some((scroller, _)) = view {
+                reveal_item(doc, Some(scroller), node, down);
+            }
+            Step::To(Some(next))
+        }
+        None => Step::Mount(next),
+    }
+}
+
+/// Scrolls `scroller` as little as shows all of the region `node`; one
+/// taller than the window shows its top when stepped onto going down, its
+/// foot going up.
+fn reveal_item(doc: &mut BaseDocument, scroller: Option<NodeId>, node: NodeId, down: bool) {
+    let Some(scroller) = scroller else {
+        return;
+    };
+    let (Some(view), Some(rect), Some(at)) = (
+        doc.get_client_bounding_rect(scroller),
+        doc.get_client_bounding_rect(node),
+        doc.get_node(scroller).map(|node| node.scroll_offset().y),
     ) else {
-        return text;
+        return;
     };
-    let between = |range: std::ops::Range<usize>| {
-        range
-            .map(|at| listed.text(at))
-            .collect::<Vec<_>>()
-            .join("\n")
+    let (top, foot) = (
+        rect.y - view.y,
+        rect.y + rect.height - (view.y + view.height),
+    );
+    let by = if rect.height > view.height {
+        if down { top } else { foot }
+    } else if top < 0.0 {
+        top
+    } else if foot > 0.0 {
+        foot
+    } else {
+        return;
     };
-    match off.before {
-        true => format!("{}\n{text}", between(anchor..first)),
-        false => format!("{text}\n{}", between(last + 1..anchor + 1)),
+    doc.scroll_to(scroller, 0.0, (at + by).max(0.0), ScrollBehavior::Instant);
+}
+
+/// The region nearest `key` that shows in the window, when `key`'s does
+/// not: the first below the window's top scrolling down, the last above
+/// its foot scrolling up. `None` while `key`'s shows, or is not in the
+/// page.
+fn nearest_in_view(
+    doc: &BaseDocument,
+    regions: &[(String, NodeId)],
+    scroller: NodeId,
+    key: &str,
+    down: bool,
+) -> Option<String> {
+    let view = doc.get_client_bounding_rect(scroller)?;
+    let shows = |node: NodeId| {
+        doc.get_client_bounding_rect(node).is_some_and(|rect| {
+            rect.height > 0.0 && rect.y + rect.height > view.y && rect.y < view.y + view.height
+        })
+    };
+    let &(_, node) = regions.iter().find(|(kept, _)| kept == key)?;
+    if shows(node) {
+        return None;
     }
+    let mut showing: Vec<(f64, &String)> = regions
+        .iter()
+        .filter(|(_, node)| shows(*node))
+        .filter_map(|(key, node)| Some((doc.get_client_bounding_rect(*node)?.y, key)))
+        .collect();
+    showing.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let nearest = match down {
+        true => showing.first(),
+        false => showing.last(),
+    };
+    nearest.map(|(_, key)| (*key).clone())
+}
+
+/// How tall a line of the page is, to scroll by whole lines.
+fn page_row(page: &Page) -> f64 {
+    page.roots
+        .first()
+        .map(|root| root.line(0))
+        .map(|line| line.bottom - line.top)
+        .map_or(1.0, |row| f64::from(row).max(1.0))
+}
+
+/// Where the columns of the region at `index` start, in viewport pixels:
+/// each line's left edge, once.
+fn line_lefts(page: &Page, index: usize) -> Vec<f32> {
+    let mut lefts: Vec<f32> = page.regions[index]
+        .roots
+        .clone()
+        .flat_map(|root| {
+            let root = &page.roots[root];
+            (0..root.line_count()).map(move |line| root.line(line).left)
+        })
+        .collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    lefts
+}
+
+/// Scrolls the strip of columns in the region `node` sideways a column
+/// (`right`, or back), so it rests on the next column's left edge among
+/// the lines' `lefts`; at either end it stays.
+fn step_column(doc: &mut BaseDocument, node: NodeId, lefts: &[f32], right: bool) {
+    let Some(strip) = strip_in(doc, node) else {
+        return;
+    };
+    let Some(scrolled) = doc.get_node(strip).map(|node| *node.scroll_offset()) else {
+        return;
+    };
+    // Each column's left edge, as the offset that puts it at the strip's
+    // left: the first column's rests at 0.
+    let Some(&first) = lefts.first() else {
+        return;
+    };
+    let first = f64::from(first) + scrolled.x;
+    let edges: Vec<f64> = lefts
+        .iter()
+        .map(|&left| f64::from(left) + scrolled.x - first)
+        .collect();
+    let to = match right {
+        true => edges
+            .iter()
+            .copied()
+            .find(|&edge| edge > scrolled.x + f64::from(EDGE)),
+        false => edges
+            .iter()
+            .copied()
+            .rev()
+            .find(|&edge| edge < scrolled.x - f64::from(EDGE)),
+    };
+    if let Some(to) = to {
+        doc.scroll_to(strip, to, scrolled.y, ScrollBehavior::Instant);
+    }
+}
+
+/// The strip of columns in the region `node`: the element in it that
+/// scrolls sideways, as a long message's words do.
+fn strip_in(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    let mut stack = vec![node];
+    while let Some(id) = stack.pop() {
+        let node = doc.get_node(id)?;
+        if node.is_scroll_container() && node.scroll_width() > node.client_width() {
+            return Some(id);
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    None
+}
+
+/// All the words of the region `key`: as its list holds them, its Markdown,
+/// or as the page lays them out.
+fn whole(page: &Page, listed: Option<&dyn Listed>, key: &str) -> Option<String> {
+    if let Some(listed) = listed {
+        return Some(listed.text(listed.index(key)?));
+    }
+    let region = page.regions.iter().find(|region| region.key == key)?;
+    if region.roots.is_empty() {
+        return None;
+    }
+    let first = page.root_start(region.roots.start);
+    let last = page.root_end(region.roots.end - 1);
+    Some(page.text(first, last))
+}
+
+/// `text`'s lines, each with `> ` in front, and how many.
+fn quoted_lines(text: &str) -> (String, usize) {
+    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let mut quoted = String::new();
+    for line in &lines {
+        quoted.push_str("> ");
+        quoted.push_str(line);
+        quoted.push('\n');
+    }
+    (quoted, lines.len())
 }
 
 /// Where a search goes next among every [`Listed`] region.
@@ -2261,24 +2843,18 @@ impl Hasher for StampHasher {
     }
 }
 
-/// What a search says as it lands, as rho-gui's did: which match of how
-/// many the point is on, and whether it went round the end to get there.
+/// What a search says as it lands, as every surface says it
+/// ([`search::said`]): which match of how many it is on, and whether it
+/// went round the end to get there.
 fn search_said(query: &str, landed: Option<Landed>) -> String {
-    match landed {
-        None => format!("search: no {query}"),
-        Some(Landed {
-            at,
-            of,
-            round: true,
-        }) => {
-            format!("search: {} of {of}, from the other end", at + 1)
-        }
-        Some(Landed {
-            at,
-            of,
-            round: false,
-        }) => format!("search: {} of {of}", at + 1),
-    }
+    search::said(
+        query,
+        landed.map(|landed| search::Found {
+            at: landed.at,
+            of: landed.of,
+            wrapped: landed.round,
+        }),
+    )
 }
 
 /// The region at the top of `scroller`'s window, and how far below the
@@ -2393,76 +2969,6 @@ fn reveal_across(
     }
 }
 
-/// The `href` of the `a` the letter `at` is in.
-fn link(doc: &BaseDocument, page: &Page, at: At) -> Option<String> {
-    let root = page.root(at);
-    let layout = &doc
-        .get_node(root.node)?
-        .element_data()?
-        .inline_layout_data
-        .as_ref()?
-        .layout;
-    let cluster = parley::Cluster::from_byte_index(layout, at.offset)?;
-    let mut node = doc.get_node(cluster.style().brush.id);
-    while let Some(element) = node {
-        if element.data.is_element_with_tag_name(&local_name!("a"))
-            && let Some(href) = element.attr(local_name!("href"))
-        {
-            return Some(href.to_owned());
-        }
-        if element.id == root.node {
-            return None;
-        }
-        node = element.parent.and_then(|parent| doc.get_node(parent));
-    }
-    None
-}
-
-/// Whether `node` has the class `class`.
-fn has_class(doc: &BaseDocument, node: NodeId, class: &str) -> bool {
-    doc.get_node(node)
-        .and_then(|node| node.attr(local_name!("class")))
-        .is_some_and(|classes| classes.split_whitespace().any(|word| word == class))
-}
-
-/// Whether `node` is `element` or inside it.
-fn is_within(doc: &BaseDocument, node: NodeId, element: NodeId) -> bool {
-    let mut at = Some(node);
-    while let Some(id) = at {
-        if id == element {
-            return true;
-        }
-        at = doc.get_node(id).and_then(|node| node.parent);
-    }
-    false
-}
-
-/// The elements of `class` in `region`, in document order.
-fn of_class(doc: &BaseDocument, region: NodeId, class: &str) -> Vec<NodeId> {
-    let mut found = Vec::new();
-    let mut stack = vec![region];
-    while let Some(id) = stack.pop() {
-        if has_class(doc, id, class) {
-            found.push(id);
-        }
-        if let Some(node) = doc.get_node(id) {
-            stack.extend(node.children.iter().rev());
-        }
-    }
-    found
-}
-
-fn nth_of_class(doc: &BaseDocument, region: NodeId, class: &str, index: usize) -> Option<NodeId> {
-    of_class(doc, region, class).get(index).copied()
-}
-
-/// Which of `region`'s elements of `class` holds `root`.
-fn enclosing(doc: &BaseDocument, region: NodeId, root: NodeId, class: &str) -> Option<usize> {
-    of_class(doc, region, class)
-        .iter()
-        .position(|&element| is_within(doc, root, element))
-}
-
 fn oklch([l, c, h]: [f32; 3]) -> Color {
     peniko::color::AlphaColor::<peniko::color::Oklch>::new([l, c, h, 1.0]).convert()
 }
@@ -2473,13 +2979,15 @@ mod tests {
 
     use blitz_dom::Document as _;
     use blitz_traits::shell::{ColorScheme, Viewport};
+    use dioxus_native::prelude::keyboard_types::Location;
     use dioxus_native::prelude::*;
     use dioxus_native::{DioxusDocument, DocumentConfig};
 
     use super::page::Page;
     use super::{
-        AnchorOff, At, Listed, Selection, Sought, Spot, Tally, hold, landed, landing,
-        letter_colour, motion, reveal_across, search_said, seek, top_region, yanked,
+        Act, At, Focus, Listed, Near, Selection, Sought, State, Step, Tally, Took, hold,
+        inside_key, item_key, landed, landing, letter_colour, motion, quoted_lines, reveal_across,
+        search_said, seek, step_column, step_item, top_region, whole,
     };
 
     /// Regions `r0`, `r1`, … whose model text is `texts`.
@@ -2590,18 +3098,12 @@ mod tests {
             said(Some((2, Some(found[0].anchor))), false),
             "search: 3 of 5"
         );
-        assert_eq!(
-            said(Some((5, None)), false),
-            "search: 3 of 5, from the other end"
-        );
+        assert_eq!(said(Some((5, None)), false), "search wrapped · 3 of 5");
         assert_eq!(
             said(Some((2, Some(found[0].anchor))), true),
-            "search: 3 of 5, from the other end"
+            "search wrapped · 3 of 5"
         );
-        assert_eq!(
-            said(Some((1, None)), true),
-            "search: 3 of 5, from the other end"
-        );
+        assert_eq!(said(Some((1, None)), true), "search wrapped · 3 of 5");
         assert_eq!(said(Some((0, None)), false), "search: 3 of 5");
         assert_eq!(landing(&page, &listed, &found, None, None, false), None);
     }
@@ -2704,34 +3206,6 @@ mod tests {
         );
     }
 
-    /// `y` of a selection whose anchor's region left the page: the model's
-    /// text of the regions from the anchor's to the page, then the page's.
-    #[test]
-    fn a_yank_reaching_off_the_page_takes_the_model_text_between() {
-        let listed = regions_of(&["one", "two", "three", "four"]);
-        let page = mounted(&["three", "four"], 2);
-        let start = page.first().unwrap();
-        let head = At { root: 1, offset: 3 };
-        let off = AnchorOff {
-            edge: start,
-            spot: Spot {
-                region: "r1".to_owned(),
-                root: 0,
-                offset: 1,
-            },
-            before: true,
-        };
-        let selection = Selection {
-            anchor: start,
-            head,
-        };
-        assert_eq!(
-            yanked(&page, Some(&listed), selection, Some(&off)),
-            "two\nthree\nfour"
-        );
-        assert_eq!(yanked(&page, Some(&listed), selection, None), "three\nfour");
-    }
-
     /// Mail newest first in a window 100 px tall, each message 30 px;
     /// the context's count of messages more lands above.
     fn mail() -> Element {
@@ -2811,12 +3285,12 @@ mod tests {
         // Forward from past the last: round to the first.
         assert_eq!(
             search_said("x", landed(&found, Some(found[0]), Some(at(1, 4)), false)),
-            "search: 1 of 3, from the other end"
+            "search wrapped · 1 of 3"
         );
         // Backward from before the first: round to the last.
         assert_eq!(
             search_said("x", landed(&found, Some(found[2]), Some(at(0, 0)), true)),
-            "search: 3 of 3, from the other end"
+            "search wrapped · 3 of 3"
         );
         // Backward from the last: the second, not round.
         assert_eq!(
@@ -2916,5 +3390,234 @@ mod tests {
         // The last, 360 to 460, beside the one before it.
         reveal_across(&mut doc, p, window, (left + 360.0, left + 460.0));
         assert_eq!(scrolled(&doc), 240.0);
+    }
+
+    struct Pressed(Key);
+
+    impl ModifiersInteraction for Pressed {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl HasKeyboardData for Pressed {
+        fn key(&self) -> Key {
+            self.0.clone()
+        }
+
+        fn code(&self) -> Code {
+            Code::Unidentified
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// What `key` is to a reader whose focus is `focus`, the state as `v`
+    /// and a pending `f` leave it.
+    fn took(state: &mut State, focus: &Focus, key: Key) -> Took {
+        let key = KeyboardData::new(Pressed(key));
+        let character = match key.key() {
+            Key::Character(c) => Some(c),
+            _ => None,
+        };
+        let waiting = state.pending.take();
+        let count = state.count.take();
+        match focus.inside() {
+            true => inside_key(
+                state,
+                waiting,
+                character.as_deref(),
+                count,
+                &key,
+                false,
+                false,
+            ),
+            false => item_key(
+                state,
+                waiting,
+                character.as_deref(),
+                count,
+                &key,
+                false,
+                focus,
+            ),
+        }
+    }
+
+    /// `enter` on a message steps into it and one `escape` back out onto
+    /// the same message, even with the letter `f` waits on still to come;
+    /// above the messages, `enter` is not the reader's.
+    #[test]
+    fn enter_steps_into_a_message_and_one_escape_back_onto_it() {
+        let mut state = State::new();
+        let on = Focus::On("r1".to_owned());
+        assert_eq!(
+            took(&mut state, &on, Key::Named(NamedKey::Enter)),
+            Took::Act(Act::Enter)
+        );
+        let inside = on.stepped_in().unwrap();
+        assert_eq!(inside, Focus::In("r1".to_owned()));
+        // `f` inside is find, waiting on its letter.
+        assert_eq!(
+            took(&mut state, &inside, Key::Character("f".into())),
+            Took::Waits
+        );
+        assert_eq!(
+            took(&mut state, &inside, Key::Named(NamedKey::Escape)),
+            Took::Act(Act::Out)
+        );
+        assert_eq!(inside.stepped_out(), Some(on));
+        assert_eq!(
+            took(&mut state, &Focus::Above, Key::Named(NamedKey::Enter)),
+            Took::Not
+        );
+        assert_eq!(Focus::Above.stepped_in(), None);
+    }
+
+    /// A window 100 px tall over the newest message, 30 px, one 250 px
+    /// tall, taller than the window, and the oldest, 30 px.
+    fn tall() -> Element {
+        rsx! {
+            div { id: "window", style: "height: 100px; overflow-y: auto",
+                div { id: "m0", style: "height: 30px", "0" }
+                div { id: "m1", style: "height: 250px", "1" }
+                div { id: "m2", style: "height: 30px", "2" }
+            }
+        }
+    }
+
+    /// `j` steps from above the messages onto the newest, reads a message
+    /// taller than the window through a window less a row at a time before
+    /// it steps on, and stays on the last; `k` reads it back up the same
+    /// way, and from the newest goes above them all, to the draft.
+    #[test]
+    fn j_and_k_step_the_messages_reading_a_tall_one_through() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(tall),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut doc = doc.inner_mut();
+        doc.resolve(0.0);
+        let window = doc.query_selector("#window").unwrap().unwrap();
+        let regions: Vec<(String, blitz_dom::NodeId)> = (0..3)
+            .map(|index| {
+                let node = doc.query_selector(&format!("#m{index}")).unwrap().unwrap();
+                (format!("m{index}"), node)
+            })
+            .collect();
+        let order: Vec<String> = regions.iter().map(|(key, _)| key.clone()).collect();
+        let near = Near {
+            order: &order,
+            regions: &regions,
+            listed: None,
+        };
+        let mut on: Option<String> = None;
+        let mut steps = Vec::new();
+        let mut step = |doc: &mut blitz_dom::BaseDocument, down: bool| {
+            let step = step_item(doc, near, Some(window), on.as_deref(), down, 20.0);
+            if let Step::To(to) = &step {
+                on = to.clone();
+            }
+            let scrolled = doc.get_node(window).unwrap().scroll_offset().y;
+            steps.push((step, scrolled));
+        };
+        for _ in 0..6 {
+            step(&mut doc, true);
+        }
+        for _ in 0..6 {
+            step(&mut doc, false);
+        }
+        let to = |key: &str| Step::To(Some(key.to_owned()));
+        assert_eq!(
+            steps,
+            [
+                (to("m0"), 0.0),
+                // The tall one's top at the window's top, then 80 px at a
+                // time until its foot shows.
+                (to("m1"), 30.0),
+                (Step::Through, 110.0),
+                (Step::Through, 180.0),
+                (to("m2"), 210.0),
+                (Step::Stay, 210.0),
+                // Up onto it: its foot at the window's foot.
+                (to("m1"), 180.0),
+                (Step::Through, 100.0),
+                (Step::Through, 30.0),
+                (to("m0"), 0.0),
+                (Step::To(None), 0.0),
+                (Step::Stay, 0.0),
+            ]
+        );
+    }
+
+    /// `h` and `l` move the strip one column at a time, resting on the
+    /// columns' left edges, and stay at either end: at the right, the
+    /// last two columns fill it.
+    #[test]
+    fn h_and_l_step_the_strip_a_column_and_stop_at_its_ends() {
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(strip),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut doc = doc.inner_mut();
+        doc.resolve(0.0);
+        let window = doc.query_selector("#window").unwrap().unwrap();
+        let strip = doc.query_selector("#strip").unwrap().unwrap();
+        let left = doc.get_client_bounding_rect(strip).unwrap().x as f32;
+        let mut moves = Vec::new();
+        for right in [true, true, true, true, false, false, false] {
+            let scrolled = doc.get_node(strip).unwrap().scroll_offset().x as f32;
+            // The four columns' lines, where they are as the strip is
+            // scrolled now.
+            let lefts: Vec<f32> = (0..4)
+                .map(|column| left + 120.0 * column as f32 - scrolled)
+                .collect();
+            step_column(&mut doc, window, &lefts, right);
+            moves.push(doc.get_node(strip).unwrap().scroll_offset().x);
+        }
+        assert_eq!(moves, [120.0, 240.0, 240.0, 240.0, 120.0, 0.0, 0.0]);
+    }
+
+    /// `y` takes a message whole as its list holds it, not as the page
+    /// shows it; `>` quotes each of its lines, blank ones too.
+    #[test]
+    fn a_message_is_copied_and_quoted_whole() {
+        let listed = regions_of(&["first line\n\nlast *line*", "other"]);
+        let page = mounted(&["first line last line"], 0);
+        assert_eq!(
+            whole(&page, Some(&listed), "r0").as_deref(),
+            Some("first line\n\nlast *line*")
+        );
+        assert_eq!(
+            whole(&page, None, "r0").as_deref(),
+            Some("first line last line")
+        );
+        assert_eq!(whole(&page, Some(&listed), "r9"), None);
+        assert_eq!(
+            quoted_lines("first line\n\nlast *line*\n"),
+            ("> first line\n> \n> last *line*\n".to_owned(), 3)
+        );
     }
 }

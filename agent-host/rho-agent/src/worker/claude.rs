@@ -210,6 +210,10 @@ pub(crate) struct ClaudeLoop {
     /// when it resets if it said; the turn's failure is then a stop that
     /// names the account (`usage.md`).
     allowance_empty: Option<EmptyAllowance>,
+    /// When the turn an empty allowance failed goes again on the same
+    /// account: soon after the allowance resets, so its card clears once
+    /// the account has room (`usage.md`) without the user's word.
+    allowance_retry: Option<UnixMs>,
     /// The notebook, once the first spawn has built it. Outlives the
     /// process: cells keep running across a respawn.
     python: Option<python_host::PythonHost>,
@@ -438,6 +442,7 @@ impl ClaudeLoop {
             launched: None,
             authentication_failed: false,
             allowance_empty: None,
+            allowance_retry: None,
             python: None,
             outbox,
             outbound,
@@ -486,6 +491,7 @@ impl ClaudeLoop {
             if self.process.is_some() {
                 let notify = self.python.as_ref().map(|host| host.notify());
                 let recheck = self.python_recheck;
+                let retry = self.allowance_retry;
                 let event = {
                     let process = self.process.as_mut().expect("checked above");
                     let control_rx = &mut self.control_rx;
@@ -500,12 +506,17 @@ impl ClaudeLoop {
                         Some(outbound) = self.outbound.recv() => ClaudeLoopEvent::Outbound(outbound),
                         _ = stream_frame.tick(), if stream_dirty => ClaudeLoopEvent::StreamFrame,
                         _ = python_wake(notify.as_deref(), recheck) => ClaudeLoopEvent::PythonWake,
+                        _ = at(retry) => ClaudeLoopEvent::AllowanceReset,
                         event = process.next_event() => ClaudeLoopEvent::Protocol(Box::new(event)),
                     }
                 };
                 match event {
                     ClaudeLoopEvent::PythonWake => {
                         stream_dirty = false;
+                    }
+                    ClaudeLoopEvent::AllowanceReset => {
+                        stream_dirty = false;
+                        self.allowance_reset().await?;
                     }
                     ClaudeLoopEvent::StreamFrame => {
                         // Fall through the ordinary tick and turn-edge path:
@@ -579,6 +590,7 @@ impl ClaudeLoop {
             } else {
                 let control = tokio::select! {
                     control = self.control_rx.recv() => Some(control),
+                    _ = at(self.allowance_retry) => { self.allowance_reset().await?; None }
                     Some(outbound) = self.outbound.recv() => { self.outbound(outbound).await?; None },
                     changed = self.head_updates.changed() => {
                         changed.context("agent host head connection closed")?;
@@ -754,12 +766,7 @@ impl ClaudeLoop {
                 self.recover_pending_rewind().await?;
             }
             ClaudeControl::Retry => {
-                let failed = matches!(self.inference_state, InferenceState::Failed { .. });
-                if failed
-                    && !self.archived
-                    && !self.call_open()
-                    && self.launched.as_ref() != Some(&self.launch().await?)
-                {
+                if self.goes_again() && self.launched.as_ref() != Some(&self.launch().await?) {
                     self.set_kind(InferenceState::Idle);
                     self.request(vec![RequestNotice::Relaunched]).await?;
                 }
@@ -777,6 +784,26 @@ impl ClaudeLoop {
             }
         }
         Ok(())
+    }
+
+    /// Whether a failed turn can go again: it failed, and nothing since
+    /// took its place.
+    fn goes_again(&self) -> bool {
+        matches!(self.inference_state, InferenceState::Failed { .. })
+            && !self.archived
+            && !self.call_open()
+    }
+
+    /// The allowance that failed the last turn has reset: the turn goes
+    /// again on the same account, in a new process, as after a switch.
+    /// A turn the user started since has the account to itself.
+    async fn allowance_reset(&mut self) -> anyhow::Result<()> {
+        if self.allowance_retry.take().is_none() || !self.goes_again() {
+            return Ok(());
+        }
+        self.close_process().await?;
+        self.set_kind(InferenceState::Idle);
+        self.request(vec![RequestNotice::Relaunched]).await
     }
 
     /// With no call open and no response going, the model hears of unread
@@ -1624,6 +1651,9 @@ impl ClaudeLoop {
                 let successful = !message.is_error;
                 let authentication_failed = std::mem::take(&mut self.authentication_failed);
                 let allowance_empty = self.allowance_empty.take();
+                // Only the turn an empty allowance failed goes again by
+                // itself; any later end of a turn says its own.
+                self.allowance_retry = None;
                 if let Some(host) = &mut self.python {
                     host.turn_ended(
                         rho_agent_types::UnixMs::now(),
@@ -1667,6 +1697,7 @@ impl ClaudeLoop {
                     let said = message.failure_message();
                     self.fail(anyhow::anyhow!("{}", allowance.stop(&account, &said)))
                         .await?;
+                    self.allowance_retry = allowance.retry_at(UnixMs::now());
                 } else if message.is_error {
                     self.fail(anyhow::anyhow!("{}", message.failure_message()))
                         .await?;
@@ -2258,24 +2289,28 @@ async fn python_wake(
     let Some(notify) = notify else {
         return std::future::pending().await;
     };
-    let timer = async move {
-        match recheck {
-            Some(at) => {
-                let wait = at.0.saturating_sub(rho_agent_types::UnixMs::now().0);
-                tokio::time::sleep(Duration::from_millis(wait)).await;
-            }
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         _ = notify.notified() => {}
-        _ = timer => {}
+        _ = at(recheck) => {}
+    }
+}
+
+/// Waits until `at`, or for ever when there is no time to wait for.
+async fn at(at: Option<UnixMs>) {
+    match at {
+        Some(at) => {
+            let wait = at.0.saturating_sub(UnixMs::now().0);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        None => std::future::pending().await,
     }
 }
 
 enum ClaudeLoopEvent {
     StreamFrame,
     PythonWake,
+    /// The allowance that failed the last turn has reset.
+    AllowanceReset,
     Outbound(Outbound),
     Control(Option<ClaudeControl>),
     Protocol(Box<anyhow::Result<Option<rho_claude::ClaudeEvent>>>),
@@ -2368,7 +2403,23 @@ struct EmptyAllowance {
 /// own words (`resets 5:30pm (UTC)`).
 const ALLOWANCE_EMPTY: &str = "allowance empty";
 
+/// How long after its reset an allowance is tried again: the provider's
+/// clock and the host's may differ a little.
+const RESET_GRACE: Duration = Duration::from_secs(60);
+/// The soonest a turn an empty allowance failed goes again by itself, so a
+/// reset already past, or one the provider keeps reporting, never relaunches
+/// in a loop.
+const RETRY_AFTER_AT_LEAST: Duration = Duration::from_secs(5 * 60);
+
 impl EmptyAllowance {
+    /// When the turn it failed at `now` goes again: once it has reset, if
+    /// the CLI said when. Without a time, the user switching the account,
+    /// or writing again, is what moves it.
+    fn retry_at(&self, now: UnixMs) -> Option<UnixMs> {
+        let resets = UnixMs(u64::try_from(self.resets_at?).ok()? * 1_000);
+        Some((resets + RESET_GRACE).max(now + RETRY_AFTER_AT_LEAST))
+    }
+
     fn stop(&self, account: &str, said: &str) -> String {
         let resets = self
             .resets_at
@@ -2788,7 +2839,9 @@ mod tests {
     /// Switching the Claude account moves a running agent: its next
     /// request launches on the new account, and a turn the old account
     /// failed goes again at once on the new one. A retry with nothing
-    /// changed leaves the failure alone.
+    /// changed leaves a failure of the turn's own alone; an empty
+    /// allowance goes again by itself once it resets
+    /// (`an_empty_allowance_goes_again_on_the_same_account_once_it_resets`).
     #[tokio::test]
     async fn a_running_agent_picks_up_a_switched_claude_account() {
         use crate::db::AgentWriteTxnExt as _;
@@ -2861,7 +2914,7 @@ mod tests {
         assert_eq!(
             host.history().await.unwrap().len(),
             rows_after_failure,
-            "on the same account, the failed turn waits for the user"
+            "on the same account, a failure of the turn's own waits for the user"
         );
 
         let mut write = db.write().await;
@@ -2893,6 +2946,158 @@ mod tests {
             "the retry launched on the switched account"
         );
         assert!(!paths.account_dir("main").unwrap().exists());
+    }
+
+    /// A turn an empty allowance failed goes again by itself once the
+    /// allowance resets, on the same account and in a new process, so its
+    /// card clears once the account has room (`usage.md`). This supersedes
+    /// the failed turn waiting on the same account for the user: until the
+    /// reset a retry still leaves it alone, and a turn that ends since
+    /// takes the reset's place.
+    #[tokio::test]
+    async fn an_empty_allowance_goes_again_on_the_same_account_once_it_resets() {
+        use crate::db::AgentWriteTxnExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(directory.path().join("rho.redb"));
+        let agent_id = agent(1);
+        let workset = WorksetId([1; 6]);
+        let mut write = db.write().await;
+        write.init_store_tables();
+        write.init_agent_tables();
+        write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, String::new());
+        write
+            .append(
+                workset,
+                &Record {
+                    at: UnixMs(2),
+                    event: Event::AgentCreated {
+                        agent: agent_id,
+                        spec: AgentSpec {
+                            runtime: Runtime::Claude {
+                                model: Model::Opus,
+                                effort: Effort::High,
+                                session_id: Uuid::new_v4(),
+                            },
+                            props: Default::default(),
+                        },
+                    },
+                },
+            )
+            .unwrap();
+        write.set_claude_account("main");
+        write.commit();
+        crate::testing::python(agent_id, &db);
+        let host = crate::testing::services_pair(db.clone(), agent_id, std::sync::Weak::new());
+        let root = Utf8PathBuf::from_path_buf(directory.path().to_owned()).unwrap();
+        let paths = rho_claude::accounts::ClaudePaths::at(root.join("claude"));
+        let (agent, mut runtime) = ClaudeLoop::load(
+            agent_id,
+            host.clone(),
+            crate::inference::testing::backend(),
+            paths.clone(),
+            Arc::new(Permissions::Bypass),
+            root,
+        )
+        .await
+        .unwrap();
+        // As if its process were running on the account in force.
+        let running = runtime.launch().await.unwrap();
+        assert_eq!(running.account, "main");
+        runtime.launched = Some(running.clone());
+        let resets = UnixMs::now() + Duration::from_secs(3_600);
+        let rejected = || -> rho_claude::ClaudeEvent {
+            serde_json::from_value(serde_json::json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "rejected",
+                    "resetsAt": resets.0 / 1_000,
+                    "rateLimitType": "five_hour"
+                }
+            }))
+            .unwrap()
+        };
+        let failed_with = |result: &str| {
+            rho_claude::ClaudeEvent::Result(
+                serde_json::from_value(serde_json::json!({
+                    "subtype": "success",
+                    "is_error": true,
+                    "result": result,
+                }))
+                .unwrap(),
+            )
+        };
+        let allowance_fails = async |runtime: &mut ClaudeLoop| {
+            runtime.handle_event(rejected()).await.unwrap();
+            runtime
+                .handle_event(failed_with("You've hit your session limit"))
+                .await
+                .unwrap();
+        };
+        let reset_at = UnixMs(resets.0 / 1_000 * 1_000) + RESET_GRACE;
+        allowance_fails(&mut runtime).await;
+        assert!(matches!(
+            agent.status().runtime.inference,
+            InferenceState::Failed { ref error, .. } if error.starts_with("claude/main allowance empty")
+        ));
+        assert_eq!(
+            runtime.allowance_retry,
+            Some(reset_at),
+            "a minute after it resets"
+        );
+
+        runtime.handle_control(ClaudeControl::Retry).await.unwrap();
+        assert!(
+            !paths.account_dir("main").unwrap().exists(),
+            "before the reset, a retry on the same account launches nothing"
+        );
+        runtime
+            .handle_event(failed_with("Overloaded"))
+            .await
+            .unwrap();
+        assert_eq!(runtime.allowance_retry, None, "a turn that ended since");
+        runtime.allowance_reset().await.unwrap();
+        assert!(!paths.account_dir("main").unwrap().exists());
+
+        allowance_fails(&mut runtime).await;
+        assert_eq!(runtime.allowance_retry, Some(reset_at));
+        // The launch builds the notebook's web tools, which speak TLS.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        runtime.allowance_reset().await.unwrap();
+        assert!(
+            !matches!(
+                agent.status().runtime.inference,
+                InferenceState::Failed { ref error, .. } if error.starts_with("claude/main allowance empty")
+            ),
+            "the empty allowance's failure is over: {:?}",
+            agent.status().runtime.inference
+        );
+        assert!(
+            paths.account_dir("main").unwrap().exists(),
+            "it went again on the same account"
+        );
+        assert_eq!(runtime.allowance_retry, None);
+    }
+
+    /// A reset already past, or one the provider keeps reporting, goes
+    /// again no sooner than five minutes after the failure; without a time
+    /// there is nothing to wait for.
+    #[test]
+    fn an_allowance_reset_never_retries_in_a_loop() {
+        let now = UnixMs(10_000_000_000);
+        let resets = |at: i64| {
+            EmptyAllowance {
+                resets_at: Some(at),
+            }
+            .retry_at(now)
+        };
+        assert_eq!(resets(1), Some(now + RETRY_AFTER_AT_LEAST));
+        assert_eq!(resets(10_000_000), Some(now + RETRY_AFTER_AT_LEAST));
+        assert_eq!(
+            resets(10_000_000 + 3_600),
+            Some(UnixMs((10_000_000 + 3_600) * 1_000) + RESET_GRACE)
+        );
+        assert_eq!(resets(-5), None, "no time before the epoch");
+        assert_eq!(EmptyAllowance::default().retry_at(now), None);
     }
 
     /// A turn the CLI ends because its account holds no login fails with

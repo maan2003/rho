@@ -22,8 +22,9 @@ use crate::PageId;
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
 pub struct Pages<T> {
-    /// The tabs the browser said it has open.
-    live: HashSet<PageId>,
+    /// The tabs the browser said it has open, each by what it was called
+    /// then: once a tab is gone the browser no longer says.
+    live: HashMap<PageId, String>,
     /// The pages a surface shows.
     shown: HashSet<PageId>,
     /// Live pages no surface shows, each with the timer that closes it.
@@ -35,15 +36,16 @@ pub struct Pages<T> {
 pub struct Moved {
     /// Live pages nothing shows that have no timer yet.
     pub start: Vec<PageId>,
-    /// Pages a surface shows that the browser no longer has: the tab
-    /// closed itself, or was closed in the browser.
-    pub gone: Vec<PageId>,
+    /// Every page the browser no longer has, by what it was last called:
+    /// the tab closed itself, was closed in the browser, or was closed
+    /// for the window. Whatever place still holds one goes with it.
+    pub gone: Vec<(PageId, String)>,
 }
 
 impl<T> Default for Pages<T> {
     fn default() -> Self {
         Self {
-            live: HashSet::new(),
+            live: HashMap::new(),
             shown: HashSet::new(),
             closing: HashMap::new(),
         }
@@ -62,21 +64,22 @@ impl<T> Pages<T> {
     pub fn hide(&mut self, page: PageId) -> bool {
         self.shown.remove(&page);
         self.closing.remove(&page);
-        self.live.contains(&page)
+        self.live.contains_key(&page)
     }
 
-    /// The browser's tabs are now `live`. A page that is gone takes its
-    /// timer with it.
-    pub fn live(&mut self, live: HashSet<PageId>) -> Moved {
-        let mut gone: Vec<PageId> = self
-            .live
-            .difference(&live)
-            .filter(|page| self.shown.contains(page))
-            .copied()
+    /// The browser's tabs are now `live`, each by its name. A page that is
+    /// gone takes its timer and its surface with it.
+    pub fn live(&mut self, live: HashMap<PageId, String>) -> Moved {
+        let mut gone: Vec<(PageId, String)> = std::mem::take(&mut self.live)
+            .into_iter()
+            .filter(|(page, _)| !live.contains_key(page))
             .collect();
-        self.closing.retain(|page, _| live.contains(page));
+        for (page, _) in &gone {
+            self.shown.remove(page);
+        }
+        self.closing.retain(|page, _| live.contains_key(page));
         let mut start: Vec<PageId> = live
-            .iter()
+            .keys()
             .filter(|page| !self.shown.contains(page) && !self.closing.contains_key(page))
             .copied()
             .collect();
@@ -106,8 +109,13 @@ mod tests {
         PageId(uuid::Uuid::from_u128(n))
     }
 
-    fn live(pages: &[PageId]) -> HashSet<PageId> {
-        pages.iter().copied().collect()
+    /// The browser's word: each page called by its number.
+    fn live(pages: &[PageId]) -> HashMap<PageId, String> {
+        pages.iter().map(|page| (*page, name(*page))).collect()
+    }
+
+    fn name(page: PageId) -> String {
+        format!("tab {}", page.0.as_u128())
     }
 
     /// The timers held, by the page they close.
@@ -167,6 +175,9 @@ mod tests {
         assert!(!pages.hide(stale));
     }
 
+    /// Every tab that went is gone, shown or not, so a place that holds
+    /// it can go too; each by the name it had, which the browser no
+    /// longer says once the tab is gone.
     #[test]
     fn a_page_the_browser_closed_takes_its_timer_and_its_surface() {
         let (shown, waiting, kept) = (page(1), page(2), page(3));
@@ -175,13 +186,37 @@ mod tests {
         pages.live(live(&[shown, waiting, kept]));
         pages.closing(waiting, 1);
         pages.closing(kept, 2);
+        let mut renamed = live(&[shown, waiting, kept]);
+        renamed.insert(shown, "Slack | general".to_owned());
+        pages.live(renamed);
         let moved = pages.live(live(&[kept]));
-        assert_eq!(moved.gone, vec![shown]);
+        assert_eq!(
+            moved.gone,
+            vec![
+                (shown, "Slack | general".to_owned()),
+                (waiting, name(waiting))
+            ]
+        );
         assert!(moved.start.is_empty());
         assert_eq!(timers(&pages), vec![kept]);
-        // A page that was never live is not gone when it is still missing.
+        // Its surface going later closes no tab: there is none.
+        assert!(!pages.hide(shown));
+        // Gone once is not gone again, and a page that was never live is
+        // not gone when it is still missing.
         let fresh = page(4);
         pages.show(fresh);
         assert!(pages.live(live(&[kept])).gone.is_empty());
+    }
+
+    /// A shown page whose tab went is no longer shown: if the browser
+    /// ever lists it again, nothing shows it, so it waits like any other.
+    #[test]
+    fn a_gone_page_is_shown_no_more() {
+        let tab = page(1);
+        let mut pages = Pages::<u32>::default();
+        pages.show(tab);
+        pages.live(live(&[tab]));
+        assert_eq!(pages.live(live(&[])).gone, vec![(tab, name(tab))]);
+        assert_eq!(pages.live(live(&[tab])).start, vec![tab]);
     }
 }

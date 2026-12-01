@@ -8,7 +8,6 @@ pub(crate) mod permissions;
 pub(crate) mod python;
 mod runtime;
 pub(crate) mod shared;
-pub mod shell;
 mod slack;
 pub(crate) mod ste;
 pub mod terminal;

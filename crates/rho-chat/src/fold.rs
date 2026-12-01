@@ -691,7 +691,8 @@ impl HostChat {
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
         let work = self.work.get(&thread);
         let activity = self.activity.get(&thread);
-        if let Some(blocked @ (ThreadWork::Stuck | ThreadWork::AllowanceEmpty { .. })) = work {
+        if let Some(blocked @ (ThreadWork::Stuck { .. } | ThreadWork::AllowanceEmpty { .. })) = work
+        {
             let written = activity.and_then(|activity| activity.written.last());
             return (Some(blocked.words().to_owned()), written.map(|(at, _)| *at));
         }
@@ -776,10 +777,16 @@ impl HostChat {
         self.work.get(&thread).cloned()
     }
 
-    /// Whether an agent on the host cannot reach its model, as the host
-    /// last said.
-    pub fn model_stuck(&self) -> bool {
-        self.work.values().any(|work| *work == ThreadWork::Stuck)
+    /// How many threads on the host are stuck on each provider's model,
+    /// as the host last said, by provider.
+    pub fn stuck(&self) -> BTreeMap<&str, usize> {
+        let mut stuck = BTreeMap::new();
+        for work in self.work.values() {
+            if let ThreadWork::Stuck { provider, .. } = work {
+                *stuck.entry(provider.as_str()).or_default() += 1;
+            }
+        }
+        stuck
     }
 
     /// Every thread with work, as the host last said ([`Self::set_work`]
@@ -1128,7 +1135,9 @@ mod tests {
             .max_by_key(|mail| mail.id);
         let work = log.work.get(&thread);
         let words =
-            if let Some(blocked @ (ThreadWork::Stuck | ThreadWork::AllowanceEmpty { .. })) = work {
+            if let Some(blocked @ (ThreadWork::Stuck { .. } | ThreadWork::AllowanceEmpty { .. })) =
+                work
+            {
                 Some(blocked.words().to_owned())
             } else if let Some(flash) = flash {
                 Some(flash.headline_within(STATUS_BYTES))
@@ -1233,7 +1242,14 @@ mod tests {
             log.set_work(vec![
                 (id(2), ThreadWork::Working),
                 (id(13), ThreadWork::Working),
-                (id(4), ThreadWork::Stuck),
+                (
+                    id(4),
+                    ThreadWork::Stuck {
+                        provider: "gpt".into(),
+                        trouble: rho_agent_types::ModelTrouble::Unreachable,
+                        since: UnixMs(1),
+                    },
+                ),
                 (
                     id(6),
                     ThreadWork::AllowanceEmpty {

@@ -34,7 +34,6 @@ rho-gui-content = { path = "../rho-gui-content" }
 rho-gui-editor = { path = "../rho-gui-editor" }
 rho-gui-frame.workspace = true
 rho-gui-reading.workspace = true
-rho-shell-view = { workspace = true, features = ["client"] }
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true

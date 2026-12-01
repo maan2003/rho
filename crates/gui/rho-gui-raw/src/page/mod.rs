@@ -18,7 +18,7 @@
 mod view;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,7 +28,10 @@ use futures::StreamExt as _;
 use rho_browser::bookmarks::{self, BookmarkId};
 use rho_browser::browser::{Blocking, Browser, HANDOFF_ATTEMPTS, HANDOFF_PATIENCE, Work};
 use rho_browser::pages::{GRACE, Pages};
-use rho_browser::{PLACE, PageId, live_pages, page_open_echo, recent_pages, title, typed_url};
+use rho_browser::{
+    PLACE, PageId, Typed, bookmark_page, live_pages, page_open_echo, recent_pages, title,
+    typed_page,
+};
 use rho_browser_wayland::BrowserCursor;
 use rho_dealer::{Address, Addressed as _};
 use rho_gui_frame::{
@@ -231,15 +234,18 @@ impl Browsing {
     }
 
     /// The browser's tabs changed: what nothing shows starts its grace
-    /// period, and a screen whose tab is gone goes with it.
+    /// period, and a place whose tab is gone goes with it.
     fn tabs_moved(&self) {
-        let live: HashSet<PageId> = live_pages().into_iter().map(|(id, _)| id).collect();
+        let live: HashMap<PageId, String> = live_pages()
+            .into_iter()
+            .map(|(id, _)| (id, title(id)))
+            .collect();
         let moved = self.pages.borrow_mut().live(live);
         for page in moved.start {
             self.start_grace(page);
         }
-        for page in moved.gone {
-            self.frame.close_place(&page.address());
+        for (page, name) in moved.gone {
+            tab_gone(self.frame, page, &name);
         }
     }
 
@@ -296,9 +302,14 @@ impl Browsing {
         }
     }
 
-    /// Opens a new tab at `url` and shows it.
-    pub(crate) fn open_url(&self, url: &Url) {
-        let create = match self.browser.borrow_mut().create_page(url.to_string()) {
+    /// Opens a new tab at `url` and shows it; the tab remembers the
+    /// `bookmark` that opened it, when one did.
+    pub(crate) fn open_url(&self, url: &Url, bookmark: Option<BookmarkId>) {
+        let create = match self
+            .browser
+            .borrow_mut()
+            .create_page(url.to_string(), bookmark)
+        {
             Ok(create) => create,
             Err(error) => return self.cannot_open(error),
         };
@@ -325,15 +336,10 @@ impl Browsing {
         if typed.is_empty() {
             return;
         }
-        if let Some((page, _)) = recent_pages()
-            .into_iter()
-            .find(|(page, _)| title(*page) == typed)
-        {
-            return self.frame.open(page.address());
-        }
-        match typed_url(typed) {
-            Some(url) => self.open_url(&url),
-            None => self
+        match typed_page(typed, &recent_pages()) {
+            Typed::Page(page) => self.frame.open(page.address()),
+            Typed::Fresh(url) => self.open_url(&url, None),
+            Typed::Nothing => self
                 .frame
                 .echo(format!("open page: {typed:?} is not a web address")),
         }
@@ -369,19 +375,16 @@ impl Browsing {
         ));
     }
 
-    /// A bookmark chosen in `Places`: the tab open at its address, or a new
-    /// one there.
+    /// A bookmark chosen in `Places`: the tab it opened, while that lives,
+    /// or a new one at its address.
     pub(crate) fn visit(&self, id: BookmarkId) {
         let attention = self.frame.attention();
         let Some(bookmark) = bookmarks::get(&attention.peek().marks, id) else {
             return self.frame.echo("no such bookmark");
         };
-        match recent_pages()
-            .into_iter()
-            .find(|(_, page)| page.url == bookmark.url.as_str())
-        {
-            Some((page, _)) => self.frame.open(page.address()),
-            None => self.open_url(&bookmark.url),
+        match bookmark_page(&recent_pages(), id) {
+            Some(page) => self.frame.open(page.address()),
+            None => self.open_url(&bookmark.url, Some(id)),
         }
     }
 
@@ -444,6 +447,20 @@ impl Browsing {
                 also: Vec::new(),
             }))
             .collect()
+    }
+}
+
+/// A page's tab is gone from the browser. Its place goes wherever it is
+/// among the places (`browser.a tab closed in the browser closes its
+/// page`), and one in view gives the window back to the place before it
+/// and says why. A page the user closed has left the places already, so
+/// its tab going says nothing.
+fn tab_gone(frame: Frame, page: PageId, name: &str) {
+    let address = page.address();
+    let in_view = frame.recent().first() == Some(&address);
+    frame.close_place(&address);
+    if in_view {
+        frame.echo(format!("page closed by its site: {name}"));
     }
 }
 
@@ -616,6 +633,8 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
                         }
                         Keyed::Handled
                     }
+                    // Only a thread's mock types in `MOCK`.
+                    Mode::Mock => Keyed::Passed,
                     Mode::Normal => {
                         let plain = !event.modifiers().ctrl() && !event.modifiers().alt();
                         if plain && key == Key::Character("i".into()) {
@@ -722,5 +741,138 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A tab closing in the browser, as the window meets it: a stand-in
+    //! system owns the pages and a thread, so no browser runs.
+
+    use std::rc::Rc;
+
+    use rho_gui_frame::{DESK, Font, Frame, FrameView, Line, Start, System, Theme, use_frame_root};
+
+    use super::*;
+
+    struct StandIn;
+
+    impl System for StandIn {
+        fn kinds(&self) -> &'static [&'static str] {
+            &["stand-in", PageId::KIND]
+        }
+
+        fn screen(&self, _address: &Address) -> Option<Component<ScreenProps>> {
+            Some(Blank)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn Blank(props: ScreenProps) -> Element {
+        rsx! { "{props.address.rest()}" }
+    }
+
+    struct NoLine;
+
+    impl Line for NoLine {
+        fn text(&self) -> String {
+            String::new()
+        }
+
+        fn start(&self, _text: &str) {}
+
+        fn key(&self, _key: &KeyboardData) -> bool {
+            false
+        }
+
+        fn view(&self) -> Element {
+            rsx! {}
+        }
+    }
+
+    fn window() -> Element {
+        use_frame_root(NoLine, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![|_| Rc::new(StandIn)],
+                hosts: Vec::new(),
+                first: Address::new(DESK, ""),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
+        });
+        rsx! { FrameView {} }
+    }
+
+    /// The window drawn once, and what `act` made of its frame.
+    fn with_window(act: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(Frame)))) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        act(&mut |step| {
+            dom.in_scope(ScopeId::APP, || step(frame));
+            dom.render_immediate_to_vec();
+        });
+    }
+
+    fn page() -> PageId {
+        "00000000-0000-4000-8000-000000000001".parse().unwrap()
+    }
+
+    /// The page in view closed by its site: the window is back on the
+    /// thread the user came from, and says why.
+    #[test]
+    fn a_page_closed_in_view_returns_to_the_place_before_it() {
+        let thread = Address::new("stand-in", "thread");
+        with_window(|act| {
+            act(&mut |frame| {
+                frame.open(thread.clone());
+                frame.open(page().address());
+            });
+            act(&mut |frame| tab_gone(frame, page(), "Slack | general"));
+            act(&mut |frame| {
+                assert_eq!(frame.here(), Some(thread.clone()));
+                assert!(!frame.recent().contains(&page().address()));
+                assert_eq!(
+                    frame.echo_line().as_deref(),
+                    Some("page closed by its site: Slack | general")
+                );
+            });
+        });
+    }
+
+    /// A page behind the one in view closed by its site: it leaves the
+    /// places, and the screen in view, and the echo, stay as they were.
+    #[test]
+    fn a_page_closed_out_of_view_leaves_the_places_quietly() {
+        let (thread, other) = (
+            Address::new("stand-in", "thread"),
+            Address::new("stand-in", "other"),
+        );
+        with_window(|act| {
+            act(&mut |frame| {
+                frame.open(other.clone());
+                frame.open(page().address());
+                frame.open(thread.clone());
+            });
+            act(&mut |frame| tab_gone(frame, page(), "Slack | general"));
+            act(&mut |frame| {
+                assert_eq!(frame.here(), Some(thread.clone()));
+                assert_eq!(frame.recent()[..2], [thread.clone(), other.clone()]);
+                assert!(!frame.recent().contains(&page().address()));
+                assert_eq!(frame.echo_line(), None);
+            });
+        });
     }
 }

@@ -61,6 +61,9 @@ pub enum Verdict {
     Unmute,
     /// Out of the way until then.
     Snooze(Until),
+    /// Out of the way until then, and dealt then: a snooze of what did not
+    /// wait.
+    Remind(Until),
     /// Passed over, after this long in view: out of the way while it says
     /// the same, for a while ([`rho_dealer::facts::Facts::skip`]).
     Skip(Dwell),
@@ -247,6 +250,7 @@ impl Attention {
             Verdict::Mute => Fact::Mute { node },
             Verdict::Unmute => Fact::Unmute { node },
             Verdict::Snooze(until) => Fact::Snooze { node, until },
+            Verdict::Remind(until) => Fact::Remind { node, until },
             Verdict::Skip(dwell) => Fact::Skip { node, seen, dwell },
         }
     }

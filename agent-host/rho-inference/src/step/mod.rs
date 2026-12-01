@@ -51,6 +51,25 @@ pub fn is_retryable(error: &anyhow::Error) -> bool {
     })
 }
 
+/// A refusal no retry mends, by the status the provider answered with:
+/// its key (`401`, `403`), or a model it has no such thing as (`404`).
+pub(crate) fn refusal(error: &anyhow::Error) -> Option<rho_agent_types::ModelTrouble> {
+    use tokio_tungstenite::tungstenite::Error;
+    let Some(Error::Http(response)) = error.downcast_ref::<Error>() else {
+        return None;
+    };
+    refusal_of(response.status().as_u16())
+}
+
+/// The refusal an HTTP status says, if it says one.
+pub(crate) fn refusal_of(status: u16) -> Option<rho_agent_types::ModelTrouble> {
+    match status {
+        401 | 403 => Some(rho_agent_types::ModelTrouble::Key),
+        404 => Some(rho_agent_types::ModelTrouble::Model),
+        _ => None,
+    }
+}
+
 /// The name of the one tool.
 pub const EXEC: &str = "exec";
 

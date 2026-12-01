@@ -2,7 +2,6 @@
 exclude = [
   "vendor/anyrender",
   "vendor/blitz",
-  "vendor/brush",
   "vendor/devenv",
   "vendor/libvpx-rs",
   "vendor/moq",
@@ -35,7 +34,6 @@ members = [
   "agent-host/rho-ledger-server",
   "agent-host/rho-notebook",
   "agent-host/rho-openai-realtime",
-  "agent-host/rho-shell",
   "agent-host/rho-tool-shell",
   "agent-host/rho-visualizations",
   "agent-host/rho-watch",
@@ -74,7 +72,6 @@ members = [
   "crates/rho-profiling",
   "crates/rho-rpc",
   "crates/rho-rtc",
-  "crates/rho-shell-view",
   "crates/rho-terminal",
   "crates/senax-encoder",
   "crates/senax-encoder/derive",
@@ -97,8 +94,6 @@ axum = "0.8"
 base64 = "0.23"
 bip39 = { version = "3", default-features = false, features = ["alloc"] }
 blake3 = "1.8.3"
-brush-builtins = { path = "vendor/brush/brush-builtins" }
-brush-core = { path = "vendor/brush/brush-core" }
 bytes = "1"
 camino = "1"
 chacha20poly1305 = "0.11"
@@ -181,8 +176,6 @@ rho-places = { path = "crates/rho-places" }
 rho-profiling = { path = "crates/rho-profiling" }
 rho-rpc = { path = "crates/rho-rpc", default-features = false }
 rho-rtc = { path = "crates/rho-rtc" }
-rho-shell = { path = "agent-host/rho-shell" }
-rho-shell-view = { path = "crates/rho-shell-view" }
 rho-terminal = { path = "crates/rho-terminal" }
 rho-tool-shell = { path = "agent-host/rho-tool-shell" }
 rho-visualizations = { path = "agent-host/rho-visualizations" }

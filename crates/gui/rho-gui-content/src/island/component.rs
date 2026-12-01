@@ -16,7 +16,8 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
-use super::{HtmlBlock, IslandLook, IslandPicker, IslandTarget, TargetAction};
+use super::{HtmlBlock, IslandLook, IslandTarget, MockPayload, TargetAction};
+use crate::Picker;
 
 /// The width an island is laid out at before its element is first
 /// painted, and the height `vh` units refer to: the user's screen, in
@@ -26,7 +27,9 @@ const WINDOW_HEIGHT: u32 = 832;
 
 /// What the widget and the handle share on the window's thread.
 struct Shared {
-    control: IslandControl,
+    /// `None` once the component that started the island has gone, which
+    /// ended its worker.
+    control: Option<IslandControl>,
     frame: Option<IslandFrame>,
     /// The element's width in device px and scale, as last sent.
     size: (u32, f32),
@@ -48,16 +51,24 @@ pub struct IslandHandle {
     presses: Signal<u64>,
 }
 
+/// Where what an island's script sends goes (`rho.send`): `None` for an
+/// island that may not talk back, whose words are dropped.
+pub type Said = Option<Box<dyn FnMut(MockPayload)>>;
+
 /// Starts an island, once, for the component calling it, in the
-/// [`IslandLook`] the app provides as a context.
-pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
-    use_hook(|| {
+/// [`IslandLook`] the app provides as a context, its words going to
+/// `said`. The island lives as long as the component: when the component
+/// leaves the page, the island's worker ends, its script with it, and the
+/// same block shown again starts afresh from its source.
+pub fn use_island(block: impl FnOnce() -> HtmlBlock, said: impl FnOnce() -> Said) -> IslandHandle {
+    let handle = use_hook(|| {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let look = consume_context::<IslandLook>();
         let viewport = Viewport::new(FIRST_WIDTH, WINDOW_HEIGHT, 1.0, ColorScheme::Dark);
         let (control, mut updates) = spawn_island(block(), viewport, look);
+        let mut said = said();
         let shared = Rc::new(RefCell::new(Shared {
-            control,
+            control: Some(control),
             frame: None,
             size: (FIRST_WIDTH, 1.0),
         }));
@@ -86,6 +97,11 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
                             shell.request_redraw();
                         }
                     }
+                    IslandUpdate::Said(payload) => {
+                        if let Some(said) = &mut said {
+                            said(payload);
+                        }
+                    }
                     IslandUpdate::Stopped(reason) => {
                         // Its last frame stays, to be read; nothing in it
                         // can be picked.
@@ -107,7 +123,12 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock) -> IslandHandle {
             focused,
             presses,
         }
-    })
+    });
+    use_drop(move || {
+        let shared = handle.shared.peek().clone();
+        shared.borrow_mut().control = None;
+    });
+    handle
 }
 
 impl IslandHandle {
@@ -132,8 +153,10 @@ impl IslandHandle {
         let Some(frame) = &shared.frame else {
             return;
         };
-        if index < frame.targets.len() {
-            shared.control.activate(frame.generation, index);
+        if index < frame.targets.len()
+            && let Some(control) = &shared.control
+        {
+            control.activate(frame.generation, index);
         }
     }
 
@@ -156,12 +179,16 @@ impl IslandHandle {
 
     /// Presses the control that holds the island's focus.
     pub fn press(&self) {
-        self.shared.read().borrow().control.press();
+        if let Some(control) = &self.shared.read().borrow().control {
+            control.press();
+        }
     }
 
     /// Nothing in the island holds the focus any more.
     pub fn blur(&self) {
-        self.shared.read().borrow().control.blur();
+        if let Some(control) = &self.shared.read().borrow().control {
+            control.blur();
+        }
     }
 
     /// The keys go to the island: its element takes the window's focus,
@@ -175,9 +202,15 @@ impl IslandHandle {
     }
 
     /// Where the island's element is in the window, once it is mounted.
-    pub(super) async fn client_rect(&self) -> Option<PixelsRect> {
+    pub(crate) async fn client_rect(&self) -> Option<PixelsRect> {
         let element = self.mounted.peek().clone()?;
         element.get_client_rect().await.ok()
+    }
+
+    /// The island's content height in CSS px, 0 until its first frame.
+    /// Reading it follows it.
+    pub fn height(&self) -> f32 {
+        (self.height)()
     }
 
     /// Why the island was dropped, once it was.
@@ -217,7 +250,7 @@ pub fn Island(props: IslandProps) -> Element {
     });
     // Its targets can be picked by keys where the screen has a picker.
     let picker = use_hook(|| {
-        let picker = try_consume_context::<IslandPicker>();
+        let picker = try_consume_context::<Picker>();
         if let Some(picker) = picker {
             picker.add(island);
         }
@@ -263,7 +296,9 @@ struct IslandWidget {
 
 impl Widget for IslandWidget {
     fn handle_event(&mut self, event: &UiEvent) {
-        self.shared.borrow().control.event(event.clone());
+        if let Some(control) = &self.shared.borrow().control {
+            control.event(event.clone());
+        }
     }
 
     fn paint(
@@ -279,12 +314,89 @@ impl Widget for IslandWidget {
         let size = (width, scale as f32);
         if shared.size != size {
             shared.size = size;
-            shared.control.resize(width, scale as f32);
+            if let Some(control) = &shared.control {
+                control.resize(width, scale as f32);
+            }
         }
         shared
             .frame
             .as_ref()
             .map(|frame| frame.scene.clone())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::island::worker::RUNNING;
+
+    #[derive(Clone, Copy)]
+    struct Shown(Signal<bool>);
+
+    #[allow(non_snake_case)]
+    fn App() -> Element {
+        use_context_provider(|| {
+            IslandLook::new(
+                blitz_dom::FontContext::default(),
+                "Rho Font",
+                400,
+                ":root {}",
+            )
+        });
+        let Shown(shown) = use_context_provider(|| Shown(Signal::new(true)));
+        rsx! {
+            if shown() {
+                Probe {}
+            }
+        }
+    }
+
+    /// A script that never ends of itself, kept going by its timer.
+    #[allow(non_snake_case)]
+    fn Probe() -> Element {
+        let _ = use_island(
+            || HtmlBlock {
+                source: "<script>setInterval(() => rho.send(1), 10)</script>".into(),
+            },
+            || None,
+        );
+        rsx! { div {} }
+    }
+
+    fn running_within(limit: Duration, want: u64) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            if RUNNING.load(std::sync::atomic::Ordering::SeqCst) == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// The island's worker runs while its component is in the page and
+    /// ends, script and timers with it, the moment the component leaves:
+    /// a hidden island is not kept running.
+    #[test]
+    fn an_island_ends_when_its_component_leaves_the_page() {
+        let mut dom = VirtualDom::new(App);
+        dom.rebuild_in_place();
+        assert!(running_within(Duration::from_secs(5), 1), "it runs");
+        let Shown(mut shown) = dom.in_scope(ScopeId::APP, consume_context);
+        dom.in_runtime(|| shown.set(false));
+        dom.render_immediate_to_vec();
+        assert!(
+            running_within(Duration::from_secs(1), 0),
+            "its worker is gone"
+        );
+        dom.in_runtime(|| shown.set(true));
+        dom.render_immediate_to_vec();
+        assert!(
+            running_within(Duration::from_secs(5), 1),
+            "shown again, it starts afresh"
+        );
     }
 }

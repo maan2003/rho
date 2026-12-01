@@ -218,6 +218,14 @@ pub enum Fact {
         seen: Seen,
         dwell: Dwell,
     },
+    /// Snoozed while nothing in it waited: a snooze that deals the node
+    /// when it ends ([`Facts::reminder`]), as `space s` on a quiet thread
+    /// schedules it. It holds the node out as a snooze does. Later still
+    /// than `Skip`.
+    Remind {
+        node: Address,
+        until: Until,
+    },
 }
 
 /// How long the user had the card in view before they skipped it
@@ -255,7 +263,8 @@ impl Fact {
             | Self::Read { node, .. }
             | Self::Bookmarked { node, .. }
             | Self::Unbookmarked { node }
-            | Self::Skip { node, .. } => Some(node.clone()),
+            | Self::Skip { node, .. }
+            | Self::Remind { node, .. } => Some(node.clone()),
             Self::Wrote { note, .. } | Self::Deleted { note } => Some(Address::note(*note)),
             Self::Deadline { .. }
             | Self::Named { .. }
@@ -373,20 +382,36 @@ impl<'a> Facts<'a> {
             .unwrap_or(false)
     }
 
-    /// The last snooze, unless done or a mute since took it back. It may
-    /// be over already: a snooze that ended still says when the node came
-    /// back.
+    /// The last snooze or reminder, unless done or a mute since took it
+    /// back. It may be over already: a snooze that ended still says when
+    /// the node came back.
     pub fn snooze(self) -> Option<Snooze> {
-        self.since_cleared()
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.fact {
-                Fact::Snooze { until, .. } => Some(Snooze {
-                    set: entry.at.clone(),
-                    until: until.resolve(&entry.at),
-                }),
-                _ => None,
-            })
+        self.last_snooze().map(|(snooze, _)| snooze)
+    }
+
+    /// The last reminder, unless a snooze said since replaced it, or done
+    /// or a mute took it back: when it was said, and when the node deals.
+    /// One that ends as it is said schedules nothing.
+    pub fn reminder(self) -> Option<Snooze> {
+        self.last_snooze()
+            .filter(|(snooze, remind)| *remind && snooze.until > snooze.set.timestamp())
+            .map(|(snooze, _)| snooze)
+    }
+
+    /// The last snooze or reminder since cleared, and whether it reminds.
+    fn last_snooze(self) -> Option<(Snooze, bool)> {
+        self.since_cleared().iter().rev().find_map(|entry| {
+            let (until, remind) = match &entry.fact {
+                Fact::Snooze { until, .. } => (until, false),
+                Fact::Remind { until, .. } => (until, true),
+                _ => return None,
+            };
+            let snooze = Snooze {
+                set: entry.at.clone(),
+                until: until.resolve(&entry.at),
+            };
+            Some((snooze, remind))
+        })
     }
 
     /// The last skip, unless done or a mute since took it back, and how
@@ -434,7 +459,7 @@ impl<'a> Facts<'a> {
     pub fn snoozes(self) -> usize {
         self.0
             .iter()
-            .filter(|entry| matches!(entry.fact, Fact::Snooze { .. }))
+            .filter(|entry| matches!(entry.fact, Fact::Snooze { .. } | Fact::Remind { .. }))
             .count()
     }
 }
@@ -659,6 +684,48 @@ mod tests {
                 until: Until::In(jiff::SignedDuration::from_hours(1)),
             },
         )
+    }
+
+    /// A reminder holds the node out as a snooze does and deals it when it
+    /// ends; a snooze said after it, done or a mute takes it back, and one
+    /// that ends as it is said schedules nothing.
+    #[test]
+    fn a_reminder_is_a_snooze_that_deals_when_it_ends() {
+        let remind = |minute, hours| {
+            entry(
+                minute,
+                Fact::Remind {
+                    node: agent(),
+                    until: Until::In(jiff::SignedDuration::from_hours(hours)),
+                },
+            )
+        };
+        let said = remind(1, 3);
+        assert_eq!(Entry::decode(&said.encode()), Some(said.clone()));
+        let reminds = [said.clone()];
+        let facts = Facts(&reminds);
+        assert_eq!(facts.snooze(), facts.reminder());
+        assert_eq!(
+            facts.reminder().map(|reminder| reminder.until),
+            Some(at(1).timestamp() + jiff::SignedDuration::from_hours(3))
+        );
+        assert_eq!(Facts(&[said.clone(), snooze(2)]).reminder(), None);
+        assert!(Facts(&[snooze(0), said.clone()]).reminder().is_some());
+        let done = entry(
+            2,
+            Fact::Settled {
+                node: agent(),
+                seen: Seen::Whole,
+            },
+        );
+        assert_eq!(Facts(&[said.clone(), done]).reminder(), None);
+        assert_eq!(
+            Facts(&[said, entry(2, Fact::Mute { node: agent() })]).reminder(),
+            None
+        );
+        let cleared = [remind(1, 0)];
+        assert_eq!(Facts(&cleared).reminder(), None);
+        assert!(Facts(&cleared).snooze().is_some(), "it is still a snooze");
     }
 
     #[test]

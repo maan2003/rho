@@ -44,7 +44,7 @@ A card is titled by the thread's subject and the project's address.
 | A12 | Its agents' runtimes running, waiting, idle, stopped on an error, or retrying | changes nothing: the runtime is not mail |
 | A13 | The thread muted | nothing |
 | A14 | A stop mailed by the system bot: the work failed, or its agent was lost | one card, with the stop’s reason; stays until answered or recovered |
-| A17 | Its agent cannot reach its model, or its Claude account’s allowance is empty | no stop in the thread and no card for it: `stuck` is said quietly; an empty allowance is one `needs you` card for every thread it holds up, opening the usage chart |
+| A17 | Its agent cannot reach its model, or its Claude account’s allowance is empty | no stop in the thread and no card for it: `stuck` is said quietly; an empty allowance is one `needs you` card per account across every host for every thread it holds up, opening the usage chart; a model that refuses the key or the model, or has not answered for half an hour, is one `needs you` card per provider and cause, opening the threads it holds |
 
 ## Snoozes
 
@@ -55,6 +55,7 @@ A card is titled by the thread's subject and the project's address.
 | Z3 | Snooze ends, the node wants nothing | nothing |
 | Z4 | Snoozed, then the user wrote in the thread and an answer came | the snooze holds until it ends: an explicit snooze is firm |
 | Z6 | Snoozed again and again | every snooze is kept; not ranked on yet |
+| Z7 | Snoozed while it wanted nothing: a reminder | its own card, waiting from when the snooze ends, until done or the user writes in it |
 | T6 | Done or muted | takes back the snooze |
 
 ## Skips
@@ -71,6 +72,7 @@ names what it holds out, and the Desk counts it.
 | S3 | A newer message or edit while skipped | back at once; a skip of the new words starts S1 again |
 | S4 | The skip undone | back at once, and S1 forgets it |
 | S5 | Done after skips | settled; a skip of later words starts S1 again |
+| S6 | Opened again while skipped, nothing new | the skip holds, and a skip after it climbs S1 |
 
 ## What older builds wrote
 

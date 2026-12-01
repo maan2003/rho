@@ -137,7 +137,6 @@ pub(crate) async fn run(
     > = Arc::default();
     let execution = Arc::new(super::workset::Execution {
         terminals: Arc::default(),
-        shells: Arc::default(),
         clients: Arc::default(),
     });
     let next = Arc::new(std::sync::atomic::AtomicU64::new(1));
@@ -312,7 +311,7 @@ pub(crate) async fn run(
                 }
                 continue;
             }
-            port @ (Port::Terminal(_) | Port::Shell(_)) => {
+            port @ Port::Terminal(_) => {
                 let mut clients = execution.clients.lock().expect("poison");
                 if clients
                     .get(&port)
@@ -414,11 +413,7 @@ pub(crate) async fn run(
     // run briefly, but never wait for hung policy or a provider.
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
         let drain = async { while tasks.join_next().await.is_some() {} };
-        tokio::join!(
-            drain,
-            execution.terminals.shutdown(),
-            execution.shells.shutdown()
-        );
+        tokio::join!(drain, execution.terminals.shutdown());
     })
     .await;
     tasks.abort_all();

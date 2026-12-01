@@ -54,22 +54,6 @@ impl Addressed for WorksetAddress {
     }
 }
 
-/// `workset:<id>/diff`: a workset's live diff against its base (`Change`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ChangeAddress(pub WorksetId);
-
-impl Addressed for ChangeAddress {
-    const KIND: &'static str = WorksetAddress::KIND;
-
-    fn rest(&self) -> String {
-        format!("{}/diff", self.0)
-    }
-
-    fn from_rest(rest: &str) -> Option<Self> {
-        rest.strip_suffix("/diff")?.parse().ok().map(Self)
-    }
-}
-
 /// What of an agent an `agent:` address opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
@@ -77,8 +61,6 @@ pub enum Part {
     Transcript,
     /// `agent:<id>/term/<n>`: terminal `n` of the agent's workset.
     Terminal(u64),
-    /// `agent:<id>/shell`: the agent's one host-owned shell.
-    Shell,
     /// `agent:<id>/desktop/<name>`: a desktop the agent's workset runs.
     Desktop(String),
 }
@@ -106,13 +88,6 @@ impl AgentAddress {
         }
     }
 
-    pub fn shell(agent: AgentId) -> Self {
-        Self {
-            agent,
-            part: Part::Shell,
-        }
-    }
-
     /// `None` for a name that would not read back: empty, or with `/`.
     pub fn desktop(agent: AgentId, name: String) -> Option<Self> {
         (!name.is_empty() && !name.contains('/')).then_some(Self {
@@ -131,7 +106,6 @@ impl Addressed for AgentAddress {
         match &self.part {
             Part::Transcript => id,
             Part::Terminal(terminal) => format!("{id}/term/{terminal}"),
-            Part::Shell => format!("{id}/shell"),
             Part::Desktop(name) => format!("{id}/desktop/{name}"),
         }
     }
@@ -144,7 +118,6 @@ impl Addressed for AgentAddress {
         let agent = AgentId::from_encoded(id).ok()?;
         let part = match part.map(|part| part.split_once('/').unwrap_or((part, ""))) {
             None => Part::Transcript,
-            Some(("shell", "")) => Part::Shell,
             Some(("term", n)) => Part::Terminal(n.parse().ok()?),
             Some(("desktop", name)) => return Self::desktop(agent, name.to_owned()),
             Some(_) => return None,
@@ -158,7 +131,6 @@ impl fmt::Display for Part {
         match self {
             Part::Transcript => f.write_str("transcript"),
             Part::Terminal(terminal) => write!(f, "term {terminal}"),
-            Part::Shell => f.write_str("shell"),
             Part::Desktop(name) => write!(f, "desktop {name}"),
         }
     }
@@ -183,35 +155,11 @@ mod tests {
         assert_eq!(Scope::from_address(&narrowed), Some(Scope::Agent(agent())));
         // A tool under an agent is no transcript.
         assert_eq!(
-            Scope::from_address(&AgentAddress::shell(agent()).address()),
+            Scope::from_address(&AgentAddress::terminal(agent(), 1).address()),
             None
         );
         for bad in ["workset:0123456789", "workset:0123456789AB", "workset:"] {
             let read = Address::parse(bad).and_then(|address| Scope::from_address(&address));
-            assert_eq!(read, None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_workset_diff_reads_back_and_is_no_transcript() {
-        let workset: WorksetId = "0123456789ab".parse().unwrap();
-        let change = ChangeAddress(workset).address();
-        assert_eq!(change.key(), "workset:0123456789ab/diff");
-        assert_eq!(
-            ChangeAddress::from_address(&change),
-            Some(ChangeAddress(workset))
-        );
-        assert_eq!(Scope::from_address(&change), None);
-        assert_eq!(WorksetAddress::from_address(&change), None);
-        let transcript = WorksetAddress(workset).address();
-        assert_eq!(ChangeAddress::from_address(&transcript), None);
-        for bad in [
-            "workset:0123456789ab/dif",
-            "workset:/diff",
-            "workset:0123456789ab/diff/x",
-        ] {
-            let read =
-                Address::parse(bad).and_then(|address| ChangeAddress::from_address(&address));
             assert_eq!(read, None, "{bad}");
         }
     }
@@ -222,7 +170,6 @@ mod tests {
         for (address, rest) in [
             (AgentAddress::transcript(agent()), id.clone()),
             (AgentAddress::terminal(agent(), 3), format!("{id}/term/3")),
-            (AgentAddress::shell(agent()), format!("{id}/shell")),
             (
                 AgentAddress::desktop(agent(), "browser".into()).unwrap(),
                 format!("{id}/desktop/browser"),
@@ -243,6 +190,7 @@ mod tests {
             format!("{id}/term"),
             format!("{id}/term/x"),
             format!("{id}/term/1/2"),
+            format!("{id}/shell"),
             format!("{id}/shell/1"),
             format!("{id}/desktop"),
             format!("{id}/desktop/"),

@@ -117,28 +117,22 @@ impl Process {
             .await
     }
 
-    /// Whether nothing but its agents runs in the workset: no terminal or
-    /// shell, open or retained. Desktops run outside it. The caller holds the
+    /// Whether nothing but its agents runs in the workset: no terminal,
+    /// open or retained. Desktops run outside it. The caller holds the
     /// workset's admission exclusively, so nothing can open one meanwhile.
     pub(crate) async fn quiet(&self) -> anyhow::Result<bool> {
         if !self.clients.lock().expect("poison").is_empty() {
             return Ok(false);
         }
-        for action in [workset::Action::TerminalList, workset::Action::ShellList] {
-            let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let empty = match self
-                .request(id, workset::Message::Action { id, action }, None)
-                .await?
-            {
-                workset::Reply::Terminals(terminals) => terminals.is_empty(),
-                workset::Reply::Shells(shells) => shells.is_empty(),
-                _ => anyhow::bail!("unexpected workset reply"),
-            };
-            if !empty {
-                return Ok(false);
-            }
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let action = workset::Action::TerminalList;
+        match self
+            .request(id, workset::Message::Action { id, action }, None)
+            .await?
+        {
+            workset::Reply::Terminals(terminals) => Ok(terminals.is_empty()),
+            _ => anyhow::bail!("unexpected workset reply"),
         }
-        Ok(true)
     }
 
     async fn request(
@@ -184,10 +178,7 @@ impl Process {
     pub async fn attach(&self, attach: workset::Attach) -> anyhow::Result<workset_client::Client> {
         let admission = self.admission.clone().read_owned().await;
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let port = match &attach {
-            workset::Attach::Terminal { .. } => transport::Port::Terminal(id),
-            workset::Attach::Shell { .. } => transport::Port::Shell(id),
-        };
+        let port = transport::Port::Terminal(id);
         let (send, incoming) = mpsc::channel(32);
         self.clients.lock().expect("poison").insert(port, send);
         let client = workset_client::Client {
@@ -589,7 +580,7 @@ impl Process {
                                         _ => anyhow::bail!("unexpected workset reply"),
                                     }
                                 }
-                                port @ (transport::Port::Terminal(_) | transport::Port::Shell(_)) => {
+                                port @ transport::Port::Terminal(_) => {
                                     let mut clients = client_routes.lock().expect("poison");
                                     if packet.bytes.is_empty() {
                                         clients.remove(&port);

@@ -340,7 +340,7 @@ impl Frame {
             // A screen opened from one that looks into a card looks into
             // the same card.
             CardHere::Inspected => self.inspected(),
-            CardHere::None => None,
+            CardHere::Notice | CardHere::None => None,
         };
         let mut recent = self.recent;
         recent.with_mut(|recent| {
@@ -715,9 +715,13 @@ impl Frame {
         self.behaviour().point.and_then(|point| point())
     }
 
-    /// The words of the draft in view.
-    pub fn draft(&self) -> Option<String> {
-        self.behaviour().draft.and_then(|draft| draft())
+    /// The words the user has half written at `address`, such as a
+    /// thread's draft, by the system that keeps them: a pull never skips a
+    /// thread whose draft holds any.
+    pub fn draft(&self, address: &Address) -> Option<String> {
+        self.system_of(address)?
+            .draft(address)
+            .filter(|draft| !draft.trim().is_empty())
     }
 
     /// What the other systems show at the top of `address`'s screen.
@@ -1068,7 +1072,8 @@ impl Frame {
         self.asking.read().clone()
     }
 
-    pub(crate) fn echo_line(&self) -> Option<String> {
+    /// What the echo line says now, if anything.
+    pub fn echo_line(&self) -> Option<String> {
         self.echo.read().clone()
     }
 
@@ -1266,7 +1271,7 @@ impl Frame {
                         .behaviour()
                         .keys
                         .map_or(crate::Keyed::Passed, |keys| keys(key, mode)),
-                    Mode::Insert => crate::Keyed::Passed,
+                    Mode::Insert | Mode::Mock => crate::Keyed::Passed,
                 };
                 if keyed == crate::Keyed::Handled {
                     return true;
@@ -1612,6 +1617,20 @@ pub static DEAL_NEXT: Spelling = Spelling {
     name: "deal next",
     aliases: &[("deal", 9), ("next card", 8), ("next", 6), ("skip", 5)],
     argument: None,
+};
+
+/// Spelled here so the usage chart's `enter` on an allowance row finds
+/// it; the agents system lists it.
+pub static SWITCH_CLAUDE_ACCOUNT: Spelling = Spelling {
+    name: "switch claude account",
+    aliases: &[
+        ("claude account", 9),
+        ("change account", 8),
+        ("account", 7),
+        ("log in", 4),
+        ("out of quota", 5),
+    ],
+    argument: Some("account"),
 };
 
 /// Spelled here so `ctrl-alt-m` finds it; the system that keeps threads

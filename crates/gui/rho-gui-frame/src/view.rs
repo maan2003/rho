@@ -31,6 +31,16 @@ fn Recording() -> Element {
     }
 }
 
+/// The mode word's look (`design.Top-Right Global Status Bar`): `NOR`
+/// quiet, `INS` in teal, `MOCK` in `attention`.
+fn mode_class(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Normal => "frame-mode",
+        Mode::Insert => "frame-mode frame-ins",
+        Mode::Mock => "frame-mode frame-mock",
+    }
+}
+
 #[component]
 pub fn FrameView() -> Element {
     #[cfg(test)]
@@ -82,7 +92,8 @@ pub fn FrameView() -> Element {
             let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
             let stuck = frame
                 .published::<ModelStuck>()
-                .is_some_and(|stuck| (stuck.0)());
+                .map(|stuck| (stuck.0)())
+                .unwrap_or_default();
             rsx! {
                 if let Some(focus) = focus {
                     span { class: "frame-quiet", "{focus}" }
@@ -90,8 +101,8 @@ pub fn FrameView() -> Element {
                 for (words, class) in notices {
                     span { class: "{class}", "{words}" }
                 }
-                if stuck {
-                    span { class: "frame-quiet", "model stuck" }
+                for words in stuck {
+                    span { class: "frame-quiet", "{words}" }
                 }
                 if unpaired {
                     span { class: "frame-quiet", "{UNPAIRED}" }
@@ -129,7 +140,7 @@ pub fn FrameView() -> Element {
             div { class: "frame-status", style: face.clone(),
                 {status}
                 Recording {}
-                span { class: if mode == Mode::Insert { "frame-mode frame-ins" } else { "frame-mode" }, "{word}" }
+                span { class: mode_class(mode), "{word}" }
             }
             if asking {
                 div { class: "frame-dim" }
@@ -414,7 +425,7 @@ fn ScreenSlot(address: Address, serial: u64) -> Element {
                     spawn(async move { give_keys_back(&element, typing) });
                 }
             }
-            Mode::Insert => {}
+            Mode::Insert | Mode::Mock => {}
         }
     });
     let screen = frame.screen_of(&address);
@@ -508,7 +519,7 @@ mod tests {
         /// The hand the window deals from.
         static HAND: std::cell::Cell<Option<Signal<rho_dealer::Hand>>> = const { std::cell::Cell::new(None) };
         /// Whether a model is out of reach, as the chat system says.
-        static STUCK: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
+        static STUCK: std::cell::Cell<Option<Signal<Vec<String>>>> = const { std::cell::Cell::new(None) };
         /// How often `Blank` was asked what it finds.
         static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The pieces `Blank` has left to hand on, and has handed on.
@@ -770,9 +781,9 @@ mod tests {
                     let hand = Signal::new(rho_dealer::Hand::default());
                     HAND.set(Some(hand));
                     frame.publish(crate::Dealt(hand));
-                    let stuck = Signal::new(false);
+                    let stuck = Signal::new(Vec::new());
                     STUCK.set(Some(stuck));
-                    frame.publish(crate::ModelStuck(Memo::new(move || *stuck.read())));
+                    frame.publish(crate::ModelStuck(Memo::new(move || stuck.read().clone())));
                     Rc::new(Blank)
                 }],
                 hosts: Vec::new(),
@@ -1194,18 +1205,27 @@ mod tests {
                 })
                 .collect()
         };
-        let notice = ("model stuck".to_owned(), "frame-quiet".to_owned());
+        let stuck_on = || {
+            vec![
+                "lab · gpt stuck · 3".to_owned(),
+                "home · gemini stuck · 1".to_owned(),
+            ]
+        };
+        let notice = (stuck_on()[0].clone(), "frame-quiet".to_owned());
+        let other = (stuck_on()[1].clone(), "frame-quiet".to_owned());
         assert!(!said(&mut doc).contains(&notice), "every model answers");
-        doc.vdom.in_runtime(|| stuck.set(true));
+        doc.vdom.in_runtime(|| stuck.set(stuck_on()));
         let with = said(&mut doc);
         assert_eq!(
-            with.iter().filter(|said| **said == notice).count(),
-            1,
-            "{with:?}"
+            with.iter()
+                .filter(|said| **said == notice || **said == other)
+                .count(),
+            2,
+            "one quiet notice for each host and provider: {with:?}"
         );
-        doc.vdom.in_runtime(|| stuck.set(false));
+        doc.vdom.in_runtime(|| stuck.set(Vec::new()));
         assert!(!said(&mut doc).contains(&notice), "it answers again");
-        doc.vdom.in_runtime(|| stuck.set(true));
+        doc.vdom.in_runtime(|| stuck.set(stuck_on()));
         doc.vdom
             .in_scope(ScopeId::APP, || frame.echo("done: Flaky clock"));
         let echoed = said(&mut doc);
@@ -1778,6 +1798,51 @@ mod tests {
         // Nothing waits: a key goes straight to the screen.
         dom.in_runtime(|| assert!(frame.take(&press(letter("d")))));
         assert_eq!(taken().last(), Some(&("d".to_owned(), normal)));
+    }
+
+    /// In `MOCK` the window's `NOR` keys are the mock's: `tab` opens no
+    /// desk, `q` closes nothing, `:` and `space` open no prompt, and the
+    /// word reads `MOCK`; one `escape` goes straight to `NOR`.
+    #[test]
+    fn a_mock_keeps_the_keys_until_one_escape_gives_nor() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let busy = Address::new("blank", "busy");
+        dom.in_runtime(|| frame.open(busy.clone()));
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        // The pairing prompt a first start opens goes.
+        dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        let taken = || TAKEN.with(|taken| taken.borrow().clone());
+        let mock = crate::Mode::Mock;
+        dom.in_runtime(|| {
+            let mut mode = frame.here_of(&busy).expect("the place is kept").mode;
+            mode.set(mock);
+            assert_eq!((frame.mode(), frame.mode_word()), (mock, "MOCK"));
+            assert_eq!(
+                crate::view::mode_class(frame.mode()),
+                "frame-mode frame-mock"
+            );
+            frame.take(&press(Key::Named(NamedKey::Tab)));
+            frame.take(&chord(Key::Named(NamedKey::Tab), Modifiers::SHIFT));
+            for letter in ["q", ":", " ", "j"] {
+                frame.take(&press(Key::Character(letter.into())));
+            }
+            assert_eq!(frame.here(), Some(busy.clone()), "no desk, nothing closed");
+            assert!(!frame.is_asking(), "no prompt");
+            assert_eq!(frame.mode(), mock);
+            frame.take(&press(Key::Named(NamedKey::Escape)));
+            assert_eq!(
+                (frame.mode(), frame.mode_word()),
+                (crate::Mode::Normal, "NOR")
+            );
+        });
+        let letters: Vec<_> = ["q", ":", " ", "j"]
+            .into_iter()
+            .map(|letter| (letter.to_owned(), mock))
+            .collect();
+        assert_eq!(taken(), letters);
     }
 
     /// The key after an editor asked for it whole is the screen's, or the

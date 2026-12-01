@@ -1,13 +1,13 @@
 ---
 name: git-subtree
-description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/brush, vendor/parley, vendor/taffy, vendor/vello, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
+description: Use when inspecting, updating, adding, or editing an upstream project vendored into rho as a squashed git subtree (vendor/parley, vendor/taffy, vendor/vello, vendor/moq, vendor/libvpx-rs, vendor/iroh, vendor/noq, crates/senax-encoder).
 ---
 
 # Git subtrees
 
 Rho vendors selected upstream projects as squashed git subtrees. Their
 source is in the tree and is first-class code: edit it directly when the
-behavior belongs there (shell behavior belongs in `vendor/brush`, not
+behavior belongs there (text layout belongs in `vendor/parley`, not
 in a Rho-side adapter), keep Rho-specific changes focused so they carry
 across an upstream update, and avoid unrelated cleanup inside a subtree.
 
@@ -17,7 +17,6 @@ across an upstream update, and avoid unrelated cleanup inside a subtree.
 | `vendor/parley` | https://github.com/linebender/parley.git | main |
 | `vendor/taffy` | https://github.com/DioxusLabs/taffy.git | main |
 | `vendor/vello` | https://github.com/linebender/vello.git | main |
-| `vendor/brush` | https://github.com/reubeno/brush.git | main |
 | `vendor/iroh` | https://github.com/n0-computer/iroh.git | main |
 | `vendor/noq` | https://github.com/n0-computer/noq.git | main |
 | `crates/senax-encoder` | https://github.com/yossyX/senax-encoder.git | main |

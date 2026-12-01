@@ -891,7 +891,7 @@ mod tests {
             },
         );
         doc.initial_build();
-        let mut frame = |doc: &mut DioxusDocument| {
+        let frame = |doc: &mut DioxusDocument| {
             doc.poll(None);
             doc.resolve_and_settle(0.0, None);
             doc.inner().query_selector_all(".item").unwrap().len()

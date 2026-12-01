@@ -65,8 +65,6 @@ const GPUI_COMMANDS: &[&str] = &[
     "list hosts",
     "open terminal",
     "new terminal",
-    "open shell",
-    "close shell",
     "open desktop",
     "draw on desktop",
     "back to live",
@@ -255,7 +253,6 @@ fn everyday_words_find_what_they_mean() {
     for (word, command) in [
         ("term", "open terminal"),
         ("terminal", "open terminal"),
-        ("shell", "open shell"),
         ("usage", "open usage"),
         ("quota", "open usage"),
         ("undo", "undo"),

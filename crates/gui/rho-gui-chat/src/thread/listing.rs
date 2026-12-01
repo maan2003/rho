@@ -1,7 +1,7 @@
-//! The thread's regions as the reader reaches them: only the messages
-//! near the view are in the page, in a [`ListWindow`] whose items are the
-//! messages, each with the lines under it; the reader reaches the rest
-//! through the model ([`Listed`]).
+//! The thread's messages as the reader reaches them, each a region: only
+//! those near the view are in the page, in a [`ListWindow`] whose items
+//! are the messages, each with the lines under it; the reader reaches the
+//! rest through the model ([`Listed`]).
 //!
 //! The regions are kept as the thread changes: a message that came, or
 //! one whose `Rc` changed, is made again, and the rest are left as they
@@ -19,7 +19,7 @@ use rho_gui_reading::Listed;
 use rho_notes::note::NoteId;
 
 use super::flashes::{self, Earlier};
-use super::{Reply, reply_region, tangent_line, tangent_region};
+use super::{Reply, tangent_line};
 use crate::view::{Messages, Shown, Standing, text_rows};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
@@ -36,22 +36,16 @@ const RUN: usize = 64;
 /// Every private reply, by the message it is written under.
 pub(super) type Replies = Rc<HashMap<ThreadId, Vec<Reply>>>;
 
-/// Every region of a thread, kept as its messages change. Its messages
-/// are kept oldest first, the window's numbering; the reader reads the
-/// regions top to bottom, each message newest first, then the lines
-/// under it.
+/// Every message of a thread, kept as they change. They are kept oldest
+/// first, the window's numbering; the reader reads them top to bottom,
+/// newest first.
 #[derive(Default)]
 pub(super) struct Regions {
     /// The messages they are made of, oldest first.
     shown: Messages,
     /// The stamp of each message's words ([`Listed::stamp`]).
     stamps: Vec<u64>,
-    /// The lines under each message.
-    lines: Vec<Vec<Line>>,
-    /// How many regions the messages before each hold, and all of them
-    /// last.
-    before: Vec<usize>,
-    /// The message each region is or is under, by the region's key.
+    /// Each message by its key.
     index: HashMap<String, usize>,
     /// The window's items: each message, with how tall it is thought to be
     /// with the lines under it.
@@ -61,15 +55,8 @@ pub(super) struct Regions {
     /// `Rc`, which the window passes over.
     runs: Vec<Rc<[Item]>>,
     /// The replies they were made with, and the one being written, which
-    /// is the editor's, not a region.
+    /// is the editor's.
     replied: Option<(Replies, Option<NoteId>)>,
-}
-
-/// A line under a message, said whole.
-#[derive(Debug, PartialEq, Hash)]
-struct Line {
-    key: String,
-    words: String,
 }
 
 impl Regions {
@@ -99,21 +86,11 @@ impl Regions {
             self.shown = shown.clone();
             return;
         }
-        // What is made again leaves the index first: a line can move from
-        // one message made again to another.
-        for (message, lines) in self
-            .shown
-            .iter()
-            .skip(start)
-            .zip(&self.lines[start..kept - end])
-        {
+        for message in self.shown.iter().skip(start).take(kept - end - start) {
             self.index.remove(&message.key);
-            for line in lines {
-                self.index.remove(&line.key);
-            }
         }
         let now: Vec<&Rc<Shown>> = shown.iter().skip(start).take(len - start - end).collect();
-        let made: Vec<(Vec<Line>, Item)> = now
+        let items: Vec<Item> = now
             .iter()
             .map(|message| {
                 let replies = super::replies_of(replies, message)
@@ -122,12 +99,10 @@ impl Regions {
                 made(message, replies)
             })
             .collect();
-        let (lines, items): (Vec<_>, Vec<_>) = made.into_iter().unzip();
         self.stamps.splice(
             start..kept - end,
             now.iter().map(|message| message_stamp(message)),
         );
-        self.lines.splice(start..kept - end, lines);
         self.items.splice(start..kept - end, items);
         self.shown = shown.clone();
         // Those made again join the index, and those after them move by as
@@ -138,18 +113,6 @@ impl Regions {
         };
         for (at, message) in self.shown.iter().enumerate().take(upto).skip(start) {
             self.index.insert(message.key.clone(), at);
-            for line in &self.lines[at] {
-                self.index.insert(line.key.clone(), at);
-            }
-        }
-        self.before.truncate(start + 1);
-        if self.before.is_empty() {
-            self.before.push(0);
-        }
-        let mut before = self.before[start];
-        for lines in &self.lines[start..] {
-            before += 1 + lines.len();
-            self.before.push(before);
         }
         self.runs.truncate(start / RUN);
         while let Some(run) = self
@@ -172,58 +135,33 @@ impl Regions {
         self.shown.get(item).expect("every item is a message")
     }
 
-    /// How many regions there are.
+    /// How many regions there are: a message each.
     fn len(&self) -> usize {
-        self.before.last().copied().unwrap_or_default()
+        self.shown.len()
     }
 
-    /// The message the region `index` is or is under, top to bottom, and
-    /// which of its regions it is: 0 for its own, then its lines.
-    fn locate(&self, index: usize) -> (usize, usize) {
-        let from_end = self.len() - index;
-        let item = self.before[1..].partition_point(|before| *before < from_end);
-        (item, index - (self.len() - self.before[item + 1]))
+    /// The item of the region `index`, top to bottom: the newest message
+    /// is the first region and the last item.
+    fn item(&self, index: usize) -> usize {
+        self.len() - 1 - index
     }
 
     fn key(&self, index: usize) -> String {
-        match self.locate(index) {
-            (item, 0) => self.message(item).key.clone(),
-            (item, line) => self.lines[item][line - 1].key.clone(),
-        }
+        self.message(self.item(index)).key.clone()
     }
 
     fn index(&self, key: &str) -> Option<usize> {
-        let item = *self.index.get(key)?;
-        let line = match self.message(item).key == key {
-            true => 0,
-            false => 1 + self.lines[item].iter().position(|line| line.key == key)?,
-        };
-        Some(self.len() - self.before[item + 1] + line)
+        Some(self.len() - 1 - *self.index.get(key)?)
     }
 
+    /// A message's words as it was written, its Markdown: what a search
+    /// reads and `y` copies.
     fn text(&self, index: usize) -> String {
-        match self.locate(index) {
-            (item, 0) => {
-                let message = self.message(item);
-                match &message.voice {
-                    Some(voice) => format!("{voice}\n{}", message.text),
-                    None => message.text.clone(),
-                }
-            }
-            (item, line) => self.lines[item][line - 1].words.clone(),
-        }
+        self.message(self.item(index)).text.clone()
     }
 
     fn stamp(&self, index: usize) -> u64 {
-        match self.locate(index) {
-            (item, 0) => self.stamps[item],
-            // A line's words are short: they are their own stamp.
-            (item, line) => {
-                let mut stamp = DefaultHasher::new();
-                self.lines[item][line - 1].words.hash(&mut stamp);
-                stamp.finish()
-            }
-        }
+        self.stamps[self.item(index)]
     }
 }
 
@@ -275,47 +213,37 @@ fn message_stamp(message: &Shown) -> u64 {
     stamp.finish()
 }
 
-/// The lines under `message`, with `replies` under it, and its item.
-fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> (Vec<Line>, Item) {
+/// `message`'s item, with the lines under it, `replies` among them.
+fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> Item {
     let mut lines = Vec::new();
     let mut height = message_height(message);
     if let Some(flashes::Flash {
-        agent,
         earlier: Some(earlier),
+        ..
     }) = message.flash
     {
-        lines.push(Line {
-            key: flashes::earlier_region(agent),
-            words: earlier_line(earlier),
-        });
+        lines.push(earlier_line(earlier));
         height += 2.0 * ROW;
     }
     for reply in replies {
         height += (2 + text_rows(&reply.body)) as f64 * ROW;
-        lines.push(Line {
-            key: reply_region(reply.note),
-            words: format!("{}\n{}", reply.head(), reply.body),
-        });
+        lines.push(format!("{}\n{}", reply.head(), reply.body));
     }
     if let Some(tangent) = &message.tangent {
-        lines.push(Line {
-            key: tangent_region(&message.key),
-            words: tangent_line(tangent),
-        });
+        lines.push(tangent_line(tangent));
         height += 2.0 * ROW;
     }
-    let item = Item {
+    Item {
         key: message.key.as_str().into(),
         estimate: height,
         stamp: drawn_stamp(message, &lines),
-    };
-    (lines, item)
+    }
 }
 
 /// The stamp of what a message's row draws: its words, the name line
 /// above them, how it stands, and the lines under it; the window draws
 /// the row again when it changes.
-fn drawn_stamp(message: &Shown, lines: &[Line]) -> u64 {
+fn drawn_stamp(message: &Shown, lines: &[String]) -> u64 {
     let mut stamp = DefaultHasher::new();
     (
         &message.key,
@@ -391,7 +319,7 @@ impl Listed for Listing {
     }
 
     fn mount(&self, index: usize) -> Option<f64> {
-        let (item, _) = self.regions().locate(index);
+        let item = self.regions().item(index);
         self.window.around(item)
     }
 }
@@ -446,11 +374,10 @@ mod tests {
         regions
     }
 
-    /// Each region top to bottom, with the message it is or is under,
-    /// oldest first.
+    /// Each region top to bottom, with its message's place, oldest first.
     fn read(regions: &Regions) -> Vec<(String, usize)> {
         (0..regions.len())
-            .map(|at| (regions.key(at), regions.locate(at).0))
+            .map(|at| (regions.key(at), regions.item(at)))
             .collect()
     }
 
@@ -480,14 +407,17 @@ mod tests {
         assert_ne!(message_stamp(&c), message_stamp(&edited));
     }
 
-    /// Three messages, oldest first: the regions go newest first, each
-    /// message before the lines under it, and every line is its message's
-    /// item, which a key reaching it mounts.
+    /// Three messages, oldest first: the regions go newest first, a
+    /// message each, and what is under a message, its fold line, a tangent
+    /// line or a private reply, is no region of its own: the focus steps
+    /// from message to message. A region's text is the message's words as
+    /// written, not the name line above them.
     #[test]
-    fn the_regions_read_top_to_bottom_each_line_with_its_message() {
+    fn the_regions_are_the_messages_top_to_bottom() {
         let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
         let note = NoteId(uuid::Uuid::from_u128(7));
         let mut middle = message("b", "two");
+        middle.voice = Some("eng-pip".to_owned());
         middle.flash = Some(flashes::Flash {
             agent,
             earlier: Some(Earlier {
@@ -515,23 +445,8 @@ mod tests {
         )]));
         let shown = [a, middle, message("c", "three")].map(Rc::new);
         let regions = followed(&shown, &replies);
-        let (earlier, tangent, reply) = (
-            flashes::earlier_region(agent),
-            tangent_region("b"),
-            reply_region(note),
-        );
         let key = |key: &str, item| (key.to_owned(), item);
-        assert_eq!(
-            read(&regions),
-            [
-                key("c", 2),
-                key("b", 1),
-                key(&earlier, 1),
-                key(&tangent, 1),
-                key("a", 0),
-                key(&reply, 0),
-            ]
-        );
+        assert_eq!(read(&regions), [key("c", 2), key("b", 1), key("a", 0)]);
         let keys: Vec<_> = regions
             .items()
             .iter()
@@ -539,16 +454,14 @@ mod tests {
             .map(|item| item.key.to_string())
             .collect();
         assert_eq!(keys, ["a", "b", "c"]);
-        assert_eq!(regions.index(&tangent), Some(3));
-        assert_eq!(regions.index("a"), Some(4));
-        assert_eq!(regions.text(5), "🔒 you · now\nmine");
-        assert_eq!(regions.text(2), "+2 earlier");
-        assert_eq!(regions.text(0), "three");
-        // The reply being written is the editor's, not a region.
-        let mut written = Regions::default();
-        written.follow(&runs(&Messages::default(), &shown), &replies, Some(note));
-        assert_eq!(written.index(&reply), None);
-        assert_eq!(written.len(), 5);
+        assert_eq!(regions.index("a"), Some(2));
+        assert_eq!(regions.index("c"), Some(0));
+        assert_eq!(regions.text(1), "two");
+        assert_eq!(regions.text(2), "one");
+        // The reply under `a` is in its item's height, not a region.
+        let unreplied = followed(&shown, &Replies::default());
+        let height = |regions: &Regions| regions.items()[0][0].estimate;
+        assert_eq!(height(&regions) - height(&unreplied), 3.0 * ROW);
     }
 
     /// Regions kept as the thread changes read as regions made afresh:
@@ -629,7 +542,7 @@ mod tests {
     fn a_messages_item_is_stamped_with_what_its_row_draws() {
         let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
         let stamp = |message: Shown, replies: Vec<Reply>| {
-            made(&Rc::new(message), replies.into_iter()).1.stamp
+            made(&Rc::new(message), replies.into_iter()).stamp
         };
         let base = || {
             let mut flash = message("a", "one");

@@ -33,7 +33,6 @@ rho-inference.workspace = true
 rho-ledger.workspace = true
 rho-rpc = { workspace = true, features = ["native-client"] }
 rho-rtc.workspace = true
-rho-shell-view.workspace = true
 rho-terminal.workspace = true
 rho-visualizations.workspace = true
 serde.workspace = true

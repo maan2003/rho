@@ -10,8 +10,8 @@ use rho_agent::host::pool::{ProjectIdea, ProjectIdeaResult};
 use rho_agent::store::{Appended, MailRead as _, ProjectRead as _};
 use rho_agent_types::ChatSeq;
 use rho_chat::protocol::{
-    ChangeProject, ClientFrame, CreateProject, Name, Open, Post, PostIdea, PostIdeaReply, Project,
-    Request, ResolveProject, RetryIdea, ServerFrame,
+    ChangeProject, ClientFrame, CreateProject, MockEvent, Name, Open, Post, PostIdea,
+    PostIdeaReply, Project, Request, ResolveProject, RetryIdea, ServerFrame,
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, write_frame};
@@ -336,6 +336,12 @@ where
         Request::Name(call) => {
             respond(writer, call, |Name { thread, name }| async move {
                 services.pool.name_user(thread, name).await
+            })
+            .await
+        }
+        Request::MockEvent(call) => {
+            respond(writer, call, |event: MockEvent| async move {
+                services.pool.mock_event(event).await
             })
             .await
         }

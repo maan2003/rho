@@ -258,6 +258,8 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                             }
                             Keyed::Handled
                         }
+                        // Only a thread's mock types in `MOCK`.
+                        Mode::Mock => Keyed::Passed,
                         Mode::Normal => {
                             let plain = !event.modifiers().ctrl() && !event.modifiers().alt();
                             let ctrl = event.modifiers().ctrl() && !event.modifiers().alt();

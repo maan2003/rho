@@ -8,7 +8,8 @@ use blitz_traits::events::{
 use blitz_traits::shell::{ColorScheme, Viewport};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use rho_gui_content::island::{
-    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TargetAction, TargetRect, spawn_island,
+    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TALK_BURST, TargetAction, TargetRect,
+    spawn_island,
 };
 use rho_gui_content::{HtmlBlock, IslandLook};
 
@@ -109,10 +110,13 @@ fn a_timer_that_spins_later_drops_the_island_too() {
     assert!(update.is_some(), "not stopped after {elapsed:?}");
 }
 
+/// The next frame; what the island said meanwhile is passed over.
 fn next_frame(updates: &mut UnboundedReceiver<IslandUpdate>) -> IslandFrame {
-    match window_until(updates, Duration::from_secs(10), |_| true).0 {
+    let not_said = |update: &IslandUpdate| !matches!(update, IslandUpdate::Said(_));
+    match window_until(updates, Duration::from_secs(10), not_said).0 {
         Some(IslandUpdate::Frame(frame)) => frame,
         Some(IslandUpdate::Stopped(reason)) => panic!("{reason}"),
+        Some(IslandUpdate::Said(_)) => unreachable!("passed over"),
         None => panic!("no frame"),
     }
 }
@@ -365,4 +369,105 @@ fn tab_in_a_field_moves_the_focus_to_the_next_control() {
     let tabbed = next_frame(&mut updates);
     assert_eq!(tabbed.focused, Some(TargetAction::Click));
     assert!(!tabbed.pressed, "a tab is no press");
+}
+
+/// Everything the island said until its next frame, in order, and that
+/// frame.
+fn said_until_frame(updates: &mut UnboundedReceiver<IslandUpdate>) -> (Vec<String>, IslandFrame) {
+    let mut said = Vec::new();
+    let (frame, _, _) = window_until(updates, Duration::from_secs(10), |update| match update {
+        IslandUpdate::Said(payload) => {
+            said.push(payload.as_str().to_owned());
+            false
+        }
+        _ => true,
+    });
+    match frame {
+        Some(IslandUpdate::Frame(frame)) => (said, frame),
+        _ => panic!("no frame after {said:?}"),
+    }
+}
+
+/// A click and a timer talk back alike, as JSON; a script that sends in a
+/// loop gets its burst through and no more.
+#[test]
+fn an_island_talks_back_from_a_click_and_a_timer_alike_within_its_burst() {
+    let (control, mut updates) = start(
+        r#"<button id="b">pick</button>
+        <script>
+          for (let i = 0; i < 100; i++) rho.send({ flood: i });
+          document.getElementById("b").addEventListener("click", () => rho.send({ pick: "b" }));
+          setTimeout(() => rho.send("tick"), 600);
+        </script>"#,
+    );
+    let (first, _) = said_until_frame(&mut updates);
+    assert_eq!(first.len(), TALK_BURST as usize, "{first:?}");
+    assert_eq!(first[0], r#"{"flood":0}"#);
+    assert_eq!(
+        first[TALK_BURST as usize - 1],
+        format!(r#"{{"flood":{}}}"#, TALK_BURST - 1)
+    );
+    // The bucket refills meanwhile: the timer's word and the click's get
+    // through, each on the frame of its own job.
+    let (timed, frame) = said_until_frame(&mut updates);
+    assert_eq!(timed, [r#""tick""#]);
+    control.activate(frame.generation, 0);
+    let (clicked, _) = said_until_frame(&mut updates);
+    assert_eq!(clicked, [r#"{"pick":"b"}"#]);
+}
+
+/// Letting go of an island ends its worker at once, script engine and
+/// all, even with a timer still due: nothing more comes, and the channel
+/// closes as the worker and its watchdog end.
+#[test]
+fn an_island_let_go_of_ends_its_worker_and_its_timers() {
+    let (control, mut updates) =
+        start(r#"<p>live</p><script>setInterval(() => rho.send("beat"), 20);</script>"#);
+    let _ = next_frame(&mut updates);
+    let (beats, _) = said_until_frame(&mut updates);
+    assert_eq!(beats, [r#""beat""#], "it runs while held");
+    drop(control);
+    let (end, elapsed, _) = window_until(&mut updates, Duration::from_secs(2), |_| false);
+    assert!(end.is_none());
+    assert!(
+        matches!(updates.try_recv(), Err(TryRecvError::Closed)),
+        "the worker is gone after {elapsed:?}"
+    );
+}
+
+/// `tab` past an island's last control comes back to its first, and
+/// `shift-tab` from the first to the last: focus never leaves the island.
+#[test]
+fn tab_cycles_inside_the_island() {
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
+    let tab = |modifiers| {
+        UiEvent::KeyDown(BlitzKeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            code: Code::Tab,
+            modifiers,
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: None,
+        })
+    };
+    let (control, mut updates) = start(FORM);
+    let first = next_frame(&mut updates);
+    // The field, then the button, the island's last control.
+    click(&control, first.targets[1].rect);
+    assert_eq!(next_frame(&mut updates).focused, Some(TargetAction::Click));
+    control.event(tab(Modifiers::empty()));
+    assert_eq!(
+        next_frame(&mut updates).focused,
+        Some(TargetAction::Focus),
+        "back to the field"
+    );
+    control.event(tab(Modifiers::SHIFT));
+    assert_eq!(
+        next_frame(&mut updates).focused,
+        Some(TargetAction::Click),
+        "back to the button"
+    );
 }

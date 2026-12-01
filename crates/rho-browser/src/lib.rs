@@ -31,10 +31,26 @@ pub use runtime::{CannotDraw, NoBrowser};
 pub use store::{PageId, PageRecord};
 use url::Url;
 
+use crate::bookmarks::BookmarkId;
+
 /// What a page is called while the browser has it open: its title, or the
 /// host it is on.
 pub fn live_page_name(id: PageId) -> Option<String> {
-    let metadata = native_host::page_metadata(id)?;
+    page_name(&native_host::page_metadata(id)?)
+}
+
+/// What a tab the browser said this of is called: its title, or the host
+/// it is on.
+fn page_name(metadata: &PageMetadata) -> Option<String> {
+    page_title(metadata).or_else(|| {
+        url::Url::parse(&metadata.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+    })
+}
+
+/// The title the site gave its tab, on one line, when it gave one.
+fn page_title(metadata: &PageMetadata) -> Option<String> {
     let title = metadata
         .title
         .split_whitespace()
@@ -44,12 +60,7 @@ pub fn live_page_name(id: PageId) -> Option<String> {
         .filter(|character| !character.is_control())
         .take(80)
         .collect::<String>();
-    if !title.is_empty() {
-        return Some(title);
-    }
-    url::Url::parse(&metadata.url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
+    (!title.is_empty()).then_some(title)
 }
 
 /// Every tab the browser has open.
@@ -81,6 +92,43 @@ pub fn recent_pages() -> Vec<(PageId, PageMetadata)> {
     let mut pages = live_pages();
     pages.sort_by_key(|(page, metadata)| (std::cmp::Reverse(metadata.last_accessed_ms), *page));
     pages
+}
+
+/// The tab `bookmark` opened, while it lives, among `pages` (most recent
+/// first): wherever the reader went in it since, it is the bookmark's
+/// (`browser.a bookmark reuses the tab it opened`). A tab opened at the
+/// same address by other means is not.
+pub fn bookmark_page(pages: &[(PageId, PageMetadata)], bookmark: BookmarkId) -> Option<PageId> {
+    pages
+        .iter()
+        .find(|(_, metadata)| metadata.bookmark == Some(bookmark))
+        .map(|(page, _)| *page)
+}
+
+/// What `open page` opens for the words typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The open page called exactly that.
+    Page(PageId),
+    /// A fresh tab at that address, whatever tab is already there.
+    Fresh(Url),
+    /// Neither: the words are no web address.
+    Nothing,
+}
+
+/// What `open page` opens for `typed` among `pages` (most recent first):
+/// the open page the site titled so, else a fresh tab at the address
+/// typed. An untitled page goes by its host, which is an address, so it is
+/// never reached by name: an address always opens a fresh tab
+/// (`browser.a bookmark reuses the tab it opened`).
+pub fn typed_page(typed: &str, pages: &[(PageId, PageMetadata)]) -> Typed {
+    if let Some((page, _)) = pages
+        .iter()
+        .find(|(_, metadata)| page_title(metadata).as_deref() == Some(typed))
+    {
+        return Typed::Page(*page);
+    }
+    typed_url(typed).map_or(Typed::Nothing, Typed::Fresh)
 }
 
 /// What the user typed at `page:` as a web address. With no scheme named,
@@ -255,5 +303,87 @@ mod page_name_tests {
             .filter(|page| ids.contains(page))
             .collect();
         assert_eq!(order, vec![ids[1], ids[2], ids[0]]);
+    }
+}
+
+#[cfg(test)]
+mod bookmark_tests {
+    use super::*;
+
+    fn tab(
+        n: u128,
+        url: &str,
+        title: &str,
+        bookmark: Option<BookmarkId>,
+    ) -> (PageId, PageMetadata) {
+        (
+            PageId(uuid::Uuid::from_u128(n)),
+            PageMetadata {
+                title: title.to_owned(),
+                url: url.to_owned(),
+                opened_from: None,
+                bookmark,
+                last_accessed_ms: 0,
+            },
+        )
+    }
+
+    fn slack() -> (Url, BookmarkId) {
+        let url = Url::parse("https://app.slack.com/client/T1").unwrap();
+        let id = BookmarkId::of(&url);
+        (url, id)
+    }
+
+    /// The reader went from the channel the bookmark opened to another:
+    /// the bookmark still brings that tab back, not one at its address.
+    #[test]
+    fn a_bookmark_reuses_its_tab_after_the_reader_moved_on() {
+        let (url, id) = slack();
+        let pages = [
+            // Another tab at the bookmark's very address, opened by hand,
+            // and more recent: still not the bookmark's.
+            tab(1, url.as_str(), "Slack | general", None),
+            tab(
+                2,
+                "https://app.slack.com/client/T1/C9",
+                "Slack | random",
+                Some(id),
+            ),
+        ];
+        assert_eq!(bookmark_page(&pages, id), Some(pages[1].0));
+        // Another bookmark's tab is not this one's.
+        let other = BookmarkId::of(&Url::parse("https://example.com/").unwrap());
+        assert_eq!(bookmark_page(&pages, other), None);
+    }
+
+    /// The tab the bookmark opened closed: nothing is the bookmark's, so
+    /// opening it makes a fresh tab, even with another at its address.
+    #[test]
+    fn a_bookmark_whose_tab_died_opens_a_fresh_one() {
+        let (url, id) = slack();
+        let pages = [tab(1, url.as_str(), "Slack | general", None)];
+        assert_eq!(bookmark_page(&pages, id), None);
+        assert_eq!(bookmark_page(&[], id), None);
+    }
+
+    /// `open page <url>` opens a second tab at an address a bookmark's tab
+    /// already shows; only a page's name reaches an open page.
+    #[test]
+    fn open_page_at_an_address_always_opens_a_fresh_tab() {
+        let (url, id) = slack();
+        let pages = [tab(7, url.as_str(), "Slack | general", Some(id))];
+        assert_eq!(typed_page(url.as_str(), &pages), Typed::Fresh(url.clone()));
+        assert_eq!(
+            typed_page("Slack | general", &pages),
+            Typed::Page(pages[0].0)
+        );
+        // An untitled page is listed by its host, but its host typed is
+        // an address, and opens fresh.
+        let untitled = [tab(8, "https://docs.rs/tokio", "", None)];
+        assert_eq!(
+            typed_page("docs.rs", &untitled),
+            Typed::Fresh(Url::parse("https://docs.rs/").unwrap())
+        );
+        assert_eq!(typed_page("file:///etc/passwd", &pages), Typed::Nothing);
     }
 }

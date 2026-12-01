@@ -38,6 +38,7 @@ use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{
     ChatSeq, EndpointId, MessageId, ProjectConfig, ProjectMode, Revision, ThreadWork,
 };
+use rho_chat::cards::ModelCause;
 use rho_chat::fold::HostChat;
 use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, idea_title};
 use rho_chat::names::ProjectNames;
@@ -99,7 +100,7 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
     let mailbox = Signal::new(mailbox);
     frame.publish(mailbox);
     frame.publish(rho_gui_frame::ModelStuck(Memo::new(move || {
-        mailbox.read().model_stuck()
+        mailbox.read().stuck()
     })));
     let wanted = idea::Wanted(Signal::new(None));
     frame.publish(wanted);
@@ -190,7 +191,6 @@ pub static SPELLINGS: &[&Spelling] = &[
     &thread::commands::WRITE_REPLY_AGAIN,
     &thread::commands::SEND_MESSAGE,
     &thread::commands::FORK_THREAD,
-    &thread::commands::OPEN_UNDER_CURSOR,
     &projects::NEW_PROJECT,
     &projects::RENAME_PROJECT,
     &projects::RETIRE_PROJECT,
@@ -201,11 +201,17 @@ pub static SPELLINGS: &[&Spelling] = &[
 
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
-        &[THREADS, ThreadId::KIND, idea::KIND, PendingIdeaId::KIND]
+        &[
+            THREADS,
+            ModelCause::KIND,
+            ThreadId::KIND,
+            idea::KIND,
+            PendingIdeaId::KIND,
+        ]
     }
 
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
-        if address.kind() == THREADS {
+        if address.kind() == THREADS || ModelCause::from_address(address).is_some() {
             return Some(list::Threads);
         }
         if *address == idea::address() {
@@ -229,6 +235,9 @@ impl System for Chat {
         if address.kind() == THREADS {
             return Some("threads".to_owned());
         }
+        if let Some(cause) = ModelCause::from_address(address) {
+            return Some(cause.title());
+        }
         if *address == idea::address() {
             return Some("idea".to_owned());
         }
@@ -237,6 +246,12 @@ impl System for Chat {
         }
         let id = ThreadId::from_address(address)?;
         self.mailbox.read().chat(id.host)?.name(id.message)
+    }
+
+    /// A thread's draft, as the mailbox keeps it for the editor.
+    fn draft(&self, address: &Address) -> Option<String> {
+        let id = ThreadId::from_address(address)?;
+        Some(self.mailbox.peek().draft(id).to_owned())
     }
 
     fn streams(
@@ -1022,12 +1037,17 @@ mod tests {
             status(&chat).status.as_deref(),
             Some("Rerunning the clock test.")
         );
-        chat.set_work(vec![(id(3), ThreadWork::Stuck)]);
+        let stuck = ThreadWork::Stuck {
+            provider: "gpt".into(),
+            trouble: rho_agent_types::ModelTrouble::Unreachable,
+            since: UnixMs(1),
+        };
+        chat.set_work(vec![(id(3), stuck.clone())]);
         assert_eq!(
             status(&chat),
             FoundThread {
                 status: Some("stuck".into()),
-                work: Some(ThreadWork::Stuck),
+                work: Some(stuck),
             }
         );
         let empty = ThreadWork::AllowanceEmpty {

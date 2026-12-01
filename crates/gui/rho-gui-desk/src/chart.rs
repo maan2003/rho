@@ -4,10 +4,18 @@
 //! is under them, with its values at the left and the days below.
 //!
 //! The chart asks every attached host for what it draws when it opens
-//! and when it switches to another picture or window, a host that is away
-//! saying so on the echo line, and asks a host again when it comes back;
-//! each answer lands as it comes (`rho_agents_client::charts`).
+//! and when it switches to another picture or window, and asks a host
+//! again when it comes back; each answer lands as it comes
+//! (`rho_agents_client::charts`). A host that answers with an error is a
+//! quiet row of its own, `lab · no answer: …`, until it answers
+//! (`usage.rule a host that cannot answer is named`).
+//!
+//! On the rate limit chart, `enter` or `f` on an account's row switches
+//! Claude to it, on every host whose agents wait on an empty allowance.
+//! While an empty allowance is a card, the chart is about it
+//! ([`CardHere::Notice`]): a pull passes over it and `space s` snoozes it.
 
+use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
@@ -24,7 +32,10 @@ use rho_agents_client::quota::{HostNames, Quotas};
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::usage::{DayMark, MODEL_BANDS, SeriesColor, dollars};
 use rho_dealer::Addressed as _;
-use rho_gui_frame::{Behaviour, CardHere, Keyed, Mode, ScreenProps, use_screen};
+use rho_gui_frame::search::{ItemTexts, use_item_search};
+use rho_gui_frame::{
+    Behaviour, CardHere, Keyed, Mode, SWITCH_CLAUDE_ACCOUNT, ScreenProps, use_screen,
+};
 
 use crate::plot::{Mark, Picture};
 use crate::system::Desk;
@@ -42,6 +53,19 @@ const WIDTH: f32 = 960.0;
 #[derive(Default)]
 pub(crate) struct Answers {
     usage: Usage,
+    /// Each host that answered a chart with an error, and the error, until
+    /// it answers that chart.
+    failed: HashMap<(HostId, UsageChart), String>,
+}
+
+impl Answers {
+    /// Notes how `host` answered `chart`.
+    fn answered(&mut self, host: HostId, chart: UsageChart, error: Option<String>) {
+        match error {
+            Some(error) => self.failed.insert((host, chart), error),
+            None => self.failed.remove(&(host, chart)),
+        };
+    }
 }
 
 /// The window's allowances, as the agents system publishes them.
@@ -62,22 +86,28 @@ impl HostNames for Named {
 
 /// Asks every host in `hosts` for what `chart` draws.
 fn ask(desk: Desk, chart: UsageChart, hosts: &[(HostId, String)]) {
-    for (host, name) in hosts.iter().cloned() {
+    for (host, _) in hosts.iter().cloned() {
         let Some(link) = desk.frame.link(host) else {
             continue;
         };
         let link = AgentsLink::new(link);
         let runtime = desk.frame.runtime();
         let mut answers = desk.answers;
-        let frame = desk.frame;
         match chart.request(now_ms()) {
             Request::QuotaHistory => {
                 let reply = runtime.spawn(link.call(QuotaHistory));
                 let mut quotas = quotas(desk);
                 spawn(async move {
                     match reply.await {
-                        Ok(Ok(series)) => quotas.write().set_history(host, series),
-                        Ok(Err(error)) => frame.echo(format!("{name}: {error:#}")),
+                        Ok(Ok(series)) => {
+                            quotas.write().set_history(host, series);
+                            answers.write().answered(host, chart, None);
+                        }
+                        Ok(Err(error)) => {
+                            answers
+                                .write()
+                                .answered(host, chart, Some(format!("{error:#}")));
+                        }
                         Err(_) => {}
                     }
                 });
@@ -86,8 +116,16 @@ fn ask(desk: Desk, chart: UsageChart, hosts: &[(HostId, String)]) {
                 let reply = runtime.spawn(link.call(GlobalUsage { since_ms }));
                 spawn(async move {
                     match reply.await {
-                        Ok(Ok(series)) => answers.write().usage.record_spend(chart, host, series),
-                        Ok(Err(error)) => frame.echo(format!("{name}: {error:#}")),
+                        Ok(Ok(series)) => {
+                            let mut answers = answers.write();
+                            answers.usage.record_spend(chart, host, series);
+                            answers.answered(host, chart, None);
+                        }
+                        Ok(Err(error)) => {
+                            answers
+                                .write()
+                                .answered(host, chart, Some(format!("{error:#}")));
+                        }
                         Err(_) => {}
                     }
                 });
@@ -96,11 +134,16 @@ fn ask(desk: Desk, chart: UsageChart, hosts: &[(HostId, String)]) {
                 let reply = runtime.spawn(link.call(AgentCostDistribution { since_ms }));
                 spawn(async move {
                     match reply.await {
-                        Ok(Ok(series)) => answers
-                            .write()
-                            .usage
-                            .record_agent_cost(chart.days, host, series),
-                        Ok(Err(error)) => frame.echo(format!("{name}: {error:#}")),
+                        Ok(Ok(series)) => {
+                            let mut answers = answers.write();
+                            answers.usage.record_agent_cost(chart.days, host, series);
+                            answers.answered(host, chart, None);
+                        }
+                        Ok(Err(error)) => {
+                            answers
+                                .write()
+                                .answered(host, chart, Some(format!("{error:#}")));
+                        }
                         Err(_) => {}
                     }
                 });
@@ -140,7 +183,36 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
         let mut picked = picked;
         picked.set(Some((to, version)));
     };
+    // `/`, `?`, `n` and `N` find a line by its words, the point going to it.
+    let search = use_item_search();
+    let lines: ItemTexts = Rc::new(move || {
+        let shown = shown.peek();
+        shown.lines.iter().map(|line| line.text.clone()).collect()
+    });
+    let go: Rc<dyn Fn(usize)> = Rc::new(move |to| {
+        let version = shown.peek().version;
+        let mut picked = picked;
+        picked.set(Some((to, version)));
+    });
+    // `enter` or `f` on an account's row: Claude runs on it from now, on
+    // every host whose agents wait on an empty allowance.
+    let switch = move || {
+        let account = shown
+            .peek()
+            .lines
+            .get(at())
+            .and_then(|line| line.account.clone());
+        match account {
+            Some(account) => {
+                desk.frame
+                    .run_named(SWITCH_CLAUDE_ACCOUNT.name, Some(account));
+                Keyed::Handled
+            }
+            None => Keyed::Passed,
+        }
+    };
     use_screen(move || {
+        let (lines, go) = (lines.clone(), go.clone());
         Behaviour::new()
             .keys(move |key, mode| {
                 let (mut chart, mut pending) = (chart, pending);
@@ -150,6 +222,7 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                 let c = match key.key() {
                     Key::Named(NamedKey::ArrowDown) => "j".to_owned(),
                     Key::Named(NamedKey::ArrowUp) => "k".to_owned(),
+                    Key::Named(NamedKey::Enter) if pending.peek().is_none() => return switch(),
                     Key::Character(c) => c,
                     _ => {
                         pending.set(None);
@@ -157,11 +230,18 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                     }
                 };
                 let held = *pending.peek();
+                if held.is_none() {
+                    let keyed = search.key(desk.frame, key, lines.clone(), at(), go.clone());
+                    if keyed == Keyed::Handled {
+                        return keyed;
+                    }
+                }
                 match (held, c.as_str()) {
                     (None, "j" | "k") => {
                         step(c == "j");
                         Keyed::Handled
                     }
+                    (None, "f") => switch(),
                     (None, "]" | "[") => {
                         pending.set(c.chars().next());
                         Keyed::Handled
@@ -184,7 +264,11 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                     }
                 }
             })
-            .card(|| CardHere::None)
+            .card(move || match desk.allowance_here() {
+                Some(_) => CardHere::Notice,
+                None => CardHere::None,
+            })
+            .point(move || desk.allowance_here())
     });
     // The hosts that answer now: a host coming back is asked again, since
     // what was asked while it was away failed.
@@ -244,6 +328,7 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                         key: "{index}",
                         text: line.text.clone(),
                         color: line.color.clone(),
+                        quiet: line.quiet,
                         picked: index == at,
                     }
                 }
@@ -298,12 +383,16 @@ impl PartialEq for Shown {
     }
 }
 
-/// One line of words: the title, a total, or a legend entry in its
-/// colour.
+/// One line of words: the title, a total, a host that did not answer,
+/// or a legend entry in its colour.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Words {
     text: String,
     color: Option<String>,
+    /// Said quietly, as a host that did not answer is.
+    quiet: bool,
+    /// The Claude account the row reports, which `enter` switches to.
+    account: Option<String>,
 }
 
 /// What `chart` says from what the hosts answered.
@@ -338,12 +427,38 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
     };
     let header = charts::header(chart, summary.as_ref().map_err(String::as_str));
     let legend = summary.as_ref().map_or(&[][..], Summary::legend);
+    let online: Vec<HostId> = desk
+        .frame
+        .hosts()
+        .into_iter()
+        .filter(|host| host.status == HostStatus::Online)
+        .map(|host| host.id)
+        .collect();
+    let unanswered = no_answer(&answers.failed, chart, &named.0, &online);
     let lines: Vec<Words> = header
         .into_iter()
-        .map(|text| Words { text, color: None })
-        .chain(legend.iter().map(|entry| Words {
-            text: entry.label.clone(),
-            color: Some(css(entry.color)),
+        .map(|text| Words {
+            text,
+            color: None,
+            quiet: false,
+            account: None,
+        })
+        .chain(unanswered.into_iter().map(|text| Words {
+            text,
+            color: None,
+            quiet: true,
+            account: None,
+        }))
+        .chain(legend.iter().map(|entry| {
+            Words {
+                text: entry.label.clone(),
+                color: Some(css(entry.color)),
+                quiet: false,
+                account: entry
+                    .claude_account
+                    .as_deref()
+                    .map(|namespace| Quotas::account_of(namespace, &named)),
+            }
         }))
         .collect();
     let mut hasher = std::hash::DefaultHasher::new();
@@ -355,16 +470,47 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
     }
 }
 
+/// A row for each host that answered `chart` with an error and is still
+/// attached and online, in the order the hosts are named:
+/// `lab · no answer: no such method`. An away host is said in the status
+/// bar, not here.
+fn no_answer(
+    failed: &HashMap<(HostId, UsageChart), String>,
+    chart: UsageChart,
+    hosts: &[(HostId, String)],
+    online: &[HostId],
+) -> Vec<String> {
+    hosts
+        .iter()
+        .filter(|(host, _)| online.contains(host))
+        .filter_map(|(host, name)| {
+            let error = failed.get(&(*host, chart))?;
+            Some(format!("{name} · no answer: {}", one_line(error)))
+        })
+        .collect()
+}
+
+/// The first line of `text`.
+fn one_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
 /// A line, with the point's block on its first letter and the line lit
 /// as an editor's current line when it is `picked`.
 #[component]
-fn Line(text: String, color: Option<String>, picked: bool) -> Element {
+fn Line(text: String, color: Option<String>, quiet: bool, picked: bool) -> Element {
     let style = color.map_or_else(String::new, |color| format!("color: {color}"));
     let mut letters = text.chars();
     let first = letters.next().filter(|_| picked);
     let rest = letters.as_str().to_owned();
+    let class = match (picked, quiet) {
+        (true, true) => "line picked quiet",
+        (true, false) => "line picked",
+        (false, true) => "line quiet",
+        (false, false) => "line",
+    };
     rsx! {
-        div { class: if picked { "line picked" } else { "line" }, style,
+        div { class, style,
             if let Some(first) = first {
                 span { class: "cursor", "{first}" }
                 "{rest}"
@@ -612,6 +758,7 @@ const CSS: &str = r#"
   display: flex; flex-direction: column;
 }
 .chart .line { flex: none; white-space: pre; }
+.chart .line.quiet { color: var(--quiet); }
 /* The line the point is on, as an editor's current line. */
 .chart .line.picked { background: oklch(24.5% 0.018 150); }
 .chart .line .cursor { background: var(--keys-in-motion); color: var(--reading-surface); }
@@ -641,6 +788,31 @@ mod tests {
             at_ms: at.parse::<jiff::Timestamp>().unwrap().as_millisecond() as u64,
             x,
         }
+    }
+
+    /// A host that answered this chart with an error is one quiet row,
+    /// while it is online and until it answers; one away is the status
+    /// bar's to say, and another chart's error is not this chart's.
+    #[test]
+    fn a_host_that_did_not_answer_is_a_row_of_its_own() {
+        let (lab, home, desk) = (HostId(1), HostId(2), HostId(3));
+        let hosts = [
+            (lab, "lab".to_owned()),
+            (home, "home".to_owned()),
+            (desk, "desk".to_owned()),
+        ];
+        let mut answers = Answers::default();
+        let chart = UsageChart::FIRST;
+        answers.answered(lab, chart, Some("no such method\nat line 3".to_owned()));
+        answers.answered(home, chart, Some("timed out".to_owned()));
+        answers.answered(desk, chart.other_window(), Some("busy".to_owned()));
+        let online = [lab, desk];
+        assert_eq!(
+            no_answer(&answers.failed, chart, &hosts, &online),
+            ["lab · no answer: no such method"]
+        );
+        answers.answered(lab, chart, None);
+        assert!(no_answer(&answers.failed, chart, &hosts, &online).is_empty());
     }
 
     /// The point moves a line at a time and stays on the first and the

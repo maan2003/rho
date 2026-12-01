@@ -47,7 +47,6 @@ camino.workspace = true
 rho-claude.workspace = true
 rho-fs-view.workspace = true
 rho-rpc.workspace = true
-rho-shell-view.workspace = true
 rho-terminal.workspace = true
 rustix = { version = "1", features = ["process"] }
 

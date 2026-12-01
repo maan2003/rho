@@ -50,6 +50,40 @@ pub fn is_retryable(error: &anyhow::Error) -> bool {
     error.is::<Retryable>()
 }
 
+/// A provider's refusal that no retry mends: of the host's key, or of the
+/// model the agent names. The agent stops at once, and its thread says
+/// why ([`rho_agent_types::ThreadWork::Stuck`]) rather than a stop mail.
+#[derive(Debug)]
+pub struct Refused {
+    /// [`ModelTrouble::Key`] or [`ModelTrouble::Model`].
+    pub trouble: rho_agent_types::ModelTrouble,
+    /// The provider's own words.
+    pub said: String,
+}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.said.fmt(f)
+    }
+}
+impl std::error::Error for Refused {}
+
+/// What a turn fails with when its model is out of reach of the work, for
+/// `trouble`, in the provider's own words: `key refused · 401
+/// Unauthorized`. [`trouble_of`] reads it back.
+pub(crate) fn failed_for(trouble: rho_agent_types::ModelTrouble, said: &str) -> String {
+    format!("{} · {said}", trouble.words())
+}
+
+/// The trouble a failure says it failed for ([`failed_for`]), if it does:
+/// a cause outside the work, which posts no stop mail.
+pub(crate) fn trouble_of(error: &str) -> Option<rho_agent_types::ModelTrouble> {
+    use rho_agent_types::ModelTrouble;
+    let head = error.split(" · ").next()?;
+    [ModelTrouble::Outage, ModelTrouble::Key, ModelTrouble::Model]
+        .into_iter()
+        .find(|trouble| trouble.words() == head && error.len() > head.len())
+}
+
 /// An exchange continuation understood only by the provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Continuation(String);

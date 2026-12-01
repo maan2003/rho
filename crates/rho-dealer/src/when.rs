@@ -70,6 +70,10 @@ pub const SNOOZE_PRESETS: [&str; 5] = ["1h", "3h", "evening", "tomorrow", "next 
 /// at all, rather than a time.
 pub const CLEAR_SNOOZE: &str = "clear";
 
+/// The time offered on a notice of an empty allowance: back as the
+/// allowance resets.
+pub const UNTIL_RESET: &str = "until reset";
+
 /// The times offered on a thread or note already snoozed: back `now`, or
 /// [`CLEAR_SNOOZE`], before the usual ones.
 pub const SNOOZED_PRESETS: [&str; 7] = [

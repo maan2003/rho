@@ -31,6 +31,8 @@ comrak = { version = "0.56", default-features = false }
 rho-agent-types.workspace = true
 rho-rpc.workspace = true
 senax-encoder.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 anyhow = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }

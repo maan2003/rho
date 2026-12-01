@@ -25,6 +25,24 @@
 //! - **No shell.** The document gets no shell provider, so file dialogs,
 //!   clipboard reads and writes, cursor and window calls do nothing.
 //!
+//! # Talking back
+//!
+//! An island's script says something to the agent that wrote it with
+//! `rho.send(value)`, from a click handler or a timer alike: `value` goes
+//! as its JSON text ([`MockPayload`]), and that is all an island can send.
+//! It names no thread, agent or verb; the screen that shows the island
+//! decides where its words go, or drops them for an island in a message
+//! no agent of the thread wrote ([`use_island`]). A runaway script is
+//! held to [`TALK_BURST`] events at once and [`TALK_PER_SECOND`] after
+//! that; the worker drops the rest, and anything that is not one JSON
+//! value of at most [`MOCK_PAYLOAD_LIMIT`] bytes.
+//!
+//! # Lifetime
+//!
+//! An island runs while its component is in the page, and its worker ends
+//! when the component goes ([`use_island`]): a screen that keeps an island
+//! only while it is in view stops its script when it leaves.
+//!
 //! # Look
 //!
 //! An island reads as part of the thread: it starts from rho's background
@@ -37,9 +55,10 @@
 //!
 //! An island is used without a mouse through hint labels, as in
 //! rho-browser. [`island_targets`] finds every target a reader can act on.
-//! A screen's [`IslandPicker`] labels the targets in view across all its
-//! islands ([`hint_labels`](crate::hints::hint_labels)), and each island
-//! draws its own. When the reader types a label, the picker activates the
+//! A screen's [`Picker`](crate::Picker) labels the targets in view across
+//! its page and all its islands
+//! ([`hint_labels`](crate::hints::hint_labels)), and each island draws its
+//! own. When the reader types a label, the picker activates the
 //! target ([`IslandHandle::activate`]).
 //! Targets are, in document order:
 //!
@@ -54,11 +73,12 @@
 //! A text field, text area or `select` takes focus, so the reader's next
 //! keys type into it; every other target is focused if it can be and
 //! clicked. Once something in the island has focus, Tab and Shift-Tab move
-//! through its focusable elements in document order (Blitz's own key
-//! handling). Leaving the island (Escape) is the app's key.
+//! through its focusable elements in document order, past the last back
+//! to the first (Blitz's own key handling): the island is a document of
+//! its own, so they never leave it. Leaving the island (Escape) is the
+//! app's key.
 
 mod component;
-mod pick;
 mod worker;
 
 use std::collections::HashSet;
@@ -68,11 +88,14 @@ use blitz_dom::{
 };
 use blitz_traits::events::{DomEvent, EventDispatchSource};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
-pub use component::{Island, IslandHandle, IslandProps, use_island};
+pub use component::{Island, IslandHandle, IslandProps, Said, use_island};
 use keyboard_types::{Key, Modifiers, NamedKey};
-pub use pick::{IslandPicker, use_island_picker};
+pub use rho_chat::protocol::{MOCK_PAYLOAD_LIMIT, MockPayload};
 use url::Url;
-pub use worker::{ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, spawn_island};
+pub use worker::{
+    ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, TALK_BURST, TALK_PER_SECOND,
+    spawn_island,
+};
 
 /// One `html` block from a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +163,13 @@ pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 const PREACT: &str = include_str!("../../assets/preact/preact.min.js");
 const PREACT_HOOKS: &str = include_str!("../../assets/preact/hooks.umd.js");
 
+/// `rho.send(value)`, the one way out of an island: its JSON text goes to
+/// the embedder's message channel, which the worker reads after each job.
+const TALK: &str = "globalThis.rho = Object.freeze({ send(value) { \
+    const text = JSON.stringify(value); \
+    if (text === undefined) throw new TypeError('rho.send takes a value JSON can write'); \
+    __blitz_send_message(text); } });";
+
 /// Serves the files islands may load and refuses everything else.
 pub struct IslandFetcher;
 
@@ -176,7 +206,8 @@ pub fn island_document(
         ..config
     };
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{}</body></html>",
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{TALK}</script></head>\
+         <body>{}</body></html>",
         block.source
     );
     let mut document = ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher);
@@ -193,7 +224,8 @@ pub fn island_document(
 pub enum IslandKey {
     /// `enter` on a focused control presses it, as a click would.
     Press,
-    /// `enter`, `i` or `a` on a focused field: the keys go to it, in `INS`.
+    /// `enter` on a focused field: the keys go to it, in `MOCK`. Never `i`,
+    /// which writes in the draft.
     Type,
     /// `escape`: nothing in the island keeps the focus.
     Leave,
@@ -213,7 +245,6 @@ pub fn island_key(
     match (key, focused) {
         (Key::Named(NamedKey::Enter), TargetAction::Click) => Some(IslandKey::Press),
         (Key::Named(NamedKey::Enter), TargetAction::Focus) => Some(IslandKey::Type),
-        (Key::Character(c), TargetAction::Focus) if c == "i" || c == "a" => Some(IslandKey::Type),
         (Key::Named(NamedKey::Escape), _) => Some(IslandKey::Leave),
         _ => None,
     }

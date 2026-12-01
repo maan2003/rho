@@ -1,7 +1,7 @@
 //! The agents part of the agent host, and the parts about one agent's workset:
-//! its terminals and shells. The session carries the directory, the rows
-//! of the worksets a client follows, the live tails and the quota;
-//! requests, terminals and shells are streams of their own.
+//! its terminals. The session carries the directory, the rows of the
+//! worksets a client follows, the live tails and the quota; requests and
+//! terminals are streams of their own.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,7 +24,6 @@ use rho_agents_client::protocol::{
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, Opened, write_frame};
-use rho_shell_view::protocol as shell;
 use rho_terminal::protocol as term;
 use tokio::sync::{broadcast, mpsc};
 
@@ -86,46 +85,6 @@ where
                     terminal_list(&services, agent.as_deref()).await
                 },
             )
-            .await
-        }
-    }
-}
-
-/// Serves one shells stream: an attached shell, or a call about them.
-pub(crate) async fn serve_shells<R, W>(
-    services: Arc<Services>,
-    open: shell::Open,
-    reader: R,
-    mut writer: W,
-) -> anyhow::Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let request = match open {
-        shell::Open::Attach { agent } => {
-            return serve_shell(services, reader, writer, agent).await;
-        }
-        shell::Open::Request(request) => request,
-    };
-    let writer = &mut writer;
-    match request {
-        shell::Request::ShellStart(call) => {
-            respond(writer, call, |shell::ShellStart { agent }| async move {
-                shell_start(&services, &agent).await
-            })
-            .await
-        }
-        shell::Request::ShellList(call) => {
-            respond(writer, call, |shell::ShellList { agent }| async move {
-                shell_list(&services, agent.as_deref()).await
-            })
-            .await
-        }
-        shell::Request::ShellClose(call) => {
-            respond(writer, call, |shell::ShellClose { agent }| async move {
-                shell_close(&services, &agent).await
-            })
             .await
         }
     }
@@ -718,127 +677,6 @@ fn claude_accounts(
         accounts: claude.list()?,
         current: db.read().claude_account(),
     })
-}
-
-/// Attaches a dedicated Comint-style shell stream. The agent host retains the
-/// process when this client detaches.
-async fn serve_shell<R, W>(
-    services: Arc<Services>,
-    reader: R,
-    mut writer: W,
-    agent: String,
-) -> anyhow::Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let client = match shell_attach(&services, &agent).await {
-        Ok(client) => client,
-        Err(error) => {
-            let _ = write_frame(
-                &mut writer,
-                &Opened::Refused {
-                    reason: format!("{error:#}"),
-                },
-            )
-            .await;
-            return Err(error);
-        }
-    };
-    write_frame(&mut writer, &Opened::Ready).await?;
-    client.relay::<_, _, rho_shell_view::protocol::ShellClientFrame, rho_shell_view::protocol::ShellServerFrame>(reader, writer).await
-}
-
-async fn shell_start(services: &Arc<Services>, agent: &str) -> anyhow::Result<()> {
-    let agent = services.resolve_display_agent_id(agent)?;
-    let process = services.pool.execution(agent).await?;
-    let cwd = services.cwd_of(agent)?;
-    process
-        .action(rho_agent::WorksetAction::ShellStart {
-            agent,
-            cwd,
-            program: rho_shell_program().into(),
-            pager: rho_pager_program().into(),
-        })
-        .await?;
-    Ok(())
-}
-
-async fn shell_attach(
-    services: &Arc<Services>,
-    agent: &str,
-) -> anyhow::Result<rho_agent::WorksetClient> {
-    let agent = services.resolve_display_agent_id(agent)?;
-    services
-        .pool
-        .execution(agent)
-        .await?
-        .attach(rho_agent::WorksetAttach::Shell { agent })
-        .await
-}
-
-async fn shell_list(
-    services: &Arc<Services>,
-    agent: Option<&str>,
-) -> anyhow::Result<Vec<rho_shell_view::protocol::ShellInfo>> {
-    let filter = match agent {
-        Some(agent) => Some(services.resolve_display_agent_id(agent)?.encoded()),
-        None => None,
-    };
-    let mut shells = Vec::new();
-    for process in services.pool.executions().await {
-        if let rho_agent::WorksetReply::Shells(entries) =
-            process.action(rho_agent::WorksetAction::ShellList).await?
-        {
-            shells.extend(
-                entries
-                    .into_iter()
-                    .filter(|entry| filter.as_ref().is_none_or(|agent| &entry.agent == agent)),
-            );
-        }
-    }
-    Ok(shells)
-}
-
-async fn shell_close(services: &Arc<Services>, agent: &str) -> anyhow::Result<()> {
-    let agent = services.resolve_display_agent_id(agent)?;
-    services
-        .pool
-        .execution(agent)
-        .await?
-        .action(rho_agent::WorksetAction::ShellClose { agent })
-        .await?;
-    Ok(())
-}
-
-fn rho_shell_program() -> std::ffi::OsString {
-    if let Some(program) = std::env::var_os("RHO_SHELL") {
-        return program;
-    }
-    if let Ok(current) = std::env::current_exe()
-        && let Some(directory) = current.parent()
-    {
-        let sibling = directory.join("rho-shell");
-        if sibling.is_file() {
-            return sibling.into_os_string();
-        }
-    }
-    "rho-shell".into()
-}
-
-fn rho_pager_program() -> std::ffi::OsString {
-    if let Some(program) = std::env::var_os("RHO_PAGER") {
-        return program;
-    }
-    if let Ok(current) = std::env::current_exe()
-        && let Some(directory) = current.parent()
-    {
-        let sibling = directory.join("rho-pager");
-        if sibling.is_file() {
-            return sibling.into_os_string();
-        }
-    }
-    "rho-pager".into()
 }
 
 /// Serves a stream dedicated to one host-owned terminal: spawns or attaches

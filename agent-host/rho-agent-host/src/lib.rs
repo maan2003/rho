@@ -1007,10 +1007,7 @@ async fn run_iroh_listener(
                             )
                             .await;
                         }
-                        if matches!(
-                            open.protocol,
-                            Protocol::Terminal | Protocol::Shell | Protocol::Voice
-                        ) {
+                        if matches!(open.protocol, Protocol::Terminal | Protocol::Voice) {
                             send.set_priority(50)
                                 .context("set iroh interactive stream priority")?;
                         }
@@ -1132,7 +1129,7 @@ impl Services {
     }
 
     /// Where the agent works, as it sees it: its own directory, else its
-    /// workset's root. A terminal or shell beside it starts there.
+    /// workset's root. A terminal beside it starts there.
     fn cwd_of(&self, agent: AgentId) -> anyhow::Result<Utf8PathBuf> {
         let read = self.db.read();
         let head = read.agent(agent).context("no such agent")?;
@@ -1166,7 +1163,6 @@ where
         Protocol::Host => {
             host::serve(services, iroh_auth, caller, open.unpack()?, reader, writer).await
         }
-        Protocol::Shell => agents::serve_shells(services, open.unpack()?, reader, writer).await,
         Protocol::Terminal => {
             agents::serve_terminals(services, open.unpack()?, reader, writer).await
         }

@@ -43,6 +43,11 @@ impl Activity {
 /// minutes needs to be visible to the user.
 pub const STUCK_AFTER: Duration = Duration::from_secs(3 * 60);
 
+/// How long an agent retries its model before its trouble is an outage the
+/// user hears of, once for every thread it holds up: long past a blip,
+/// well short of the eight hours the agent retries before it gives up.
+pub const OUTAGE_AFTER: Duration = Duration::from_secs(30 * 60);
+
 /// A stop the agent did not choose: what draws the user to its thread
 /// without a word from it.
 #[derive(
@@ -91,6 +96,12 @@ impl Doing {
     /// When retrying turns into being stuck; `None` while not retrying.
     pub fn stuck_at(&self) -> Option<UnixMs> {
         (self.activity == Activity::Retrying).then(|| self.since + STUCK_AFTER)
+    }
+
+    /// When retrying turns into an outage ([`OUTAGE_AFTER`]); `None` while
+    /// not retrying.
+    pub fn outage_at(&self) -> Option<UnixMs> {
+        (self.activity == Activity::Retrying).then(|| self.since + OUTAGE_AFTER)
     }
 }
 

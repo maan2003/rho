@@ -16,17 +16,23 @@ pub struct ScreenProps {
     pub address: Address,
 }
 
-/// The card a verdict pressed over a screen is about (`window.Screen`:
-/// only a screen that stands for a waiting item takes verdict chords).
+/// What a verdict pressed over a screen is about (`window.Screen`): a
+/// thread takes `space m` and `space s` whether or not it waits, and
+/// `space d` while it waits; a screen with no thread takes none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CardHere {
-    /// The screen is a card: a thread.
+    /// The screen is a thread.
     Itself,
-    /// The screen looks into the work of the card the user stepped down
-    /// from, while that card still waits: a transcript.
+    /// The screen looks into the work of the thread the user stepped down
+    /// from: a transcript, its terminal.
     Inspected,
     /// A note, which deals when its reminder comes due.
     Reminder,
+    /// The screen reads a runtime notice at its point, such as the usage
+    /// chart on the row of an account whose allowance ran empty: while
+    /// the notice is a card, a pull passes over it and `space s` snoozes
+    /// it; it is never done or muted.
+    Notice,
     /// No card: the desk, a page, a chart, a terminal.
     #[default]
     None,
@@ -44,7 +50,6 @@ pub struct Behaviour {
     pub(crate) commands: Option<Rc<dyn Fn() -> Vec<Command>>>,
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
-    pub(crate) draft: Option<Rc<dyn Fn() -> Option<String>>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) live: bool,
@@ -79,12 +84,6 @@ impl Behaviour {
     /// that wrote it).
     pub fn point(mut self, point: impl Fn() -> Option<Address> + 'static) -> Self {
         self.point = Some(Rc::new(point));
-        self
-    }
-
-    /// The words of the screen's draft, which `deny push` carries.
-    pub fn draft(mut self, draft: impl Fn() -> Option<String> + 'static) -> Self {
-        self.draft = Some(Rc::new(draft));
         self
     }
 
@@ -123,7 +122,6 @@ impl Behaviour {
             commands,
             card,
             point,
-            draft,
             selecting,
             busy,
             live,
@@ -138,9 +136,6 @@ impl Behaviour {
                 .map(|card| -> Rc<dyn Fn() -> CardHere> { Rc::new(move || run(scope, || card())) }),
             point: point.map(|point| -> Rc<dyn Fn() -> Option<Address>> {
                 Rc::new(move || run(scope, || point()))
-            }),
-            draft: draft.map(|draft| -> Rc<dyn Fn() -> Option<String>> {
-                Rc::new(move || run(scope, || draft()))
             }),
             selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
                 Rc::new(move || run(scope, || selecting()))

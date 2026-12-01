@@ -55,6 +55,10 @@ pub enum SeriesColor {
 pub struct Legend {
     pub color: SeriesColor,
     pub label: String,
+    /// The Claude account a rate limit row reports, as its series names
+    /// it ([`crate::quota::Quotas::account_of`] reads the account back):
+    /// the row the chart switches Claude to.
+    pub claude_account: Option<String>,
 }
 
 /// The rate-limit chart: headroom per account over the window.
@@ -173,7 +177,14 @@ pub fn quota_summary(
             None => line,
         };
         label.push_str(&quota_latest_suffix(account.points.last(), now));
-        legend.push(Legend { color, label });
+        let claude_account = (account.model != "gpt")
+            .then(|| account.auth_namespace.clone())
+            .flatten();
+        legend.push(Legend {
+            color,
+            label,
+            claude_account,
+        });
 
         // A reset is a discontinuity, not a climb: the line stops and a new
         // one starts, which is why a series is segments rather than points.
@@ -304,6 +315,7 @@ pub fn cost_summary(
         .map(|((model, color), cost)| Legend {
             color,
             label: format!("{model} {}", dollars(cost)),
+            claude_account: None,
         })
         .collect();
     let total = totals.into_iter().sum();
@@ -353,6 +365,7 @@ pub fn share_summary(
         .map(|(((model, color), share), _)| Legend {
             color,
             label: format!("{model} {:.0}%", share * 100.0),
+            claude_account: None,
         })
         .collect();
     let stacked = shares
@@ -416,6 +429,7 @@ pub fn agent_cost_summary(
             .map(|(_, color, words)| Legend {
                 color,
                 label: words.to_owned(),
+                claude_account: None,
             })
             .collect(),
         ticks: (scale.min_power..=scale.max_power)

@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use anyhow::{Context as _, Result, bail};
+use rho_dealer::Addressed as _;
 use serde_json::{Value, json};
 
 use crate::PageId;
+use crate::bookmarks::BookmarkId;
 
 pub const EXTENSION_ID: &str = "jampgbfcmidekmapffhhlcfjaflcdpho";
 pub const EXTENSION_ORIGIN: &str = "chrome-extension://jampgbfcmidekmapffhhlcfjaflcdpho/";
@@ -341,6 +343,9 @@ pub struct PageMetadata {
     /// The page this tab was opened from, when the reader opened it from
     /// one: a ctrl-click, or a link that asked for a new tab.
     pub opened_from: Option<PageId>,
+    /// The bookmark that opened this tab, which opening that bookmark
+    /// again brings back, wherever the reader went in it since.
+    pub bookmark: Option<BookmarkId>,
     /// When the reader was last on it, in unix milliseconds, as the
     /// browser says; zero before the browser has said.
     pub last_accessed_ms: u64,
@@ -428,6 +433,10 @@ pub fn record_page_metadata(message: &Value) -> bool {
             title: bounded("title", 1024),
             url: bounded("url", 4096),
             opened_from: page("opened_from"),
+            bookmark: message
+                .get("bookmark")
+                .and_then(Value::as_str)
+                .and_then(BookmarkId::from_rest),
             last_accessed_ms: message
                 .get("last_accessed_ms")
                 .and_then(Value::as_u64)
@@ -675,6 +684,7 @@ mod tests {
                 title: "Second".into(),
                 url: "https://example.com/two".into(),
                 opened_from: None,
+                bookmark: None,
                 last_accessed_ms: 0,
             })
         );
@@ -687,6 +697,23 @@ mod tests {
             "opened_from": "00000000-0000-4000-8000-00000000000a",
         })));
         assert_eq!(page_metadata(b).unwrap().opened_from, Some(a));
+        // A tab a bookmark opened says which, in the bookmark's one
+        // spelling; any other is no bookmark.
+        let bookmark = BookmarkId::of(&url::Url::parse("https://slack.com/").unwrap());
+        for (said, read) in [
+            (bookmark.rest(), Some(bookmark)),
+            (bookmark.rest().to_uppercase(), None),
+            (String::new(), None),
+        ] {
+            assert!(record_page_metadata(&json!({
+                "event": "page-metadata",
+                "page_id": "00000000-0000-4000-8000-00000000000b",
+                "title": "Slack",
+                "url": "https://slack.com/client/T1/C2",
+                "bookmark": said,
+            })));
+            assert_eq!(page_metadata(b).unwrap().bookmark, read, "{said:?}");
+        }
         // When the reader was last on it is the browser's word.
         assert!(record_page_metadata(&json!({
             "event": "page-metadata",

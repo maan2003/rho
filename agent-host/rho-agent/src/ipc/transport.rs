@@ -17,7 +17,6 @@ pub(crate) enum Port {
     Workset,
     Agent(rho_agent_types::AgentId),
     Terminal(u64),
-    Shell(u64),
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
@@ -346,7 +345,7 @@ mod tests {
             (Port::Terminal(1), large),
             (agent, Bytes::from_static(b"agent")),
             (Port::Workset, Bytes::from_static(b"cancel-other")),
-            (Port::Shell(2), Bytes::new()),
+            (Port::Terminal(2), Bytes::new()),
             (Port::Terminal(1), Bytes::from_static(b"after")),
         ];
         for (port, bytes) in &messages {
@@ -372,12 +371,12 @@ mod tests {
         let (sender, _reader, _writing) = connect(left);
         let (_peer, mut receiver, _peer_writing) = connect(right);
         sender
-            .send(Port::Shell(1), Bytes::from_static(b"before"))
+            .send(Port::Terminal(1), Bytes::from_static(b"before"))
             .await
             .unwrap();
         sender.hold().await.unwrap();
         sender
-            .send(Port::Shell(1), Bytes::from_static(b"after"))
+            .send(Port::Terminal(1), Bytes::from_static(b"after"))
             .await
             .unwrap();
         assert_eq!(receiver.next().await.unwrap().bytes, b"before"[..]);
@@ -396,7 +395,7 @@ mod tests {
         );
         // Looking does not reorder: the looked-at packet still goes first.
         sender
-            .send(Port::Shell(1), Bytes::from_static(b"later"))
+            .send(Port::Terminal(1), Bytes::from_static(b"later"))
             .await
             .unwrap();
         sender.resume().unwrap();
@@ -412,7 +411,7 @@ mod tests {
         // More than the reader's channel holds, so it is blocked mid-stream.
         let frame = |index: usize| Bytes::from(format!("{index}:{}", "x".repeat(index * 997)));
         for index in 0..40 {
-            sender.send(Port::Shell(1), frame(index)).await.unwrap();
+            sender.send(Port::Terminal(1), frame(index)).await.unwrap();
         }
         let mut seen = vec![receiver.next().await.unwrap().bytes];
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -425,7 +424,7 @@ mod tests {
                 .map(|packet| packet.bytes),
         );
         for index in 40..45 {
-            sender.send(Port::Shell(1), frame(index)).await.unwrap();
+            sender.send(Port::Terminal(1), frame(index)).await.unwrap();
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(50), receiver.next())

@@ -189,9 +189,19 @@ pub enum ThreadWork {
     Working,
     /// The user stopped the thread's agent, and none works in it now.
     StoppedByYou,
-    /// The thread's agent has retried its model for [`crate::STUCK_AFTER`]
-    /// or longer.
-    Stuck,
+    /// The thread's agent cannot get an answer from its model: it has
+    /// retried for [`crate::STUCK_AFTER`] or longer, or its provider
+    /// refused it. Calm while it retries; the user hears of it, once for
+    /// every thread it holds up, only when it will not mend by itself
+    /// ([`ModelTrouble::escalates`]).
+    Stuck {
+        /// Whose model, as the window names it: `gpt`, `gemini`, `claude`.
+        provider: String,
+        trouble: ModelTrouble,
+        /// When the agent began retrying or was refused, on its host's
+        /// clock.
+        since: UnixMs,
+    },
     /// The thread's agent failed because the Claude account it ran on has
     /// no allowance left, and waits for the user to switch the account.
     AllowanceEmpty {
@@ -207,9 +217,61 @@ impl ThreadWork {
         match self {
             Self::Working => "working",
             Self::StoppedByYou => "stopped by you",
-            Self::Stuck => "stuck",
+            Self::Stuck { .. } => "stuck",
             Self::AllowanceEmpty { .. } => "allowance empty",
         }
+    }
+}
+
+/// Why an agent cannot get an answer from its model.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, Pack, Unpack,
+)]
+pub enum ModelTrouble {
+    /// The model does not answer, and the agent retries: it mends by
+    /// itself when the model answers again.
+    Unreachable,
+    /// The model has not answered for [`crate::OUTAGE_AFTER`]: an outage
+    /// the user should hear of, though the agent still retries.
+    Outage,
+    /// The provider refused the host's key: revoked, or never good.
+    Key,
+    /// The provider has no such model, or no longer serves it.
+    Model,
+}
+
+impl ModelTrouble {
+    /// Whether the user hears of it as a card: everything but a model that
+    /// may answer again any moment (`agents.system-cause stops stay out of
+    /// thread messages`).
+    pub fn escalates(self) -> bool {
+        self != Self::Unreachable
+    }
+
+    /// The words a card says it in, after the provider: `gpt key refused`.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Outage => "outage",
+            Self::Key => "key refused",
+            Self::Model => "model refused",
+        }
+    }
+
+    /// The name an address spells it with.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Outage => "outage",
+            Self::Key => "key",
+            Self::Model => "model",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        [Self::Unreachable, Self::Outage, Self::Key, Self::Model]
+            .into_iter()
+            .find(|trouble| trouble.slug() == slug)
     }
 }
 

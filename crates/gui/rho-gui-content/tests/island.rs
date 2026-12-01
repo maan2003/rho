@@ -376,13 +376,13 @@ fn in_nor_an_island_takes_only_the_keys_that_act_on_its_focus() {
 
     assert_eq!(island_key(button, &enter, none), Some(IslandKey::Press));
     assert_eq!(island_key(field, &enter, none), Some(IslandKey::Type));
-    assert_eq!(island_key(field, &letter("i"), none), Some(IslandKey::Type));
-    assert_eq!(island_key(field, &letter("a"), none), Some(IslandKey::Type));
     assert_eq!(island_key(button, &escape, none), Some(IslandKey::Leave));
-    // On a button, `i` and `a` are the thread's; so are motions, the
-    // leader and every key with a modifier, whatever holds the focus.
-    assert_eq!(island_key(button, &letter("i"), none), None);
-    for key in ["j", "k", "w", "b", "/", "g", "v", "y", ":", " ", "3"] {
+    // `i` and `a` are the thread's even on a field: they write in the
+    // draft, never back in the island. So are motions, the leader and
+    // every key with a modifier, whatever holds the focus.
+    for key in [
+        "i", "a", "j", "k", "w", "b", "/", "g", "v", "y", ":", " ", "3",
+    ] {
         assert_eq!(island_key(button, &letter(key), none), None, "{key}");
         assert_eq!(island_key(field, &letter(key), none), None, "{key}");
     }

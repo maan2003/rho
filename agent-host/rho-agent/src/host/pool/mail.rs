@@ -4,13 +4,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use rho_agent_types::{
-    Activity, Address, AgentId, ContentPart, Doing, FLASH_LIFETIME, Message, MessageId, Stop,
-    ThreadWork, UnixMs, Voice, WorksetId,
+    Activity, Address, AgentId, ContentPart, Doing, FLASH_LIFETIME, Message, MessageId,
+    ModelTrouble, Revision, Role, Stop, ThreadWork, UnixMs, Voice, WorksetId,
 };
+use rho_chat::protocol::MockEvent;
 use tokio::sync::watch;
 
 use super::AgentPool;
+use crate::ipc::protocol::Control;
 use crate::record::{Event, Record};
 use crate::store::{MailRead as _, MailWrite as _, NewMessage, StoreRead as _, StoreWrite as _};
 use crate::{InferenceState, RuntimeState};
@@ -103,7 +106,7 @@ impl AgentPool {
     pub async fn thread_work(&self) -> Vec<(MessageId, ThreadWork)> {
         let at = UnixMs::now();
         let doing = self.doing.lock().expect("poison").clone();
-        let allowance_empty = {
+        let outside = {
             let agents = self.agents.lock().await;
             doing
                 .iter()
@@ -113,16 +116,20 @@ impl AgentPool {
                     let InferenceState::Failed { error, .. } = &status.runtime.inference else {
                         return None;
                     };
-                    let account = crate::worker::claude::empty_allowance_account(error)?;
-                    Some((*agent, account.to_owned()))
+                    Some((*agent, Outside::of(error)?))
                 })
                 .collect()
         };
         let stopped = self.mail.stopped.lock().expect("poison").clone();
         let read = self.db.read();
-        work_of_threads(at, &doing, &allowance_empty, &stopped, |agent| {
-            thread_for(&read, agent)
-        })
+        work_of_threads(
+            at,
+            &doing,
+            &outside,
+            &stopped,
+            |agent| thread_for(&read, agent),
+            |agent| read.agent(agent).map(|head| head.spec.runtime.provider()),
+        )
     }
 
     pub(super) fn user_stopped(&self, agent: AgentId) {
@@ -244,6 +251,23 @@ impl AgentPool {
         Ok(id)
     }
 
+    /// What an agent's `chat.Mock` island sent back: input for the agent
+    /// that wrote the island, and for no other. Nothing is written to the
+    /// chat, so the thread's card stays as it was (`chat.Mock`: an island
+    /// event settles nothing).
+    pub async fn mock_event(self: &Arc<Self>, event: MockEvent) -> anyhow::Result<()> {
+        let (author, text) = mock_input(&self.db.read(), &event)?;
+        let (_, client, _) = self.load(author).await?;
+        client
+            .control(Control::Input {
+                content: vec![ContentPart::Text { text }],
+                // A script wrote it, not the user's hand (`DECISION-roles`).
+                role: Role::Tool,
+                message: None,
+            })
+            .await
+    }
+
     pub(super) async fn send_flash(
         self: &Arc<Self>,
         workset: WorksetId,
@@ -303,8 +327,9 @@ impl AgentPool {
     }
 
     /// What the agent now does, as it changed: a stop of the work's own
-    /// posts its mail. A retry streak turns stuck with no status to say
-    /// so, so an alarm at that instant tells the thread's work it moved.
+    /// posts its mail. A retry streak turns stuck, and later an outage,
+    /// with no status to say so, so an alarm at each instant tells the
+    /// thread's work it moved.
     pub(super) fn observe_stop(
         self: &Arc<Self>,
         agent: AgentId,
@@ -321,32 +346,63 @@ impl AgentPool {
         let weak = Arc::downgrade(self);
         if let Some((stop, reason)) = stop_mail(doing, runtime, now) {
             tokio::spawn(send_stop(weak, agent, doing, stop, reason));
-        } else if let Some(deadline) = doing.stuck_at().filter(|deadline| *deadline > now) {
-            let alarm = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(deadline.0 - now.0)).await;
+            return;
+        }
+        let deadlines: Vec<UnixMs> = [doing.stuck_at(), doing.outage_at()]
+            .into_iter()
+            .flatten()
+            .filter(|deadline| *deadline > now)
+            .collect();
+        if deadlines.is_empty() {
+            return;
+        }
+        let alarm = tokio::spawn(async move {
+            let count = deadlines.len();
+            for (at, deadline) in deadlines.into_iter().enumerate() {
+                let wait = deadline.0.saturating_sub(UnixMs::now().0);
+                tokio::time::sleep(Duration::from_millis(wait)).await;
                 let Some(pool) = weak.upgrade() else { return };
                 let mut alarms = pool.mail.stuck_alarms.lock().expect("poison");
                 // A newer status replaced this alarm; never remove its one.
-                if pool.doing.lock().expect("poison").get(&agent) == Some(&doing) {
-                    alarms.remove(&agent);
-                    pool.thread_work_changed();
+                if pool.doing.lock().expect("poison").get(&agent) != Some(&doing) {
+                    return;
                 }
-            });
-            alarms.insert(agent, alarm);
+                if at + 1 == count {
+                    alarms.remove(&agent);
+                }
+                pool.thread_work_changed();
+            }
+        });
+        alarms.insert(agent, alarm);
+    }
+}
+
+/// What failed an agent from outside its work, as its failure says: the
+/// Claude account whose allowance ran empty, or what kept the model from
+/// answering. It posts no stop mail; the thread's work says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outside {
+    Allowance(String),
+    Model(ModelTrouble),
+}
+
+impl Outside {
+    fn of(error: &str) -> Option<Self> {
+        if let Some(account) = crate::worker::claude::empty_allowance_account(error) {
+            return Some(Self::Allowance(account.to_owned()));
         }
+        crate::inference::trouble_of(error).map(Self::Model)
     }
 }
 
 /// The stop mail of what an agent now does, and its reason: a failure or
-/// loss of the work's own. A cause outside the work, a model out of reach
-/// or an empty Claude allowance, posts none; the thread's work says it
+/// loss of the work's own. A cause outside the work ([`Outside`]), or a
+/// model out of reach, posts none; the thread's work says it
 /// ([`work_of_threads`]).
 fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop, String)> {
     let stop = doing.stop(now)?;
     let reason = match (stop, &runtime.inference) {
-        (Stop::Failed, InferenceState::Failed { error, .. })
-            if crate::worker::claude::empty_allowance_account(error).is_none() =>
-        {
+        (Stop::Failed, InferenceState::Failed { error, .. }) if Outside::of(error).is_none() => {
             error
         }
         (Stop::Lost, InferenceState::Lost { error, .. }) => error,
@@ -355,22 +411,25 @@ fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop,
     Some((stop, reason.clone()))
 }
 
-/// What each thread's agents do, from what each agent does (`doing`), the
-/// Claude account each that failed for want of allowance ran on, and the
-/// threads whose agent the user stopped. Of two agents in one thread, the
-/// one at work says it, then one that waits on an allowance, then one that
-/// is stuck.
-fn work_of_threads(
+/// What each thread's agents do, from what each agent does (`doing`), what
+/// failed each from outside its work (`outside`), whose model each runs on
+/// (`provider_of`), and the threads whose agent the user stopped. A retry
+/// streak is stuck from [`rho_agent_types::STUCK_AFTER`] and an outage
+/// from [`rho_agent_types::OUTAGE_AFTER`]. Of two agents in one thread,
+/// the one at work says it, then one that waits on an allowance, then one
+/// that is stuck.
+fn work_of_threads<'a>(
     now: UnixMs,
     doing: &HashMap<AgentId, Doing>,
-    allowance_empty: &HashMap<AgentId, String>,
+    outside: &HashMap<AgentId, Outside>,
     stopped: &BTreeMap<MessageId, AgentId>,
     thread_of: impl Fn(AgentId) -> Option<MessageId>,
+    provider_of: impl Fn(AgentId) -> Option<&'a str>,
 ) -> Vec<(MessageId, ThreadWork)> {
     fn rank(work: &ThreadWork) -> (u8, Option<std::cmp::Reverse<(UnixMs, &str)>>) {
         match work {
             ThreadWork::StoppedByYou => (0, None),
-            ThreadWork::Stuck => (1, None),
+            ThreadWork::Stuck { since, .. } => (1, Some(std::cmp::Reverse((*since, "")))),
             // The one that has waited longest, so the thread says one.
             ThreadWork::AllowanceEmpty { account, since } => {
                 (2, Some(std::cmp::Reverse((*since, account.as_str()))))
@@ -383,14 +442,25 @@ fn work_of_threads(
         .map(|thread| (*thread, ThreadWork::StoppedByYou))
         .collect();
     for (&agent, &doing) in doing {
+        let stuck = |trouble| ThreadWork::Stuck {
+            provider: provider_of(agent).unwrap_or("model").to_owned(),
+            trouble,
+            since: doing.since,
+        };
         let said = if is_working(doing, now) {
             ThreadWork::Working
         } else if doing.stop(now) == Some(Stop::Stuck) {
-            ThreadWork::Stuck
-        } else if let Some(account) = allowance_empty.get(&agent) {
-            ThreadWork::AllowanceEmpty {
-                account: account.clone(),
-                since: doing.since,
+            match doing.outage_at().is_some_and(|outage| now >= outage) {
+                true => stuck(ModelTrouble::Outage),
+                false => stuck(ModelTrouble::Unreachable),
+            }
+        } else if let Some(outside) = outside.get(&agent) {
+            match outside {
+                Outside::Allowance(account) => ThreadWork::AllowanceEmpty {
+                    account: account.clone(),
+                    since: doing.since,
+                },
+                Outside::Model(trouble) => stuck(*trouble),
             }
         } else {
             continue;
@@ -428,6 +498,52 @@ fn record_agent_post(
         },
     )?;
     Ok(())
+}
+
+/// Who a mock event is for, and what it reads as: the agent that wrote the
+/// island's message to the user, while those words are still the
+/// message's. A message of the user's or of rho's holds no island that
+/// talks back.
+fn mock_input(read: &rho_db::ReadTxn, event: &MockEvent) -> anyhow::Result<(AgentId, String)> {
+    let id = event.island.message;
+    let message = read
+        .message(id)
+        .with_context(|| format!("no message #{}", id.0.0))?;
+    let Address::Agent(author) = message.from else {
+        anyhow::bail!("message #{} is no agent's: its mock is read-only", id.0.0);
+    };
+    anyhow::ensure!(
+        matches!(message.voice, Voice::Message | Voice::Flash),
+        "message #{} is not to the user",
+        id.0.0
+    );
+    anyhow::ensure!(
+        !matches!(
+            message.revision,
+            Revision::Deleted | Revision::TakenBack { .. }
+        ),
+        "message #{} is gone",
+        id.0.0
+    );
+    anyhow::ensure!(
+        message.version().0 == event.island.version,
+        "message #{} changed since its mock ran",
+        id.0.0
+    );
+    anyhow::ensure!(
+        read.agent(author).is_some(),
+        "the agent of #{} is gone",
+        id.0.0
+    );
+    let thread = read.mail_thread(&message);
+    let text = format!(
+        "[#{} mock event from your message #{}. Your mock's script sent it; it is no reply, \
+         and the message still waits for the user.]\n{}",
+        thread.0.0,
+        id.0.0,
+        event.payload.as_str()
+    );
+    Ok((author, text))
 }
 
 fn is_working(doing: Doing, now: UnixMs) -> bool {
@@ -637,6 +753,198 @@ mod tests {
 
     use super::*;
 
+    /// A mock event goes to the agent whose message holds the island, in
+    /// that message's thread, whatever the payload says; a message that is
+    /// not an agent's to the user, or no longer the words the island ran
+    /// in, takes none. Resolving it only reads: the chat log, which the
+    /// thread's card comes from, does not move.
+    #[tokio::test]
+    async fn a_mock_event_reaches_only_the_agent_that_wrote_its_message() {
+        use rho_agent_types::{AgentIdDomain, ChatSeq, MessageVersion, WorksetKind};
+        use rho_chat::protocol::MockPayload;
+
+        use crate::store::MailRead as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("db"));
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(7)).unwrap();
+        let (a, b, gone) = (agent(1), agent(2), agent(3));
+        let said = |from, voice, text: &str| NewMessage {
+            from,
+            voice,
+            content: vec![ContentPart::Text { text: text.into() }],
+        };
+        let at = UnixMs(20);
+        let mut write = db.write().await;
+        write.init_store_tables();
+        let workset = WorksetId([1; 6]);
+        write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, "setup()".into());
+        for agent in [a, b] {
+            let spec = crate::record::AgentSpec {
+                runtime: crate::record::Runtime::Native {
+                    model: crate::inference::config::InferenceModel::Sol,
+                    profile: crate::inference::config::InferenceProfile {
+                        effort: crate::inference::config::ReasoningEffort::High,
+                        fast_mode: false,
+                    },
+                    cache_key: crate::inference::PromptCacheKey::generate(),
+                },
+                props: Default::default(),
+            };
+            write
+                .append(
+                    workset,
+                    &Record {
+                        at: UnixMs(2),
+                        event: Event::AgentCreated { agent, spec },
+                    },
+                )
+                .unwrap();
+        }
+        let project = write
+            .post(at, None, said(Address::User, Voice::Message, "rho"), None)
+            .unwrap();
+        let thread = write
+            .post(
+                at,
+                Some(project),
+                said(Address::User, Voice::Message, "Fix it"),
+                None,
+            )
+            .unwrap();
+        let other = write
+            .post(
+                at,
+                Some(project),
+                said(Address::User, Voice::Message, "Other"),
+                None,
+            )
+            .unwrap();
+        let from_a = write
+            .post(
+                at,
+                Some(thread),
+                said(Address::Agent(a), Voice::Message, "Pick one"),
+                None,
+            )
+            .unwrap();
+        let from_b = write
+            .post(
+                at,
+                Some(other),
+                said(Address::Agent(b), Voice::Message, "Or this"),
+                None,
+            )
+            .unwrap();
+        let mine = write
+            .post(
+                at,
+                Some(thread),
+                said(Address::User, Voice::Message, "my mock"),
+                None,
+            )
+            .unwrap();
+        let to_b = write
+            .post(
+                at,
+                Some(thread),
+                said(Address::Agent(a), Voice::ToAgent(b), "psst"),
+                None,
+            )
+            .unwrap();
+        let orphan = write
+            .post(
+                at,
+                Some(thread),
+                said(Address::Agent(gone), Voice::Message, "old"),
+                None,
+            )
+            .unwrap();
+        let edited = write
+            .post(
+                at,
+                Some(thread),
+                said(Address::Agent(a), Voice::Message, "v1"),
+                None,
+            )
+            .unwrap();
+        let before_edit = write.mail_version(edited).unwrap();
+        write
+            .edit(
+                at,
+                a,
+                edited,
+                said(Address::Agent(a), Voice::Message, "v2").content,
+            )
+            .unwrap();
+        write.commit();
+
+        let read = db.read();
+        let head = read.mail_head();
+        let event = |message: MessageId| MockEvent {
+            island: MessageVersion {
+                message,
+                version: read.message(message).unwrap().version().0,
+            },
+            // The payload names another thread and agent; they are data.
+            payload: MockPayload::parse(&format!(
+                r#"{{"thread":{},"agent":"{}"}}"#,
+                other.0.0,
+                b.encoded()
+            ))
+            .unwrap(),
+        };
+
+        let (to, text) = mock_input(&read, &event(from_a)).unwrap();
+        assert_eq!(to, a);
+        assert!(
+            text.starts_with(&format!(
+                "[#{} mock event from your message #{}.",
+                thread.0.0, from_a.0.0
+            )),
+            "{text}"
+        );
+        assert!(text.ends_with(event(from_a).payload.as_str()), "{text}");
+        assert_eq!(mock_input(&read, &event(from_b)).unwrap().0, b);
+        assert!(
+            mock_input(&read, &event(from_b))
+                .unwrap()
+                .1
+                .starts_with(&format!("[#{} ", other.0.0))
+        );
+
+        for (refused, why) in [
+            (event(mine), "read-only"),
+            (event(to_b), "not to the user"),
+            (event(orphan), "is gone"),
+            (
+                MockEvent {
+                    island: MessageVersion {
+                        message: edited,
+                        version: before_edit,
+                    },
+                    ..event(edited)
+                },
+                "changed since",
+            ),
+            (
+                MockEvent {
+                    island: MessageVersion {
+                        message: MessageId(ChatSeq(999)),
+                        version: ChatSeq(999),
+                    },
+                    ..event(from_a)
+                },
+                "no message",
+            ),
+        ] {
+            let error = mock_input(&read, &refused).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+        }
+        assert_eq!(mock_input(&read, &event(edited)).unwrap().0, a);
+        assert_eq!(read.mail_head(), head, "nothing is written to the chat");
+    }
+
     #[test]
     fn stop_mail_folds_the_whole_run_and_does_not_repeat_its_reason() {
         let mut tail = StopTail::default();
@@ -701,6 +1009,18 @@ mod tests {
             None,
             "an empty allowance"
         );
+        for (trouble, error) in [
+            (ModelTrouble::Key, "401 Unauthorized"),
+            (ModelTrouble::Model, "404 no such model"),
+            (ModelTrouble::Outage, "Provider retry window exhausted: 503"),
+        ] {
+            let error = crate::inference::failed_for(trouble, error);
+            assert_eq!(
+                stop_mail(at(Activity::Failed), &failed(&error), UnixMs(11)),
+                None,
+                "{error}"
+            );
+        }
         assert_eq!(
             stop_mail(
                 at(Activity::Failed),
@@ -723,54 +1043,75 @@ mod tests {
     }
 
     /// Each thread says what its agents do: stuck once a retry streak
-    /// passes its deadline, waiting on the account an empty allowance
-    /// failed it on, and nothing for a failure of the work's own, which
-    /// its stop mail says. One agent at work in a thread outweighs another
-    /// that waits; a thread the user stopped says what an agent there
-    /// does since.
+    /// passes its deadline, on whose model and why, an outage once it has
+    /// lasted half an hour, refused for its key or model, waiting on the
+    /// account an empty allowance failed it on, and nothing for a failure
+    /// of the work's own, which its stop mail says. One agent at work in a
+    /// thread outweighs another that waits; a thread the user stopped says
+    /// what an agent there does since.
     #[test]
     fn each_thread_says_what_its_agents_do() {
-        use rho_agent_types::{AgentIdDomain, ChatSeq};
+        use rho_agent_types::{AgentIdDomain, ChatSeq, OUTAGE_AFTER};
         let agent = |n| AgentId::from_counter(n, &AgentIdDomain(0)).unwrap();
         let thread = |n| MessageId(ChatSeq(n));
+        // Every time is after an outage's worth of clock, so one can have
+        // lasted that long.
+        let base = OUTAGE_AFTER.as_millis() as u64;
         let doing = |activity, since| Doing {
             activity,
             since: UnixMs(since),
         };
-        let now = UnixMs(1_000) + rho_agent_types::STUCK_AFTER;
+        let now = UnixMs(base + 1_000) + rho_agent_types::STUCK_AFTER;
         // Agent n works in thread n, but 5 and 6 share thread 5.
         let thread_of = |agent_id: AgentId| {
-            (1..=7)
+            (1..=10)
                 .find(|n| agent(*n) == agent_id)
                 .map(|n| thread(if n == 6 { 5 } else { n }))
         };
+        let provider_of = |agent_id: AgentId| match agent_id == agent(9) {
+            true => Some("gemini"),
+            false => Some("gpt"),
+        };
+        let long_ago = now.0 - base;
         let doing: HashMap<AgentId, Doing> = [
-            (agent(1), doing(Activity::Retrying, 1_000)),
-            (agent(2), doing(Activity::Retrying, 1_001)),
-            (agent(3), doing(Activity::Failed, 900)),
-            (agent(4), doing(Activity::Failed, 900)),
-            (agent(5), doing(Activity::Failed, 800)),
-            (agent(6), doing(Activity::Working, 950)),
-            (agent(7), doing(Activity::Failed, 700)),
+            (agent(1), doing(Activity::Retrying, base + 1_000)),
+            (agent(2), doing(Activity::Retrying, base + 1_001)),
+            (agent(3), doing(Activity::Failed, base + 900)),
+            (agent(4), doing(Activity::Failed, base + 900)),
+            (agent(5), doing(Activity::Failed, base + 800)),
+            (agent(6), doing(Activity::Working, base + 950)),
+            (agent(7), doing(Activity::Failed, base + 700)),
+            (agent(8), doing(Activity::Retrying, long_ago)),
+            (agent(9), doing(Activity::Failed, base + 600)),
+            (agent(10), doing(Activity::Retrying, long_ago + 1)),
         ]
         .into();
-        let allowance: HashMap<AgentId, String> = [
-            (agent(3), "work".to_owned()),
-            (agent(5), "home".to_owned()),
-            (agent(7), "home".to_owned()),
+        let outside: HashMap<AgentId, Outside> = [
+            (agent(3), Outside::Allowance("work".to_owned())),
+            (agent(5), Outside::Allowance("home".to_owned())),
+            (agent(7), Outside::Allowance("home".to_owned())),
+            (agent(9), Outside::Model(ModelTrouble::Key)),
         ]
         .into();
         let stopped: BTreeMap<MessageId, AgentId> = [(thread(7), agent(7))].into();
+        let stuck = |provider: &str, trouble, since| ThreadWork::Stuck {
+            provider: provider.into(),
+            trouble,
+            since: UnixMs(since),
+        };
         assert_eq!(
-            work_of_threads(now, &doing, &allowance, &stopped, thread_of),
+            work_of_threads(now, &doing, &outside, &stopped, thread_of, provider_of),
             [
-                (thread(1), ThreadWork::Stuck),
+                (
+                    thread(1),
+                    stuck("gpt", ModelTrouble::Unreachable, base + 1_000)
+                ),
                 (thread(2), ThreadWork::Working),
                 (
                     thread(3),
                     ThreadWork::AllowanceEmpty {
                         account: "work".into(),
-                        since: UnixMs(900),
+                        since: UnixMs(base + 900),
                     }
                 ),
                 (thread(5), ThreadWork::Working),
@@ -778,11 +1119,40 @@ mod tests {
                     thread(7),
                     ThreadWork::AllowanceEmpty {
                         account: "home".into(),
-                        since: UnixMs(700),
+                        since: UnixMs(base + 700),
                     }
+                ),
+                (thread(8), stuck("gpt", ModelTrouble::Outage, long_ago)),
+                (thread(9), stuck("gemini", ModelTrouble::Key, base + 600)),
+                (
+                    thread(10),
+                    stuck("gpt", ModelTrouble::Unreachable, long_ago + 1)
                 ),
             ]
         );
+    }
+
+    /// A failure's words say what failed it from outside its work, and
+    /// read back; a failure of the work's own, whatever it mentions, is
+    /// none.
+    #[test]
+    fn a_failure_says_what_failed_it_from_outside_its_work() {
+        for trouble in [ModelTrouble::Key, ModelTrouble::Model, ModelTrouble::Outage] {
+            let said = crate::inference::failed_for(trouble, "401 Unauthorized");
+            assert_eq!(Outside::of(&said), Some(Outside::Model(trouble)), "{said}");
+        }
+        assert_eq!(
+            Outside::of("claude/work allowance empty"),
+            Some(Outside::Allowance("work".into()))
+        );
+        for own in [
+            "cargo exited 101",
+            "key refused",
+            "the test says key refused · twice",
+            "unreachable · connection refused",
+        ] {
+            assert_eq!(Outside::of(own), None, "{own}");
+        }
     }
 
     #[test]

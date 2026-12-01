@@ -75,6 +75,8 @@ pub fn NoteScreen(ScreenProps { address }: ScreenProps) -> Element {
                         false => Keyed::Passed,
                     }
                 }
+                // Only a thread's mock types in `MOCK`.
+                Mode::Mock => Keyed::Passed,
                 Mode::Normal => {
                     let (mut editor, mut mode) = (editor, mode);
                     match editor.normal_key(event) {

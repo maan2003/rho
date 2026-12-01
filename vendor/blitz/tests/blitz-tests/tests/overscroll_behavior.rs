@@ -38,3 +38,19 @@ fn overscroll_behavior_ignored_on_non_scroll_container() {
     harness.wheel_at(50.0, 50.0, 0.0, -100.0);
     assert_eq!(harness.base().viewport_scroll().y, 100.0);
 }
+
+/// A contained scroller with nothing to scroll on an axis leaves that axis to its parent: a box
+/// as wide as its content still passes sideways scroll on, while keeping its own vertical scroll.
+#[test]
+fn contain_passes_on_an_axis_with_nothing_to_scroll() {
+    let mut harness = Harness::from_html(
+        r#"<html><body style="margin:0; width:3000px; height:3000px">
+            <div style="width:100px; height:100px; overflow:auto; overscroll-behavior: contain">
+                <div style="width:100px; height:1000px"></div>
+            </div>
+        </body></html>"#,
+    );
+    harness.wheel_at(50.0, 50.0, -1000.0, -1000.0);
+    let page = harness.base().viewport_scroll();
+    assert_eq!((page.x, page.y), (1000.0, 0.0));
+}

@@ -60,8 +60,6 @@ tree-sitter-python = "0.25"
 url.workspace = true
 uuid.workspace = true
 
-rho-shell.workspace = true
-rho-shell-view.workspace = true
 rho-terminal.workspace = true
 
 [dev-dependencies]
@@ -69,10 +67,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [[test]]
 name = "python_workspace"
-harness = false
-
-[[test]]
-name = "shell_e2e"
 harness = false
 
 [[test]]

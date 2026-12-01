@@ -5,7 +5,7 @@
 The native `Agent` and `ClaudeLoop` are separate concrete runtimes. There is no
 universal runtime trait and Claude Code is not a raw inference provider.
 One workset process (or the host process, for agents without a workset) contains its agents' runtimes, notebooks, local tools,
-jobs, provider transports, retained terminals, and interactive shells. The agent host alone owns the shared
+jobs, provider transports, and retained terminals. The agent host alone owns the shared
 database, account and route policy, naming tasks, workset allocation, pool,
 subscriptions, and UI projection. Each runtime serializes its own controls and
 scheduling. Native events replicate through an ordered, bounded background writer;
@@ -89,7 +89,7 @@ initialization does not scan history. The transport neither retains the context
 window nor loads history. `rho-claude` owns CLI transport and MCP protocol adaptation. Neither adapter owns Rho's scheduling or persistence.
 
 One private Senax Unix connection multiplexes agent services and controls with
-workset control and terminal/shell traffic. Inference policy has one agent host
+workset control and terminal traffic. Inference policy has one agent host
 subscription and one shared client per workset, not per agent. Its pushes and
 RPC replies share workset FIFO ordering; agent retirement does not close it.
 Policy admission is bounded across the workset; a published request retains
@@ -118,7 +118,7 @@ workers and their agents without bootstrapping them, and reads on. Workers
 need no part in this. A worker whose protocol version differs is not adopted.
 An adopted worker started from another build is stale, which its agents'
 status says. The agent host replaces it once no agent has work and no
-terminal or shell is open, or at once when the user restarts its workset;
+terminal is open, or at once when the user restarts its workset;
 its agents load again in the new process.
 Workers carry no parent-death signal, which a re-exec would fire; a worker
 ends when its connections close.
@@ -143,7 +143,7 @@ Agent retirement requires the runtime's serialized permission and fences new
 admission; coalesced observations are not authority. Activation and retirement
 serialize per agent even across caller cancellation. The ID is reused only after
 runtime and host-handler drain, without incarnation IDs or extra sockets.
-Unloading an agent or detaching a GUI leaves workset terminals and shells alive.
+Unloading an agent or detaching a GUI leaves workset terminals alive.
 Workset failure loses all local ephemeral execution. Normal shutdown drains
 owned work; crashes may leave descendants and external effects behind. Recovery
 reconstructs conversation, never interpreters, jobs, or automatic execution.

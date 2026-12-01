@@ -7,6 +7,11 @@
 //! bound to (`space d` runs the command whose keys are `space d`). Every
 //! other key goes to the screen in view.
 //!
+//! In `MOCK` the keys go to a `chat.Mock`'s control as a browser's do, no
+//! Helix key among them and `tab` the mock's own; the frame takes `escape`
+//! (to `NOR`) and the keys it takes in `INS` from an editor
+//! (`window.raw places share one dual-escape model`).
+//!
 //! In `INS` the keys are typed into the screen: the frame takes only
 //! `escape` (to `NOR`), the [`os`] gestures, `ctrl-shift-;` (`Commands`),
 //! `ctrl-alt-m` (`write idea`), and, while the user writes in an editor,
@@ -34,6 +39,10 @@ pub enum Mode {
     Normal,
     /// The keys are typed into the screen.
     Insert,
+    /// The keys go to a `chat.Mock`'s control, as a browser types: no Helix
+    /// key, and `tab` moves inside the mock. Its word is never `INS`, so a
+    /// mock cannot pass for one of rho's own prompts.
+    Mock,
 }
 
 impl Mode {
@@ -41,7 +50,14 @@ impl Mode {
         match self {
             Self::Normal => "NOR",
             Self::Insert => "INS",
+            Self::Mock => "MOCK",
         }
+    }
+
+    /// Whether the keys are typed into the screen, as an editor's or a
+    /// mock's: the frame takes only its few chords then.
+    pub fn typing(self) -> bool {
+        matches!(self, Self::Insert | Self::Mock)
     }
 }
 
@@ -162,7 +178,7 @@ pub(crate) fn route(mode: Mode, live: bool, armed: bool, key: &Key, modifiers: M
         Key::Named(NamedKey::Backspace) if ctrl && shift && !live => return Route::Close,
         _ => {}
     }
-    if mode == Mode::Insert {
+    if mode.typing() {
         return match key {
             Key::Named(NamedKey::Escape) => Route::Normal,
             _ => Route::Screen,
@@ -230,6 +246,47 @@ mod tests {
             ),
             Route::Normal
         );
+    }
+
+    /// In `MOCK` every key a browser would take is the screen's, `tab`,
+    /// `shift-tab`, `space`, `i` and `q` included, so the mock's own keys
+    /// stay in it; `escape` goes straight to `NOR`, where `tab` is the desk
+    /// again, and the dealing chords still deal.
+    #[test]
+    fn a_mock_takes_every_key_but_escape_and_the_windows_chords() {
+        let plain = Modifiers::empty();
+        let tab = Key::Named(NamedKey::Tab);
+        for (key, modifiers) in [
+            (tab.clone(), plain),
+            (tab.clone(), Modifiers::SHIFT),
+            (ch(" "), plain),
+            (ch("i"), plain),
+            (ch("q"), plain),
+            (ch(":"), Modifiers::SHIFT),
+            (Key::Named(NamedKey::Enter), plain),
+        ] {
+            assert_eq!(
+                route(Mode::Mock, false, false, &key, modifiers),
+                Route::Screen,
+                "{key:?} {modifiers:?}"
+            );
+        }
+        assert_eq!(
+            route(
+                Mode::Mock,
+                false,
+                false,
+                &Key::Named(NamedKey::Escape),
+                plain
+            ),
+            Route::Normal
+        );
+        assert_eq!(route(Mode::Normal, false, false, &tab, plain), Route::Desk);
+        assert_eq!(
+            route(Mode::Mock, false, false, &ch("j"), Modifiers::CONTROL),
+            Route::Deal
+        );
+        assert_eq!(Mode::Mock.word(), "MOCK");
     }
 
     #[test]

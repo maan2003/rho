@@ -36,6 +36,8 @@
   position: absolute; right: 24px; bottom: 0; height: var(--row); line-height: var(--row);
   color: var(--attention);
 }
+/* The view the mail scrolls in, which the labels of `f` lie over. */
+.chat-thread .view { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .chat-thread .scroll { flex: 1; min-height: 0; overflow-y: auto; }
 /* The words start on the sheet's edge; a message's bar hangs left of it in
    the gutter, as rho-gui's did. Inserts are no wider than the measure. */
@@ -50,6 +52,9 @@
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
 .message .voice { color: var(--quiet); }
+/* The message the keys are on, stepped onto with `j` and `k` or into
+   with `enter`, carries the title's bar. */
+.message.focused { border-left-color: var(--title); }
 /* A flash is the now, quiet (`design.flash`); an agent's earlier ones
    fold to one quiet line right under its newest. */
 .message.flash { color: var(--quiet); }
@@ -74,12 +79,15 @@
    Blitz's multicol.rs).
    A strip the wheel or a trackpad leaves within a quarter of a column of
    resting on columns' edges settles there once the wheel is still
-   (`--rho-column-snap` in Blitz's multicol.rs). */
+   (`--rho-column-snap` in Blitz's multicol.rs).
+   A sideways wheel over a strip scrolls the strip alone, never on into
+   what holds it, even at its ends. */
 .message .words {
   overflow-wrap: break-word;
   width: min(calc(100vw - var(--sheet-left) - 24px), calc(160ch + 32px));
   max-height: calc(100vh - var(--top-row) - 14px - 4 * var(--row));
   overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain;
   column-width: 520px; column-count: 2; column-gap: 32px;
   --rho-column-strip: 0.75;
   --rho-column-overhang: 1.4;

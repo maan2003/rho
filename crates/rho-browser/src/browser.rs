@@ -23,6 +23,7 @@ use rho_browser_wayland::{
     BufferImport, PointerAxisFrame, SceneNode,
 };
 
+use crate::bookmarks::BookmarkId;
 use crate::handoff::{
     CloseTransition, HandoffPhase, InputReplayState, PageHandoff, close_transition,
     complete_frame_handoff, frame_is_eligible, input_replay_state, matching_handoff,
@@ -160,13 +161,15 @@ impl Browser {
     }
 
     /// Opens a new tab at `url`, launching the browser when none runs; the
-    /// job blocks until the extension says the page's id.
+    /// job blocks until the extension says the page's id. A tab `bookmark`
+    /// opens remembers it.
     pub fn create_page(
         &mut self,
         url: String,
+        bookmark: Option<BookmarkId>,
     ) -> Result<impl FnOnce() -> Result<PageRecord> + Send + 'static> {
         let runtime = self.running()?.runtime.clone();
-        Ok(move || runtime.create_page(&url))
+        Ok(move || runtime.create_page(&url, bookmark))
     }
 
     /// Closes `page`'s tab; `None` when no browser runs, so there is no tab.

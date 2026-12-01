@@ -442,7 +442,7 @@ mod tests {
         let envelope = protocol::Open::of(&open).unwrap();
         assert_eq!(envelope.unpack::<T>().unwrap(), open);
         let other = protocol::Open {
-            protocol: Protocol::Shell,
+            protocol: Protocol::Voice,
             open: envelope.open.clone(),
         };
         assert!(other.unpack::<T>().is_err());

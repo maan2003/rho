@@ -164,6 +164,24 @@ impl Quotas {
         merged
     }
 
+    /// The account a rate limit line names as `namespace`
+    /// ([`Self::merged_history`]): with several hosts attached, the line
+    /// names its host before it, which the account is without.
+    pub fn account_of(namespace: &str, hosts: &impl HostNames) -> String {
+        let names = hosts.names();
+        if names.len() > 1 {
+            for (_, name) in &names {
+                if let Some(account) = namespace
+                    .strip_prefix(name.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    return account.to_owned();
+                }
+            }
+        }
+        namespace.to_owned()
+    }
+
     /// The account each host's agents run on, with the host named when the
     /// lines carry host names.
     pub fn active_accounts(&self, hosts: &impl HostNames) -> Vec<ActiveAccount> {
@@ -270,6 +288,16 @@ mod tests {
         );
         assert_eq!(summary.lines.len(), 3);
         assert_ne!(summary.lines[0].color, summary.lines[1].color);
+        // Each row reads back the account the chart switches Claude to,
+        // as the host calls it.
+        let accounts: Vec<String> = summary
+            .legend
+            .iter()
+            .map(|entry| Quotas::account_of(entry.claude_account.as_deref().unwrap(), &hosts))
+            .collect();
+        assert_eq!(accounts, ["work", "home", "work"]);
+        let alone = Named(vec![(LAB, "lab".to_owned())]);
+        assert_eq!(Quotas::account_of("lab/work", &alone), "lab/work");
     }
 
     #[test]

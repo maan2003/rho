@@ -202,6 +202,8 @@ pub fn TerminalPlace(
                             repaint(generation);
                             Keyed::Handled
                         }
+                        // Only a thread's mock types in `MOCK`.
+                        Mode::Mock => Keyed::Passed,
                         Mode::Normal => {
                             let mut editor = editor;
                             let rows = live.borrow().screen.rows.len();

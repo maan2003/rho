@@ -4,7 +4,8 @@
 
 The page id is minted by the bundled extension (`extension/service-worker.js`),
 read into `PageId` by the native-host bridge and by the `page` system
-(`rho-gui-raw`), and kept as text by the frame among recent places and in
+(`rho-gui-raw`), which also matches the bookmark id the extension keeps on a
+tab, and kept as text by the frame among recent places and in
 ledger keys, so no one of them can own the format alone.
 
 ## Contract
@@ -21,4 +22,5 @@ ledger keys, so no one of them can own the format alone.
   restart. An address whose tab is gone still parses; opening it shows the
   browser's own error rather than nothing.
 
-- A bookmark is not a tab and does not keep its `page:` address alive. Choosing one opens its URL and records the resulting page, not the bookmark, in window history.
+- A bookmark is not a tab and does not keep its `page:` address alive. Choosing one brings back the tab that bookmark opened while that tab lives, wherever the reader went in it since, and otherwise opens its URL in a fresh tab; either way window history records the page, not the bookmark.
+- The tab a bookmark opened says so: `create` names the bookmark by the id in its `bookmark:` address, and the extension keeps that id with the page, beside its `opened_from`, and repeats it in every `page-metadata` event until the tab closes. Only `create` sets it, so a tab opened at the same URL any other way is not the bookmark's.

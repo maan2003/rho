@@ -55,6 +55,7 @@ mod places;
 mod prompt;
 mod ranking;
 mod screen;
+pub mod search;
 mod system;
 mod theme;
 mod view;
@@ -62,7 +63,8 @@ mod view;
 pub use clock::use_minute;
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, Start, WRITE_IDEA, use_frame, use_frame_root,
+    DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, SWITCH_CLAUDE_ACCOUNT, Start, WRITE_IDEA,
+    use_frame, use_frame_root,
 };
 pub use heading::Heading;
 pub use keys::{Keyed, Mode, Next, NextKey};
@@ -88,11 +90,13 @@ pub use view::{CSS, FrameView, Insets};
 #[derive(Clone, Copy)]
 pub struct Dealt(pub dioxus_native::prelude::Signal<rho_dealer::Hand>);
 
-/// Whether an agent on an attached host cannot reach its model: it posts
-/// no stop and deals no card for it, so the chat system publishes this and
-/// the status bar says `model stuck`, quietly, like a host away.
+/// What the status bar says of agents on attached hosts that cannot reach
+/// their model, a notice for each host and provider: `lab · gpt stuck ·
+/// 3`. They post no stop and deal no card for it while it may mend by
+/// itself, so the chat system publishes this and the status bar says it
+/// quietly, like a host away.
 #[derive(Clone, Copy)]
-pub struct ModelStuck(pub dioxus_native::prelude::Memo<bool>);
+pub struct ModelStuck(pub dioxus_native::prelude::Memo<Vec<String>>);
 
 /// What the deal answers to while it is narrowed, such as `focus tide` or
 /// `quiet 45m`; `None` while every card counts. The system that deals

@@ -7,11 +7,12 @@
 //! [`rho_agent_types::ChatEvent`]: the vocabulary is the host's, this is
 //! only how it crosses the wire.
 
+use bytes::{Buf, BytesMut};
 use rho_agent_types::{
     ChatRecord, ChatSeq, ContentPart, EndpointId, MessageId, ProjectChange, ProjectConfig,
     ProjectId, ProjectMode, ProjectName, RuntimeCatalogue, RuntimeLabel, ThreadWork,
 };
-use senax_encoder::{Decode, Encode, Pack, Unpack};
+use senax_encoder::{Decode, Decoder, Encode, Encoder, Pack, Packer, Unpack, Unpacker};
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub enum Open {
@@ -43,6 +44,8 @@ rho_rpc::calls! {
         Name(Name) -> ();
         /// Looks up the project part of `project@host`. The GUI owns host aliases.
         ResolveProject(ResolveProject) -> Option<Project>;
+        /// What a `chat.Mock` island sent back to the agent that wrote it.
+        MockEvent(MockEvent) -> ();
     }
 }
 
@@ -111,6 +114,73 @@ pub struct Name {
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub struct ResolveProject {
     pub name: String,
+}
+
+/// What an agent's `chat.Mock` island sent back, from a click or from its
+/// own script alike. The island names no thread and no agent: the host
+/// gives the payload to the agent that wrote `island`, in that message's
+/// thread, and only while `island` is the version whose words hold the
+/// island. It is no reply: nothing enters the log, so no card settles.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct MockEvent {
+    /// The message the island is in, at the version the window ran.
+    pub island: rho_agent_types::MessageVersion,
+    pub payload: MockPayload,
+}
+
+/// The most a [`MockPayload`] holds, in bytes of its JSON text.
+pub const MOCK_PAYLOAD_LIMIT: usize = 4096;
+
+/// One JSON value an island sent, as its text: at most
+/// [`MOCK_PAYLOAD_LIMIT`] bytes, checked wherever one is made, read off the
+/// wire included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockPayload(String);
+
+impl MockPayload {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > MOCK_PAYLOAD_LIMIT {
+            return Err(format!(
+                "a mock event holds at most {MOCK_PAYLOAD_LIMIT} bytes, not {}",
+                text.len()
+            ));
+        }
+        serde_json::from_str::<serde::de::IgnoredAny>(text)
+            .map_err(|error| format!("a mock event is one JSON value: {error}"))?;
+        Ok(Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Encoder for MockPayload {
+    fn encode(&self, writer: &mut BytesMut) -> senax_encoder::Result<()> {
+        self.0.encode(writer)
+    }
+
+    fn is_default(&self) -> bool {
+        false
+    }
+}
+
+impl Decoder for MockPayload {
+    fn decode(reader: &mut impl Buf) -> senax_encoder::Result<Self> {
+        Self::parse(&String::decode(reader)?).map_err(senax_encoder::EncoderError::Decode)
+    }
+}
+
+impl Packer for MockPayload {
+    fn pack(&self, writer: &mut BytesMut) -> senax_encoder::Result<()> {
+        self.0.pack(writer)
+    }
+}
+
+impl Unpacker for MockPayload {
+    fn unpack(reader: &mut impl Buf) -> senax_encoder::Result<Self> {
+        Self::parse(&String::unpack(reader)?).map_err(senax_encoder::EncoderError::Decode)
+    }
 }
 
 /// A project: its anchor's id, its name (the anchor's thread name), and
@@ -210,7 +280,14 @@ mod tests {
             threads: vec![
                 (MessageId(ChatSeq(14)), ThreadWork::Working),
                 (MessageId(ChatSeq(15)), ThreadWork::StoppedByYou),
-                (MessageId(ChatSeq(16)), ThreadWork::Stuck),
+                (
+                    MessageId(ChatSeq(16)),
+                    ThreadWork::Stuck {
+                        provider: "gpt".into(),
+                        trouble: rho_agent_types::ModelTrouble::Key,
+                        since: UnixMs(1_764_500_000_000),
+                    },
+                ),
                 (
                     MessageId(ChatSeq(17)),
                     ThreadWork::AllowanceEmpty {
@@ -343,5 +420,37 @@ mod tests {
             .into(),
         ));
         round_trips(rho_rpc::protocol::Answer::Done(MessageId(ChatSeq(3))));
+        round_trips(Open::Request(
+            MockEvent {
+                island: rho_agent_types::MessageVersion {
+                    message: MessageId(ChatSeq(4)),
+                    version: ChatSeq(8),
+                },
+                payload: MockPayload::parse(r#"{"pick":"b"}"#).unwrap(),
+            }
+            .into(),
+        ));
+    }
+
+    /// A payload past the limit, or text that is not one JSON value, is
+    /// refused where it is made and where it is read off the wire.
+    #[test]
+    fn a_mock_payload_is_one_bounded_json_value_wherever_it_is_made() {
+        let at_limit = format!("\"{}\"", "x".repeat(MOCK_PAYLOAD_LIMIT - 2));
+        assert!(MockPayload::parse(&at_limit).is_ok());
+        let over = format!("\"{}\"", "x".repeat(MOCK_PAYLOAD_LIMIT - 1));
+        for bad in [over.as_str(), "", "undefined", "{\"a\":1} {}", "{\"a\":"] {
+            assert!(MockPayload::parse(bad).is_err(), "{bad}");
+            let packed = senax_encoder::pack(&bad.to_owned()).unwrap();
+            assert!(
+                senax_encoder::unpack::<MockPayload>(&mut packed.as_ref()).is_err(),
+                "{bad}"
+            );
+        }
+        for good in ["1", "\"b\"", "[1,{\"x\":null}]"] {
+            let packed = senax_encoder::pack(&good.to_owned()).unwrap();
+            let back = senax_encoder::unpack::<MockPayload>(&mut packed.as_ref()).unwrap();
+            assert_eq!(back.as_str(), good);
+        }
     }
 }

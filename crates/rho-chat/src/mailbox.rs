@@ -703,10 +703,43 @@ impl Mailbox {
         self.hosts.get(&host).and_then(|slot| slot.endpoint)
     }
 
-    /// Whether an agent on any host cannot reach its model: the status
-    /// bar says so, and no thread deals for it.
-    pub fn model_stuck(&self) -> bool {
-        self.logs.values().any(HostChat::model_stuck)
+    /// What the status bar says, quietly, of the threads stuck on a model,
+    /// one notice for each host and provider: `lab · gpt stuck · 3`. No
+    /// thread deals for it; a trouble that will not mend by itself is one
+    /// card ([`cards::outside_claims`]).
+    pub fn stuck(&self) -> Vec<String> {
+        self.hosts()
+            .into_iter()
+            .filter_map(|(endpoint, name)| Some((self.chat(endpoint)?, name)))
+            .flat_map(|(chat, name)| {
+                chat.stuck()
+                    .into_iter()
+                    .map(move |(provider, threads)| {
+                        format!("{name} · {provider} stuck · {threads}")
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Each attached host with an agent that waits on an empty Claude
+    /// allowance, with the account it waits on: what `switch claude
+    /// account` switches when no host is named.
+    pub fn empty_allowances(&self) -> Vec<(HostId, String)> {
+        let mut empty = Vec::new();
+        for (endpoint, chat) in &self.logs {
+            let Some(host) = self.host_of(*endpoint) else {
+                continue;
+            };
+            for (_, work) in chat.works() {
+                if let rho_agent_types::ThreadWork::AllowanceEmpty { account, .. } = work
+                    && !empty.contains(&(host, account.clone()))
+                {
+                    empty.push((host, account));
+                }
+            }
+        }
+        empty
     }
 
     /// Every host whose log is held, with what the user calls it: the
@@ -937,8 +970,9 @@ impl Mailbox {
     }
 
     /// Every thread on every host that wants the user, as a claim each
-    /// (`cards::claims`), and each Claude account whose empty allowance
-    /// holds agents up (`cards::allowance_claims`). A reply still in the outbox
+    /// (`cards::claims`), and each cause from outside their work, such as
+    /// an empty Claude allowance, that holds agents up
+    /// (`cards::outside_claims`). A reply still in the outbox
     /// settles its thread as a logged one does. A thread whose mail, marks,
     /// replies and project did not move since the last call gives the same
     /// claim, so a call makes and the desk weighs only what moved.
@@ -960,13 +994,13 @@ impl Mailbox {
             .flat_map(|kept| kept.threads.values().cloned())
             .collect();
         claims.extend(
-            hosts
-                .iter()
-                .filter_map(|(endpoint, name)| {
-                    Some(cards::allowance_claims(self.chat(*endpoint)?, name))
-                })
-                .flatten()
-                .map(Arc::new),
+            cards::outside_claims(
+                hosts
+                    .iter()
+                    .filter_map(|(endpoint, name)| Some((self.chat(*endpoint)?, name.as_str()))),
+            )
+            .into_iter()
+            .map(Arc::new),
         );
         claims.extend(self.refused_idea_claims().into_iter().map(Arc::new));
         claims
@@ -2190,8 +2224,10 @@ mod tests {
                 None,
                 mailbox.outbox.settlements(*endpoint),
             ));
-            claims.extend(cards::allowance_claims(chat, name));
         }
+        claims.extend(cards::outside_claims(hosts.iter().filter_map(
+            |(endpoint, name)| Some((mailbox.chat(*endpoint)?, name.as_str())),
+        )));
         claims.extend(mailbox.refused_idea_claims());
         claims
     }

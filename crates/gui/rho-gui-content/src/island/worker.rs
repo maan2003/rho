@@ -5,7 +5,9 @@
 //! [`IslandFrame`] the worker sent back. A watchdog drops the island when
 //! one job of the worker (running the island's scripts, handling an event,
 //! running due timers) takes longer than [`ISLAND_TIME_LIMIT`]; a worker
-//! that panics ends the island with [`FAILED`].
+//! that panics ends the island with [`FAILED`]. The worker ends as soon as
+//! the window lets go of the island's [`IslandControl`], and its document
+//! and script engine with it.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,13 +23,18 @@ use blitz_vibey_script::ScriptDocument;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use super::{
-    HtmlBlock, IslandLook, IslandTarget, TargetAction, activate_target, focused_target,
-    island_document, island_targets,
+    HtmlBlock, IslandLook, IslandTarget, MockPayload, TargetAction, activate_target,
+    focused_target, island_document, island_targets,
 };
 
 /// The longest one job of an island's worker may take before the island is
 /// dropped.
 pub const ISLAND_TIME_LIMIT: Duration = Duration::from_secs(2);
+
+/// How many events an island may send at once, and how many a second after
+/// that (`chat.Mock`: a runaway island cannot flood its agent).
+pub const TALK_BURST: u32 = 16;
+pub const TALK_PER_SECOND: u32 = 4;
 
 /// How often the watchdog looks at a busy worker.
 const WATCH_INTERVAL: Duration = Duration::from_millis(50);
@@ -55,6 +62,8 @@ pub struct IslandFrame {
 /// What the worker and the watchdog tell the window.
 pub enum IslandUpdate {
     Frame(IslandFrame),
+    /// The island's script sent this to its agent (`rho.send`).
+    Said(MockPayload),
     /// The island is gone; the reason reads as a sentence.
     Stopped(String),
 }
@@ -77,7 +86,7 @@ enum Request {
 }
 
 /// The window's side of a running island: where it sends what happened.
-#[derive(Clone)]
+/// The island runs while this is held; dropping it ends the worker.
 pub struct IslandControl {
     requests: mpsc::Sender<Request>,
 }
@@ -212,6 +221,7 @@ struct Worker {
     targets: Vec<IslandTarget>,
     /// The reader pressed in the island since the last frame.
     pressed: bool,
+    talk: Talk,
     updates: UnboundedSender<IslandUpdate>,
     busy: Arc<Busy>,
 }
@@ -231,6 +241,10 @@ fn run_caught(
     }
 }
 
+/// How many workers run now, for the tests that see one end.
+#[cfg(test)]
+pub(super) static RUNNING: AtomicU64 = AtomicU64::new(0);
+
 fn run(
     block: HtmlBlock,
     viewport: Viewport,
@@ -239,6 +253,17 @@ fn run(
     updates: UnboundedSender<IslandUpdate>,
     busy: Arc<Busy>,
 ) {
+    #[cfg(test)]
+    let _running = {
+        struct Running;
+        impl Drop for Running {
+            fn drop(&mut self) {
+                RUNNING.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Running
+    };
     busy.start();
     let config = DocumentConfig {
         viewport: Some(viewport.clone()),
@@ -254,6 +279,7 @@ fn run(
         generation: 0,
         targets: Vec::new(),
         pressed: false,
+        talk: Talk::new(Instant::now()),
         updates,
         busy,
     };
@@ -351,10 +377,22 @@ impl Worker {
         self.targets = island_targets(&mut self.document);
         let focused = focused_target(&mut self.document).map(|target| target.action);
         let pressed = std::mem::take(&mut self.pressed);
+        let said = self
+            .talk
+            .allowed(self.document.take_messages(), Instant::now());
         self.generation += 1;
         self.busy.finish();
         if self.busy.stopped.load(Ordering::SeqCst) {
             return false;
+        }
+        for payload in said {
+            if self
+                .updates
+                .unbounded_send(IslandUpdate::Said(payload))
+                .is_err()
+            {
+                return false;
+            }
         }
         let frame = IslandFrame {
             generation: self.generation,
@@ -370,9 +408,69 @@ impl Worker {
     }
 }
 
+/// What an island may still send: a bucket of [`TALK_BURST`] events that
+/// fills at [`TALK_PER_SECOND`].
+struct Talk {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Talk {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: f64::from(TALK_BURST),
+            at: now,
+        }
+    }
+
+    /// Of what the script sent since the last job, in order, the events
+    /// that are one bounded JSON value and fit the bucket.
+    fn allowed(&mut self, sent: Vec<String>, now: Instant) -> Vec<MockPayload> {
+        let refill = now.saturating_duration_since(self.at).as_secs_f64();
+        self.tokens =
+            (self.tokens + refill * f64::from(TALK_PER_SECOND)).min(f64::from(TALK_BURST));
+        self.at = now;
+        let mut allowed = Vec::new();
+        for text in sent {
+            if self.tokens < 1.0 {
+                break;
+            }
+            if let Ok(payload) = MockPayload::parse(&text) {
+                self.tokens -= 1.0;
+                allowed.push(payload);
+            }
+        }
+        allowed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_island_sends_a_burst_then_its_rate_and_never_a_bad_payload() {
+        let start = Instant::now();
+        let mut talk = Talk::new(start);
+        let sent = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        // A bad payload costs nothing and goes nowhere.
+        let mut first = vec!["not json".to_owned(), "x".repeat(5000)];
+        first.extend(sent(100));
+        let allowed = talk.allowed(first, start);
+        assert_eq!(allowed.len(), TALK_BURST as usize);
+        assert_eq!(allowed[0].as_str(), "0", "in the order sent");
+        // Spent: nothing more goes in the same instant.
+        assert!(talk.allowed(sent(5), start).is_empty());
+        // A second later, the rate's worth goes.
+        let later = start + Duration::from_secs(1);
+        assert_eq!(
+            talk.allowed(sent(100), later).len(),
+            TALK_PER_SECOND as usize
+        );
+        // A quiet minute fills the bucket to its burst, no more.
+        let quiet = later + Duration::from_secs(60);
+        assert_eq!(talk.allowed(sent(100), quiet).len(), TALK_BURST as usize);
+    }
 
     #[test]
     fn a_worker_that_panics_says_the_island_stopped() {
@@ -387,7 +485,7 @@ mod tests {
         let reasons: Vec<String> = std::iter::from_fn(|| receiver.try_recv().ok())
             .map(|update| match update {
                 IslandUpdate::Stopped(reason) => reason,
-                IslandUpdate::Frame(_) => panic!("no frame expected"),
+                IslandUpdate::Frame(_) | IslandUpdate::Said(_) => panic!("only stops expected"),
             })
             .collect();
         assert_eq!(reasons, ["first", FAILED]);

@@ -434,9 +434,11 @@ impl Agent {
             if let Some(backoff) = &self.backoff
                 && backoff.elapsed() >= Backoff::WINDOW
             {
-                self.fail(format!(
-                    "Provider retry window exhausted: {}",
-                    backoff.error
+                // An outage, past every retry: the thread says so, not a
+                // stop mail.
+                self.fail(crate::inference::failed_for(
+                    rho_agent_types::ModelTrouble::Outage,
+                    &format!("Provider retry window exhausted: {}", backoff.error),
                 ))
                 .await?;
             }
@@ -1063,7 +1065,13 @@ impl Agent {
                 }
                 Err(error) => {
                     let retryable = crate::inference::is_retryable(&error);
-                    let error = format!("{error:#}");
+                    // A refusal fails in words the host reads its cause from.
+                    let error = match error.downcast_ref::<crate::inference::Refused>() {
+                        Some(refused) => {
+                            crate::inference::failed_for(refused.trouble, &refused.said)
+                        }
+                        None => format!("{error:#}"),
+                    };
                     // Code that already ran cannot be taken back: it stands
                     // as the step, and the model hears it was cut off.
                     if let (Some(latest), Some(streaming)) = (&self.cell, streaming)

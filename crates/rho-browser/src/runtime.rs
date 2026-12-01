@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use rho_browser_wayland::{BrowserCompositor, BrowserRenderConfig, BrowserSession};
+use rho_dealer::Addressed as _;
 use serde_json::json;
 
+use crate::bookmarks::BookmarkId;
 use crate::native_host::{Bridge, CONNECT_TIMEOUT, SOCKET_PATH_ENV, write_installation};
 use crate::store::{PageId, PageRecord, validate_launch_url};
 
@@ -99,11 +101,21 @@ impl BrowserRuntime {
         ))
     }
 
-    pub(crate) fn create_page(&self, target: &str) -> Result<PageRecord> {
+    /// A new tab at `target`; the tab remembers the bookmark that opened
+    /// it, when one did.
+    pub(crate) fn create_page(
+        &self,
+        target: &str,
+        bookmark: Option<BookmarkId>,
+    ) -> Result<PageRecord> {
         validate_launch_url(target)?;
         let bridge = self.bridge()?;
         self.await_extension(&bridge)?;
-        let value = bridge.request("create", json!({ "url": target }))?;
+        let mut params = json!({ "url": target });
+        if let Some(bookmark) = bookmark {
+            params["bookmark"] = bookmark.rest().into();
+        }
+        let value = bridge.request("create", params)?;
         serde_json::from_value(value).context("decode created browser page")
     }
 

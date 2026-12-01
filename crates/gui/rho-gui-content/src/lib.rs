@@ -20,6 +20,7 @@ use comrak::{Arena, Options, create_formatter, parse_document};
 pub mod hints;
 pub mod images;
 pub mod island;
+pub mod pick;
 
 /// How a message's words read: the rules for [`render_message`]'s HTML,
 /// inside an element of class `rho-message`, in the frame's tokens.
@@ -27,9 +28,10 @@ pub const CSS: &str = include_str!("message.css");
 
 pub use images::{Attached, Images};
 pub use island::{
-    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandPicker, IslandTarget,
-    TargetAction, island_key, use_island, use_island_picker,
+    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockPayload, Said,
+    TargetAction, island_key, use_island,
 };
+pub use pick::{PICK, PagePick, Picker, ShownLabel, use_picker};
 
 /// A message rendered for the thread: its parts in order.
 #[derive(Debug, Clone, PartialEq)]

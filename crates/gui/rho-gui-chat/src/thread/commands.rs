@@ -1,10 +1,8 @@
 //! The thread's commands besides `reply privately`, as rho-gui spelled
-//! them (`chat.Thread`). Most run what a key on the thread does: `>`,
-//! `ctrl-enter`, `enter`. `fork thread` and `write reply again` have no
-//! key.
+//! them (`chat.Thread`). Most run what a key on the thread does: `>` and
+//! `enter`. `fork thread` and `write reply again` have no key.
 
 use dioxus_native::prelude::*;
-use rho_agent_types::AgentId;
 use rho_chat::ThreadId;
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
@@ -43,30 +41,6 @@ pub static FORK_THREAD: Spelling = Spelling {
     ],
     argument: None,
 };
-
-pub static OPEN_UNDER_CURSOR: Spelling = Spelling {
-    name: "open under cursor",
-    aliases: &[("follow link", 7), ("open link", 7), ("open", 4)],
-    argument: None,
-};
-
-/// What `enter` opens at the point.
-pub(super) enum Opens {
-    /// The private reply the point is on, written in again.
-    Reply,
-    /// The tangent whose line the point is on.
-    Tangent(ThreadId),
-    /// The link the point is on, as a page.
-    Page(String),
-    /// The quote the point is in, folded or unfolded: the message's key
-    /// and which of its quotes.
-    Quote(String, usize),
-    /// An agent's earlier flashes, folded or shown: the fold line the
-    /// point is on.
-    Flashes(AgentId),
-    /// The transcript at the step that wrote the agent's message.
-    Transcript,
-}
 
 /// `fork thread` on `tangent`, a message other than the one the thread
 /// opens with: the message's own thread opens, its draft quoting it.

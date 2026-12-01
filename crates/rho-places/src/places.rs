@@ -67,7 +67,8 @@ pub struct Waits {
 impl Place {
     /// Whether `Places` finds it under `state`'s prefix: at work unless
     /// its host is away, stopped by the user, by an empty allowance or by
-    /// a card that says so, muted, snoozed or skipped by the user.
+    /// a card that says so, stuck on a model that does not answer, muted,
+    /// snoozed or skipped by the user.
     pub fn is(&self, state: PlaceState) -> bool {
         let work = self
             .found
@@ -86,6 +87,7 @@ impl Place {
                     .as_ref()
                     .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
             }
+            PlaceState::Stuck => matches!(work, Some(ThreadWork::Stuck { .. })),
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
             PlaceState::Skipped => self.said.skipped,
@@ -94,21 +96,24 @@ impl Place {
 }
 
 /// A state `Places` narrows to by a prefix (`window.Places`): the threads
-/// at work, those stopped or failed, and those the user muted, snoozed or
-/// skipped, so a muted thread is found again without its name.
+/// at work, those stopped or failed, those stuck on a model, and those the
+/// user muted, snoozed or skipped, so a muted thread is found again without
+/// its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceState {
     Working,
     Stopped,
+    Stuck,
     Muted,
     Snoozed,
     Skipped,
 }
 
 impl PlaceState {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Working,
         Self::Stopped,
+        Self::Stuck,
         Self::Muted,
         Self::Snoozed,
         Self::Skipped,
@@ -123,6 +128,7 @@ impl PlaceState {
         match self {
             Self::Working => "working:",
             Self::Stopped => "stopped:",
+            Self::Stuck => "stuck:",
             Self::Muted => "muted:",
             Self::Snoozed => "snoozed:",
             Self::Skipped => "skipped:",
@@ -1983,7 +1989,7 @@ mod tests {
     }
 
     fn states_listing() -> Listing {
-        use PlaceState::{Muted, Skipped, Snoozed, Stopped};
+        use PlaceState::{Muted, Skipped, Snoozed, Stopped, Stuck};
         use ThreadWork::StoppedByYou;
         const AT_WORK: Option<ThreadWork> = Some(ThreadWork::Working);
         const WORKING: PlaceState = PlaceState::Working;
@@ -2005,7 +2011,17 @@ mod tests {
                 25,
             ),
             // Its model is out of reach: neither at work nor stopped.
-            stated("Model outage", "kelp", Some(ThreadWork::Stuck), &[], 60),
+            stated(
+                "Model outage",
+                "kelp",
+                Some(ThreadWork::Stuck {
+                    provider: "gpt".into(),
+                    trouble: rho_agent_types::ModelTrouble::Unreachable,
+                    since: rho_agent_types::UnixMs(1),
+                }),
+                &[Stuck],
+                60,
+            ),
             stated("Lint the docs", "tide", None, &[Muted], 40),
             stated("Old clock idea", "reef", None, &[Snoozed], 1),
             stated("Clock skew", "tide", None, &[Skipped], 3),
@@ -2049,6 +2065,11 @@ mod tests {
             titles(&listing, "skipped:"),
             ["Clock skew"],
             "what a skip holds out of the deal is found again"
+        );
+        assert_eq!(
+            titles(&listing, "stuck:"),
+            ["Model outage"],
+            "a thread its model does not answer, and nothing else"
         );
         assert_eq!(titles(&listing, " Muted:  "), titles(&listing, "muted:"));
     }

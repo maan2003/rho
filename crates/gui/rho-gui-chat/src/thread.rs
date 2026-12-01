@@ -1,43 +1,54 @@
 //! `thread:<endpoint>/<message>`: one thread as rho-gui reads it, the
 //! draft at the top and the mail under it, newest first.
 //!
-//! The point starts on the draft. The messages read as rho-gui read a
-//! read-only buffer ([`rho_gui_reading`]): `j`/`k` go a line at a time
-//! into and through them, `gg` back to the draft and `G` to the oldest
-//! message, with Helix's motions, selections, `/` search and `y`; `>`
-//! quotes the lines selected in one message into the draft. `i`, `a`, `r`
-//! or `enter` write in the draft (`INS`), where `ctrl-enter` sends and
-//! `escape` gives the keys back. With the point on the draft, `NOR`'s
-//! keys are the draft's own Helix keys, as in rho-gui's one editor, but
-//! for those that leave it: `j` off its last line, `k` off its first,
-//! `gg`, `G` and the window's keys; from a message, `A`, `I`, `o` and `O`
-//! write at the draft's end as `i` does. On a link, `enter` opens it as a
-//! page instead. A message with a tangent under it has a quiet line below,
-//! `↳ 1 tangent · name · 2 messages · 14:02`, and `enter` on the line opens
-//! the tangent.
+//! The thread's items are its draft, first, and its messages, each read
+//! whole (`window.Screen`'s `Read` surface, [`rho_gui_reading`]): the
+//! focus starts on the draft, where `NOR`'s keys are the draft's own Helix
+//! keys, as in rho-gui's one editor, but for those that leave it: `j` off
+//! its last line steps onto the newest message, `G` onto the oldest, and
+//! `ctrl-d` and `ctrl-u` move the mail beneath it without leaving it. On a
+//! message, `j` and `k` step to the next and back, through a message taller
+//! than the window first, and `k` from the newest back onto the draft; `h`
+//! and `l` step its strip of columns sideways; `y` copies it and `>` quotes
+//! it into the draft; `/` searches every message. `enter` steps into it
+//! for a read-only Helix point, motions, selection, `y` and `>` that stay
+//! in it, and `escape` steps back out onto it. `i`, `a`, `r`, `A`, `I`, `o`
+//! or `O` write in the draft (`INS`), where `enter` (or `ctrl-enter`)
+//! sends, `shift-enter` writes a new line and `escape` gives the keys
+//! back.
 //!
-//! An `html` block runs as an island. `gf` labels the targets of the
-//! islands in view, as rho-browser's hints do; typing a label clicks its
-//! target, or focuses a field, which then takes the keys in `INS` until
-//! `escape`, as a click into the island does.
+//! `f` on a message labels every target in view, as rho-browser's hints
+//! do: links, which open as pages, folded quotes and an agent's `+2
+//! earlier`, which unfold or fold again, the `↳ 1 tangent · name · 2
+//! messages · 14:02` line under a message a tangent starts at, which opens
+//! the tangent, and the controls of an `html` block, which runs as an
+//! island. Typing a label picks its target; a field picked takes the keys
+//! in `MOCK` until `escape`, as a click into the field does.
+//!
+//! An `html` block runs as an island (`chat.Mock`) only while the thread
+//! is in view: leaving the thread ends its script, and coming back starts
+//! it again from its source. An island in a message an agent of the
+//! thread wrote to the user talks back to that agent (`rho.send`); any
+//! other is read-only.
 //!
 //! The user's private replies hang under the message they are about,
 //! quiet and slanted: notes only their devices hold. `alt-r` (`reply
-//! privately`) writes the one under the message at the cursor, the
-//! newest it has or a new one, in `INS`; `escape` keeps it. What is typed
-//! goes through the notes' one `Typing`, so the note reads the same from
-//! `Notes`, and opening the note from there lands here, on its message.
+//! privately`) writes the newest under the focused message, or a new one,
+//! in `INS`; `escape` keeps it. What is typed goes through the notes' one
+//! `Typing`, so the note reads the same from `Notes`, and opening the note
+//! from there lands here, on its message.
 //!
 //! A message too tall for the thread's visible height reads in columns
 //! (`chat.a long message reads as a strip of columns`): its words box is a
 //! rho strip, declared once in `chat.css`, and Blitz lays each message out
 //! as one column, two balanced or a strip that scrolls sideways a column at
-//! a time as the point moves through them.
+//! a time.
 //!
-//! Each message is a component of its own whose props are what it shows
-//! and whether the cursor is on it, so a move draws the two messages it
-//! changes and no other. Only the messages near the view are in the page
-//! ([`listing`]); a key that reaches another has it drawn first.
+//! Each message is a component of its own whose props are what it shows,
+//! and which follows whether the focus is on it, so a move draws the two
+//! messages it changes and no other. Only the messages near the view are
+//! in the page ([`listing`]); a key that reaches another has it drawn
+//! first.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -47,18 +58,20 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::{Code, NamedKey};
 use dioxus_native::prelude::*;
 use jiff::Zoned;
-use rho_agent_types::{Address, AgentId};
+use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
 use rho_chat::git::GitAsks;
+use rho_chat::mailbox::Mailbox;
 use rho_chat::outbox::Outgoing;
+use rho_chat::protocol::MockEvent;
 use rho_dealer::Addressed as _;
 use rho_dealer::facts::{Seen, Snooze};
 use rho_dealer::rank::CardKind;
 use rho_dealer::when::until_said;
 use rho_gui_content::{
-    Attached, HtmlBlock, Images, Island, IslandHandle, IslandKey, Part, TargetAction, island_key,
-    render_message, use_island, use_island_picker,
+    Attached, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockPayload, PICK, PagePick,
+    Part, TargetAction, island_key, render_message, use_island, use_picker,
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -66,7 +79,7 @@ use rho_gui_frame::{
     ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window,
     use_screen, use_shown_memo,
 };
-use rho_gui_reading::{Left, Quote, Reader, SearchEnd, use_reader};
+use rho_gui_reading::{Focus, Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
 
 use crate::view::{self, Shown, Standing, Tangent};
@@ -76,9 +89,7 @@ pub(crate) mod commands;
 pub(crate) mod flashes;
 mod listing;
 
-use commands::{
-    FORK_THREAD, OPEN_UNDER_CURSOR, Opens, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
-};
+use commands::{FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -93,22 +104,6 @@ pub static REPLY_PRIVATELY: Spelling = Spelling {
     ],
     argument: None,
 };
-
-/// What the key of a private reply's region starts with: the point moves
-/// through replies as through messages.
-const REPLY_REGION: &str = "private-";
-
-fn reply_region(note: NoteId) -> String {
-    format!("{REPLY_REGION}{}", note.0)
-}
-
-/// A reader region's key for the tangent line under a message.
-const TANGENT_REGION: &str = "tangent-";
-
-/// The reader region of the tangent line under the message `key`.
-fn tangent_region(key: &str) -> String {
-    format!("{TANGENT_REGION}{key}")
-}
 
 /// What a private reply being written reads above its words.
 const PRIVATE_SEPARATOR: &str = "── private · only you see this · escape keeps it";
@@ -162,10 +157,6 @@ fn replies_of(all: &HashMap<ThreadId, Vec<Reply>>, message: &Shown) -> Vec<Reply
         .and_then(|id| all.get(&id).cloned())
         .unwrap_or_default()
 }
-
-/// The agents system's command that opens the transcript at the step that
-/// wrote the message under the point.
-const OPEN_TRANSCRIPT: &str = "open transcript";
 
 /// Where the reader left each thread whose screen went, with how far the
 /// thread read when the user last had it in view (`chat.Thread.open`).
@@ -298,6 +289,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 .map(|card| card.kind())
         }
     });
+    // Whether a skip holds the thread out of the deal: the deal says, as a
+    // skip holds only while the thread says what was skipped.
+    let skipped = use_shown_memo({
+        let address = address.clone();
+        move || {
+            frame
+                .published::<Dealt>()
+                .is_some_and(|dealt| dealt.0.read().skipped.contains(&address))
+        }
+    });
     let asking = use_shown_memo(move || {
         let (asks, map) = frame
             .published::<Signal<GitAsks>>()
@@ -322,6 +323,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             markers(
                 attention.marks.get(&address).facts(),
                 card(),
+                skipped(),
                 asking(),
                 work(),
                 &Zoned::now(),
@@ -347,14 +349,24 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     });
     let here = use_here();
     let mode = here.mode;
-    // An island holds the focus: in `INS` the keys are its own.
     let islands = use_context_provider(|| Islands {
         focused: Signal::new(false),
         held: Signal::new(None),
     });
     let in_island = islands.focused;
-    // `gf` labels the targets of the islands in view, to pick by keys.
-    let picker = use_island_picker();
+    // Out of view the islands stop, so a mock's keys go with them.
+    use_effect(move || {
+        if !here.shown() {
+            let (mut mode, mut held) = (mode, islands.held);
+            if *mode.peek() == Mode::Mock {
+                mode.set(Mode::Normal);
+            }
+            held.set(None);
+        }
+    });
+    // `f` labels the targets in view, the islands' with the page's, to
+    // pick by keys.
+    let picker = use_picker();
     let mut scroller = use_signal(|| None::<Rc<MountedData>>);
     // `>`: the lines go in above the line the draft's caret is on, which
     // stays where it was in its text, beneath them.
@@ -373,7 +385,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     })));
     use_context_provider(|| reader);
     let open_quotes = use_context_provider(|| OpenQuotes(Signal::new(HashSet::new()))).0;
-    use_hook(move || reader.enclose(QUOTE));
     // Writing, the point is not drawn among the messages.
     use_effect(move || reader.show(mode() != Mode::Insert));
     // The notes' one `Typing`; a window without notes writes no private
@@ -423,82 +434,25 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
     });
 
-    // The message the point is in, as an index into reading order; `None`
-    // on the draft at the top, where a thread opens.
+    // The message the focus is on or in, as an index into reading order;
+    // `None` on the draft at the top, where a thread opens.
     let selected = move || {
-        let key = reader.point()?;
+        let key = reader.focused()?;
         let opened = opened.peek();
         opened.as_ref()?.1.iter().position(|shown| shown.key == key)
     };
-    // The private reply the point is on, and the message it hangs
-    // under, as an index into reading order.
-    let on_reply = move || -> Option<(usize, NoteId)> {
-        let key = reader.point()?;
-        if !key.starts_with(REPLY_REGION) {
-            return None;
-        }
-        let opened = opened.peek();
-        let attention = frame.attention();
-        let marks = &attention.peek().marks;
-        opened
-            .as_ref()?
-            .1
-            .iter()
-            .enumerate()
-            .find_map(|(at, shown)| {
-                let note = marks
-                    .replies_to(&shown.id?.address())
-                    .into_iter()
-                    .filter_map(|(address, _)| NoteId::from_address(address))
-                    .find(|note| reply_region(*note) == key)?;
-                Some((at, note))
-            })
-    };
-    // The agent whose fold line of earlier flashes the point is on.
-    let on_earlier = move || -> Option<AgentId> {
-        let key = reader.point()?;
-        flashes::earlier_at(opened.peek().as_ref()?.1.iter(), &key)
-    };
-    // The message whose tangent line the point is on.
-    let on_tangent = move || -> Option<usize> {
-        let key = reader.point()?;
-        let message = key.strip_prefix(TANGENT_REGION)?;
-        let opened = opened.peek();
-        opened
-            .as_ref()?
-            .1
-            .iter()
-            .position(|shown| shown.key == message && shown.tangent.is_some())
-    };
-    // The message under the cursor, its words, and the private reply
-    // under it the point is on. A tangent line is its message's, as a
-    // private reply is.
-    let under = move || -> Option<(ThreadId, String, Option<NoteId>)> {
-        let (at, note) = match selected() {
-            Some(at) => (at, None),
-            None => on_reply()
-                .map(|(at, note)| (at, Some(note)))
-                .or_else(|| on_tangent().map(|at| (at, None)))?,
-        };
+    // The message the focus is on or in, and its words.
+    let under = move || -> Option<(ThreadId, String)> {
+        let at = selected()?;
         let opened = opened.peek();
         let shown = opened.as_ref()?.1.get(at)?;
-        Some((shown.id?, excerpt(shown.text.split_whitespace()), note))
+        Some((shown.id?, excerpt(shown.text.split_whitespace())))
     };
-    // An agent wrote the message under the cursor, or rho said it for one.
-    let under_agent = move || {
-        let Some(at) = selected() else {
-            return false;
-        };
-        let opened = opened.peek();
-        opened
-            .as_ref()
-            .and_then(|(_, shown, _)| shown.get(at))
-            .is_some_and(|shown| matches!(shown.from, Address::Agent(_) | Address::System { .. }))
-    };
-    // On a private reply, it is written in again.
+    // `alt-r`: the newest private reply under the focused message is
+    // written in again, or a new one.
     let reply_privately = move || match (under(), typed_notes) {
-        (Some((message, _, note)), Some(typing)) => {
-            tail.open(frame, typing, mode, message, note);
+        (Some((message, _)), Some(typing)) => {
+            tail.open(frame, typing, mode, message, None);
             true
         }
         _ => false,
@@ -622,61 +576,42 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             lefts.0.write().insert(id, (viewed.through, reader.left()));
         }
     });
-    // `enter` in a message (`chat.Thread` keys): a private reply is
-    // written in again; a tangent line opens the tangent; a link under
-    // the point opens as a page; a quote
-    // opens whole, or folds again; elsewhere in a message an agent wrote,
-    // the work that wrote it opens.
-    let what_opens = move || -> Option<Opens> {
-        if on_reply().is_some() {
-            return Some(Opens::Reply);
-        }
-        if let Some(at) = on_tangent() {
-            let opened = opened.peek();
-            return Some(Opens::Tangent(opened.as_ref()?.1.get(at)?.id?));
-        }
-        if let Some(agent) = on_earlier() {
-            return Some(Opens::Flashes(agent));
-        }
-        let key = reader.point()?;
-        if let Some(link) = reader.link() {
-            return Some(Opens::Page(link));
-        }
-        if let Some(index) = reader.enclosing(QUOTE) {
-            return Some(Opens::Quote(key, index));
-        }
-        under_agent().then_some(Opens::Transcript)
-    };
-    // Whether anything opened.
-    let open_under = move || -> bool {
-        match what_opens() {
-            Some(Opens::Reply) => return reply_privately(),
-            Some(Opens::Tangent(tangent)) => frame.open(tangent.address()),
-            Some(Opens::Page(link)) => rho_gui_frame::open_link(frame, &link),
-            Some(Opens::Quote(key, index)) => {
-                let quote = (key.clone(), index);
-                let mut open_quotes = open_quotes;
-                let mut open = open_quotes.write();
-                if !open.remove(&quote) {
-                    open.insert(quote);
-                }
-                reader.to_enclosed(key, QUOTE, index);
+    // What a label picks in the thread's page (`f`, `chat.Thread` keys):
+    // a link opens as a page; a folded quote opens whole, or folds again,
+    // as an agent's earlier flashes do; a tangent line opens the tangent.
+    let picked = use_callback(move |pick: PagePick| {
+        let marked = match pick {
+            PagePick::Link(link) => return rho_gui_frame::open_link(frame, &link),
+            PagePick::Marked(marked) => marked,
+        };
+        let opened = opened.peek();
+        let Some((_, shown, _)) = opened.as_ref() else {
+            return;
+        };
+        if let Some(agent) = flashes::earlier_at(shown.iter(), &marked) {
+            let mut open_flashes = open_flashes;
+            let mut open = open_flashes.write();
+            if !open.remove(&agent) {
+                open.insert(agent);
             }
-            Some(Opens::Flashes(agent)) => {
-                let mut open_flashes = open_flashes;
-                let mut open = open_flashes.write();
-                if !open.remove(&agent) {
-                    open.insert(agent);
-                }
-                reader.to(flashes::earlier_region(agent));
+        } else if let Some(quote) = quote_picked(&marked) {
+            let mut open_quotes = open_quotes;
+            let mut open = open_quotes.write();
+            if !open.remove(&quote) {
+                open.insert(quote);
             }
-            Some(Opens::Transcript) => frame.run_named(OPEN_TRANSCRIPT, None),
-            None => return false,
+        } else if let Some(tangent) = marked
+            .strip_prefix(TANGENT_PICK)
+            .and_then(|message| shown.iter().find(|shown| shown.key == message))
+            .filter(|shown| shown.tangent.is_some())
+            .and_then(|shown| shown.id)
+        {
+            frame.open(tangent.address());
         }
-        true
-    };
-    // `ctrl-enter` in the draft, or `send message`: the draft goes, and
-    // the keys come back to the thread with the point on the draft.
+    });
+    // `enter` (or `ctrl-enter`) in the draft, or `send message`: the draft
+    // goes, and the keys come back to the thread with the focus on the
+    // draft.
     let send = move || {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let text = mailbox.peek().draft(id).trim().to_owned();
@@ -692,13 +627,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         reader.leave();
         mode.set(Mode::Normal);
     };
+    // `enter` while writing the draft: it is sent, unless a completion the
+    // draft offers takes it; `shift-enter` writes a new line.
+    let draft_enter = move |key: &KeyboardData| -> Option<Keyed> {
+        let enter = draft_send(key)?;
+        if enter == DraftSend::OrComplete && editor.complete() {
+            return Some(Keyed::Handled);
+        }
+        send();
+        Some(Keyed::Handled)
+    };
     let thread_keys = move |key: &KeyboardData, now: Mode| -> Keyed {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        if now == Mode::Insert && in_island() {
-            return Keyed::Passed;
-        }
         // Writing a private reply: what is typed before its editor
         // has the keys goes in all the same, and nothing is sent.
         if now == Mode::Insert && private.peek().is_some() {
@@ -712,9 +654,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             };
         }
         if now == Mode::Insert {
-            if key.key() == Key::Named(NamedKey::Enter) && ctrl {
-                send();
-                return Keyed::Handled;
+            if let Some(keyed) = draft_enter(key) {
+                return keyed;
             }
             // Typed on straight after `i`, before the draft has the
             // keyboard.
@@ -726,142 +667,121 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if picker.key(key) {
             return Keyed::Handled;
         }
-        if reader.goto_pending()
-            && key.key() == Key::Character("f".into())
-            && !ctrl
-            && !alt
-            && picker.any()
-            && let Some(view) = scroller.peek().clone()
-        {
-            // The reader drops its waiting `g`.
-            let _ = reader.key(key);
-            picker.start(view);
-            return Keyed::Handled;
-        }
         if alt && !ctrl && key.code() == Code::KeyR {
             return match reply_privately() {
                 true => Keyed::Handled,
                 false => Keyed::Passed,
             };
         }
-        // `/` or `?` with the point on the draft searches the draft first,
-        // as rho-gui did.
-        if let Key::Character(c) = key.key()
-            && (c == "/" || c == "?")
-            && !ctrl
-            && !alt
-            && reader.point().is_none()
-            && !reader.goto_pending()
-        {
-            search_draft_first(frame, editor, reader, c == "?");
-            return Keyed::Handled;
-        }
-        // `gg` goes to the draft's first letter, as rho-gui's did.
-        if reader.goto_pending() && key.key() == Key::Character("g".into()) && !ctrl && !alt {
-            editor.select(0, 0);
-        }
-        // With the point on the draft, the draft is a text in `NOR` as
-        // rho-gui's one editor was: its Helix keys are the editor's. Only
-        // the keys that leave it are the reader's: `j` down off its last
-        // line or `k` up off its first, `gg` and `G`, and what the editor does
-        // not take, such as `ctrl-d` and the window's keys.
-        if reader.point().is_none() && !reader.goto_pending() && !ctrl && !alt {
-            let on_first_line = || !editor.text()[..editor.caret()].contains('\n');
-            let on_last_line = || !editor.text()[editor.caret()..].contains('\n');
-            let leaves = match key.key() {
-                Key::Character(c) => {
-                    c == "g"
-                        || c == "G"
-                        || (c == "k" && on_first_line())
-                        || (c == "j" && on_last_line())
+        let focus = reader.focus();
+        let plain = !ctrl && !alt;
+        match &focus {
+            // On the draft, `NOR`'s keys are the draft's own Helix keys, as
+            // in rho-gui's one editor, but for those that leave it: `j`
+            // down off its last line onto the newest message, `G`, `gg`,
+            // the scroll keys, which move the mail beneath it, and what the
+            // editor does not take, such as the window's keys.
+            Focus::Above => {
+                if editor.waiting() {
+                    return editor_key(frame, editor, mode, key);
                 }
-                Key::Named(NamedKey::ArrowUp) => on_first_line(),
-                Key::Named(NamedKey::ArrowDown) => on_last_line(),
-                // What opens under the point, or writing in the draft.
-                Key::Named(NamedKey::Enter) => true,
-                _ => false,
-            };
-            if !leaves || editor.waiting() {
-                match editor.normal_key(key) {
-                    NormalKey::Insert => {
-                        mode.set(Mode::Insert);
-                        editor.focus();
-                        return Keyed::Handled;
+                // The key after the reader's `g`: `gg` goes to the draft's
+                // first letter too, as rho-gui's did, and the mail to its
+                // top.
+                if reader.pending() {
+                    if key.key() == Key::Character("g".into()) && plain {
+                        editor.select(0, 0);
                     }
-                    NormalKey::Handled => return Keyed::Handled,
-                    NormalKey::Passed => {}
-                    NormalKey::Select => {
-                        frame.ask(Prompt::select_within(move |text| {
-                            let mut editor = editor;
-                            editor.select_within(text)
-                        }));
-                        return Keyed::Handled;
-                    }
+                    return reader.key(key);
                 }
-            } else if key.key() != Key::Character("g".into()) {
-                // Off the draft, its selection goes, as a text's does
-                // when the cursor leaves it.
-                let caret = editor.caret();
-                editor.select(caret, caret);
+                // `/` or `?` searches the draft first, as rho-gui did.
+                if let Key::Character(c) = key.key()
+                    && (c == "/" || c == "?")
+                    && plain
+                {
+                    search_draft_first(frame, editor, reader, c == "?");
+                    return Keyed::Handled;
+                }
+                // `enter` sends, as while writing.
+                if key.key() == Key::Named(NamedKey::Enter) && !alt {
+                    send();
+                    return Keyed::Handled;
+                }
+                let on_last_line = !editor.text()[editor.caret()..].contains('\n');
+                if !leaves_draft(key, on_last_line) {
+                    return editor_key(frame, editor, mode, key);
+                }
+                // Stepping off the draft, its selection goes, as a text's
+                // does when the cursor leaves it; scrolling under it, it
+                // stays.
+                if !ctrl && key.key() != Key::Character("g".into()) {
+                    let caret = editor.caret();
+                    editor.select(caret, caret);
+                }
+                reader.key(key)
             }
-        }
-        // The reader first: a key it waits on, such as the letter after
-        // `f`, is its own even when it is `i` or `a`.
-        if reader.key(key) == Keyed::Handled {
-            return Keyed::Handled;
-        }
-        match key.key() {
-            Key::Character(c) if !ctrl && !alt && (c == "i" || c == "r" || c == "a") => {}
-            // From a message, the draft's other writing keys write at its
-            // end as `i` does (`chat.Draft` edit).
-            Key::Character(c) if !ctrl && !alt && matches!(c.as_str(), "A" | "I" | "o" | "O") => {
+            Focus::On(_) | Focus::In(_) => {
+                // `f` on a message labels every target in view.
+                if matches!(focus, Focus::On(_))
+                    && key.key() == Key::Character("f".into())
+                    && plain
+                    && !reader.pending()
+                    && let Some(view) = scroller.peek().clone()
+                {
+                    picker.start(view, picked);
+                    return Keyed::Handled;
+                }
+                // The reader first: a key it waits on, such as the letter
+                // after `f` inside a message, is its own even when it is
+                // `i` or `a`.
+                if reader.key(key) == Keyed::Handled {
+                    return Keyed::Handled;
+                }
+                // From a message, the draft's writing keys write in the
+                // draft (`chat.Draft` edit): `i`, `a` and `r` at its end,
+                // `A`, `I`, `o` and `O` as on its last letter.
+                let Key::Character(c) = key.key() else {
+                    return Keyed::Passed;
+                };
+                if !plain || !matches!(c.as_str(), "i" | "a" | "r" | "A" | "I" | "o" | "O") {
+                    return Keyed::Passed;
+                }
                 reader.leave();
                 let end = editor.text().len();
                 editor.select(end, end);
-                return match editor.normal_key(key) {
-                    NormalKey::Insert => {
-                        mode.set(Mode::Insert);
-                        editor.focus();
-                        Keyed::Handled
-                    }
-                    NormalKey::Handled => Keyed::Handled,
-                    // `s` is none of these keys.
-                    NormalKey::Passed | NormalKey::Select => Keyed::Passed,
-                };
-            }
-            Key::Named(NamedKey::Enter) => {
-                // Anywhere nothing opens, `enter` writes in the draft.
-                if open_under() {
-                    return Keyed::Handled;
+                if matches!(c.as_str(), "A" | "I" | "o" | "O") {
+                    return editor_key(frame, editor, mode, key);
                 }
+                mode.set(Mode::Insert);
+                editor.focus();
+                Keyed::Handled
             }
-            _ => return Keyed::Passed,
         }
-        reader.leave();
-        mode.set(Mode::Insert);
-        let end = editor.text().len();
-        editor.select(end, end);
-        editor.focus();
-        Keyed::Handled
     };
 
-    // In `NOR` an island takes only the keys that act on what holds its
-    // focus (`island_key`); every other key is the thread's, even while
-    // the island's element has the window's focus after a click.
+    // In `MOCK` a mock's control takes every key the frame passes, as a
+    // browser's would, and once the mock is gone or stopped they do nothing
+    // until `escape` (`window.raw places share one dual-escape model`). In
+    // `NOR` an island takes only the keys that act on what holds its focus
+    // (`island_key`); every other key is the thread's, even while the
+    // island's element has the window's focus after a click.
     let keys = move |key: &KeyboardData, now: Mode| -> Keyed {
+        if now == Mode::Mock {
+            return mock_key(*islands.held.peek());
+        }
         if now == Mode::Normal && picker.key(key) {
             return Keyed::Handled;
         }
         if now == Mode::Normal && !reader.pending() {
             let held = *islands.held.peek();
-            if let Some(island) = held
+            if let Some(Held::Live(island)) = held
                 && let Some(action) = island_key(island.focused_now(), &key.key(), key.modifiers())
             {
                 match action {
                     IslandKey::Press => island.press(),
                     IslandKey::Type => {
                         let mut mode = mode;
-                        mode.set(Mode::Insert);
+                        mode.set(Mode::Mock);
                         island.take_keys();
                     }
                     IslandKey::Leave => {
@@ -887,7 +807,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .commands(move || {
                 let message = under();
                 let target = match &message {
-                    Some((_, words, _)) => words.clone(),
+                    Some((_, words)) => words.clone(),
                     None => "no message here".to_owned(),
                 };
                 let mut commands = vec![
@@ -909,7 +829,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 }
                 // A message other than the one the thread opens with can
                 // open a tangent of its own.
-                if let Some((tangent, _, _)) = message.filter(|(message, _, _)| *message != id) {
+                if let Some((tangent, _)) = message.filter(|(message, _)| *message != id) {
                     commands.push(
                         Command::new(&FORK_THREAD, move |frame, _, _| {
                             commands::fork(frame, mailbox, tangent)
@@ -928,26 +848,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 if !mailbox.peek().draft(id).trim().is_empty() {
                     commands.push(
                         Command::new(&SEND_MESSAGE, move |_, _, _| send())
-                            .keys("ctrl-enter")
+                            .keys("enter")
                             .here(),
-                    );
-                }
-                if what_opens().is_some() {
-                    commands.push(
-                        Command::new(&OPEN_UNDER_CURSOR, move |_, _, _| {
-                            open_under();
-                        })
-                        .keys("enter")
-                        .here(),
                     );
                 }
                 commands
             })
-            .point(move || under().map(|(message, _, _)| message.address()))
+            .point(move || under().map(|(message, _)| message.address()))
             .selecting(move || reader.extending())
-            .draft(move || {
-                Some(mailbox.peek().draft(id).to_owned()).filter(|draft| !draft.is_empty())
-            })
     });
 
     // A tap on a reply writes in it. One callback for every message, so a
@@ -1014,9 +922,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             window,
         }))
     });
-    // Whether the point is off the mail, on the draft: a move of the
-    // point draws the thread again only when this changes.
-    let off_the_mail = use_memo(move || reader.point().is_none());
+    // Whether the focus is off the mail, on the draft: a move of the
+    // focus draws the thread again only when this changes.
+    let off_the_mail = use_memo(move || reader.focused().is_none());
     // Its name, read apart: mail that moves only its messages draws the
     // window's items again, not the thread around them.
     let name = use_memo(move || opened.read().as_ref().map(|(name, _, _)| name.clone()));
@@ -1036,8 +944,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // point, as rho-gui's unfocused editor did.
     let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
-    // Writing in the draft or a private reply, not in an island.
-    let typing = (here.mode)() == Mode::Insert && !in_island();
+    // Writing in the draft or a private reply.
+    let typing = (here.mode)() == Mode::Insert;
     let project = project.read().clone();
     let open = *private.read();
     let writing = move |message: &Shown| {
@@ -1079,49 +987,131 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     span { class: "marker {tone}", "{marker}" }
                 }
             }
-            div {
-                class: "scroll",
-                onmounted: move |event: MountedEvent| {
-                    reader.scroller(event.data());
-                    scroller.set(Some(event.data()));
-                },
-                onscroll: move |event: ScrollEvent| {
-                    window.scrolled(event.scroll_top());
-                    reader.scrolled(event.scroll_top());
-                },
-                onresize: move |event: Event<ResizeData>| {
-                    if let Ok(size) = event.get_content_box_size() {
-                        window.viewed(size.height);
-                    }
-                },
-                div { class: "sheet",
-                    // Below the draft, the mail newest first, as rho-gui
-                    // reads a thread; what other systems show in the
-                    // thread, such as a push to approve, first.
-                    Insets { address: address.clone() }
-                    div { class: "messages",
-                        Windowed {
-                            window,
-                            // Peeked: a row is drawn again as its item's
-                            // stamp says, so mail draws only the rows it
-                            // changed.
-                            item: move |at: usize| {
-                                let opened = opened.peek();
-                                let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
-                                let message = shown.get(at).expect("an item is a message");
-                                rsx! {
-                                    MessageView {
-                                        shown: message.clone(),
-                                        replies: replies_of(&all_replies.peek(), message),
-                                        writing: writing(message),
-                                        edit,
+            // The labels `f` shows over the page lie over its view, not in
+            // what scrolls.
+            div { class: "view",
+                div {
+                    class: "scroll",
+                    onmounted: move |event: MountedEvent| {
+                        reader.scroller(event.data());
+                        scroller.set(Some(event.data()));
+                    },
+                    onscroll: move |event: ScrollEvent| {
+                        window.scrolled(event.scroll_top());
+                        reader.scrolled(event.scroll_top());
+                    },
+                    onresize: move |event: Event<ResizeData>| {
+                        if let Ok(size) = event.get_content_box_size() {
+                            window.viewed(size.height);
+                        }
+                    },
+                    div { class: "sheet",
+                        // Below the draft, the mail newest first, as rho-gui
+                        // reads a thread; what other systems show in the
+                        // thread, such as a push to approve, first.
+                        Insets { address: address.clone() }
+                        div { class: "messages",
+                            Windowed {
+                                window,
+                                // Peeked: a row is drawn again as its item's
+                                // stamp says, so mail draws only the rows it
+                                // changed.
+                                item: move |at: usize| {
+                                    let opened = opened.peek();
+                                    let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
+                                    let message = shown.get(at).expect("an item is a message");
+                                    rsx! {
+                                        MessageView {
+                                            shown: message.clone(),
+                                            replies: replies_of(&all_replies.peek(), message),
+                                            writing: writing(message),
+                                            edit,
+                                        }
                                     }
-                                }
-                            },
+                                },
+                            }
                         }
                     }
                 }
+                for label in picker.page_labels() {
+                    span {
+                        class: "rho-island-label",
+                        style: "left: {label.rect.x}px; top: {label.rect.y}px;",
+                        b { "{label.typed}" }
+                        "{label.rest}"
+                    }
+                }
             }
+        }
+    }
+}
+
+/// What a key does as the draft is written, when it sends it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DraftSend {
+    /// `enter`: an open completion takes it first.
+    OrComplete,
+    /// `ctrl-enter`: sent whatever is open.
+    Now,
+}
+
+/// Whether `key` sends the draft being written; `shift-enter`, as any key
+/// with `alt` or `meta`, does not, and writes what it writes.
+fn draft_send(key: &KeyboardData) -> Option<DraftSend> {
+    if key.key() != Key::Named(NamedKey::Enter) {
+        return None;
+    }
+    let modifiers = key.modifiers();
+    if modifiers.intersects(Modifiers::SHIFT | Modifiers::ALT | Modifiers::META) {
+        return None;
+    }
+    match modifiers.contains(Modifiers::CONTROL) {
+        true => Some(DraftSend::Now),
+        false => Some(DraftSend::OrComplete),
+    }
+}
+
+/// Whether `key` in `NOR` on the draft is the reader's, leaving the
+/// draft's own keys: `j` (or down) only from its last line, `on_last_line`,
+/// and `G`, `gg` and the scroll keys, which move the mail beneath it.
+fn leaves_draft(key: &KeyboardData, on_last_line: bool) -> bool {
+    let modifiers = key.modifiers();
+    let (ctrl, alt) = (
+        modifiers.contains(Modifiers::CONTROL),
+        modifiers.contains(Modifiers::ALT),
+    );
+    match key.key() {
+        Key::Character(c) if ctrl && !alt => {
+            matches!(c.as_str(), "d" | "u" | "f" | "b" | "e" | "y")
+        }
+        Key::Character(c) if !ctrl && !alt => c == "G" || c == "g" || (c == "j" && on_last_line),
+        Key::Named(NamedKey::ArrowDown) => on_last_line,
+        _ => false,
+    }
+}
+
+/// A key in `NOR` on the draft, for its own Helix keys: writing, or `s`
+/// asking what to select.
+fn editor_key(
+    frame: Frame,
+    mut editor: TextEditor,
+    mut mode: Signal<Mode>,
+    key: &KeyboardData,
+) -> Keyed {
+    match editor.normal_key(key) {
+        NormalKey::Insert => {
+            mode.set(Mode::Insert);
+            editor.focus();
+            Keyed::Handled
+        }
+        NormalKey::Handled => Keyed::Handled,
+        NormalKey::Passed => Keyed::Passed,
+        NormalKey::Select => {
+            frame.ask(Prompt::select_within(move |text| {
+                let mut editor = editor;
+                editor.select_within(text)
+            }));
+            Keyed::Handled
         }
     }
 }
@@ -1165,13 +1155,15 @@ fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward
 }
 
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
-/// `snoozed until …` while a snooze holds it back; what its card is an
+/// `snoozed until …` while a snooze holds it back, or `skipped · 14m`,
+/// what is left of a skip that holds it out (`skipped`); what its card is an
 /// exception for, `approve push` or a stop, in the attention colour; and the
 /// page's own: a push or fetch that waits in it, muted or not, in the attention
 /// colour, or else what its work is doing, `working` or `stopped by you`.
 fn markers(
     facts: rho_dealer::facts::Facts<'_>,
     card: Option<CardKind>,
+    skipped: bool,
     asking: Option<&'static str>,
     work: Option<&'static str>,
     now: &Zoned,
@@ -1182,6 +1174,10 @@ fn markers(
     }
     if let Some(snoozed) = snoozed(facts.snooze(), now) {
         markers.push((snoozed, "quiet"));
+    }
+    if let Some(skip) = facts.skip().filter(|_| skipped) {
+        let left = rho_dealer::focus::left(now.timestamp(), skip.until);
+        markers.push((format!("skipped · {left}"), "quiet"));
     }
     match card {
         Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
@@ -1256,6 +1252,14 @@ fn MessageView(
             class.push_str(word);
         }
     }
+    // The focus on it draws it again, and on another message not.
+    let focused = use_memo({
+        let key = shown.key.clone();
+        move || reader.focused().as_deref() == Some(key.as_str())
+    });
+    if focused() {
+        class.push_str(" focused");
+    }
     let key = shown.key.clone();
     rsx! {
         div {
@@ -1276,7 +1280,13 @@ fn MessageView(
                 div { class: "voice", onmousedown: point_at(reader, here.mode, shown.key.clone()), "{voice}" }
             }
             div { class: "words",
-                Words { text: shown.text.clone(), images: shown.images.clone(), region: shown.key.clone() }
+                Words {
+                    text: shown.text.clone(),
+                    images: shown.images.clone(),
+                    region: shown.key.clone(),
+                    version: shown.version,
+                    talks: talks_back(&shown),
+                }
             }
             match &shown.standing {
                 Standing::Logged | Standing::Sending => rsx! {},
@@ -1291,10 +1301,6 @@ fn MessageView(
             div {
                 key: "{reply.note.0}",
                 class: "private",
-                onmounted: {
-                    let region = reply_region(reply.note);
-                    move |event: MountedEvent| reader.region(region.clone(), event.data())
-                },
                 onclick: {
                     let note = reply.note;
                     let message = shown.id;
@@ -1322,18 +1328,13 @@ fn MessageView(
 }
 
 /// The quiet line under a message a tangent starts at, as rho-gui drew
-/// it; `enter` on it opens the tangent.
+/// it; picked by its label (`f`), it opens the tangent.
 #[component]
 fn TangentLine(message: String, tangent: Tangent) -> Element {
-    let reader = use_context::<Reader>();
-    let region = tangent_region(&message);
+    let pick = format!("{TANGENT_PICK}{message}");
     let line = tangent_line(&tangent);
     rsx! {
-        div {
-            class: "tangent",
-            onmounted: move |event: MountedEvent| reader.region(region.clone(), event.data()),
-            "{line}"
-        }
+        div { class: "tangent", "data-pick": pick, "{line}" }
     }
 }
 
@@ -1355,7 +1356,13 @@ fn tangent_line(tangent: &Tangent) -> String {
 /// and each `html` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
-fn Words(text: String, images: Vec<Attached>, region: String) -> Element {
+fn Words(
+    text: String,
+    images: Vec<Attached>,
+    region: String,
+    version: u64,
+    talks: Option<Origin>,
+) -> Element {
     let parts = render_message(&text, &images).parts;
     let OpenQuotes(open) = use_context::<OpenQuotes>();
     let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
@@ -1365,7 +1372,7 @@ fn Words(text: String, images: Vec<Attached>, region: String) -> Element {
         .into_iter()
         .map(|part| match part {
             Part::Html(html) => {
-                let (html, count) = open_quotes(&html, quotes, |index| {
+                let (html, count) = open_quotes(&html, &region, quotes, |index| {
                     open.read().contains(&(region.clone(), index))
                 });
                 quotes += count;
@@ -1374,13 +1381,15 @@ fn Words(text: String, images: Vec<Attached>, region: String) -> Element {
             island => island,
         })
         .collect();
+    // A mock is its version's: an edit ends the one that ran and starts the
+    // new words' afresh.
     rsx! {
-        for part in parts {
+        for (at, part) in parts.into_iter().enumerate() {
             match part {
                 Part::Html(html) => rsx! {
-                    div { class: "part rho-message", onmousedown: point.clone(), dangerous_inner_html: html }
+                    div { key: "{version}/{at}", class: "part rho-message", onmousedown: point.clone(), dangerous_inner_html: html }
                 },
-                Part::Island(block) => rsx! { Mock { block } },
+                Part::Island(block) => rsx! { Mock { key: "{version}/{at}", block, talks } },
             }
         }
     }
@@ -1395,20 +1404,38 @@ struct OpenQuotes(Signal<HashSet<(String, usize)>>);
 /// (`rho_gui_content`); the class `open` shows the whole quote.
 const QUOTE: &str = "rho-quote";
 
-/// `html` with each quote opened that `is_open` says, counting the quotes
-/// from `first`; and how many quotes it has.
-fn open_quotes(html: &str, first: usize, is_open: impl Fn(usize) -> bool) -> (String, usize) {
+/// What a folded quote is marked with to pick it by its label
+/// ([`rho_gui_content::PICK`]), before its message's key and its place
+/// among the message's quotes.
+const QUOTE_PICK: &str = "quote-";
+
+/// What a tangent line is marked with to pick it, before its message's
+/// key.
+const TANGENT_PICK: &str = "tangent-";
+
+/// `html` of the message `region` with each quote opened that `is_open`
+/// says, counting the quotes from `first`, and each marked to pick; and
+/// how many quotes it has.
+fn open_quotes(
+    html: &str,
+    region: &str,
+    first: usize,
+    is_open: impl Fn(usize) -> bool,
+) -> (String, usize) {
     let folded = format!(r#"<div class="{QUOTE}">"#);
-    let opened = format!(r#"<div class="{QUOTE} open">"#);
     let mut out = String::with_capacity(html.len());
     let mut count = 0;
     let mut rest = html;
     while let Some(at) = rest.find(&folded) {
         out.push_str(&rest[..at]);
-        out.push_str(match is_open(first + count) {
-            true => &opened,
-            false => &folded,
-        });
+        let index = first + count;
+        let class = match is_open(index) {
+            true => format!("{QUOTE} open"),
+            false => QUOTE.to_owned(),
+        };
+        out.push_str(&format!(
+            r#"<div class="{class}" {PICK}="{QUOTE_PICK}{region}-{index}">"#
+        ));
         count += 1;
         rest = &rest[at + folded.len()..];
     }
@@ -1416,8 +1443,14 @@ fn open_quotes(html: &str, first: usize, is_open: impl Fn(usize) -> bool) -> (St
     (out, count)
 }
 
-/// A press of the main button on a message's words puts the point on
-/// the letter under it, in `NOR`.
+/// The message's key and which of its quotes a quote's mark names.
+fn quote_picked(marked: &str) -> Option<(String, usize)> {
+    let (region, index) = marked.strip_prefix(QUOTE_PICK)?.rsplit_once('-')?;
+    Some((region.to_owned(), index.parse().ok()?))
+}
+
+/// A press of the main button on a message's words steps into it, the
+/// point on the letter under it, in `NOR`.
 fn point_at(
     reader: Reader,
     mut mode: Signal<Mode>,
@@ -1438,17 +1471,113 @@ fn point_at(
 struct Islands {
     /// An island's element holds the window's focus.
     focused: Signal<bool>,
-    /// The island the reader last pressed in: `enter`, `i`, `a` and
-    /// `escape` in `NOR` act on what holds its focus (`island_key`).
-    held: Signal<Option<IslandHandle>>,
+    /// The island the reader last pressed in: `enter` and `escape` in `NOR`
+    /// act on what holds its focus (`island_key`), and in `MOCK` it takes
+    /// the keys.
+    held: Signal<Option<Held>>,
 }
 
-/// An `html` block, run sandboxed off the window's thread. A press in it,
-/// by a click or a pick, leaves the keys with the thread in `NOR`; only a
-/// field takes them, in `INS`, until `escape`.
+/// The island the reader last pressed in.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Live(IslandHandle),
+    /// It left the page while it held the keys: its message was edited,
+    /// its flash went, or the thread left the view.
+    Gone,
+}
+
+/// What a key in `MOCK` does: a live mock's control types it as a browser
+/// would; a mock that is gone or stopped takes it and does nothing.
+fn mock_key(held: Option<Held>) -> Keyed {
+    match held {
+        Some(Held::Live(island)) if island.stopped().is_none() => Keyed::Passed,
+        _ => Keyed::Handled,
+    }
+}
+
+/// Where a mock talks back to: the message it is in, at the version that
+/// holds it, on the host that keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Origin {
+    host: EndpointId,
+    island: MessageVersion,
+}
+
+/// Where the mocks in `shown` talk back to: an agent's message the host
+/// has. A message of the user's, of rho's or still on its way holds
+/// read-only mocks (`chat.Mock`: islands in untrusted messages cannot
+/// send back), and so does one taken back.
+fn talks_back(shown: &Shown) -> Option<Origin> {
+    let id = shown.id?;
+    if !matches!(shown.from, Address::Agent(_)) || shown.standing != Standing::Logged {
+        return None;
+    }
+    Some(Origin {
+        host: id.host,
+        island: MessageVersion {
+            message: id.message,
+            version: rho_agent_types::ChatSeq(shown.version),
+        },
+    })
+}
+
+/// What a mock in `origin` sent, as the host takes it: the island names
+/// nothing of where it goes, whatever its payload says.
+fn mock_event(origin: Origin, payload: MockPayload) -> MockEvent {
+    MockEvent {
+        island: origin.island,
+        payload,
+    }
+}
+
+/// Sends what a mock said to its host, which hands it to the agent that
+/// wrote the mock. Nothing waits for it: while the host is away the event
+/// goes nowhere, and a refusal is echoed.
+fn talk_back(frame: Frame, mailbox: Signal<Mailbox>, origin: Origin, payload: MockPayload) {
+    let Some(answer) = mailbox
+        .peek()
+        .call(origin.host, mock_event(origin, payload))
+    else {
+        return;
+    };
+    spawn(async move {
+        if let Err(error) = answer.await {
+            frame.echo(format!("mock: {error:#}"));
+        }
+    });
+}
+
+/// An `html` block, run sandboxed off the window's thread while its thread
+/// is in view; hidden, it runs nothing, and shown again it starts afresh.
 #[component]
-fn Mock(block: HtmlBlock) -> Element {
-    let island = use_island(move || block.clone());
+fn Mock(block: HtmlBlock, talks: Option<Origin>) -> Element {
+    let here = use_here();
+    let shown = use_memo(move || here.shown());
+    // Hidden, it keeps the room it took, so the thread is laid out as it
+    // was left.
+    let height = use_signal(|| 0.0f32);
+    if !shown() {
+        return rsx! { div { class: "rho-island", style: "height: {height}px;" } };
+    }
+    rsx! { LiveMock { block, talks, height } }
+}
+
+/// A running island. A press in it, by a click or a pick, leaves the keys
+/// with the thread in `NOR`; a field takes them, in `MOCK`, until `escape`.
+#[component]
+fn LiveMock(block: HtmlBlock, talks: Option<Origin>, height: Signal<f32>) -> Element {
+    let frame = use_frame();
+    let mailbox = use_mailbox();
+    let island = use_island(
+        move || block.clone(),
+        move || {
+            talks.map(|origin| -> Box<dyn FnMut(MockPayload)> {
+                Box::new(move |payload| talk_back(frame, mailbox, origin, payload))
+            })
+        },
+    );
+    let mut room = height;
+    use_effect(move || room.set(island.height()));
     let Islands {
         focused: mut in_island,
         mut held,
@@ -1462,23 +1591,21 @@ fn Mock(block: HtmlBlock) -> Element {
             return;
         }
         let before = *held.peek();
-        if before != Some(island) {
-            if let Some(before) = before {
+        if before != Some(Held::Live(island)) {
+            if let Some(Held::Live(before)) = before {
                 before.blur();
             }
-            held.set(Some(island));
+            held.set(Some(Held::Live(island)));
         }
         if island.focused_now() == Some(TargetAction::Focus) {
-            mode.set(Mode::Insert);
+            mode.set(Mode::Mock);
             island.take_keys();
         }
     });
-    // Typing ends when the island's focus leaves its field, as `tab` onto
-    // a button does.
-    use_effect(move || {
-        let typing = island.focused() == Some(TargetAction::Focus);
-        if !typing && in_island() && mode() == Mode::Insert && *held.peek() == Some(island) {
-            mode.set(Mode::Normal);
+    // Gone while it held the keys: they do nothing until `escape`.
+    use_drop(move || {
+        if *held.peek() == Some(Held::Live(island)) {
+            held.set(Some(Held::Gone));
         }
     });
     rsx! {
@@ -1585,18 +1712,204 @@ fn when(at_ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use dioxus_native::prelude::keyboard_types::Location;
+    use dioxus_native::prelude::{HasKeyboardData, ModifiersInteraction};
+
     use super::*;
+
+    struct Pressed(Key, Modifiers);
+
+    impl ModifiersInteraction for Pressed {
+        fn modifiers(&self) -> Modifiers {
+            self.1
+        }
+    }
+
+    impl HasKeyboardData for Pressed {
+        fn key(&self) -> Key {
+            self.0.clone()
+        }
+
+        fn code(&self) -> Code {
+            Code::Unidentified
+        }
+
+        fn location(&self) -> Location {
+            Location::Standard
+        }
+
+        fn is_auto_repeating(&self) -> bool {
+            false
+        }
+
+        fn is_composing(&self) -> bool {
+            false
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn chord(key: Key, modifiers: Modifiers) -> KeyboardData {
+        KeyboardData::new(Pressed(key, modifiers))
+    }
+
+    fn letter(c: &str) -> KeyboardData {
+        chord(Key::Character(c.into()), Modifiers::empty())
+    }
+
+    /// `enter` sends the draft, a completion first taking it when one is
+    /// open, and `ctrl-enter` sends whatever is open; `shift-enter` writes
+    /// a new line, as `alt-enter` is no send either.
+    #[test]
+    fn enter_sends_the_draft_and_shift_enter_does_not() {
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            draft_send(&chord(enter.clone(), Modifiers::empty())),
+            Some(DraftSend::OrComplete)
+        );
+        assert_eq!(
+            draft_send(&chord(enter.clone(), Modifiers::CONTROL)),
+            Some(DraftSend::Now)
+        );
+        assert_eq!(draft_send(&chord(enter.clone(), Modifiers::SHIFT)), None);
+        assert_eq!(
+            draft_send(&chord(enter.clone(), Modifiers::SHIFT | Modifiers::CONTROL)),
+            None
+        );
+        assert_eq!(draft_send(&chord(enter, Modifiers::ALT)), None);
+        assert_eq!(draft_send(&letter("j")), None);
+    }
+
+    /// `j` leaves a draft of many lines for the mail only from its last
+    /// line, as down does; above it, it is the draft's own line down. `k`
+    /// is the draft's always, and the scroll keys leave from any line.
+    #[test]
+    fn j_leaves_the_draft_only_from_its_last_line() {
+        assert!(!leaves_draft(&letter("j"), false));
+        assert!(leaves_draft(&letter("j"), true));
+        let down = chord(Key::Named(NamedKey::ArrowDown), Modifiers::empty());
+        assert!(!leaves_draft(&down, false));
+        assert!(leaves_draft(&down, true));
+        assert!(!leaves_draft(&letter("k"), true));
+        assert!(leaves_draft(
+            &chord(Key::Character("d".into()), Modifiers::CONTROL),
+            false
+        ));
+        assert!(leaves_draft(&letter("G"), false));
+        // `alt-j` is no step.
+        assert!(!leaves_draft(
+            &chord(Key::Character("j".into()), Modifiers::ALT),
+            true
+        ));
+    }
+
+    fn shown(from: Address, standing: Standing) -> Shown {
+        Shown {
+            key: "m7".into(),
+            id: Some(ThreadId {
+                host: EndpointId([4; 32]),
+                message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(7)),
+            }),
+            voice: None,
+            from,
+            at: rho_agent_types::UnixMs(0),
+            text: "```html\n<button>b</button>\n```".into(),
+            version: 9,
+            rows: 1,
+            images: Vec::new(),
+            standing,
+            flash: None,
+            tangent: None,
+        }
+    }
+
+    /// Only an agent's message the host has talks back, and to itself: the
+    /// user's, rho's, a reply on its way and one taken back are read-only.
+    #[test]
+    fn only_an_agents_logged_message_holds_a_mock_that_talks_back() {
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        assert_eq!(
+            talks_back(&shown(Address::Agent(agent), Standing::Logged)),
+            Some(Origin {
+                host: EndpointId([4; 32]),
+                island: MessageVersion {
+                    message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(7)),
+                    version: rho_agent_types::ChatSeq(9),
+                },
+            })
+        );
+        let system = Address::System {
+            agent,
+            stop: rho_agent_types::Stop::Stuck,
+            since: rho_agent_types::UnixMs(0),
+        };
+        for (from, standing) in [
+            (Address::User, Standing::Logged),
+            (system, Standing::Logged),
+            (Address::StartFailed, Standing::Logged),
+            (Address::Agent(agent), Standing::TakenBack),
+            (Address::Agent(agent), Standing::Sending),
+        ] {
+            assert_eq!(
+                talks_back(&shown(from, standing.clone())),
+                None,
+                "{from:?} {standing:?}"
+            );
+        }
+        let mut sending = shown(Address::Agent(agent), Standing::Logged);
+        sending.id = None;
+        assert_eq!(talks_back(&sending), None);
+    }
+
+    /// The event carries the mock's own message and version; a payload
+    /// that names another thread or message is only words for the agent.
+    #[test]
+    fn a_mock_event_carries_its_own_message_never_one_it_names() {
+        let origin = Origin {
+            host: EndpointId([4; 32]),
+            island: MessageVersion {
+                message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(7)),
+                version: rho_agent_types::ChatSeq(9),
+            },
+        };
+        let payload =
+            MockPayload::parse(r#"{"thread":3,"message":5,"island":{"message":5,"version":5}}"#)
+                .unwrap();
+        let event = mock_event(origin, payload.clone());
+        assert_eq!(event.island, origin.island);
+        assert_eq!(event.payload, payload);
+    }
+
+    /// In `MOCK` a mock that is gone takes every key and does nothing, as
+    /// does none at all, until `escape` (which the frame keeps).
+    #[test]
+    fn a_dead_mock_leaves_the_keys_inert() {
+        assert_eq!(mock_key(Some(Held::Gone)), Keyed::Handled);
+        assert_eq!(mock_key(None), Keyed::Handled);
+    }
 
     #[test]
     fn a_quote_opens_by_its_place_in_the_whole_message() {
         let html = r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote">2</div>"#;
         // This part's quotes are the message's third and fourth.
-        let (opened, count) = open_quotes(html, 2, |index| index == 3);
+        let (opened, count) = open_quotes(html, "local-7", 2, |index| index == 3);
         assert_eq!(count, 2);
         assert_eq!(
             opened,
-            r#"<p>a</p><div class="rho-quote">1</div><div class="rho-quote open">2</div>"#
+            concat!(
+                r#"<p>a</p><div class="rho-quote" data-pick="quote-local-7-2">1</div>"#,
+                r#"<div class="rho-quote open" data-pick="quote-local-7-3">2</div>"#,
+            )
         );
+        // The mark names the quote again, though the key has a `-` in it.
+        assert_eq!(
+            quote_picked("quote-local-7-3"),
+            Some(("local-7".to_owned(), 3))
+        );
+        assert_eq!(quote_picked("tangent-m3"), None);
     }
 
     /// The page's own marker is said once: a push waiting in the thread is
@@ -1607,7 +1920,7 @@ mod tests {
         let now = Zoned::now();
         let none = rho_dealer::facts::Facts(&[]);
         let said = |card, asking, work| -> Vec<String> {
-            markers(none, card, asking, work, &now)
+            markers(none, card, false, asking, work, &now)
                 .into_iter()
                 .map(|(marker, _)| marker)
                 .collect()
@@ -1637,18 +1950,44 @@ mod tests {
     fn a_stuck_thread_says_so_quietly_in_its_title_row() {
         let thread = rho_agent_types::MessageId(rho_agent_types::ChatSeq(3));
         let mut chat = rho_chat::HostChat::default();
-        chat.set_work(vec![(thread, rho_agent_types::ThreadWork::Stuck)]);
+        let stuck = rho_agent_types::ThreadWork::Stuck {
+            provider: "gpt".into(),
+            trouble: rho_agent_types::ModelTrouble::Unreachable,
+            since: rho_agent_types::UnixMs(1),
+        };
+        chat.set_work(vec![(thread, stuck)]);
         let work = chat.work(thread).map(|work| work.words());
         assert_eq!(
             markers(
                 rho_dealer::facts::Facts(&[]),
                 None,
+                false,
                 None,
                 work,
                 &Zoned::now()
             ),
             [("stuck".to_owned(), "quiet")]
         );
+    }
+
+    /// A thread a skip holds out says how long is left of it; a skip the
+    /// deal no longer holds, as the thread says more since, says nothing.
+    #[test]
+    fn a_skip_that_holds_says_what_is_left_of_it() {
+        use rho_dealer::facts::{Device, Dwell, Entry, Fact, Facts, Seen};
+        let now = Zoned::now();
+        let skipped = [Entry {
+            device: Device([1; 16]),
+            at: now.checked_sub(jiff::SignedDuration::from_mins(6)).unwrap(),
+            fact: Fact::Skip {
+                node: rho_dealer::Address::new("thread", "clock"),
+                seen: Seen::Topic(3),
+                dwell: Dwell::Read,
+            },
+        }];
+        let said = |held| markers(Facts(&skipped), None, held, None, None, &now);
+        assert_eq!(said(true), [("skipped · 14m".to_owned(), "quiet")]);
+        assert!(said(false).is_empty());
     }
 
     #[test]

@@ -32,7 +32,6 @@ mod keys;
 mod line;
 mod look;
 mod registers;
-mod search;
 mod widget;
 
 use std::cell::RefCell;
@@ -50,6 +49,7 @@ pub use parley_code_editor::{
     Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
 pub use registers::{Kept, Register, Registers, use_registers};
+use rho_gui_frame::search::{self, Found};
 use rho_gui_frame::{Frame, Next, Prompt};
 use widget::{Ask, Core, EditorWidget};
 
@@ -112,16 +112,6 @@ impl Options {
     }
 }
 
-/// Where a search found its match.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Found {
-    /// Which match it is, from the start, and how many there are.
-    pub at: usize,
-    pub of: usize,
-    /// It went round the end (or the start, searching back) to find it.
-    pub wrapped: bool,
-}
-
 /// One editor, as the screen that shows it holds it. Cheap to copy.
 #[derive(Clone, Copy, PartialEq)]
 pub struct TextEditor {
@@ -141,6 +131,10 @@ pub struct TextEditor {
     frame: CopyValue<Option<Frame>>,
     /// What `/`, `?` or `*` last searched for, which `n` and `N` find again.
     searched: Signal<Option<Searched>>,
+    /// Accepts the completion open over the text, if one is: `enter`
+    /// takes it rather than doing what it does otherwise, such as sending
+    /// a draft. Set by whatever offers completions.
+    completion: CopyValue<Option<Rc<dyn Fn() -> bool>>>,
 }
 
 /// A search `n` goes on with.
@@ -187,6 +181,7 @@ pub fn use_editor(options: impl FnOnce() -> Options) -> TextEditor {
             extending: Signal::new(false),
             frame: CopyValue::new(frame),
             searched: Signal::new(None),
+            completion: CopyValue::new(None),
         };
         // What the widget did while it had the keys or the mouse, told
         // here, where signals may be written.
@@ -494,7 +489,7 @@ impl TextEditor {
                 for _ in 0..count.unwrap_or(1) {
                     found = self.search(&searched.query, backwards);
                 }
-                frame.echo(search_said(&searched.query, found));
+                frame.echo(search::said(&searched.query, found));
             }
             ("*", false) => {
                 let query = {
@@ -538,7 +533,7 @@ impl TextEditor {
                         return;
                     }
                     let found = find(&line);
-                    frame.echo(search_said(&line, found));
+                    frame.echo(search::said(&line, found));
                     let mut searched = editor.searched;
                     searched.set(Some(Searched {
                         query: line,
@@ -579,6 +574,19 @@ impl TextEditor {
         self.core.read().borrow().keys.waiting()
     }
 
+    /// Sets what accepts a completion open over the text: `accept` takes
+    /// the one open, returning whether there was one.
+    pub fn complete_with(&mut self, accept: impl Fn() -> bool + 'static) {
+        self.completion.set(Some(Rc::new(accept)));
+    }
+
+    /// Accepts the completion open over the text, as `enter` does before
+    /// anything else; whether one was open.
+    pub fn complete(&self) -> bool {
+        let accept = self.completion.read().clone();
+        accept.is_some_and(|accept| accept())
+    }
+
     /// Whether `v` is on, for the frame's `SEL`
     /// (`Behaviour::selecting`).
     pub fn extending(&self) -> bool {
@@ -608,20 +616,6 @@ fn reads(rope: &Rope, text: &str) -> bool {
             .iter_chunks(..)
             .try_fold(text, |rest, chunk| rest.strip_prefix(chunk))
             == Some("")
-}
-
-/// What the echo line says of a search for `query`, as the reader says
-/// it: which match of how many, and whether it went round the end.
-fn search_said(query: &str, found: Option<Found>) -> String {
-    match found {
-        None => format!("search: no {query}"),
-        Some(found) if found.wrapped => format!(
-            "search: {} of {}, from the other end",
-            found.at + 1,
-            found.of
-        ),
-        Some(found) => format!("search: {} of {}", found.at + 1, found.of),
-    }
 }
 
 fn focus(element: Rc<MountedData>) {

@@ -6,16 +6,6 @@ use crate::ipc::transport::Port;
 #[derive(Encode, Decode)]
 pub enum Action {
     TerminalList,
-    ShellList,
-    ShellStart {
-        agent: rho_agent_types::AgentId,
-        cwd: camino::Utf8PathBuf,
-        program: std::path::PathBuf,
-        pager: std::path::PathBuf,
-    },
-    ShellClose {
-        agent: rho_agent_types::AgentId,
-    },
     Desktop {
         agent: rho_agent_types::AgentId,
         session: String,
@@ -34,16 +24,12 @@ pub enum Attach {
         cwd: camino::Utf8PathBuf,
         shell: String,
     },
-    Shell {
-        agent: rho_agent_types::AgentId,
-    },
 }
 
 #[derive(Encode, Decode)]
 pub enum Reply {
     Done,
     Terminals(Vec<rho_terminal::protocol::TerminalInfo>),
-    Shells(Vec<rho_shell_view::protocol::ShellInfo>),
     Error(String),
     Desktop { socket: String },
     DesktopSessions(Vec<rho_desktop_client::protocol::DesktopSession>),

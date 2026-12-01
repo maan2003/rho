@@ -8,7 +8,7 @@ use rho_agent_types::{AgentId, EndpointId, WorksetId, WorksetKind};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame};
 
 #[tokio::test]
-async fn agents_terminal_and_shell_share_workset_process() {
+async fn agents_and_terminal_share_workset_process() {
     let (_directory, pool) = fixture("http://127.0.0.1:1").await;
     let (id, workset, agents) = create(
         &pool,
@@ -92,90 +92,6 @@ async fn agents_terminal_and_shell_share_workset_process() {
     .unwrap();
     let replacement = pool.execution(second).await.unwrap();
     assert!(Arc::ptr_eq(&process, &replacement));
-    // Development integration checks require both companions built first:
-    // cargo build -p rho-inference -p rho-shell --bins
-    use rho_shell_view::protocol::{ShellClientFrame, ShellServerFrame};
-    // /src is replaced by the workset even in exposed mode. Stage the
-    // companion inside that workset rather than assuming the checkout is
-    // visible.
-    let shell =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/rho-shell");
-    assert!(
-        shell.is_file(),
-        "build rho-shell companion before workset integration tests"
-    );
-    std::fs::copy(&shell, workset.root().join("rho-shell-test")).unwrap();
-    let shell = std::path::PathBuf::from("/src/rho-shell-test");
-    replacement
-        .action(WorksetAction::ShellStart {
-            agent: first,
-            cwd: "/src".into(),
-            program: shell.clone(),
-            pager: shell,
-        })
-        .await
-        .unwrap();
-    let shell_client = replacement
-        .attach(WorksetAttach::Shell { agent: first })
-        .await
-        .unwrap();
-    let (mut shell_ui, bridge) = tokio::io::duplex(128 * 1024);
-    let (reader, writer) = tokio::io::split(bridge);
-    let shell_relay = tokio::spawn(
-        shell_client.relay::<_, _, ShellClientFrame, ShellServerFrame>(reader, writer),
-    );
-    rho_rpc::write_frame(
-        &mut shell_ui,
-        &ShellClientFrame::Submit {
-            submission: 7,
-            command: "printf multiplexed; printf written > shell-effect".into(),
-        },
-        rho_rpc::protocol::MAX_FRAME_LEN,
-    )
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let (frame, _): (ShellServerFrame, _) =
-                rho_rpc::read_frame(&mut shell_ui, rho_rpc::protocol::MAX_FRAME_LEN)
-                    .await
-                    .unwrap();
-            if matches!(frame, ShellServerFrame::Accepted { submission: 7, .. }) {
-                break;
-            }
-        }
-        while !workset.root().join("shell-effect").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(workset.root().join("shell-effect")).unwrap(),
-        "written"
-    );
-    drop(shell_ui);
-    let _ = shell_relay.await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let WorksetReply::Shells(shells) =
-                replacement.action(WorksetAction::ShellList).await.unwrap()
-            else {
-                panic!("shell list")
-            };
-            assert_eq!(shells.len(), 1, "GUI detach closed retained shell");
-            if shells[0].clients == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    replacement
-        .action(WorksetAction::ShellClose { agent: first })
-        .await
-        .unwrap();
     drop(ui);
     let _ = relay.await.unwrap();
     replacement.shutdown().await;

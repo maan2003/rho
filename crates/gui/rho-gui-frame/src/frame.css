@@ -37,6 +37,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .frame-status .frame-mode.frame-ins { color: var(--keys-in-motion); font-weight: 700; }
+.frame-status .frame-mode.frame-mock { color: var(--attention); font-weight: 700; }
 .frame-dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
 /* The prompt as rho-gui draws it: a strip near the top, the line with
    its count, then the answers a row each. It is 104 characters of the

@@ -26,12 +26,15 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::{HostsAway, Reach};
-use rho_agents_client::charts::UsageChart;
+use rho_agents_client::charts::{EmptyAllowance, UsageChart};
+use rho_agents_client::quota::Quotas;
 use rho_dealer::facts::{Dwell, Seen};
 use rho_dealer::focus::{self as dealer_focus, DealerFocus};
 use rho_dealer::rank::{CardKind, Hand};
 use rho_dealer::signal::Signals;
-use rho_dealer::when::{CLEAR_SNOOZE, read_snooze, snooze_preview, snooze_said};
+use rho_dealer::when::{
+    CLEAR_SNOOZE, UNTIL_RESET, read_snooze, reminder_said, snooze_preview, snooze_said,
+};
 use rho_dealer::{Address, Addressed as _, Card, Claim, Saids, Snapshot, Until};
 use rho_gui_frame::{
     CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Project,
@@ -85,6 +88,9 @@ pub(crate) struct Desk {
     /// What was put aside since the hand asked for last, which [`Desk::hand`]
     /// does not know of yet ([`deal::dealing`]).
     aside: CopyValue<Vec<Aside>>,
+    /// The empty allowance the usage chart was last opened for, as a card
+    /// dealt it: the notice the chart is about while it is one.
+    notice: CopyValue<Option<Address>>,
 }
 
 /// One rank of the desk's hand, as a performance report
@@ -135,6 +141,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked), marks: Arc<Snapshot>)
         claimed: CopyValue::new(Claimed::new(woke.clone())),
         asked: CopyValue::new(0),
         aside: CopyValue::new(Vec::new()),
+        notice: CopyValue::new(None),
     };
     provide_context(desk);
     frame.publish(Dealt(desk.hand));
@@ -360,35 +367,89 @@ impl Desk {
             .await;
     }
 
-    /// The card the screen in view is, when it is a thread or a note: a
-    /// verdict on it puts the screen away.
+    /// The card the screen in view is: a thread or a note, or the notice
+    /// at a chart's point. A verdict on it puts the screen away.
     fn own_card(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Itself | CardHere::Reminder => self.frame.here(),
+            CardHere::Notice => self.frame.point(),
             CardHere::Inspected | CardHere::None => None,
         }
     }
 
     /// The card the reader is on: the screen in view's own, or the waiting
     /// card a screen that looks into one (a transcript, its terminal) was
-    /// opened from. A verdict lands on it and a pull passes over it.
+    /// opened from. A pull passes over it, and nothing chimes for it.
     fn in_view(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Inspected => self
                 .frame
                 .inspected()
                 .filter(|address| self.card(address).is_some()),
-            CardHere::Itself | CardHere::Reminder | CardHere::None => self.own_card(),
+            CardHere::Itself | CardHere::Reminder | CardHere::Notice | CardHere::None => {
+                self.own_card()
+            }
         }
     }
 
-    /// The thread the reader is on, waiting or not, or the waiting one a
-    /// screen looks into; never a note.
+    /// The thread the reader is on, waiting or not: the screen in view, or
+    /// the thread a screen that looks into one was opened from. `space m`
+    /// and `space s` land on it whatever it waits for; never a note.
     fn thread_here(&self) -> Option<Address> {
         match self.frame.card_here() {
-            CardHere::Itself | CardHere::Inspected => self.in_view(),
-            CardHere::Reminder | CardHere::None => None,
+            CardHere::Itself => self.frame.here(),
+            CardHere::Inspected => self.frame.inspected(),
+            CardHere::Reminder | CardHere::Notice | CardHere::None => None,
         }
+    }
+
+    /// The notice at the point of the screen in view while it is a card,
+    /// waiting or skipped: what `space s` snoozes on the usage chart.
+    fn notice_here(&self) -> Option<Address> {
+        match self.frame.card_here() {
+            CardHere::Notice => self
+                .frame
+                .point()
+                .filter(|notice| self.waiting(notice).is_some()),
+            _ => None,
+        }
+    }
+
+    /// The empty allowance the usage chart is about, while it is a card,
+    /// waiting or skipped: the one the chart was opened for, or else the
+    /// first the hand holds. The chart's point is on it, so a pull passes
+    /// over it and `space s` snoozes it.
+    pub(crate) fn allowance_here(&self) -> Option<Address> {
+        let opened = self.notice.peek().clone();
+        opened
+            .filter(|notice| self.waiting(notice).is_some())
+            .or_else(|| {
+                let hand = self.hand.peek();
+                hand.cards
+                    .iter()
+                    .map(Card::address)
+                    .chain(&hand.skipped)
+                    .find(|address| address.kind() == EmptyAllowance::KIND)
+                    .cloned()
+            })
+    }
+
+    /// When the snooze `until reset` ends for `address`: as the empty
+    /// allowance there resets, by the latest reset any host reported for
+    /// an allowance of the account that has nothing left.
+    fn resets(&self, address: &Address) -> Option<Timestamp> {
+        let account = EmptyAllowance::from_address(address)?.account;
+        let quotas = self.frame.published::<Signal<Quotas>>()?;
+        let quotas = quotas.peek();
+        self.frame
+            .hosts()
+            .iter()
+            .flat_map(|host| quotas.summaries(host.id))
+            .filter(|summary| summary.auth_namespace.as_deref() == Some(account.as_str()))
+            .filter(|summary| summary.remaining_percent == 0)
+            .filter_map(|summary| summary.reset_at_unix)
+            .max()
+            .and_then(|at| Timestamp::from_second(at).ok())
     }
 
     fn card(&self, address: &Address) -> Option<Card> {
@@ -415,10 +476,14 @@ impl Desk {
         skip.map(|skip| skip.seen)
     }
 
-    /// The card in view, while it waits or a skip holds it out.
+    /// The thread or note in view, while it waits or a skip holds it out:
+    /// what `space d` reads through. A notice is never done.
     fn waiting_here(&self) -> Option<Address> {
-        self.in_view()
-            .filter(|address| self.waiting(address).is_some())
+        match self.frame.card_here() {
+            CardHere::Reminder => self.frame.here(),
+            _ => self.thread_here(),
+        }
+        .filter(|address| self.waiting(address).is_some())
     }
 
     fn snoozed(&self, address: &Address) -> bool {
@@ -515,12 +580,16 @@ impl Desk {
         }
         let in_view = self.in_view();
         let now = Timestamp::now();
+        // A thread with words half written stays as it is, waiting.
+        let drafted = in_view
+            .as_ref()
+            .is_some_and(|address| self.frame.draft(address).is_some());
         let pulled = {
             let (hand, aside) = (self.hand.peek(), self.aside.peek());
             // Only what the focus lets deal is dealt; the desk keeps the hand.
             let admitted =
                 deal::dealing(&hand, &aside).filter(|card| self.admits(card.address(), now));
-            deal::pull(admitted, in_view.as_ref())
+            deal::pull(admitted, in_view.as_ref(), drafted)
         };
         match pulled {
             Pull::Only(card) => self.frame.echo(format!(
@@ -654,11 +723,23 @@ impl Desk {
         }
     }
 
-    /// The thread a `snooze thread` lands on: the thread in view, while it
-    /// waits, is skipped, or sleeps.
+    /// What a `snooze thread` lands on: the thread in view, waiting or
+    /// not (a quiet one deals when the snooze ends), or the notice at the
+    /// chart's point while it is a card.
     fn snoozable(&self) -> Option<Address> {
+        self.thread_here().or_else(|| self.notice_here())
+    }
+
+    /// What `unsnooze thread` wakes: the thread in view, or the notice at
+    /// the chart's point, while a snooze holds it.
+    fn snoozed_here(&self) -> Option<Address> {
+        let notice = match self.frame.card_here() {
+            CardHere::Notice => self.frame.point(),
+            _ => None,
+        };
         self.thread_here()
-            .filter(|thread| self.waiting(thread).is_some() || self.snoozed(thread))
+            .or(notice)
+            .filter(|address| self.snoozed(address))
     }
 
     /// `snooze thread` for as long as `typed` says, or `clear`; with
@@ -676,11 +757,23 @@ impl Desk {
             return self.unsnooze();
         }
         let now = Zoned::now();
-        match read_snooze(&typed, &now) {
+        let read = match typed.trim().eq_ignore_ascii_case(UNTIL_RESET) {
+            true => self
+                .resets(&thread)
+                .map(|at| Until::At(at.to_zoned(now.time_zone().clone()).datetime()))
+                .ok_or("no reset time is known here"),
+            false => read_snooze(&typed, &now),
+        };
+        match read {
             Ok(until) => {
-                let said =
-                    snooze_said(&until.resolve(&now).to_zoned(now.time_zone().clone()), &now);
-                self.verdict(&thread, Verdict::Snooze(until), said);
+                let at = until.resolve(&now).to_zoned(now.time_zone().clone());
+                // What waits, or a notice, is held back; a quiet thread is
+                // dealt when the snooze ends.
+                let (verdict, said) = match self.waiting(&thread) {
+                    Some(_) => (Verdict::Snooze(until), snooze_said(&at, &now)),
+                    None => (Verdict::Remind(until), reminder_said(&at, &now)),
+                };
+                self.verdict(&thread, verdict, said);
             }
             Err(reason) => {
                 // The line comes back as it was, for the user to fix.
@@ -692,12 +785,9 @@ impl Desk {
     }
 
     fn unsnooze(self) {
-        let Some(thread) = self.thread_here() else {
-            return self.frame.echo("unsnooze thread: no thread here");
-        };
-        if !self.snoozed(&thread) {
+        let Some(thread) = self.snoozed_here() else {
             return self.frame.echo("unsnooze thread: nothing snoozed here");
-        }
+        };
         self.verdict(
             &thread,
             Verdict::Snooze(Until::In(SignedDuration::ZERO)),
@@ -737,7 +827,7 @@ impl Desk {
         let waiting = self.waiting_here();
         let thread = self.thread_here();
         let snoozable = self.snoozable();
-        let snoozed = thread.clone().filter(|thread| self.snoozed(thread));
+        let snoozed = self.snoozed_here();
         let muted = thread.clone().filter(|thread| self.muted(thread));
         let here = |command: Command, target: bool| match target {
             true => command.here(),
@@ -801,7 +891,7 @@ struct DeskSystem {
 
 impl System for DeskSystem {
     fn kinds(&self) -> &'static [&'static str] {
-        &[DESK, UsageChart::KIND]
+        &[DESK, UsageChart::KIND, EmptyAllowance::KIND]
     }
 
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
@@ -814,8 +904,22 @@ impl System for DeskSystem {
     fn title(&self, address: &Address) -> Option<String> {
         match address.kind() {
             DESK => Some("desk".to_owned()),
+            EmptyAllowance::KIND => EmptyAllowance::from_address(address).map(|e| e.title()),
             _ => UsageChart::from_address(address).map(UsageChart::title),
         }
+    }
+
+    /// An empty allowance opens the rate limit chart about it, where the
+    /// user reads what is left and switches Claude to an account with
+    /// room; it is never a place of its own.
+    fn visit(&self, address: &Address) -> bool {
+        if EmptyAllowance::from_address(address).is_none() {
+            return false;
+        }
+        let mut notice = self.desk.notice;
+        notice.set(Some(address.clone()));
+        self.desk.frame.open(UsageChart::FIRST.address());
+        true
     }
 
     fn commands(&self, _frame: Frame) -> Vec<Command> {

@@ -215,6 +215,18 @@ impl Runtime {
         }
     }
 
+    /// Whose model it runs, as the window names the provider in its
+    /// status bar: `gpt`, `gemini` or `claude`.
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Native { model, .. } => match model {
+                InferenceModel::Sol | InferenceModel::Terra | InferenceModel::Astra => "gpt",
+                InferenceModel::Hydrogen | InferenceModel::Neon => "gemini",
+            },
+            Self::Claude { .. } => "claude",
+        }
+    }
+
     /// The reasoning effort by the name policy Python gives it.
     pub fn effort_name(&self) -> &'static str {
         match self {

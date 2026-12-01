@@ -138,6 +138,8 @@ pub fn NotesScreen(_: ScreenProps) -> Element {
                     _ => return Keyed::Passed,
                 },
                 (Mode::Normal, _) => return Keyed::Passed,
+                // Only a thread's mock types in `MOCK`.
+                (Mode::Mock, _) => return Keyed::Passed,
             }
             Keyed::Handled
         })

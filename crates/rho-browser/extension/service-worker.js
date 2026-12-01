@@ -6,6 +6,10 @@ const tabPages = new Map();
 // the only moment the relation exists: Chrome forgets it, and the tab
 // itself carries nothing that says where the reader came from.
 const pageOrigins = new Map();
+// Page id -> the id of the Rho bookmark that opened it, which opening that
+// bookmark again brings back wherever the reader went in the tab since.
+// Only `create` says it, so it is stored with the page like its origin.
+const pageBookmarks = new Map();
 let port;
 let reconnectTimer;
 let operations = Promise.resolve();
@@ -51,6 +55,7 @@ function reportPageMetadata(tab, pageId = tabPages.get(tab?.id)) {
       // time, because the metadata event replaces what Rho holds for the
       // page and dropping the field would drop the origin with it.
       opened_from: pageOrigins.get(pageId) || "",
+      bookmark: pageBookmarks.get(pageId) || "",
       // When the reader was last on it, for listing pages most recent
       // first.
       last_accessed_ms: Math.floor(tab?.lastAccessed || 0),
@@ -96,6 +101,8 @@ async function rememberPage(id, tab, createdAt = Date.now(), launchUrl = tab.url
   // where a tab came from.
   const origin = openedFrom || old?.opened_from || "";
   if (origin) pageOrigins.set(id, origin);
+  const bookmark = pageBookmarks.get(id) || old?.bookmark || "";
+  if (bookmark) pageBookmarks.set(id, bookmark);
   reportTabState("registered", tab, id);
   // Read again: a page that loaded while it was being registered had its
   // title and address changes dropped, as `tabPages` did not know it yet.
@@ -107,6 +114,7 @@ async function rememberPage(id, tab, createdAt = Date.now(), launchUrl = tab.url
       created_at_ms: old?.created_at_ms || createdAt,
       closing: old?.closing || false,
       opened_from: origin,
+      bookmark,
     },
   });
 }
@@ -121,6 +129,7 @@ async function reconcile() {
   pageTabs.clear();
   tabPages.clear();
   pageOrigins.clear();
+  pageBookmarks.clear();
   let tabs = await chrome.tabs.query({ windowType: "normal" });
   const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
   if (!windows.some((window) => window.id === canonicalWindowId)) {
@@ -197,20 +206,27 @@ async function findPage(id) {
   return chrome.tabs.get(tabId);
 }
 
-async function createPage(url) {
+// `bookmark`, when a bookmark opens the page, is that bookmark's id.
+async function createPage(url, bookmark = "") {
   const parsed = new URL(url);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("browser URL must use http or https");
   }
+  const remember = (id) => {
+    if (bookmark) pageBookmarks.set(id, bookmark);
+    else pageBookmarks.delete(id);
+    return { id, launch_url: url, created_at_ms: Date.now(), bookmark };
+  };
   // Inside the embedded compositor no window may ever hold OS focus, and
   // lastFocusedWindow queries then reject with "No current window".
   let tab = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []))[0];
   if (tab && (tab.url === "chrome://newtab/" || tab.url === "about:blank")) {
     let id = tabPages.get(tab.id);
     if (!id) id = await makePage(tab);
-    tab = await chrome.tabs.update(tab.id, { url, active: true });
-    const record = { id, launch_url: url, created_at_ms: Date.now() };
+    const record = remember(id);
     await chrome.storage.local.set({ [pageKey(id)]: record });
+    tab = await chrome.tabs.update(tab.id, { url, active: true });
+    reportPageMetadata(tab, id);
     return record;
   }
   if (canonicalWindowId === undefined) await reconcile();
@@ -224,8 +240,9 @@ async function createPage(url) {
   } else {
     tab = await chrome.tabs.create({ windowId, url, active: true });
   }
-  const id = await makePage(tab);
-  const record = { id, launch_url: url, created_at_ms: Date.now() };
+  const id = crypto.randomUUID();
+  const record = remember(id);
+  await makePage(tab, id);
   await chrome.storage.local.set({ [pageKey(id)]: record });
   await activatePage(id);
   return record;
@@ -263,6 +280,7 @@ async function closePage(id) {
   removePageMetadata(id);
   pageTabs.delete(id);
   tabPages.delete(tab.id);
+  pageBookmarks.delete(id);
   await chrome.tabs.remove(tab.id);
   await chrome.storage.local.remove(key);
   return { id };
@@ -300,7 +318,7 @@ async function listPages(limit = 100) {
 
 async function dispatch(message) {
   switch (message.method) {
-    case "create": return createPage(message.params.url);
+    case "create": return createPage(message.params.url, message.params.bookmark || "");
     case "focus": return activatePage(message.params.id);
     case "close": return closePage(message.params.id);
     case "list": return listPages(message.params?.limit);
@@ -357,6 +375,7 @@ chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   tabPages.delete(tabId);
   pageTabs.delete(id);
   pageOrigins.delete(id);
+  pageBookmarks.delete(id);
   chrome.storage.local.remove(pageKey(id));
 });
 

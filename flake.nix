@@ -679,6 +679,7 @@
           "explaining-code"
           "external-agents"
           "visuals"
+          "mocks"
         ];
         rhoBin = pkgs.callPackage ./nix/rho-bin {
           agentBase = mkAgentBase {
@@ -736,13 +737,6 @@
               # because env refuses a null.
               env.JEMALLOC_SYS_WITH_LG_PAGE =
                 if pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isAarch64 then "14" else "12";
-              postPatch = ''
-                # Brush denies warnings, but the root lockfile can select a
-                # newer Clap which deprecates attributes used by Brush.
-                substituteInPlace vendor/brush/Cargo.toml \
-                  --replace-fail 'warnings = { level = "deny" }' \
-                    'warnings = { level = "warn" }'
-              '';
               CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "--cfg tokio_unstable -Cforce-frame-pointers=yes";
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "--cfg tokio_unstable -Cforce-frame-pointers=yes";
             };
@@ -757,7 +751,7 @@
               CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
             };
-            packageCargoExtraArgs = "-p rho-cli -p rho-gui -p rho-agent-host -p rho-inference -p rho-shell -p rho-devshell-builder -p rho-devshell-daemon -p git-remote-octo";
+            packageCargoExtraArgs = "-p rho-cli -p rho-gui -p rho-agent-host -p rho-inference -p rho-devshell-builder -p rho-devshell-daemon -p git-remote-octo";
             # Each copied tree is its own store path: `${buildSrc}/vendor/…`
             # would make the dependency cache depend on every source file,
             # rebuilding all dependencies on any commit.
@@ -772,8 +766,7 @@
               # dependencies. Registry dependencies need the real APIs of
               # local patches (including iroh and kio for web-transport-iroh),
               # along with their local transitive dependencies.
-              rm -rf $out/vendor/brush $out/vendor/noq $out/vendor/pulseaudio-rs $out/vendor/tree-sitter-language
-              cp -r --no-preserve=mode,ownership ${vendored "vendor/brush"} $out/vendor/brush
+              rm -rf $out/vendor/noq $out/vendor/pulseaudio-rs $out/vendor/tree-sitter-language
               cp -r --no-preserve=mode,ownership ${vendored "vendor/noq"} $out/vendor/noq
               cp -r --no-preserve=mode,ownership ${vendored "vendor/pulseaudio-rs"} $out/vendor/pulseaudio-rs
               rm -rf $out/vendor/iroh $out/vendor/moq/rs/kio

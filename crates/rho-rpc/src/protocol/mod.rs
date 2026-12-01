@@ -73,7 +73,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// Maximum accepted frame payload size.
 pub const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 /// ALPN identifying this protocol on iroh connections to the agent host.
-pub const IROH_ALPN: &[u8] = b"rho/ui/72";
+pub const IROH_ALPN: &[u8] = b"rho/ui/73";
 #[cfg(not(target_family = "wasm"))]
 const PROTOCOL_LOG_MAGIC: &[u8; 5] = b"RUP51";
 
@@ -170,8 +170,6 @@ pub enum Protocol {
     /// The machine itself: Git transport and administration
     /// (`rho-agent-hosts`).
     Host,
-    /// An agent's shell (`rho-shell-view`).
-    Shell,
     /// An agent's terminals (`rho-terminal`).
     Terminal,
     /// A voice session (`rho-rtc`).
@@ -654,7 +652,7 @@ mod tests {
         round_trips(envelope.clone());
         assert_eq!(envelope.unpack::<Open>().unwrap(), Open::Session);
         let other = super::Open {
-            protocol: Protocol::Shell,
+            protocol: Protocol::Terminal,
             open: envelope.open.clone(),
         };
         assert!(other.unpack::<Open>().is_err());
