@@ -990,6 +990,21 @@ impl System for DeskSystem {
         self.desk.commands()
     }
 
+    /// A usage chart shows what every attached host said: one away is red
+    /// while it is in view.
+    fn reads(&self, address: &Address) -> Vec<HostId> {
+        match UsageChart::from_address(address) {
+            Some(_) => self
+                .desk
+                .frame
+                .hosts()
+                .into_iter()
+                .map(|host| host.id)
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// The eight charts, each found by `usage` too, as rho-gui listed
     /// them: in order, so typing `usage` puts `rate limit · 7d` first.
     fn find(&self) -> Finds {

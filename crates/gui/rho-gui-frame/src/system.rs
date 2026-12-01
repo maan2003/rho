@@ -165,6 +165,14 @@ pub trait System: 'static {
         None
     }
 
+    /// The hosts whose words the screen at `address` shows: the one it
+    /// lives on ([`Self::host`]), or more, as the usage chart shows every
+    /// host's. While it is in view, one of them away is red on the status
+    /// line.
+    fn reads(&self, address: &Address) -> Vec<HostId> {
+        self.host(address).into_iter().collect()
+    }
+
     /// The font family `address` is set in when it is not the window's, as
     /// CSS names it, such as a terminal's monospace while it is read in
     /// `mode`: while it is in view the whole window is, its heading, the

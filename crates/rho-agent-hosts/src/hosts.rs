@@ -160,22 +160,23 @@ pub struct Notice {
 }
 
 /// The status line's notice of the hosts that do not answer
-/// (`window.Status line`): hosts that need the user, as an alarm; an away
-/// host the screen in view lives on (`needed`), as an alarm; the rest away
+/// (`window.Status line`): hosts that need the user, as an alarm; the away
+/// hosts the screen in view reads (`needed`), such as the one its thread
+/// lives on or every host on the usage chart, as an alarm; the rest away
 /// or connecting, calmly. Nothing while every host answers.
 pub fn notice<'a>(
     hosts: impl IntoIterator<Item = (&'a str, Reach)>,
-    needed: Option<&str>,
+    needed: &[&str],
 ) -> Vec<Notice> {
     let mut needs_you = Vec::new();
     let mut away = Vec::new();
     let mut connecting = Vec::new();
-    let mut alarm = None;
+    let mut alarm = Vec::new();
     for (name, reach) in hosts {
         match reach {
             Reach::Online => {}
             Reach::NeedsYou => needs_you.push(name),
-            Reach::Away if needed == Some(name) => alarm = Some(name),
+            Reach::Away if needed.contains(&name) => alarm.push(name),
             Reach::Away => away.push(name),
             Reach::Connecting => connecting.push(name),
         }
@@ -191,7 +192,7 @@ pub fn notice<'a>(
         .collect();
     group(&needs_you, "needs you", "need you")
         .into_iter()
-        .chain(alarm.map(|name| format!("{name} away")))
+        .chain(group(&alarm, "away", "away"))
         .map(|words| Notice { words, alarm: true })
         .chain((!calm.is_empty()).then(|| Notice {
             words: calm.join(" · "),
@@ -518,7 +519,7 @@ mod reach_tests {
         );
     }
 
-    fn notice_of(hosts: &[(&str, Reach)], needed: Option<&str>) -> Vec<(String, bool)> {
+    fn notice_of(hosts: &[(&str, Reach)], needed: &[&str]) -> Vec<(String, bool)> {
         notice(hosts.iter().copied(), needed)
             .into_iter()
             .map(|notice| (notice.words, notice.alarm))
@@ -536,9 +537,9 @@ mod reach_tests {
     /// An away host is everyday: a calm note on every screen, never red.
     #[test]
     fn an_away_host_is_a_calm_note() {
-        assert!(notice_of(&[("lab", Reach::Online)], None).is_empty());
+        assert!(notice_of(&[("lab", Reach::Online)], &[]).is_empty());
         assert_eq!(
-            notice_of(&[("lab", Reach::Away), ("reef", Reach::Online)], None),
+            notice_of(&[("lab", Reach::Away), ("reef", Reach::Online)], &[]),
             [calm("lab away")]
         );
         assert_eq!(
@@ -548,7 +549,7 @@ mod reach_tests {
                     ("reef", Reach::Away),
                     ("sea", Reach::Connecting)
                 ],
-                Some("kelp")
+                &["kelp"]
             ),
             [calm("2 hosts away · sea connecting")],
             "a screen on another host needs none of them"
@@ -560,20 +561,32 @@ mod reach_tests {
     #[test]
     fn red_is_for_the_host_in_view_and_for_one_that_needs_you() {
         assert_eq!(
-            notice_of(&[("lab", Reach::Away), ("reef", Reach::Away)], Some("lab")),
+            notice_of(&[("lab", Reach::Away), ("reef", Reach::Away)], &["lab"]),
             [alarm("lab away"), calm("reef away")]
         );
         assert_eq!(
-            notice_of(&[("lab", Reach::Connecting)], Some("lab")),
+            notice_of(
+                &[
+                    ("lab", Reach::Away),
+                    ("reef", Reach::Away),
+                    ("sea", Reach::Away)
+                ],
+                &["lab", "reef"]
+            ),
+            [alarm("2 hosts away"), calm("sea away")],
+            "a screen that reads several hosts, as the usage chart does"
+        );
+        assert_eq!(
+            notice_of(&[("lab", Reach::Connecting)], &["lab"]),
             [calm("lab connecting")],
             "dialling is not away"
         );
         assert_eq!(
-            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::Away)], None),
+            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::Away)], &[]),
             [alarm("lab needs you"), calm("reef away")]
         );
         assert_eq!(
-            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::NeedsYou)], None),
+            notice_of(&[("lab", Reach::NeedsYou), ("reef", Reach::NeedsYou)], &[]),
             [alarm("2 hosts need you")]
         );
     }

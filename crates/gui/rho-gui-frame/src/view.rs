@@ -66,17 +66,18 @@ pub fn FrameView() -> Element {
     // focus nor what is red (`window.Status line`).
     let echo = frame.echo_line();
     let status = {
-        let needed = frame.host_here();
+        let needed = frame.hosts_read_here();
         let hosts = frame.hosts();
-        let needed = hosts
+        let needed: Vec<&str> = hosts
             .iter()
-            .find(|host| Some(host.id) == needed)
-            .map(|host| host.name.as_str());
+            .filter(|host| needed.contains(&host.id))
+            .map(|host| host.name.as_str())
+            .collect();
         let notices: Vec<(String, &str)> = notice(
             hosts
                 .iter()
                 .map(|host| (host.name.as_str(), Reach::of(&host.status))),
-            needed,
+            &needed,
         )
         .into_iter()
         .filter(|notice| notice.alarm || echo.is_none())

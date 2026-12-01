@@ -40,7 +40,7 @@ use rho_dealer::Addressed as _;
 use rho_gui_content::{PagePick, use_picker};
 use rho_gui_frame::search::{ItemTexts, use_item_search};
 use rho_gui_frame::{
-    Behaviour, CardHere, Keyed, Mode, SWITCH_CLAUDE_ACCOUNT, ScreenProps, use_screen,
+    Behaviour, CardHere, Keyed, Mode, SWITCH_CLAUDE_ACCOUNT, ScreenProps, use_here, use_screen,
 };
 
 use crate::plot::{Mark, Picture};
@@ -310,25 +310,24 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
             .map(|host| host.id)
             .collect::<Vec<_>>()
     });
-    // What was asked last: a new picture or window asks every attached
-    // host, so one that is away says so on the echo line, as rho-gui's
-    // chart did; otherwise only a host that has come back is asked.
-    let asked = use_hook(|| Rc::new(std::cell::RefCell::new(None::<(UsageChart, Vec<HostId>)>)));
+    // Whether the chart is the screen in view: kept behind another, it
+    // asks nothing.
+    let here = use_here();
+    let in_view = use_memo(move || here.shown());
+    let asked = use_hook(|| Rc::new(std::cell::RefCell::new(Asked::default())));
     use_effect(move || {
-        let chart = chart();
-        let online = online();
-        let before = asked.replace(Some((chart, online.clone())));
+        let (chart, online, in_view) = (chart(), online(), in_view());
         let hosts: Vec<(HostId, String)> = desk
             .frame
             .hosts()
             .into_iter()
-            .filter(|host| match &before {
-                Some((was, answered)) if *was == chart => {
-                    online.contains(&host.id) && !answered.contains(&host.id)
-                }
-                _ => true,
-            })
             .map(|host| (host.id, host.name))
+            .collect();
+        let attached: Vec<HostId> = hosts.iter().map(|(id, _)| *id).collect();
+        let asks = asked.borrow_mut().asks(chart, online, in_view, &attached);
+        let hosts: Vec<_> = hosts
+            .into_iter()
+            .filter(|(id, _)| asks.contains(id))
             .collect();
         ask(desk, chart, &hosts);
     });
@@ -396,6 +395,46 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                 }
             }
         }
+    }
+}
+
+/// What a chart asked the hosts last. A new picture or window, or the
+/// chart coming back into view, asks every attached host, so what it shows
+/// is fresh and one that is away says so; otherwise only a host that has
+/// come back is asked, since what was asked while it was away failed.
+/// Kept behind another screen, it asks nothing.
+#[derive(Default)]
+struct Asked {
+    /// The picture and window asked for, and the hosts that answered then,
+    /// since the chart last came into view.
+    last: Option<(UsageChart, Vec<HostId>)>,
+}
+
+impl Asked {
+    /// Which of the `attached` hosts to ask now, with `online` answering
+    /// and the chart `in_view` or not.
+    fn asks(
+        &mut self,
+        chart: UsageChart,
+        online: Vec<HostId>,
+        in_view: bool,
+        attached: &[HostId],
+    ) -> Vec<HostId> {
+        if !in_view {
+            self.last = None;
+            return Vec::new();
+        }
+        let before = self.last.replace((chart, online.clone()));
+        attached
+            .iter()
+            .copied()
+            .filter(|host| match &before {
+                Some((was, answered)) if *was == chart => {
+                    online.contains(host) && !answered.contains(host)
+                }
+                _ => true,
+            })
+            .collect()
     }
 }
 
@@ -856,6 +895,39 @@ const CSS: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In view, a chart asks every host once, then only one that came
+    /// back; another window asks every host again. Kept behind another
+    /// screen it asks nothing, and back in view it asks every host again,
+    /// though nothing changed while it was away.
+    #[test]
+    fn a_chart_asks_every_host_again_as_it_comes_back_into_view() {
+        let (lab, reef) = (HostId(1), HostId(2));
+        let both = [lab, reef];
+        let chart = UsageChart::FIRST;
+        let mut asked = Asked::default();
+        assert_eq!(asked.asks(chart, vec![lab], true, &both), both);
+        assert_eq!(asked.asks(chart, vec![lab], true, &both), [], "nothing new");
+        assert_eq!(
+            asked.asks(chart, vec![lab, reef], true, &both),
+            [reef],
+            "reef is back"
+        );
+        assert_eq!(
+            asked.asks(chart.other_window(), vec![lab, reef], true, &both),
+            both
+        );
+        assert_eq!(
+            asked.asks(chart, vec![lab, reef], false, &both),
+            [],
+            "hidden"
+        );
+        assert_eq!(
+            asked.asks(chart, vec![lab, reef], true, &both),
+            both,
+            "back in view"
+        );
+    }
 
     fn midnight(x: f32, at: &str) -> DayMark {
         DayMark {

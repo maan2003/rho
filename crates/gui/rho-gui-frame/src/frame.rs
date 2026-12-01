@@ -1143,10 +1143,15 @@ impl Frame {
         rho_agent_hosts::saved::save(&self.db(), &self.specs());
     }
 
-    /// The host the screen in view lives on, by the system that holds it.
-    pub(crate) fn host_here(&self) -> Option<HostId> {
-        let here = self.in_view()?;
-        self.system_of(&here)?.host(&here)
+    /// The hosts whose words the screen in view shows, by the system that
+    /// holds it ([`System::reads`]).
+    pub(crate) fn hosts_read_here(&self) -> Vec<HostId> {
+        let Some(here) = self.in_view() else {
+            return Vec::new();
+        };
+        self.system_of(&here)
+            .map(|system| system.reads(&here))
+            .unwrap_or_default()
     }
 
     /// The attached hosts, as they would be attached again.
