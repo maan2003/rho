@@ -78,12 +78,10 @@ impl Outgoing {
     }
 }
 
-/// What a host said it logged: the message, and for a start, the label
-/// its `:repo` made, if it made one.
+/// What a host said it logged: the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
     pub message: MessageId,
-    pub registered: Option<LabelName>,
 }
 
 /// What the outbox did, for the disk copy to follow.
@@ -320,7 +318,6 @@ mod tests {
     fn receipt(message: u64) -> Receipt {
         Receipt {
             message: MessageId(ChatSeq(message)),
-            registered: None,
         }
     }
 

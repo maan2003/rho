@@ -206,10 +206,14 @@ async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String>
         ..Directives::default()
     };
 
-    // `:repo` clones it into a fresh isolated agent and keeps its basename
-    // as a label, which the thread carries.
+    // `:repo` clones it into a fresh isolated agent and, once the clone
+    // succeeded, keeps its basename as a label, which the thread carries.
+    let registers = |label: &str| {
+        let label = LabelName::parse(label).unwrap();
+        move |row: &ChatRecord| matches!(&row.event, ChatEvent::Label { name, binding: Some(_) } if *name == label)
+    };
     let first = start(901, &[], repo(&tide), "Audit the retries.").await?;
-    assert_eq!(first.registered, names(&["tide"]).pop());
+    wait_for_mail(&mut device, registers("tide")).await?;
     let first_agent = started_agent(paths, first.thread).await?;
     wait_for_delivery(paths, first_agent, first.thread).await?;
     // Sent again under the same client id, it is the same thread and no
@@ -218,18 +222,16 @@ async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String>
         start(901, &[], repo(&tide), "Audit the retries.").await?,
         Started {
             thread: first.thread,
-            registered: None,
         }
     );
     // Another owner's `tide` takes `org/name`.
     let other = start(902, &[], repo(&other_tide), "Audit theirs.").await?;
-    assert_eq!(other.registered, names(&["other-org/tide"]).pop());
+    wait_for_mail(&mut device, registers("other-org/tide")).await?;
     // A reserved basename is never a label.
     let odd = start(903, &[], repo(&reserved), "Look at the odd one.").await?;
-    assert_eq!(odd.registered, names(&["org/repo"]).pop());
-    // `:tide` alone now clones it again, and registers nothing new.
+    wait_for_mail(&mut device, registers("org/repo")).await?;
+    // `:tide` alone now clones it again.
     let again = start(904, &["tide", "flaky"], Directives::default(), "Again.").await?;
-    assert_eq!(again.registered, None);
     let again_agent = started_agent(paths, again.thread).await?;
     assert_ne!(again_agent, first_agent);
 

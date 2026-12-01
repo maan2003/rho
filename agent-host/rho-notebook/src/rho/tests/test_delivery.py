@@ -106,18 +106,26 @@ class Delivery(WorksetCase):
         self.assertNotIn((brief["id"], new), self.state.members)
 
     def test_an_agent_started_from_a_message_joins_its_thread_and_starts_from_it(self):
+        """It reads its origin first, then all the user said in the thread
+        after it, a tangent among it, though that came before it was made,
+        as while a start clones; never what came before its origin."""
+        earlier = fake_rho.post_user(None, "an older thread")
         origin = fake_rho.post_user(None, "deploy it")
-        fake_rho.post_user(origin, "before it exists")
+        before = fake_rho.post_user(origin, "before it exists")
+        aside = fake_rho.post_user(before, "an aside")
+        fake_rho.post_user(earlier, "elsewhere")
         output, error = rho._eval(f"print(new_agent(cwd='/', runtime={native()!r}, origin='chat:{origin}'))")
         self.assertIsNone(error)
         new = output.strip()
         self.assertEqual(self.state.agents[new]["props"], {"preset": "engineer", "origin": f"chat:{origin}", "cwd": "/"})
-        wait_for(lambda: self.inputs(new), "the origin message")
+        wait_for(lambda: len(self.inputs(new)) == 3, "the origin and what followed it")
         later = fake_rho.post_user(origin, "and then this")
-        wait_for(lambda: len(self.inputs(new)) == 2, "a later message of the thread")
+        wait_for(lambda: len(self.inputs(new)) == 4, "a later message of the thread")
         where = header(origin, "deploy it")
         self.assertEqual(self.inputs(new), [
             (f"{where} Message from the user:\ndeploy it", "user", origin),
+            (f"{where} Message from the user:\nbefore it exists", "user", before),
+            (f"{header(before, 'deploy it', 'before it exists')} Message from the user:\nan aside", "user", aside),
             (f"{where} Message from the user:\nand then this", "user", later),
         ])
         self.assertEqual(self.state.members[origin, new], True)

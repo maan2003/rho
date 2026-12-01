@@ -570,6 +570,17 @@ pub trait MailWrite {
     /// `agent` receives `thread` and what is below it from now on. Logs
     /// nothing when the thread's own record already says so.
     fn join(&mut self, at: UnixMs, thread: MessageId, agent: AgentId) -> anyhow::Result<()>;
+    /// `agent` joins `thread` and receives what the user said in it, its
+    /// tangents among it, from `from` on, as a member all along would
+    /// have: an agent started for a thread reads the words that came
+    /// while it was being made.
+    fn join_from(
+        &mut self,
+        at: UnixMs,
+        thread: MessageId,
+        from: MessageId,
+        agent: AgentId,
+    ) -> anyhow::Result<()>;
     /// `agent` stops receiving `thread` and what is below it. Logs nothing
     /// when the thread's own record already says so, or when nothing up the
     /// chain made it a member.
@@ -1274,6 +1285,36 @@ impl MailWrite for WriteTxn {
         let event = ChatEvent::Joined { thread, agent };
         let seq = append(self, at, event.clone());
         self.index_mail_event(seq, &event);
+        Ok(())
+    }
+
+    fn join_from(
+        &mut self,
+        at: UnixMs,
+        thread: MessageId,
+        from: MessageId,
+        agent: AgentId,
+    ) -> anyhow::Result<()> {
+        self.join(at, thread, agent)?;
+        let mut said = Vec::new();
+        let mut under = vec![thread];
+        while let Some(message) = under.pop() {
+            if message >= from
+                && let Some(mail) = current_message(self, message)
+                && mail.from == Address::User
+                && !matches!(
+                    mail.revision,
+                    Revision::Deleted | Revision::TakenBack { .. }
+                )
+            {
+                said.push(message);
+            }
+            under.extend(children_in(self, Some(message)));
+        }
+        said.sort_unstable();
+        for message in said {
+            self.deliver(agent, message);
+        }
         Ok(())
     }
 

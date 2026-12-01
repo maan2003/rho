@@ -1008,20 +1008,25 @@ impl HostChat {
 
     /// The `failed` stop of a start the host refused at the top of
     /// `thread`, while no agent took the thread up since: the newest, which
-    /// a reply answers to start the thread again.
+    /// a reply answers to start the thread again. A stop a logged retry
+    /// answered is no longer one: that retry runs, and a reply while it
+    /// does goes to the thread, which its agents read once it starts.
     pub fn failed_start(&self, thread: MessageId) -> Option<MessageId> {
         if !self.members_under(Some(thread)).is_empty() {
             return None;
         }
-        self.children(Some(thread))
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| {
-                self.messages.get(id).is_some_and(|mail| {
-                    mail.from == rho_agent_types::Address::StartFailed && counts(mail)
-                })
+        let children = self.children(Some(thread));
+        let stop = children.iter().rev().copied().find(|id| {
+            self.messages.get(id).is_some_and(|mail| {
+                mail.from == rho_agent_types::Address::StartFailed && counts(mail)
             })
+        })?;
+        let retried = children.iter().any(|id| {
+            self.messages
+                .get(id)
+                .is_some_and(|mail| mail.retry_of == Some(stop))
+        });
+        (!retried).then_some(stop)
     }
 
     /// Whom a message under `parent` reaches by membership: for each agent

@@ -313,12 +313,10 @@ impl<C: HeldClaim> Claimed<C> {
 pub enum Said {
     /// The host took an unsent thread and its log holds it: it is
     /// `thread` now, a fresh thread's root or the message a tangent hangs
-    /// under, and the unsent thread is gone. `registered` is the label
-    /// its `:repo` made (`started: Fix the clock · :tide`).
+    /// under, and the unsent thread is gone.
     Started {
         unsent: UnsentId,
         thread: ThreadId,
-        registered: Option<LabelName>,
         text: String,
     },
     /// The host would not take it. An unsent thread is being written
@@ -1154,9 +1152,22 @@ impl Mailbox {
 
     /// The `failed` stop a start in `thread` left that no agent took up
     /// since ([`HostChat::failed_start`]): a reply to it starts the thread
-    /// again ([`Self::retry_start`]).
+    /// again ([`Self::retry_start`]). A retry of it on its way answers it
+    /// as a logged one does: a reply after it is a reply.
     pub fn failed_start(&self, thread: ThreadId) -> Option<MessageId> {
-        self.chat(thread.host)?.failed_start(thread.message)
+        let stop = self.chat(thread.host)?.failed_start(thread.message)?;
+        let retrying = self
+            .outbox
+            .local_under(thread.host, Some(thread.message))
+            .into_iter()
+            .any(|(_, outgoing)| {
+                outgoing.state == outbox::OutgoingState::Queued
+                    && matches!(
+                        outgoing.delivery,
+                        outbox::Delivery::Retry { failed_start, .. } if failed_start == stop
+                    )
+            });
+        (!retrying).then_some(stop)
     }
 
     /// Replies in `thread` to its `failed_start`, which starts it again
@@ -1385,7 +1396,6 @@ impl Mailbox {
                     host: endpoint,
                     message: thread,
                 },
-                registered: receipt.registered,
                 text: rho_agent_types::content_text(&outgoing.content),
             });
         }
@@ -1406,10 +1416,7 @@ impl Mailbox {
             delivery,
             ..
         } = outgoing;
-        let logged = |message| Receipt {
-            message,
-            registered: None,
-        };
+        let logged = |message| Receipt { message };
         let answer: BoxFuture<'static, anyhow::Result<Result<Receipt, String>>> = match delivery {
             outbox::Delivery::Mail { parent, settles } => {
                 let post = Post {
@@ -1435,7 +1442,6 @@ impl Mailbox {
                     let started = refused(crate::stream::query(&dialer, start).await?);
                     Ok(started.map(|started| Receipt {
                         message: started.thread,
-                        registered: started.registered,
                     }))
                 }))
             }
@@ -1582,7 +1588,6 @@ mod tests {
     fn logged(seq: u64) -> anyhow::Result<Result<Receipt, String>> {
         Ok(Ok(Receipt {
             message: MessageId(ChatSeq(seq)),
-            registered: None,
         }))
     }
 
@@ -1910,7 +1915,6 @@ mod tests {
             ENDPOINT,
             Ok(Ok(Receipt {
                 message: MessageId(ChatSeq(9)),
-                registered: Some(label("tide")),
             })),
         );
         assert!(!mailbox.has_said(), "the log has not caught up yet");
@@ -1927,7 +1931,6 @@ mod tests {
                     host: ENDPOINT,
                     message: MessageId(ChatSeq(9)),
                 },
-                registered: Some(label("tide")),
                 text: "fix the tide".into(),
             }]
         );
@@ -1986,7 +1989,6 @@ mod tests {
             [Said::Started {
                 unsent: id,
                 thread: under,
-                registered: None,
                 text: "the other way".into(),
             }]
         );
@@ -2216,10 +2218,39 @@ mod tests {
             Written::Draft,
         );
         assert!(!carded(&mailbox), "the retry answers it");
+        assert_eq!(
+            mailbox.failed_start(thread),
+            None,
+            "a reply while the retry is on its way is a reply"
+        );
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![{
+                let mut retry = posted(8, Some(4), Address::User, "try ~/src/tide");
+                if let ChatEvent::Posted { retry_of, .. } = &mut retry.event {
+                    *retry_of = Some(MessageId(ChatSeq(7)));
+                }
+                retry
+            }],
+        });
+        assert_eq!(
+            mailbox.failed_start(thread),
+            None,
+            "nor while the logged retry runs"
+        );
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(9, Some(4), Address::StartFailed, "and again")],
+        });
+        assert_eq!(
+            mailbox.failed_start(thread),
+            Some(MessageId(ChatSeq(9))),
+            "a retry refused leaves a stop to answer"
+        );
         mailbox.heard(MailEvent::Records {
             host: HOST,
             records: vec![record(
-                8,
+                10,
                 ChatEvent::Joined {
                     thread: thread.message,
                     agent: agent(),

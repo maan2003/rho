@@ -25,6 +25,9 @@ const WORKSET_HEADS: TableDefinition<WorksetKey, Sen<WorksetHead>> =
     TableDefinition::new("workset_heads");
 const AGENT_HEADS: TableDefinition<AgentId, Sen<AgentHead>> =
     TableDefinition::new("workset_agent_heads");
+/// The agents with a turn in hand, by when they began it: a host that
+/// comes up after going down under them finds whose work it lost.
+const AT_WORK: TableDefinition<AgentId, u64> = TableDefinition::new("agents_at_work");
 
 /// What a workset is, folded from its log.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -229,6 +232,9 @@ pub trait StoreRead {
     fn worksets(&self) -> Vec<(WorksetId, WorksetHead)>;
     fn agent(&self, agent: AgentId) -> Option<AgentHead>;
     fn agents(&self) -> Vec<(AgentId, AgentHead)>;
+    /// The agents with a turn in hand as the host last heard
+    /// ([`StoreWrite::set_at_work`]), and since when.
+    fn at_work(&self) -> Vec<(AgentId, UnixMs)>;
     /// Up to `limit` rows of a workset from `from`.
     fn workset_rows(
         &self,
@@ -276,6 +282,13 @@ impl StoreRead for ReadTxn {
         self.open_table(AGENT_HEADS)
             .iter()
             .map(|(key, head)| (key.value(), head.value().into_owned()))
+            .collect()
+    }
+
+    fn at_work(&self) -> Vec<(AgentId, UnixMs)> {
+        self.open_table(AT_WORK)
+            .iter()
+            .map(|(agent, since)| (agent.value(), UnixMs(since.value())))
             .collect()
     }
 
@@ -366,6 +379,8 @@ pub trait StoreWrite {
     fn delete_workset(&mut self, workset: WorksetId) -> bool;
     /// An agent's head, read inside this transaction.
     fn agent_head(&mut self, agent: AgentId) -> Option<AgentHead>;
+    /// Whether `agent` has a turn in hand, and since when.
+    fn set_at_work(&mut self, agent: AgentId, since: Option<UnixMs>);
 }
 
 impl StoreWrite for WriteTxn {
@@ -373,6 +388,7 @@ impl StoreWrite for WriteTxn {
         self.open_table(WORKSET_LOG);
         self.open_table(WORKSET_HEADS);
         self.open_table(AGENT_HEADS);
+        self.open_table(AT_WORK);
         self.init_mail_tables();
         self.init_label_tables();
         self.init_gccp_tables();
@@ -512,6 +528,14 @@ impl StoreWrite for WriteTxn {
         self.open_table(AGENT_HEADS)
             .get(agent)
             .map(|head| head.value().into_owned())
+    }
+
+    fn set_at_work(&mut self, agent: AgentId, since: Option<UnixMs>) {
+        let mut at_work = self.open_table(AT_WORK);
+        match since {
+            Some(since) => at_work.insert(agent, since.0),
+            None => at_work.remove(agent),
+        };
     }
 
     fn delete_workset(&mut self, workset: WorksetId) -> bool {

@@ -1380,6 +1380,64 @@ async fn a_rewind_takes_back_only_the_current_words_its_turn_wrote() {
     assert!(cross.pings_user());
 }
 
+/// An agent joining a thread from a message receives all the user said in
+/// it from that message on, a tangent's words among them, in order: what
+/// came while a start cloned. Not what came before, not an agent's words,
+/// not words taken back, and not another thread's.
+#[tokio::test]
+async fn joining_from_a_message_hands_what_the_user_said_since() {
+    let (_dir, db) = db().await;
+    let (a, b) = (agent(1), agent(2));
+    let mut write = db.write().await;
+    let at = UnixMs(5);
+    let other = write
+        .post(at, None, said(Address::User, "other"), None)
+        .unwrap();
+    let root = write
+        .post(at, None, said(Address::User, "deploy"), None)
+        .unwrap();
+    let early = write
+        .post(at, Some(root), said(Address::User, "early"), None)
+        .unwrap();
+    let origin = write
+        .post(at, Some(root), said(Address::User, "the retry"), None)
+        .unwrap();
+    let tangent = write
+        .post(at, Some(early), said(Address::User, "aside"), None)
+        .unwrap();
+    write
+        .post(at, Some(root), said(Address::Agent(b), "an agent's"), None)
+        .unwrap();
+    let gone = write
+        .post(at, Some(root), said(Address::User, "gone"), None)
+        .unwrap();
+    crate::store::mail::mark_deleted(&mut write, at, gone);
+    write
+        .post(at, Some(other), said(Address::User, "elsewhere"), None)
+        .unwrap();
+    let after = write
+        .post(at, Some(root), said(Address::User, "after"), None)
+        .unwrap();
+    write.join_from(at, root, origin, a).unwrap();
+    write.join_from(at, root, root, b).unwrap();
+    let later = write
+        .post(at, Some(root), said(Address::User, "later"), None)
+        .unwrap();
+    write.commit();
+    let read = db.read();
+    let seqs = |ids: &[MessageId]| ids.iter().map(|id| id.0.0).collect::<Vec<_>>();
+    assert_eq!(
+        received(&read, a, 0),
+        seqs(&[origin, tangent, after, later]),
+        "the tangent came after the origin, though under an earlier message"
+    );
+    assert_eq!(
+        received(&read, b, 0),
+        seqs(&[root, early, origin, tangent, after, later])
+    );
+    assert_eq!(read.members_under(Some(root)), vec![a, b]);
+}
+
 #[tokio::test]
 async fn a_stop_is_logged_once_per_agent_per_stop_and_is_not_in_the_inbox() {
     let (_dir, db) = db().await;

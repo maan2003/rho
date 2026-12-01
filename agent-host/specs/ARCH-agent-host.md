@@ -141,7 +141,10 @@ clears that status only if the stopped agent wrote the current line. What
 the user ended of an agent (`stop agent`, which reaches every agent it
 spawned, or `cancel agent request`) is in the agent's own log, so its
 thread says so across a restart until any agent in the thread takes a turn
-after it. A reply to a
+after it. The host also writes down which agents have a turn in hand; one
+that comes up without having taken over such an agent from the host it
+re-executed, as after a crash, leaves a `failed` stop in that agent's thread,
+so no lost turn is silent. A reply to a
 thread no agent reads any more, and whose start is done, is refused rather
 than kept for no one. The GUI
 reports thread focus without changing its verdict; an open thread or a
@@ -206,8 +209,11 @@ The message comes first and the agent second. The GUI starts a thread
 (`StartThread`), and the host starts a fresh agent where its labels and
 directives say, or joins the swarms its labels name. The agent's
 `origin` prop records that message (`chat:<message id>`), not a host field,
-so other origins such as Slack can follow. The default policy then joins the
-agent to that message's thread and hands it that message first.
+so other origins such as Slack can follow. The host makes an agent with a
+`chat:` origin a member of that message's thread as it makes the agent, and
+puts in its inbox what the user said in the thread from that message on, so
+words written while a start clones are not lost; the default policy hands it
+the origin message first.
 
 Agents speak to the user with `chat.send` and to another agent with
 `agents.message`. Policy Python

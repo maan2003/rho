@@ -88,13 +88,12 @@ pub struct StartThread {
     pub host_label: String,
 }
 
-/// A started thread: its root, and the label `:repo` made, if it made one
-/// (`started: Fix the clock · :tide`). A start the host refuses is still a
-/// thread, with a `failed` stop in it.
+/// A started thread: its root. A start the host refuses is still a
+/// thread, with a `failed` stop in it. The label a `:repo` makes comes
+/// later, in the log, once its clone succeeds.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub struct Started {
     pub thread: MessageId,
-    pub registered: Option<LabelName>,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
@@ -296,7 +295,6 @@ mod tests {
         ));
         round_trips(rho_rpc::protocol::Answer::Done(Started {
             thread: MessageId(ChatSeq(4)),
-            registered: Some(label("tide")),
         }));
         round_trips(Open::Request(
             RetryStart {

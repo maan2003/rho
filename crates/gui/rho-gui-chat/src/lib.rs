@@ -143,7 +143,6 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                     Said::Started {
                         unsent,
                         thread,
-                        registered,
                         text,
                     } => {
                         // Writing on in it, the user goes on writing in
@@ -154,15 +153,10 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                         if writing && let Some(writing) = frame.published::<thread::Writing>() {
                             writing.carry(thread);
                         }
-                        let named =
-                            format!("started: {}", view::first_line(rho_tokens::subject(&text)));
-                        frame.echo(match registered {
-                            Some(label) => format!(
-                                "{named} · :{}",
-                                mailbox.peek().label_shown(thread.host, &label)
-                            ),
-                            None => named,
-                        });
+                        frame.echo(format!(
+                            "started: {}",
+                            view::first_line(rho_tokens::subject(&text))
+                        ));
                     }
                     Said::Refused { what, reason } => {
                         frame.echo(refused_echo(&mailbox.peek(), what, &reason));

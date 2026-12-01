@@ -135,6 +135,51 @@ fn with(held: Vec<LabelName>, more: &[LabelName]) -> Vec<LabelName> {
     labels
 }
 
+/// The labels `labels` with what each binds now, read through `write`.
+fn bound_now(
+    write: &mut rho_db::WriteTxn,
+    labels: &[LabelName],
+) -> Vec<(LabelName, Option<LabelBinding>)> {
+    labels
+        .iter()
+        .map(|label| (label.clone(), write.held_label(label)))
+        .collect()
+}
+
+/// Whether `binding` is a workspace: a repository or a directory.
+fn is_workspace(binding: &Option<LabelBinding>) -> bool {
+    matches!(binding, Some(LabelBinding::Repo(_) | LabelBinding::Dir(_)))
+}
+
+/// What a retry starts from: the start's directives and the thread's
+/// labels (`held`, `carried`), with the retry's (`over`, `named`) in their
+/// place. A thread works in one workspace, so a retry that names one, by
+/// `:repo`, `:dir` or a workspace label, replaces the start's whole: its
+/// `:repo` and `:dir` and the workspace labels the thread carried. Its
+/// `:model` replaces the start's on its own, and every other label is
+/// added.
+fn retried(
+    held: &Directives,
+    carried: &[(LabelName, Option<LabelBinding>)],
+    over: &Directives,
+    named: &[(LabelName, Option<LabelBinding>)],
+) -> (Directives, Vec<LabelName>) {
+    let by_label = named.iter().any(|(_, binding)| is_workspace(binding));
+    let workspace = by_label || over.repo.is_some() || over.dir.is_some();
+    let mut directives = held.overridden_by(over);
+    if by_label && over.repo.is_none() && over.dir.is_none() {
+        directives.repo = None;
+        directives.dir = None;
+    }
+    let kept: Vec<LabelName> = carried
+        .iter()
+        .filter(|(_, binding)| !(workspace && is_workspace(binding)))
+        .map(|(label, _)| label.clone())
+        .collect();
+    let named: Vec<LabelName> = named.iter().map(|(label, _)| label.clone()).collect();
+    (directives, with(kept, &named))
+}
+
 impl AgentPool {
     /// The user's opening words as a new thread, and the work they start.
     /// The answer comes once the words are logged; the work starts after
@@ -154,7 +199,6 @@ impl AgentPool {
                     write.record_start(thread, &start.directives);
                     let labels = with(write.held_thread_labels(thread), &start.labels);
                     write.tag(at, thread, labels)?;
-                    register_repo(&mut write, at, thread, &start.directives)?;
                     let attempt = RunningStart {
                         thread,
                         attempt: thread,
@@ -168,10 +212,7 @@ impl AgentPool {
                 }
             }
         };
-        Ok(Started {
-            thread,
-            registered: registered(&self.db.read(), &start.directives),
-        })
+        Ok(Started { thread })
     }
 
     /// A reply to a start the host refused, which starts the thread again
@@ -204,7 +245,7 @@ impl AgentPool {
             );
             // A device that has not seen the start run yet may still
             // answer its old stop; the thread's agents take replies.
-            let origin = format!("chat:{}", thread.0.0);
+            let origin = super::origin_prop(thread);
             anyhow::ensure!(
                 read.members_under(Some(thread)).is_empty()
                     && !read
@@ -225,11 +266,12 @@ impl AgentPool {
             retry.client_id,
         )?;
         let held = self.db.read().start_directives(thread).unwrap_or_default();
-        let directives = held.overridden_by(&retry.directives);
+        let carried = write.held_thread_labels(thread);
+        let carried = bound_now(&mut write, &carried);
+        let named = bound_now(&mut write, &retry.labels);
+        let (directives, labels) = retried(&held, &carried, &retry.directives, &named);
         write.record_start(thread, &directives);
-        let labels = with(write.held_thread_labels(thread), &retry.labels);
         write.tag(at, thread, labels)?;
-        register_repo(&mut write, at, thread, &directives)?;
         let attempt = RunningStart {
             thread,
             attempt: message,
@@ -255,10 +297,11 @@ impl AgentPool {
                 );
             }
         }
+        self.thread_work_changed();
     }
 
     async fn fail_interrupted(self: &Arc<Self>, start: &RunningStart) -> anyhow::Result<()> {
-        let origin = format!("chat:{}", start.thread.0.0);
+        let origin = super::origin_prop(start.thread);
         let (made, place) = {
             let read = self.db.read();
             let made: Vec<WorksetId> = read
@@ -295,30 +338,37 @@ impl AgentPool {
     /// short is its refusal, so no start is left undone while the host
     /// runs.
     fn spawn_start(self: &Arc<Self>, attempt: RunningStart) {
+        // The thread is at work from now until the start is done.
+        self.thread_work_changed();
         let pool = Arc::clone(self);
         tokio::spawn(async move {
-            let Err(error) = pool.run_start(&attempt).await else {
-                return;
-            };
-            let mut write = pool.db.write().await;
-            let refused = pool.refuse(
-                &mut write,
-                attempt.thread,
-                "the thread",
-                &attempt.host_label,
-                &format!("{error:#}"),
-            );
-            match refused {
-                Ok(()) => {
-                    write.complete_start(attempt.attempt);
-                    write.commit();
-                }
-                Err(also) => eprintln!(
-                    "rho-agent: start of #{}: {error:#}; and its refusal: {also:#}",
-                    attempt.thread.0.0
-                ),
+            if let Err(error) = pool.run_start(&attempt).await {
+                pool.refuse_run(&attempt, &error).await;
             }
+            pool.thread_work_changed();
         });
+    }
+
+    /// Ends `attempt` refused for what stopped it short.
+    async fn refuse_run(&self, attempt: &RunningStart, error: &anyhow::Error) {
+        let mut write = self.db.write().await;
+        let refused = self.refuse(
+            &mut write,
+            attempt.thread,
+            "the thread",
+            &attempt.host_label,
+            &format!("{error:#}"),
+        );
+        match refused {
+            Ok(()) => {
+                write.complete_start(attempt.attempt);
+                write.commit();
+            }
+            Err(also) => eprintln!(
+                "rho-agent: start of #{}: {error:#}; and its refusal: {also:#}",
+                attempt.thread.0.0
+            ),
+        }
     }
 
     /// Starts the work of the attempt's thread by the labels it carries
@@ -330,9 +380,9 @@ impl AgentPool {
             host_label,
         } = attempt;
         let (thread, attempt) = (*thread, *attempt);
+        let directives = self.db.read().start_directives(thread).unwrap_or_default();
         let (plan, gone) = {
             let read = self.db.read();
-            let directives = read.start_directives(thread).unwrap_or_default();
             let labels = bound(&read, &read.thread_labels(thread));
             // A swarm whose agent was deleted cannot take the thread.
             let gone = labels.iter().find_map(|(label, binding)| match binding {
@@ -357,24 +407,19 @@ impl AgentPool {
             write.commit();
             return Ok(());
         }
-        let words = |write: &mut rho_db::WriteTxn, agent: AgentId| {
-            write.deliver(agent, thread);
-            if attempt != thread {
-                write.deliver(agent, attempt);
-            }
-        };
         let (place, runtime) = match plan {
             Plan::Join(agents) => {
                 let mut write = self.db.write().await;
                 let at = UnixMs::now();
+                // A swarm reads all the user said in the thread: its
+                // opening words, any retry, and what came meanwhile.
                 for &agent in &agents {
-                    write.join(at, thread, agent)?;
-                    words(&mut write, agent);
+                    write.join_from(at, thread, thread, agent)?;
                 }
                 write.complete_start(attempt);
                 write.commit();
                 for agent in agents {
-                    self.wake_agent(agent).await;
+                    self.wake_agent(thread, agent).await;
                 }
                 return Ok(());
             }
@@ -396,8 +441,13 @@ impl AgentPool {
                 return Ok(());
             }
         };
+        // The agent joined its thread, with all the user said there, as
+        // it was made from the root (`PyRequest::CreateAgent`). A clone of
+        // the `:repo` named is there now: its label is kept for next time.
         let mut write = self.db.write().await;
-        words(&mut write, agent);
+        if let (Workplace::Clone(_), Some(repo)) = (&place, &directives.repo) {
+            register_repo(&mut write, UnixMs::now(), thread, repo)?;
+        }
         write.complete_start(attempt);
         write.commit();
         if let Err(error) = self.load(agent).await {
@@ -487,12 +537,14 @@ impl AgentPool {
         ))
     }
 
-    /// Hands a swarm's or a new agent its words: stop unloads a persistent
-    /// agent rather than deleting it, and delivery brings that same
-    /// identity back.
-    async fn wake_agent(self: &Arc<Self>, agent: AgentId) {
+    /// Hands a swarm's agent its words in `thread`: stop unloads a
+    /// persistent agent rather than deleting it, and delivery brings that
+    /// same identity back. One that cannot load leaves a `failed` stop in
+    /// the thread, as its work's own failure would.
+    async fn wake_agent(self: &Arc<Self>, thread: MessageId, agent: AgentId) {
         if let Err(error) = self.load(agent).await {
-            eprintln!("rho-agent: loading {}: {error:#}", agent.encoded());
+            self.post_failed(agent, thread, UnixMs::now(), &format!("{error:#}"))
+                .await;
         }
     }
 
@@ -627,36 +679,15 @@ fn tag_joining(
 /// Why a start a host that stopped left undone was refused.
 const INTERRUPTED: &str = "the host restarted before the thread started";
 
-/// Registers the label `:repo` keeps the repository as for next time
-/// (`chat.md`: `started · :tide`), when the start of `thread`, carrying
-/// the labels it does now, clones the repository `directives` name. It is
-/// the user's word, kept whether or not the clone comes to succeed.
+/// Registers the label `:repo` keeps the repository as for next time, on
+/// `thread`, whose start cloned it: only a clone that succeeded names a
+/// repository worth a label (`SPEC-thread-start`).
 fn register_repo(
     write: &mut rho_db::WriteTxn,
     at: UnixMs,
     thread: MessageId,
-    directives: &Directives,
+    repo: &str,
 ) -> anyhow::Result<()> {
-    let Some(repo) = &directives.repo else {
-        return Ok(());
-    };
-    let labels: Vec<_> = write
-        .held_thread_labels(thread)
-        .into_iter()
-        .map(|label| {
-            let binding = write.held_label(&label);
-            (label, binding)
-        })
-        .collect();
-    if !matches!(
-        plan(&labels, directives),
-        Plan::Fresh {
-            place: Workplace::Clone(_),
-            ..
-        }
-    ) {
-        return Ok(());
-    }
     let held = write.held_labels();
     let Some((label, new)) = repo_label(repo, &held) else {
         return Ok(());
@@ -667,16 +698,6 @@ fn register_repo(
     let labels = with(write.held_thread_labels(thread), &[label]);
     write.tag(at, thread, labels)?;
     Ok(())
-}
-
-/// The label `:repo` registered or reuses for `directives`, as a resent
-/// start says it again.
-fn registered(read: &rho_db::ReadTxn, directives: &Directives) -> Option<LabelName> {
-    let repo = directives.repo.as_deref()?;
-    read.labels()
-        .into_iter()
-        .find(|(_, binding)| binds(binding, repo))
-        .map(|(name, _)| name)
 }
 
 /// Whether `binding` binds the repository `repo` names, however each
@@ -899,6 +920,83 @@ mod tests {
             Ok((Workplace::Scratch, "opus-high".into()))
         );
     }
+    /// A retry that names a workspace, as a label or a directive, works
+    /// there in place of the start's workspace, label or directive; its
+    /// `:model` and other labels add to the start's.
+    #[test]
+    fn a_retry_names_the_workspace_it_works_in() {
+        let tide = ("tide", Some(repo("git@github.com:org/tide.git")));
+        let src = ("src", Some(LabelBinding::Dir("~/src".into())));
+        let flaky = ("flaky", Some(LabelBinding::Tag));
+        let named = |labels: &[(&str, Option<LabelBinding>)]| -> Vec<_> {
+            labels
+                .iter()
+                .map(|(name, binding)| (label(name), binding.clone()))
+                .collect()
+        };
+        let names =
+            |labels: &[&str]| -> Vec<LabelName> { labels.iter().map(|n| label(n)).collect() };
+        let wrong = Directives {
+            repo: Some("git@github.com:org/tdie.git".into()),
+            model: Some(RuntimeLabel::parse("sol-high").unwrap()),
+            ..Directives::default()
+        };
+        // The start's `:repo` was wrong; the retry names the label.
+        let (directives, labels) = retried(
+            &wrong,
+            &named(&[flaky.clone()]),
+            &Directives::default(),
+            &named(&[tide.clone()]),
+        );
+        assert_eq!(
+            directives,
+            Directives {
+                model: wrong.model.clone(),
+                ..Directives::default()
+            }
+        );
+        assert_eq!(labels, names(&["flaky", "tide"]));
+        let labels_only = named(&[src.clone(), flaky.clone()]);
+        // The start's workspace label was wrong; the retry names another.
+        let (directives, labels) = retried(
+            &Directives::default(),
+            &labels_only,
+            &Directives::default(),
+            &named(&[tide.clone()]),
+        );
+        assert_eq!(labels, names(&["flaky", "tide"]));
+        assert_eq!(
+            plan_of(&named(&[flaky.clone(), tide.clone()]), &directives),
+            Workplace::Clone("git@github.com:org/tide.git".into())
+        );
+        // A `:dir` replaces the workspace label; a tag adds to it.
+        let at = Directives {
+            dir: Some("/tmp/x".into()),
+            ..Directives::default()
+        };
+        let (directives, labels) = retried(&wrong, &labels_only, &at, &named(&[("urgent", None)]));
+        assert_eq!(labels, names(&["flaky", "urgent"]));
+        assert_eq!(
+            (directives.repo, directives.dir, directives.model),
+            (None, Some("/tmp/x".into()), wrong.model.clone())
+        );
+        // A `:model` alone keeps the workspace.
+        let model = Directives {
+            model: Some(RuntimeLabel::parse("opus-high").unwrap()),
+            ..Directives::default()
+        };
+        let (directives, labels) = retried(&wrong, &labels_only, &model, &[]);
+        assert_eq!(labels, names(&["src", "flaky"]));
+        assert_eq!(directives.repo, wrong.repo);
+    }
+
+    fn plan_of(labels: &[(LabelName, Option<LabelBinding>)], directives: &Directives) -> Workplace {
+        match plan(labels, directives) {
+            Plan::Fresh { place, .. } => place,
+            Plan::Join(_) => panic!("no swarm here"),
+        }
+    }
+
     /// A start logged and not done outlasts the host, to be refused; done,
     /// it is no longer running and a resend finds it done.
     #[tokio::test]

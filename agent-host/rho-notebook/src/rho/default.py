@@ -52,9 +52,10 @@ async def deliver(agent) -> None:
     newest message a request carried, since what the process had waiting died
     with it. A failure retries after the last message it handed: what the agent
     has waiting is in no row yet, and must not be handed twice. An agent started
-    from a message first joins its thread and is handed that message. A policy
-    with other rules replaces this whole function, and may reuse `hand` and
-    `render`."""
+    from a message is handed that message first; the host made it a member of
+    the message's thread as it made the agent, so what the user said there
+    since, before the agent ran, waits in its inbox. A policy with other rules
+    replaces this whole function, and may reuse `hand` and `render`."""
     after = None
     while True:
         try:
@@ -75,11 +76,7 @@ async def deliver(agent) -> None:
 
 
 async def hand(agent, record: dict) -> None:
-    """Hand one message to the agent. It first joins the message's thread if
-    the message is its origin. Another agent's words are tool input and do
-    not join the recipient to a thread."""
-    if record["id"] == chat.origin_message(agent.props):
-        chat.join(chat.thread_of(record), agent.id)
+    """Hand one message to the agent. Another agent's words are tool input."""
     role = "user" if record["sender"] == chat.USER else "tool"
     await asyncio.to_thread(agent.input, render(record), role=role, message=record["id"])
 

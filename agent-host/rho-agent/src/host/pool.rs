@@ -30,7 +30,8 @@ use crate::ipc::workset::{ChatKind, PyReply, PyRequest};
 use crate::log::{AGENT_USAGE_BUCKET_MS, AgentUsageBucket};
 use crate::record::{AgentSpec, Event, Record, Runtime};
 use crate::store::{
-    GccpWrite as _, LabelRead as _, MailRead as _, MailWrite as _, StoreRead as _, StoreWrite as _,
+    GccpWrite as _, LabelRead as _, LabelWrite as _, MailRead as _, MailWrite as _, StoreRead as _,
+    StoreWrite as _,
 };
 use crate::{AgentStatus, InferenceState, RuntimeState};
 
@@ -196,6 +197,32 @@ fn spawned_by(heads: &[(AgentId, crate::store::AgentHead)], agent: AgentId) -> V
     }
     found
 }
+
+/// The `origin` prop of an agent started from `message`, shared with the
+/// notebook (`rho.chat.origin`) and the window.
+pub(crate) fn origin_prop(message: MessageId) -> String {
+    format!("chat:{}", message.0.0)
+}
+
+/// The message an `origin` prop names.
+pub(crate) fn origin_message(prop: &str) -> anyhow::Result<MessageId> {
+    prop.strip_prefix("chat:")
+        .and_then(|seq| seq.parse::<u64>().ok())
+        .map(|seq| MessageId(rho_agent_types::ChatSeq(seq)))
+        .with_context(|| format!("invalid message origin: {prop:?}"))
+}
+
+/// Whether an agent doing `activity` has a turn in hand, which a host
+/// going down would lose.
+fn has_turn(activity: rho_agent_types::Activity) -> bool {
+    matches!(
+        activity,
+        rho_agent_types::Activity::Working | rho_agent_types::Activity::Retrying
+    )
+}
+
+/// Why a turn a host that went down left in hand failed.
+const INTERRUPTED_TURN: &str = "the host restarted during this turn";
 
 /// What code the GUI ran printed, its traceback if it raised, and the
 /// first agent it created.
@@ -789,6 +816,7 @@ impl AgentPool {
         if let Some(doing) = changed {
             self.thread_work_changed();
             self.observe_stop(agent_id, doing, &status.runtime);
+            self.keep_at_work(agent_id);
         }
         let shown = self.shown(agent_id, &status);
         watchers.retain(|statuses| match statuses.upgrade() {
@@ -798,6 +826,54 @@ impl AgentPool {
             }
             None => false,
         });
+    }
+
+    /// Writes down whether `agent` has a turn in hand, as it does when the
+    /// write lands: a write that lands late still writes what is so.
+    fn keep_at_work(self: &Arc<Self>, agent: AgentId) {
+        let pool = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut write = pool.db.write().await;
+            let since = pool
+                .doing
+                .lock()
+                .expect("poison")
+                .get(&agent)
+                .filter(|doing| has_turn(doing.activity))
+                .map(|doing| doing.since);
+            if write.agent_head(agent).is_some() {
+                write.set_at_work(agent, since);
+                write.commit();
+            }
+        });
+    }
+
+    /// Ends as `failed` every turn a host that went down left in hand, as
+    /// a crash leaves them: no agent the host took over from the one it
+    /// re-executed has one, and so no work it lost goes on silently. An
+    /// agent that lost its turn waits for the user like any that failed,
+    /// and a reply wakes it (`DECISION-a-restart-does-not-resume-by-itself`).
+    pub async fn fail_interrupted_turns(self: &Arc<Self>) {
+        let at_work = self.db.read().at_work();
+        let taken_over: Vec<AgentId> = self.agents.lock().await.keys().copied().collect();
+        for (agent, since) in at_work {
+            if taken_over.contains(&agent) {
+                continue;
+            }
+            let thread = {
+                let read = self.db.read();
+                read.agent(agent)
+                    .and_then(|_| mail::thread_for(&read, agent))
+            };
+            if let Some(thread) = thread {
+                self.post_failed(agent, thread, since, INTERRUPTED_TURN)
+                    .await;
+            }
+            let mut write = self.db.write().await;
+            write.set_at_work(agent, None);
+            write.commit();
+        }
+        self.thread_work_changed();
     }
 
     /// A status as a connection is told it: its runtime occupancy. Its
@@ -966,8 +1042,9 @@ impl AgentPool {
     }
 
     /// A message from the user under `parent`, in its thread or as a
-    /// tangent. The labels its words name go on the thread first, so a
-    /// swarm among them reads it. A resend under the same `client_id` is
+    /// tangent. The plain tags its words name go on the thread first; a
+    /// label that binds a workspace or a swarm is refused, as only a start
+    /// chooses those. A resend under the same `client_id` is
     /// the same message. A thread no agent would read, as its agents left
     /// or their workset is gone, and whose start runs no more, takes none:
     /// the user hears so rather than answer no one, and their card stays.
@@ -984,16 +1061,32 @@ impl AgentPool {
         } else {
             Some(self.starts.lock().await)
         };
+        // A thread whose start or retry runs takes words for the agents
+        // it starts, which read them as they join.
         let (resent, starting) = {
             let read = self.db.read();
             let thread = read.root_of(parent).unwrap_or(parent);
             (
                 read.posted_by_client(client_id).is_some(),
-                read.start_directives(thread).is_some() && !read.start_done(thread),
+                read.running_starts()
+                    .iter()
+                    .any(|start| start.thread == thread),
             )
         };
         let mut write = self.db.write().await;
         let at = UnixMs::now();
+        // A thread has the workspace and the swarms its start gave it: a
+        // reply only tags it (`chat.md`, a reply auto-tags plain tags).
+        for label in &labels {
+            if let Some(binding) = write.held_label(label)
+                && binding != rho_agent_types::LabelBinding::Tag
+            {
+                anyhow::bail!(
+                    "a reply only tags: :{label} binds a workspace or a swarm, \
+                     which only a start takes"
+                );
+            }
+        }
         if !labels.is_empty() {
             starts::add_labels(&mut write, at, parent, &labels)?;
         }
@@ -1366,13 +1459,31 @@ impl AgentPool {
             PyRequest::CreateAgent(spec) => {
                 let mut write = self.db.write().await;
                 let agent = write.alloc_agent_id();
+                let at = UnixMs::now();
+                // An agent started from a message is in its thread from
+                // its first moment: no word the user writes meanwhile is
+                // lost to it (`SPEC-thread-start`).
+                let origin = spec
+                    .props
+                    .get("origin")
+                    .filter(|origin| origin.starts_with("chat:"))
+                    .map(|origin| origin_message(origin))
+                    .transpose()?;
                 write.append(
                     workset,
                     &Record {
-                        at: UnixMs::now(),
+                        at,
                         event: Event::AgentCreated { agent, spec },
                     },
                 )?;
+                if let Some(origin) = origin {
+                    // Read under the write, so the thread is the one now.
+                    let read = self.db.read();
+                    let mail = read
+                        .message(origin)
+                        .with_context(|| format!("no message {} for origin", origin.0.0))?;
+                    write.join_from(at, read.mail_thread(&mail), origin, agent)?;
+                }
                 write.commit();
                 if let Some(first) = self.first_agent.lock().expect("poison").get_mut(&workset)
                     && first.is_none()
@@ -2049,14 +2160,211 @@ mod tests {
             "a resend is the message it took"
         );
 
-        // A start that runs still takes replies for the agent it starts.
-        use crate::store::LabelWrite as _;
+        // A start that runs still takes replies for the agent it starts,
+        // and so does a retry that runs after the start was refused; once
+        // done, with no agent there, nothing does.
+        use crate::store::{LabelWrite as _, RunningStart};
         let mut write = db.write().await;
         let starting = write.post(UnixMs(4), None, user_words("go"), None).unwrap();
         write.record_start(starting, &Default::default());
+        write.begin_start(&RunningStart {
+            thread: starting,
+            attempt: starting,
+            host_label: "lab".into(),
+        });
         write.commit();
         pool.post_user(4, starting, None, Vec::new(), words())
             .await
             .unwrap();
+        let mut write = db.write().await;
+        write.complete_start(starting);
+        let retry = write
+            .post(UnixMs(5), Some(starting), user_words("retry"), None)
+            .unwrap();
+        write.begin_start(&RunningStart {
+            thread: starting,
+            attempt: retry,
+            host_label: "lab".into(),
+        });
+        write.commit();
+        pool.post_user(5, starting, None, Vec::new(), words())
+            .await
+            .unwrap();
+        let mut write = db.write().await;
+        write.complete_start(retry);
+        write.commit();
+        assert_eq!(
+            pool.post_user(6, starting, None, Vec::new(), words())
+                .await
+                .unwrap_err()
+                .to_string(),
+            NO_AGENT
+        );
+    }
+
+    /// A reply tags its thread with plain tags, a new name among them, but
+    /// never gives it a workspace or a swarm: only a start does.
+    #[tokio::test]
+    async fn a_reply_only_tags() {
+        use rho_agent_types::{LabelBinding, LabelName};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = RhoDb::open(dir.path().join("db"));
+        let pool = open_pool(dir.path(), db.clone()).await;
+        let agent = AgentId::from_counter(1, &AgentIdDomain(7)).unwrap();
+        let workset = WorksetId([1; 6]);
+        let name = |name| LabelName::parse(name).unwrap();
+        let mut write = db.write().await;
+        let thread = write
+            .post(UnixMs(1), None, user_words("fix it"), None)
+            .unwrap();
+        write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, String::new());
+        create(&mut write, workset, agent, spec(&[]));
+        write.join(UnixMs(2), thread, agent).unwrap();
+        write.set_label(UnixMs(2), &name("flaky"), Some(LabelBinding::Tag));
+        write.set_label(
+            UnixMs(2),
+            &name("tide"),
+            Some(LabelBinding::Repo("git@github.com:org/tide.git".into())),
+        );
+        write.set_label(
+            UnixMs(2),
+            &name("src"),
+            Some(LabelBinding::Dir("~/src".into())),
+        );
+        write.set_label(
+            UnixMs(2),
+            &name("roboman"),
+            Some(LabelBinding::Swarm(agent)),
+        );
+        write.commit();
+        let words = || {
+            vec![ContentPart::Text {
+                text: "and?".into(),
+            }]
+        };
+        pool.post_user(
+            1,
+            thread,
+            None,
+            vec![name("flaky"), name("urgent")],
+            words(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.read().thread_labels(thread),
+            [name("flaky"), name("urgent")]
+        );
+        for (client_id, bound) in [(2, "tide"), (3, "src"), (4, "roboman")] {
+            assert!(
+                pool.post_user(
+                    client_id,
+                    thread,
+                    None,
+                    vec![name("chores"), name(bound)],
+                    words()
+                )
+                .await
+                .is_err(),
+                "{bound}"
+            );
+        }
+        assert_eq!(
+            db.read().thread_labels(thread),
+            [name("flaky"), name("urgent")],
+            "a refused reply tags nothing"
+        );
+    }
+
+    /// A turn the host lost going down ends `failed` in the agent's
+    /// thread, once, though the host goes down again; a turn an agent
+    /// taken over still has goes on, and an agent with none says nothing.
+    #[tokio::test]
+    async fn a_turn_the_host_lost_ends_failed_in_its_thread() {
+        use rho_agent_types::Address;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = RhoDb::open(dir.path().join("db"));
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(7)).unwrap();
+        let (lost, idle) = (agent(1), agent(2));
+        let workset = WorksetId([1; 6]);
+        drop(open_pool(dir.path(), db.clone()).await);
+        let mut write = db.write().await;
+        let thread = write
+            .post(UnixMs(1), None, user_words("fix it"), None)
+            .unwrap();
+        let other = write
+            .post(UnixMs(1), None, user_words("and this"), None)
+            .unwrap();
+        write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, String::new());
+        // The lost one was started from the first thread, and works in
+        // the second now: its failure is said where it works.
+        create(
+            &mut write,
+            workset,
+            lost,
+            spec(&[("origin", origin_prop(thread))]),
+        );
+        create(
+            &mut write,
+            workset,
+            idle,
+            spec(&[("origin", origin_prop(thread))]),
+        );
+        write.join(UnixMs(2), other, lost).unwrap();
+        let carried = write
+            .post(UnixMs(3), Some(other), user_words("go"), None)
+            .unwrap();
+        write
+            .append(
+                workset,
+                &Record {
+                    at: UnixMs(4),
+                    event: Event::carrying(
+                        lost,
+                        vec![crate::record::Input {
+                            role: rho_agent_types::Role::User,
+                            message: Some(carried),
+                            content: user_words("go").content,
+                        }],
+                    ),
+                },
+            )
+            .unwrap();
+        write.set_at_work(lost, Some(UnixMs(4)));
+        write.commit();
+
+        let stops = |thread| -> Vec<rho_agent_types::Message> {
+            db.read()
+                .thread_messages(Some(thread), 100)
+                .into_iter()
+                .filter(|message| matches!(message.from, Address::System { .. }))
+                .collect()
+        };
+        for _ in 0..2 {
+            let pool = open_pool(dir.path(), db.clone()).await;
+            pool.fail_interrupted_turns().await;
+            drop(pool);
+            let mut write = db.write().await;
+            write.set_at_work(lost, Some(UnixMs(4)));
+            write.commit();
+        }
+        let [stop] = &stops(other)[..] else {
+            panic!("one stop: {:?}", stops(other));
+        };
+        assert_eq!(
+            stop.from,
+            Address::System {
+                agent: lost,
+                stop: rho_agent_types::Stop::Failed,
+                since: UnixMs(4),
+            }
+        );
+        assert_eq!(stop.text(), format!("failed · {INTERRUPTED_TURN}"));
+        assert!(stops(thread).is_empty());
+        let pool = open_pool(dir.path(), db.clone()).await;
+        pool.fail_interrupted_turns().await;
+        assert!(db.read().at_work().is_empty());
     }
 }

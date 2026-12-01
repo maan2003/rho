@@ -110,10 +110,31 @@ def models():
 
 
 def create_agent(spec):
+    """As the host makes one: an agent started from a message joins the
+    message's thread as it is made, and receives what the user said there
+    from that message on."""
     with STATE.lock:
         id = f"agent{next(STATE.ids)}"
         STATE.agents[id] = copy.deepcopy(spec)
+        origin = spec.get("props", {}).get("origin")
+        if origin is not None:
+            origin = int(origin.removeprefix("chat:"))
+            record = _message(origin)
+            thread = origin if record["parent"] is None else record["parent"]
+            STATE.members[thread, id] = True
+            for message in STATE.messages:
+                if message["id"] >= origin and message["sender"] == "user" and _above_or_self(thread, message["id"]):
+                    message["_to"].add(id)
     return id
+
+
+def _above_or_self(thread, id):
+    """With the lock held: whether `thread` is message `id` or above it."""
+    while id is not None:
+        if id == thread:
+            return True
+        id = _message(id)["parent"]
+    return False
 
 
 def runs(agent):
