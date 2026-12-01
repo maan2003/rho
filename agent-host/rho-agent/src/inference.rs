@@ -18,7 +18,14 @@ pub type InferenceSession = Arc<dyn Session>;
 
 pub trait Backend: Send + Sync {
     fn session(&self, profile: InferenceProfile, model: InferenceModel) -> InferenceSession;
-    fn text(&self, instructions: Arc<str>, input: String) -> BoxFuture<'_, anyhow::Result<String>>;
+    /// One text answer from `model`, with no tools and no history. A
+    /// failure worth trying again is [`Retryable`]; the caller owns retries.
+    fn text(
+        &self,
+        model: InferenceModel,
+        instructions: Arc<str>,
+        input: String,
+    ) -> BoxFuture<'_, anyhow::Result<String>>;
     fn web_credentials(&self) -> BoxFuture<'_, anyhow::Result<rho_web_search::Credentials>>;
 }
 

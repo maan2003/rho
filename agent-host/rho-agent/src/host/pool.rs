@@ -989,7 +989,9 @@ impl AgentPool {
         write.deliver(agent, id);
         write.commit();
         self.wake_receivers(id, None);
-        self.consider_naming(id);
+        if parent.is_none() {
+            self.consider_naming(id);
+        }
         Ok(id)
     }
 

@@ -35,6 +35,7 @@ rho-image.workspace = true
 rho-iroh-auth.workspace = true
 rho-notebook.workspace = true
 rho-rpc.workspace = true
+rho-tokens.workspace = true
 rho-tool-shell.workspace = true
 rho-watch.workspace = true
 rho-web-search.workspace = true

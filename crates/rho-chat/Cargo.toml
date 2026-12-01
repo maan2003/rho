@@ -22,6 +22,7 @@ client = [
   "dep:rho-dealer",
   "dep:rho-local",
   "dep:rho-places",
+  "dep:rho-tokens",
   "dep:tokio",
   "dep:tracing",
 ]
@@ -46,6 +47,7 @@ rho-db = { workspace = true, optional = true }
 rho-dealer = { workspace = true, optional = true }
 rho-local = { workspace = true, optional = true }
 rho-places = { workspace = true, optional = true }
+rho-tokens = { workspace = true, optional = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",

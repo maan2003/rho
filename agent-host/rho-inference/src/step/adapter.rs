@@ -25,8 +25,22 @@ impl agent::Backend for crate::Inference {
             }),
         }
     }
-    fn text(&self, instructions: Arc<str>, input: String) -> BoxFuture<'_, anyhow::Result<String>> {
-        Box::pin(self.text(instructions, input))
+    fn text(
+        &self,
+        model: agent::InferenceModel,
+        instructions: Arc<str>,
+        input: String,
+    ) -> BoxFuture<'_, anyhow::Result<String>> {
+        Box::pin(async move {
+            match model {
+                agent::InferenceModel::Hydrogen | agent::InferenceModel::Neon => {
+                    anyhow::bail!("no text exchange with {}", model.as_str())
+                }
+                agent::InferenceModel::Sol
+                | agent::InferenceModel::Terra
+                | agent::InferenceModel::Astra => self.text(model, instructions, input).await,
+            }
+        })
     }
     fn web_credentials(&self) -> BoxFuture<'_, anyhow::Result<rho_web_search::Credentials>> {
         Box::pin(async {

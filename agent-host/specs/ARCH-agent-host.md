@@ -114,14 +114,16 @@ and `rho debug send-message` use). The default delivery
 policy with other rules replaces the whole delivery, not one rule of it.
 
 A move is a parent change (`Reparented`) and the subtree follows; a message
-is read in the thread it is in now, so `#41` always leads to it. Without a name the GUI shows the first line of the thread's message.
+is read in the thread it is in now, so `#41` always leads to it.
 An edit changes a mail's current body in place; a delete removes its visible
 content but keeps the anchor and descendants. Agents can explicitly edit
 or delete only mail they wrote, and mail with a user reply cannot change.
 Search uses the current bodies
-and subjects, not the original text of edited or deleted mail. The host names a thread under a root once, when its
-second message arrives and nothing has named it, from a model's reading of
-those two messages; a name anyone gives wins over it, before or after. Nothing resolves a thread: an agent says done with a
+and subjects, not the original text of edited or deleted mail. The host names a thread once, as it starts, from a
+model's reading of the start of its opening, without the `:tokens` a user's
+opening leads with, and tries again only a failure that may pass; a name
+anyone gives wins over it, before or after. Until then the GUI shows the
+opening's first line after those tokens. Nothing resolves a thread: an agent says done with a
 message, and the user says so in the ledger, which is theirs
 ([rho2](../../docs/rho2.md)). What the user has read is the user's, not the
 host's: it lives with the dealer's marks in the GUI's synced ledger.

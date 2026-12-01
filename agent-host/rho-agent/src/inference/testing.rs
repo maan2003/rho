@@ -15,7 +15,12 @@ impl Backend for Fake {
     fn session(&self, _: InferenceProfile, _: InferenceModel) -> InferenceSession {
         Arc::new(Fake)
     }
-    fn text(&self, _: Arc<str>, _: String) -> BoxFuture<'_, anyhow::Result<String>> {
+    fn text(
+        &self,
+        _: InferenceModel,
+        _: Arc<str>,
+        _: String,
+    ) -> BoxFuture<'_, anyhow::Result<String>> {
         Box::pin(async { anyhow::bail!("fake inference unavailable") })
     }
     fn web_credentials(&self) -> BoxFuture<'_, anyhow::Result<rho_web_search::Credentials>> {

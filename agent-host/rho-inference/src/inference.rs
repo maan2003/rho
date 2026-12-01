@@ -331,15 +331,21 @@ impl Inference {
         session
     }
 
-    /// A text-only provider exchange. The caller owns retries.
-    pub async fn text(&self, instructions: Arc<str>, input: String) -> anyhow::Result<String> {
+    /// A text-only provider exchange with `model`. The caller owns
+    /// retries: a failure worth one is [`crate::step::Retryable`].
+    pub async fn text(
+        &self,
+        model: InferenceModel,
+        instructions: Arc<str>,
+        input: String,
+    ) -> anyhow::Result<String> {
         let (selected, auth) = self.select_resolved().await?;
         let session = self.session(
             InferenceProfile {
                 effort: crate::config::ReasoningEffort::Medium,
                 fast_mode: true,
             },
-            InferenceModel::Terra,
+            model,
         );
         let mut response = session.text_start(instructions, input, selected.clone(), auth);
         while let Some(event) = response.recv().await {
@@ -348,13 +354,15 @@ impl Inference {
                     anyhow::ensure!(step.call.is_none(), "text completion returned a tool call");
                     return Ok(step.prose);
                 }
-                crate::step::Event::Failed(error) if error.is::<crate::step::RateLimited>() => {
+                crate::step::Event::Failed(error) => {
                     if self.retryable(&error, &selected).await {
                         return Err(crate::step::Retryable(error.to_string()).into());
                     }
-                    anyhow::bail!("provider quota exhausted: {error}");
+                    if error.is::<crate::step::RateLimited>() {
+                        anyhow::bail!("provider quota exhausted: {error}");
+                    }
+                    return Err(error);
                 }
-                crate::step::Event::Failed(error) => return Err(error),
                 crate::step::Event::NeedsContext => anyhow::bail!("text exchange needs context"),
                 crate::step::Event::Call { .. } | crate::step::Event::Code(_) => {}
             }

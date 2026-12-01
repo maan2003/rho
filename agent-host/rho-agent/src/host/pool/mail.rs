@@ -246,7 +246,6 @@ impl AgentPool {
         )?;
         record_agent_post(&mut write, workset, at, sender, id)?;
         write.commit();
-        self.consider_naming(id);
         Ok(id)
     }
 

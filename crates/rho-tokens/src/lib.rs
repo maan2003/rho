@@ -101,9 +101,52 @@ impl Token {
     }
 }
 
+/// What an opening is about: its words after the `:tokens` it starts
+/// with, which act and say nothing of it. `:rho :repo tide fix the clock`
+/// is about `fix the clock`. Words that are tokens alone are about nothing
+/// (`""`). A token later in the words stays, as the words say it.
+///
+/// The host has no record of what was pasted, so a pasted token at the
+/// start counts as typed here: it reads as one all the same.
+pub fn subject(text: &str) -> &str {
+    let mut at = 0;
+    for token in scan(text, &[]) {
+        if !text[at..token.range.start].trim().is_empty() {
+            break;
+        }
+        at = token.range.end;
+    }
+    if at == 0 {
+        return text;
+    }
+    // What may follow a token in its word: `:rho, fix it`.
+    text[at..].trim_start_matches(|c: char| c.is_whitespace() || ",.;:".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_subject_is_the_words_after_the_leading_tokens() {
+        assert_eq!(subject(":rho fix the clock"), "fix the clock");
+        assert_eq!(
+            subject(
+                "  :roboman :rho@lab\n:repo git@github.com:org/tide.git :model fable-high audit"
+            ),
+            "audit"
+        );
+        assert_eq!(subject(":rho, look at :tide too"), "look at :tide too");
+        assert_eq!(subject(":rho\n\nfix it\nmore"), "fix it\nmore");
+        // No token leads: the words are as written.
+        assert_eq!(subject("fix :rho now"), "fix :rho now");
+        assert_eq!(subject("Note: 12:30"), "Note: 12:30");
+        assert_eq!(subject("`:rho` is a label"), "`:rho` is a label");
+        // An incomplete directive is a token; its would-be value is not.
+        assert_eq!(subject(":repo"), "");
+        assert_eq!(subject(":rho :dir"), "");
+        assert_eq!(subject(":Rho fix"), ":Rho fix");
+    }
 
     #[test]
     fn the_directives_are_the_reserved_names() {

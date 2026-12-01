@@ -830,8 +830,13 @@ mod tests {
             }
             bail!("session closed")
         }
-        async fn text(&self, instructions: Arc<str>, input: String) -> anyhow::Result<String> {
-            self.policy.text(instructions, input).await
+        async fn text(
+            &self,
+            model: InferenceModel,
+            instructions: Arc<str>,
+            input: String,
+        ) -> anyhow::Result<String> {
+            self.policy.text(model, instructions, input).await
         }
     }
 
@@ -1244,7 +1249,8 @@ mod tests {
             let body: Value =
                 serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap())
                     .unwrap();
-            assert_eq!(body["model"], "gpt-6.1-terra");
+            // The caller's model, not one the exchange picks.
+            assert_eq!(body["model"], "gpt-6.2-sol");
             assert_eq!(body["input"][0]["role"], "developer");
             assert_eq!(body["input"].as_array().unwrap().len(), 2);
             assert_eq!(body["input"][1]["content"][0]["text"], "name this");
@@ -1261,7 +1267,11 @@ mod tests {
         let host = Host::new();
         assert_eq!(
             session(host, addr)
-                .text("instructions".into(), "name this".into())
+                .text(
+                    InferenceModel::Sol,
+                    "instructions".into(),
+                    "name this".into()
+                )
                 .await
                 .unwrap(),
             "A name"

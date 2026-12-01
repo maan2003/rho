@@ -102,6 +102,8 @@ pub trait MailRead {
     fn message(&self, id: MessageId) -> Option<Message>;
     /// The thread under `id`, if `id` is a message.
     fn thread(&self, id: MessageId) -> Option<ThreadHead>;
+    /// Whether anyone named `thread`: the user, an agent or the host.
+    fn is_named(&self, thread: MessageId) -> bool;
     /// A thread's `newest` latest messages, oldest first; the roots for
     /// `None`.
     fn thread_messages(&self, thread: Option<MessageId>, newest: usize) -> Vec<Message>;
@@ -197,6 +199,10 @@ impl MailRead for ReadTxn {
             members: self.members_under(Some(id)),
             labels,
         })
+    }
+
+    fn is_named(&self, thread: MessageId) -> bool {
+        self.open_table(NAMES).get(thread.0.0).is_some()
     }
 
     fn thread_messages(&self, thread: Option<MessageId>, newest: usize) -> Vec<Message> {

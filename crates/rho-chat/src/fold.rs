@@ -39,6 +39,21 @@ fn counts(mail: &Message) -> bool {
 /// host deletes it once newer mail shows and never brings it back, so the
 /// fold lets one that nothing hangs under go ([`HostChat::let_go`]). A
 /// thread that worked all day reads its mail, not every flash it showed.
+/// What a thread is called when nothing named it: the first line of its
+/// message, after the `:tokens` a user's opening leads with
+/// ([`rho_tokens::subject`]). An opening of tokens alone is called by them.
+pub fn subject(message: &Message) -> String {
+    let headline = message.headline();
+    // A leading token starts the first line, so most messages need no
+    // more than it.
+    if message.from != Address::User || !headline.starts_with(':') {
+        return headline;
+    }
+    let text = message.text();
+    let about = one_line(rho_tokens::subject(&text));
+    if about.is_empty() { headline } else { about }
+}
+
 fn expired(mail: &Message) -> bool {
     mail.voice == Voice::Flash && mail.revision == Revision::Deleted
 }
@@ -966,12 +981,12 @@ impl HostChat {
         false
     }
 
-    /// A thread's name: as named, else the first line of its message.
+    /// A thread's name: as named, else its message's [`subject`].
     pub fn name(&self, id: MessageId) -> Option<String> {
         if let Some(name) = self.names.get(&id) {
             return Some(name.clone());
         }
-        self.messages.get(&id).map(Message::headline)
+        self.messages.get(&id).map(subject)
     }
 
     pub fn thread(&self, id: MessageId) -> Option<Thread> {
@@ -1103,6 +1118,40 @@ mod tests {
     use rho_agent_types::{AgentIdDomain, ContentPart};
 
     use super::*;
+
+    /// Until it is named, a thread is called by its opening's first line
+    /// after the `:tokens` the user led it with; an agent's words, and an
+    /// opening of tokens alone, are called as written.
+    #[test]
+    fn an_unnamed_thread_is_called_by_its_words_after_the_leading_tokens() {
+        let mut log = HostChat::default();
+        log.tell(&posted(
+            1,
+            None,
+            Address::User,
+            ":rho :repo git@github.com:org/tide.git\nfix the :flaky clock\nmore",
+        ));
+        log.tell(&posted(2, None, Address::User, ":rho :model sol-high"));
+        log.tell(&posted(
+            3,
+            None,
+            Address::Agent(agent(3)),
+            ":note the deploy",
+        ));
+        log.tell(&posted(4, None, Address::User, "Note: 12:30 :rho"));
+        assert_eq!(log.name(id(1)).unwrap(), "fix the :flaky clock");
+        assert_eq!(log.name(id(2)).unwrap(), ":rho :model sol-high");
+        assert_eq!(log.name(id(3)).unwrap(), ":note the deploy");
+        assert_eq!(log.name(id(4)).unwrap(), "Note: 12:30 :rho");
+        log.tell(&record(
+            5,
+            ChatEvent::Named {
+                thread: id(1),
+                name: "Clock".into(),
+            },
+        ));
+        assert_eq!(log.name(id(1)).unwrap(), "Clock");
+    }
 
     #[test]
     fn a_long_first_line_is_cut_in_the_status_but_not_in_the_name() {
