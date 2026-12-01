@@ -1239,10 +1239,10 @@ impl Frame {
         };
         let online = status == HostStatus::Online;
         let echo = match &status {
-            // Away is an everyday state: said once, calmly.
-            HostStatus::Disconnected(reason) => {
-                Some(format!("{} away · {reason}", self.host_name(host)))
-            }
+            // Away is an everyday state, said calmly in the status bar
+            // (`gpu-box away`), not echoed: the user did nothing to hear
+            // of. What they do on the host says why it did not go through.
+            HostStatus::Disconnected(_) => None,
             HostStatus::Refused(_) | HostStatus::Unenrolled(_) => Some(format!(
                 "{}: {}",
                 self.host_name(host),
