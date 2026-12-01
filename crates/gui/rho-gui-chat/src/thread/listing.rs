@@ -388,7 +388,6 @@ mod tests {
         middle.tangent = Some(Tangent {
             name: "aside".to_owned(),
             messages: 3,
-            newest: UnixMs(0),
         });
         let shown = [message("a", "one"), middle, message("c", "three")].map(Rc::new);
         let regions = followed(&shown);
@@ -535,7 +534,6 @@ mod tests {
         tangent.tangent = Some(Tangent {
             name: "aside".to_owned(),
             messages: 1,
-            newest: UnixMs(0),
         });
         let shown = [
             message("short", "one\ntwo"),

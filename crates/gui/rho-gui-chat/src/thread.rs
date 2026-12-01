@@ -2,11 +2,14 @@
 //! draft at the top and the mail under it, newest first.
 //!
 //! The thread's items are its draft, first, and its messages, each read
-//! whole (`window.Screen`'s `Read` surface, [`rho_gui_reading`]): the
-//! focus starts on the draft, where `NOR`'s keys are the draft's own Helix
-//! keys, as in rho-gui's one editor, but for those that leave it: `j` off
-//! its last line steps onto the newest message, `G` onto the oldest, and
-//! `ctrl-d` and `ctrl-u` move the mail beneath it without leaving it. On a
+//! whole (`window.Screen`'s `Read` surface, [`rho_gui_reading`]): a thread
+//! with messages opens with the focus on its newest, message 1, and one
+//! with none, fresh, in the draft in `INS`. On the draft `NOR`'s keys are
+//! the draft's own Helix keys, as in rho-gui's one editor, but for those
+//! that leave it and `enter`, which sends as while writing (`shift-enter`
+//! writes a new line): `j` off its last line steps onto the newest
+//! message, `G` onto the oldest, and `ctrl-d` and `ctrl-u` move the mail
+//! beneath it without leaving it. On a
 //! message, `j` and `k` step to the next and back, through a message taller
 //! than the window first, and `k` from the newest back onto the draft; `h`
 //! and `l` step its strip of columns sideways; `y` copies it and `>` quotes
@@ -17,16 +20,19 @@
 //! sends, `shift-enter` writes a new line and `escape` gives the keys
 //! back.
 //!
-//! On a `🔒` thread, `enter` or `f` on an entry pulls it into the draft
-//! instead, and sending replaces it where it was.
+//! On a `🔒` thread, `enter` on an entry pulls it into the draft instead,
+//! and sending replaces it where it was; sent empty, it deletes the entry,
+//! which `space u` brings back. `cancel edit` leaves the entry as it was.
+//! The entry being edited is kept with the draft, through a restart.
 //!
 //! `f` on a message labels every target in view, as rho-browser's hints
 //! do: links, which open as pages, folded quotes and an agent's `+2
-//! earlier`, which unfold or fold again, the `↳ 1 tangent · name · 2
-//! messages · 14:02` line under a message a tangent starts at, which opens
-//! the tangent, and the controls of an `html` block, which runs as an
-//! island. Typing a label picks its target; a field picked takes the keys
-//! in `MOCK` until `escape`, as a click into the field does.
+//! earlier`, which unfold or fold again, the `↳ name · 2 messages` line
+//! under a message its one tangent starts at, which opens the tangent
+//! (as `fork thread` on that message does), and the controls of an `html`
+//! block, which runs as an island. Typing a label picks its target; a field
+//! picked takes the keys in `MOCK` until `escape`, as a click into the field
+//! does.
 //!
 //! An `html` block runs as an island (`chat.Mock`) only while the thread
 //! is in view: leaving the thread ends its script, and coming back starts
@@ -54,10 +60,11 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use jiff::Zoned;
+use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
-use rho_chat::draft::{Draft, Unsent, UnsentState};
+use rho_chat::draft::{Draft, LocalDraft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::main_pushes::{MainPushes, Mark};
 use rho_chat::outbox::Outgoing;
@@ -76,8 +83,8 @@ use rho_gui_frame::{
     SearchPoint, Windowed, use_frame, use_here, use_list_window, use_screen, use_shown_memo,
 };
 use rho_gui_reading::{Focus, Left, Quote, Reader, SearchEnd, use_reader};
-use rho_ledger::attention::Write;
-use rho_local::EntryId;
+use rho_ledger::attention::{Said, Write};
+use rho_local::{EntryId, LocalThreadId};
 
 use crate::key::ThreadKey;
 use crate::labels::{self, TAG_THREAD, UNTAG_THREAD};
@@ -89,7 +96,10 @@ pub(crate) mod commands;
 pub(crate) mod flashes;
 mod listing;
 
-use commands::{FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
+use commands::{CANCEL_EDIT, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
+
+/// What `space u` names the deletion of a `🔒` entry as it takes it back.
+const DELETE_ENTRY: &str = "delete entry";
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -145,22 +155,27 @@ pub(crate) fn draft_of(mailbox: &Mailbox, key: ThreadKey) -> Draft {
             .unsent(id)
             .map(|unsent| unsent.writing().clone())
             .unwrap_or_default(),
-        ThreadKey::Local(thread) => mailbox.local_draft(thread).clone(),
+        ThreadKey::Local(thread) => mailbox.local_draft(thread).draft.clone(),
     }
 }
 
+/// Writes the Draft back; a `🔒` thread's keeps the entry it edits.
 fn set_draft_of(mailbox: &mut Mailbox, key: ThreadKey, draft: Draft) {
     match key {
         ThreadKey::Remote(thread) => mailbox.set_draft(thread, draft),
         ThreadKey::Unsent(id) => mailbox.set_unsent_draft(id, draft),
-        ThreadKey::Local(thread) => mailbox.set_local_draft(thread, draft),
+        ThreadKey::Local(thread) => {
+            let editing = mailbox.local_draft(thread).editing;
+            mailbox.set_local_draft(thread, LocalDraft { draft, editing });
+        }
     }
 }
 
 /// What closing `key`'s screen leaves: an unsent thread with nothing
 /// written in it but the labels it was opened with goes; a `🔒` one never
 /// sent keeps what was written in it as its first entry, which these
-/// writes say, and one with nothing written in it was never anything.
+/// writes say, and one with none of the user's own words in it, only the
+/// quote a fork opened it with, was never anything.
 pub(crate) fn closed(mailbox: &mut Mailbox, marks: &Marks, key: ThreadKey) -> Vec<Write> {
     match key {
         ThreadKey::Remote(_) => Vec::new(),
@@ -171,12 +186,15 @@ pub(crate) fn closed(mailbox: &mut Mailbox, marks: &Marks, key: ThreadKey) -> Ve
             Vec::new()
         }
         ThreadKey::Local(thread) => {
-            let text = mailbox.local_draft(thread).text.trim_end().to_owned();
-            if rho_local::thread(marks, thread).is_some() || text.trim().is_empty() {
+            if rho_local::thread(marks, thread).is_some() {
                 return Vec::new();
             }
-            mailbox.set_local_draft(thread, Draft::default());
-            rho_local::send(marks, thread, None, text)
+            let text = mailbox.local_draft(thread).draft.text.trim_end().to_owned();
+            mailbox.set_local_draft(thread, LocalDraft::default());
+            match rho_local::says_anything(&text) {
+                true => rho_local::send(marks, thread, None, text),
+                false => Vec::new(),
+            }
         }
     }
 }
@@ -250,9 +268,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             ThreadKey::Local(thread) => {
                 let attention = frame.attention();
                 let thread = rho_local::thread(&attention.read().marks, thread);
+                let about = (thread.as_ref())
+                    .and_then(|thread| thread.about.as_ref())
+                    .map(|about| local::about(&mailbox.read(), about));
                 return Some((
                     local::name(thread.as_ref()).to_owned(),
-                    local::messages(thread.as_ref()),
+                    local::messages(thread.as_ref(), about),
                     0,
                 ));
             }
@@ -357,8 +378,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .work(id.message)
             .map(|work| work.words())
     });
-    // A `🔒` entry pulled into the Draft, which sending replaces.
-    let editing = use_signal(|| None::<EntryId>);
+    // The `🔒` entry pulled into the Draft, which sending replaces: the
+    // mailbox keeps it with the Draft, through a restart.
+    let editing = use_memo(move || match which {
+        ThreadKey::Local(thread) => mailbox.read().local_draft(thread).editing,
+        _ => None,
+    });
     let markers = use_shown_memo({
         let address = address.clone();
         move || {
@@ -380,7 +405,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         _ => Some("unsent"),
                     }
                 }
-                ThreadKey::Local(_) if editing.read().is_some() => Some("editing"),
+                ThreadKey::Local(_) if editing().is_some() => Some("editing"),
                 _ => None,
             };
             if let Some(zone) = zone {
@@ -573,6 +598,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let shown = opened.as_ref()?.1.get(at)?;
         Some((shown.id?, rho_local::excerpt(shown.text.split_whitespace())))
     };
+    // Whether a tangent starts at `message`.
+    let has_tangent = move |message: ThreadId| {
+        let opened = opened.peek();
+        opened.as_ref().is_some_and(|(_, shown, _)| {
+            (shown.iter()).any(|shown| shown.id == Some(message) && shown.tangent.is_some())
+        })
+    };
     // The `🔒` entry the focus is on or in, and its words.
     let on_entry = move || -> Option<(EntryId, String)> {
         if !which.is_local() {
@@ -613,36 +645,31 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // An agent's message lands below the draft while the draft is stuck:
     // it shows `↑ new` until the mail is scrolled back to the top
     // (`chat.new messages land below the draft`).
-    let mut newest = use_signal(|| None::<String>);
-    use_effect(move || {
-        let opened = opened.read();
-        let Some(last) = opened.as_ref().and_then(|(_, shown, _)| shown.last()) else {
-            return;
-        };
-        let before = newest.peek().clone();
-        if before.as_ref() == Some(&last.key) {
-            return;
-        }
-        newest.set(Some(last.key.clone()));
-        if before.is_some() && !reader.at_top() && last.from != Address::User {
-            news.set(true);
-        }
-    });
-    use_effect(move || {
-        if reader.at_top() && *news.peek() {
-            news.set(false);
-        }
-    });
+    // So does an agent's edit of a message: what it said moved.
+    let mut newest = use_hook(|| CopyValue::new(None::<Latest>));
     // How far the column showed the thread while it was in view: not
-    // while a pane beside it is, nor past mail that landed below a stuck
-    // draft (`agents.attached tools on a thread take its verdicts`).
+    // while a pane beside it is, nor past mail that landed or changed
+    // below a stuck draft (`agents.attached tools on a thread take its
+    // verdicts`). Read in one effect with the news, so it never moves
+    // past what the news holds back.
     let mut seen_through = use_signal(|| None::<u64>);
     use_effect(move || {
-        let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
+        let opened = opened.read();
+        let Some((_, shown, through)) = opened.as_ref() else {
             return;
         };
-        if here.shown() && !news() && *seen_through.peek() != Some(through) {
-            seen_through.set(Some(through));
+        let now = Latest::of(shown, *through);
+        let before = newest.replace(Some(now.clone()));
+        let at_top = reader.at_top();
+        if at_top {
+            if *news.peek() {
+                news.set(false);
+            }
+        } else if before.is_some_and(|before| now.is_news_since(&before, shown)) {
+            news.set(true);
+        }
+        if here.shown() && !*news.peek() && *seen_through.peek() != Some(*through) {
+            seen_through.set(Some(*through));
         }
     });
     // `chat.Thread.open`: brought back into view after news, the thread
@@ -678,17 +705,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             return;
         }
         let left = || lefts.and_then(|lefts| lefts.0.peek().get(&which).cloned());
+        // A thread with messages opens on its newest, message 1, so `f`,
+        // `h`, `l`, `y`, `>` and `enter` act on the first key; one with
+        // none opens on its draft.
         match before {
-            None => {
-                if let Some((seen, left)) = left()
-                    && seen == through
-                {
-                    reader.back(left);
-                }
-            }
+            None => match left() {
+                Some((seen, left)) if seen == through => reader.back(left),
+                _ => reader.first(),
+            },
             Some(before) if !before.shown && before.through != through => {
                 hid.set(None);
                 reader.leave();
+                reader.first();
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
@@ -749,19 +777,39 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             frame.open(tangent.address());
         }
     });
-    // `enter` or `f` on a `🔒` entry: it is written again in the Draft,
-    // and sending replaces it where it is.
-    let pull = move |entry: EntryId, text: String| {
-        let (mut editor, mut editing, mut mode) = (editor, editing, mode);
+    // `enter` on a `🔒` entry: it is written again in the Draft, and
+    // sending replaces it where it is.
+    let pull = move |thread: LocalThreadId, entry: EntryId, text: String| {
+        let (mut editor, mut mailbox, mut mode) = (editor, mailbox, mode);
         if editing.peek().is_none() && !editor.text().trim().is_empty() {
             return frame.echo("send or clear the draft first");
         }
+        let draft = Draft {
+            text: text.clone(),
+            pasted: Vec::new(),
+        };
+        mailbox.write().set_local_draft(
+            thread,
+            LocalDraft {
+                draft,
+                editing: Some(entry),
+            },
+        );
         editor.set_text(&text);
         editor.select(text.len(), text.len());
-        editing.set(Some(entry));
         reader.leave();
         mode.set(Mode::Insert);
         editor.focus();
+    };
+    // `cancel edit`: the entry stays as it was, and the Draft is empty
+    // again, as it was before the entry was pulled into it.
+    let cancel_edit = move |thread: LocalThreadId| {
+        let (mut editor, mut mailbox) = (editor, mailbox);
+        mailbox
+            .write()
+            .set_local_draft(thread, LocalDraft::default());
+        editor.set_text("");
+        frame.echo("edit cancelled");
     };
     // `enter` (or `ctrl-enter`) in the draft, or `send message`: the draft
     // goes, and the keys come back to the thread with the focus on the
@@ -773,15 +821,26 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let text = draft.text.trim().to_owned();
         let sent = match which {
             ThreadKey::Local(thread) => {
-                let mut editing = editing;
                 let pulled = *editing.peek();
                 if text.is_empty() && pulled.is_none() {
                     return;
                 }
-                let attention = frame.attention();
+                let mut attention = frame.attention();
+                let deletes = text.is_empty();
                 let writes = rho_local::send(&attention.peek().marks, thread, pulled, text);
-                frame.say(writes);
-                editing.set(None);
+                let taken = frame.say(writes);
+                mailbox
+                    .write()
+                    .set_local_draft(thread, LocalDraft::default());
+                // Deleted, the entry comes back with `space u`, as a
+                // verdict does.
+                if deletes && !taken.is_empty() {
+                    attention
+                        .write()
+                        .said
+                        .push(Said::facts(DELETE_ENTRY, which.address(), taken));
+                    frame.echo("deleted entry");
+                }
                 true
             }
             _ if text.is_empty() => return,
@@ -790,7 +849,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     let held = held.peek().as_deref() == Some(draft.text.as_str());
                     start::plan_of(&mailbox.peek(), which, &draft, held)
                 };
-                let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
+                // The reply settles the thread through what the column
+                // showed, never past news below a stuck draft.
+                let through = seen_through.peek().unwrap_or_default();
                 let delivery = match (which, plan) {
                     (_, None) => return,
                     (_, Some(Plan::Refuse(why))) => return frame.echo(why),
@@ -905,10 +966,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     search_draft_first(frame, editor, reader, c == "?");
                     return Keyed::Handled;
                 }
-                // `enter` sends, as while writing.
-                if key.key() == Key::Named(NamedKey::Enter) && !alt {
-                    send();
-                    return Keyed::Handled;
+                // `enter` sends, as while writing, and `shift-enter` writes
+                // a new line at the caret, as there.
+                match normal_enter(key) {
+                    Some(NormalEnter::Send) => {
+                        send();
+                        return Keyed::Handled;
+                    }
+                    Some(NormalEnter::NewLine) => {
+                        let caret = editor.caret();
+                        editor.insert(caret, "\n");
+                        editor.select(caret + 1, caret + 1);
+                        return Keyed::Handled;
+                    }
+                    None => {}
                 }
                 let on_last_line = !editor.text()[editor.caret()..].contains('\n');
                 if !leaves_draft(key, on_last_line) {
@@ -924,16 +995,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 reader.key(key)
             }
             Focus::On(_) | Focus::In(_) => {
-                // `enter` or `f` on a `🔒` entry writes it again in the
-                // Draft, rather than stepping into it or labelling it.
+                // `enter` on a `🔒` entry writes it again in the Draft,
+                // rather than stepping into it.
                 if matches!(focus, Focus::On(_))
                     && plain
                     && !reader.pending()
-                    && (key.key() == Key::Named(NamedKey::Enter)
-                        || key.key() == Key::Character("f".into()))
+                    && key.key() == Key::Named(NamedKey::Enter)
+                    && let ThreadKey::Local(thread) = which
                     && let Some((entry, text)) = on_entry()
                 {
-                    pull(entry, text);
+                    pull(thread, entry, text);
                     return Keyed::Handled;
                 }
                 // `f` on a message labels every target in view.
@@ -1053,15 +1124,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     // can open a tangent of its own.
                     ThreadKey::Remote(thread) => {
                         // On the Draft, a tangent forks under the newest
-                        // message.
+                        // message. One tangent to a message: on a message
+                        // that has one, `fork thread` opens it.
                         let under = message.as_ref().map(|(message, _)| *message).or_else(|| {
                             let opened = opened.peek();
                             opened.as_ref()?.1.iter().find_map(|shown| shown.id)
                         });
-                        if let Some(tangent) = under.filter(|message| *message != thread) {
+                        if let Some(under) = under.filter(|message| *message != thread) {
+                            let forked = has_tangent(under);
                             commands.push(
-                                Command::new(&FORK_THREAD, move |frame, _, _| {
-                                    start::fork_remote(frame, mailbox, thread, tangent)
+                                Command::new(&FORK_THREAD, move |frame, _, _| match forked {
+                                    true => frame.open(under.address()),
+                                    false => start::fork_remote(frame, mailbox, thread, under),
                                 })
                                 .here(),
                             );
@@ -1089,6 +1163,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             })
                             .here(),
                         );
+                        if editing.peek().is_some() {
+                            commands.push(
+                                Command::new(&CANCEL_EDIT, move |_, _, _| cancel_edit(thread))
+                                    .here(),
+                            );
+                        }
                         commands.push(Command::new(&TAG_THREAD, move |frame, _, typed| {
                             labels::tag_local(frame, thread, typed, true)
                         }));
@@ -1143,10 +1223,21 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // window's items again, not the thread around them.
     let name = use_memo(move || opened.read().as_ref().map(|(name, _, _)| name.clone()));
     let Some(name) = name() else {
-        let words = if mailbox.read().is_read() {
-            "no such thread"
-        } else {
-            "reading the mail…"
+        let words = {
+            let mailbox = mailbox.read();
+            let host = which.remote().map(|id| {
+                let reach = mailbox.host_of(id.host).and_then(|host| {
+                    let hosts = frame.hosts();
+                    let view = hosts.iter().find(|view| view.id == host)?;
+                    Some(Reach::of(&view.status))
+                });
+                Missing {
+                    host: mailbox.host_name(id.host),
+                    reach,
+                    caught_up: mailbox.caught_up(id.host),
+                }
+            });
+            missing(mailbox.is_read(), host)
         };
         return rsx! {
             div { class: "chat-thread",
@@ -1247,6 +1338,41 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     }
 }
 
+/// Where the host of a thread the mail does not hold stands.
+struct Missing {
+    /// What the user calls it.
+    host: String,
+    /// How it is reached, while it is attached.
+    reach: Option<Reach>,
+    /// Whether the copy holds its whole log ([`Mailbox::caught_up`]).
+    caught_up: bool,
+}
+
+/// What a thread the mail does not hold says in its place
+/// (`chat.Thread`, loading and error): the mail still being read, its host
+/// being reached or its log read in (`connecting to lab…`), its host
+/// unreachable, or no such thread on a host whose whole log is here.
+fn missing(read: bool, host: Option<Missing>) -> String {
+    if !read {
+        return "reading the mail…".to_owned();
+    }
+    let Some(Missing {
+        host,
+        reach,
+        caught_up,
+    }) = host
+    else {
+        return "no such thread".to_owned();
+    };
+    match reach {
+        None => "unavailable · its host is not attached".to_owned(),
+        Some(Reach::Online) if caught_up => "no such thread".to_owned(),
+        Some(Reach::Online | Reach::Connecting) => format!("connecting to {host}…"),
+        Some(Reach::Away) => format!("unavailable · {host} away"),
+        Some(Reach::NeedsYou) => format!("unavailable · {host} needs you"),
+    }
+}
+
 /// What a key does as the draft is written, when it sends it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DraftSend {
@@ -1270,6 +1396,62 @@ fn draft_send(key: &KeyboardData) -> Option<DraftSend> {
         true => Some(DraftSend::Now),
         false => Some(DraftSend::OrComplete),
     }
+}
+
+/// What `enter` does in `NOR` on the draft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NormalEnter {
+    /// `enter` or `ctrl-enter`: sent, as while writing.
+    Send,
+    /// `shift-enter`: a new line at the caret, as while writing.
+    NewLine,
+}
+
+/// What a thread read newest, to tell what came since: the key of the
+/// newest message, and how far the thread read (the newest version of a
+/// message, [`view::Opened`]).
+#[derive(Clone, Debug, PartialEq)]
+struct Latest {
+    key: Option<String>,
+    through: u64,
+}
+
+impl Latest {
+    fn of(shown: &Messages, through: u64) -> Self {
+        Self {
+            key: shown.last().map(|last| last.key.clone()),
+            through,
+        }
+    }
+
+    /// Whether someone other than the user wrote in `shown` since the
+    /// thread read `before`: a message that landed newest, or a message
+    /// written or edited past how far it read then.
+    fn is_news_since(&self, before: &Latest, shown: &Messages) -> bool {
+        let landed =
+            self.key != before.key && shown.last().is_some_and(|last| last.from != Address::User);
+        let edited = self.through > before.through
+            && shown
+                .iter()
+                .any(|shown| shown.version > before.through && shown.from != Address::User);
+        landed || edited
+    }
+}
+
+/// What `key` does in `NOR` on the draft when it is an `enter`; `None`
+/// for any other key, and for `alt-enter` and `meta-enter`, which are the
+/// editor's.
+fn normal_enter(key: &KeyboardData) -> Option<NormalEnter> {
+    if key.key() != Key::Named(NamedKey::Enter) {
+        return None;
+    }
+    if draft_send(key).is_some() {
+        return Some(NormalEnter::Send);
+    }
+    let modifiers = key.modifiers();
+    (modifiers.contains(Modifiers::SHIFT)
+        && !modifiers.intersects(Modifiers::ALT | Modifiers::META))
+    .then_some(NormalEnter::NewLine)
 }
 
 /// Whether `key` in `NOR` on the draft is the reader's, leaving the
@@ -1525,18 +1707,15 @@ fn TangentLine(message: String, tangent: Tangent) -> Element {
     }
 }
 
-/// What the line under a message a tangent starts at reads.
+/// What the line under a message its tangent starts at reads:
+/// `↳ name · 3 messages`, no time, as a message has no age.
 fn tangent_line(tangent: &Tangent) -> String {
     let noun = if tangent.messages == 1 {
         "message"
     } else {
         "messages"
     };
-    let when = when(tangent.newest.0 as i64);
-    format!(
-        "↳ 1 tangent · {} · {} {noun} · {when}",
-        tangent.name, tangent.messages
-    )
+    format!("↳ {} · {} {noun}", tangent.name, tangent.messages)
 }
 
 /// A message's words as the content renderer gives them: prose as HTML,
@@ -1825,20 +2004,6 @@ fn LiveMock(block: HtmlBlock, talks: Option<Origin>, height: Signal<f32>) -> Ele
     }
 }
 
-/// A time on the user's clock as a thread says it: the hour today, the
-/// day in front of it otherwise.
-fn when(at_ms: i64) -> String {
-    let Ok(at) = jiff::Timestamp::from_millisecond(at_ms) else {
-        return String::new();
-    };
-    let now = jiff::Zoned::now();
-    let at = at.to_zoned(now.time_zone().clone());
-    match at.date() == now.date() {
-        true => at.strftime("%H:%M").to_string(),
-        false => at.strftime("%a %-d %b %H:%M").to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use dioxus_native::prelude::keyboard_types::Location;
@@ -1911,6 +2076,24 @@ mod tests {
         assert_eq!(draft_send(&letter("j")), None);
     }
 
+    /// In `NOR` on the draft `enter` and `ctrl-enter` send, as while
+    /// writing; `shift-enter` writes a new line rather than sending.
+    #[test]
+    fn shift_enter_on_the_draft_in_normal_writes_a_new_line() {
+        let enter = Key::Named(NamedKey::Enter);
+        let pressed = |modifiers| normal_enter(&chord(enter.clone(), modifiers));
+        assert_eq!(pressed(Modifiers::empty()), Some(NormalEnter::Send));
+        assert_eq!(pressed(Modifiers::CONTROL), Some(NormalEnter::Send));
+        assert_eq!(pressed(Modifiers::SHIFT), Some(NormalEnter::NewLine));
+        assert_eq!(
+            pressed(Modifiers::SHIFT | Modifiers::CONTROL),
+            Some(NormalEnter::NewLine)
+        );
+        assert_eq!(pressed(Modifiers::ALT), None);
+        assert_eq!(pressed(Modifiers::SHIFT | Modifiers::ALT), None);
+        assert_eq!(normal_enter(&letter("j")), None);
+    }
+
     /// `j` leaves a draft of many lines for the mail only from its last
     /// line, as down does; above it, it is the draft's own line down. `k`
     /// is the draft's always, and the scroll keys leave from any line.
@@ -1952,6 +2135,134 @@ mod tests {
             flash: None,
             tangent: None,
         }
+    }
+
+    fn message(key: &str, from: Address, version: u64) -> Rc<Shown> {
+        let mut message = shown(from, Standing::Logged);
+        message.key = key.to_owned();
+        message.version = version;
+        Rc::new(message)
+    }
+
+    fn messages(shown: &[Rc<Shown>]) -> Messages {
+        Messages::new(vec![shown.iter().cloned().collect()])
+    }
+
+    /// Closed before its first entry, a `🔒` fork holding only the quote it
+    /// opened with leaves nothing; with words of the user's own under the
+    /// quote, they are its first entry.
+    #[test]
+    fn a_local_fork_closed_with_only_its_quote_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        let marks = Marks::default();
+        let fork = LocalThreadId(uuid::Uuid::from_u128(7));
+        let key = ThreadKey::Local(fork);
+        let drafted = |text: &str| LocalDraft {
+            draft: Draft {
+                text: text.into(),
+                pasted: Vec::new(),
+            },
+            editing: None,
+        };
+        mailbox.set_local_draft(fork, drafted("> milk\n> eggs\n\n"));
+        assert!(closed(&mut mailbox, &marks, key).is_empty());
+        assert!(mailbox.local_draft(fork).is_empty(), "the quote goes too");
+
+        mailbox.set_local_draft(fork, drafted("> milk\n\nand bread\n"));
+        let writes = closed(&mut mailbox, &marks, key);
+        assert!(
+            matches!(
+                writes.as_slice(),
+                [Write::Note { note, body: Some(body), .. }]
+                    if *note == fork.0 && body == "> milk\n\nand bread"
+            ),
+            "{writes:?}"
+        );
+    }
+
+    /// The line under a message its one tangent starts at names the
+    /// tangent and counts its messages, with no `1 tangent` and no time.
+    #[test]
+    fn a_tangent_line_is_its_name_and_its_messages() {
+        let tangent = |messages| Tangent {
+            name: "aside".into(),
+            messages,
+        };
+        assert_eq!(tangent_line(&tangent(3)), "↳ aside · 3 messages");
+        assert_eq!(tangent_line(&tangent(1)), "↳ aside · 1 message");
+    }
+
+    /// A thread not in the mail says why: being read, its host being
+    /// reached or read in, its host away, or truly none.
+    #[test]
+    fn a_missing_thread_says_where_its_host_stands() {
+        let at = |reach, caught_up| {
+            missing(
+                true,
+                Some(Missing {
+                    host: "lab".into(),
+                    reach,
+                    caught_up,
+                }),
+            )
+        };
+        assert_eq!(missing(false, None), "reading the mail…");
+        assert_eq!(at(Some(Reach::Connecting), false), "connecting to lab…");
+        assert_eq!(at(Some(Reach::Online), false), "connecting to lab…");
+        assert_eq!(at(Some(Reach::Online), true), "no such thread");
+        assert_eq!(at(Some(Reach::Away), true), "unavailable · lab away");
+        assert_eq!(
+            at(Some(Reach::NeedsYou), false),
+            "unavailable · lab needs you"
+        );
+        assert_eq!(at(None, false), "unavailable · its host is not attached");
+        assert_eq!(missing(true, None), "no such thread");
+    }
+
+    /// News under a stuck draft is anything someone else wrote since: an
+    /// agent's message landing, and an agent's edit of an older message,
+    /// which moves no message's place; the user's own reply is none.
+    #[test]
+    fn an_agents_edit_is_news_as_a_new_message_is() {
+        let agent = Address::Agent(
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap(),
+        );
+        let was = [message("m1", agent, 1), message("m2", Address::User, 2)];
+        let before = Latest::of(&messages(&was), 2);
+
+        // The agent edits m1: the newest is still the user's m2.
+        let edited = [message("m1", agent, 3), message("m2", Address::User, 2)];
+        let now = Latest::of(&messages(&edited), 3);
+        assert!(now.is_news_since(&before, &messages(&edited)));
+
+        // The user's own reply lands: no news.
+        let replied = [
+            message("m1", agent, 1),
+            message("m2", Address::User, 2),
+            message("m4", Address::User, 4),
+        ];
+        let now = Latest::of(&messages(&replied), 4);
+        assert!(!now.is_news_since(&before, &messages(&replied)));
+
+        // The user edits their own: no news either.
+        let mine = [message("m1", agent, 1), message("m2", Address::User, 5)];
+        let now = Latest::of(&messages(&mine), 5);
+        assert!(!now.is_news_since(&before, &messages(&mine)));
+
+        // An agent's message lands.
+        let landed = [
+            message("m1", agent, 1),
+            message("m2", Address::User, 2),
+            message("m6", agent, 6),
+        ];
+        let now = Latest::of(&messages(&landed), 6);
+        assert!(now.is_news_since(&before, &messages(&landed)));
+        assert!(
+            !now.is_news_since(&now, &messages(&landed)),
+            "nothing since"
+        );
     }
 
     /// Only an agent's message the host has talks back, and to itself: the

@@ -1,13 +1,15 @@
-//! What the window shows of the mail, read from the [`Mailbox`]: the
-//! threads to pick from, and one thread's messages top to bottom.
+//! What the window shows of the mail, read from the [`Mailbox`]: one
+//! thread's messages top to bottom, and the thread a model's cause card
+//! opens.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use rho_agent_types::{
-    Address, AgentId, ChatSeq, ContentPart, EndpointId, Message, MessageId, Revision, ThreadWork,
-    UnixMs, Voice, content_text,
+    Address, AgentId, ChatSeq, ContentPart, EndpointId, Message, MessageId, Revision, UnixMs,
+    Voice, content_text,
 };
+use rho_chat::cards::ModelCause;
 use rho_chat::mailbox::Mailbox;
 use rho_chat::outbox::OutgoingState;
 use rho_chat::voices::{Said, Voiced, Voices, short_tag};
@@ -16,50 +18,32 @@ use rho_gui_content::Attached;
 
 use crate::thread::flashes::{Flash, Fold};
 
-/// One thread in the list.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ThreadRow {
-    pub id: ThreadId,
-    pub name: String,
-    /// Its labels as the window shows them, `:tide :flaky`, or its host's
-    /// name when it has none.
-    pub labels: String,
-    /// When anything in it was last written: the order, never shown.
-    pub latest: UnixMs,
-    pub work: Option<ThreadWork>,
-}
-
-/// Every thread the user reads, newest first: each host's roots, but those
-/// deleted and those that hold one agent's words to another.
-pub fn threads(mailbox: &Mailbox) -> Vec<ThreadRow> {
-    let mut rows = Vec::new();
-    for (endpoint, alias) in mailbox.hosts() {
+/// The thread `cause` holds up that was written in last, of every
+/// host's: what its card opens. A deleted thread is none.
+pub fn held_by(mailbox: &Mailbox, cause: &ModelCause) -> Option<ThreadId> {
+    let mut held = None::<(UnixMs, ThreadId)>;
+    for (endpoint, _) in mailbox.hosts() {
         let Some(chat) = mailbox.chat(endpoint) else {
             continue;
         };
-        for id in chat.threads() {
+        for (id, work) in chat.works() {
             let Some(mail) = chat.message(id) else {
                 continue;
             };
-            if mail.revision == Revision::Deleted || chat.agent_only(id) {
+            if !cause.holds(&work) || mail.revision == Revision::Deleted {
                 continue;
             }
+            let latest = chat.newest_in(id).map_or(mail.at, |(_, at)| at);
             let thread = ThreadId {
                 host: endpoint,
                 message: id,
             };
-            let latest = chat.newest_in(id).map_or(mail.at, |(_, at)| at);
-            rows.push(ThreadRow {
-                id: thread,
-                name: chat.name(id).unwrap_or_default(),
-                labels: shown_labels(mailbox, thread).unwrap_or_else(|| alias.clone()),
-                latest,
-                work: chat.work(id),
-            });
+            if held.is_none_or(|held| (latest, thread) > held) {
+                held = Some((latest, thread));
+            }
         }
     }
-    rows.sort_by(|a, b| b.latest.cmp(&a.latest).then(b.id.cmp(&a.id)));
-    rows
+    held.map(|(_, thread)| thread)
 }
 
 /// What a thread's words are called on the echo line and in its row: their
@@ -133,15 +117,13 @@ pub struct Shown {
     pub tangent: Option<Tangent>,
 }
 
-/// A tangent under a message, as the line under it says it:
-/// `↳ 1 tangent · name · 3 messages · 14:02`.
+/// The one tangent under a message, as the line under it says it:
+/// `↳ name · 3 messages`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tangent {
     pub name: String,
     /// How many messages were written right under the message.
     pub messages: usize,
-    /// When anything in it was last written.
-    pub newest: UnixMs,
 }
 
 /// What the agents system says an agent of a host is called: its short
@@ -757,7 +739,6 @@ fn tangent(chat: &HostChat, thread: ThreadId, mail: &Message) -> Option<Tangent>
     Some(Tangent {
         name: chat.name(mail.id).unwrap_or_default(),
         messages: under.len(),
-        newest: chat.newest_in(mail.id).map_or(mail.at, |(_, at)| at),
     })
 }
 
@@ -859,10 +840,10 @@ mod tests {
         assert_eq!(through, 4);
     }
 
-    /// A message with messages written under it starts a tangent, which
-    /// the line under it counts by the messages right under it and dates
-    /// by the newest anywhere in it; the message the thread opens with
-    /// starts none, its messages being the thread.
+    /// A message with messages written under it starts its one tangent,
+    /// which the line under it counts by the messages right under it; the
+    /// message the thread opens with starts none, its messages being the
+    /// thread.
     #[test]
     fn a_message_with_messages_under_it_starts_a_tangent() {
         let dir = tempfile::tempdir().unwrap();
@@ -886,8 +867,7 @@ mod tests {
                 posted(5, Some(3), Voice::Message, "another reply"),
                 posted(6, Some(4), Voice::Message, "aside one"),
                 posted(7, Some(4), Voice::Message, "aside two"),
-                // Deeper in the tangent: it dates the line, but is not
-                // right under the message.
+                // Deeper in the tangent: not right under the message.
                 posted(9, Some(6), Voice::Message, "aside deeper"),
             ],
         });
@@ -911,7 +891,6 @@ mod tests {
                     Some(Tangent {
                         name: "a reply".to_owned(),
                         messages: 2,
-                        newest: UnixMs(9000),
                     })
                 ),
                 ("another reply", None),
@@ -1432,11 +1411,11 @@ mod tests {
         assert_eq!(opened, whole(&mailbox));
     }
 
-    /// Threads are listed by their newest words, not by when they began,
-    /// each with its labels or else its host; a root that holds one
-    /// agent's words to another and a deleted thread are not listed.
+    /// A model's cause opens the thread it holds up that was written in
+    /// last, by its newest words, not by when it began; a thread held by
+    /// another cause, or deleted, is not it.
     #[test]
-    fn threads_are_newest_first_by_their_latest_words() {
+    fn a_cause_opens_the_thread_it_holds_written_in_last() {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
@@ -1488,22 +1467,39 @@ mod tests {
                 posted(9, Some(2), Voice::Message, "a reply"),
             ],
         });
-        let rows = threads(&mailbox);
-        let listed: Vec<_> = rows
-            .iter()
-            .map(|row| (row.name.as_str(), row.labels.as_str()))
-            .collect();
-        assert_eq!(listed, [("older thread", ":reef"), ("newer thread", "lab")]);
-        assert_eq!(rows[0].latest, UnixMs(9_000));
-        let (name, shown, _) = ThreadView::default()
-            .read(&mailbox, rows[0].id, &|_, _| None, &HashSet::new(), |_| {})
-            .unwrap();
-        assert_eq!(name, "older thread");
-        let texts: Vec<_> = shown.iter().map(|shown| shown.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            ["older thread", "a reply"],
-            "opening first, then replies"
-        );
+        let thread = |seq| ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(seq)),
+        };
+        let stuck = |provider: &str, trouble| rho_agent_types::ThreadWork::Stuck {
+            provider: provider.into(),
+            trouble,
+            since: UnixMs(1),
+        };
+        let key = rho_agent_types::ModelTrouble::Key;
+        let cause = ModelCause {
+            provider: "gpt".into(),
+            trouble: key,
+        };
+        assert_eq!(held_by(&mailbox, &cause), None, "nothing held yet");
+        mailbox.heard(MailEvent::Work {
+            host: HostId(0),
+            threads: vec![
+                (MessageId(ChatSeq(2)), stuck("gpt", key)),
+                (MessageId(ChatSeq(4)), stuck("gpt", key)),
+                (MessageId(ChatSeq(7)), stuck("gpt", key)),
+            ],
+        });
+        // The older thread was written in last, by its reply; the deleted
+        // one is not opened.
+        assert_eq!(held_by(&mailbox, &cause), Some(thread(2)));
+        mailbox.heard(MailEvent::Work {
+            host: HostId(0),
+            threads: vec![
+                (MessageId(ChatSeq(2)), stuck("claude", key)),
+                (MessageId(ChatSeq(4)), stuck("gpt", key)),
+            ],
+        });
+        assert_eq!(held_by(&mailbox, &cause), Some(thread(4)));
     }
 }

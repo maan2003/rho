@@ -962,6 +962,16 @@ impl Reader {
         self.queue(Act::Top);
     }
 
+    /// Puts the focus from above the regions onto the first, as `j` does
+    /// there, the window where it is: a thread opens on its newest
+    /// message.
+    pub fn first(&self) {
+        self.queue(Act::Item {
+            down: true,
+            count: 1,
+        });
+    }
+
     /// `>`: quotes the region the focus is on whole, or inside it the
     /// lines the selection touches.
     pub fn quote(&self) {

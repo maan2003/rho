@@ -1,4 +1,4 @@
-/* rho-gui-chat: the thread list and a thread, in the frame's tokens. */
+/* rho-gui-chat: a thread, in the frame's tokens. */
 .top-left {
   position: absolute; top: 0; left: 0; right: calc(50% + 105px);
   height: var(--top-row); line-height: var(--top-row);
@@ -7,19 +7,6 @@
 .top-left .heading { color: var(--title); }
 .quiet { color: var(--quiet); }
 .failed { color: var(--failed); }
-.waiting { padding: 0 26px; }
-
-/* threads: */
-.chat-list { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-.chat-list .rows { position: absolute; top: calc(var(--top-row) + 14px); left: 0; right: 0; bottom: 0; overflow: hidden; }
-.chat-list .row {
-  height: var(--row); line-height: var(--row);
-  padding-left: 24px; border-left: 2px solid transparent;
-  white-space: nowrap; overflow: hidden;
-  display: flex; gap: 2ch;
-}
-.chat-list .row.selected { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
-.chat-list .row .name { color: var(--reading-text); }
 
 /* thread: */
 .top-left .quiet { margin-left: 1ch; display: inline-block; }

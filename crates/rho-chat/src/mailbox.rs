@@ -29,7 +29,7 @@ use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved, Snapshot};
 use rho_rpc::protocol::Answer;
 
 use crate::cache::{Cache, Writes};
-use crate::draft::{Draft, Unsent, UnsentState};
+use crate::draft::{Draft, LocalDraft, Unsent, UnsentState};
 use crate::fold::HostChat;
 use crate::names::LabelNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingState, Receipt};
@@ -45,6 +45,9 @@ struct Slot {
     name: String,
     link: Link,
     endpoint: Option<EndpointId>,
+    /// How far its log went as its session said hello: the copy holds the
+    /// whole log once it reads that far ([`Mailbox::caught_up`]).
+    hello_head: Option<ChatSeq>,
 }
 
 pub struct Mailbox {
@@ -57,7 +60,7 @@ pub struct Mailbox {
     /// in.
     kept_outbox: Option<Vec<(EndpointId, u64, Outgoing)>>,
     drafts: HashMap<ThreadId, Draft>,
-    local_drafts: HashMap<LocalThreadId, Draft>,
+    local_drafts: HashMap<LocalThreadId, LocalDraft>,
     unsent: BTreeMap<UnsentId, Unsent>,
     /// The runtimes each host offered in its last hello, kept on disk, so
     /// `:model` knows them while the host is away.
@@ -551,6 +554,7 @@ impl Mailbox {
                 name: name.to_owned(),
                 link: link.clone(),
                 endpoint,
+                hello_head: None,
             },
         );
         vec![Arc::new(MailStream::new(
@@ -567,12 +571,13 @@ impl Mailbox {
             MailEvent::Hello {
                 host,
                 endpoint,
+                head,
                 fresh,
                 runtimes,
-                ..
             } => {
                 if let Some(slot) = self.hosts.get_mut(&host) {
                     slot.endpoint = Some(endpoint);
+                    slot.hello_head = Some(head);
                 }
                 if self.runtimes.get(&endpoint) != Some(&runtimes) {
                     self.cache.write_runtimes(endpoint, runtimes.clone());
@@ -702,6 +707,21 @@ impl Mailbox {
         self.logs.get(&endpoint)
     }
 
+    /// Whether the copy holds `endpoint`'s whole log as its host last said
+    /// it: its session said hello, and the copy read as far as the head it
+    /// said then. Until then a thread not in the copy may still come.
+    pub fn caught_up(&self, endpoint: EndpointId) -> bool {
+        let Some(head) = self
+            .hosts
+            .values()
+            .find(|slot| slot.endpoint == Some(endpoint))
+            .and_then(|slot| slot.hello_head)
+        else {
+            return false;
+        };
+        self.chat(endpoint).is_some_and(|chat| chat.head >= head)
+    }
+
     /// Which label names two held hosts share, as their logs say now.
     pub fn label_names(&self) -> Rc<LabelNames> {
         let mut read = self.names.borrow_mut();
@@ -828,19 +848,22 @@ impl Mailbox {
 
     /// What the user is writing in a `🔒` local thread, which no host is
     /// sent.
-    pub fn local_draft(&self, thread: LocalThreadId) -> &Draft {
-        self.local_drafts.get(&thread).unwrap_or(&NO_DRAFT)
+    pub fn local_draft(&self, thread: LocalThreadId) -> &LocalDraft {
+        self.local_drafts.get(&thread).unwrap_or(&NO_LOCAL_DRAFT)
     }
 
     /// Every `🔒` thread's draft that holds words.
     pub fn local_drafts(&self) -> impl Iterator<Item = (LocalThreadId, &Draft)> {
         self.local_drafts
             .iter()
-            .map(|(thread, draft)| (*thread, draft))
+            .map(|(thread, draft)| (*thread, &draft.draft))
     }
 
-    pub fn set_local_draft(&mut self, thread: LocalThreadId, draft: Draft) {
-        self.cache.write_draft(&thread.address(), draft.clone());
+    pub fn set_local_draft(&mut self, thread: LocalThreadId, draft: LocalDraft) {
+        if *self.local_draft(thread) == draft {
+            return;
+        }
+        self.cache.write_local_draft(thread, &draft);
         if draft.is_empty() {
             self.local_drafts.remove(&thread);
         } else {
@@ -1378,6 +1401,15 @@ static NO_DRAFT: Draft = Draft {
     pasted: Vec::new(),
 };
 
+/// A `🔒` thread's draft before the user writes any.
+static NO_LOCAL_DRAFT: LocalDraft = LocalDraft {
+    draft: Draft {
+        text: String::new(),
+        pasted: Vec::new(),
+    },
+    editing: None,
+};
+
 /// A host's answer, its refusal as its reason.
 fn refused<T: senax_encoder::Packer + senax_encoder::Unpacker>(
     answer: Answer<T>,
@@ -1510,6 +1542,36 @@ mod tests {
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
         mailbox.streams(HOST, "lab", Some(ENDPOINT), &Link::detached());
         assert_eq!(mailbox.runtime_catalogue(ENDPOINT), Some(&said), "away");
+    }
+
+    /// The copy holds a host's whole log only once its session said hello
+    /// and the records up to the head it said are in: before that a
+    /// thread missing from it may still come.
+    #[test]
+    fn a_log_is_caught_up_once_it_reads_the_head_its_hello_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HOST, "lab", Some(ENDPOINT), &Link::detached());
+        assert!(!mailbox.caught_up(ENDPOINT), "no hello yet");
+        mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(2),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert!(!mailbox.caught_up(ENDPOINT), "the log runs to 2");
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(1, None, Address::User, "one")],
+        });
+        assert!(!mailbox.caught_up(ENDPOINT), "1 of 2 read");
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(2, None, Address::User, "two")],
+        });
+        assert!(mailbox.caught_up(ENDPOINT));
     }
 
     /// A host whose address says whose log it carries is called by the
@@ -2093,7 +2155,13 @@ mod tests {
             let mut mailbox = attached(dir.path());
             mailbox.reply(THREAD, Vec::new(), "kept".into(), None);
             mailbox.set_draft(THREAD, pasted.clone());
-            mailbox.set_local_draft(note, draft("mine alone"));
+            mailbox.set_local_draft(
+                note,
+                LocalDraft {
+                    draft: draft("mine alone"),
+                    editing: None,
+                },
+            );
             let writing = mailbox.new_unsent(Unsent::new(":rho ".into(), Some(THREAD), None));
             mailbox.set_unsent_draft(writing, draft(":rho half"));
             let sending = mailbox.new_unsent(Unsent::new(String::new(), None, None));
@@ -2112,7 +2180,7 @@ mod tests {
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
         assert_eq!(mailbox.draft(THREAD), &pasted);
-        assert_eq!(mailbox.local_draft(note), &draft("mine alone"));
+        assert_eq!(mailbox.local_draft(note).draft, draft("mine alone"));
         let unsent: Vec<_> = mailbox
             .unsents()
             .map(|(id, unsent)| (id, unsent.draft.text.clone(), unsent.state))

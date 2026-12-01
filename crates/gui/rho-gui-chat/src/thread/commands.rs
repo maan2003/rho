@@ -1,6 +1,7 @@
 //! The thread's commands, as rho-gui spelled them (`chat.Thread`). Most run
-//! what a key on the thread does: `>` and `enter`. `fork thread` and `write
-//! reply again` have no key.
+//! what a key on the thread does: `>` and `enter`. `fork thread`, `write
+//! reply again` and `cancel edit`, which a `🔒` entry pulled into the
+//! Draft offers, have no key.
 
 use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
@@ -38,6 +39,12 @@ pub static FORK_THREAD: Spelling = Spelling {
         ("branch thread", 6),
         ("fork", 7),
     ],
+    argument: None,
+};
+
+pub static CANCEL_EDIT: Spelling = Spelling {
+    name: "cancel edit",
+    aliases: &[("stop editing", 8), ("discard edit", 7)],
     argument: None,
 };
 

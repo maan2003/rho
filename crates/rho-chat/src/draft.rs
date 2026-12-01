@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use rho_agent_types::{EndpointId, UnixMs};
+use rho_local::EntryId;
 
 use crate::ThreadId;
 
@@ -45,6 +46,24 @@ impl Draft {
                 .map(|range| range.start + shift..range.end + shift),
         );
         self
+    }
+}
+
+/// A `🔒` local thread's Draft: its words, and the entry they replace when
+/// sent, while one was pulled into it to write again (`editing`). Kept
+/// together, so a restart or closing the thread never turns an edit into
+/// a new entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalDraft {
+    pub draft: Draft,
+    pub editing: Option<EntryId>,
+}
+
+impl LocalDraft {
+    /// Nothing written and nothing being edited: a draft cleared while
+    /// it edits an entry is not, as sending it deletes the entry.
+    pub fn is_empty(&self) -> bool {
+        self.draft.is_empty() && self.editing.is_none()
     }
 }
 

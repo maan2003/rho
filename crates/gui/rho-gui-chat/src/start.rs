@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use rho_agent_types::{Directives, EndpointId, LabelName, MessageId};
-use rho_chat::draft::{Draft, Unsent, UnsentState};
+use rho_chat::draft::{Draft, LocalDraft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
 use rho_dealer::Addressed as _;
@@ -336,9 +336,12 @@ pub(crate) fn fork_local(
         text.push('\n');
         mailbox.write().set_local_draft(
             fork,
-            Draft {
-                text,
-                pasted: Vec::new(),
+            LocalDraft {
+                draft: Draft {
+                    text,
+                    pasted: Vec::new(),
+                },
+                editing: None,
             },
         );
     }

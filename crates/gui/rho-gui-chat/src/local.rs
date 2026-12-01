@@ -9,6 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rho_agent_types::{Address as From, UnixMs};
+use rho_chat::ThreadId;
+use rho_chat::mailbox::Mailbox;
 use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision};
 use rho_gui_frame::{
     Found, FoundText, FoundThread, SearchPoint, TextIndex, TextKind, TextSearch, TextTarget,
@@ -30,11 +32,13 @@ pub(crate) fn name(thread: Option<&LocalThread>) -> &str {
 }
 
 /// A thread's entries as its screen reads them, oldest first, each the
-/// user's, keyed by its own note's address.
-pub(crate) fn messages(thread: Option<&LocalThread>) -> Messages {
+/// user's, keyed by its own note's address. The oldest of an old private
+/// reply says quietly what it was about, `about`, above its words.
+pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> Messages {
     let Some(thread) = thread else {
         return Messages::default();
     };
+    let mut about = about;
     let shown: Rc<[Rc<Shown>]> = thread
         .entries
         .iter()
@@ -44,7 +48,7 @@ pub(crate) fn messages(thread: Option<&LocalThread>) -> Messages {
             Rc::new(Shown {
                 key: entry.id.address().to_string(),
                 id: None,
-                voice: None,
+                voice: about.take(),
                 from: From::User,
                 at: UnixMs(at),
                 text: entry.text.clone(),
@@ -58,6 +62,22 @@ pub(crate) fn messages(thread: Option<&LocalThread>) -> Messages {
         })
         .collect();
     Messages::new(vec![shown])
+}
+
+/// What an old private reply's thread was about, as the quiet line above
+/// its oldest entry says it: `about · ` the first words of the message it
+/// was written under, which the mail holds while that message's host is
+/// attached.
+pub(crate) fn about(mailbox: &Mailbox, about: &rho_dealer::Address) -> String {
+    let words = ThreadId::from_address(about).and_then(|id| {
+        let mail = mailbox.chat(id.host)?.message(id.message)?;
+        let text = rho_agent_types::content_text(&mail.content);
+        Some(rho_local::excerpt(text.split_whitespace()))
+    });
+    match words {
+        Some(words) => format!("about · {words}"),
+        None => "about · a message not here".to_owned(),
+    }
 }
 
 /// The entry a message of a local thread's screen is.

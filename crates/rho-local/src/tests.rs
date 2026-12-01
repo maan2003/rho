@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_dealer::Until;
 use rho_dealer::facts::{Device, Entry as Said, Fact, Seen};
 use rho_ledger::Channel;
-use rho_ledger::attention::{Attention, Write};
+use rho_ledger::attention::{Attention, Takeback, Write};
 
 use super::*;
 
@@ -332,6 +332,47 @@ fn editing_replaces_an_entry_in_place_and_sending_it_empty_deletes_it() {
 
     laptop.send(id, None, "Begun again");
     assert_eq!(texts(laptop.marks(), id), ["Begun again"]);
+}
+
+/// An entry deleted by an empty send comes back whole when its deletion
+/// is taken back (`space u`), with the thread it was the last of.
+#[test]
+fn a_deleted_entry_comes_back_when_its_deletion_is_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut laptop = Phone::open(&dir, "laptop");
+    let id = LocalThreadId(uuid::Uuid::new_v4());
+    laptop.send(id, None, "Clinic\nbring the signed copy");
+    laptop.send(id, None, "and the referral");
+    let newest = thread(laptop.marks(), id).unwrap().entries[0].id;
+    let delete = send(laptop.marks(), id, Some(newest), String::new());
+    let (taken, _) = laptop.attention.say(delete);
+    assert_eq!(texts(laptop.marks(), id), ["Clinic\nbring the signed copy"]);
+    laptop.say(taken.into_iter().map(Takeback::write).collect());
+    assert_eq!(
+        texts(laptop.marks(), id),
+        ["and the referral", "Clinic\nbring the signed copy"]
+    );
+
+    // The only entry: the thread goes, and comes back.
+    let root = EntryId(id.0);
+    laptop.send(id, Some(newest), "");
+    let (taken, _) = laptop
+        .attention
+        .say(send(laptop.marks(), id, Some(root), String::new()));
+    assert_eq!(thread(laptop.marks(), id), None);
+    laptop.say(taken.into_iter().map(Takeback::write).collect());
+    assert_eq!(texts(laptop.marks(), id), ["Clinic\nbring the signed copy"]);
+}
+
+/// Only a line of the user's own counts as written: a Draft holding the
+/// quote a fork opened it with, blank lines around it, says nothing.
+#[test]
+fn only_unquoted_words_say_anything() {
+    assert!(!says_anything(""));
+    assert!(!says_anything("> milk\n> eggs\n\n"));
+    assert!(!says_anything("  >indented quote\n   \n"));
+    assert!(says_anything("> milk\n\nand bread"));
+    assert!(says_anything("a > b"));
 }
 
 /// A rename names the thread over its first line until it is taken back;

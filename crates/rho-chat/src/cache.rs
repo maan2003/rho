@@ -22,9 +22,10 @@ use rho_agent_types::{
 };
 use rho_db::{RhoDb, Sen, SenValue};
 use rho_dealer::Addressed as _;
+use rho_local::EntryId;
 use senax_encoder::{Decode, Encode};
 
-use crate::draft::{Draft, Unsent, UnsentState};
+use crate::draft::{Draft, LocalDraft, Unsent, UnsentState};
 use crate::fold::{Facts, HostChat, Joins};
 use crate::outbox::{Kept, Outgoing};
 use crate::{LocalThreadId, ThreadId, UnsentId};
@@ -68,6 +69,10 @@ const RUNTIMES: TableDefinition<Host, Sen<RuntimeCatalogue>> =
 struct DraftRow {
     text: String,
     pasted: Vec<(usize, usize)>,
+    /// The address of the `🔒` entry the words replace when sent
+    /// ([`LocalDraft`]); none on any other draft.
+    #[senax(default)]
+    editing: Option<String>,
 }
 
 impl DraftRow {
@@ -79,6 +84,24 @@ impl DraftRow {
                 .iter()
                 .map(|range| (range.start, range.end))
                 .collect(),
+            editing: None,
+        }
+    }
+
+    fn of_local(local: &LocalDraft) -> Self {
+        Self {
+            editing: local.editing.map(|entry| entry.address().to_string()),
+            ..Self::of(&local.draft)
+        }
+    }
+
+    fn local_draft(self) -> LocalDraft {
+        let editing = (self.editing.as_deref())
+            .and_then(rho_dealer::Address::parse)
+            .and_then(|address| EntryId::from_address(&address));
+        LocalDraft {
+            draft: self.draft(),
+            editing,
         }
     }
 
@@ -546,7 +569,7 @@ pub struct Loaded {
     pub cursors: Vec<(EndpointId, ChatSeq)>,
     pub outbox: Vec<(EndpointId, u64, Outgoing)>,
     pub drafts: Vec<(ThreadId, Draft)>,
-    pub local_drafts: Vec<(LocalThreadId, Draft)>,
+    pub local_drafts: Vec<(LocalThreadId, LocalDraft)>,
     pub unsent: Vec<(UnsentId, Unsent)>,
     /// What each host offered in its last hello.
     pub runtimes: Vec<(EndpointId, RuntimeCatalogue)>,
@@ -571,7 +594,8 @@ enum Write {
     Reset(Host),
     Outbox(Host, Kept),
     /// A thread's draft, by its address, as it stands; an empty one goes.
-    Draft(String, Draft),
+    /// A thread's draft by its address; none once it is empty.
+    Draft(String, Option<DraftRow>),
     /// An unsent thread as it stands; `None` once it is gone.
     Unsent(UnsentId, Option<Unsent>),
     /// The runtimes a host said it offers.
@@ -697,14 +721,14 @@ impl Cache {
         let mut drafts = Vec::new();
         let mut local_drafts = Vec::new();
         for (key, row) in read.open_table(DRAFTS).iter() {
-            let draft = row.value().into_owned().draft();
+            let row = row.value().into_owned();
             let Some(address) = rho_dealer::Address::parse(key.value()) else {
                 continue;
             };
             if let Some(thread) = ThreadId::from_address(&address) {
-                drafts.push((thread, draft));
+                drafts.push((thread, row.draft()));
             } else if let Some(local) = LocalThreadId::from_address(&address) {
-                local_drafts.push((local, draft));
+                local_drafts.push((local, row.local_draft()));
             }
         }
         Loaded {
@@ -785,7 +809,14 @@ impl Cache {
     /// A thread's draft as it stands, by the thread's address; empty drops
     /// it.
     pub fn write_draft(&self, thread: &rho_dealer::Address, draft: Draft) {
-        self.send(Write::Draft(thread.to_string(), draft));
+        let row = (!draft.is_empty()).then(|| DraftRow::of(&draft));
+        self.send(Write::Draft(thread.to_string(), row));
+    }
+
+    /// A `🔒` local thread's draft, with the entry it edits.
+    pub fn write_local_draft(&self, thread: LocalThreadId, draft: &LocalDraft) {
+        let row = (!draft.is_empty()).then(|| DraftRow::of_local(draft));
+        self.send(Write::Draft(thread.address().to_string(), row));
     }
 
     /// An unsent thread as it stands; `None` once it is sent or gone.
@@ -979,13 +1010,12 @@ fn apply(
         Write::Outbox(host, Kept::Gone(id)) => {
             transaction.open_table(OUTBOX).remove((host, id));
         }
-        Write::Draft(thread, draft) => {
+        Write::Draft(thread, row) => {
             let mut drafts = transaction.open_table(DRAFTS);
-            if draft.is_empty() {
-                drafts.remove(thread.as_str());
-            } else {
-                drafts.insert(thread.as_str(), SenValue::Owned(DraftRow::of(&draft)));
-            }
+            match row {
+                None => drafts.remove(thread.as_str()),
+                Some(row) => drafts.insert(thread.as_str(), SenValue::Owned(row)),
+            };
         }
         Write::Unsent(id, Some(unsent)) => {
             transaction
@@ -1248,6 +1278,33 @@ mod tests {
 
     use super::*;
     use crate::random_log::{Dice, random_log};
+
+    /// A draft kept before a `🔒` draft named the entry it edits reads as
+    /// one that edits none.
+    #[test]
+    fn a_draft_kept_before_editing_was_kept_reads_as_editing_nothing() {
+        #[derive(Encode)]
+        struct DraftRow {
+            text: String,
+            pasted: Vec<(usize, usize)>,
+        }
+        let old = DraftRow {
+            text: "half".into(),
+            pasted: vec![(0, 2)],
+        };
+        let mut bytes = senax_encoder::encode(&old).unwrap();
+        let read: super::DraftRow = senax_encoder::decode(&mut bytes).unwrap();
+        assert_eq!(
+            read.local_draft(),
+            LocalDraft {
+                draft: Draft {
+                    text: "half".into(),
+                    pasted: vec![0..2],
+                },
+                editing: None,
+            }
+        );
+    }
 
     fn record(seq: u64) -> ChatRecord {
         ChatRecord {
@@ -1792,7 +1849,20 @@ mod tests {
         cache.write_draft(&thread(2).address(), draft("under two", Vec::new()));
         cache.write_draft(&thread(2).address(), Draft::default());
         let note = LocalThreadId::from_rest(&format!("{:032x}", 5)).unwrap();
-        cache.write_draft(&note.address(), draft("a private one", vec![0..1, 2..7]));
+        let editing = rho_local::EntryId::from_address(&note.address()).unwrap();
+        let local = LocalDraft {
+            draft: draft("a private one", vec![0..1, 2..7]),
+            editing: Some(editing),
+        };
+        cache.write_local_draft(note, &local);
+        // Cleared while it edits an entry, a draft is still kept: sent,
+        // it deletes the entry.
+        let other = LocalThreadId::from_rest(&format!("{:032x}", 6)).unwrap();
+        let clearing = LocalDraft {
+            draft: Draft::default(),
+            editing: Some(editing),
+        };
+        cache.write_local_draft(other, &clearing);
         let sent = Unsent {
             state: UnsentState::Sending(H2),
             ..Unsent::new(":tide ".into(), Some(thread(1)), Some(thread(2)))
@@ -1817,10 +1887,9 @@ mod tests {
             loaded.drafts,
             [(thread(1), draft("pasted here", vec![0..6, 7..11]))]
         );
-        assert_eq!(
-            loaded.local_drafts,
-            [(note, draft("a private one", vec![0..1, 2..7]))]
-        );
+        let mut local_drafts = loaded.local_drafts.clone();
+        local_drafts.sort_by_key(|(thread, _)| *thread);
+        assert_eq!(local_drafts, [(note, local), (other, clearing)]);
         assert_eq!(loaded.unsent, [(UnsentId(3), sent)]);
         let ids = |chat: &HostChat| chat.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>();
         let labels = |chat: &HostChat| {

@@ -175,6 +175,16 @@ fn title_of(text: &str) -> String {
     }
 }
 
+/// Whether `text` holds words of the user's own: a line that is neither
+/// blank nor quoted (`> `). A Draft holding only the quote a fork opened
+/// it with is no entry when the thread is closed unsent.
+pub fn says_anything(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        !line.is_empty() && !line.starts_with('>')
+    })
+}
+
 /// What sending `text` from the thread's Draft says: a new entry, or with
 /// `editing`, that entry's text replaced in place, and sent empty, the
 /// entry deleted. The first entry of a thread with none is the root note

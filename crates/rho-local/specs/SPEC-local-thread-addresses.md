@@ -4,9 +4,10 @@
 
 The address of a `🔒` local thread and of each of its entries is minted
 by `rho_dealer::Address::note`, kept as text in every device's ledger
-entries, and read back by the local threads (`rho_local::LocalThreadId`,
-`rho_local::EntryId`), the dealer, the window's `Places` and the thread
-screen, so no one of them owns its form.
+entries and, for the entry a `🔒` Draft edits, in the device's draft
+copy (`rho_chat::cache`), and read back by the local threads
+(`rho_local::LocalThreadId`, `rho_local::EntryId`), the dealer, the
+window's `Places` and the thread screen, so no one of them owns its form.
 
 ## Contract
 

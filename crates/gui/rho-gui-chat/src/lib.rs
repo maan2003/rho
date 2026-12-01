@@ -3,11 +3,13 @@
 //! read on one screen top to bottom under its draft (`product/chat.md`,
 //! `product/notes.md`).
 //!
-//! The system owns `threads:`, the list of every thread, newest first;
-//! one thread at `thread:<endpoint>/<message>`, `unsent:<id>` or
-//! `note:<id>` ([`key::ThreadKey`]); and `labeled:<endpoint>/<name>`, a
-//! host's label, which has no screen: choosing it narrows `Places` to the
-//! threads it tags ([`labels`]). It makes the one [`Mailbox`] and
+//! The system owns one thread at `thread:<endpoint>/<message>`,
+//! `unsent:<id>` or `note:<id>` ([`key::ThreadKey`]); `labeled:<endpoint>/
+//! <name>`, a host's label, which has no screen: choosing it narrows
+//! `Places` to the threads it tags ([`labels`]); and a model's cause card,
+//! `stuck:<provider>/<trouble>`, which has none either: it opens the
+//! thread it holds up that was written in last. `Places` is where every
+//! thread is found. It makes the one [`Mailbox`] and
 //! publishes it at the root as a `Signal<Mailbox>`, for the systems that
 //! read the mail (the desk's cards, the agents' asks).
 //!
@@ -20,7 +22,6 @@
 
 mod key;
 mod labels;
-mod list;
 mod local;
 mod start;
 mod thread;
@@ -53,15 +54,6 @@ use rho_places::Zone;
 
 use crate::key::ThreadKey;
 use crate::labels::LabelKey;
-
-/// The list of every thread.
-/// The list of every thread.
-pub const THREADS: &str = "threads";
-
-/// The address of the thread list.
-pub fn threads() -> Address {
-    Address::new(THREADS, "")
-}
 
 /// The mail copy being read, for [`make`]: begun as soon as the database
 /// opens ([`read`]), as on a long history it is the slowest part of a
@@ -188,12 +180,6 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
     }
 }
 
-pub static OPEN_THREADS: Spelling = Spelling {
-    name: "open threads",
-    aliases: &[("threads", 9), ("list threads", 8), ("chats", 5)],
-    argument: None,
-};
-
 pub static RENAME_THREAD: Spelling = Spelling {
     name: "rename thread",
     aliases: &[("rename", 9), ("name thread", 8), ("title thread", 6)],
@@ -209,7 +195,6 @@ pub static DISCARD_THREAD: Spelling = Spelling {
 /// Every command the chat system spells, for a test that ranks all systems'
 /// together.
 pub static SPELLINGS: &[&Spelling] = &[
-    &OPEN_THREADS,
     &start::NEW_LOCAL_THREAD,
     &RENAME_THREAD,
     &DISCARD_THREAD,
@@ -223,6 +208,7 @@ pub static SPELLINGS: &[&Spelling] = &[
     &thread::commands::WRITE_REPLY_AGAIN,
     &thread::commands::SEND_MESSAGE,
     &thread::commands::FORK_THREAD,
+    &thread::commands::CANCEL_EDIT,
 ];
 
 /// What an unsent thread is called: its first written line, else what it
@@ -243,7 +229,6 @@ fn unsent_title(unsent: &Unsent) -> String {
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
         &[
-            THREADS,
             ModelCause::KIND,
             ThreadId::KIND,
             UnsentId::KIND,
@@ -252,11 +237,9 @@ impl System for Chat {
         ]
     }
 
-    /// A label has no screen; nor has an unsent thread once it is gone.
+    /// A label and a model's cause have no screen; nor has an unsent
+    /// thread once it is gone.
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
-        if address.kind() == THREADS || ModelCause::from_address(address).is_some() {
-            return Some(list::Threads);
-        }
         match ThreadKey::from_address(address)? {
             ThreadKey::Unsent(id) => self.mailbox.peek().unsent(id)?,
             _ => return Some(thread::Thread),
@@ -271,9 +254,6 @@ impl System for Chat {
     /// Reading the mail subscribes: a list that names a thread names it
     /// again once the mail is read in.
     fn title(&self, address: &Address) -> Option<String> {
-        if address.kind() == THREADS {
-            return Some("threads".to_owned());
-        }
         if let Some(cause) = ModelCause::from_address(address) {
             return Some(cause.title());
         }
@@ -330,6 +310,21 @@ impl System for Chat {
         labels::labels_of(&self.mailbox.peek(), address)
     }
 
+    /// A model's cause opens the thread it holds up that was written in
+    /// last; it is never a place of its own.
+    fn visit(&self, address: &Address) -> bool {
+        let Some(cause) = ModelCause::from_address(address) else {
+            return false;
+        };
+        match view::held_by(&self.mailbox.peek(), &cause) {
+            Some(thread) => self.frame.open(thread.address()),
+            None => self
+                .frame
+                .echo(format!("{}: no thread waits on it now", cause.title())),
+        }
+        true
+    }
+
     /// A thread lives on the host whose log holds it; an unsent one on
     /// none yet, and a `🔒` one on none ever.
     fn host(&self, address: &Address) -> Option<HostId> {
@@ -338,10 +333,7 @@ impl System for Chat {
     }
 
     fn commands(&self, _frame: Frame) -> Vec<Command> {
-        let mut commands = vec![Command::new(&OPEN_THREADS, |frame, _, _| {
-            frame.open(threads())
-        })];
-        commands.extend(start::commands(self.mailbox));
+        let mut commands = start::commands(self.mailbox);
         commands.extend(labels::commands(self.mailbox));
         if let Some(key) = self
             .frame
@@ -1340,9 +1332,12 @@ mod tests {
         };
         mailbox.set_local_draft(
             thread,
-            Draft {
-                text: ":tide :repo github.com/acme/tide fix it".into(),
-                pasted: Vec::new(),
+            rho_chat::draft::LocalDraft {
+                draft: Draft {
+                    text: ":tide :repo github.com/acme/tide fix it".into(),
+                    pasted: Vec::new(),
+                },
+                editing: None,
             },
         );
         assert_eq!(start::catalog(&mailbox, sealed), None);
@@ -1354,7 +1349,7 @@ mod tests {
         };
         assert!(mailbox.local_in(remote).is_empty());
         assert_eq!(
-            mailbox.local_draft(thread).text,
+            mailbox.local_draft(thread).draft.text,
             ":tide :repo github.com/acme/tide fix it"
         );
         // What is kept of it as it closes is its own entry, nothing else.
