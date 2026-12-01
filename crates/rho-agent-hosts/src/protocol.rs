@@ -153,14 +153,26 @@ impl senax_encoder::Unpacker for Repo {
 }
 
 /// Lets the agents of `workset` push `main`, `master` and tags of `repo`,
-/// and merge its pull requests, until `until` (on the GUI's clock, in
-/// milliseconds since the Unix epoch). A later grant replaces an earlier
-/// one, shorter or longer.
+/// and merge its pull requests, for `lasts_ms` milliseconds from when the
+/// host grants it, on the host's clock, which the window's need not
+/// agree with. A later grant replaces an earlier one, shorter or longer.
+/// The grant is said in `asked`'s thread, else in the thread of the agent
+/// it answers.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub struct AllowMainPushes {
     pub workset: rho_agent_types::WorksetId,
     pub repo: Repo,
-    pub until: rho_agent_types::UnixMs,
+    pub lasts_ms: u64,
+    pub asked: Option<AskedIn>,
+}
+
+/// The thread `allow main pushes` ran in, which meets the workset's
+/// agents, and the card there the grant answers, as far as the user saw
+/// it: the grant settles it as a reply does.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct AskedIn {
+    pub thread: rho_agent_types::MessageId,
+    pub settles: Option<rho_agent_types::MessageVersion>,
 }
 
 /// Ends the lease on `repo` for `workset` now.
@@ -373,7 +385,14 @@ mod tests {
             AllowMainPushes {
                 workset,
                 repo: repo("acme/rho"),
-                until: rho_agent_types::UnixMs(1_764_000_000_000),
+                lasts_ms: 30 * 60 * 1000,
+                asked: Some(AskedIn {
+                    thread: rho_agent_types::MessageId(rho_agent_types::ChatSeq(7)),
+                    settles: Some(rho_agent_types::MessageVersion {
+                        message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(9)),
+                        version: rho_agent_types::ChatSeq(11),
+                    }),
+                }),
             }
             .into(),
             RevokeMainPushes {

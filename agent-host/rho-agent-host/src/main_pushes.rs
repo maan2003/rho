@@ -132,6 +132,16 @@ impl MainPushes {
         self.changed.send_replace(());
     }
 
+    /// The agent a refusal of `workset` on `repo` left waiting at `now`,
+    /// if one does.
+    pub(crate) fn refused(&self, workset: WorksetId, repo: &Repo, now: UnixMs) -> Option<AgentId> {
+        self.reached()
+            .remove(&(workset, repo.clone()))
+            .flatten()
+            .filter(|refusal| refusal.stands(now))
+            .map(|refusal| refusal.agent)
+    }
+
     /// Grants `workset` main pushes on `repo` until `until`, in place of
     /// any lease it had there. Ended leases go from the database. Answers
     /// with the refusal the grant answers, if one stood at `now`: its agent

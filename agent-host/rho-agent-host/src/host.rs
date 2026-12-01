@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use rho_agent::store::{MailRead as _, StoreRead as _};
+use rho_agent::store::StoreRead as _;
 use rho_agent_hosts::protocol::{
-    AllowMainPushes, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost, GccpList,
-    GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove, IrohDevice,
-    IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, NameDevice, Open, PlatformSecretsSet,
-    PlatformStatus, Request, RevokeMainPushes, Snapshot,
+    AllowMainPushes, AskedIn, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost,
+    GccpList, GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove,
+    IrohDevice, IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, NameDevice, Open,
+    PlatformSecretsSet, PlatformStatus, Repo, Request, RevokeMainPushes, Snapshot,
 };
 use rho_agent_types::UnixMs;
 use rho_rpc::ClientOrigin;
@@ -81,8 +81,11 @@ where
 /// network, or one the user paired for good. An agent's tools reach the
 /// host over this machine's IPC socket with a key it trusts for that
 /// connection alone, and an agent must never mint or extend its own lease
-/// (`specs/SPEC-main-push-leases.md`). The workset hears of the grant in
-/// its thread: the agent the grant answers, if one waits.
+/// (`specs/SPEC-main-push-leases.md`). The lease lasts as long as the user
+/// said from now on the host's clock. The workset hears of the grant in the
+/// thread it was asked in, which it settles as a reply does, else in the
+/// thread of the agent the grant answers, if one waits. Where it is said is
+/// settled first: a grant its thread cannot take is refused, not made.
 async fn allow_main_pushes(
     services: &Services,
     iroh_auth: &rho_iroh_auth::IrohAuth,
@@ -91,7 +94,8 @@ async fn allow_main_pushes(
     AllowMainPushes {
         workset,
         repo,
-        until,
+        lasts_ms,
+        asked,
     }: AllowMainPushes,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -99,36 +103,95 @@ async fn allow_main_pushes(
         "{UNPAIRED_WINDOW}"
     );
     let now = UnixMs::now();
-    let answered = services
+    let note = grant_note(services, workset, &repo, asked, now)?;
+    let until = UnixMs(now.0.saturating_add(lasts_ms));
+    services
         .main_pushes
         .allow(workset, repo.clone(), until, now)
         .await;
-    let read = services.db.read();
-    let told = answered.map(|refusal| refusal.agent).into_iter().chain(
-        read.workset(workset)
-            .map(|head| head.agents)
-            .unwrap_or_default(),
-    );
-    let Some(thread) = told.filter_map(|agent| read.first_thread(agent)).next() else {
+    let Some((thread, settles)) = note else {
         // No agent of the workset is in a thread: no one to tell.
         return Ok(());
     };
-    drop(read);
     let text = format!(
         "ship-it: main pushes allowed on {repo} for {}",
-        lasting(UnixMs(until.0.saturating_sub(now.0)))
+        lasting(UnixMs(lasts_ms))
     );
     services
         .pool
         .post_user(
             uuid::Uuid::new_v4().as_u64_pair().0,
             thread,
-            None,
+            settles,
             Vec::new(),
             vec![rho_agent_types::ContentPart::Text { text }],
         )
-        .await?;
+        .await
+        .with_context(|| {
+            format!(
+                "main pushes on {repo} are allowed, but #{} did not hear it",
+                thread.0.0
+            )
+        })?;
     Ok(())
+}
+
+/// Where a grant to `workset` on `repo` is said, and the card it settles
+/// ([`note_thread`]).
+fn grant_note(
+    services: &Services,
+    workset: rho_agent_types::WorksetId,
+    repo: &Repo,
+    asked: Option<AskedIn>,
+    now: UnixMs,
+) -> anyhow::Result<Option<Note>> {
+    let agents = services
+        .db
+        .read()
+        .workset(workset)
+        .map(|head| head.agents)
+        .unwrap_or_default();
+    note_thread(
+        asked,
+        services.main_pushes.refused(workset, repo, now),
+        &agents,
+        |thread| services.pool.readers(thread),
+        |agent| services.pool.thread_of_agent(agent),
+    )
+}
+
+/// A grant's note: the thread it is said in, and the card it settles.
+type Note = (
+    rho_agent_types::MessageId,
+    Option<rho_agent_types::MessageVersion>,
+);
+
+/// Where a grant to a workset with `agents` is said: the thread it was
+/// `asked` in, which must be one of them reads, else the thread of the
+/// agent a refusal left `waiting`, else of the first of `agents` whose
+/// thread one of them reads; none when none is in a thread.
+fn note_thread(
+    asked: Option<AskedIn>,
+    waiting: Option<rho_agent_types::AgentId>,
+    agents: &[rho_agent_types::AgentId],
+    readers: impl Fn(rho_agent_types::MessageId) -> Vec<rho_agent_types::AgentId>,
+    thread_of: impl Fn(rho_agent_types::AgentId) -> Option<rho_agent_types::MessageId>,
+) -> anyhow::Result<Option<Note>> {
+    let reads = |thread| readers(thread).iter().any(|agent| agents.contains(agent));
+    if let Some(AskedIn { thread, settles }) = asked {
+        anyhow::ensure!(
+            reads(thread),
+            "no agent of that workset reads #{} now",
+            thread.0.0
+        );
+        return Ok(Some((thread, settles)));
+    }
+    Ok(waiting
+        .into_iter()
+        .chain(agents.iter().copied())
+        .filter_map(thread_of)
+        .find(|thread| reads(*thread))
+        .map(|thread| (thread, None)))
 }
 
 /// Why a grant from a client this host does not take one from fails, and
@@ -535,6 +598,62 @@ mod main_push_tests {
         auth.trust_in_memory(tool).await;
         assert!(!may_grant(&auth, tool, ClientOrigin::ThisMachine).await);
         assert!(may_grant(&auth, tool, ClientOrigin::Network).await);
+    }
+
+    /// A grant is said where it was asked, settling the card seen there,
+    /// when the workset's agents read that thread, and is refused when
+    /// they do not; asked from elsewhere, it is said where the refused
+    /// agent works now, not where it began.
+    #[test]
+    fn a_grant_is_said_in_the_thread_it_was_asked_in() {
+        use rho_agent_hosts::protocol::AskedIn;
+        use rho_agent_types::{AgentId, AgentIdDomain, ChatSeq, MessageId, MessageVersion};
+
+        use super::note_thread;
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(7)).unwrap();
+        let thread = |n| MessageId(ChatSeq(n));
+        let (lead, refused, stranger) = (agent(1), agent(2), agent(3));
+        // The lead reads 10, the refused agent 20 now (it began in 10), and
+        // a stranger 30.
+        let readers = |at: MessageId| match at.0.0 {
+            10 => vec![lead, refused],
+            20 => vec![refused],
+            30 => vec![stranger],
+            _ => Vec::new(),
+        };
+        let thread_of = |of: AgentId| match of {
+            _ if of == lead => Some(thread(10)),
+            _ if of == refused => Some(thread(20)),
+            _ => Some(thread(30)),
+        };
+        let agents = [lead, refused];
+        let settles = Some(MessageVersion {
+            message: thread(25),
+            version: ChatSeq(26),
+        });
+        let asked = |at| {
+            Some(AskedIn {
+                thread: thread(at),
+                settles,
+            })
+        };
+        assert_eq!(
+            note_thread(asked(20), Some(refused), &agents, readers, thread_of).unwrap(),
+            Some((thread(20), settles))
+        );
+        assert!(note_thread(asked(30), Some(refused), &agents, readers, thread_of).is_err());
+        assert_eq!(
+            note_thread(None, Some(refused), &agents, readers, thread_of).unwrap(),
+            Some((thread(20), None))
+        );
+        assert_eq!(
+            note_thread(None, None, &agents, readers, thread_of).unwrap(),
+            Some((thread(10), None))
+        );
+        assert_eq!(
+            note_thread(None, None, &[], readers, thread_of).unwrap(),
+            None
+        );
     }
 
     /// The grant's word in the thread says the length the user picked,

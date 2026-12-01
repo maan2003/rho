@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 use jiff::{SignedDuration, Timestamp};
-use rho_agent_hosts::protocol::{AllowMainPushes, RevokeMainPushes};
+use rho_agent_hosts::protocol::{AllowMainPushes, AskedIn, RevokeMainPushes};
 use rho_agent_types::UnixMs;
 use rho_chat::ThreadId;
 use rho_chat::main_pushes::{Among, Choice, Target as Lease, choose};
@@ -205,8 +205,10 @@ fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
     }
 }
 
-/// Hands the lease to the target's host, which holds it until `lasts`
-/// from now on this window's clock.
+/// Hands the lease to the target's host, which holds it for `lasts` from
+/// when it grants it, on its own clock. The grant is said in the thread in
+/// view when that thread meets the target's agents, and settles its card
+/// through what the user saw there, as a reply does.
 fn grant(frame: Frame, model: Model, target: Lease, said: String, lasts: SignedDuration) {
     let Some(link) = frame.link(target.host) else {
         return frame.echo(format!(
@@ -214,17 +216,35 @@ fn grant(frame: Frame, model: Model, target: Lease, said: String, lasts: SignedD
             ALLOW_MAIN_PUSHES.name
         ));
     };
-    let until = UnixMs(UnixMs::now().0.saturating_add(lasts.as_millis() as u64));
     let call = link.call(AllowMainPushes {
         workset: target.workset,
         repo: target.repo.clone(),
-        until,
+        lasts_ms: lasts.as_millis().max(0) as u64,
+        asked: asked_in(frame, &target),
     });
     let name = named(frame, model, &target);
     answered(frame, call, move |answer| match answer {
         Ok(()) => frame.echo(format!("allowed main pushes on {name} · {said}")),
         Err(error) => frame.echo(format!("{}: {error:#}", ALLOW_MAIN_PUSHES.name)),
     });
+}
+
+/// The thread in view, when the grant is for one of its workset's
+/// repositories, with the card there as far as its column showed it.
+fn asked_in(frame: Frame, target: &Lease) -> Option<AskedIn> {
+    let thread = frame
+        .here()
+        .and_then(|here| ThreadId::from_address(&here))
+        .filter(|thread| target.threads.contains(thread))?;
+    let settles = frame.seen_through(&thread.address()).and_then(|seen| {
+        let mail = crate::mailbox(frame)?;
+        let mail = mail.peek();
+        rho_chat::cards::answered(mail.chat(thread.host)?, thread.message, seen)
+    });
+    Some(AskedIn {
+        thread: thread.message,
+        settles,
+    })
 }
 
 fn revoke(frame: Frame, model: Model, via: Via) {
