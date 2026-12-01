@@ -11,6 +11,8 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The derives senax-encoder makes name it.
+bytes.workspace = true
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   # An image hanging into the next column of a message's strip pushes that
   # column's lines aside as a float would.
@@ -21,6 +23,8 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 futures.workspace = true
 jiff.workspace = true
+# Where the reader left each thread, kept across a restart.
+redb.workspace = true
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }
@@ -35,6 +39,7 @@ rho-ledger = { workspace = true, features = ["client"] }
 rho-local.workspace = true
 rho-places.workspace = true
 rho-tokens.workspace = true
+senax-encoder.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 uuid.workspace = true

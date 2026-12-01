@@ -11,8 +11,10 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+# The derives senax-encoder makes name it.
 blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
 blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
+bytes.workspace = true
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
@@ -23,6 +25,9 @@ peniko = "0.6"
 rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
 rho-gui-motion.workspace = true
+# Where the reader was left, kept across a restart by the screens that
+# keep it (`Left`).
+senax-encoder.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]

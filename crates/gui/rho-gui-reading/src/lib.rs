@@ -129,7 +129,7 @@ pub trait Listed {
 
 /// Where the reader's focus is: which item, and whether the user stepped
 /// into it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, senax_encoder::Encode, senax_encoder::Decode)]
 pub enum Focus {
     /// Above every region, where a thread has its draft.
     #[default]
@@ -626,7 +626,7 @@ fn inside_key(
 
 /// A letter as kept between keys: by its region's key, so it stays put
 /// as the page is drawn again.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, senax_encoder::Encode, senax_encoder::Decode)]
 struct Spot {
     region: String,
     /// Which of the region's roots.
@@ -634,7 +634,7 @@ struct Spot {
     offset: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, senax_encoder::Encode, senax_encoder::Decode)]
 struct Kept {
     anchor: Spot,
     head: Spot,
@@ -643,8 +643,9 @@ struct Kept {
 /// Where the reader was left ([`Reader::left`]): the focus and the
 /// selection, by the keys of their regions, and how far the regions were
 /// scrolled, by the region then at the top of the window where there was
-/// one.
-#[derive(Clone, Debug, PartialEq)]
+/// one. It is kept by region keys alone, so a screen may keep it across
+/// a restart and put it back once the same regions are listed.
+#[derive(Clone, Debug, PartialEq, senax_encoder::Encode, senax_encoder::Decode)]
 pub struct Left {
     focus: Focus,
     selection: Option<Kept>,
@@ -3633,5 +3634,29 @@ mod tests {
             quoted_lines("first line\n\nlast *line*\n"),
             ("> first line\n> \n> last *line*\n".to_owned(), 3)
         );
+    }
+
+    /// Where the reader was left reads back as it was written, to the
+    /// fraction of a pixel, so a screen kept across a restart is back
+    /// where it was.
+    #[test]
+    fn where_the_reader_was_left_reads_back_as_written() {
+        let spot = |offset| super::Spot {
+            region: "m7".into(),
+            root: 1,
+            offset,
+        };
+        let left = super::Left {
+            focus: Focus::In("m7".into()),
+            selection: Some(super::Kept {
+                anchor: spot(3),
+                head: spot(11),
+            }),
+            scrolled: 1234.5625,
+            held: Some(("m6".into(), -17.25)),
+        };
+        let bytes = senax_encoder::encode(&left).unwrap();
+        let back: super::Left = senax_encoder::decode(&mut &bytes[..]).unwrap();
+        assert_eq!(back, left);
     }
 }

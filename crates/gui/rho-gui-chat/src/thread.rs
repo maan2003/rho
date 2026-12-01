@@ -53,13 +53,14 @@
 //! first.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
 use jiff::Zoned;
+use lefts::Lefts;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
@@ -94,6 +95,7 @@ use crate::{deliver, local, use_mailbox};
 
 pub(crate) mod commands;
 pub(crate) mod flashes;
+pub(crate) mod lefts;
 mod listing;
 
 use commands::{
@@ -103,21 +105,13 @@ use commands::{
 /// What `space u` names the deletion of a `🔒` entry as it takes it back.
 const DELETE_ENTRY: &str = "delete entry";
 
+/// How long the reader rests in a thread before where it is is kept
+/// across a restart ([`lefts`]).
+const SETTLE: Duration = Duration::from_secs(1);
+
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
 const SLOW_SEND: Duration = Duration::from_secs(2);
-
-/// Where the reader left each thread whose screen went, with how far the
-/// thread read when the user last had it in view (`chat.Thread.open`).
-/// The window's, not kept across a restart.
-#[derive(Clone, Copy)]
-pub(crate) struct Lefts(CopyValue<HashMap<ThreadKey, (u64, Left)>>);
-
-impl Default for Lefts {
-    fn default() -> Self {
-        Self(CopyValue::new(HashMap::new()))
-    }
-}
 
 /// The host threads an unsent thread became while the user was writing in
 /// it: each opens writing, its draft what was written after the send, so
@@ -737,6 +731,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // opens at the draft; otherwise as the reader left it, even when its
     // screen went in between.
     let lefts = use_hook(move || frame.published::<Lefts>());
+    // How often the reader scrolled, for where it is to be kept as it
+    // settles.
+    let mut scrolls = use_signal(|| 0_u64);
     let mut viewed = use_signal(|| None::<Viewed>);
     // Hidden, the page is not laid out and loses its scroll: where the
     // reader was as it hid, to be back there.
@@ -749,7 +746,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let before = *viewed.peek();
         if !shown {
             if let Some(before) = before.filter(|before| before.shown) {
-                hid.set(Some(reader.left()));
+                let left = reader.left();
+                if let Some(lefts) = lefts {
+                    lefts.keep(frame, which, before.through, left.clone());
+                }
+                hid.set(Some(left));
                 viewed.set(Some(Viewed {
                     shown: false,
                     ..before
@@ -765,7 +766,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if here.at.peek().is_some() {
             return;
         }
-        let left = || lefts.and_then(|lefts| lefts.0.peek().get(&which).cloned());
+        let left = || lefts.and_then(|lefts| lefts.get(which));
         // A thread with messages opens on its newest, message 1, so `f`,
         // `h`, `l`, `y`, `>` and `enter` act on the first key; one with
         // none opens on its draft.
@@ -797,12 +798,38 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             reader.hold();
         }
     });
+    // In view, where the reader is is kept as it settles, a moment after
+    // its focus or scroll last moved, so a restart finds it there too.
+    use_effect(move || {
+        let (_, scrolled) = (reader.focus(), scrolls());
+        let Some(lefts) = lefts else {
+            return;
+        };
+        let settle = frame
+            .runtime()
+            .spawn(async { tokio::time::sleep(SETTLE).await });
+        spawn(async move {
+            let _ = settle.await;
+            // Scrolled since, the later scroll keeps it.
+            if *scrolls.peek() != scrolled {
+                return;
+            }
+            if let Some(viewed) = viewed.peek().filter(|viewed| viewed.shown) {
+                lefts.keep(frame, which, viewed.through, reader.left());
+            }
+        });
+    });
     use_drop(move || {
-        if let (Some(mut lefts), Some(viewed)) = (lefts, *viewed.peek()) {
-            lefts
-                .0
-                .write()
-                .insert(which, (viewed.through, reader.left()));
+        let (Some(lefts), Some(viewed)) = (lefts, *viewed.peek()) else {
+            return;
+        };
+        // Hidden, the page lost its scroll: where it was as it hid.
+        let left = match viewed.shown {
+            true => Some(reader.left()),
+            false => hid.peek().clone(),
+        };
+        if let Some(left) = left {
+            lefts.keep(frame, which, viewed.through, left);
         }
     });
     // What a label picks in the thread's page (`f`, `chat.Thread` keys):
@@ -1370,6 +1397,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     onscroll: move |event: ScrollEvent| {
                         window.scrolled(event.scroll_top());
                         reader.scrolled(event.scroll_top());
+                        *scrolls.write() += 1;
                     },
                     onresize: move |event: Event<ResizeData>| {
                         if let Ok(size) = event.get_content_box_size() {
