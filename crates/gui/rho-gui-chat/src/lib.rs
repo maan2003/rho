@@ -1530,6 +1530,44 @@ mod tests {
         );
     }
 
+    /// A `🔒` fork's about line quotes the entry it was forked from, and
+    /// says so once that entry is deleted, rather than calling it a
+    /// message.
+    #[test]
+    fn a_local_fork_is_about_the_entry_it_came_from() {
+        let (_dir, mailbox) = mailbox(Vec::new());
+        let entry = rho_local::EntryId(uuid::Uuid::new_v4());
+        let at = jiff::Timestamp::from_second(1_800_000_000)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC);
+        let said = |minutes: i64, fact| rho_dealer::facts::Entry {
+            device: rho_dealer::facts::Device([1; 16]),
+            at: at
+                .checked_add(jiff::SignedDuration::from_mins(minutes))
+                .unwrap(),
+            fact,
+        };
+        let mut marks = Marks::default();
+        marks.apply([said(
+            0,
+            rho_dealer::facts::Fact::Wrote {
+                note: entry.0,
+                text: "pack the big bag".into(),
+                created: at.timestamp(),
+            },
+        )]);
+        let about = entry.address();
+        assert_eq!(
+            local::about(&mailbox, &marks, &about),
+            "about · pack the big bag"
+        );
+        marks.apply([said(1, rho_dealer::facts::Fact::Deleted { note: entry.0 })]);
+        assert_eq!(
+            local::about(&mailbox, &marks, &about),
+            "about · an entry not here"
+        );
+    }
+
     /// A retry starts the thread again on its own host: `:host` naming
     /// that host, in any case, retries; naming another attached host, or
     /// a workspace only another has, refuses, never dropped and never sent

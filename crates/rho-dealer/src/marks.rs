@@ -33,6 +33,8 @@ pub struct NodeMarks {
     pub deleted: bool,
     /// What a note is about.
     pub about: Option<Address>,
+    /// The entry a `🔒` local thread was forked from.
+    pub forked: Option<Address>,
     /// What the user called the node, when they did.
     pub name: Option<String>,
     /// The tags the user put on the node.
@@ -55,6 +57,7 @@ static EMPTY: NodeMarks = NodeMarks {
     created: None,
     deleted: false,
     about: None,
+    forked: None,
     name: None,
     tags: Vec::new(),
     bookmark: None,
@@ -296,6 +299,7 @@ impl Marks {
                 Fact::Unbookmarked { .. } => marks.bookmark = None,
                 Fact::Named { name, .. } => marks.name = name.clone(),
                 Fact::Tagged { tags, .. } => marks.tags = tags.clone(),
+                Fact::Forked { from, .. } => marks.forked = Some(from.clone()),
                 Fact::Deadline { .. }
                 | Fact::Label { .. }
                 | Fact::Unlabel { .. }

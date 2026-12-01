@@ -96,9 +96,9 @@ pub struct LocalThread {
     /// Newest first, as a thread reads; never empty.
     pub entries: Vec<Entry>,
     pub tags: Vec<LabelName>,
-    /// What an old private reply was about: the message it was written
-    /// under, for the screen to quote quietly. `None` for every thread
-    /// begun as one.
+    /// What the thread is about, for the screen to quote quietly: the
+    /// message an old private reply was written under, or the entry a
+    /// fork was forked from ([`forked`]). `None` for every other thread.
     pub about: Option<Address>,
 }
 
@@ -162,7 +162,7 @@ pub fn thread(marks: &Marks, id: LocalThreadId) -> Option<LocalThread> {
         tags: (root.tags.iter())
             .filter_map(|tag| LabelName::kept(tag).ok())
             .collect(),
-        about: root.about.clone(),
+        about: root.about.clone().or_else(|| root.forked.clone()),
     })
 }
 
@@ -263,6 +263,16 @@ pub fn tag(thread: LocalThreadId, tags: impl IntoIterator<Item = LabelName>) -> 
     Write::Fact(Fact::Tagged {
         node: thread.address(),
         tags: tags.iter().map(|tag| tag.as_str().to_owned()).collect(),
+    })
+}
+
+/// What forking `fork` from `entry` says: the entry it is about, which
+/// its screen quotes quietly. Said as the fork opens, as its tags are;
+/// a fork never sent is no thread, and this says nothing of one.
+pub fn forked(fork: LocalThreadId, entry: EntryId) -> Write {
+    Write::Fact(Fact::Forked {
+        node: fork.address(),
+        from: entry.address(),
     })
 }
 

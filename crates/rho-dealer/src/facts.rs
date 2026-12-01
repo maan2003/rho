@@ -235,6 +235,14 @@ pub enum Fact {
         node: Address,
         tags: Vec<String>,
     },
+    /// The `🔒` local thread `node` was forked from the entry `from`
+    /// (`rho-local`): what its title row quietly says it is about. Not
+    /// [`Fact::About`], which makes a note about another an entry of its
+    /// thread. Later still than `Tagged`.
+    Forked {
+        node: Address,
+        from: Address,
+    },
 }
 
 /// How long the user had the card in view before they skipped it
@@ -274,6 +282,7 @@ impl Fact {
             | Self::Unbookmarked { node }
             | Self::Named { node, .. }
             | Self::Tagged { node, .. }
+            | Self::Forked { node, .. }
             | Self::Skip { node, .. }
             | Self::Remind { node, .. } => Some(node.clone()),
             Self::Wrote { note, .. } | Self::Deleted { note } => Some(Address::note(*note)),
@@ -594,6 +603,69 @@ mod tests {
             let said = entry(4, fact);
             assert_eq!(Entry::decode(&said.encode()), Some(said));
         }
+    }
+
+    /// A build from before forks reads a fork as an entry it cannot read,
+    /// which the ledger skips, and still reads the entries around it.
+    #[test]
+    fn a_build_before_forks_skips_a_fork_and_reads_the_rest() {
+        #[derive(Debug, PartialEq, Encode, Decode)]
+        struct Before {
+            device: Device,
+            at: Zoned,
+            fact: BeforeFact,
+        }
+        #[derive(Debug, PartialEq, Encode, Decode)]
+        enum BeforeFact {
+            Snooze,
+            Todo,
+            Deadline,
+            Settled,
+            Mute,
+            Unmute,
+            Label,
+            Unlabel,
+            Repository,
+            Labeled,
+            Named,
+            About,
+            Retract,
+            Piled,
+            Host,
+            Read,
+            Wrote,
+            Deleted,
+            Bookmarked,
+            Unbookmarked,
+            Skip,
+            Remind,
+            Tagged { node: Address, tags: Vec<String> },
+        }
+        let decode = |entry: &Entry| senax_encoder::decode::<Before>(&mut &entry.encode()[..]).ok();
+        let node = Address::new("note", "0123456789abcdef0123456789abcdef");
+        let tagged = entry(
+            1,
+            Fact::Tagged {
+                node: node.clone(),
+                tags: vec!["home".into()],
+            },
+        );
+        assert_eq!(
+            decode(&tagged).map(|before| before.fact),
+            Some(BeforeFact::Tagged {
+                node: node.clone(),
+                tags: vec!["home".into()],
+            })
+        );
+        let forked = entry(
+            2,
+            Fact::Forked {
+                node,
+                from: Address::new("note", "fedcba9876543210fedcba9876543210"),
+            },
+        );
+        assert_eq!(decode(&forked), None);
+        assert_eq!(Entry::decode(&forked.encode()), Some(forked));
     }
 
     fn skip(minute: i64, seen: u64, dwell: Dwell) -> Entry {

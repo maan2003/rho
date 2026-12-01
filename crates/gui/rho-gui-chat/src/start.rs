@@ -15,6 +15,7 @@ use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Frame, NEW_THREAD, Spelling};
+use rho_local::EntryId;
 use rho_tokens::{Catalog, Host, Why};
 
 use crate::key::ThreadKey;
@@ -329,13 +330,14 @@ pub(crate) fn fork_remote(
     frame.open(id.address());
 }
 
-/// `fork thread` from a `🔒` thread: another `🔒` thread, with its tags,
-/// its Draft quoting the entry under the point.
+/// `fork thread` from a `🔒` thread: another `🔒` thread, with its tags;
+/// from the entry under the point, `from`, its Draft quotes it and the
+/// fork is about it (`about · …`).
 pub(crate) fn fork_local(
     frame: Frame,
     mut mailbox: Signal<Mailbox>,
     thread: LocalThreadId,
-    quoted: Option<String>,
+    from: Option<(EntryId, String)>,
 ) {
     let fork = LocalThreadId(uuid::Uuid::new_v4());
     let tags = {
@@ -343,10 +345,17 @@ pub(crate) fn fork_local(
         let marks = &attention.peek().marks;
         rho_local::thread(marks, thread).map_or_else(Vec::new, |thread| thread.tags)
     };
+    let mut writes = Vec::new();
     if !tags.is_empty() {
-        frame.say(vec![rho_local::tag(fork, tags)]);
+        writes.push(rho_local::tag(fork, tags));
     }
-    if let Some(quoted) = quoted {
+    if let Some((entry, _)) = &from {
+        writes.push(rho_local::forked(fork, *entry));
+    }
+    if !writes.is_empty() {
+        frame.say(writes);
+    }
+    if let Some((_, quoted)) = from {
         let mut text: String = quoted.lines().map(|line| format!("> {line}\n")).collect();
         text.push('\n');
         mailbox.write().set_local_draft(

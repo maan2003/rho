@@ -33,7 +33,8 @@ pub(crate) fn name(thread: Option<&LocalThread>) -> &str {
 
 /// A thread's entries as its screen reads them, oldest first, each the
 /// user's, keyed by its own note's address. The oldest of an old private
-/// reply says quietly what it was about, `about`, above its words.
+/// reply or a fork says quietly what it is about, `about`, above its
+/// words.
 pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> Messages {
     let Some(thread) = thread else {
         return Messages::default();
@@ -65,19 +66,27 @@ pub(crate) fn messages(thread: Option<&LocalThread>, about: Option<String>) -> M
     Messages::new(vec![shown])
 }
 
-/// What an old private reply's thread was about, as the quiet line above
-/// its oldest entry says it: `about · ` the first words of the message it
-/// was written under, which the mail holds while that message's host is
-/// attached.
-pub(crate) fn about(mailbox: &Mailbox, about: &rho_dealer::Address) -> String {
-    let words = ThreadId::from_address(about).and_then(|id| {
-        let mail = mailbox.chat(id.host)?.message(id.message)?;
-        let text = rho_agent_types::content_text(&mail.content);
-        Some(rho_local::excerpt(text.split_whitespace()))
-    });
-    match words {
-        Some(words) => format!("about · {words}"),
-        None => "about · a message not here".to_owned(),
+/// What a thread is about, as the quiet line above its oldest entry says
+/// it: `about · ` the first words of the entry a fork was forked from,
+/// while it has words, or of the message an old private reply was written
+/// under, which the mail holds while that message's host is attached.
+pub(crate) fn about(mailbox: &Mailbox, marks: &Marks, about: &rho_dealer::Address) -> String {
+    let (text, gone) = match EntryId::from_address(about) {
+        Some(_) => (
+            marks.note(about).and_then(|entry| entry.body.clone()),
+            "about · an entry not here",
+        ),
+        None => (
+            ThreadId::from_address(about).and_then(|id| {
+                let mail = mailbox.chat(id.host)?.message(id.message)?;
+                Some(rho_agent_types::content_text(&mail.content))
+            }),
+            "about · a message not here",
+        ),
+    };
+    match text {
+        Some(text) => format!("about · {}", rho_local::excerpt(text.split_whitespace())),
+        None => gone.to_owned(),
     }
 }
 

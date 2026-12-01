@@ -270,10 +270,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             ThreadKey::Unsent(unsent) => return mailbox.read().unsent(unsent).map(unsent_opened),
             ThreadKey::Local(thread) => {
                 let attention = frame.attention();
-                let thread = rho_local::thread(&attention.read().marks, thread);
+                let attention = attention.read();
+                let thread = rho_local::thread(&attention.marks, thread);
                 let about = (thread.as_ref())
                     .and_then(|thread| thread.about.as_ref())
-                    .map(|about| local::about(&mailbox.read(), about));
+                    .map(|about| local::about(&mailbox.read(), &attention.marks, about));
                 return Some((
                     local::name(thread.as_ref()).to_owned(),
                     local::messages(thread.as_ref(), about),
@@ -1220,10 +1221,10 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         }));
                     }
                     ThreadKey::Local(thread) => {
-                        let quoted = on_entry().map(|(_, text)| text);
+                        let from = on_entry();
                         commands.push(
                             Command::new(&FORK_THREAD, move |frame, _, _| {
-                                start::fork_local(frame, mailbox, thread, quoted.clone())
+                                start::fork_local(frame, mailbox, thread, from.clone())
                             })
                             .here(),
                         );

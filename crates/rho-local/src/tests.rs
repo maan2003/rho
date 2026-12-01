@@ -554,6 +554,26 @@ fn an_old_private_reply_is_its_own_thread_about_its_message() {
     );
 }
 
+/// A thread forked from an entry, even its thread's first, is a thread of
+/// its own about that entry, and no entry of the thread it came from.
+#[test]
+fn a_fork_is_its_own_thread_about_the_entry_it_came_from() {
+    let mut world = World::default();
+    let from = world.note("pack for the trip");
+    let later = world.entry(from, "and the charger");
+    for entry in [EntryId(from.0), later] {
+        let fork = LocalThreadId(uuid::Uuid::new_v4());
+        world.say(fact(forked(fork, entry)));
+        world.write(fork.0, "> pack\n\nthe big bag");
+        let read = thread(&world.marks, fork).expect("the fork is a thread");
+        assert_eq!(read.about, Some(entry.address()));
+        assert_eq!(world.texts(fork), ["> pack\n\nthe big bag"]);
+    }
+    assert_eq!(world.texts(from), ["and the charger", "pack for the trip"]);
+    assert_eq!(thread(&world.marks, from).unwrap().about, None);
+    assert_eq!(threads(&world.marks).len(), 3);
+}
+
 /// A snooze on an old note, a local thread now, is no card until it is
 /// due; then it is one plain waiting card with the reminder's head start,
 /// live for the hour after so it chimes and deals first, and done takes
