@@ -750,6 +750,26 @@ impl Mailbox {
         self.chat(endpoint).is_some_and(|chat| chat.head >= head)
     }
 
+    /// The attached hosts the copy holds nothing of yet, as on a first
+    /// start, whose logs have not caught up since ([`Self::caught_up`]):
+    /// what waits on them is not known until they answer.
+    pub fn unknown_hosts(&self) -> Vec<HostId> {
+        self.hosts
+            .iter()
+            .filter(|(_, slot)| {
+                let held = slot
+                    .endpoint
+                    .and_then(|endpoint| self.logs.get(&endpoint))
+                    .is_some_and(|chat| chat.head > ChatSeq::ZERO);
+                !held
+                    && !slot
+                        .endpoint
+                        .is_some_and(|endpoint| self.caught_up(endpoint))
+            })
+            .map(|(host, _)| *host)
+            .collect()
+    }
+
     /// Which label names two held hosts share, as their logs say now.
     pub fn label_names(&self) -> Rc<LabelNames> {
         let mut read = self.names.borrow_mut();
@@ -1657,6 +1677,49 @@ mod tests {
             records: vec![posted(2, None, Address::User, "two")],
         });
         assert!(mailbox.caught_up(ENDPOINT));
+    }
+
+    /// A host the copy holds nothing of is unknown until its log catches
+    /// up, even one that says it holds nothing; one the copy holds is
+    /// known from the copy before it answers.
+    #[test]
+    fn a_host_the_copy_holds_nothing_of_is_unknown_until_it_catches_up() {
+        const OTHER: HostId = HostId(2);
+        let other = EndpointId([8; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HOST, "lab", Some(ENDPOINT), &Link::detached());
+        mailbox.streams(OTHER, "reef", None, &Link::detached());
+        let unknown = |mailbox: &Mailbox| {
+            let mut unknown = mailbox.unknown_hosts();
+            unknown.sort_by_key(|host| host.0);
+            unknown
+        };
+        assert_eq!(unknown(&mailbox), [HOST, OTHER], "nothing heard of either");
+
+        mailbox.heard(MailEvent::Hello {
+            host: HOST,
+            endpoint: ENDPOINT,
+            head: ChatSeq(1),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert_eq!(unknown(&mailbox), [HOST, OTHER], "its log is not in");
+        mailbox.heard(MailEvent::Records {
+            host: HOST,
+            records: vec![posted(1, None, Address::User, "one")],
+        });
+        assert_eq!(unknown(&mailbox), [OTHER]);
+
+        mailbox.heard(MailEvent::Hello {
+            host: OTHER,
+            endpoint: other,
+            head: ChatSeq::ZERO,
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        assert_eq!(unknown(&mailbox), [], "an empty log, said so");
     }
 
     /// A host whose address says whose log it carries is called by the

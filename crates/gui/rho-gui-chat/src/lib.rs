@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
+use rho_agent_hosts::hosts::Reach;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{ChatSeq, EndpointId, LabelName, MessageId, Revision, ThreadWork};
 use rho_chat::cards::ModelCause;
@@ -465,6 +466,21 @@ impl System for Chat {
         let mailbox = self.mailbox.read();
         if !mailbox.is_read() {
             return None;
+        }
+        // On a first start the copy is empty: until each host answers, or
+        // is away, `0 wait` would be false.
+        let unknown = mailbox.unknown_hosts();
+        if !unknown.is_empty() {
+            let hosts = self.frame.hosts();
+            let answering = |host: &HostId| {
+                hosts.iter().any(|view| {
+                    view.id == *host
+                        && matches!(Reach::of(&view.status), Reach::Online | Reach::Connecting)
+                })
+            };
+            if unknown.iter().any(answering) {
+                return None;
+            }
         }
         let mut claims = mailbox.claims(marks);
         claims.extend(self.locals.claims(marks));
