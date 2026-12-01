@@ -532,6 +532,17 @@ impl Desk {
             .is_some_and(|snooze| snooze.until > Timestamp::now())
     }
 
+    /// Whether a snooze of what waited holds `address` back now, not a
+    /// reminder of a quiet thread: snoozed again, it is held still.
+    fn held(&self, address: &Address) -> bool {
+        let attention = self.frame.attention();
+        let attention = attention.peek();
+        let facts = attention.marks.get(address).facts();
+        let now = Timestamp::now();
+        let snoozed = facts.snooze().is_some_and(|snooze| snooze.until > now);
+        snoozed && facts.reminder().is_none()
+    }
+
     fn muted(&self, address: &Address) -> bool {
         self.frame
             .attention()
@@ -683,6 +694,9 @@ impl Desk {
     fn verdict(self, address: &Address, verdict: Verdict, verb: String) {
         let waited = self.waiting(address);
         let called = self.called(address);
+        // Done reads only what the column showed: a message below a stuck
+        // draft (`↑ new`) still waits, and the echo says so.
+        let unseen = matches!(verdict, Verdict::Done) && self.frame.unseen(address);
         let seen = self.read_through(address, waited.unwrap_or(Seen::Whole));
         let fact = Attention::fact(address, &verdict, seen);
         let takeback = self.frame.say(vec![Write::Fact(fact)]);
@@ -691,7 +705,10 @@ impl Desk {
             .write()
             .said
             .push(Said::facts(verb.clone(), address.clone(), takeback));
-        let said = format!("{verb}: {called}");
+        let said = match unseen {
+            true => format!("{verb}: {called} · a newer message still waits"),
+            false => format!("{verb}: {called}"),
+        };
         if matches!(verdict, Verdict::Unmute) || waited.is_none() {
             return self.frame.echo(said);
         }
@@ -815,11 +832,12 @@ impl Desk {
                     return self.frame.echo("nothing to remind");
                 }
                 let at = until.resolve(&now).to_zoned(now.time_zone().clone());
-                // What waits, or a notice, is held back; a quiet thread is
-                // dealt when the snooze ends.
-                let (verdict, said) = match self.waiting(&thread) {
-                    Some(_) => (Verdict::Snooze(until), snooze_said(&at, &now)),
-                    None => (Verdict::Remind(until), reminder_said(&at, &now)),
+                // What waits, or a notice, is held back, and so is what a
+                // snooze holds already; a quiet thread is dealt when the
+                // snooze ends.
+                let (verdict, said) = match self.waiting(&thread).is_some() || self.held(&thread) {
+                    true => (Verdict::Snooze(until), snooze_said(&at, &now)),
+                    false => (Verdict::Remind(until), reminder_said(&at, &now)),
                 };
                 self.verdict(&thread, verdict, said);
             }
@@ -1006,7 +1024,7 @@ mod tests {
             "skipped (20m): Flaky clock test"
         );
         assert_eq!(skipped_words("a", at(5), now), "skipped (5m): a");
-        assert_eq!(skipped_words("a", at(120), now), "skipped (2.0h): a");
+        assert_eq!(skipped_words("a", at(120), now), "skipped (2h): a");
         assert_eq!(skipped_words("a", None, now), "skipped: a");
     }
 

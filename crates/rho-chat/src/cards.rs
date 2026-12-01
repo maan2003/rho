@@ -1102,10 +1102,10 @@ mod tests {
             .iter()
             .find(|card| *card.address() == w.address(a))
             .unwrap();
-        assert_eq!(card.label(), "waits · 6.0d");
+        assert_eq!(card.label(), "waits · 6d");
         assert_eq!(unread_from(card), result);
         w.writes_to(a);
-        assert_eq!(w.hand(), "b · waits · 6.0d");
+        assert_eq!(w.hand(), "b · waits · 6d");
     }
 
     #[test]
@@ -1193,7 +1193,7 @@ mod tests {
         w.finishes(b);
         assert_eq!(
             w.hand(),
-            "a · waits · 1.0h\nb · waits · 30m",
+            "a · waits · 1h\nb · waits · 30m",
             "both threads deal from their first ping"
         );
     }
@@ -1658,7 +1658,7 @@ mod tests {
         // Before it is due, the user's words leave a reminder as it was.
         w.writes_to(c);
         w.pass(mins(90));
-        assert_eq!(w.hand(), "c · waits · 1.0h", "c is due, a not yet");
+        assert_eq!(w.hand(), "c · waits · 1h", "c is due, a not yet");
         w.pass(hours(1) + mins(5));
         assert_eq!(
             w.hand(),
@@ -1715,7 +1715,7 @@ mod tests {
         assert_eq!(live(&w), [true, false]);
         w.pass(mins(55));
         assert_eq!(live(&w), [false, false], "an hour after the user wrote");
-        assert_eq!(w.hand(), "b · waits · 3.0h\na · waits · 55m");
+        assert_eq!(w.hand(), "b · waits · 3h\na · waits · 55m");
 
         w.snooze(a, hours(4));
         w.pass(mins(30));

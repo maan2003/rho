@@ -599,7 +599,7 @@ const CORPUS: [(&str, &str, &[&str]); 26] = [
         "rho",
         "Card age words in the deal",
         &[
-            "The deal says `waits 59m` and then `waits 1.0h` a minute later.",
+            "The deal says `waits 59m` and then `waits 1h` a minute later.",
             "That is the card age step. Keep it.",
             "Kept, with a test for the boundary.",
         ],

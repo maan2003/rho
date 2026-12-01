@@ -402,7 +402,7 @@ fn a7_a_live_thread_deals_ahead_newest_first_for_the_hour() {
     w.pass(hours(1));
     assert_eq!(
         w.hand(),
-        "old · waits · 4.1h\nrecent · waits · 1.0h\nnewer · waits · 1.0h"
+        "old · waits · 4.1h\nrecent · waits · 1h\nnewer · waits · 1h"
     );
     assert!(w.deal().cards.iter().all(|card| !card.live));
 }
@@ -684,7 +684,7 @@ fn n4_a_reminder_deals_when_due_until_done() {
     assert_eq!(w.hand(), "call the dentist · waits · now");
     assert!(close(w.priority(&n).unwrap(), REMINDER_HEAD_START));
     w.pass(hours(1));
-    assert_eq!(w.hand(), "call the dentist · waits · 1.0h");
+    assert_eq!(w.hand(), "call the dentist · waits · 1h");
 
     w.snooze(&n, hours(3));
     w.pass(mins(179));
@@ -710,14 +710,11 @@ fn n5_a_reminder_come_due_is_live_for_the_hour() {
     w.snooze(&n, hours(2));
     w.pass(hours(2));
     let hand = w.deal();
-    assert_eq!(w.hand(), "call the dentist · waits · now\na · waits · 2.0h");
+    assert_eq!(w.hand(), "call the dentist · waits · now\na · waits · 2h");
     assert!(hand.cards[0].live);
     assert_eq!(hand.next_change, Some(w.at() + LIVE_WINDOW));
     w.pass(LIVE_WINDOW);
-    assert_eq!(
-        w.hand(),
-        "a · waits · 3.0h\ncall the dentist · waits · 1.0h"
-    );
+    assert_eq!(w.hand(), "a · waits · 3h\ncall the dentist · waits · 1h");
 }
 
 // Every history
@@ -889,7 +886,7 @@ fn x3_the_hand_says_when_it_next_changes() {
         "live for the hour after its snooze"
     );
     w.pass(hours(2));
-    assert_eq!(w.deal().cards[0].label(), "waits · 2.0h");
+    assert_eq!(w.deal().cards[0].label(), "waits · 2h");
     assert_eq!(w.deal().next_change, None);
     w.skip(&d, Dwell::Glanced);
     let skipped = w.now.timestamp();

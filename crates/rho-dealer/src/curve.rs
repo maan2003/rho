@@ -89,14 +89,20 @@ impl Curve {
 
 /// How long since `since`, in the words every screen says it in: minutes
 /// under an hour, then tenths of an hour, then tenths of a day, each the
-/// nearest. A card's words and an agent's on its thread both say this.
+/// nearest, a whole one without its tenth (`2h`, not `2.0h`). What rounds
+/// to the next unit's one is said in it: `1h`, not `60m`, and `1d`, not
+/// `24h`. A card's words and an agent's on its thread both say this.
 pub fn age(since: Timestamp, now: Timestamp) -> String {
     let (count, unit) = age_step(since, now);
+    let tenths = |unit: &str| match count % 10 {
+        0 => format!("{}{unit}", count / 10),
+        tenth => format!("{}.{tenth}{unit}", count / 10),
+    };
     match unit {
         AgeUnit::Minute if count == 0 => "now".to_owned(),
         AgeUnit::Minute => format!("{count}m"),
-        AgeUnit::TenthHour => format!("{}.{}h", count / 10, count % 10),
-        AgeUnit::TenthDay => format!("{}.{}d", count / 10, count % 10),
+        AgeUnit::TenthHour => tenths("h"),
+        AgeUnit::TenthDay => tenths("d"),
     }
 }
 
@@ -116,11 +122,12 @@ impl AgeUnit {
         }
     }
 
-    /// Where the next unit takes over.
+    /// Where the next unit takes over: where this one's nearest count
+    /// would come to the next one's one, `60m` or `24.0h`.
     fn until(self) -> i64 {
         match self {
-            Self::Minute => 3_600_000,
-            Self::TenthHour => 86_400_000,
+            Self::Minute => 3_570_000,
+            Self::TenthHour => 86_220_000,
             Self::TenthDay => i64::MAX,
         }
     }
@@ -202,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             waiting.label("needs reply · {age}", noon()),
-            "needs reply · 2.0d"
+            "needs reply · 2d"
         );
         let hour_ago = Curve::Waiting {
             head_start: AGENT_BLOCKED_HEAD_START,
@@ -224,11 +231,14 @@ mod tests {
             (59_999, "now", minute),
             (60_000, "1m", 90_000),
             (59 * minute + 29_999, "59m", 59 * minute + 30_000),
-            (59 * minute + 30_000, "60m", hour),
-            (hour, "1.0h", hour + 3 * minute),
+            (59 * minute + 30_000, "1h", hour + 3 * minute),
+            (hour, "1h", hour + 3 * minute),
             (hour + 3 * minute, "1.1h", hour + 9 * minute),
-            (day - 1, "24.0h", day),
-            (day, "1.0d", day + day / 20),
+            (2 * hour, "2h", 2 * hour + 3 * minute),
+            (23 * hour + 56 * minute, "23.9h", 23 * hour + 57 * minute),
+            (23 * hour + 57 * minute, "1d", day + day / 20),
+            (day, "1d", day + day / 20),
+            (day + day / 20, "1.1d", day + 3 * day / 20),
             (48 * day + 10 * hour, "48.4d", 48 * day + day * 45 / 100),
         ] {
             assert_eq!(age(since, at(elapsed)), words, "at {elapsed}ms");

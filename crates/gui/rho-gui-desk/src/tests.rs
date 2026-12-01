@@ -749,6 +749,49 @@ fn a_quiet_thread_takes_mute_and_snooze_but_not_done() {
     window.run(SNOOZE_THREAD.name, Some("1h"));
     assert!(window.facts("ask", |facts| facts.snooze().is_some()
         && facts.reminder().is_none()));
+
+    // Snoozed again, it no longer waits, and is held still, not reminded of.
+    window.until("the snooze", |hand| hand.cards.is_empty());
+    window.act(|frame| frame.open(stand_in("ask")));
+    window.run(SNOOZE_THREAD.name, Some("3h"));
+    let snooze = window.facts("ask", |facts| (facts.snooze(), facts.reminder()));
+    let left = snooze
+        .0
+        .map(|snooze| Timestamp::now().duration_until(snooze.until));
+    assert!(near(left, 180), "held three hours on: {left:?}");
+    assert_eq!(snooze.1, None, "no reminder");
+}
+
+/// `space d` on a column held below a stuck draft reads what it showed,
+/// and says a newer message (`↑ new`) still waits.
+#[test]
+fn done_below_a_stuck_draft_says_the_newer_message_still_waits() {
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 5, 10), waits("later", 1.0, 2, 10)]);
+    window.until("both cards", |hand| cards(hand) == ["ask", "later"]);
+    window.deal_next();
+    window.column_shows("ask", 5);
+    window.stick(true);
+    window.claim(vec![waits("ask", 3.0, 7, 10), waits("later", 1.0, 2, 10)]);
+    window.until("the new message", |hand| {
+        hand.cards.iter().any(|card| card.seen() == Seen::Topic(7))
+    });
+    window.done();
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("done: ask · a newer message still waits")
+    );
+    assert_eq!(window.read_through("ask"), Some(5));
+
+    window.stick(false);
+    window.act(|frame| frame.open(stand_in("later")));
+    window.column_shows("later", 2);
+    window.done();
+    let echoed = window.echoed().unwrap_or_default();
+    assert!(
+        echoed.starts_with("done: later") && !echoed.contains("newer"),
+        "nothing newer waits: {echoed}"
+    );
 }
 
 /// A message that came while the user was on a pane beside its thread is

@@ -22,7 +22,7 @@ pub struct DeskRow {
     /// The first label the card's thread carries, as the window shows it:
     /// `:rho`, or `:rho@lab` while two hosts have a `rho`.
     pub label: Option<String>,
-    /// `3.0h`, as the card's words say it.
+    /// `3h`, as the card's words say it.
     pub age: String,
     pub card: Address,
 }
@@ -69,8 +69,8 @@ pub struct WaitingOverflow {
     pub words: String,
 }
 
-/// How long `card` has waited at `now`, as its words end: `3.0h` of
-/// `waits · 3.0h`.
+/// How long `card` has waited at `now`, as its words end: `3h` of
+/// `waits · 3h`.
 fn age_of(card: &Card, now: Timestamp) -> String {
     card.label_at(now)
         .rsplit_once(" · ")
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_row_takes_each_cell_from_its_own_part_of_the_card() {
         let waits = card_as(4, CardKind::Waits, 180);
-        assert_eq!(waits.label(), "waits · 3.0h");
+        assert_eq!(waits.label(), "waits · 3h");
         let stop = card_at(5, CardKind::Stop("failed"), 12, &["tide@lab"]);
         let needs = card_at(6, CardKind::NeedsYou, 9, &[]);
         let rows = desk_rows(&hand([card(7), waits, stop, needs]), ranked_at(), |at| {
@@ -219,7 +219,7 @@ mod tests {
                 // Cached from a host that is away.
                 ("idea 7", Some("away"), Some(":rho"), "7m"),
                 // A wait is no exception.
-                ("idea 4", None, Some(":rho"), "3.0h"),
+                ("idea 4", None, Some(":rho"), "3h"),
                 ("idea 5", Some("failed"), Some(":tide@lab"), "12m"),
                 // What needs the user is said as such; a card with no
                 // label says none.

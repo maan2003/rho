@@ -615,7 +615,7 @@ fn a_due_reminder_deals_a_waiting_live_card_until_done() {
     );
     assert_eq!(
         hand(&world.marks, &minute(set + 180)),
-        ["🔒 Call the dentist · waits · 1.0h"],
+        ["🔒 Call the dentist · waits · 1h"],
         "live for the hour after it came due"
     );
 

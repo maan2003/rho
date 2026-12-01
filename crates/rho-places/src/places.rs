@@ -1759,7 +1759,7 @@ mod tests {
         say(&mut listing, HashMap::new(), &[again(120)]);
         assert_eq!(
             listing.rows[0].place.said.waits.as_ref().unwrap().label,
-            "asks · 3.0h"
+            "asks · 3h"
         );
         assert!(
             !Arc::ptr_eq(&named, &listing.scorable[0].named),
@@ -1776,9 +1776,9 @@ mod tests {
             false,
             Some("asks · 2h"),
         )]);
-        let rows = listing.rank("la 2.0h I clo lock");
+        let rows = listing.rank("la 2h I clo lock");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..12], vec![5..7]]);
+        assert_eq!(rows[0].marks, [vec![0..2, 10..15], vec![8..10], vec![5..7]]);
     }
 
     #[test]
@@ -2217,7 +2217,7 @@ mod tests {
         let details: Vec<&str> = (0..3)
             .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
-        assert_eq!(details, ["lab away", "Docs pass", "waits · 2.0h"]);
+        assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
     }
 
     #[test]
