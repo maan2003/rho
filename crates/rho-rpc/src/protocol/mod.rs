@@ -167,7 +167,7 @@ pub enum Protocol {
     /// The desktops in the host's worksets, and a live view of one
     /// (`rho-desktop-client`).
     Desktop,
-    /// The machine itself: Git transport and administration
+    /// The machine itself: main-push leases and administration
     /// (`rho-agent-hosts`).
     Host,
     /// An agent's terminals (`rho-terminal`).

@@ -1,59 +1,18 @@
-//! The machine itself, [`rho_rpc::protocol::Protocol::Host`]: Git transport and
-//! one-shot administration ([`rho_rpc::protocol::Call`]).
+//! The machine itself, [`rho_rpc::protocol::Protocol::Host`]: what it knows
+//! of main pushes, and one-shot administration ([`rho_rpc::protocol::Call`]).
 
 use senax_encoder::{Decode, Encode, Pack, Unpack};
 
 /// What a host stream is for.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub enum Open {
-    /// This GUI holds SSH credentials and carries Git transport for the
-    /// host's Git remote helpers. The host pushes [`GitProviderFrame`]s for
-    /// as long as the stream is open, starting with every request that
-    /// already waits.
-    GitProvider,
     /// One [`rho_rpc::protocol::Call`], answered with one
     /// [`rho_rpc::protocol::Answer`]; then the stream closes.
     Request(Request),
-    /// A Git remote helper's transport, paired with a GUI that provides
-    /// it. After [`rho_rpc::protocol::Opened::Ready`] the stream is raw Git
-    /// data.
-    GitTransport { request: GitTransportRequest },
-    /// A GUI's answer to [`GitProviderFrame::Requested`]: the user's word.
-    /// Answered with [`GitProvided`]; after `Ready` the stream is raw Git
-    /// data.
-    GitProvide {
-        request_id: u64,
-        provider_id: u64,
-        decision: GitDecision,
-    },
-}
-
-/// What the user said to a request. The first answer from any GUI is the
-/// answer: an approval makes that GUI the one that carries the transport,
-/// and a denial refuses the request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub enum GitDecision {
-    Approve,
-    Deny,
-}
-
-/// What a host pushes to a Git transport provider ([`Open::GitProvider`]).
-#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub enum GitProviderFrame {
-    /// A Git remote helper wants a transport, and waits for the user for as
-    /// long as it takes. Sent to every provider, and again to each that
-    /// registers while it waits; one answers with [`Open::GitProvide`].
-    Requested {
-        request_id: u64,
-        provider_id: u64,
-        request: GitTransportRequest,
-        /// When the helper asked, in milliseconds since the Unix epoch on
-        /// the host's clock.
-        requested_at_ms: u64,
-    },
-    /// The request no longer waits: answered, or its Git went away.
-    /// Deliberately carries no result or winner information.
-    Done { request_id: u64 },
+    /// What the host knows of main pushes (`product/agents.md`, `flow
+    /// Allow main pushes`): a [`MainPushes`] at once, and again each time
+    /// it changes, for as long as the stream is open.
+    MainPushes,
 }
 
 rho_rpc::calls! {
@@ -61,9 +20,12 @@ rho_rpc::calls! {
     pub enum Request {
         /// Answered with whether a GitHub PAT is available.
         GitTransportPolicy(GitTransportPolicy) -> bool;
-        /// An agent takes back every Git transport request of its own that
-        /// still waits for the user. Answered with how many it took back.
-        GitWithdraw(GitWithdraw) -> u32;
+        /// The user's `allow main pushes`. Refused on a connection from
+        /// this machine, where the agents' own tools connect.
+        AllowMainPushes(AllowMainPushes) -> ();
+        /// The user's `revoke main pushes`. Answered with whether a lease
+        /// was there to end.
+        RevokeMainPushes(RevokeMainPushes) -> bool;
         /// Answered with where the snapshot was stored.
         GuiTelemetryUpload(GuiTelemetryUpload) -> String, priority None;
         PlatformSecretsSet(PlatformSecretsSet) -> PlatformStatus;
@@ -100,23 +62,128 @@ impl rho_rpc::protocol::ProtocolOpen for Open {
     fn debug_reply(&self, frame: &[u8]) -> Option<String> {
         match self {
             Self::Request(request) => Some(request.debug_answer(frame)),
-            _ => None,
+            Self::MainPushes => None,
         }
     }
 }
 
-/// How the remote helper should reach `host`: PAT-backed GitHub HTTP or
-/// client-held SSH.
+/// Whether the host's Git remote helper can reach `host`: only GitHub,
+/// through Octo with the host's token.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub struct GitTransportPolicy {
     pub host: String,
 }
 
-/// Every request whose [`GitTransportRequest::agent`] is `agent`, taken
-/// back by that agent.
+/// What the host says when a protected-ref mutation finds no lease: a
+/// `main` or `master` push, a tag push, or a pull request merge.
+pub const MAIN_PUSH_REFUSED: &str = "main push needs allow main pushes";
+
+/// A GitHub repository, `owner/name`, as the host's Octo reaches it.
+/// GitHub names are case-insensitive, so it is kept in lowercase; a
+/// trailing `.git` is not part of it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Repo(String);
+
+impl Repo {
+    /// `owner/name`, or why the text is not one.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let text = text.strip_suffix(".git").unwrap_or(text);
+        let valid = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        };
+        match text.split_once('/') {
+            Some((owner, name)) if valid(owner) && valid(name) => {
+                Ok(Self(text.to_ascii_lowercase()))
+            }
+            _ => Err(format!("not a GitHub repository (owner/name): {text:?}")),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its name without its owner: `rho` of `acme/rho`.
+    pub fn name(&self) -> &str {
+        self.0.split_once('/').map_or(&self.0, |(_, name)| name)
+    }
+}
+
+impl std::fmt::Display for Repo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl senax_encoder::Encoder for Repo {
+    fn encode(&self, writer: &mut bytes::BytesMut) -> senax_encoder::Result<()> {
+        senax_encoder::Encoder::encode(&self.0, writer)
+    }
+
+    fn is_default(&self) -> bool {
+        false
+    }
+}
+
+impl senax_encoder::Decoder for Repo {
+    fn decode(reader: &mut impl bytes::Buf) -> senax_encoder::Result<Self> {
+        Self::parse(&<String as senax_encoder::Decoder>::decode(reader)?)
+            .map_err(senax_encoder::EncoderError::Decode)
+    }
+}
+
+impl senax_encoder::Packer for Repo {
+    fn pack(&self, writer: &mut bytes::BytesMut) -> senax_encoder::Result<()> {
+        senax_encoder::Packer::pack(&self.0, writer)
+    }
+}
+
+impl senax_encoder::Unpacker for Repo {
+    fn unpack(reader: &mut impl bytes::Buf) -> senax_encoder::Result<Self> {
+        Self::parse(&<String as senax_encoder::Unpacker>::unpack(reader)?)
+            .map_err(senax_encoder::EncoderError::Decode)
+    }
+}
+
+/// Lets the agents of `workset` push `main`, `master` and tags of `repo`,
+/// and merge its pull requests, until `until` (on the GUI's clock, in
+/// milliseconds since the Unix epoch). A later grant replaces an earlier
+/// one, shorter or longer.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct GitWithdraw {
-    pub agent: rho_agent_types::AgentId,
+pub struct AllowMainPushes {
+    pub workset: rho_agent_types::WorksetId,
+    pub repo: Repo,
+    pub until: rho_agent_types::UnixMs,
+}
+
+/// Ends the lease on `repo` for `workset` now.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct RevokeMainPushes {
+    pub workset: rho_agent_types::WorksetId,
+    pub repo: Repo,
+}
+
+/// What the host knows of main pushes: every repository a workset's git
+/// reached through Octo since the host started, or holds a lease on.
+#[derive(Clone, Debug, Default, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct MainPushes {
+    pub repos: Vec<WorksetRepo>,
+}
+
+/// One repository one workset's agents reach.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
+pub struct WorksetRepo {
+    pub workset: rho_agent_types::WorksetId,
+    pub repo: Repo,
+    /// Until when its lease lets it push `main`, while one does.
+    pub lease_until: Option<rho_agent_types::UnixMs>,
+    /// When the host last refused it a protected-ref mutation for want of
+    /// a lease, if it has since the host started and no lease came after.
+    pub refused_at: Option<rho_agent_types::UnixMs>,
 }
 
 /// A bounded, client-produced performance snapshot, kept under the
@@ -263,123 +330,9 @@ pub enum DebugReport {
 /// Maximum encoded GUI performance snapshot accepted by the agent host.
 pub const MAX_GUI_TELEMETRY_BYTES: usize = 8 * 1024 * 1024;
 
-/// The answer to [`Open::GitProvide`].
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub enum GitProvided {
-    /// This GUI carries the transport: raw Git data follows.
-    Ready,
-    /// The answer is taken: a denial, or a request that no longer waits.
-    /// Deliberately carries no result or winner.
-    Done,
-}
-
-/// The most commits a [`GitPush`] lists; [`GitPush::commit_count`] counts
-/// them all.
-pub const MAX_PUSH_COMMITS: usize = 50;
-/// The most diff text a [`GitPush`] carries, over all its [`GitDiff`]s.
-pub const MAX_PUSH_DIFF_BYTES: usize = 64 * 1024;
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct GitTransportRequest {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub repository: String,
-    pub intent: GitIntent,
-    /// The agent whose git asks, as the helper found it in
-    /// `$RHO_AGENT_ID`; `None` outside an agent's shell. Agents are not
-    /// sandboxed, so this names the asker for the user; it proves nothing.
-    pub agent: Option<rho_agent_types::AgentId>,
-}
-
-/// What the helper asks to do in the repository.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub enum GitIntent {
-    /// Read it. Which refs a fetch wants goes over the transport after
-    /// the answer, so the request cannot say.
-    Fetch,
-    Push(GitPush),
-}
-
-/// A push as the agent's repository plans it. Everything but `updates`
-/// is what that repository says, for the user to read; it proves nothing.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct GitPush {
-    /// Every ref it changes. A window carries the push only when Git's
-    /// receive-pack commands set exactly these refs to exactly these
-    /// objects.
-    pub updates: Vec<GitRefUpdate>,
-    /// The commits it carries that the remote lacks, as far as the agent's
-    /// repository knows, newest first: at most [`MAX_PUSH_COMMITS`].
-    pub commits: Vec<GitCommit>,
-    /// How many such commits there are in all.
-    pub commit_count: u64,
-    /// What each update that changes files changes, in order.
-    pub diffs: Vec<GitDiff>,
-    /// Whether `diffs` stop short: their text is cut at
-    /// [`MAX_PUSH_DIFF_BYTES`].
-    pub diff_cut: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct GitRefUpdate {
-    pub reference: String,
-    pub change: GitRefChange,
-}
-
-/// What a push does to one ref. `old` is the ref on the remote as the
-/// agent's repository last saw it; the remote may have moved since.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub enum GitRefChange {
-    /// The remote has no such ref.
-    Create { new: String },
-    /// `new` contains `old`.
-    FastForward { old: String, new: String },
-    /// `new` does not contain `old`: the ref loses `dropped` commits, or
-    /// an unknown number when the agent's repository lacks `old`.
-    Force {
-        old: String,
-        new: String,
-        dropped: Option<u64>,
-    },
-    /// `old` is `None` when the agent's repository has not seen the ref
-    /// on the remote.
-    Delete { old: Option<String> },
-}
-
-impl GitRefChange {
-    /// The object the ref names after the push; `None` once deleted.
-    pub fn new_object(&self) -> Option<&str> {
-        match self {
-            Self::Create { new } | Self::FastForward { new, .. } | Self::Force { new, .. } => {
-                Some(new)
-            }
-            Self::Delete { .. } => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct GitCommit {
-    /// The abbreviated id, as `git log` prints it.
-    pub short_id: String,
-    pub author: String,
-    /// The author's date, in seconds since the Unix epoch.
-    pub authored_at: i64,
-    pub subject: String,
-}
-
-/// What one update changes: `git diff --stat --summary --patch` from what
-/// the remote has to the new object.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct GitDiff {
-    pub reference: String,
-    pub text: String,
-}
-
 #[cfg(test)]
 mod tests {
-    use rho_rpc::protocol::{self, Protocol, ProtocolOpen};
+    use rho_rpc::protocol::{self, Protocol};
 
     use super::*;
 
@@ -393,11 +346,27 @@ mod tests {
         assert_eq!(message, decoded);
     }
 
+    fn repo(text: &str) -> Repo {
+        Repo::parse(text).unwrap()
+    }
+
     #[test]
     fn requests_round_trip() {
+        let workset: rho_agent_types::WorksetId = "0a1b2c3d4e5f".parse().unwrap();
         for request in [
             GitTransportPolicy {
                 host: "github.com".to_owned(),
+            }
+            .into(),
+            AllowMainPushes {
+                workset,
+                repo: repo("acme/rho"),
+                until: rho_agent_types::UnixMs(1_764_000_000_000),
+            }
+            .into(),
+            RevokeMainPushes {
+                workset,
+                repo: repo("acme/rho"),
             }
             .into(),
             GuiTelemetryUpload {
@@ -415,84 +384,46 @@ mod tests {
         ] {
             round_trips(Open::Request(request));
         }
+        round_trips(MainPushes {
+            repos: vec![WorksetRepo {
+                workset,
+                repo: repo("acme/rho"),
+                lease_until: None,
+                refused_at: Some(rho_agent_types::UnixMs(9)),
+            }],
+        });
     }
 
+    /// One repository has one name, however a remote spells it, and what
+    /// names no repository is refused, on the wire too.
     #[test]
-    fn git_provider_frames_round_trip() {
-        round_trips(GitProviderFrame::Done { request_id: 9 });
-        round_trips(GitProviderFrame::Requested {
-            request_id: 9,
-            provider_id: 4,
-            request: GitTransportRequest {
-                host: "github.com".to_owned(),
-                port: 22,
-                user: "git".to_owned(),
-                repository: "acme/repo".to_owned(),
-                intent: GitIntent::Fetch,
-                agent: None,
-            },
-            requested_at_ms: 1_764_000_000_000,
-        });
-        round_trips(GitProvided::Done);
+    fn a_repo_is_owner_and_name_in_lowercase() {
+        assert_eq!(repo("Acme/Rho.git"), repo("acme/rho"));
+        assert_eq!(repo("acme/rho").name(), "rho");
+        for bad in [
+            "acme",
+            "acme/",
+            "/rho",
+            "acme/rho/extra",
+            "acme/..",
+            "ac me/rho",
+        ] {
+            assert!(Repo::parse(bad).is_err(), "{bad}");
+        }
+        let forged = senax_encoder::pack(&"acme/../rho".to_owned()).unwrap();
+        assert!(senax_encoder::unpack::<Repo>(&mut forged.as_ref()).is_err());
     }
 
     /// A protocol's opening survives the envelope, and reads as no other
     /// protocol.
-    fn opens_as<T: ProtocolOpen + PartialEq>(open: T) {
-        let envelope = protocol::Open::of(&open).unwrap();
-        assert_eq!(envelope.unpack::<T>().unwrap(), open);
+    #[test]
+    fn stream_openings_round_trip() {
+        let envelope = protocol::Open::of(&Open::MainPushes).unwrap();
+        assert_eq!(envelope.unpack::<Open>().unwrap(), Open::MainPushes);
         let other = protocol::Open {
             protocol: Protocol::Voice,
             open: envelope.open.clone(),
         };
-        assert!(other.unpack::<T>().is_err());
-    }
-
-    #[test]
-    fn stream_openings_round_trip() {
-        let request = GitTransportRequest {
-            host: "git.example".to_owned(),
-            port: 2222,
-            user: "deploy".to_owned(),
-            repository: "team/repo.git".to_owned(),
-            intent: GitIntent::Push(GitPush {
-                updates: vec![
-                    GitRefUpdate {
-                        reference: "refs/heads/main".to_owned(),
-                        change: GitRefChange::Force {
-                            old: "a".repeat(40),
-                            new: "b".repeat(40),
-                            dropped: Some(2),
-                        },
-                    },
-                    GitRefUpdate {
-                        reference: "refs/tags/v1".to_owned(),
-                        change: GitRefChange::Delete { old: None },
-                    },
-                ],
-                commits: vec![GitCommit {
-                    short_id: "bbbbbbb".to_owned(),
-                    author: "Ada".to_owned(),
-                    authored_at: 1_764_000_000,
-                    subject: "Fix the clock".to_owned(),
-                }],
-                commit_count: 3,
-                diffs: vec![GitDiff {
-                    reference: "refs/heads/main".to_owned(),
-                    text: " clock.rs | 2 +-\n".to_owned(),
-                }],
-                diff_cut: true,
-            }),
-            agent: None,
-        };
-        opens_as(Open::GitProvider);
-        opens_as(Open::GitTransport { request });
-        for decision in [GitDecision::Approve, GitDecision::Deny] {
-            opens_as(Open::GitProvide {
-                request_id: 9,
-                provider_id: 4,
-                decision,
-            });
-        }
+        assert!(other.unpack::<Open>().is_err());
     }
 }

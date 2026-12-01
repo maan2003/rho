@@ -47,6 +47,8 @@ pub struct Said {
     pub snoozed: bool,
     /// Out of the deal for a while by a skip that still holds.
     pub skipped: bool,
+    /// Its agents hold a main-push lease that has not ended (`ship-it`).
+    pub ship_it: bool,
     /// `lab away`, when the host it lives on is away: said in place of
     /// `working`, which the host can no longer vouch for.
     pub away: Option<String>,
@@ -68,7 +70,7 @@ impl Place {
     /// Whether `Places` finds it under `state`'s prefix: at work unless
     /// its host is away, stopped by the user, by an empty allowance or by
     /// a card that says so, stuck on a model that does not answer, muted,
-    /// snoozed or skipped by the user.
+    /// snoozed or skipped by the user, or leased to push `main`.
     pub fn is(&self, state: PlaceState) -> bool {
         let work = self
             .found
@@ -91,14 +93,15 @@ impl Place {
             PlaceState::Muted => self.said.muted,
             PlaceState::Snoozed => self.said.snoozed,
             PlaceState::Skipped => self.said.skipped,
+            PlaceState::ShipIt => self.said.ship_it,
         }
     }
 }
 
 /// A state `Places` narrows to by a prefix (`window.Places`): the threads
-/// at work, those stopped or failed, those stuck on a model, and those the
+/// at work, those stopped or failed, those stuck on a model, those the
 /// user muted, snoozed or skipped, so a muted thread is found again without
-/// its name.
+/// its name, and those that may push `main` now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceState {
     Working,
@@ -107,16 +110,18 @@ pub enum PlaceState {
     Muted,
     Snoozed,
     Skipped,
+    ShipIt,
 }
 
 impl PlaceState {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Working,
         Self::Stopped,
         Self::Stuck,
         Self::Muted,
         Self::Snoozed,
         Self::Skipped,
+        Self::ShipIt,
     ];
 
     fn bit(self) -> u8 {
@@ -132,6 +137,7 @@ impl PlaceState {
             Self::Muted => "muted:",
             Self::Snoozed => "snoozed:",
             Self::Skipped => "skipped:",
+            Self::ShipIt => "ship-it:",
         }
     }
 }
@@ -1985,11 +1991,12 @@ mod tests {
         place.said.muted = states.contains(&PlaceState::Muted);
         place.said.snoozed = states.contains(&PlaceState::Snoozed);
         place.said.skipped = states.contains(&PlaceState::Skipped);
+        place.said.ship_it = states.contains(&PlaceState::ShipIt);
         place
     }
 
     fn states_listing() -> Listing {
-        use PlaceState::{Muted, Skipped, Snoozed, Stopped, Stuck};
+        use PlaceState::{Muted, ShipIt, Skipped, Snoozed, Stopped, Stuck};
         use ThreadWork::StoppedByYou;
         const AT_WORK: Option<ThreadWork> = Some(ThreadWork::Working);
         const WORKING: PlaceState = PlaceState::Working;
@@ -2000,7 +2007,7 @@ mod tests {
         let mut note = stated("Call the plumber", "", None, &[Snoozed], 5);
         Rc::make_mut(&mut note.found).thread = None;
         listed(vec![
-            stated("Flaky clock test", "tide", AT_WORK, &[WORKING], 10),
+            stated("Flaky clock test", "tide", AT_WORK, &[WORKING, ShipIt], 10),
             stated("Clock drift", "reef", AT_WORK, &[WORKING, Muted], 30),
             stated("Retry window", "tide", Some(StoppedByYou), &[Stopped], 20),
             stated(
@@ -2070,6 +2077,11 @@ mod tests {
             titles(&listing, "stuck:"),
             ["Model outage"],
             "a thread its model does not answer, and nothing else"
+        );
+        assert_eq!(
+            titles(&listing, "ship-it:"),
+            ["Flaky clock test"],
+            "a thread that may push main now"
         );
         assert_eq!(titles(&listing, " Muted:  "), titles(&listing, "muted:"));
     }

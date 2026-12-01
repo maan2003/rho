@@ -24,6 +24,3 @@
   margin: 0 0 var(--row) 2ch; padding-left: 14px; border-left: 2px solid var(--seam);
 }
 .agents-log .log-filter { color: var(--quiet); margin-bottom: var(--row); }
-.agents-ask { padding-bottom: var(--row); }
-.agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
-.agents-ask .hint { color: var(--quiet); }

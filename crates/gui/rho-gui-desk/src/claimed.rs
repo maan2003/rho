@@ -15,8 +15,6 @@ use futures::channel::mpsc::UnboundedSender;
 use rho_dealer::Claim;
 use rho_gui_frame::{Frame, System};
 
-use crate::deal::approvals_laid_over;
-
 /// Every system's claims as they last said them.
 pub(crate) struct Claimed {
     /// Where the watches live: the scope the desk was made in.
@@ -26,8 +24,7 @@ pub(crate) struct Claimed {
     /// One per system, once the first rank asks: the systems are still
     /// being made when the desk is.
     held: Vec<Held>,
-    /// Every system's claims, approvals laid over
-    /// ([`approvals_laid_over`]): made again only when one claims
+    /// Every system's claims: made again only when one claims
     /// differently, so a rank copies none of them.
     claims: Arc<[Arc<Claim>]>,
 }
@@ -98,17 +95,16 @@ impl Claimed {
             );
         }
         if differs {
-            let claims: Vec<Arc<Claim>> = self
+            self.claims = self
                 .held
                 .iter()
                 .flat_map(|held| held.claims.iter().cloned())
                 .collect();
-            self.claims = approvals_laid_over(&claims).into();
         }
         differs
     }
 
-    /// Every system's claims as they last said them, approvals laid over.
+    /// Every system's claims as they last said them.
     pub(crate) fn claims(&self) -> Arc<[Arc<Claim>]> {
         self.claims.clone()
     }

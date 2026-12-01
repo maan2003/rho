@@ -12,17 +12,19 @@ pub struct RefUpdate {
 pub struct ReceivePackCommands {
     pub end: usize,
     pub updates: Vec<RefUpdate>,
+    /// What the client asked of the server on its first command, such as
+    /// `report-status` and `side-band-64k`.
+    pub capabilities: Vec<String>,
 }
 
 /// Parse the bounded command prefix at the start of a receive-pack request.
 ///
-/// `Ok(None)` means that more bytes are needed. The parser is shared by the
-/// host-side remote helper and the GUI credential holder so neither side
-/// relies on the other's validation.
+/// `Ok(None)` means that more bytes are needed.
 pub fn parse_receive_pack_commands(input: &[u8]) -> Result<Option<ReceivePackCommands>, String> {
     let mut offset = 0;
     let mut first = true;
     let mut updates = Vec::new();
+    let mut capabilities = Vec::new();
     loop {
         if input.len() < offset + 4 {
             return Ok(None);
@@ -35,6 +37,7 @@ pub fn parse_receive_pack_commands(input: &[u8]) -> Result<Option<ReceivePackCom
             return Ok(Some(ReceivePackCommands {
                 end: offset + 4,
                 updates,
+                capabilities,
             }));
         }
         if length < 4 {
@@ -52,17 +55,17 @@ pub fn parse_receive_pack_commands(input: &[u8]) -> Result<Option<ReceivePackCom
             continue;
         }
         if command.starts_with(b"push-cert") {
-            return Err("client SSH transport does not support signed pushes".to_owned());
+            return Err("Octo does not support signed pushes".to_owned());
         }
         if first {
             let mut parts = command.splitn(2, |byte| *byte == 0);
             command = parts.next().unwrap_or(command);
-            if let Some(capabilities) = parts.next()
-                && capabilities
+            if let Some(asked) = parts.next() {
+                capabilities = asked
                     .split(|byte| byte.is_ascii_whitespace())
-                    .any(|capability| capability == b"push-options")
-            {
-                return Err("client SSH transport does not support push options".to_owned());
+                    .filter(|capability| !capability.is_empty())
+                    .map(|capability| String::from_utf8_lossy(capability).into_owned())
+                    .collect();
             }
             first = false;
         }
@@ -118,10 +121,8 @@ pub fn valid_git_ref(reference: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
 }
 
-/// Whether an agent may push `reference` with the host's GitHub token, without
-/// the user approving the push: any valid branch except `main` and `master`.
-/// Every other ref, including those two branches and all tags, takes the SSH
-/// transport, where the user approves each push.
+/// Whether an agent may push `reference` with the host's GitHub token
+/// freely: any valid branch except `main` and `master`.
 pub fn agent_pushable_ref(reference: &str) -> bool {
     valid_git_ref(reference)
         && reference
@@ -129,27 +130,12 @@ pub fn agent_pushable_ref(reference: &str) -> bool {
             .is_some_and(|branch| !matches!(branch, "main" | "master"))
 }
 
-pub fn valid_ssh_repository(host: &str, value: &str) -> bool {
-    let value = match host {
-        "github.com" => value,
-        "git.sr.ht" => {
-            let Some(value) = value.strip_prefix('~') else {
-                return false;
-            };
-            value
-        }
-        _ => return false,
-    };
-    let mut components = value.split('/');
-    let valid = |component: &str| {
-        !matches!(component, "" | "." | "..")
-            && component
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    };
-    components.next().is_some_and(valid)
-        && components.next().is_some_and(valid)
-        && components.next().is_none()
+/// Whether pushing `reference` takes a lease the user granted (`allow main
+/// pushes`): `main`, `master` and every tag.
+pub fn protected_ref(reference: &str) -> bool {
+    valid_git_ref(reference)
+        && (matches!(reference, "refs/heads/main" | "refs/heads/master")
+            || reference.starts_with("refs/tags/"))
 }
 
 #[cfg(test)]
@@ -178,17 +164,47 @@ mod git_tests {
     }
 
     #[test]
-    fn rejects_unsafe_refs_and_push_options() {
+    fn rejects_unsafe_refs() {
         for reference in ["refs/heads/../main", "refs/heads/a.lock", "HEAD"] {
             assert!(parse_receive_pack_commands(&packet(reference, "report-status")).is_err());
         }
-        assert!(
-            parse_receive_pack_commands(&packet(
-                "refs/heads/rho/test",
-                "report-status push-options"
-            ))
-            .is_err()
+    }
+
+    /// What the client asked for comes from its first command alone.
+    #[test]
+    fn reads_the_capabilities_of_the_first_command() {
+        let input = packet(
+            "refs/heads/rho/test",
+            "report-status side-band-64k  agent=git/2",
         );
+        let commands = parse_receive_pack_commands(&input).unwrap().unwrap();
+        assert_eq!(
+            commands.capabilities,
+            ["report-status", "side-band-64k", "agent=git/2"]
+        );
+    }
+
+    #[test]
+    fn main_master_and_tags_are_protected_and_nothing_else() {
+        for reference in [
+            "refs/heads/main",
+            "refs/heads/master",
+            "refs/tags/v1",
+            "refs/tags/a/b",
+        ] {
+            assert!(protected_ref(reference), "free {reference}");
+            assert!(!agent_pushable_ref(reference), "pushable {reference}");
+        }
+        for reference in [
+            "refs/heads/mainline",
+            "refs/heads/feature/main",
+            "refs/heads/Main",
+            "refs/notes/commits",
+            "refs/tags/../v1",
+            "refs/heads/main.lock",
+        ] {
+            assert!(!protected_ref(reference), "protected {reference}");
+        }
     }
 
     #[test]
@@ -217,24 +233,6 @@ mod git_tests {
             "HEAD",
         ] {
             assert!(!agent_pushable_ref(reference), "accepted {reference}");
-        }
-    }
-
-    #[test]
-    fn validates_allowlisted_repository_shapes() {
-        assert!(valid_ssh_repository("github.com", "acme/project"));
-        assert!(valid_ssh_repository("github.com", "octocat/hello-world"));
-        assert!(valid_ssh_repository("github.com", "acme/project_name"));
-        assert!(valid_ssh_repository("github.com", "acme/.github"));
-        assert!(valid_ssh_repository("git.sr.ht", "~alice/project"));
-        for (host, repository) in [
-            ("github.com", "acme/.."),
-            ("github.com", "acme/project name"),
-            ("github.com", "acme/project@name"),
-            ("git.sr.ht", "alice/project"),
-            ("git.sr.ht", "~alice/project:name"),
-        ] {
-            assert!(!valid_ssh_repository(host, repository));
         }
     }
 }

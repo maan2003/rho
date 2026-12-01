@@ -114,13 +114,6 @@ pub trait System: 'static {
         None
     }
 
-    /// What it shows inside another system's screen, such as a push
-    /// waiting for approval below a thread's draft. The screen that hosts
-    /// insets renders [`Frame::insets`] for its address.
-    fn inset(&self, _address: &Address) -> Option<Component<ScreenProps>> {
-        None
-    }
-
     /// What of its own wants the user, given the user's marks: the desk
     /// ranks every system's claims and deals them. The desk keeps them
     /// until a signal read here moves, so read what they follow (not

@@ -46,16 +46,11 @@ fn github_init_parses() {
     ));
 }
 
+/// `rho git withdraw` took back a push that waited for the user's
+/// approval; nothing waits now, so it is gone.
 #[test]
-fn git_withdraw_parses() {
-    let args = Args::try_parse(["git", "withdraw"].into_iter().map(str::to_owned)).unwrap();
-    assert!(matches!(
-        args.command,
-        Command::Git(GitArgs {
-            command: GitCommand::Withdraw,
-            ..
-        })
-    ));
+fn git_withdraw_is_gone() {
+    assert!(Args::try_parse(["git", "withdraw"].into_iter().map(str::to_owned)).is_err());
 }
 
 #[test]

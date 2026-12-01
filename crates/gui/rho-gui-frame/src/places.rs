@@ -31,7 +31,7 @@ use rho_places::{TextHit, TextQuery, TextSearch};
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
 use crate::system::{Found, FoundText, Project};
-use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt};
+use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt, ShipIt};
 
 /// What `Places` holds while it is open.
 struct Open {
@@ -586,6 +586,14 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     if let Some(Dealt(hand)) = frame.published::<Dealt>() {
         for address in &hand.peek().skipped {
             said.entry(address.clone()).or_default().skipped = true;
+        }
+    }
+    if let Some(ShipIt(leases)) = frame.published::<ShipIt>() {
+        let now = Timestamp::now();
+        for (address, until) in leases.peek().iter() {
+            if now < *until {
+                said.entry(address.clone()).or_default().ship_it = true;
+            }
         }
     }
     // A host away matters only to a place it says is at work, so it is

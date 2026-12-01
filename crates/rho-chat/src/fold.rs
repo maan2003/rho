@@ -1023,6 +1023,24 @@ impl HostChat {
             .find(|thread| !self.agent_only(*thread))
     }
 
+    /// The thread the user meets `agent` in: the thread it works in, or,
+    /// for an agent another agent made and briefed in their own words, the
+    /// thread of the agent that made it (`parent`), and so on up.
+    pub fn meeting_thread(
+        &self,
+        mut agent: AgentId,
+        parent: impl Fn(AgentId) -> Option<AgentId>,
+    ) -> Option<MessageId> {
+        let mut asked = std::collections::BTreeSet::new();
+        while asked.insert(agent) {
+            if let Some(thread) = self.working_thread(agent) {
+                return Some(thread);
+            }
+            agent = parent(agent)?;
+        }
+        None
+    }
+
     /// The newest words in a thread or under it, the thread's own mail
     /// included.
     pub fn newest_in(&self, thread: MessageId) -> Option<(ChatSeq, UnixMs)> {
@@ -1645,6 +1663,33 @@ mod tests {
         ));
         assert_eq!(mail.members_in_project(id(1)), BTreeSet::from([a, b]));
         assert_eq!(mail.members_in_project(id(2)), BTreeSet::from([c]));
+    }
+
+    /// The user meets an agent in the thread it works in; an agent with no
+    /// thread of its own, such as one another agent made, in its maker's,
+    /// and an agent that is its own ancestor nowhere.
+    #[test]
+    fn an_agent_is_met_in_its_own_thread_or_its_makers() {
+        let mut mail = HostChat::default();
+        mail.tell(&posted(1, None, Address::User, "rho"));
+        make_project(&mut mail, 1);
+        mail.tell(&posted(2, Some(1), Address::User, "Fix the clock"));
+        let (worker, helper, lost) = (agent(1), agent(2), agent(3));
+        mail.tell(&record(
+            3,
+            ChatEvent::Joined {
+                thread: id(2),
+                agent: worker,
+            },
+        ));
+        let parent = |agent| match agent {
+            agent if agent == helper => Some(worker),
+            agent if agent == lost => Some(lost),
+            _ => None,
+        };
+        assert_eq!(mail.meeting_thread(worker, parent), Some(id(2)));
+        assert_eq!(mail.meeting_thread(helper, parent), Some(id(2)));
+        assert_eq!(mail.meeting_thread(lost, parent), None);
     }
 
     /// A forest told in order: roots, threads under them, replies, a

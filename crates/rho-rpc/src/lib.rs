@@ -207,11 +207,22 @@ async fn authenticate_iroh_server(
 pub enum Accepted {
     /// On the application ALPN, from an endpoint that completed the auth
     /// exchange with an identity approved as a client.
-    Client(iroh::endpoint::Connection),
+    Client(iroh::endpoint::Connection, ClientOrigin),
     /// On the GCCP ALPN, from an endpoint approved as a GCCP host
     /// ([`rho_iroh_auth::gccp_hosts`]). It must never reach the application
     /// protocol.
     GccpHost(iroh::endpoint::Connection),
+}
+
+/// Where an approved client reached the host from.
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientOrigin {
+    /// Over the IPC socket: a process of the user's on this machine, which
+    /// is where an agent's own tools connect from.
+    ThisMachine,
+    /// Over the network, as an identity the user approved.
+    Network,
 }
 
 /// Accepts iroh connections and exposes only those of endpoints the user
@@ -476,7 +487,11 @@ async fn authenticate_incoming_iroh(
                 connection.set_max_idle_timeout(Some(LOCAL_IDLE_TIMEOUT));
             }
             drop(enrollment_permit);
-            Ok(Some(Accepted::Client(connection)))
+            let origin = match local {
+                true => ClientOrigin::ThisMachine,
+                false => ClientOrigin::Network,
+            };
+            Ok(Some(Accepted::Client(connection, origin)))
         }
         Ok(
             rho_iroh_auth::ServerAuthDecision::EnrollmentRequired(_)
@@ -1017,7 +1032,7 @@ mod tests {
                 let said = authenticate_iroh_client(&connection, endpoint.id(), None).await?;
                 if approved {
                     assert_eq!(said, rho_iroh_auth::ClientAuthResult::Approved);
-                    let Some(Accepted::Client(accepted)) = through.recv().await else {
+                    let Some(Accepted::Client(accepted, _)) = through.recv().await else {
                         panic!("a client did not get through as one");
                     };
                     assert_eq!(accepted.remote_id(), endpoint.id());
@@ -1058,7 +1073,7 @@ mod tests {
             let (accepted, mut through) = tokio::sync::mpsc::unbounded_channel();
             let listening = tokio::spawn(async move {
                 while let Some(next) = listener.accept().await {
-                    if let Ok(Accepted::Client(next)) = next {
+                    if let Ok(Accepted::Client(next, _)) = next {
                         accepted.send(next).unwrap();
                     }
                 }

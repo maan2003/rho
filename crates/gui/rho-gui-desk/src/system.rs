@@ -30,7 +30,7 @@ use rho_agents_client::charts::{EmptyAllowance, UsageChart};
 use rho_agents_client::quota::Quotas;
 use rho_dealer::facts::{Dwell, Seen};
 use rho_dealer::focus::{self as dealer_focus, DealerFocus};
-use rho_dealer::rank::{CardKind, Hand};
+use rho_dealer::rank::Hand;
 use rho_dealer::signal::Signals;
 use rho_dealer::when::{
     CLEAR_SNOOZE, UNTIL_RESET, read_snooze, reminder_said, snooze_preview, snooze_said,
@@ -48,10 +48,6 @@ use crate::deal::{self, Aside, Pull};
 use crate::desk::DeskScreen;
 use crate::ranker::{Ask, Ranking};
 use crate::spell::{DONE, MUTE, OPEN_USAGE, SNOOZE_THREAD, UNDO, UNMUTE, UNSNOOZE_THREAD};
-
-/// What `done` and `mute` say on a thread whose push waits: those answer
-/// a push, not done.
-const PUSH_WAITS: &str = "a push waits · space a approves, space x denies";
 
 /// The longest the hand goes unranked with nobody touching anything: a
 /// claim's recency bonus fades by the minute.
@@ -699,12 +695,6 @@ impl Desk {
         let Some(address) = self.waiting_here() else {
             return self.frame.echo("done: not waiting here");
         };
-        if self
-            .card(&address)
-            .is_some_and(|card| matches!(card.kind(), CardKind::Approve(_)))
-        {
-            return self.frame.echo(format!("done: {PUSH_WAITS}"));
-        }
         // From a pane, done reads only what the column showed: with more
         // waiting, the column comes back to show it instead.
         if self.frame.card_here() == CardHere::Attached && self.frame.unseen(&address) {
@@ -724,12 +714,6 @@ impl Desk {
         let Some(thread) = self.thread_here() else {
             return self.frame.echo("mute: no thread here");
         };
-        if self
-            .card(&thread)
-            .is_some_and(|card| matches!(card.kind(), CardKind::Approve(_)))
-        {
-            return self.frame.echo(format!("mute: {PUSH_WAITS}"));
-        }
         self.verdict(&thread, Verdict::Mute, "mute".to_owned());
     }
 

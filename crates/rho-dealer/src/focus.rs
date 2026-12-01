@@ -119,7 +119,7 @@ pub fn parse(text: &str, projects: &[Focusable], now: Timestamp) -> Result<Deale
 }
 
 /// `45m`, `2h`, `1 day`: a count and a unit of minutes, hours or days.
-fn duration(text: &str) -> Option<SignedDuration> {
+pub fn duration(text: &str) -> Option<SignedDuration> {
     let digits = text
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(text.len());

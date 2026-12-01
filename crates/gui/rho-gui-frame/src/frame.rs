@@ -915,14 +915,6 @@ impl Frame {
             .filter(|draft| !draft.trim().is_empty())
     }
 
-    /// What the other systems show at the top of `address`'s screen.
-    pub fn insets(&self, address: &Address) -> Vec<Component<crate::ScreenProps>> {
-        self.systems()
-            .iter()
-            .filter_map(|system| system.inset(address))
-            .collect()
-    }
-
     /// What `address` is called, by the system that holds it.
     pub fn title(&self, address: &Address) -> Option<String> {
         self.system_of(address)?.title(address)

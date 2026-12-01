@@ -4,13 +4,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rho_agent_hosts::protocol as host;
-use rho_rpc::protocol::{Answer, Opened, RuntimePaths, read_frame, write_frame};
+use rho_rpc::protocol::{Answer, RuntimePaths, read_frame, write_frame};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-const REFUSAL: &str = "the stand-in host refuses this transport";
-
-/// Answers that no PAT is held, so a GitHub remote takes the raw path,
-/// and refuses every transport.
+/// Answers that no PAT is held.
 async fn serve(paths: RuntimePaths, db: std::path::PathBuf) -> anyhow::Result<()> {
     let (mut listener, _) = rho_rpc::AuthenticatedIrohListener::bind(
         rho_db::RhoDb::open(db),
@@ -20,7 +17,7 @@ async fn serve(paths: RuntimePaths, db: std::path::PathBuf) -> anyhow::Result<()
     )
     .await?;
     while let Some(accepted) = listener.accept().await {
-        let rho_rpc::Accepted::Client(connection) = accepted? else {
+        let rho_rpc::Accepted::Client(connection, _) = accepted? else {
             continue;
         };
         tokio::spawn(async move {
@@ -39,15 +36,6 @@ async fn serve(paths: RuntimePaths, db: std::path::PathBuf) -> anyhow::Result<()
                         host::Open::Request(host::Request::GitTransportPolicy(_)) => {
                             write_frame(&mut writer, &Answer::from(anyhow::Ok(false))).await?
                         }
-                        host::Open::GitTransport { .. } => {
-                            write_frame(
-                                &mut writer,
-                                &Opened::Refused {
-                                    reason: REFUSAL.to_owned(),
-                                },
-                            )
-                            .await?
-                        }
                         other => anyhow::bail!("unexpected open: {other:?}"),
                     }
                     writer.shutdown().await?;
@@ -59,11 +47,10 @@ async fn serve(paths: RuntimePaths, db: std::path::PathBuf) -> anyhow::Result<()
     Ok(())
 }
 
-/// A GitHub fetch asks the host for its PAT policy and then opens the
-/// transport: two uses of one connection to the host, which must both
-/// reach it.
+/// The helper asks the host whether it holds a GitHub token, and without
+/// one stops with words that say so: no agent's git goes anywhere else.
 #[tokio::test(flavor = "multi_thread")]
-async fn github_fetch_reaches_the_host_after_asking_its_policy() -> anyhow::Result<()> {
+async fn without_a_token_the_helper_says_so() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let xdg = temp.path().join("xdg");
     std::fs::create_dir(&xdg)?;
@@ -84,15 +71,11 @@ async fn github_fetch_reaches_the_host_after_asking_its_policy() -> anyhow::Resu
         .args(["origin", "octo://git@github.com/acme/repo.git"])
         .env(RuntimePaths::RUNTIME_DIR_ENV, paths.directory())
         .env("XDG_RUNTIME_DIR", &xdg)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let mut stdin = helper.stdin.take().unwrap();
-    stdin
-        .write_all(b"capabilities\nconnect git-upload-pack\n")
-        .await?;
     let mut stderr = String::new();
     let mut helper_stderr = helper.stderr.take().unwrap();
     let status = tokio::time::timeout(Duration::from_secs(20), async {
@@ -106,7 +89,7 @@ async fn github_fetch_reaches_the_host_after_asking_its_policy() -> anyhow::Resu
     let status = status?;
     assert!(!status.success());
     assert!(
-        stderr.contains(REFUSAL),
+        stderr.contains("this host holds no GitHub token"),
         "the helper did not hear the host's answer: {stderr}"
     );
     host.abort();

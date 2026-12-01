@@ -1,6 +1,6 @@
 # rho-gui-agents: the agents' work in rho-gui. A workset's raw log, the
-# tools it runs, and the pushes and fetches that wait for the user at the
-# top of a thread. One System of the frame.
+# tools it runs, and the leases that let a workset's agents push main.
+# One System of the frame.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"

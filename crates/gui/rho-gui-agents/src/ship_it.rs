@@ -1,0 +1,319 @@
+//! `allow main pushes` (`ship-it`) and `revoke main pushes`, from
+//! `window.Commands` only (`agents.flow Allow main pushes`,
+//! `specs/SPEC-main-push-leases.md`). A lease names
+//! one workset and one repository and ends at a time the user set; the
+//! host holds it and Octo asks it before a push of `main`, `master` or a
+//! tag, or a pull request merge. What the hosts say is
+//! [`rho_chat::main_pushes`]'s; this is where the window grants and ends
+//! leases, and publishes those that hold for `Places`' `ship-it:`.
+
+use std::rc::Rc;
+
+use dioxus_native::prelude::*;
+use jiff::{SignedDuration, Timestamp};
+use rho_agent_hosts::protocol::{AllowMainPushes, RevokeMainPushes};
+use rho_agent_types::UnixMs;
+use rho_chat::ThreadId;
+use rho_chat::main_pushes::{Choice, Target as Lease, choose};
+use rho_dealer::Addressed as _;
+use rho_gui_frame::{Answer, Command, Frame, Prompt, ShipIt, Spelling, Target, Via};
+
+use crate::model::Model;
+use crate::steer::{answered, with_names};
+
+pub static ALLOW_MAIN_PUSHES: Spelling = Spelling {
+    name: "allow main pushes",
+    aliases: &[
+        ("ship-it", 9),
+        ("ship it", 8),
+        ("allow push", 7),
+        ("push to main", 6),
+        ("merge pr", 4),
+    ],
+    argument: Some("how long: 30m, 2h, 2d"),
+};
+
+pub static REVOKE_MAIN_PUSHES: Spelling = Spelling {
+    name: "revoke main pushes",
+    aliases: &[("revoke ship-it", 8), ("stop main pushes", 7)],
+    argument: None,
+};
+
+/// How long a lease lasts when the user names no time.
+const LEASE: (&str, SignedDuration) = ("30m", SignedDuration::from_mins(30));
+
+/// The leases that hold, by the threads that meet their workset's agents,
+/// for `Places`' `ship-it:`.
+pub fn publish(frame: Frame, model: Model) {
+    frame.publish(ShipIt(Memo::new(move || {
+        let main_pushes = model.main_pushes.read();
+        let map = model.map.read();
+        let Some(mail) = crate::mailbox(frame) else {
+            return Vec::new();
+        };
+        let mail = mail.read();
+        let now = UnixMs::now();
+        main_pushes
+            .targets(&map, &mail)
+            .into_iter()
+            .filter(|target| target.leased(now))
+            .flat_map(|target| {
+                let until = timestamp(target.lease_until.expect("leased"));
+                target
+                    .threads
+                    .into_iter()
+                    .map(move |thread| (thread.address(), until))
+            })
+            .collect()
+    })));
+}
+
+fn timestamp(at: UnixMs) -> Timestamp {
+    Timestamp::from_millisecond(at.0 as i64).unwrap_or(Timestamp::MAX)
+}
+
+/// The repositories `allow main pushes` acts on from the place in view:
+/// those of the thread in view, or every one known when it is no thread
+/// or meets no workset that reached one.
+fn targets(frame: Frame, model: Model) -> Vec<Lease> {
+    let main_pushes = model.main_pushes.peek();
+    let thread = frame.here().and_then(|here| ThreadId::from_address(&here));
+    with_names(frame, model, |names| {
+        let Some(mail) = names.mail else {
+            return Vec::new();
+        };
+        let here = thread
+            .map(|thread| main_pushes.of_thread(names.map, mail, thread))
+            .unwrap_or_default();
+        if here.is_empty() {
+            main_pushes.targets(names.map, mail)
+        } else {
+            here
+        }
+    })
+}
+
+/// `rho (workset 0a1b2c3d4e5f)`, as the echo line names a lease.
+fn named(target: &Lease) -> String {
+    format!("{} (workset {})", target.repo.name(), target.workset)
+}
+
+pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
+    let shown = match choose(targets(frame, model)) {
+        Choice::Grant(target) => named(&target),
+        Choice::Ask {
+            targets,
+            default: Some(at),
+        } => format!("{} · pick…", named(&targets[at])),
+        Choice::Ask { .. } => "pick repo…".to_owned(),
+        Choice::Nothing => "no repo reached".to_owned(),
+    };
+    let now = UnixMs::now();
+    let leased: Vec<Lease> = targets(frame, model)
+        .into_iter()
+        .filter(|target| target.leased(now))
+        .collect();
+    let revoked = match leased.as_slice() {
+        [] => "no lease holds".to_owned(),
+        [target] => named(target),
+        _ => "pick lease…".to_owned(),
+    };
+    vec![
+        Command::new(&ALLOW_MAIN_PUSHES, move |frame, via, typed| {
+            allow(frame, model, via, typed)
+        })
+        .target(Target::Shown(shown)),
+        Command::new(&REVOKE_MAIN_PUSHES, move |frame, via, _| {
+            revoke(frame, model, via)
+        })
+        .target(Target::Shown(revoked)),
+    ]
+}
+
+/// A lease is the user's word, typed on the `Commands` line: no key and
+/// no other system's [`Frame::run_named`] grants or ends one.
+fn from_commands(frame: Frame, via: Via, spelling: &Spelling) -> bool {
+    if via != Via::Commands {
+        frame.echo(format!("{}: only from Commands", spelling.name));
+    }
+    via == Via::Commands
+}
+
+fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
+    const NAME: &str = ALLOW_MAIN_PUSHES.name;
+    if !from_commands(frame, via, &ALLOW_MAIN_PUSHES) {
+        return;
+    }
+    let typed: String = typed.unwrap_or_default().split_whitespace().collect();
+    let (said, lasts) = if typed.is_empty() {
+        (LEASE.0.to_owned(), LEASE.1)
+    } else {
+        match rho_dealer::focus::duration(&typed) {
+            Some(lasts) => (typed, lasts),
+            None => {
+                return frame.echo(format!("{NAME}: {typed:?} is no time · 30m, 2h, 2d"));
+            }
+        }
+    };
+    let grant =
+        Rc::new(move |frame: Frame, target: Lease| grant(frame, target, said.clone(), lasts));
+    match choose(targets(frame, model)) {
+        Choice::Grant(target) => grant(frame, target),
+        Choice::Ask { targets, default } => pick(
+            frame,
+            model,
+            format!("{NAME} on:"),
+            targets,
+            default,
+            move |frame, target| grant(frame, target),
+        ),
+        Choice::Nothing => frame.echo(format!(
+            "{NAME}: no agent's git has reached a repository through Octo yet"
+        )),
+    }
+}
+
+/// Hands the lease to the target's host, which holds it until `lasts`
+/// from now on this window's clock.
+fn grant(frame: Frame, target: Lease, said: String, lasts: SignedDuration) {
+    let Some(link) = frame.link(target.host) else {
+        return frame.echo(format!(
+            "{}: its host is not attached",
+            ALLOW_MAIN_PUSHES.name
+        ));
+    };
+    let until = UnixMs(UnixMs::now().0.saturating_add(lasts.as_millis() as u64));
+    let call = link.call(AllowMainPushes {
+        workset: target.workset,
+        repo: target.repo.clone(),
+        until,
+    });
+    answered(frame, call, move |answer| match answer {
+        Ok(()) => frame.echo(format!(
+            "allowed main pushes on {} · {said}",
+            named(&target)
+        )),
+        Err(error) => frame.echo(format!("{}: {error:#}", ALLOW_MAIN_PUSHES.name)),
+    });
+}
+
+fn revoke(frame: Frame, model: Model, via: Via) {
+    const NAME: &str = REVOKE_MAIN_PUSHES.name;
+    if !from_commands(frame, via, &REVOKE_MAIN_PUSHES) {
+        return;
+    }
+    let now = UnixMs::now();
+    let leased: Vec<Lease> = targets(frame, model)
+        .into_iter()
+        .filter(|target| target.leased(now))
+        .collect();
+    match leased.len() {
+        0 => frame.echo(format!("{NAME}: no lease holds")),
+        1 => end(frame, leased.into_iter().next().expect("one")),
+        _ => pick(frame, model, format!("{NAME} on:"), leased, None, end),
+    }
+}
+
+/// Ends the lease on its host now.
+fn end(frame: Frame, target: Lease) {
+    let Some(link) = frame.link(target.host) else {
+        return frame.echo(format!(
+            "{}: its host is not attached",
+            REVOKE_MAIN_PUSHES.name
+        ));
+    };
+    let call = link.call(RevokeMainPushes {
+        workset: target.workset,
+        repo: target.repo.clone(),
+    });
+    answered(frame, call, move |answer| match answer {
+        Ok(true) => frame.echo(format!("revoked main pushes on {}", named(&target))),
+        Ok(false) => frame.echo(format!("no lease held on {}", named(&target))),
+        Err(error) => frame.echo(format!("{}: {error:#}", REVOKE_MAIN_PUSHES.name)),
+    });
+}
+
+/// Asks which of `targets` to act on, `default` first. Each row names the
+/// repository, the workset and its agents, and what is known of it: a
+/// refusal, a lease, and how many threads share the workset.
+fn pick(
+    frame: Frame,
+    model: Model,
+    question: String,
+    mut targets: Vec<Lease>,
+    default: Option<usize>,
+    then: impl Fn(Frame, Lease) + 'static,
+) {
+    if let Some(at) = default {
+        let first = targets.remove(at);
+        targets.insert(0, first);
+    }
+    let now = UnixMs::now();
+    let rows: Rc<Vec<Answer>> = Rc::new(with_names(frame, model, |names| {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(at, target)| {
+                let agents: Vec<String> = target
+                    .agents
+                    .iter()
+                    .map(|agent| names.map.agent_code(*agent))
+                    .collect();
+                Answer {
+                    text: format!(
+                        "{} · workset {} / {}",
+                        target.repo,
+                        target.workset,
+                        agents.join(" ")
+                    ),
+                    word: about(target, now),
+                    key: at.to_string(),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }));
+    let offered = rows.clone();
+    frame.ask(Prompt::new(
+        question,
+        move |line| {
+            let needle = line.trim().to_lowercase();
+            offered
+                .iter()
+                .filter(|row| row.text.to_lowercase().contains(&needle))
+                .cloned()
+                .collect()
+        },
+        move |frame, line, answer| {
+            let chosen = answer
+                .and_then(|answer| answer.key.parse::<usize>().ok())
+                .and_then(|at| targets.get(at).cloned());
+            match chosen {
+                Some(target) => then(frame, target),
+                None => frame.echo(format!("no repository called {:?}", line.trim())),
+            }
+        },
+    ));
+}
+
+/// The quiet word on a target's row: `refused 3m ago · shared with 2
+/// threads`.
+fn about(target: &Lease, now: UnixMs) -> String {
+    let mut said = Vec::new();
+    if let Some(until) = target.lease_until.filter(|_| target.leased(now)) {
+        said.push(format!(
+            "ship-it · {}",
+            rho_dealer::focus::left(timestamp(now), timestamp(until))
+        ));
+    }
+    if let Some(at) = target.refused_at {
+        said.push(format!(
+            "refused {} ago",
+            rho_dealer::curve::age(timestamp(at), timestamp(now))
+        ));
+    }
+    if target.threads.len() > 1 {
+        said.push(format!("shared with {} threads", target.threads.len()));
+    }
+    said.join(" · ")
+}

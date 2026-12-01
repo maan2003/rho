@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::state::AppState;
+use crate::state::{AppState, GitAccess};
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -198,6 +198,17 @@ async fn rest(
     else {
         return forbidden();
     };
+    // Merging a pull request lands on its base, `main` as a rule, so it
+    // takes the same lease as a `main` push.
+    if let ["repos", owner, repo, ..] = parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        let access = match (op.group.as_str(), op.name.as_str()) {
+            ("pulls", "merge" | "merge_async") => GitAccess::Protected,
+            _ => GitAccess::Reach,
+        };
+        if let Err(reason) = state.admit(&headers, owner, repo, access) {
+            return denied(&reason);
+        }
+    }
     let token = match state.get_token().await {
         Ok(token) => token,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -966,7 +977,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for (method, path, payload, status) in [
             (
@@ -1144,7 +1160,12 @@ mod tests {
                 }
             }
         ))).await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         let path = "/search/issues?page=next&page=3&future_flag=yes";
         let response = client
@@ -1224,7 +1245,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for (method, path, payload, expected, status) in [
             (
@@ -1320,7 +1346,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for (method, path, body) in [
             (
@@ -1388,7 +1419,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         // Concrete fixtures selected independently from pinned upstream
         // metadata.
@@ -1542,7 +1578,12 @@ mod tests {
                 }
             }),
         )).await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         let body = b"\x89PNG\r\n\x1a\n\x00\xffbinary\x00";
         for (query, status, expected) in [
@@ -1658,7 +1699,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for (path, payload, status, expected) in cases {
             let body = serde_json::to_vec(&payload).unwrap();
@@ -1683,6 +1729,82 @@ mod tests {
         upstream_task.abort();
     }
 
+    /// Without a lease, a merge, plain or queued, is refused with the
+    /// reason before GitHub hears of it, while a comment on the same pull
+    /// request goes; the gate hears which repository each was for.
+    #[tokio::test]
+    async fn pr_merges_take_the_main_push_lease() {
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let counted = forwarded.clone();
+        let (upstream, upstream_task) = serve(Router::new().fallback(any(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { (StatusCode::CREATED, Json(json!({}))) }
+        })))
+        .await;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate: crate::Gate = {
+            let asked = asked.clone();
+            Arc::new(move |agent: Option<&str>, repo: &str, access| {
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((agent.map(str::to_owned), repo.to_owned(), access));
+                match access {
+                    GitAccess::Protected => Err("main push needs allow main pushes".to_owned()),
+                    GitAccess::Reach => Ok(()),
+                }
+            })
+        };
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            gate,
+            upstream.parse().unwrap(),
+        ))
+        .await;
+        let client = reqwest::Client::new();
+        for path in ["pulls/17/merge", "pulls/17/merge-async"] {
+            let response = client
+                .put(format!("{base}/repos/acme/widget/{path}"))
+                .header("x-rho-agent", "00img8eiae3n")
+                .json(&json!({"sha": "a".repeat(40)}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"message": "main push needs allow main pushes"})
+            );
+        }
+        assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+        let comment = client
+            .post(format!("{base}/repos/acme/widget/issues/17/comments"))
+            .json(&json!({"body": "ready"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(comment.status(), StatusCode::CREATED);
+        assert_eq!(forwarded.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (
+                    Some("00img8eiae3n".to_owned()),
+                    "acme/widget".to_owned(),
+                    GitAccess::Protected
+                ),
+                (
+                    Some("00img8eiae3n".to_owned()),
+                    "acme/widget".to_owned(),
+                    GitAccess::Protected
+                ),
+                (None, "acme/widget".to_owned(), GitAccess::Reach),
+            ]
+        );
+        task.abort();
+        upstream_task.abort();
+    }
+
     #[tokio::test]
     async fn unavailable_methods_and_paths_never_obtain_credentials() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1693,6 +1815,7 @@ mod tests {
         });
         let (base, task) = serve(crate::router(
             provider,
+            crate::open_gate(),
             "http://127.0.0.1:1".parse().unwrap(),
         ))
         .await;
@@ -1966,7 +2089,12 @@ mod tests {
             }),
         ))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for draft in [false, true] {
             let response = client
@@ -2015,7 +2143,12 @@ mod tests {
             }),
         ))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for (number, status, expected) in [
             (
@@ -2093,7 +2226,12 @@ mod tests {
                 }
             }
         ))).await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         let response = client
             .get(format!("{base}/repos/acme/widget/pulls/7"))
@@ -2204,7 +2342,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         for path in [
             "repos/acme/widget/actions/jobs/7/logs",
@@ -2335,7 +2478,12 @@ mod tests {
             },
         )))
         .await;
-        let (base, task) = serve(crate::router(token_provider(), upstream.parse().unwrap())).await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
         let client = reqwest::Client::new();
         let get = |path: &str| {
             client
@@ -2433,6 +2581,7 @@ mod tests {
         let state = AppState {
             client: reqwest::Client::new(),
             token_provider: token_provider(),
+            gate: crate::open_gate(),
             github_api_url: "https://api.github.com".parse().unwrap(),
         };
         let file = Attachment::file("25453870", "incident log #1?.tar.gz".into()).unwrap();

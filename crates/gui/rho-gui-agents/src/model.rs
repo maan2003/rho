@@ -1,14 +1,14 @@
 //! The agents as this window holds them: the directory, the open logs
-//! and what waits for the user's word, fed by every host's agents session
-//! and git stream. Nothing here draws.
+//! and what each host says of main pushes, fed by every host's agents
+//! session and main-push stream. Nothing here draws.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
-use rho_agent_hosts::git::GitStreams;
 use rho_agent_hosts::hosts::HostStatus;
+use rho_agent_hosts::main_pushes::MainPushStreams;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{AgentId, WorksetId};
 use rho_agents_client::AgentMap;
@@ -17,7 +17,7 @@ use rho_agents_client::model::{AgentsClient, ModelEvent, ModelMsg};
 use rho_agents_client::quota::Quotas;
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::runtimes::{Heard, Runtimes};
-use rho_chat::git::GitAsks;
+use rho_chat::main_pushes::MainPushes;
 
 /// What the agents system keeps beside the directory.
 pub struct Agents {
@@ -31,13 +31,15 @@ pub struct Agents {
 
 /// The agents, as every part of this crate holds them. The directory is
 /// a signal of its own, which other systems read
-/// (`frame.published::<Signal<AgentMap>>()`); so are the requests that
-/// wait for the user.
+/// (`frame.published::<Signal<AgentMap>>()`); so is what the hosts say of
+/// main pushes.
 #[derive(Clone, Copy)]
 pub struct Model {
     pub agents: Signal<Agents>,
     pub map: Signal<AgentMap>,
-    pub asks: Signal<GitAsks>,
+    pub main_pushes: Signal<MainPushes>,
+    /// The streams that hear each host's main pushes.
+    main_push_streams: Signal<std::rc::Rc<MainPushStreams>>,
     /// Each host's account and quota, as its session last said; the
     /// desk's usage chart reads it.
     pub quotas: Signal<Quotas>,
@@ -49,9 +51,9 @@ pub struct Model {
 impl Model {
     /// The model, and the pumps that feed it, in the scope that calls
     /// this (the window's root).
-    pub fn start(frame: rho_gui_frame::Frame) -> Self {
+    pub fn start() -> Self {
         let (client, mut events) = AgentsClient::spawn();
-        let (streams, mut git_events) = GitStreams::new();
+        let (streams, mut main_push_events) = MainPushStreams::new();
         let model = Self {
             agents: Signal::new(Agents {
                 client,
@@ -60,7 +62,8 @@ impl Model {
                 shown: HashMap::new(),
             }),
             map: Signal::new(AgentMap::default()),
-            asks: Signal::new(GitAsks::new(streams)),
+            main_pushes: Signal::new(MainPushes::default()),
+            main_push_streams: Signal::new(std::rc::Rc::new(streams)),
             quotas: Signal::new(Quotas::default()),
             runtimes: Signal::new(Runtimes::default()),
         };
@@ -70,24 +73,16 @@ impl Model {
             }
         });
         spawn(async move {
-            while let Some(event) = git_events.next().await {
-                let name = frame
-                    .hosts()
-                    .into_iter()
-                    .find(|view| view.id == event.host)
-                    .map_or_else(|| event.host.to_string(), |view| view.name);
-                let mut asks = model.asks;
-                let heard = asks.write().heard(event, &name);
-                if let rho_chat::git::Heard::Echo(words, _) = heard {
-                    frame.echo(words);
-                }
+            while let Some(event) = main_push_events.next().await {
+                let mut main_pushes = model.main_pushes;
+                main_pushes.write().heard(event.host, event.heard);
             }
         });
         model
     }
 
     /// The streams a host carries for the agents: its agents session and
-    /// its git provider.
+    /// what it says of main pushes.
     pub fn streams(&self, host: HostId, name: &str, link: &Link) -> Vec<Arc<dyn HostStream>> {
         let (mut agents, mut map) = (self.agents, self.map);
         let mut agents = agents.write();
@@ -96,16 +91,16 @@ impl Model {
         agents.client.attach_host(host, name.to_owned());
         vec![
             agents.client.stream(host),
-            self.asks.peek().streams.stream(host),
+            self.main_push_streams.peek().stream(host),
         ]
     }
 
     pub fn detached(&self, host: HostId) {
-        let (mut agents, mut map, mut asks) = (self.agents, self.map, self.asks);
+        let (mut agents, mut map, mut main_pushes) = (self.agents, self.map, self.main_pushes);
         let mut agents = agents.write();
         agents.client.detach_host(host);
         agents.links.remove(&host);
-        asks.write().forget_host(host);
+        main_pushes.write().forget_host(host);
         let mut quotas = self.quotas;
         quotas.write().forget(host);
         let departed = map.write().detach_host(host);

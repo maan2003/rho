@@ -93,7 +93,6 @@ fn Row(row: DeskRow) -> Element {
     let open = move |_| desk.frame.open_on_column(card.clone());
     let tag = row.tag.map(|tag| {
         let tone = match tag.tone {
-            Tone::Approve => "approve",
             Tone::Stop => "stop",
             Tone::Away => "away",
         };
@@ -174,7 +173,6 @@ const CSS: &str = r#"
 .desk .subject { display: flex; color: var(--reading-text); }
 .desk .subject .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .desk .subject .tag { flex-shrink: 0; margin-left: 12px; }
-.desk .tag.approve { color: var(--attention); }
 .desk .tag.stop { color: var(--failed); }
 .desk .tag.away { color: var(--quiet); }
 .desk .project, .desk .age { text-align: right; color: var(--quiet); }

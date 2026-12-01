@@ -12,9 +12,7 @@ use futures_util::{StreamExt as _, stream};
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::state::AppState;
-
-const MAX_COMMAND_BYTES: usize = 64 * 1024;
+use crate::state::{AppState, GitAccess};
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -46,6 +44,9 @@ async fn advertise_refs(
     }
 
     let repo = repo.trim_end_matches(".git");
+    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach) {
+        return Ok((StatusCode::FORBIDDEN, reason).into_response());
+    }
     proxy(
         &state,
         reqwest::Method::GET,
@@ -67,6 +68,9 @@ async fn upload_pack(
     body: Body,
 ) -> Result<Response, AppError> {
     let repo = repo.trim_end_matches(".git");
+    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach) {
+        return Ok((StatusCode::FORBIDDEN, reason).into_response());
+    }
     proxy(
         &state,
         reqwest::Method::POST,
@@ -81,6 +85,10 @@ async fn upload_pack(
     .await
 }
 
+/// A push. Branches other than `main` and `master` go to GitHub freely;
+/// a push that also sets `main`, `master` or a tag goes only when the
+/// host's gate finds a lease, and is otherwise refused here, ref by ref,
+/// in the report Git prints.
 async fn receive_pack(
     State(state): State<Arc<AppState>>,
     Path((owner, repo)): Path<(String, String)>,
@@ -88,7 +96,17 @@ async fn receive_pack(
     body: Body,
 ) -> Result<Response, AppError> {
     let repo = repo.trim_end_matches(".git");
-    let body = validate_commands(body).await?;
+    let (commands, body) = read_commands(body).await?;
+    let access = access_of(&commands)?;
+    if let Err(reason) = state.admit(&headers, &owner, repo, access) {
+        // Git sends the pack before it reads an answer.
+        let mut rest = body;
+        while let Some(chunk) = rest.next().await {
+            chunk?;
+        }
+        return Ok(refused(&commands, &reason));
+    }
+    let prefix = stream::once(async move { Ok::<Bytes, axum::Error>(commands.prefix) });
     proxy(
         &state,
         reqwest::Method::POST,
@@ -96,11 +114,100 @@ async fn receive_pack(
         repo,
         "git-receive-pack",
         None,
-        Some(body),
+        Some(reqwest::Body::wrap_stream(prefix.chain(body))),
         headers.get("git-protocol"),
         headers.get("content-encoding"),
     )
     .await
+}
+
+/// A push's commands, and the bytes read to find them.
+struct Commands {
+    prefix: Bytes,
+    parsed: octo_types::ReceivePackCommands,
+}
+
+/// Reads the command list at the start of a push, keeping what of the
+/// pack came with it in [`Commands::prefix`].
+async fn read_commands(body: Body) -> Result<(Commands, axum::body::BodyDataStream), AppError> {
+    let mut input = body.into_data_stream();
+    let mut prefix = BytesMut::new();
+    loop {
+        let Some(chunk) = input.next().await else {
+            return Err(anyhow::anyhow!("truncated git receive-pack request").into());
+        };
+        prefix.extend_from_slice(&chunk?);
+        if let Some(parsed) =
+            octo_types::parse_receive_pack_commands(&prefix).map_err(anyhow::Error::msg)?
+        {
+            let prefix = prefix.freeze();
+            return Ok((Commands { prefix, parsed }, input));
+        }
+    }
+}
+
+/// What a push asks of the gate: [`GitAccess::Protected`] when any ref it
+/// sets is `main`, `master` or a tag. A ref that is neither such nor a
+/// branch is refused outright.
+fn access_of(commands: &Commands) -> Result<GitAccess, AppError> {
+    let mut access = GitAccess::Reach;
+    for update in &commands.parsed.updates {
+        if octo_types::protected_ref(&update.reference) {
+            access = GitAccess::Protected;
+        } else if !octo_types::agent_pushable_ref(&update.reference) {
+            return Err(anyhow::anyhow!(
+                "Octo pushes only branches and tags (requested {})",
+                update.reference
+            )
+            .into());
+        }
+    }
+    Ok(access)
+}
+
+/// The report of a push refused for `reason`: every ref it would set is
+/// rejected, as GitHub rejects a push to a protected branch, so Git prints
+/// `! [remote rejected] main -> main (<reason>)`. A client that asked for
+/// no report reads a plain 403.
+fn refused(commands: &Commands, reason: &str) -> Response {
+    let capabilities = &commands.parsed.capabilities;
+    if !capabilities
+        .iter()
+        .any(|capability| capability == "report-status")
+    {
+        return (StatusCode::FORBIDDEN, reason.to_owned()).into_response();
+    }
+    let mut report = pkt_line(b"unpack ok\n");
+    for update in &commands.parsed.updates {
+        report.extend(pkt_line(
+            format!("ng {} {reason}\n", update.reference).as_bytes(),
+        ));
+    }
+    report.extend_from_slice(b"0000");
+    let body = if capabilities
+        .iter()
+        .any(|capability| matches!(capability.as_str(), "side-band-64k" | "side-band"))
+    {
+        let mut banded = vec![1];
+        banded.extend(report);
+        let mut body = pkt_line(&banded);
+        body.extend_from_slice(b"0000");
+        body
+    } else {
+        report
+    };
+    (
+        StatusCode::OK,
+        [("content-type", "application/x-git-receive-pack-result")],
+        body,
+    )
+        .into_response()
+}
+
+fn pkt_line(payload: &[u8]) -> Vec<u8> {
+    let mut line = format!("{:04x}", payload.len() + 4).into_bytes();
+    line.extend_from_slice(payload);
+    line
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,89 +253,6 @@ async fn proxy(
     Ok((status, headers, Body::from_stream(response.bytes_stream())).into_response())
 }
 
-async fn validate_commands(body: Body) -> Result<reqwest::Body, AppError> {
-    let mut input = body.into_data_stream();
-    let mut prefix = BytesMut::new();
-    let command_end;
-
-    loop {
-        let Some(chunk) = input.next().await else {
-            return Err(anyhow::anyhow!("truncated git receive-pack request").into());
-        };
-        prefix.extend_from_slice(&chunk?);
-        if let Some(end) = parse_and_validate_commands(&prefix)? {
-            if end > MAX_COMMAND_BYTES {
-                return Err(anyhow::anyhow!("git receive-pack command list is too large").into());
-            }
-            command_end = end;
-            break;
-        }
-        if prefix.len() > MAX_COMMAND_BYTES {
-            return Err(anyhow::anyhow!("git receive-pack command list is too large").into());
-        }
-    }
-
-    // Preserve bytes from the first pack frame that may share the final command
-    // chunk.
-    let prefix = prefix.freeze();
-    debug_assert!(command_end <= prefix.len());
-    let stream = stream::once(async move { Ok::<Bytes, axum::Error>(prefix) }).chain(input);
-    Ok(reqwest::Body::wrap_stream(stream))
-}
-
-fn parse_and_validate_commands(input: &[u8]) -> Result<Option<usize>, AppError> {
-    let mut offset = 0;
-    let mut first = true;
-    loop {
-        if input.len() < offset + 4 {
-            return Ok(None);
-        }
-        let length = usize::from_str_radix(
-            std::str::from_utf8(&input[offset..offset + 4])
-                .map_err(|_| anyhow::anyhow!("invalid receive-pack packet length"))?,
-            16,
-        )
-        .map_err(|_| anyhow::anyhow!("invalid receive-pack packet length"))?;
-        if length == 0 {
-            return Ok(Some(offset + 4));
-        }
-        if length < 4 {
-            return Err(anyhow::anyhow!("invalid receive-pack packet length").into());
-        }
-        if input.len() < offset + length {
-            return Ok(None);
-        }
-        let mut command = &input[offset + 4..offset + length];
-        if command.starts_with(b"shallow ") {
-            offset += length;
-            continue;
-        }
-        if command.starts_with(b"push-cert") {
-            return Err(anyhow::anyhow!("Octo does not support signed pushes").into());
-        }
-        if first {
-            command = command.split(|byte| *byte == 0).next().unwrap_or(command);
-            first = false;
-        }
-        let command = std::str::from_utf8(command)
-            .map_err(|_| anyhow::anyhow!("invalid receive-pack command"))?
-            .trim_end_matches('\n');
-        let mut fields = command.split_ascii_whitespace();
-        let _old = fields.next();
-        let _new = fields.next();
-        let reference = fields
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("invalid receive-pack command"))?;
-        if !octo_types::agent_pushable_ref(reference) {
-            return Err(anyhow::anyhow!(
-                "Octo may only push valid branches other than main and master (requested {reference})"
-            )
-            .into());
-        }
-        offset += length;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +280,7 @@ mod tests {
 
         let octo = crate::router(
             Arc::new(|| Ok("test-token".to_owned())),
+            crate::open_gate(),
             reqwest::Url::parse(&format!("http://{upstream_addr}")).unwrap(),
         );
         let octo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -310,6 +335,7 @@ mod tests {
 
         let octo = crate::router(
             Arc::new(|| Ok("test-token".to_owned())),
+            crate::open_gate(),
             reqwest::Url::parse(&format!("http://{upstream_addr}")).unwrap(),
         );
         let octo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -339,45 +365,173 @@ mod tests {
         upstream_task.abort();
     }
 
-    fn packet(command: &str) -> Vec<u8> {
-        let payload = format!("{command}\0 report-status\n");
-        format!("{:04x}{payload}0000", payload.len() + 4).into_bytes()
-    }
+    const ZERO: &str = "0000000000000000000000000000000000000000";
+    const ONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    #[test]
-    fn permits_any_branch_but_main_and_master() {
-        assert!(parse_and_validate_commands(&packet(
-            "0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/feature/x"
-        ))
-        .unwrap()
-        .is_some());
-    }
-
-    #[test]
-    fn rejects_main_master_and_tags_including_deletes() {
-        for command in [
-            "0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/master",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000000000000000000000000000 refs/heads/main",
-            "0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1",
-        ] {
-            let error = parse_and_validate_commands(&packet(command)).unwrap_err();
-            assert!(
-                error.0.to_string().contains("other than main and master"),
-                "accepted {command}"
-            );
+    /// A push's command list setting each of `refs`, with `capabilities`
+    /// on the first, then a stand-in for the pack.
+    fn push(refs: &[&str], capabilities: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (at, reference) in refs.iter().enumerate() {
+            let payload = match at {
+                0 => format!("{ZERO} {ONE} {reference}\0{capabilities}\n"),
+                _ => format!("{ZERO} {ONE} {reference}\n"),
+            };
+            body.extend(format!("{:04x}{payload}", payload.len() + 4).into_bytes());
         }
+        body.extend(b"0000PACK-bytes");
+        body
     }
 
-    #[test]
-    fn rejects_main_hidden_after_an_allowed_branch() {
-        let first = "0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/feature/x\0 report-status\n";
-        let second = "0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n";
-        let input = format!(
-            "{:04x}{first}{:04x}{second}0000",
-            first.len() + 4,
-            second.len() + 4
+    type Asked = Arc<std::sync::Mutex<Vec<(Option<String>, String, GitAccess)>>>;
+
+    /// Octo before an upstream that counts the pushes it is handed, with a
+    /// gate that records what it was asked and refuses protected access
+    /// unless `leased`.
+    async fn octo(leased: bool) -> (String, Asked, Arc<std::sync::atomic::AtomicUsize>) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let pushed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream = Router::new().route(
+            "/acme/library.git/git-receive-pack",
+            post({
+                let pushed = pushed.clone();
+                move |_: Bytes| {
+                    pushed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async { (StatusCode::OK, "forwarded") }
+                }
+            }),
         );
-        assert!(parse_and_validate_commands(input.as_bytes()).is_err());
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(upstream_listener, upstream).await.unwrap() });
+        let asked: Asked = Arc::default();
+        let gate: crate::Gate = {
+            let asked = asked.clone();
+            Arc::new(move |agent, repo, access| {
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((agent.map(str::to_owned), repo.to_owned(), access));
+                match access {
+                    GitAccess::Protected if !leased => {
+                        Err("main push needs allow main pushes".to_owned())
+                    }
+                    _ => Ok(()),
+                }
+            })
+        };
+        let octo = crate::router(
+            Arc::new(|| Ok("test-token".to_owned())),
+            gate,
+            reqwest::Url::parse(&format!("http://{upstream_addr}")).unwrap(),
+        );
+        let octo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let octo_addr = octo_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(octo_listener, octo).await.unwrap() });
+        (format!("http://{octo_addr}"), asked, pushed)
+    }
+
+    async fn send(octo: &str, body: Vec<u8>) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("{octo}/git/acme/library.git/git-receive-pack"))
+            .header("x-rho-agent", "00img8eiae3n")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// A feature branch needs no lease: it goes to GitHub, and the gate
+    /// only hears that the agent reached the repository.
+    #[tokio::test]
+    async fn a_feature_branch_push_needs_no_lease() {
+        let (octo, asked, pushed) = octo(false).await;
+        let response = send(&octo, push(&["refs/heads/feature/x"], "report-status")).await;
+        assert_eq!(response.text().await.unwrap(), "forwarded");
+        assert_eq!(pushed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(
+                Some("00img8eiae3n".to_owned()),
+                "acme/library".to_owned(),
+                GitAccess::Reach
+            )]
+        );
+    }
+
+    /// Without a lease, `main` (even behind a feature branch), `master`
+    /// and a tag are refused before GitHub hears of them, every ref with
+    /// the reason, in the side band Git reads its report from.
+    #[tokio::test]
+    async fn a_protected_push_without_a_lease_is_refused_ref_by_ref() {
+        let (octo, asked, pushed) = octo(false).await;
+        for refs in [
+            &["refs/heads/main"][..],
+            &["refs/heads/feature/x", "refs/heads/main"],
+            &["refs/heads/master"],
+            &["refs/tags/v1"],
+        ] {
+            let response = send(&octo, push(refs, "report-status side-band-64k")).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.bytes().await.unwrap();
+            let mut report = b"\x01".to_vec();
+            report.extend(pkt_line(b"unpack ok\n"));
+            for reference in refs {
+                report.extend(pkt_line(
+                    format!("ng {reference} main push needs allow main pushes\n").as_bytes(),
+                ));
+            }
+            report.extend(b"0000");
+            let mut expected = pkt_line(&report);
+            expected.extend(b"0000");
+            assert_eq!(body.as_ref(), expected.as_slice(), "{refs:?}");
+        }
+        assert_eq!(pushed.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, repo, access)| repo == "acme/library" && *access == GitAccess::Protected)
+        );
+    }
+
+    /// Without a side band the report comes plain; without a report, as
+    /// a 403 carrying the reason.
+    #[tokio::test]
+    async fn a_refusal_speaks_what_the_client_asked_for() {
+        let (octo, _, _) = octo(false).await;
+        let plain = send(&octo, push(&["refs/heads/main"], "report-status")).await;
+        let mut expected = pkt_line(b"unpack ok\n");
+        expected.extend(pkt_line(
+            b"ng refs/heads/main main push needs allow main pushes\n",
+        ));
+        expected.extend(b"0000");
+        assert_eq!(plain.bytes().await.unwrap().as_ref(), expected.as_slice());
+        let bare = send(&octo, push(&["refs/heads/main"], "")).await;
+        assert_eq!(bare.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            bare.text().await.unwrap(),
+            "main push needs allow main pushes"
+        );
+    }
+
+    /// Under a lease, `main` goes to GitHub with the pack.
+    #[tokio::test]
+    async fn a_protected_push_under_a_lease_goes_through() {
+        let (octo, _, pushed) = octo(true).await;
+        let response = send(&octo, push(&["refs/heads/main"], "report-status")).await;
+        assert_eq!(response.text().await.unwrap(), "forwarded");
+        assert_eq!(pushed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A ref that is neither a branch nor a tag never reaches GitHub, lease
+    /// or not.
+    #[tokio::test]
+    async fn other_refs_are_refused_outright() {
+        let (octo, _, pushed) = octo(true).await;
+        let response = send(&octo, push(&["refs/notes/commits"], "report-status")).await;
+        assert!(response.status().is_server_error());
+        assert_eq!(pushed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

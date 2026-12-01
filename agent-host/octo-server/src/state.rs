@@ -5,10 +5,31 @@ use reqwest::{Client, Url};
 
 pub type TokenProvider = Arc<dyn Fn() -> Result<String> + Send + Sync>;
 
+/// The header that names the agent a request comes from, as its tool found
+/// it in `$RHO_AGENT_ID`. Agents are not sandboxed, so it names the asker;
+/// it proves nothing.
+pub const AGENT_HEADER: &str = "x-rho-agent";
+
+/// What a request does to a repository, as the host's [`Gate`] weighs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitAccess {
+    /// Reads it, or pushes a branch other than `main` and `master`: free.
+    Reach,
+    /// Pushes `main`, `master` or a tag, or merges a pull request: only
+    /// under a lease the user granted (`specs/SPEC-main-push-leases.md`).
+    Protected,
+}
+
+/// The host's word on a request: by the agent its [`AGENT_HEADER`] names
+/// (`None` without one), to `owner/repo`, doing what [`GitAccess`] says.
+/// `Err` is why it is refused, in the words the agent reads.
+pub type Gate = Arc<dyn Fn(Option<&str>, &str, GitAccess) -> Result<(), String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub client: Client,
     pub token_provider: TokenProvider,
+    pub gate: Gate,
     pub github_api_url: Url,
 }
 
@@ -45,6 +66,21 @@ impl AppState {
         url
     }
 
+    /// The host's word on `access` to `owner/repo` by the agent `headers`
+    /// name.
+    pub(crate) fn admit(
+        &self,
+        headers: &axum::http::HeaderMap,
+        owner: &str,
+        repo: &str,
+        access: GitAccess,
+    ) -> std::result::Result<(), String> {
+        let agent = headers
+            .get(AGENT_HEADER)
+            .and_then(|value| value.to_str().ok());
+        (self.gate)(agent, &format!("{owner}/{repo}"), access)
+    }
+
     pub(crate) async fn get_token(&self) -> Result<String> {
         (self.token_provider)()
             .map(|token| token.trim().to_owned())
@@ -71,6 +107,7 @@ mod tests {
         let state = AppState {
             client: reqwest::Client::new(),
             token_provider: Arc::new(|| Ok("token".to_owned())),
+            gate: crate::open_gate(),
             github_api_url: Url::parse("https://api.github.com").unwrap(),
         };
 
@@ -88,6 +125,7 @@ mod tests {
         let state = AppState {
             client: reqwest::Client::new(),
             token_provider: Arc::new(|| Ok("token".to_owned())),
+            gate: crate::open_gate(),
             github_api_url: Url::parse("https://api.github.com").unwrap(),
         };
         assert_eq!(

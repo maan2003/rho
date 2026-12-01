@@ -17,7 +17,7 @@ use rho_dealer::{Claim, Saids, Snapshot};
 
 /// What one rank reads, as the window's thread gathered it.
 pub(crate) struct Ask {
-    /// Every system's claims, approvals laid over.
+    /// Every system's claims.
     pub(crate) claims: Arc<[Arc<Claim>]>,
     /// What the user said that moved since the last ask.
     pub(crate) saids: SaidsMoved,

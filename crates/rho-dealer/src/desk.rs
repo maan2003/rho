@@ -24,7 +24,7 @@ pub enum DeskKey {
 pub struct DeskRow {
     pub key: DeskKey,
     pub subject: String,
-    /// `approve push`, `3 stopped`, `away`.
+    /// `3 stopped`, `away`.
     pub tag: Option<Tag>,
     pub project: String,
     /// `3.0h`, as the card's words say it.
@@ -33,8 +33,8 @@ pub struct DeskRow {
     pub card: Address,
 }
 
-/// A row's exception, in the colour of what it asks: a push to approve
-/// asks for the user, a stop did not finish, and an away host is calm.
+/// A row's exception, in the colour of what it asks: a stop did not
+/// finish, and an away host is calm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub words: String,
@@ -43,8 +43,6 @@ pub struct Tag {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
-    /// `attention`.
-    Approve,
     /// `failed`.
     Stop,
     /// `quiet`.
@@ -102,11 +100,10 @@ fn age_of(card: &Card, now: Timestamp) -> String {
     }
 }
 
-/// Why a card is an exception rather than a plain wait: a push to approve
-/// or a stop. A card cached from a host that is away says `away`.
+/// Why a card is an exception rather than a plain wait: a stop. A card
+/// cached from a host that is away says `away`.
 fn tag_of(card: &Card, away: bool) -> Option<Tag> {
     let (words, tone) = match card.kind() {
-        CardKind::Approve(what) => (format!("approve {what}"), Tone::Approve),
         CardKind::Stop(word) => (word.to_owned(), Tone::Stop),
         CardKind::Waits | CardKind::Due | CardKind::Other if away => {
             ("away".to_owned(), Tone::Away)
@@ -289,12 +286,12 @@ mod tests {
     /// the end of the card's words, never the words before it.
     #[test]
     fn a_row_takes_each_cell_from_its_own_part_of_the_card() {
-        let push = card_as(4, CardKind::Approve("push"), 180);
-        assert_eq!(push.label(), "approve push · 3.0h");
+        let due = card_as(4, CardKind::Due, 180);
+        assert_eq!(due.label(), "due · 3.0h");
         let stop = card_as(5, CardKind::Stop("failed"), 12);
         let other = card_as(6, CardKind::Other, 9);
         let rows = desk_rows(
-            &hand([card(7), push, stop, other]),
+            &hand([card(7), due, stop, other]),
             ranked_at(),
             |_| None,
             |_| None,
@@ -317,12 +314,8 @@ mod tests {
             [
                 // Cached from a host that is away.
                 ("idea 7", Some("away"), "unformatted channel", "7m"),
-                (
-                    "idea 4",
-                    Some("approve push"),
-                    "unformatted channel",
-                    "3.0h"
-                ),
+                // A reminder is no exception.
+                ("idea 4", None, "unformatted channel", "3.0h"),
                 ("idea 5", Some("failed"), "unformatted channel", "12m"),
                 // A card that is no wait says no age.
                 ("idea 6", None, "unformatted channel", ""),
@@ -334,15 +327,7 @@ mod tests {
             .iter()
             .map(|row| row.tag.as_ref().map(|tag| tag.tone))
             .collect::<Vec<_>>();
-        assert_eq!(
-            tones,
-            [
-                Some(Tone::Away),
-                Some(Tone::Approve),
-                Some(Tone::Stop),
-                None
-            ]
-        );
+        assert_eq!(tones, [Some(Tone::Away), None, Some(Tone::Stop), None]);
     }
 
     #[test]
@@ -528,7 +513,7 @@ mod tests {
             card(1),
             card_at(2, CardKind::Stop("failed"), 2, "reef@lab"),
             card(3),
-            card_at(4, CardKind::Approve("push"), 4, "reef@lab"),
+            card_at(4, CardKind::Waits, 4, "reef@lab"),
         ]);
         let rows = desk_rows(
             &hand,

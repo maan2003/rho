@@ -501,18 +501,6 @@ fn give_keys_back(element: &NodeHandle, typing: NodeId) {
     }
 }
 
-/// Renders the other systems' insets for `address`, where a screen that
-/// hosts them puts them.
-#[component]
-pub fn Insets(address: Address) -> Element {
-    let frame = use_frame();
-    rsx! {
-        for Inset in frame.insets(&address) {
-            Inset { address: address.clone() }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;

@@ -46,7 +46,7 @@ fn host() {
         .unwrap();
         println!("{READY}");
         while let Some(accepted) = listener.accept().await {
-            let Ok(rho_rpc::Accepted::Client(connection)) = accepted else {
+            let Ok(rho_rpc::Accepted::Client(connection, _)) = accepted else {
                 continue;
             };
             tokio::spawn(async move {

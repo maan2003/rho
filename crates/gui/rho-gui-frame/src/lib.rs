@@ -85,13 +85,19 @@ pub use system::{
     Finds, Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
 };
 pub use theme::Theme;
-pub use view::{CSS, FrameView, Insets};
+pub use view::{CSS, FrameView};
 
 /// The hand as last ranked: every card that waits, the one dealt next
 /// first. The system that deals publishes it; a screen reads its own
-/// card there, such as a thread's `approve push` marker.
+/// card there, such as a thread's `failed` marker.
 #[derive(Clone, Copy)]
 pub struct Dealt(pub dioxus_native::prelude::Signal<rho_dealer::Hand>);
+
+/// The threads a main-push lease covers, each with when the lease ends
+/// (`agents.flow Allow main pushes`). The agents system publishes it;
+/// `Places` finds those still covered under `ship-it:`.
+#[derive(Clone, Copy)]
+pub struct ShipIt(pub dioxus_native::prelude::Memo<Vec<(Address, jiff::Timestamp)>>);
 
 /// What the status bar says of agents on attached hosts that cannot reach
 /// their model, a notice for each host and provider: `lab · gpt stuck ·

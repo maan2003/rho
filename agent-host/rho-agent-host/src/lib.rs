@@ -22,9 +22,9 @@ mod agents;
 pub mod debug;
 mod desktop;
 mod gccp;
-mod git;
 mod host;
 mod mail;
+mod main_pushes;
 // Not served: see `Protocol::Voice` in `serve_stream`.
 #[allow(dead_code)]
 mod realtime;
@@ -323,17 +323,32 @@ fn lock_runtime_directory(
 
 struct RuntimeSockets {
     paths: rho_rpc::protocol::RuntimePaths,
+    /// Octo's socket, bound with the others; served once the host can say
+    /// which workset an agent is in ([`spawn_octo_server`]).
+    octo: tokio::net::UnixListener,
     _lock: std::fs::File,
 }
 
+/// Serves Octo, whose every git request and pull request merge the
+/// host's main-push gate weighs, by the workset of the agent it names.
 fn spawn_octo_server(
     listener: tokio::net::UnixListener,
-    secrets: PlatformSecrets,
+    services: &Services,
 ) -> anyhow::Result<()> {
     let github_api_url = url::Url::parse("https://api.github.com")?;
+    let secrets = services.platform_secrets.clone();
     let token_provider: octo_server::TokenProvider =
         Arc::new(move || secrets.get("GITHUB_TOKEN").context("reading GITHUB_TOKEN"));
-    let router = octo_server::router(token_provider, github_api_url);
+    let (db, main_pushes) = (services.db.clone(), services.main_pushes.clone());
+    let gate: octo_server::Gate = Arc::new(move |agent, repo, access| {
+        let repo = rho_agent_hosts::protocol::Repo::parse(repo)?;
+        let workset = agent
+            .and_then(|agent| AgentId::from_encoded(agent).ok())
+            .and_then(|agent| db.read().agent(agent))
+            .map(|head| head.workset);
+        main_pushes.admit(workset, &repo, access, rho_agent_types::UnixMs::now())
+    });
+    let router = octo_server::router(token_provider, gate, github_api_url);
     tokio::spawn(async move {
         if let Err(error) = octo_server::serve(listener, router).await {
             tracing::error!(%error, "octo server stopped");
@@ -417,7 +432,7 @@ fn start_runtime_sockets(
     prepare_socket_path(&slack_socket, "slack")?;
     prepare_socket_path(&notion_socket, "notion")?;
     prepare_socket_path(&google_socket, "google")?;
-    let octo_listener = tokio::net::UnixListener::bind(&octo_socket)
+    let octo = tokio::net::UnixListener::bind(&octo_socket)
         .with_context(|| format!("bind octo socket {}", octo_socket.display()))?;
     let slack_listener = tokio::net::UnixListener::bind(&slack_socket)
         .with_context(|| format!("bind slack socket {}", slack_socket.display()))?;
@@ -425,11 +440,14 @@ fn start_runtime_sockets(
         .with_context(|| format!("bind notion socket {}", notion_socket.display()))?;
     let google_listener = tokio::net::UnixListener::bind(&google_socket)
         .with_context(|| format!("bind google socket {}", google_socket.display()))?;
-    spawn_octo_server(octo_listener, secrets.clone())?;
     spawn_slack_server(slack_listener, secrets.clone())?;
     spawn_notion_server(notion_listener, secrets.clone());
     spawn_google_server(google_listener, secrets);
-    Ok(RuntimeSockets { paths, _lock: lock })
+    Ok(RuntimeSockets {
+        paths,
+        octo,
+        _lock: lock,
+    })
 }
 
 pub use rho_fs_view::PathOverrides;
@@ -760,6 +778,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         )
         .await?,
     );
+    spawn_octo_server(runtime.octo, &services)?;
     spawn_inference_projection(Arc::clone(&services));
     // One probe per account: a subscription's headroom is the account's, and
     // agents move between accounts. The probe has no view to mount an
@@ -951,8 +970,8 @@ async fn run_iroh_listener(
         accepted = listener.accept() => accepted,
         _ = &mut shutdown => None,
     } {
-        let connection = match accepted {
-            Ok(rho_rpc::Accepted::Client(connection)) => connection,
+        let (connection, origin) = match accepted {
+            Ok(rho_rpc::Accepted::Client(connection, origin)) => (connection, origin),
             // Another harness the user approved: it speaks GCCP and nothing
             // else.
             Ok(rho_rpc::Accepted::GccpHost(connection)) => {
@@ -1011,7 +1030,7 @@ async fn run_iroh_listener(
                                 .context("set iroh interactive stream priority")?;
                         }
                         let writer = rho_rpc::Writer::new(send);
-                        serve_stream(services, iroh_auth, caller, open, recv, writer).await
+                        serve_stream(services, iroh_auth, caller, origin, open, recv, writer).await
                     }
                     .await;
                     if let Err(error) = result {
@@ -1051,7 +1070,8 @@ struct Services {
     /// The Claude configuration this agent host runs against, resolved in
     /// `run`.
     claude: rho_claude::accounts::ClaudePaths,
-    git_transport: git::GitTransportBroker,
+    /// The main-push leases, and what agents' git reached and was refused.
+    main_pushes: Arc<main_pushes::MainPushes>,
     /// At most one GUI owns the voice session's microphone and playback.
     voice_lease: Arc<TokioMutex<()>>,
     /// How many agents sessions are open: clients attached right now.
@@ -1073,6 +1093,7 @@ impl Services {
         let machine_seed = db.read().machine_seed();
         let endpoint = rho_agent_types::EndpointId(rho_rpc::server_endpoint_id(&db).await?);
         let ledger = rho_ledger_server::LedgerServer::open(db.clone()).await;
+        let main_pushes = Arc::new(main_pushes::MainPushes::new(db.clone()));
         let registry = Self {
             pool,
             db,
@@ -1084,7 +1105,7 @@ impl Services {
             platform_secrets,
             quota: tokio::sync::watch::channel(()).0,
             user_environment,
-            git_transport: git::GitTransportBroker::default(),
+            main_pushes,
             voice_lease: Arc::new(TokioMutex::new(())),
             sessions: std::sync::atomic::AtomicUsize::new(0),
             stop: tokio::sync::Notify::new(),
@@ -1143,6 +1164,7 @@ async fn serve_stream<R, W>(
     services: Arc<Services>,
     iroh_auth: rho_iroh_auth::IrohAuth,
     caller: iroh::EndpointId,
+    origin: rho_rpc::ClientOrigin,
     open: Open,
     reader: R,
     writer: W,
@@ -1157,7 +1179,16 @@ where
         Protocol::LedgerLog => services.ledger.serve(reader, writer).await,
         Protocol::Desktop => desktop::serve(services, open.unpack()?, reader, writer).await,
         Protocol::Host => {
-            host::serve(services, iroh_auth, caller, open.unpack()?, reader, writer).await
+            host::serve(
+                services,
+                iroh_auth,
+                caller,
+                origin,
+                open.unpack()?,
+                reader,
+                writer,
+            )
+            .await
         }
         Protocol::Terminal => {
             agents::serve_terminals(services, open.unpack()?, reader, writer).await

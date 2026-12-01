@@ -1,20 +1,20 @@
 //! The machine part of the agent host, [`rho_rpc::protocol::Protocol::Host`]:
-//! Git transport and administration.
+//! main-push leases and administration.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use rho_agent_hosts::protocol::{
-    DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost, GccpList, GccpRemove,
-    GccpState, GitDecision, GitProvided, GitProviderFrame, GitTransportPolicy, GitWithdraw,
-    GuiTelemetryUpload, IrohApprove, IrohDevice, IrohDevices, IrohPair, IrohRevoke,
-    IrohTrustInMemory, Open, PlatformSecretsSet, PlatformStatus, Request, Snapshot,
+    AllowMainPushes, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost, GccpList,
+    GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove, IrohDevice,
+    IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, Open, PlatformSecretsSet, PlatformStatus,
+    Request, RevokeMainPushes, Snapshot,
 };
-use rho_rpc::protocol::{Answer, Call, Opened, write_frame};
-use tokio::sync::mpsc;
+use rho_rpc::ClientOrigin;
+use rho_rpc::protocol::{Answer, Call, write_frame};
 
-use crate::git::{GitProviderClaim, GitTransportBroker, requester_left};
+use crate::main_pushes::MainPushes;
 use crate::{Services, debug};
 
 /// Serves one host stream, whichever kind its opening frame asked for.
@@ -22,6 +22,7 @@ pub(crate) async fn serve<R, W>(
     services: Arc<Services>,
     iroh_auth: rho_iroh_auth::IrohAuth,
     caller: iroh::EndpointId,
+    origin: ClientOrigin,
     open: Open,
     reader: R,
     mut writer: W,
@@ -31,36 +32,17 @@ where
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     match open {
-        Open::GitProvider => serve_git_provider(services, reader, writer).await,
+        Open::MainPushes => serve_main_pushes(&services.main_pushes, reader, writer).await,
         Open::Request(request) => {
-            serve_call(&services, &iroh_auth, caller, request, &mut writer).await
-        }
-        Open::GitTransport { request } => {
-            serve_git_transport_request(&services.git_transport, reader, writer, request).await
-        }
-        Open::GitProvide {
-            request_id,
-            provider_id,
-            decision,
-        } => {
-            serve_git_transport_provider(
-                &services.git_transport,
-                reader,
-                writer,
-                request_id,
-                provider_id,
-                decision,
-            )
-            .await
+            serve_call(&services, &iroh_auth, caller, origin, request, &mut writer).await
         }
     }
 }
 
-/// A GUI carrying SSH Git transport: registered with the broker for as
-/// long as its stream is open, and told each request that waits and its
-/// end.
-async fn serve_git_provider<R, W>(
-    services: Arc<Services>,
+/// A window hearing what the host knows of main pushes: all of it now, and
+/// again on each change, until it closes the stream.
+async fn serve_main_pushes<R, W>(
+    main_pushes: &MainPushes,
     mut reader: R,
     mut writer: W,
 ) -> anyhow::Result<()>
@@ -68,83 +50,39 @@ where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<GitProviderFrame>();
-    services.git_transport.register(frames_tx);
+    let mut changed = main_pushes.subscribe();
     loop {
+        changed.mark_unchanged();
+        let heard = main_pushes.heard(rho_agent_types::UnixMs::now());
+        write_frame(&mut writer, &heard).await?;
         tokio::select! {
             closed = rho_rpc::protocol::read_frame_optional::<_, ()>(&mut reader) => {
                 return closed.map(|_| ());
             }
-            Some(frame) = frames_rx.recv() => write_frame(&mut writer, &frame).await?,
+            changed = changed.changed() => changed?,
         }
     }
 }
 
-/// A Git remote helper's request: it waits until the user answers on a
-/// GUI or the helper goes away, then becomes the transport or a refusal.
-pub(crate) async fn serve_git_transport_request<R, W>(
-    broker: &GitTransportBroker,
-    reader: R,
-    mut writer: W,
-    request: rho_agent_hosts::protocol::GitTransportRequest,
-) -> anyhow::Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let mut reader = tokio::io::BufReader::new(reader);
-    let answer = match broker.request(request) {
-        Ok(mut asked) => {
-            tokio::select! {
-                answer = asked.answer() => answer,
-                // Dropping `asked` withdraws the request from every GUI.
-                () = requester_left(&mut reader) => return Ok(()),
-            }
-        }
-        Err(error) => Err(error.to_string()),
-    };
-    let provider = match answer {
-        Ok(provider) => provider,
-        Err(reason) => {
-            write_frame(&mut writer, &Opened::Refused { reason }).await?;
-            return Ok(());
-        }
-    };
-    write_frame(&mut writer, &Opened::Ready).await?;
-    let requester = tokio::io::join(reader, writer);
-    rho_rpc::relay_bidirectional(requester, provider).await?;
-    Ok(())
-}
-
-pub(crate) async fn serve_git_transport_provider<R, W>(
-    broker: &GitTransportBroker,
-    reader: R,
-    mut writer: W,
-    request_id: u64,
-    provider_id: u64,
-    decision: GitDecision,
-) -> anyhow::Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    match broker.decide(request_id, provider_id, decision) {
-        GitProviderClaim::Done => {
-            write_frame(&mut writer, &GitProvided::Done).await?;
-        }
-        GitProviderClaim::Selected(response) => {
-            if let Err(error) = write_frame(&mut writer, &GitProvided::Ready).await {
-                let _ = response.send(Err(format!(
-                    "selected GUI SSH Git client disconnected: {error}"
-                )));
-                return Err(error);
-            }
-            let stream = Box::new(tokio::io::join(reader, writer));
-            response
-                .send(Ok(stream))
-                .map_err(|_| anyhow::anyhow!("Git transport requester disconnected"))?;
-        }
-    }
+/// Grants a lease, from a window that reached the host over the network
+/// alone: an agent's tools reach it over this machine's IPC socket, and
+/// an agent must never mint or extend its own lease
+/// (`specs/SPEC-main-push-leases.md`).
+async fn allow_main_pushes(
+    main_pushes: &MainPushes,
+    origin: ClientOrigin,
+    AllowMainPushes {
+        workset,
+        repo,
+        until,
+    }: AllowMainPushes,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        origin == ClientOrigin::Network,
+        "main pushes are allowed only from a window that reaches this host over the network, \
+         never from this machine, where agents run"
+    );
+    main_pushes.allow(workset, repo, until).await;
     Ok(())
 }
 
@@ -165,11 +103,13 @@ where
     write_frame(writer, &Answer::from(reply)).await
 }
 
-/// One call stream's call, from the client with the key `caller`.
+/// One call stream's call, from the client with the key `caller`, which
+/// reached the host from `origin`.
 async fn serve_call<W>(
     services: &Arc<Services>,
     iroh_auth: &rho_iroh_auth::IrohAuth,
     caller: iroh::EndpointId,
+    origin: ClientOrigin,
     request: Request,
     writer: &mut W,
 ) -> anyhow::Result<()>
@@ -184,10 +124,20 @@ where
             })
             .await
         }
-        Request::GitWithdraw(call) => {
-            respond(writer, call, |GitWithdraw { agent }| async move {
-                Ok(services.git_transport.withdraw_agent(agent))
+        Request::AllowMainPushes(call) => {
+            respond(writer, call, |call| {
+                allow_main_pushes(&services.main_pushes, origin, call)
             })
+            .await
+        }
+        Request::RevokeMainPushes(call) => {
+            respond(
+                writer,
+                call,
+                |RevokeMainPushes { workset, repo }| async move {
+                    Ok(services.main_pushes.revoke(workset, &repo).await)
+                },
+            )
             .await
         }
         Request::GuiTelemetryUpload(call) => {
@@ -475,205 +425,63 @@ mod tests {
 }
 
 #[cfg(test)]
-mod git_tests {
-    use rho_agent_hosts::protocol::{
-        GitDecision, GitIntent, GitProvided, GitProviderFrame, GitPush, GitRefChange, GitRefUpdate,
-        GitTransportRequest,
-    };
-    use rho_rpc::protocol::{Opened, read_frame};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+mod main_push_tests {
+    use rho_agent_hosts::protocol::{AllowMainPushes, MainPushes as Heard, Repo};
+    use rho_agent_types::UnixMs;
+    use rho_rpc::ClientOrigin;
+    use rho_rpc::protocol::read_frame;
 
-    use super::{serve_git_transport_provider, serve_git_transport_request};
-    use crate::git::GitTransportBroker;
+    use super::{allow_main_pushes, serve_main_pushes};
+    use crate::main_pushes::MainPushes;
 
-    fn push() -> GitTransportRequest {
-        GitTransportRequest {
-            host: "github.com".to_owned(),
-            port: 22,
-            user: "git".to_owned(),
-            repository: "acme/repo".to_owned(),
-            intent: GitIntent::Push(GitPush {
-                updates: ["refs/heads/main", "refs/tags/v1"]
-                    .map(|reference| GitRefUpdate {
-                        reference: reference.to_owned(),
-                        change: GitRefChange::Create {
-                            new: "1".repeat(40),
-                        },
-                    })
-                    .to_vec(),
-                commits: Vec::new(),
-                commit_count: 0,
-                diffs: Vec::new(),
-                diff_cut: false,
-            }),
-            agent: None,
+    fn grant() -> AllowMainPushes {
+        AllowMainPushes {
+            workset: "0a1b2c3d4e5f".parse().unwrap(),
+            repo: Repo::parse("acme/rho").unwrap(),
+            until: UnixMs(UnixMs::now().0 + 3_600_000),
         }
     }
 
-    /// A window, registered with `broker`; its frames arrive on the receiver.
-    fn window(
-        broker: &GitTransportBroker,
-    ) -> tokio::sync::mpsc::UnboundedReceiver<GitProviderFrame> {
-        let (frames, received) = tokio::sync::mpsc::unbounded_channel();
-        broker.register(frames);
-        received
-    }
-
-    async fn requested(
-        window: &mut tokio::sync::mpsc::UnboundedReceiver<GitProviderFrame>,
-    ) -> (u64, u64) {
-        match window.recv().await {
-            Some(GitProviderFrame::Requested {
-                request_id,
-                provider_id,
-                ..
-            }) => (request_id, provider_id),
-            other => panic!("expected a request, got {other:?}"),
-        }
-    }
-
-    /// The agent's git is stopped while its push waits: the window hears
-    /// the request is done, and the card goes.
+    /// A grant from this machine, where an agent's own tools connect, mints
+    /// nothing; a window over the network grants it.
     #[tokio::test]
-    async fn a_helper_that_goes_away_while_it_waits_ends_its_card() {
-        let broker = GitTransportBroker::default();
-        let mut window = window(&broker);
-        let (helper, host) = tokio::io::duplex(1024);
-        let (reader, writer) = tokio::io::split(host);
-        let serving = serve_git_transport_request(&broker, reader, writer, push());
-        let helper_goes = async {
-            let (request_id, _) = requested(&mut window).await;
-            drop(helper);
-            request_id
-        };
-        let (served, request_id) = tokio::join!(serving, helper_goes);
-        served.unwrap();
-        assert_eq!(
-            window.recv().await,
-            Some(GitProviderFrame::Done { request_id })
+    async fn a_lease_cannot_come_from_this_machine() {
+        let pushes = MainPushes::new(rho_db::RhoDb::in_memory());
+        let refused = allow_main_pushes(&pushes, ClientOrigin::ThisMachine, grant())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("never from this machine"),
+            "{refused}"
         );
-    }
-
-    /// The agent withdraws its push while it waits: the window hears the
-    /// request is done, so the card goes without a denial, and the agent's
-    /// git reads that it was withdrawn.
-    #[tokio::test]
-    async fn an_agent_that_withdraws_its_push_ends_its_card() {
-        let agent =
-            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
-        let broker = GitTransportBroker::default();
-        let mut window = window(&broker);
-        let (mut helper, host) = tokio::io::duplex(1024);
-        let (reader, writer) = tokio::io::split(host);
-        let mut request = push();
-        request.agent = Some(agent);
-        let serving = serve_git_transport_request(&broker, reader, writer, request);
-        let withdraw = async {
-            let (request_id, _) = requested(&mut window).await;
-            assert_eq!(broker.withdraw_agent(agent), 1);
-            request_id
-        };
-        let (served, request_id) = tokio::join!(serving, withdraw);
-        served.unwrap();
-        assert_eq!(
-            window.recv().await,
-            Some(GitProviderFrame::Done { request_id })
-        );
-        let opened: Opened = read_frame(&mut helper).await.unwrap();
-        assert_eq!(
-            opened,
-            Opened::Refused {
-                reason: "the agent withdrew this request".to_owned()
-            }
-        );
-    }
-
-    /// The user denies: the agent's git reads why, in words that name
-    /// the push it asked for.
-    #[tokio::test]
-    async fn a_denial_reaches_the_agent_as_a_refusal() {
-        let broker = GitTransportBroker::default();
-        let mut window = window(&broker);
-        let (mut helper, host) = tokio::io::duplex(1024);
-        let (reader, writer) = tokio::io::split(host);
-        let serving = serve_git_transport_request(&broker, reader, writer, push());
-        let deny = async {
-            let (request_id, provider_id) = requested(&mut window).await;
-            let (mut answer, host) = tokio::io::duplex(1024);
-            let (reader, writer) = tokio::io::split(host);
-            serve_git_transport_provider(
-                &broker,
-                reader,
-                writer,
-                request_id,
-                provider_id,
-                GitDecision::Deny,
-            )
+        assert!(pushes.heard(UnixMs::now()).repos.is_empty());
+        allow_main_pushes(&pushes, ClientOrigin::Network, grant())
             .await
             .unwrap();
-            let provided: GitProvided = read_frame(&mut answer).await.unwrap();
-            provided
-        };
-        let (served, provided) = tokio::join!(serving, deny);
-        served.unwrap();
-        assert_eq!(provided, GitProvided::Done);
-        let opened: Opened = read_frame(&mut helper).await.unwrap();
-        assert_eq!(
-            opened,
-            Opened::Refused {
-                reason: "the user denied this push to github.com:acme/repo \
-                         (refs/heads/main, refs/tags/v1)"
-                    .to_owned()
-            }
-        );
+        assert!(pushes.heard(UnixMs::now()).repos[0].lease_until.is_some());
     }
 
-    /// The user approves: the window that approved carries the agent's
-    /// git, both ways.
+    /// A window hears what the host knows at once, and again when a lease
+    /// is revoked.
     #[tokio::test]
-    async fn an_approval_joins_the_agent_to_the_window_that_approved() {
-        let broker = std::sync::Arc::new(GitTransportBroker::default());
-        let mut window = window(&broker);
-        let (mut helper, host) = tokio::io::duplex(1024);
+    async fn a_window_hears_each_change() {
+        let pushes = std::sync::Arc::new(MainPushes::new(rho_db::RhoDb::in_memory()));
+        let grant = grant();
+        pushes
+            .allow(grant.workset, grant.repo.clone(), grant.until)
+            .await;
+        let (mut window, host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(host);
         let serving = {
-            let broker = broker.clone();
-            tokio::spawn(async move {
-                let (reader, writer) = tokio::io::split(host);
-                serve_git_transport_request(&broker, reader, writer, push()).await
-            })
+            let pushes = pushes.clone();
+            tokio::spawn(async move { serve_main_pushes(&pushes, reader, writer).await })
         };
-        let (request_id, provider_id) = requested(&mut window).await;
-        let (mut carrier, host) = tokio::io::duplex(1024);
-        let providing = {
-            let broker = broker.clone();
-            tokio::spawn(async move {
-                let (reader, writer) = tokio::io::split(host);
-                serve_git_transport_provider(
-                    &broker,
-                    reader,
-                    writer,
-                    request_id,
-                    provider_id,
-                    GitDecision::Approve,
-                )
-                .await
-            })
-        };
-        let provided: GitProvided = read_frame(&mut carrier).await.unwrap();
-        assert_eq!(provided, GitProvided::Ready);
-        providing.await.unwrap().unwrap();
-        let opened: Opened = read_frame(&mut helper).await.unwrap();
-        assert_eq!(opened, Opened::Ready);
-        helper.write_all(b"0000").await.unwrap();
-        let mut sent = [0; 4];
-        carrier.read_exact(&mut sent).await.unwrap();
-        assert_eq!(&sent, b"0000");
-        carrier.write_all(b"ok").await.unwrap();
-        let mut back = [0; 2];
-        helper.read_exact(&mut back).await.unwrap();
-        assert_eq!(&back, b"ok");
-        drop(helper);
-        drop(carrier);
+        let first: Heard = read_frame(&mut window).await.unwrap();
+        assert_eq!(first.repos[0].lease_until, Some(grant.until));
+        assert!(pushes.revoke(grant.workset, &grant.repo).await);
+        let second: Heard = read_frame(&mut window).await.unwrap();
+        assert_eq!(second.repos[0].lease_until, None);
+        drop(window);
         serving.await.unwrap().unwrap();
     }
 }

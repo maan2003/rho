@@ -5296,7 +5296,6 @@ name = "git-remote-octo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "octo-types",
  "reqwest 0.13.5",
  "rho-agent-hosts",
  "rho-agent-types",
@@ -10612,7 +10611,6 @@ dependencies = [
  "camino",
  "futures",
  "iroh",
- "octo-types",
  "rand 0.10.3",
  "redb",
  "rho-agent-hosts",

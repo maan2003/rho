@@ -61,8 +61,8 @@ use jiff::Zoned;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
 use rho_chat::ThreadId;
-use rho_chat::git::GitAsks;
 use rho_chat::mailbox::Mailbox;
+use rho_chat::main_pushes::{MainPushes, Mark};
 use rho_chat::outbox::Outgoing;
 use rho_chat::protocol::MockEvent;
 use rho_dealer::Addressed as _;
@@ -75,9 +75,9 @@ use rho_gui_content::{
 };
 use rho_gui_editor::{Editor, Height, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Dealt, Frame, Heading, Insets, Keyed, Mode, Newest, Prompt,
-    ScreenProps, SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window,
-    use_screen, use_shown_memo,
+    Behaviour, CardHere, Command, Dealt, Frame, Heading, Keyed, Mode, Newest, Prompt, ScreenProps,
+    SearchPoint, Spelling, Target, Windowed, use_frame, use_here, use_list_window, use_screen,
+    use_shown_memo,
 };
 use rho_gui_reading::{Focus, Left, Quote, Reader, SearchEnd, use_reader};
 use rho_notes::note::{NoteId, Typing, WRITE_AFTER, excerpt, new_note_marks, private_reply};
@@ -299,13 +299,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 .is_some_and(|dealt| dealt.0.read().skipped.contains(&address))
         }
     });
-    let asking = use_shown_memo(move || {
-        let (asks, map) = frame
-            .published::<Signal<GitAsks>>()
+    let pushes = use_shown_memo(move || {
+        minute.read();
+        let (pushes, map) = frame
+            .published::<Signal<MainPushes>>()
             .zip(frame.published::<Signal<AgentMap>>())?;
-        let asks = asks.read();
-        let waiting = asks.waiting_in(&map.read(), &mailbox.read(), id);
-        waiting.first().map(|(_, waiting)| waiting.action())
+        let targets = pushes.read().of_thread(&map.read(), &mailbox.read(), id);
+        rho_chat::main_pushes::mark(&targets, rho_agent_types::UnixMs::now())
     });
     let work = use_shown_memo(move || {
         let mailbox = mailbox.read();
@@ -324,7 +324,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 attention.marks.get(&address).facts(),
                 card(),
                 skipped(),
-                asking(),
+                pushes(),
                 work(),
                 &Zoned::now(),
             )
@@ -1020,9 +1020,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     },
                     div { class: "sheet",
                         // Below the draft, the mail newest first, as rho-gui
-                        // reads a thread; what other systems show in the
-                        // thread, such as a push to approve, first.
-                        Insets { address: address.clone() }
+                        // reads a thread.
                         div { class: "messages",
                             Windowed {
                                 window,
@@ -1170,14 +1168,16 @@ fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward
 /// The thread's page markers, each once and in rho-gui's order: `muted`;
 /// `snoozed until …` while a snooze holds it back, or `skipped · 14m`,
 /// what is left of a skip that holds it out (`skipped`); what its card is an
-/// exception for, `approve push` or a stop, in the attention colour; and the
-/// page's own: a push or fetch that waits in it, muted or not, in the attention
-/// colour, or else what its work is doing, `working` or `stopped by you`.
+/// exception for, a stop, in the attention colour; what its workset may do
+/// on `main`: `ship-it · 28m` quietly while a lease holds, `main push
+/// refused · 3m` in the attention colour after a refusal; and the page's
+/// own, muted or not: what its work is doing, `working` or `stopped by
+/// you`.
 fn markers(
     facts: rho_dealer::facts::Facts<'_>,
     card: Option<CardKind>,
     skipped: bool,
-    asking: Option<&'static str>,
+    pushes: Option<Mark>,
     work: Option<&'static str>,
     now: &Zoned,
 ) -> Vec<(String, &'static str)> {
@@ -1192,17 +1192,29 @@ fn markers(
         let left = rho_dealer::focus::left(now.timestamp(), skip.until);
         markers.push((format!("skipped · {left}"), "quiet"));
     }
-    match card {
-        Some(CardKind::Approve(what)) => markers.push((format!("approve {what}"), "attention")),
-        Some(CardKind::Stop(word)) => markers.push((word.to_owned(), "attention")),
-        _ => {}
+    if let Some(CardKind::Stop(word)) = card {
+        markers.push((word.to_owned(), "attention"));
     }
-    // The page's own marker, muted or not: a request that waits in it, or
-    // else what its work is doing.
-    let page = match asking {
-        Some(action) => Some((format!("approve {action}"), "attention")),
-        None => work.map(|words| (words.to_owned(), "quiet")),
+    let now = now.timestamp();
+    let at = |at: rho_agent_types::UnixMs| {
+        jiff::Timestamp::from_millisecond(at.0 as i64).unwrap_or(jiff::Timestamp::MAX)
     };
+    match pushes {
+        Some(Mark::ShipIt { until }) => markers.push((
+            format!("ship-it · {}", rho_dealer::focus::left(now, at(until))),
+            "quiet",
+        )),
+        Some(Mark::Refused { at: refused }) => markers.push((
+            format!(
+                "main push refused · {}",
+                rho_dealer::curve::age(at(refused), now)
+            ),
+            "attention",
+        )),
+        None => {}
+    }
+    // The page's own marker, muted or not: what its work is doing.
+    let page = work.map(|words| (words.to_owned(), "quiet"));
     if let Some(page) = page
         && markers.iter().all(|(marker, _)| *marker != page.0)
     {
@@ -1925,34 +1937,43 @@ mod tests {
         assert_eq!(quote_picked("tangent-m3"), None);
     }
 
-    /// The page's own marker is said once: a push waiting in the thread is
-    /// both its card and its page marker. A card that only waits says
-    /// nothing; what the work is doing is said after the card's word.
+    /// The page's own marker is said once: a stop that is both the card's
+    /// word and the work's is said once. A card that only waits says
+    /// nothing; what the work is doing is said after the card's word, and
+    /// what the workset may do on `main` between them.
     #[test]
     fn each_marker_is_said_once_in_its_order() {
         let now = Zoned::now();
         let none = rho_dealer::facts::Facts(&[]);
-        let said = |card, asking, work| -> Vec<String> {
-            markers(none, card, false, asking, work, &now)
-                .into_iter()
-                .map(|(marker, _)| marker)
-                .collect()
+        let said = |card, pushes, work| -> Vec<(String, &'static str)> {
+            markers(none, card, false, pushes, work, &now)
+        };
+        let ms = |minutes: i64| {
+            rho_agent_types::UnixMs((now.timestamp().as_millisecond() + minutes * 60_000) as u64)
         };
         assert_eq!(
-            said(
-                Some(CardKind::Approve("push")),
-                Some("push"),
-                Some("working")
-            ),
-            ["approve push"]
+            said(Some(CardKind::Stop("failed")), None, Some("failed")),
+            [("failed".to_owned(), "attention")]
         );
         assert_eq!(
-            said(Some(CardKind::Stop("failed")), None, Some("working")),
-            ["failed", "working"]
+            said(
+                Some(CardKind::Stop("failed")),
+                Some(Mark::ShipIt { until: ms(28) }),
+                Some("working")
+            ),
+            [
+                ("failed".to_owned(), "attention"),
+                ("ship-it · 28m".to_owned(), "quiet"),
+                ("working".to_owned(), "quiet"),
+            ]
+        );
+        assert_eq!(
+            said(None, Some(Mark::Refused { at: ms(-3) }), None),
+            [("main push refused · 3m".to_owned(), "attention")]
         );
         assert_eq!(
             said(Some(CardKind::Waits), None, None),
-            Vec::<String>::new()
+            Vec::<(String, &str)>::new()
         );
     }
 

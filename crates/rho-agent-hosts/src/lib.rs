@@ -4,7 +4,7 @@
 //! the streams it carries. How the connection fares reports to one reader
 //! ([`HostSink`]); every long-lived stream belongs to a client that hands
 //! the host a [`HostStream`] to run, the agents client's, the desk's, the
-//! desktops' and the user's ssh login for Git ([`git`]) among them. The crate
+//! desktops' and the main-push leases' ([`main_pushes`]) among them. The crate
 //! holds no agent state, no desk state and no window state: what it knows is
 //! which machines exist, whether they are answering, and how to reach one of
 //! them.
@@ -19,9 +19,9 @@ pub mod connection;
 #[cfg(feature = "client")]
 pub mod fido;
 #[cfg(feature = "client")]
-pub mod git;
-#[cfg(feature = "client")]
 pub mod hosts;
+#[cfg(feature = "client")]
+pub mod main_pushes;
 #[cfg(feature = "client")]
 pub mod saved;
 

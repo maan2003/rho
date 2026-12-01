@@ -7,7 +7,9 @@
 //! from ([`cache`]), what the user wrote that no host has taken yet
 //! ([`outbox`]), the session that carries a host's log in ([`stream`]), what
 //! the window calls each project ([`names`]), what an agent's work is called
-//! ([`work`]), and what the mail claims of the user's attention ([`cards`]).
+//! ([`work`]), what the mail claims of the user's attention ([`cards`]), and
+//! what the hosts say of main pushes, read against the threads
+//! ([`main_pushes`]).
 //! Nothing here draws.
 
 pub mod markdown;
@@ -20,9 +22,9 @@ pub mod cards;
 #[cfg(feature = "client")]
 pub mod fold;
 #[cfg(feature = "client")]
-pub mod git;
-#[cfg(feature = "client")]
 pub mod mailbox;
+#[cfg(feature = "client")]
+pub mod main_pushes;
 #[cfg(feature = "client")]
 pub mod names;
 #[cfg(feature = "client")]

@@ -28,9 +28,6 @@ use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
 pub enum CardKind {
     Waits,
     Stop(&'static str),
-    /// Something staged that runs only on the user's word, such as a
-    /// `push` or a `fetch`.
-    Approve(&'static str),
     /// A reminder the user set on a note came due.
     Due,
     Other,
@@ -41,7 +38,6 @@ impl CardKind {
         match self {
             Self::Waits => "waits · {age}".to_owned(),
             Self::Stop(word) => format!("{word} · {{age}}"),
-            Self::Approve(what) => format!("approve {what} · {{age}}"),
             Self::Due => "due · {age}".to_owned(),
             Self::Other => String::new(), // Deadlines supply their own words.
         }
@@ -96,9 +92,7 @@ impl Claim {
     fn live_until(&self, latest: Timestamp, now: Timestamp) -> Option<Timestamp> {
         let from = match self.kind {
             CardKind::Due => Some(latest),
-            CardKind::Waits | CardKind::Stop(_) | CardKind::Approve(_) | CardKind::Other => {
-                self.spoke
-            }
+            CardKind::Waits | CardKind::Stop(_) | CardKind::Other => self.spoke,
         }?;
         let until = from.checked_add(curve::LIVE_WINDOW).ok()?;
         (now < until).then_some(until)
