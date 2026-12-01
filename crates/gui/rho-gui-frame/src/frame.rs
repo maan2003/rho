@@ -918,7 +918,10 @@ impl Frame {
         let sleep = self
             .runtime()
             .spawn(async { tokio::time::sleep(ECHO).await });
-        spawn(async move {
+        // The window's own: the echo goes after its life even when the
+        // screen that said it is gone, as a terminal closed after
+        // `terminal disconnected: input dropped`.
+        dioxus_vdom::spawn_forever(async move {
             let _ = sleep.await;
             if echoes() == id {
                 echo.set(None);

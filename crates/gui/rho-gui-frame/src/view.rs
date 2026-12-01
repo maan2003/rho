@@ -673,12 +673,14 @@ mod tests {
         static TAKEN: std::cell::RefCell<Vec<(String, crate::Mode)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    /// Takes every letter: `i` writes, and `g` keeps it busy, as a reader
+    /// Takes every letter: `i` writes, `e` says so on the echo line, as a
+    /// terminal says it dropped a key, and `g` keeps it busy, as a reader
     /// moving the point does, until the test says it is done.
     #[allow(non_snake_case)]
     fn BusyScreen(_: ScreenProps) -> Element {
         let Busy(busy) = use_context::<Busy>();
         let here = crate::use_here();
+        let frame = crate::use_frame();
         crate::use_screen(move || {
             crate::Behaviour::new()
                 .keys(move |key, mode| {
@@ -695,6 +697,7 @@ mod tests {
                             let mut busy = busy;
                             busy.set(true);
                         }
+                        "e" => frame.echo("busy: input dropped"),
                         _ => {}
                     }
                     crate::Keyed::Handled
@@ -1336,6 +1339,45 @@ mod tests {
             ],
             "{echoed:?}"
         );
+    }
+
+    /// An echo lasts its four seconds and goes, even when the screen that
+    /// said it went first: a terminal that dropped a key, closed.
+    #[test]
+    fn an_echo_goes_after_its_life_though_its_screen_went_first() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        runtime.block_on(async { tokio::time::pause() });
+        let busy = Address::new("blank", "busy");
+        dom.in_runtime(|| frame.open(busy.clone()));
+        // The place, then its screen.
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        // The pairing prompt a first start opens goes.
+        dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        dom.in_runtime(|| frame.take(&press(Key::Character("e".into()))));
+        let echo = |dom: &VirtualDom| dom.in_runtime(|| frame.echo_line());
+        assert_eq!(echo(&dom).as_deref(), Some("busy: input dropped"));
+        dom.in_runtime(|| frame.close());
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| assert!(frame.here_of(&busy).is_none(), "its screen is gone"));
+        let wait = |dom: &mut VirtualDom, millis: u64| {
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+                let work = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), work).await;
+            });
+            dom.render_immediate_to_vec();
+        };
+        wait(&mut dom, 3_500);
+        assert_eq!(
+            echo(&dom).as_deref(),
+            Some("busy: input dropped"),
+            "within its life"
+        );
+        wait(&mut dom, 1_000);
+        assert_eq!(echo(&dom), None, "gone after four seconds");
     }
 
     /// `show messages` lists what the echo line said, newest first, a line
