@@ -551,8 +551,7 @@ impl ClaudeLoop {
                             // An exit without a result leaves the turn open;
                             // settle it as an error so the turn end is
                             // observable (attention, the parent's message).
-                            let mid_turn =
-                                matches!(self.inference_state, InferenceState::Responding);
+                            let mid_turn = self.in_turn();
                             if waiting {
                                 self.set_kind(InferenceState::Idle);
                             } else if mid_turn {
@@ -712,7 +711,7 @@ impl ClaudeLoop {
                     return Ok(());
                 }
                 self.compact_wanted = true;
-                if !matches!(self.inference_state, InferenceState::Responding) {
+                if !self.in_turn() {
                     self.next_turn().await?;
                 }
             }
@@ -721,7 +720,7 @@ impl ClaudeLoop {
                     return Ok(());
                 }
                 let kind = self.inference_state.clone();
-                let busy = matches!(kind, InferenceState::Responding);
+                let busy = self.in_turn();
                 self.compact_wanted = false;
                 self.give_back_following().await?;
                 self.cancelling = busy;
@@ -810,7 +809,7 @@ impl ClaudeLoop {
         if self.archived || !(person || tool) {
             return Ok(());
         }
-        if matches!(self.inference_state, InferenceState::Responding) || self.call_open() {
+        if self.in_turn() || self.call_open() {
             return Ok(());
         }
         self.request(Vec::new()).await
@@ -2031,17 +2030,25 @@ impl ClaudeLoop {
         Ok(())
     }
 
-    /// A compaction: its row, then what the policy gives the model back, as
+    /// A retry Claude Code makes by itself ([`Self::retrying`]), or a
+    /// compaction: its row, then what the policy gives the model back, as
     /// `system` inputs the next request delivers.
     async fn handle_system_message(
         &mut self,
         message: rho_claude::protocol::SystemMessage,
     ) -> anyhow::Result<()> {
-        let rho_claude::protocol::SystemMessage::CompactBoundary {
-            compact_metadata, ..
-        } = message
-        else {
-            return Ok(());
+        let compact_metadata = match message {
+            rho_claude::protocol::SystemMessage::CompactBoundary {
+                compact_metadata, ..
+            } => compact_metadata,
+            message => {
+                if let Some((delay, error)) = cli_retry(&message)
+                    && !self.cancelling
+                {
+                    self.retrying(delay, error);
+                }
+                return Ok(());
+            }
         };
         self.host
             .append(compacted_row(&self.projection, compact_metadata.as_ref()))
@@ -2099,6 +2106,32 @@ impl ClaudeLoop {
 
     fn set_streaming_kind(&mut self) {
         self.set_kind(InferenceState::Responding);
+    }
+
+    /// A turn is with Claude Code: it answers, or retries a request that
+    /// failed.
+    fn in_turn(&self) -> bool {
+        matches!(
+            self.inference_state,
+            InferenceState::Responding | InferenceState::Retrying { .. }
+        )
+    }
+
+    /// Claude Code retries a failed request by itself after `delay`: the
+    /// agent is retrying, in one streak from its first failure until an
+    /// answer streams, so the host sees it stuck as it would a native
+    /// agent ([`rho_agent_types::ThreadWork::Stuck`]).
+    fn retrying(&mut self, delay: Duration, error: String) {
+        let now = UnixMs::now();
+        let since = match self.inference_state {
+            InferenceState::Retrying { since, .. } => since,
+            _ => now,
+        };
+        self.set_kind(InferenceState::Retrying {
+            at: now + delay,
+            error,
+            since,
+        });
     }
 
     async fn fail_to_start(&mut self, error: anyhow::Error) -> anyhow::Result<()> {
@@ -2430,6 +2463,46 @@ pub(crate) fn empty_allowance_account(reason: &str) -> Option<&str> {
 
 /// What a turn that failed for want of a login says, in the host's words:
 /// which account it is and what to run on the host about it.
+/// When Claude Code retries a request it says so, `api_retry` in the
+/// stream (`api_error` with a delay in older versions): how long until it
+/// tries again, and what failed, in its words.
+fn cli_retry(message: &rho_claude::protocol::SystemMessage) -> Option<(Duration, String)> {
+    use rho_claude::protocol::SystemMessage;
+    fn said(error: Option<&serde_json::Value>) -> String {
+        match error {
+            Some(serde_json::Value::String(text)) => text.clone(),
+            Some(serde_json::Value::Object(fields)) => match fields.get("message") {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                _ => serde_json::Value::Object(fields.clone()).to_string(),
+            },
+            Some(other) => other.to_string(),
+            None => "request failed".to_owned(),
+        }
+    }
+    match message {
+        SystemMessage::ApiRetry {
+            retry_delay_ms,
+            error_status,
+            error,
+            ..
+        } => {
+            let said = said(error.as_ref());
+            let error = match error_status {
+                Some(status) => format!("{status} {said}"),
+                None => said,
+            };
+            let delay = Duration::from_secs_f64(retry_delay_ms.unwrap_or(0.0).max(0.0) / 1000.0);
+            Some((delay, error))
+        }
+        SystemMessage::ApiError {
+            retry_in_ms: Some(delay),
+            error,
+            ..
+        } => Some((Duration::from_millis(*delay), said(error.as_ref()))),
+        _ => None,
+    }
+}
+
 fn not_logged_in(account: &str) -> String {
     format!(
         "Claude account {account} is not logged in; on the host, run \
@@ -2695,13 +2768,9 @@ mod tests {
         }
     }
 
-    /// The CLI's rate limit, rejected, and its failed turn come together:
-    /// the agent fails with the account's empty allowance, not the CLI's
-    /// words, and a later failure for another reason says its own.
-    #[tokio::test]
-    async fn a_rejected_rate_limit_fails_the_turn_on_the_accounts_allowance() {
-        let directory = tempfile::tempdir().unwrap();
-        let db = rho_db::RhoDb::open(directory.path().join("rho.redb"));
+    /// A Claude agent loaded on the `work` account, as a launch left it.
+    async fn loaded(directory: &std::path::Path) -> (ClaudeAgent, ClaudeLoop) {
+        let db = rho_db::RhoDb::open(directory.join("rho.redb"));
         let agent_id = agent(1);
         let workset = WorksetId([1; 6]);
         let mut write = db.write().await;
@@ -2729,7 +2798,7 @@ mod tests {
         write.commit();
         crate::testing::python(agent_id, &db);
         let host = crate::testing::services_pair(db.clone(), agent_id, std::sync::Weak::new());
-        let root = Utf8PathBuf::from_path_buf(directory.path().to_owned()).unwrap();
+        let root = Utf8PathBuf::from_path_buf(directory.to_owned()).unwrap();
         let (agent, mut runtime) = ClaudeLoop::load(
             agent_id,
             host.clone(),
@@ -2745,6 +2814,80 @@ mod tests {
             model: Model::Opus,
             effort: Effort::High,
         });
+        (agent, runtime)
+    }
+
+    /// Claude Code retrying a failed request by itself is one retry streak
+    /// from its first failure, which the host turns stuck after
+    /// `STUCK_AFTER`, until an answer streams.
+    #[tokio::test]
+    async fn the_clis_retries_are_one_streak_until_an_answer_streams() {
+        let directory = tempfile::tempdir().unwrap();
+        let (agent, mut runtime) = loaded(directory.path()).await;
+        let retry = |attempt: u64| {
+            serde_json::from_value::<rho_claude::ClaudeEvent>(serde_json::json!({
+                "type": "system",
+                "subtype": "api_retry",
+                "attempt": attempt,
+                "max_retries": 10,
+                "retry_delay_ms": 60_000,
+                "error_status": 529,
+                "error": "server_error",
+            }))
+            .unwrap()
+        };
+        let before = UnixMs::now();
+        runtime.handle_event(retry(1)).await.unwrap();
+        let InferenceState::Retrying { at, error, since } = agent.status().runtime.inference else {
+            panic!("the agent retries");
+        };
+        assert_eq!(error, "529 server_error");
+        assert!(since >= before && at >= since + Duration::from_secs(60));
+        // The streak began at the first failure, not the newest.
+        runtime.inference_state = InferenceState::Retrying {
+            at,
+            error,
+            since: UnixMs(since.0 - 200_000),
+        };
+        runtime.handle_event(retry(2)).await.unwrap();
+        let status = agent.status().runtime;
+        assert!(matches!(
+            status.inference,
+            InferenceState::Retrying { since: kept, .. } if kept == UnixMs(since.0 - 200_000)
+        ));
+        let doing = rho_agent_types::Doing {
+            activity: status.activity(),
+            since: UnixMs(since.0 - 200_000),
+        };
+        assert_eq!(
+            doing.stop(UnixMs::now()),
+            Some(rho_agent_types::Stop::Stuck)
+        );
+        // A turn in flight while it retries takes no other.
+        assert!(runtime.in_turn());
+        runtime
+            .handle_event(
+                serde_json::from_value(serde_json::json!({
+                    "type": "stream_event",
+                    "event": {
+                        "type": "message_start",
+                        "message": {"id": "m", "model": "claude", "role": "assistant", "content": []},
+                    },
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(agent.status().runtime.inference, InferenceState::Responding);
+    }
+
+    /// The CLI's rate limit, rejected, and its failed turn come together:
+    /// the agent fails with the account's empty allowance, not the CLI's
+    /// words, and a later failure for another reason says its own.
+    #[tokio::test]
+    async fn a_rejected_rate_limit_fails_the_turn_on_the_accounts_allowance() {
+        let directory = tempfile::tempdir().unwrap();
+        let (agent, mut runtime) = loaded(directory.path()).await;
         let said = "You've hit your session limit · resets 5:30pm (UTC)";
         let failed_with = |result: &str| {
             rho_claude::ClaudeEvent::Result(

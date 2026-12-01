@@ -1007,6 +1007,49 @@ mod tests {
             })
         ));
 
+        // The stream's own word for a retry: snake_case, unlike the rest.
+        let event: protocol::ClaudeEvent = serde_json::from_value(json!({
+            "type": "system",
+            "subtype": "api_retry",
+            "attempt": 3,
+            "max_retries": 10,
+            "retry_delay_ms": 2210.5,
+            "error_status": 529,
+            "error": "server_error",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "uuid": "u"
+        }))
+        .unwrap();
+        assert!(matches!(
+            event,
+            protocol::ClaudeEvent::System(protocol::SystemMessage::ApiRetry {
+                attempt: Some(3),
+                max_retries: Some(10),
+                retry_delay_ms: Some(delay),
+                error_status: Some(529),
+                error: Some(serde_json::Value::String(ref error)),
+                session_id: Some(_),
+                ..
+            }) if delay == 2210.5 && error == "server_error"
+        ));
+        let timeout: protocol::ClaudeEvent = serde_json::from_value(json!({
+            "type": "system",
+            "subtype": "api_retry",
+            "attempt": 1,
+            "max_retries": 10,
+            "retry_delay_ms": 500,
+            "error_status": null,
+            "error": "unknown"
+        }))
+        .unwrap();
+        assert!(matches!(
+            timeout,
+            protocol::ClaudeEvent::System(protocol::SystemMessage::ApiRetry {
+                error_status: None,
+                ..
+            })
+        ));
+
         let event: protocol::ClaudeEvent = serde_json::from_value(json!({
             "type": "system",
             "subtype": "informational",

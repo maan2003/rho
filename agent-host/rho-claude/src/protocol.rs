@@ -356,6 +356,19 @@ pub enum SystemMessage {
         retry_in_ms: Option<u64>,
         max_retries: Option<u64>,
     },
+    /// A request failed in a way the CLI retries by itself, after
+    /// `retry_delay_ms`; `error_status` is `None` for a failure with no
+    /// HTTP answer, such as a timeout.
+    #[serde(rename_all = "snake_case")]
+    ApiRetry {
+        session_id: Option<Uuid>,
+        uuid: Option<String>,
+        attempt: Option<u64>,
+        max_retries: Option<u64>,
+        retry_delay_ms: Option<f64>,
+        error_status: Option<u16>,
+        error: Option<Value>,
+    },
     AwaySummary {
         #[serde(alias = "session_id")]
         session_id: Option<Uuid>,
