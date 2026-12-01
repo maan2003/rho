@@ -11,14 +11,14 @@
 //!
 //! The browser runs on this device, not on a host: it holds the user's
 //! logins. Its state is [`Browsing`], published at the root for every page
-//! screen. Closing a page closes its tab; a tab no screen shows is closed
-//! after [`rho_browser::pages::GRACE`]. The window going away closes none:
-//! the pages it restores at start are still there.
+//! screen. Closing a page closes its tab; a tab neither shown nor among the
+//! places is closed after [`rho_browser::pages::GRACE`]. The window going
+//! away closes none: the pages it restores at start are still there.
 
 mod view;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -30,7 +30,7 @@ use rho_browser::browser::{Blocking, Browser, HANDOFF_ATTEMPTS, HANDOFF_PATIENCE
 use rho_browser::pages::{GRACE, Pages};
 use rho_browser::{
     PLACE, PageId, Typed, bookmark_page, live_pages, page_open_echo, recent_pages, title,
-    typed_page,
+    typed_page, typed_url,
 };
 use rho_browser_wayland::BrowserCursor;
 use rho_dealer::{Address, Addressed as _};
@@ -233,14 +233,21 @@ impl Browsing {
         }
     }
 
-    /// The browser's tabs changed: what nothing shows starts its grace
-    /// period, and a place whose tab is gone goes with it.
+    /// The browser's tabs changed: what nothing shows and no place holds
+    /// starts its grace period, and a place whose tab is gone goes with
+    /// it.
     fn tabs_moved(&self) {
         let live: HashMap<PageId, String> = live_pages()
             .into_iter()
             .map(|(id, _)| (id, title(id)))
             .collect();
-        let moved = self.pages.borrow_mut().live(live);
+        let placed: HashSet<PageId> = self
+            .frame
+            .recent()
+            .iter()
+            .filter_map(PageId::from_address)
+            .collect();
+        let moved = self.pages.borrow_mut().live(live, &placed);
         for page in moved.start {
             self.start_grace(page);
         }
@@ -397,25 +404,21 @@ impl Browsing {
             .and_then(|page| Some((page, rho_browser::native_host::page_metadata(page)?)))
             .and_then(|(page, meta)| Some((title(page), bookmarks::page_url(&meta.url)?)));
         let current = here.as_ref().map(|(_, url)| url.clone());
-        let in_view = here
-            .as_ref()
-            .map_or_else(|| "no page in view".to_owned(), |(title, _)| title.clone());
+        let target = match &here {
+            Some((title, _)) => Target::Here(title.clone()),
+            None => Target::Shown("asks for an address".to_owned()),
+        };
         let open = self.clone();
         vec![
             Command::new(&OPEN_PAGE, move |_, _, typed| match typed {
                 Some(typed) => open.open_typed(&typed),
                 None => open.ask_page(),
             }),
-            Command::new(&BOOKMARK_PAGE, move |frame, _, name| {
-                let Some((title, url)) = here.clone() else {
-                    return frame.echo("bookmark page: no page in view");
-                };
-                match name {
-                    Some(name) => save_bookmark(frame, &url, &name),
-                    None => ask_bookmark_name(frame, url, title),
-                }
+            Command::new(&BOOKMARK_PAGE, move |frame, _, name| match here.clone() {
+                Some((title, url)) => bookmark(frame, url, title, name),
+                None => ask_bookmark_address(frame, name),
             })
-            .target(Target::Here(in_view)),
+            .target(target),
             Command::new(&REMOVE_BOOKMARK, move |frame, _, name| {
                 remove_bookmark(frame, current.clone(), name)
             }),
@@ -462,6 +465,38 @@ fn tab_gone(frame: Frame, page: PageId, name: &str) {
     if in_view {
         frame.echo(format!("page closed by its site: {name}"));
     }
+}
+
+/// Bookmarks `url` as `name` when one was typed with the command, else
+/// asks for one, `title` offered.
+fn bookmark(frame: Frame, url: Url, title: String, name: Option<String>) {
+    match name {
+        Some(name) => save_bookmark(frame, &url, &name),
+        None => ask_bookmark_name(frame, url, title),
+    }
+}
+
+/// `bookmark page` with no page in view asks for the address, typed as
+/// at `page:`; the name follows, its host offered.
+fn ask_bookmark_address(frame: Frame, name: Option<String>) {
+    frame.ask(Prompt::new(
+        "bookmark address:",
+        |_| Vec::new(),
+        move |frame, line, _| {
+            let typed = line.trim();
+            if typed.is_empty() {
+                return;
+            }
+            let Some(url) = typed_url(typed).and_then(|url| bookmarks::page_url(url.as_str()))
+            else {
+                return frame.echo(format!("bookmark page: {typed:?} is not a web address"));
+            };
+            let title = url
+                .host_str()
+                .map_or_else(|| url.to_string(), str::to_owned);
+            bookmark(frame, url, title, name.clone());
+        },
+    ));
 }
 
 /// `bookmark page:` asks for a name, the page's title offered.

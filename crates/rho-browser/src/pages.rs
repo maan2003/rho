@@ -3,10 +3,13 @@
 //! A page is not the GUI's to keep. The browser owns it. A page the user
 //! closes closes its tab at once, as closing any screen ends it: no back or
 //! forward reaches it again, so a tab kept for one would be a tab nothing
-//! can show. A tab no screen shows, one the browser restored from its last
-//! session or one a page opened by itself, is closed after [`GRACE`], long
-//! enough to be found in `open page…`, short enough that a day's browsing
-//! does not accumulate. Showing such a page takes its timer back.
+//! can show. A page that is one of the user's places keeps its tab, shown
+//! or not, as a page the window restores at start is. A tab that is
+//! neither shown nor a place, one the browser restored from its last
+//! session on its own or one a page opened by itself, is closed after
+//! [`GRACE`], long enough to be found in `open page…`, short enough that a
+//! day's browsing does not accumulate. Showing such a page takes its
+//! timer back.
 //!
 //! The timers are the system's, the one thing that outlives every surface;
 //! this is the bookkeeping that says when one starts and stops, kept
@@ -67,9 +70,10 @@ impl<T> Pages<T> {
         self.live.contains_key(&page)
     }
 
-    /// The browser's tabs are now `live`, each by its name. A page that is
-    /// gone takes its timer and its surface with it.
-    pub fn live(&mut self, live: HashMap<PageId, String>) -> Moved {
+    /// The browser's tabs are now `live`, each by its name, and `placed`
+    /// are the pages among the user's places. A page that is gone takes
+    /// its timer and its surface with it.
+    pub fn live(&mut self, live: HashMap<PageId, String>, placed: &HashSet<PageId>) -> Moved {
         let mut gone: Vec<(PageId, String)> = std::mem::take(&mut self.live)
             .into_iter()
             .filter(|(page, _)| !live.contains_key(page))
@@ -80,7 +84,11 @@ impl<T> Pages<T> {
         self.closing.retain(|page, _| live.contains_key(page));
         let mut start: Vec<PageId> = live
             .keys()
-            .filter(|page| !self.shown.contains(page) && !self.closing.contains_key(page))
+            .filter(|page| {
+                !self.shown.contains(page)
+                    && !placed.contains(page)
+                    && !self.closing.contains_key(page)
+            })
             .copied()
             .collect();
         self.live = live;
@@ -130,20 +138,34 @@ mod tests {
         let (shown, restored) = (page(1), page(2));
         let mut pages = Pages::<u32>::default();
         pages.show(shown);
-        let moved = pages.live(live(&[shown, restored]));
+        let moved = pages.live(live(&[shown, restored]), &HashSet::new());
         assert_eq!(moved.start, vec![restored]);
         assert!(moved.gone.is_empty());
         pages.closing(restored, 1);
         // A second word from the browser starts nothing twice.
-        assert_eq!(pages.live(live(&[shown, restored])), Moved::default());
+        assert_eq!(
+            pages.live(live(&[shown, restored]), &HashSet::new()),
+            Moved::default()
+        );
         assert_eq!(timers(&pages), vec![restored]);
+    }
+
+    /// A page among the places keeps its tab though no screen shows it,
+    /// as after a restart the window mounts none but the one in view; a
+    /// tab no place holds waits.
+    #[test]
+    fn a_page_among_the_places_never_waits() {
+        let (placed, stray) = (page(1), page(2));
+        let mut pages = Pages::<u32>::default();
+        let moved = pages.live(live(&[placed, stray]), &HashSet::from([placed]));
+        assert_eq!(moved.start, vec![stray]);
     }
 
     #[test]
     fn showing_a_page_again_takes_its_timer_back() {
         let tab = page(1);
         let mut pages = Pages::<u32>::default();
-        pages.live(live(&[tab]));
+        pages.live(live(&[tab]), &HashSet::new());
         pages.closing(tab, 1);
         pages.show(tab);
         assert!(timers(&pages).is_empty());
@@ -157,11 +179,11 @@ mod tests {
         let mut pages = Pages::<u32>::default();
         pages.show(closed);
         pages.show(gone);
-        pages.live(live(&[closed, gone]));
+        pages.live(live(&[closed, gone]), &HashSet::new());
         assert!(pages.hide(closed), "the tab is still open, so it closes");
         assert!(timers(&pages).is_empty());
         // The browser said the tab went first: there is nothing to close.
-        pages.live(live(&[]));
+        pages.live(live(&[]), &HashSet::new());
         assert!(!pages.hide(gone));
     }
 
@@ -183,13 +205,13 @@ mod tests {
         let (shown, waiting, kept) = (page(1), page(2), page(3));
         let mut pages = Pages::<u32>::default();
         pages.show(shown);
-        pages.live(live(&[shown, waiting, kept]));
+        pages.live(live(&[shown, waiting, kept]), &HashSet::new());
         pages.closing(waiting, 1);
         pages.closing(kept, 2);
         let mut renamed = live(&[shown, waiting, kept]);
         renamed.insert(shown, "Slack | general".to_owned());
-        pages.live(renamed);
-        let moved = pages.live(live(&[kept]));
+        pages.live(renamed, &HashSet::new());
+        let moved = pages.live(live(&[kept]), &HashSet::new());
         assert_eq!(
             moved.gone,
             vec![
@@ -205,7 +227,7 @@ mod tests {
         // not gone when it is still missing.
         let fresh = page(4);
         pages.show(fresh);
-        assert!(pages.live(live(&[kept])).gone.is_empty());
+        assert!(pages.live(live(&[kept]), &HashSet::new()).gone.is_empty());
     }
 
     /// A shown page whose tab went is no longer shown: if the browser
@@ -215,8 +237,11 @@ mod tests {
         let tab = page(1);
         let mut pages = Pages::<u32>::default();
         pages.show(tab);
-        pages.live(live(&[tab]));
-        assert_eq!(pages.live(live(&[])).gone, vec![(tab, name(tab))]);
-        assert_eq!(pages.live(live(&[tab])).start, vec![tab]);
+        pages.live(live(&[tab]), &HashSet::new());
+        assert_eq!(
+            pages.live(live(&[]), &HashSet::new()).gone,
+            vec![(tab, name(tab))]
+        );
+        assert_eq!(pages.live(live(&[tab]), &HashSet::new()).start, vec![tab]);
     }
 }
