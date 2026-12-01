@@ -165,6 +165,9 @@ struct UnsentRow {
     /// What is written after it was sent.
     #[senax(default)]
     reply: DraftRow,
+    /// Why its host refused it when it was last sent.
+    #[senax(default)]
+    refused: Option<String>,
 }
 
 impl UnsentRow {
@@ -181,6 +184,7 @@ impl UnsentRow {
                 UnsentState::Sending(host) => Some(host),
             },
             reply: DraftRow::of(&unsent.reply),
+            refused: unsent.refused.clone(),
         }
     }
 
@@ -195,6 +199,7 @@ impl UnsentRow {
             state: self
                 .sending
                 .map_or(UnsentState::Writing, UnsentState::Sending),
+            refused: self.refused,
             reply: self.reply.draft(bytes),
         }
     }
@@ -433,6 +438,7 @@ mod legacy {
             origin,
             under: None,
             state,
+            refused: None,
             reply: Draft::default(),
         }
     }
@@ -1959,6 +1965,12 @@ mod tests {
         cache.write_unsent(UnsentId(3), Some(sent.clone()));
         cache.write_unsent(UnsentId(4), Some(Unsent::new(String::new(), None, None)));
         cache.write_unsent(UnsentId(4), None);
+        // Refused, it says why through a restart.
+        let refused = Unsent {
+            refused: Some("no label tide".into()),
+            ..Unsent::new(String::new(), None, None)
+        };
+        cache.write_unsent(UnsentId(5), Some(refused.clone()));
         cache.flush();
 
         let loaded = cache.load();
@@ -1979,7 +1991,9 @@ mod tests {
         let mut local_drafts = loaded.local_drafts.clone();
         local_drafts.sort_by_key(|(thread, _)| *thread);
         assert_eq!(local_drafts, [(note, local), (other, clearing)]);
-        assert_eq!(loaded.unsent, [(UnsentId(3), sent)]);
+        let mut unsent = loaded.unsent.clone();
+        unsent.sort_by_key(|(id, _)| id.0);
+        assert_eq!(unsent, [(UnsentId(3), sent), (UnsentId(5), refused)]);
         let ids = |chat: &HostChat| chat.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>();
         let labels = |chat: &HostChat| {
             chat.labels()
@@ -2002,7 +2016,7 @@ mod tests {
         assert!(labels(&read).is_empty());
         assert_eq!(cache.load().cursors, [(H2, ChatSeq(2))]);
         assert_eq!(labels(&read_mail(&db, H2, ChatSeq(2))), ["tide"]);
-        assert_eq!(cache.load().unsent.len(), 1, "the user's words stay");
+        assert_eq!(cache.load().unsent.len(), 2, "the user's words stay");
         drop(cache);
         // Opened again on the same file: the tables are the same shape, so
         // nothing is dropped.

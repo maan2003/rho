@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::channel::mpsc as futures_mpsc;
 use futures::future::BoxFuture;
@@ -171,10 +172,64 @@ pub async fn call<C: Call>(dialer: &Dialer, call: C) -> anyhow::Result<C::Reply>
     query(dialer, call).await?.into_result()
 }
 
+/// How long a host has to take a call's stream, and then to answer it
+/// once it has the call: past it, the call is a transport failure, and a
+/// post goes again ([`crate::mailbox::Then::Retry`]). Sending the call
+/// has no limit, as a post's images take as long as the link needs.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
 /// A transport failure and a received refusal are different outcomes for
 /// a durable post: only the former may have reached the host.
 pub(crate) async fn query<C: Call>(dialer: &Dialer, call: C) -> anyhow::Result<Answer<C::Reply>> {
-    let mut stream = dialer.open(C::PRIORITY).await?;
+    let silent = || anyhow::anyhow!("the host did not answer in {}s", ANSWER_WITHIN.as_secs());
+    let mut stream = tokio::time::timeout(ANSWER_WITHIN, dialer.open(C::PRIORITY))
+        .await
+        .map_err(|_| silent())??;
     write_open(&mut stream, &call.open()).await?;
-    read_frame(&mut stream).await
+    tokio::time::timeout(ANSWER_WITHIN, read_frame(&mut stream))
+        .await
+        .map_err(|_| silent())?
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_agent_types::{ChatSeq, MessageId};
+
+    use super::*;
+    use crate::protocol::TagThread;
+
+    fn tag() -> TagThread {
+        TagThread {
+            thread: MessageId(ChatSeq(4)),
+            labels: Vec::new(),
+        }
+    }
+
+    /// A host that takes a call and says nothing is not reached once the
+    /// wait is over, so a post goes again; one that answers within it is
+    /// heard, however slow.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_its_host_never_answers_fails_after_the_wait() {
+        let (host, mut streams) = tokio::sync::mpsc::unbounded_channel();
+        let dialer = Dialer::InProcess(host);
+        let started = tokio::time::Instant::now();
+        let silent = query(&dialer, tag()).await;
+        let error = silent.expect_err("no answer is a transport failure");
+        assert_eq!(error.to_string(), "the host did not answer in 30s");
+        assert_eq!(started.elapsed(), ANSWER_WITHIN);
+        // It held the stream all along: silence, not a closed stream.
+        let _held = streams.recv().await.expect("the call reached the host");
+
+        let slow = tokio::spawn(async move {
+            let mut stream = streams.recv().await.unwrap();
+            tokio::time::sleep(ANSWER_WITHIN - Duration::from_secs(1)).await;
+            rho_rpc::protocol::write_frame(&mut stream, &Answer::<()>::Done(()))
+                .await
+                .unwrap();
+            stream
+        });
+        let answer = query(&dialer, tag()).await.expect("answered in time");
+        assert!(matches!(answer, Answer::Done(())));
+        drop(slow.await);
+    }
 }

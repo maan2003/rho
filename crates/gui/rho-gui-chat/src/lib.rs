@@ -42,7 +42,7 @@ use rho_agent_types::{ChatSeq, EndpointId, LabelName, MessageId, Revision, Threa
 use rho_chat::cards::ModelCause;
 use rho_chat::draft::Unsent;
 use rho_chat::fold::HostChat;
-use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent};
+use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent, Then};
 use rho_chat::stream::MailEvent;
 use rho_chat::{ThreadId, UnsentId, cards};
 use rho_dealer::{Addressed as _, Claim, Marks, Snapshot};
@@ -109,7 +109,7 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
         let mut held = mailbox;
         let (events, deliveries) = held.write().read_in(logs);
         for delivery in deliveries {
-            deliver(mailbox, delivery);
+            deliver(frame, mailbox, delivery);
         }
         pump(frame, mailbox, &pumped, events).await;
     });
@@ -596,9 +596,11 @@ fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Row
             thread: Some(FoundThread {
                 // Sent, it waits for its host to have it.
                 status: Some(
-                    match unsent.state {
-                        rho_chat::draft::UnsentState::Writing => "unsent",
-                        rho_chat::draft::UnsentState::Sending(_) => "queued",
+                    match (unsent.state, &unsent.refused) {
+                        (rho_chat::draft::UnsentState::Sending(_), _) => "queued",
+                        // Its host refused it: written again, it goes.
+                        (_, Some(_)) => "failed",
+                        (rho_chat::draft::UnsentState::Writing, None) => "unsent",
                     }
                     .to_owned(),
                 ),
@@ -906,7 +908,7 @@ async fn pump(
     while let Some(event) = events.next().await {
         let delivery = mailbox.write().heard(event);
         if let Some(delivery) = delivery {
-            deliver(mailbox, delivery);
+            deliver(frame, mailbox, delivery);
         }
         let held = mailbox.peek();
         if rows.borrow().anew_wanted(&held).is_some() {
@@ -915,17 +917,30 @@ async fn pump(
     }
 }
 
-/// Waits for a post's answer and hands it back, then sends the next. The
-/// wait is the window's, not the screen's that sent it: a screen that
-/// goes, as an unsent thread's does once its host has it, must not take
-/// the answer with it, or the host's outbox waits on it for good.
-pub(crate) fn deliver(mut mailbox: Signal<Mailbox>, delivery: Delivery) {
+/// Waits for a post's answer and hands it back, then sends the next, or
+/// the same again a while after its host was not reached. The wait is the
+/// window's, not the screen's that sent it: a screen that goes, as an
+/// unsent thread's does once its host has it, must not take the answer
+/// with it, or the host's outbox waits on it for good.
+pub(crate) fn deliver(frame: Frame, mut mailbox: Signal<Mailbox>, delivery: Delivery) {
     dioxus_native::prelude::dioxus_vdom::spawn_forever(async move {
         let Delivery { endpoint, answer } = delivery;
         let answer = answer.await;
-        let next = mailbox.write().delivered(endpoint, answer);
+        let then = mailbox.write().delivered(endpoint, answer);
+        let next = match then {
+            Then::Deliver(next) => Some(next),
+            Then::Retry(endpoint) => {
+                // Made on the runtime: a tokio timer needs one to exist.
+                let wait = frame
+                    .runtime()
+                    .spawn(tokio::time::sleep(rho_chat::mailbox::RETRY_AFTER));
+                let _ = wait.await;
+                mailbox.write().redeliver(endpoint)
+            }
+            Then::Wait => None,
+        };
         if let Some(next) = next {
-            deliver(mailbox, next);
+            deliver(frame, mailbox, next);
         }
     });
 }
@@ -1690,8 +1705,9 @@ mod tests {
         );
     }
 
-    /// Places says an unsent thread is `unsent` while it is written and
-    /// `queued` once sent, until its host has it.
+    /// Places says an unsent thread is `unsent` while it is written,
+    /// `queued` once sent, until its host has it, and `failed` once its
+    /// host refused it, until it is sent again.
     #[test]
     fn a_sent_unsent_thread_is_queued_among_the_places() {
         let (_dir, mut mailbox) = mailbox(Vec::new());
@@ -1714,6 +1730,10 @@ mod tests {
             },
         );
         mailbox.start_thread(sent, HOST, Vec::new(), Default::default(), "go".into());
+        let refused = mailbox.new_unsent(Unsent {
+            refused: Some("no label tide".into()),
+            ..Unsent::new(":tide go".into(), None, None)
+        });
         let Finds::Moved { listed, .. } = find(
             &mailbox,
             &Marks::default(),
@@ -1730,5 +1750,6 @@ mod tests {
         };
         assert_eq!(status(writing).as_deref(), Some("unsent"));
         assert_eq!(status(sent).as_deref(), Some("queued"));
+        assert_eq!(status(refused).as_deref(), Some("failed"));
     }
 }

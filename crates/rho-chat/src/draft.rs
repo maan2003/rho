@@ -163,6 +163,9 @@ pub struct Unsent {
     /// The message a forked tangent hangs under; none for a fresh thread.
     pub under: Option<ThreadId>,
     pub state: UnsentState,
+    /// Why its host refused it the last time it was sent, its words back
+    /// in its Draft: the thread says so (`failed`) until it is sent again.
+    pub refused: Option<String>,
     /// What the user writes once it is sent, before its host has it: the
     /// thread's draft, which becomes the host thread's draft then, or
     /// follows the words back should the host refuse them.
@@ -193,6 +196,7 @@ impl Unsent {
             origin,
             under,
             state: UnsentState::Writing,
+            refused: None,
             reply: Draft::default(),
         }
     }

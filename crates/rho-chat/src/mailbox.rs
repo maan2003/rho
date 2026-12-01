@@ -456,6 +456,27 @@ pub struct Delivery {
     pub answer: BoxFuture<'static, anyhow::Result<Result<Receipt, String>>>,
 }
 
+/// What follows a host's answer to a delivery ([`Mailbox::delivered`]).
+pub enum Then {
+    /// The post the answer freed to go.
+    Deliver(Delivery),
+    /// The host was not reached, though its session may be up and say no
+    /// hello again: after [`RETRY_AFTER`], [`Mailbox::redeliver`] sends
+    /// its post again, unless a hello sent it first.
+    Retry(EndpointId),
+    /// Nothing goes until the host's log or session moves.
+    Wait,
+}
+
+/// How long a post its host was not reached with waits to go again.
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl From<Option<Delivery>> for Then {
+    fn from(delivery: Option<Delivery>) -> Self {
+        delivery.map_or(Self::Wait, Self::Deliver)
+    }
+}
+
 impl Mailbox {
     /// The mail as the copy in `db` holds it, and the receiver every
     /// host's session reports to: each of its events goes to
@@ -997,6 +1018,7 @@ impl Mailbox {
     ) -> Option<Delivery> {
         let unsent = self.unsent.get_mut(&id)?;
         unsent.state = UnsentState::Sending(host);
+        unsent.refused = None;
         self.cache.write_unsent(id, Some(unsent.clone()));
         let (_, kept) = self.outbox.keep(host, id.0, outgoing);
         self.cache.write_outbox(host, kept);
@@ -1225,23 +1247,23 @@ impl Mailbox {
         self.call(host, RemoveLabel { name })
     }
 
-    /// The host answered a delivery, or could not be reached. Returns the
-    /// next post to deliver, if this freed one to go.
+    /// The host answered a delivery, or could not be reached: what follows
+    /// ([`Then`]).
     pub fn delivered(
         &mut self,
         endpoint: EndpointId,
         answer: anyhow::Result<Result<Receipt, String>>,
-    ) -> Option<Delivery> {
+    ) -> Then {
         match answer {
             Ok(Ok(receipt)) => {
                 self.outbox.posted(endpoint, receipt);
-                self.finish_posted(endpoint)
+                self.finish_posted(endpoint).into()
             }
             Ok(Err(reason)) => {
                 let (id, kept) = self.outbox.refuse(endpoint, reason.clone());
                 let what = match self.sending_unsent(endpoint, id) {
-                    // Its words are being written again: the outbox lets
-                    // them go.
+                    // Its words are being written again, the thread
+                    // marked with why: the outbox lets them go.
                     Some(unsent) => {
                         let (_, kept) = self
                             .outbox
@@ -1250,6 +1272,7 @@ impl Mailbox {
                         self.cache.write_outbox(endpoint, kept);
                         let thread = self.unsent.get_mut(&unsent).expect("it is sending");
                         thread.state = UnsentState::Writing;
+                        thread.refused = Some(reason.clone());
                         // Its words come back, with what was written after
                         // them.
                         let reply = std::mem::take(&mut thread.reply);
@@ -1267,16 +1290,23 @@ impl Mailbox {
                     }
                 };
                 self.said.push(Said::Refused { what, reason });
-                self.next_delivery(endpoint)
+                self.next_delivery(endpoint).into()
             }
             Err(error) => {
-                // Not a refusal: the same client id goes again when the
-                // host is back, and the host logs it once.
+                // Not a refusal: the same client id goes again, after a
+                // while or when the host says hello, and the host logs it
+                // once.
                 tracing::debug!(%error, "a post waits for its host");
                 self.outbox.failed(endpoint);
-                None
+                Then::Retry(endpoint)
             }
         }
+    }
+
+    /// [`Then::Retry`]'s wait is over: the host's oldest unsent post, unless
+    /// one is on its way already, as after a hello.
+    pub fn redeliver(&mut self, endpoint: EndpointId) -> Option<Delivery> {
+        self.next_delivery(endpoint)
     }
 
     /// The unsent thread a post to `endpoint` under `client_id` was sent
@@ -1740,7 +1770,10 @@ mod tests {
             "one post per host at a time"
         );
         let after_receipt = mailbox.delivered(ENDPOINT, logged(4));
-        assert!(after_receipt.is_none(), "the log has not caught up yet");
+        assert!(
+            matches!(after_receipt, Then::Wait),
+            "the log has not caught up yet"
+        );
         assert_eq!(
             local(&mailbox),
             [
@@ -1761,20 +1794,31 @@ mod tests {
     }
 
     /// A host that could not be reached is not a refusal: the reply stays
-    /// queued and goes again when the host says hello.
+    /// queued and goes again after a while, or sooner when the host says
+    /// hello; never twice at once.
     #[test]
-    fn an_unreached_host_gets_the_reply_again_on_its_next_hello() {
+    fn an_unreached_host_gets_the_reply_again_after_a_while_or_on_its_next_hello() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox
             .reply(THREAD, Vec::new(), "hello?".into(), None)
             .expect("sent at once");
-        let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("not connected")));
-        assert!(after.is_none(), "no retry until the host is back");
+        let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("timed out")));
+        assert!(matches!(after, Then::Retry(ENDPOINT)), "tried again later");
         assert_eq!(
             local(&mailbox),
             [("hello?".to_owned(), OutgoingState::Queued)]
         );
+        // Its session stayed up: no hello comes, and the wait sends it.
+        let again = mailbox
+            .redeliver(ENDPOINT)
+            .expect("the wait sends it again");
+        assert_eq!(again.endpoint, ENDPOINT);
+        assert!(mailbox.redeliver(ENDPOINT).is_none(), "one on its way");
+        // Unreached again, a hello sends it before the wait is over, and
+        // the wait then finds it on its way.
+        let after = mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("not connected")));
+        assert!(matches!(after, Then::Retry(ENDPOINT)));
         let again = mailbox.heard(MailEvent::Hello {
             host: HOST,
             endpoint: ENDPOINT,
@@ -1783,6 +1827,7 @@ mod tests {
             runtimes: RuntimeCatalogue::host(),
         });
         assert!(again.is_some(), "the hello sends it again");
+        assert!(mailbox.redeliver(ENDPOINT).is_none(), "not twice at once");
     }
 
     /// An unsent thread sent as a start waits as sent: its words do not
@@ -1986,13 +2031,13 @@ mod tests {
         assert!(mailbox.outbox.get(second.0).is_none());
         assert!(mailbox.outbox.get(first.0).is_some());
         // The host was not reached: the first waits too, and goes.
-        assert!(
-            mailbox
-                .delivered(ENDPOINT, Err(anyhow::anyhow!("away")))
-                .is_none()
-        );
+        assert!(matches!(
+            mailbox.delivered(ENDPOINT, Err(anyhow::anyhow!("away"))),
+            Then::Retry(ENDPOINT)
+        ));
         assert!(mailbox.discard_unsent(first));
         assert!(mailbox.outbox.hosts().is_empty(), "nothing left to post");
+        assert!(mailbox.redeliver(ENDPOINT).is_none(), "the wait finds none");
         mailbox.cache.flush();
         drop(mailbox);
         let (mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
@@ -2027,9 +2072,9 @@ mod tests {
         );
         mailbox.reply(THREAD, Vec::new(), "yes".into(), None);
         let next = mailbox.delivered(ENDPOINT, refused("thread is closed"));
-        assert!(next.is_some(), "the start goes next");
+        assert!(matches!(next, Then::Deliver(_)), "the start goes next");
         let next = mailbox.delivered(ENDPOINT, refused("no label tide"));
-        assert!(next.is_some(), "the last reply goes next");
+        assert!(matches!(next, Then::Deliver(_)), "the last reply goes next");
         assert_eq!(
             mailbox.take_said(),
             [
@@ -2062,11 +2107,27 @@ mod tests {
         let unsent = mailbox.unsent(id).unwrap();
         assert_eq!(unsent.state, UnsentState::Writing);
         assert_eq!(unsent.draft, draft(":tide check"));
+        assert_eq!(unsent.refused.as_deref(), Some("no label tide"));
         mailbox.cache.flush();
         drop(mailbox);
-        let (mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
-        assert_eq!(mailbox.unsent(id).unwrap().state, UnsentState::Writing);
+        let (mut mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
+        let unsent = mailbox.unsent(id).unwrap();
+        assert_eq!(unsent.state, UnsentState::Writing);
+        assert_eq!(
+            unsent.refused.as_deref(),
+            Some("no label tide"),
+            "the thread still says it failed"
+        );
         assert!(mailbox.outbox.get(id.0).is_none());
+        // Sent again, it no longer says so.
+        mailbox.start_thread(
+            id,
+            ENDPOINT,
+            Vec::new(),
+            Directives::default(),
+            "check".into(),
+        );
+        assert_eq!(mailbox.unsent(id).unwrap().refused, None);
     }
 
     /// A start the host could not begin leaves a `failed` stop: the newest

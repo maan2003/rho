@@ -416,6 +416,17 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             if let Some(zone) = zone {
                 markers.insert(0, (zone.to_owned(), "quiet"));
             }
+            // A start its host refused says so, and why, until it is sent
+            // again.
+            if let ThreadKey::Unsent(unsent) = which
+                && let Some(reason) = mailbox
+                    .read()
+                    .unsent(unsent)
+                    .and_then(|u| u.refused.clone())
+            {
+                let failed = format!("failed · {}", rho_agent_types::one_line(&reason));
+                markers.insert(1, (failed, "attention"));
+            }
             markers
         }
     });
@@ -937,7 +948,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     _ => return,
                 };
                 if let Some(delivery) = delivery {
-                    deliver(mailbox, delivery);
+                    deliver(frame, mailbox, delivery);
                 }
                 true
             }
