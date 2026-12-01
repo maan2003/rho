@@ -66,7 +66,13 @@ struct Reading(Signal<bool>);
 
 impl System for StandIn {
     fn kinds(&self) -> &'static [&'static str] {
-        &["stand-in"]
+        &["stand-in", Address::NOTE]
+    }
+
+    /// A note is named as a `🔒` thread its user renamed is, never by its
+    /// first line.
+    fn title(&self, address: &Address) -> Option<String> {
+        (address.kind() == Address::NOTE).then(|| "🔒 Clinic paperwork".to_owned())
     }
 
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
@@ -732,6 +738,47 @@ fn a_quiet_thread_takes_mute_and_snooze_but_not_done() {
         .map(|snooze| Timestamp::now().duration_until(snooze.until));
     assert!(near(left, 180), "held three hours on: {left:?}");
     assert_eq!(snooze.1, None, "no reminder");
+}
+
+/// The echo line calls a place what its system calls it, as it is now:
+/// a renamed `🔒` thread its name, never the first line of its oldest
+/// entry, deleted or not, that its note still holds.
+#[test]
+fn a_verdict_and_its_undo_name_the_place_as_its_system_does() {
+    use crate::spell::MUTE;
+    let mut window = Window::open();
+    let address = Address::new(Address::NOTE, "0123456789abcdef0123456789abcdef");
+    let note = address.as_note().expect("a note's address");
+    window.act(|frame| {
+        frame.say(vec![rho_ledger::attention::Write::Note {
+            note,
+            body: Some("stale first line\nmore".to_owned()),
+            deleted: None,
+        }]);
+        frame.open(address.clone());
+    });
+    window.run(MUTE.name, None);
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("mute: 🔒 Clinic paperwork")
+    );
+    window.undo();
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("undid mute: 🔒 Clinic paperwork")
+    );
+    window.act(|frame| {
+        frame.say(vec![rho_ledger::attention::Write::Note {
+            note,
+            body: None,
+            deleted: Some(true),
+        }]);
+    });
+    window.run(MUTE.name, None);
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("mute: 🔒 Clinic paperwork")
+    );
 }
 
 /// `space d` on a column held below a stuck draft reads what it showed,

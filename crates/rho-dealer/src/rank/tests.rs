@@ -326,7 +326,7 @@ impl World {
                     CardKind::Waits,
                     snooze.set.timestamp().to_string(),
                 );
-                claim.title = held.title().to_owned();
+                claim.title = held.body.clone().unwrap_or_default();
                 claims.push(Arc::new(claim));
             }
         }

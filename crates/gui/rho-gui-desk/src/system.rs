@@ -558,14 +558,10 @@ impl Desk {
             .muted()
     }
 
-    /// What the echo line calls a card: a note by its first line, anything
-    /// else by the name its system gives it, or the card's title.
+    /// What the echo line calls a card: the name its system gives it, as
+    /// the place reads now (a `🔒` thread its name or the first line of
+    /// its oldest entry still there), or the card's title.
     pub(crate) fn called(&self, address: &Address) -> String {
-        let attention = self.frame.attention();
-        let title = attention.peek().marks.get(address).title().to_owned();
-        if !title.is_empty() {
-            return title;
-        }
         self.frame
             .title(address)
             .or_else(|| self.card(address).map(|card| card.title().to_owned()))

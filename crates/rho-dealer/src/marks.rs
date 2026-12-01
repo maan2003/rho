@@ -67,15 +67,6 @@ impl NodeMarks {
     pub fn facts(&self) -> Facts<'_> {
         Facts(&self.facts)
     }
-
-    /// A note's title: the first line of its body.
-    pub fn title(&self) -> &str {
-        self.body
-            .as_deref()
-            .and_then(|body| body.lines().next())
-            .unwrap_or("")
-            .trim()
-    }
 }
 
 /// Every entry this device holds, folded by node.
@@ -669,7 +660,7 @@ mod tests {
         };
         marks.apply([wrote(PHONE, 2, "buy milk"), wrote(LAPTOP, 1, "buy")]);
         let note = marks.get(&Address::note(id));
-        assert_eq!(note.title(), "buy milk");
+        assert_eq!(note.body.as_deref(), Some("buy milk"));
         assert_eq!(note.created, Some(at(0).timestamp()));
         assert_eq!(note.written, Some(at(2).timestamp()));
         assert_eq!(marks.notes().count(), 1);
@@ -700,7 +691,10 @@ mod tests {
         assert!(marks.get(&Address::note(id)).deleted);
         let again = wrote(3, "milk and eggs");
         marks.apply([again.clone()]);
-        assert_eq!(marks.get(&Address::note(id)).title(), "milk and eggs");
+        assert_eq!(
+            marks.get(&Address::note(id)).body.as_deref(),
+            Some("milk and eggs")
+        );
         assert!(!marks.get(&Address::note(id)).deleted);
         assert_eq!(marks.notes().count(), 1);
         // Its last revision taken back, it is deleted again.
