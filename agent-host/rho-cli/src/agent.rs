@@ -12,9 +12,8 @@ use camino::Utf8PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
 use rho_agent_types::{
     Address, AgentId, AgentIdDomain, AgentRole, ChatEvent, ChatRecord, ChatSeq, ContentPart,
-    EndpointId, Message, MessageId, ProjectConfig, ProjectMode, ProjectName, ProjectPlace,
-    Revision, RuntimeCatalogue, RuntimeLabel, ThreadWork, UnixMs, Voice, WorksetId, WorksetKind,
-    Wpos, agent_cwd,
+    EndpointId, LabelName, Message, MessageId, Revision, RuntimeLabel, ThreadWork, UnixMs, Voice,
+    WorksetId, WorksetKind, Wpos, agent_cwd,
 };
 use rho_agents_client::protocol::snippets::{self, Function};
 use rho_agents_client::protocol::transcript::{InferenceState, Item, RuntimeState, Speaker};
@@ -24,8 +23,8 @@ use rho_agents_client::protocol::worksets::{
 };
 use rho_chat::ThreadId;
 use rho_chat::protocol::{
-    self as chat, ClientFrame as ChatClientFrame, CreateProject, Name as NameThread, Post,
-    ResolveProject, ServerFrame as ChatServerFrame,
+    self as chat, ClientFrame as ChatClientFrame, Name as NameThread, Post,
+    ServerFrame as ChatServerFrame, TagThread,
 };
 use rho_rpc::protocol::RuntimePaths;
 use rho_rpc::protocol::client::{self, Client};
@@ -34,7 +33,6 @@ use serde_json::json;
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
 
-const DEFAULT_PROJECT: &str = "cli";
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 /// Grace window after an agent enters `Failed`/`Lost` so any `Address::System`
@@ -140,9 +138,9 @@ struct SpawnArgs {
     #[arg(long, value_enum, default_value_t = AgentPreset::Engineer)]
     preset: AgentPreset,
 
-    /// Project/channel root name for the initial thread.
-    #[arg(long, default_value = DEFAULT_PROJECT)]
-    project: String,
+    /// A label for the initial thread (`rho`, `org/tide`); repeat for more.
+    #[arg(long = "label", value_parser = LabelName::parse)]
+    labels: Vec<LabelName>,
 
     /// Optional name for the agent and its initial thread.
     #[arg(long)]
@@ -189,9 +187,9 @@ struct SendArgs {
     #[arg(long, conflicts_with = "thread")]
     new_thread: bool,
 
-    /// Project/channel root name when starting a new thread.
-    #[arg(long, default_value = DEFAULT_PROJECT)]
-    project: String,
+    /// A label for a new thread (`rho`, `org/tide`); repeat for more.
+    #[arg(long = "label", value_parser = LabelName::parse)]
+    labels: Vec<LabelName>,
 
     /// Optional name when starting a new thread.
     #[arg(long)]
@@ -437,8 +435,8 @@ async fn run_spawn(paths: &RuntimePaths, json: bool, args: SpawnArgs) -> Result<
         return Ok(());
     };
 
-    let project_root = ensure_project_root(paths, &args.project).await?;
-    let posted = post_message(paths, Some(project_root), Some(agent_id), prompt_text).await?;
+    let posted = post_message(paths, None, Some(agent_id), prompt_text).await?;
+    tag_thread(paths, posted, &args.labels).await?;
     if let Some(name) = &args.name {
         client::call(
             paths,
@@ -460,7 +458,7 @@ async fn run_spawn(paths: &RuntimePaths, json: bool, args: SpawnArgs) -> Result<
                 "cwd": effective_cwd,
                 "preset": args.preset.as_str(),
                 "name": args.name,
-                "project": project_root.0.0,
+                "labels": label_names(&args.labels),
                 "thread": posted.0.0,
                 "message": posted.0.0,
                 "seq": posted.0.0,
@@ -506,7 +504,7 @@ async fn run_spawn(paths: &RuntimePaths, json: bool, args: SpawnArgs) -> Result<
             "cwd": effective_cwd,
             "preset": args.preset.as_str(),
             "name": args.name,
-            "project": project_root.0.0,
+            "labels": label_names(&args.labels),
             "sent_message": posted.0.0,
         })),
         Some(&format!("workset={workset} agent={handle} ")),
@@ -525,7 +523,8 @@ async fn run_send(paths: &RuntimePaths, json: bool, args: SendArgs) -> Result<()
 
     let explicit_thread = args.thread.as_deref().map(parse_thread_id).transpose()?;
 
-    let (parent_for_post, created_new_thread) = match (explicit_thread, target_agent) {
+    // `None`: a new thread, its words a root.
+    let parent_for_post = match (explicit_thread, target_agent) {
         (Some(thread), _) => {
             // Verify thread exists in chat log.
             let chat_state = catch_up_chat_snapshot(paths).await?;
@@ -534,29 +533,20 @@ async fn run_send(paths: &RuntimePaths, json: bool, args: SendArgs) -> Result<()
                 "no thread #{} on this host",
                 thread.0.0
             );
-            (thread, false)
+            Some(thread)
         }
-        (None, Some(agent)) => {
-            if !args.new_thread {
-                let chat_state = catch_up_chat_snapshot(paths).await?;
-                if let Some(existing) =
-                    chat_state.agent_primary_thread(agent, snapshot.agents.get(&agent))
-                {
-                    (existing, false)
-                } else {
-                    let project_root = ensure_project_root(paths, &args.project).await?;
-                    (project_root, true)
-                }
-            } else {
-                let project_root = ensure_project_root(paths, &args.project).await?;
-                (project_root, true)
-            }
-        }
+        (None, Some(agent)) if !args.new_thread => catch_up_chat_snapshot(paths)
+            .await?
+            .agent_primary_thread(agent, snapshot.agents.get(&agent)),
+        (None, Some(_)) => None,
         (None, None) => unreachable!("clap enforces --thread or --agent"),
     };
 
-    let posted = post_message(paths, Some(parent_for_post), target_agent, text).await?;
-    let effective_thread = if created_new_thread {
+    let posted = post_message(paths, parent_for_post, target_agent, text).await?;
+    let effective_thread = if let Some(thread) = parent_for_post {
+        thread
+    } else {
+        tag_thread(paths, posted, &args.labels).await?;
         if let Some(name) = &args.name {
             client::call(
                 paths,
@@ -568,8 +558,6 @@ async fn run_send(paths: &RuntimePaths, json: bool, args: SendArgs) -> Result<()
             .await?;
         }
         posted
-    } else {
-        parent_for_post
     };
 
     if !args.wait {
@@ -1194,7 +1182,12 @@ impl ChatState {
                     self.names.insert(*thread, name.clone());
                 }
             }
-            ChatEvent::Project { .. } | ChatEvent::Standing { .. } | ChatEvent::Retired { .. } => {}
+            ChatEvent::Project { .. }
+            | ChatEvent::Standing { .. }
+            | ChatEvent::Retired { .. }
+            | ChatEvent::Label { .. }
+            | ChatEvent::LabelRenamed { .. }
+            | ChatEvent::Tagged { .. } => {}
         }
     }
 
@@ -1202,23 +1195,13 @@ impl ChatState {
         self.last_seq.get(&msg.id).copied().unwrap_or(msg.id.0)
     }
 
-    /// Mirrors `HostChat::thread_of`: a root's direct child is a thread root;
-    /// anything deeper hangs under that thread.
+    /// The thread a message is in, as a card: its root, a tangent's too.
     fn thread_of(&self, id: MessageId) -> MessageId {
         let mut cursor = id;
-        loop {
-            let Some(parent) = self.messages.get(&cursor).and_then(|msg| msg.parent) else {
-                return cursor;
-            };
-            if self
-                .messages
-                .get(&parent)
-                .is_none_or(|msg| msg.parent.is_none())
-            {
-                return cursor;
-            }
+        while let Some(parent) = self.messages.get(&cursor).and_then(|msg| msg.parent) {
             cursor = parent;
         }
+        cursor
     }
 
     fn thread_name(&self, id: MessageId) -> Option<String> {
@@ -1897,33 +1880,23 @@ fn format_address(snapshot: &DirectorySnapshot, from: Address) -> String {
     }
 }
 
-/// The project named `name`, created at the caller's directory when the
-/// host has none by that name.
-async fn ensure_project_root(paths: &RuntimePaths, name: &str) -> Result<MessageId> {
-    let name = ProjectName::parse(name).map_err(anyhow::Error::msg)?;
-    if let Some(project) = client::call(
+/// Puts `labels` on a new thread; none puts nothing.
+async fn tag_thread(paths: &RuntimePaths, thread: MessageId, labels: &[LabelName]) -> Result<()> {
+    if labels.is_empty() {
+        return Ok(());
+    }
+    client::call(
         paths,
-        ResolveProject {
-            name: name.as_str().to_owned(),
+        TagThread {
+            thread,
+            labels: labels.to_vec(),
         },
     )
-    .await?
-    {
-        return Ok(project.id.0);
-    }
-    let cwd = std::env::current_dir().context("the current directory")?;
-    let place = ProjectPlace::parse(&cwd.to_string_lossy()).map_err(anyhow::Error::msg)?;
-    let runtime = RuntimeCatalogue::host()
-        .default_runtime()
-        .context("the host offers no runtime")?
-        .clone();
-    let config = ProjectConfig {
-        place,
-        mode: ProjectMode::One,
-        runtime,
-    };
-    let project = client::call(paths, CreateProject { name, config }).await?;
-    Ok(project.0)
+    .await
+}
+
+fn label_names(labels: &[LabelName]) -> Vec<&str> {
+    labels.iter().map(LabelName::as_str).collect()
 }
 
 /// The user's `text` under `parent`. With `agent`, the agent joins the
@@ -1949,8 +1922,9 @@ async fn post_message(
         paths,
         Post {
             client_id: uuid::Uuid::new_v4().as_u64_pair().0,
-            parent,
+            parent: parent.context("a message to no agent goes in a thread")?,
             settles: None,
+            labels: Vec::new(),
             content: vec![ContentPart::Text { text }],
         },
     )
@@ -2628,8 +2602,9 @@ mod tests {
             statuses: HashMap::new(),
         };
         let mut chat = ChatState::default();
-        // Root #1 ("cli"), thread #2 (user prompt), flash #3, message #4,
-        // revised #5, the agent joined to #2 at #6
+        // An unrelated root #1 ("cli"), the thread #2 the user's prompt
+        // starts, flash #3, message #4, revised #5, the agent joined to #2
+        // at #6
         let records = [
             ChatRecord {
                 seq: ChatSeq(1),
@@ -2647,7 +2622,7 @@ mod tests {
                 seq: ChatSeq(2),
                 at: UnixMs(20),
                 event: ChatEvent::Posted {
-                    parent: Some(MessageId(ChatSeq(1))),
+                    parent: None,
                     retry_of: None,
                     thread_reply: None,
                     from: Address::User,

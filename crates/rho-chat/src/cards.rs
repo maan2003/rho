@@ -18,8 +18,8 @@ use rho_dealer::rank::{CardKind, Trace};
 use rho_dealer::{Addressed, Claim, Marks};
 
 use crate::fold::{Asks, HostChat, replied_through};
-use crate::names::ProjectNames;
-use crate::{AgentRef, PendingIdeaId, ThreadId};
+use crate::names::LabelNames;
+use crate::{AgentRef, ThreadId};
 
 impl Addressed for ThreadId {
     const KIND: &'static str = Self::KIND;
@@ -30,18 +30,6 @@ impl Addressed for ThreadId {
 
     fn from_rest(rest: &str) -> Option<Self> {
         Self::parse(rest)
-    }
-}
-
-impl Addressed for PendingIdeaId {
-    const KIND: &'static str = "pending-idea";
-
-    fn rest(&self) -> String {
-        self.0.to_string()
-    }
-
-    fn from_rest(rest: &str) -> Option<Self> {
-        rest.parse().ok().map(Self)
     }
 }
 
@@ -61,10 +49,11 @@ impl Addressed for AgentRef {
 pub struct Host<'a> {
     pub endpoint: EndpointId,
     pub chat: &'a HostChat,
-    /// The device's name for the host, used in the project address.
+    /// The device's name for the host, which a label another host has
+    /// too is shown with (`rho@lab`).
     pub name: &'a str,
-    /// Which project names other hosts share, so the address needs `name`.
-    pub names: &'a ProjectNames,
+    /// Which hosts have a label of each name.
+    pub names: &'a LabelNames,
 }
 
 pub(crate) fn unix(ms: u64) -> Timestamp {
@@ -82,7 +71,7 @@ pub fn claims(
 ) -> Vec<Claim> {
     let chat = host.chat;
     let replied = local_replied(chat, local_answers);
-    let mut contexts = Contexts::default();
+    let mut labels = Labels::default();
     let mut claims = Vec::new();
     for thread in chat.messages().map(|message| message.id) {
         if !is_head(chat, thread) {
@@ -100,7 +89,7 @@ pub fn claims(
         else {
             continue;
         };
-        claim.context = contexts.of(host, thread);
+        claim.labels = labels.of(host, thread);
         claims.push(claim);
     }
     claims
@@ -264,30 +253,27 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
 }
 
 /// Every thread that can hold a card ([`is_head`]), found without
-/// looking at every message: each root, each project's threads, and each
-/// message with mail under it that is not a project.
+/// looking at every message: each thread, and each message with mail
+/// under it, a tangent, outside the container of agent mail.
 pub(crate) fn heads(chat: &HostChat) -> BTreeSet<MessageId> {
-    let mut heads = BTreeSet::new();
-    for &root in chat.children(None) {
-        heads.insert(root);
-        if chat.is_project(root) {
-            heads.extend(chat.children(Some(root)));
-        }
-    }
-    heads.extend(chat.parents().filter(|parent| !chat.is_project(*parent)));
+    let mut heads: BTreeSet<MessageId> = chat.threads().collect();
+    heads.extend(
+        chat.parents()
+            .filter(|parent| !chat.agent_only(chat.root_of(*parent))),
+    );
     heads
 }
 
-/// Whether `id` is a thread that can hold a card: a root, a project's
-/// thread, or a message with mail under it that is not a project.
+/// Whether `id` is a thread that can hold a card: a thread
+/// ([`HostChat::is_thread`]), or a tangent, a message with mail under it,
+/// in one. What hangs in the container of agent mail is no one's card.
 pub(crate) fn is_head(chat: &HostChat, id: MessageId) -> bool {
     let Some(message) = chat.message(id) else {
         return false;
     };
     match message.parent {
-        None => true,
-        Some(parent) if chat.is_project(parent) => true,
-        Some(_) => !chat.children(Some(id)).is_empty() && !chat.is_project(id),
+        None => chat.is_thread(id),
+        Some(_) => !chat.children(Some(id)).is_empty() && !chat.agent_only(chat.root_of(id)),
     }
 }
 
@@ -307,16 +293,16 @@ pub(crate) fn local_replied(
     replied
 }
 
-/// Each root's context, said once a rank.
+/// Each root's labels as the window shows them, said once a rank.
 #[derive(Default)]
-pub(crate) struct Contexts(HashMap<MessageId, String>);
+struct Labels(HashMap<MessageId, Vec<String>>);
 
-impl Contexts {
-    pub(crate) fn of(&mut self, host: &Host<'_>, thread: MessageId) -> String {
+impl Labels {
+    fn of(&mut self, host: &Host<'_>, thread: MessageId) -> Vec<String> {
         let root = host.chat.root_of(thread);
         self.0
             .entry(root)
-            .or_insert_with(|| context_at_root(host, root))
+            .or_insert_with(|| labels(host, root))
             .clone()
     }
 }
@@ -414,8 +400,7 @@ fn reminder_claim(
 }
 
 /// The mail of a thread that asks of the user: itself, when it is a
-/// thread of its own, and what hangs right under it, unless it is a
-/// project, whose threads are their own.
+/// thread of its own, a root, and what hangs right under it.
 struct ThreadMail<'a> {
     chat: &'a HostChat,
     own: Option<&'a Message>,
@@ -429,9 +414,7 @@ impl<'a> ThreadMail<'a> {
             own: (chat.subthread_of(thread) == thread)
                 .then(|| chat.message(thread))
                 .flatten(),
-            under: (!chat.is_project(thread))
-                .then(|| chat.asks(thread))
-                .flatten(),
+            under: chat.asks(thread),
         }
     }
 
@@ -570,24 +553,15 @@ pub fn answered(chat: &HostChat, thread: MessageId, seen: Seen) -> Option<Messag
         })
 }
 
-/// What a thread is called, and where it is: its subject and the address
-/// of its project.
-pub fn name(host: &Host<'_>, thread: MessageId) -> Option<(String, String)> {
-    let title = host.chat.name(thread)?;
-    Some((title, context(host, thread)))
-}
-
-/// Where a thread is: the address of the project above it, or the host
-/// for a thread in no project.
-pub(crate) fn context(host: &Host<'_>, thread: MessageId) -> String {
-    context_at_root(host, host.chat.root_of(thread))
-}
-
-pub(crate) fn context_at_root(host: &Host<'_>, root: MessageId) -> String {
-    host.chat.project(root).map_or_else(
-        || host.name.to_owned(),
-        |project| host.names.address(&project.name, host.name),
-    )
+/// The labels `thread` carries, its root's, as the window shows them
+/// without their colons: `rho`, or `rho@lab` while another host has a
+/// `rho` too ([`LabelNames::display`]).
+pub fn labels(host: &Host<'_>, thread: MessageId) -> Vec<String> {
+    host.chat
+        .labels_of(thread)
+        .iter()
+        .map(|label| host.names.display(host.name, label))
+        .collect()
 }
 
 /// How much of a thread is read: how far done and the user's replies
@@ -635,7 +609,7 @@ mod tests {
 
     use jiff::{SignedDuration, Zoned};
     use rho_agent_types::{
-        AgentIdDomain, ChatEvent, ChatRecord, ContentPart, ProjectConfig, ProjectId, Stop,
+        AgentIdDomain, ChatEvent, ChatRecord, ContentPart, LabelBinding, LabelName, Stop,
         ThreadWork, UnixMs, Voice,
     };
     use rho_dealer::curve::*;
@@ -654,7 +628,7 @@ mod tests {
         agents: HashMap<MessageId, AgentId>,
         marks: Marks,
         now: Zoned,
-        /// The logs of the window's other hosts, which only name projects.
+        /// The logs of the window's other hosts, which only name labels.
         others: Vec<HostChat>,
     }
 
@@ -717,44 +691,17 @@ mod tests {
             })
         }
 
-        fn root(&mut self) -> MessageId {
-            match self
-                .chat
-                .roots()
-                .iter()
-                .find(|id| self.chat.is_project(**id))
-            {
-                Some(root) => *root,
-                None => {
-                    let root = self.post(None, Party::User, Voice::Message, "rho");
-                    self.record(ChatEvent::Project {
-                        project: ProjectId(root),
-                        config: ProjectConfig {
-                            place: rho_agent_types::ProjectPlace::parse("~/src/rho").unwrap(),
-                            mode: rho_agent_types::ProjectMode::One,
-                            runtime: rho_agent_types::RuntimeLabel::default(),
-                        },
-                    });
-                    root
-                }
-            }
-        }
-
-        /// A thread the user started under the root with an agent, which
-        /// joined it. With a parent, an agent that agent made.
+        /// A thread the user started with an agent, which joined it. With a
+        /// parent, an agent that agent made, briefed in the parent.
         fn agent_under(&mut self, name: &str, parent: Option<MessageId>) -> MessageId {
             self.made += 1;
             let agent = AgentId::from_counter(self.made, &AgentIdDomain(0)).unwrap();
-            // An agent briefs the agent it made; the user writes an idea.
-            let (from, under, voice) = match parent {
-                Some(parent) => (
-                    Party::Agent(self.agents[&parent]),
-                    parent,
-                    Voice::ToAgent(agent),
-                ),
-                None => (Party::User, self.root(), Voice::Message),
+            // An agent briefs the agent it made; the user starts a thread.
+            let (from, voice) = match parent {
+                Some(parent) => (Party::Agent(self.agents[&parent]), Voice::ToAgent(agent)),
+                None => (Party::User, Voice::Message),
             };
-            let thread = self.post(Some(under), from, voice, name);
+            let thread = self.post(parent, from, voice, name);
             self.record(ChatEvent::Joined { thread, agent });
             self.agents.insert(thread, agent);
             thread
@@ -929,7 +876,13 @@ mod tests {
         /// The hand with replies this device has queued and the host has
         /// not logged.
         fn deal_with(&self, local_answers: impl IntoIterator<Item = MessageVersion>) -> Hand {
-            let names = ProjectNames::new(std::iter::once(&self.chat).chain(&self.others));
+            let names = LabelNames::new(
+                std::iter::once((EndpointId([0; 32]), &self.chat)).chain(
+                    (1..)
+                        .zip(&self.others)
+                        .map(|(n, chat)| (EndpointId([n; 32]), chat)),
+                ),
+            );
             let host = Host {
                 endpoint: EndpointId([0; 32]),
                 chat: &self.chat,
@@ -987,18 +940,29 @@ mod tests {
         MessageId(ChatSeq(mail.parse().unwrap()))
     }
 
-    /// Words at a root are no card: a root is a project, or the
-    /// container of agents outside every project.
+    /// An agent's words that start a thread are its card, as a user's
+    /// thread's asks are; the container of agent mail is no one's card,
+    /// whatever pings in it.
     #[test]
-    fn an_agents_message_at_a_root_is_no_card() {
+    fn an_agents_root_is_a_card_but_the_agent_mail_container_is_not() {
         let mut w = world();
         let agent = AgentId::from_counter(99, &AgentIdDomain(0)).unwrap();
-        let root = w.post(None, Party::Agent(agent), Voice::Message, "root asks");
+        let container = w.post(None, Party::Agent(agent), Voice::ToAgent(agent), "");
+        let inside = w.post(
+            Some(container),
+            Party::Agent(agent),
+            Voice::Message,
+            "in there",
+        );
+        w.post(Some(inside), Party::Agent(agent), Voice::Message, "deeper");
         let a = w.agent("a");
         let ask = w.asks(a);
-        assert!(!w.chat.message(root).unwrap().pings_user());
-        assert_eq!(w.hand(), "rho › a · waits · now");
+        w.pass(mins(3));
+        let root = w.post(None, Party::Agent(agent), Voice::Message, "root asks");
+        assert!(w.chat.message(root).unwrap().pings_user());
+        assert_eq!(w.hand(), "a · waits · 3m\nroot asks · waits · now");
         assert_eq!(unread_from(&w.deal().cards[0]), ask);
+        assert_eq!(unread_from(&w.deal().cards[1]), root);
     }
 
     /// A reply reads the whole thread through how far it records the
@@ -1025,7 +989,7 @@ mod tests {
         say(&mut w, None);
         assert_eq!(
             w.hand(),
-            "rho › Clock · waits · 2m",
+            "Clock · waits · 2m",
             "a reply that saw nothing waiting settles nothing"
         );
         say(
@@ -1037,7 +1001,7 @@ mod tests {
         );
         assert_eq!(
             w.hand(),
-            "rho › Clock · waits · now",
+            "Clock · waits · now",
             "the later ask was not in view, though the reply came after it"
         );
         assert_eq!(unread_from(&w.deal().cards[0]), later);
@@ -1064,7 +1028,7 @@ mod tests {
         );
         assert_eq!(w.hand(), "");
         w.asks(thread);
-        assert_eq!(w.hand(), "rho › Clock · waits · now");
+        assert_eq!(w.hand(), "Clock · waits · now");
     }
 
     /// What a reply tells the host it answers: the newest ping in the
@@ -1134,7 +1098,7 @@ mod tests {
         w.answers(a, second);
         assert_eq!(w.hand(), "");
         w.asks(a);
-        assert_eq!(w.hand(), "rho › a · waits · now");
+        assert_eq!(w.hand(), "a · waits · now");
     }
 
     #[test]
@@ -1142,7 +1106,7 @@ mod tests {
         let mut w = world();
         let a = w.agent("a");
         w.asks(a);
-        assert_eq!(w.hand(), "rho › a · waits · now");
+        assert_eq!(w.hand(), "a · waits · now");
         let first = w.priority(a).unwrap();
         assert!(first >= AGENT_BLOCKED_HEAD_START);
         w.pass(hours(1));
@@ -1168,7 +1132,7 @@ mod tests {
         assert_eq!(card.label(), "waits · 6.0d");
         assert_eq!(unread_from(card), result);
         w.writes_to(a);
-        assert_eq!(w.hand(), "rho › b · waits · 6.0d");
+        assert_eq!(w.hand(), "b · waits · 6.0d");
     }
 
     #[test]
@@ -1179,7 +1143,7 @@ mod tests {
         assert_eq!(w.hand(), "");
         w.asks(a);
         w.sends(a, false);
-        assert_eq!(w.hand(), "rho › a · waits · now", "an fyi hides no ask");
+        assert_eq!(w.hand(), "a · waits · now", "an fyi hides no ask");
     }
 
     #[test]
@@ -1193,7 +1157,7 @@ mod tests {
         assert_eq!(w.hand(), "");
         w.finishes(a);
         w.works(a);
-        assert_eq!(w.hand(), "rho › a · waits · now", "and it hides nothing");
+        assert_eq!(w.hand(), "a · waits · now", "and it hides nothing");
     }
 
     /// Mail and stops deal by priority: older waits first, and the answer
@@ -1250,17 +1214,13 @@ mod tests {
         w.finishes(a);
         w.pass(mins(10));
         w.asks(a);
-        assert_eq!(
-            w.hand(),
-            "rho › a · waits · 30m",
-            "from the first unseen ping"
-        );
+        assert_eq!(w.hand(), "a · waits · 30m", "from the first unseen ping");
         w.finishes(b);
         w.pass(mins(30));
         w.finishes(b);
         assert_eq!(
             w.hand(),
-            "rho › a · waits · 1.0h\nrho › b · waits · 30m",
+            "a · waits · 1.0h\nb · waits · 30m",
             "both threads deal from their first ping"
         );
     }
@@ -1275,11 +1235,11 @@ mod tests {
         w.works(a);
         assert_eq!(w.hand(), "");
         w.asks(a);
-        assert_eq!(w.hand(), "rho › a · waits · now");
+        assert_eq!(w.hand(), "a · waits · now");
         w.writes_to(a);
         assert_eq!(w.hand(), "", "the user's own words see the thread");
         w.finishes(a);
-        assert_eq!(w.hand(), "rho › a · waits · now");
+        assert_eq!(w.hand(), "a · waits · now");
     }
 
     #[test]
@@ -1346,7 +1306,7 @@ mod tests {
             version: ask.0,
             author: w.agents[&a],
         });
-        assert_eq!(w.hand(), "rho › b · lost · now");
+        assert_eq!(w.hand(), "b · lost · now");
         w.record(ChatEvent::Recovered {
             message: stop,
             content: vec![ContentPart::Text {
@@ -1443,7 +1403,7 @@ mod tests {
                 },
             ),
         ]);
-        assert_eq!(w.hand(), "rho › failing · failed · now");
+        assert_eq!(w.hand(), "failing · failed · now");
     }
 
     /// Two hosts whose agents wait on the same empty account are one card
@@ -1615,7 +1575,7 @@ mod tests {
         let lost = w.agent("lost");
         let old = w.stop(stuck, Stop::Stuck);
         w.stop(lost, Stop::Lost);
-        assert_eq!(w.hand(), "rho › lost · lost · now");
+        assert_eq!(w.hand(), "lost · lost · now");
         assert!(w.chat.message(old).is_some(), "it still reads");
     }
 
@@ -1676,7 +1636,7 @@ mod tests {
         let c = w.agent("c");
         let d = w.agent("d");
         let ask = w.asks(d);
-        assert_eq!(w.hand(), "rho › d · waits · now");
+        assert_eq!(w.hand(), "d · waits · now");
         let remind = |w: &mut World, thread, until| {
             w.tell(Fact::Remind {
                 node: w.address(thread),
@@ -1692,9 +1652,9 @@ mod tests {
         // Before it is due, the user's words leave a reminder as it was.
         w.writes_to(c);
         w.pass(mins(90));
-        assert_eq!(w.hand(), "rho › c · waits · 1.0h", "c is due, a not yet");
+        assert_eq!(w.hand(), "c · waits · 1.0h", "c is due, a not yet");
         w.pass(hours(1) + mins(5));
-        assert_eq!(w.hand(), "rho › c · waits · 2.1h\nrho › a · waits · 5m");
+        assert_eq!(w.hand(), "c · waits · 2.1h\na · waits · 5m");
         w.done(a);
         w.writes_to(c);
         assert_eq!(w.hand(), "", "done or the user's words take it back");
@@ -1734,7 +1694,7 @@ mod tests {
         w.writes_to(a);
         w.pass(mins(5));
         w.finishes(a);
-        assert_eq!(w.hand(), "rho › a · waits · now\nrho › b · waits · 2.1h");
+        assert_eq!(w.hand(), "a · waits · now\nb · waits · 2.1h");
         let live = |w: &World| {
             w.deal()
                 .cards
@@ -1745,7 +1705,7 @@ mod tests {
         assert_eq!(live(&w), [true, false]);
         w.pass(mins(55));
         assert_eq!(live(&w), [false, false], "an hour after the user wrote");
-        assert_eq!(w.hand(), "rho › b · waits · 3.0h\nrho › a · waits · 55m");
+        assert_eq!(w.hand(), "b · waits · 3.0h\na · waits · 55m");
 
         w.snooze(a, hours(4));
         w.pass(mins(30));
@@ -1780,22 +1740,18 @@ mod tests {
                 text: "the ask, put better".into(),
             }],
         });
-        assert_eq!(w.hand(), "rho › a · waits · 19m", "an edit breaks the skip");
+        assert_eq!(w.hand(), "a · waits · 19m", "an edit breaks the skip");
         assert!(w.deal().skipped.is_empty());
 
         w.skip(a, Dwell::Glanced);
         assert_eq!(w.hand(), "");
         w.pass(mins(1));
         w.asks(a);
-        assert_eq!(
-            w.hand(),
-            "rho › a · waits · 20m",
-            "a newer message breaks it"
-        );
+        assert_eq!(w.hand(), "a · waits · 20m", "a newer message breaks it");
         w.pass(mins(1));
         w.skip(a, Dwell::Read);
         w.pass(mins(20));
-        assert_eq!(w.hand(), "rho › a · waits · 41m", "and it runs out");
+        assert_eq!(w.hand(), "a · waits · 41m", "and it runs out");
     }
 
     #[test]
@@ -1808,11 +1764,7 @@ mod tests {
         w.pass(mins(1));
         w.asks(a);
         w.done_through(a, result);
-        assert_eq!(
-            w.hand(),
-            "rho › a · waits · now",
-            "the ask came after the done"
-        );
+        assert_eq!(w.hand(), "a · waits · now", "the ask came after the done");
         w.done(a);
         assert_eq!(w.hand(), "");
         // An older build's "marked read" is a done that takes nothing back:
@@ -1852,7 +1804,7 @@ mod tests {
         );
         assert_eq!(w.hand(), "");
         w.asks(parent);
-        assert_eq!(w.hand(), "rho › parent · waits · now");
+        assert_eq!(w.hand(), "parent · waits · now");
     }
 
     #[test]
@@ -1865,7 +1817,7 @@ mod tests {
         w.asks(child);
         let hand = w.deal();
         assert_eq!(*hand.cards[0].address(), w.address(child));
-        assert_eq!(w.hand(), "rho › child · waits · now");
+        assert_eq!(w.hand(), "child · waits · now");
     }
 
     #[test]
@@ -1876,7 +1828,7 @@ mod tests {
         let first = w.stop(a, Stop::Failed);
         w.pass(mins(2));
         w.stop(b, Stop::Lost);
-        assert_eq!(w.hand(), "rho › a · failed · 2m\nrho › b · lost · now");
+        assert_eq!(w.hand(), "a · failed · 2m\nb · lost · now");
         let card = &w.deal().cards[0];
         assert_eq!(unread_from(card), first);
         w.done(a);
@@ -1885,7 +1837,7 @@ mod tests {
         w.pass(mins(1));
         let second = w.stop(a, Stop::Failed);
         w.done_through(a, Seen::Topic(first.0.0));
-        assert_eq!(w.hand(), "rho › a · failed · now");
+        assert_eq!(w.hand(), "a · failed · now");
         assert_eq!(unread_from(&w.deal().cards[0]), second);
     }
 
@@ -1912,7 +1864,7 @@ mod tests {
                 text: "A different question about the same clock.".into(),
             }],
         });
-        assert_eq!(w.hand(), "rho › two asks · waits · now");
+        assert_eq!(w.hand(), "two asks · waits · now");
         w.done(thread);
         assert_eq!(w.hand(), "");
         w.pass(mins(1));
@@ -1934,7 +1886,7 @@ mod tests {
         w.pass(mins(3));
         w.asks(thread);
         let before = w.hand();
-        assert_eq!(before, "rho › two asks · waits · 3m");
+        assert_eq!(before, "two asks · waits · 3m");
         let done = w.done(thread);
         assert_eq!(w.hand(), "");
         w.tell(Fact::Retract { of: done });
@@ -2008,43 +1960,51 @@ mod tests {
         assert_eq!(w.hand(), "");
     }
 
-    /// `chat.Project`: a project name no other host has reads bare, even
-    /// with a second host attached; once that host has a project of the
-    /// same name, the card names the host.
+    fn label(name: &str) -> LabelName {
+        LabelName::parse(name).unwrap()
+    }
+
+    /// `chat.Label`: a thread's card carries its labels, its tangents'
+    /// cards too, bare while no other attached host has a label of that
+    /// name, and with the host's name once one does.
     #[test]
-    fn a_card_names_the_host_only_when_another_host_shares_the_project_name() {
+    fn a_card_carries_its_threads_labels_as_the_window_shows_them() {
         let mut w = world();
         let a = w.agent("a");
+        w.record(ChatEvent::Label {
+            name: label("rho"),
+            binding: Some(LabelBinding::Dir("~/src/rho".into())),
+        });
+        w.record(ChatEvent::Tagged {
+            thread: a,
+            labels: vec![label("rho"), label("flaky")],
+        });
+        let progress = w.sends(a, false);
+        w.sends_under(a, Some(progress), true);
         w.asks(a);
-        assert_eq!(w.hand(), "rho › a · waits · now");
-        // A message right under the root is a thread of its own.
-        let root = w.root();
-        let from = Party::Agent(w.agents[&a]);
-        w.post(Some(root), from, Voice::Message, "at the root");
-        let hand = w.deal();
-        assert!(
-            hand.cards
+        let labels = |w: &World| {
+            w.deal()
+                .cards
                 .iter()
-                .any(|card| card.heading() == "rho › at the root"),
-            "{hand:?}"
-        );
+                .map(|card| card.labels().to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&w), [["rho", "flaky"], ["rho", "flaky"]]);
         let mut other = world();
-        let tide = other.post(None, Party::User, Voice::Message, "tide");
-        other.record(ChatEvent::Project {
-            project: ProjectId(tide),
-            config: ProjectConfig {
-                place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                mode: rho_agent_types::ProjectMode::One,
-                runtime: rho_agent_types::RuntimeLabel::default(),
-            },
+        other.record(ChatEvent::Label {
+            name: label("tide"),
+            binding: Some(LabelBinding::Tag),
         });
         w.others.push(other.chat);
-        let first = |w: &World| w.hand().lines().next().unwrap().to_owned();
-        assert_eq!(first(&w), "rho › a · waits · now", "tide is no clash");
+        assert_eq!(labels(&w)[0], ["rho", "flaky"], "tide is no clash");
         let mut other = world();
-        other.root();
+        other.record(ChatEvent::Label {
+            name: label("rho"),
+            binding: Some(LabelBinding::Tag),
+        });
         w.others.push(other.chat);
-        assert_eq!(first(&w), "rho@lab › a · waits · now");
+        assert_eq!(labels(&w)[0], ["rho@lab", "flaky"]);
+        assert_eq!(w.hand(), "a · waits · now\nupdate · waits · now");
     }
 
     #[test]
@@ -2077,10 +2037,7 @@ mod tests {
             }
             for thread in chat.messages().map(|mail| mail.id).collect::<Vec<_>>() {
                 // All its mail, read as cards read it before it was kept.
-                let mut ids: Vec<MessageId> = match chat.is_project(thread) {
-                    true => Vec::new(),
-                    false => chat.children(Some(thread)).to_vec(),
-                };
+                let mut ids: Vec<MessageId> = chat.children(Some(thread)).to_vec();
                 if chat.subthread_of(thread) == thread {
                     ids.push(thread);
                 }
@@ -2146,16 +2103,16 @@ mod tests {
 
     /// A reply moved under a thread from before it is older than the
     /// thread's own words: the user's last post in the thread is still the
-    /// newest of them.
+    /// newest of them, the thread's own.
     #[test]
     fn the_users_last_post_is_the_newest_wherever_it_hangs() {
         let mut w = world();
-        let root = w.root();
+        let root = w.post(None, Party::User, Voice::Message, "a thread");
         let early = w.post(Some(root), Party::User, Voice::Message, "an early idea");
         let thread = w.post(Some(early), Party::User, Voice::Message, "a later word");
         w.record(ChatEvent::Reparented {
             message: thread,
-            parent: Some(root),
+            parent: None,
         });
         w.record(ChatEvent::Reparented {
             message: early,

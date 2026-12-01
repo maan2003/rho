@@ -1,18 +1,20 @@
-# Notes: what a note is, as the user's ledger holds it. Notes live in the
-# user's ledger, which the window owns; this crate keeps no state of its
-# own on disk.
+# Local threads: the user's sealed `🔒` threads, as the user's ledger holds
+# them. They live in the ledger, which the window owns; this crate keeps no
+# state of its own on disk, and nothing in it reaches a host.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
-name = "rho-notes"
+name = "rho-local"
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
 jiff.workspace = true
+rho-agent-types.workspace = true
 rho-dealer.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
+rho-places.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

@@ -45,6 +45,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     let here = Rc::new(steer::here(frame, model));
     let row = steer::with_names(frame, model, |names| match &here.work {
         rho_chat::work::Target::One(lead) => Target::Here(names.work_name(*lead).work()),
+        rho_chat::work::Target::Sealed => Target::Shown(steer::LOCAL_THREAD.to_owned()),
         _ => Target::Pick("workset"),
     });
     let command = |spelling: &'static Spelling, then: Then| {

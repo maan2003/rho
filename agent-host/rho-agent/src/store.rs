@@ -340,7 +340,7 @@ impl StoreWrite for WriteTxn {
         self.open_table(WORKSET_HEADS);
         self.open_table(AGENT_HEADS);
         self.init_mail_tables();
-        self.init_project_tables();
+        self.init_label_tables();
         self.init_gccp_tables();
         agent_rows::init(self);
     }
@@ -567,13 +567,20 @@ pub fn role_of(from: Address) -> Role {
 
 pub(crate) mod agent_rows;
 pub mod gccp;
+pub mod labels;
 pub mod mail;
-mod projects;
+mod migration;
 pub use gccp::{GccpContact, GccpRead, GccpWrite};
-#[cfg(test)]
-pub(crate) use mail::voice_migration_tests::old_root;
+pub use labels::{LabelRead, LabelWrite};
 pub use mail::{MailHit, MailRead, MailWrite, NewMessage, ThreadHead};
-pub(crate) use mail::{log_standing_agents, migrate_voices};
-pub use projects::*;
+pub(crate) use migration::labels_from_projects;
+
+/// Appends `event` as a host would have, for a test to write a log older
+/// builds wrote.
+#[cfg(test)]
+pub(crate) fn log_event(write: &mut WriteTxn, event: rho_agent_types::ChatEvent) {
+    let seq = mail::append(write, UnixMs(1), event.clone());
+    write.index_mail_event(seq, &event);
+}
 #[cfg(test)]
 mod tests;

@@ -13,10 +13,12 @@ use rho_dealer::Address;
 use crate::matching::{best_hit, text_marks};
 use crate::places::PlaceState;
 
+/// Whose words a search looks through: a host's messages and the drafts
+/// on this device, or the entries of the `🔒` local threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextKind {
     Chat,
-    Note,
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,13 +41,18 @@ impl<'a> TextQuery<'a> {
         let body = input.strip_prefix('/');
         let text = body.unwrap_or(input).trim_start();
         let state = PlaceState::ALL.into_iter().find_map(|state| {
-            let words = input.strip_prefix(state.prefix())?;
+            let words = std::iter::once(state.prefix())
+                .chain(state.aliases().iter().copied())
+                .find_map(|prefix| input.strip_prefix(prefix))?;
             Some((TextScope::State(state), words))
         });
+        let local = ["local:", "note:"]
+            .into_iter()
+            .find_map(|prefix| text.strip_prefix(prefix));
         let (scope, text) = if let Some(words) = text.strip_prefix("chat:") {
             (TextScope::Text(Some(TextKind::Chat)), words)
-        } else if let Some(words) = text.strip_prefix("note:") {
-            (TextScope::Text(Some(TextKind::Note)), words)
+        } else if let (Some(words), Some(_)) = (local, body) {
+            (TextScope::Text(Some(TextKind::Local)), words)
         } else if let Some(state) = state.filter(|_| body.is_none()) {
             state
         } else if body.is_some() {
@@ -61,8 +68,15 @@ impl<'a> TextQuery<'a> {
         }
     }
 
+    /// Whether words are looked for in what the places hold, beside their
+    /// names: not under a state, but for the `🔒` local threads, whose
+    /// entries are their words.
     pub fn wants_text(&self) -> bool {
-        !self.terms.is_empty() && !matches!(self.scope, TextScope::State(_))
+        !self.terms.is_empty()
+            && !matches!(
+                self.scope,
+                TextScope::State(state) if state != PlaceState::Local
+            )
     }
 
     fn includes(&self, kind: TextKind) -> bool {
@@ -70,7 +84,7 @@ impl<'a> TextQuery<'a> {
             && match self.scope {
                 TextScope::All | TextScope::Text(None) => true,
                 TextScope::Text(Some(only)) => only == kind,
-                TextScope::State(_) => false,
+                TextScope::State(_) => kind == TextKind::Local,
             }
     }
 }
@@ -82,7 +96,8 @@ pub enum TextTarget {
         host: EndpointId,
         message: MessageId,
     },
-    Note(Address),
+    /// An entry of a `🔒` local thread, by its own note's address.
+    Local(Address),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -639,7 +654,7 @@ mod tests {
     fn run(index: &TextIndex<u64>, input: &str, limit: usize) -> Vec<TextHit> {
         let mut search = TextSearch::new(input.into(), limit);
         search.add(index.clone(), |id| {
-            TextTarget::Note(Address::new("note", id))
+            TextTarget::Local(Address::new("note", id))
         });
         search.find(&AtomicBool::new(false))
     }
@@ -656,6 +671,11 @@ mod tests {
             ("mail: clock", [true, true]),
             ("note: clock", [false, true]),
             ("/ note: clock", [false, true]),
+            ("local: clock", [false, true]),
+            ("/ local: clock", [false, true]),
+            // Another state is about places only.
+            ("working: clock", [false, false]),
+            ("unsent: clock", [false, false]),
             ("/", [false, false]),
             ("note:", [false, false]),
         ] {
@@ -663,7 +683,7 @@ mod tests {
             assert_eq!(
                 [
                     query.includes(TextKind::Chat),
-                    query.includes(TextKind::Note)
+                    query.includes(TextKind::Local)
                 ],
                 expected,
                 "{input}"
@@ -880,7 +900,7 @@ mod tests {
             host: EndpointId([1; 32]),
             message: MessageId(rho_agent_types::ChatSeq(id)),
         });
-        search.add(note, |id| TextTarget::Note(Address::new("note", id)));
+        search.add(note, |id| TextTarget::Local(Address::new("note", id)));
         let hits = search.find(&AtomicBool::new(false));
         assert_eq!(
             hits.iter().map(TextHit::time).collect::<Vec<_>>(),

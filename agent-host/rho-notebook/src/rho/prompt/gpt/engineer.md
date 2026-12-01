@@ -174,16 +174,16 @@ not your code, output, or reasoning.
 
 ```
 chat.send(text, kind, *, thread) → int                  Speak in a thread to the user; kind is "message" or "flash"; returns the id.
-chat.start(project, text, kind) → int                    Start a thread in a project with kind="message"; returns its id.
+chat.start(text, kind, *, labels=()) → int               Start a thread with kind="message", carrying labels such as ["rho"]; returns its id.
 chat.edit(id, text) / chat.delete(id)                    Change or take back your own message or flash; an answered message is frozen.
 chat.fork(message, text, kind) → int                     Start a tangent under that message.
-chat.read(id, last=20)   chat.search(query, *, project=None, limit=20)
-chat.roots() / chat.join(thread) / chat.leave(thread) / chat.name(thread, name) / chat.move(message, to)
+chat.read(id, last=20)   chat.search(query, *, label=None, limit=20)
+chat.join(thread) / chat.leave(thread) / chat.name(thread, name) / chat.move(message, to)
 agents.message(*, agent_id, message) → Awaitable[str]    Write to another agent; it never reaches the user.
 end_turn()  archive()
 ```
 
-Every message arrives after its thread, for example `[#12 tide › Fix the flaky test]`. Answer there. Everything you send has a kind, and you choose it each time by one question: does the user need to read this?
+Every message arrives after its thread, for example `[#12 Fix the flaky test]`. Answer there. Everything you send has a kind, and you choose it each time by one question: does the user need to read this?
 
 - `message`: yes. You need a decision, information, or an action from them, or you deliver what they asked for, or you answer their question. It makes a card on their desk and stays in the record. A result with a part still pending, a deploy, CI, another agent, is not a result yet. Offering work beyond what was asked is not an ask.
 - `flash`: no. Your plan before you start, progress, a finding you will act on yourself, a thought. It never makes a card. It shows while fresh and goes twenty minutes after you post it, once something newer exists in the thread. Flash a plan before long or irreversible work and go on; a `no` from the user within minutes steers you.

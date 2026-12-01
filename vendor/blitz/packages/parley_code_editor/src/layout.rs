@@ -10,7 +10,7 @@ use parley::{
 };
 use peniko::Color;
 
-use crate::highlight::{LineHighlights, StyledSpan};
+use crate::highlight::{LineHighlights, SpanStyle, StyledSpan};
 use crate::{EditorStyle, TextBrush, TextContext};
 
 pub(crate) type TextLayout = Layout<TextBrush>;
@@ -539,7 +539,8 @@ impl LineCache {
             .or_insert_with(|| build_layout(cx, config, &number.to_string(), &[]))
     }
 
-    /// Lays out a line with IME composition text spliced in at byte `col`
+    /// Lays out a line with IME composition text spliced in at byte `col`, or a ghost, in
+    /// `color` when it has its own
     pub(crate) fn line_with_preedit(
         &mut self,
         cx: &mut TextContext,
@@ -547,6 +548,7 @@ impl LineCache {
         line: usize,
         col: usize,
         preedit: &str,
+        color: Option<Color>,
     ) -> TextLayout {
         self.update_highlights(buffer, line);
         let config = self
@@ -564,7 +566,7 @@ impl LineCache {
                 offset
             }
         };
-        let spans: Vec<_> = self
+        let mut spans: Vec<_> = self
             .spans(line)
             .iter()
             .map(|span| StyledSpan {
@@ -572,6 +574,15 @@ impl LineCache {
                 style: span.style,
             })
             .collect();
+        if let Some(color) = color {
+            spans.push(StyledSpan {
+                range: col..col + preedit.len(),
+                style: SpanStyle {
+                    foreground: Some(color),
+                    ..SpanStyle::default()
+                },
+            });
+        }
         build_layout(cx, config, &text, &spans)
     }
 }

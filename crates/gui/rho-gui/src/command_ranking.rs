@@ -11,7 +11,6 @@ fn every_spelling() -> Vec<&'static Spelling> {
         rho_gui_agents::SPELLINGS,
         rho_gui_chat::SPELLINGS,
         rho_gui_desk::SPELLINGS,
-        rho_gui_notes::SPELLINGS,
         rho_gui_raw::SPELLINGS,
         crate::telemetry::SPELLINGS,
     ]
@@ -53,12 +52,6 @@ const GPUI_COMMANDS: &[&str] = &[
     "stop agent",
     "rename thread",
     "fork thread",
-    "rename project",
-    "retire project",
-    "set project place",
-    "set project mode",
-    "set project runtime",
-    "new project",
     "attach host",
     "detach host",
     "list hosts",
@@ -75,12 +68,14 @@ const GPUI_COMMANDS: &[&str] = &[
     "remove bookmark",
     "switch claude account",
     "open usage",
-    "new note",
-    "list notes",
-    "reply privately",
-    "write idea",
+    "new local thread",
+    "list labels",
+    "rename label",
+    "remove label",
+    "tag thread",
+    "untag thread",
+    "new thread",
     "write reply again",
-    "write idea again",
     "pair device",
     "show secret phrase",
     "list devices",
@@ -93,9 +88,7 @@ const GPUI_COMMANDS: &[&str] = &[
     "mute",
     "unmute",
     "snooze thread",
-    "snooze note",
     "unsnooze thread",
-    "unsnooze note",
     "allow main pushes",
     "revoke main pushes",
     "undo",
@@ -165,18 +158,13 @@ fn kill_means_stop_agent_then_cancel_agent_request() {
     }
 }
 
-/// `model` is the agent's runtime before the project's.
+/// `model` is the agent's runtime: a new thread's model is written in
+/// its words, `:model`.
 #[test]
-fn model_means_the_agents_runtime_then_the_projects() {
-    if here(&["set agent runtime", "set project runtime"]) {
-        assert_eq!(
-            names("model")[..2],
-            ["set agent runtime", "set project runtime"]
-        );
-        assert_eq!(
-            names("runtime")[..2],
-            ["set agent runtime", "set project runtime"]
-        );
+fn model_means_the_agents_runtime() {
+    if here(&["set agent runtime"]) {
+        assert_eq!(first("model").0, "set agent runtime");
+        assert_eq!(first("runtime").0, "set agent runtime");
     }
 }
 
@@ -192,18 +180,12 @@ fn inline_arguments_reach_their_command() {
             "opus-high",
         ),
         (
-            "set project runtime sol-high",
-            "set project runtime",
-            "sol-high",
-        ),
-        (
             "rename Fix the flaky clock",
             "rename thread",
             "Fix the flaky clock",
         ),
         ("snooze 3h", "snooze thread", "3h"),
         ("later tomorrow", "snooze thread", "tomorrow"),
-        ("snooze note mon 9am", "snooze note", "mon 9am"),
         ("ship-it 2h", "allow main pushes", "2h"),
         ("allow main pushes 2d", "allow main pushes", "2d"),
         (
@@ -217,8 +199,8 @@ fn inline_arguments_reach_their_command() {
         ("attach lab=local", "attach host", "lab=local"),
         ("detach lab", "detach host", "lab"),
         ("filter prompt eng-q9tz", "filter log", "prompt eng-q9tz"),
-        ("rename project apart", "rename project", "apart"),
-        ("retire project tide", "retire project", "tide"),
+        ("rename label tide", "rename label", "tide"),
+        ("tag :flaky", "tag thread", ":flaky"),
         (
             "switch claude account work",
             "switch claude account",
@@ -227,11 +209,7 @@ fn inline_arguments_reach_their_command() {
         ("focus tide", "set dealer focus", "tide"),
         ("quiet 45m", "set dealer focus", "45m"),
         ("dnd 2h", "set dealer focus", "2h"),
-        (
-            "set dealer focus project reef",
-            "set dealer focus",
-            "project reef",
-        ),
+        ("set dealer focus :reef", "set dealer focus", ":reef"),
     ] {
         if here(&[command]) {
             assert_eq!(first(line), (command, Some(argument.to_owned())), "{line}");
@@ -262,7 +240,6 @@ fn everyday_words_find_what_they_mean() {
         ("undo", "undo"),
         ("undo verdict", "undo"),
         ("wake", "unsnooze thread"),
-        ("clear reminder", "unsnooze note"),
         ("ship-it", "allow main pushes"),
         ("messages", "show messages"),
         ("notch", "toggle notch mask"),
@@ -272,7 +249,8 @@ fn everyday_words_find_what_they_mean() {
         ("hosts", "list hosts"),
         ("devices", "list devices"),
         ("lost laptop", "revoke device"),
-        ("notes", "list notes"),
+        ("new note", "new local thread"),
+        ("labels", "list labels"),
         ("url", "open page"),
         ("go", "open page"),
         ("clear cache", "reset agent cache"),
@@ -283,7 +261,7 @@ fn everyday_words_find_what_they_mean() {
         ("desktop", "open desktop"),
         ("annotate", "draw on desktop"),
         ("title", "rename thread"),
-        ("idea", "write idea"),
+        ("compose", "new thread"),
         ("slow", "upload performance report"),
         ("account", "switch claude account"),
         ("tangent", "fork thread"),

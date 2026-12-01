@@ -33,4 +33,6 @@ tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+senax-encoder.workspace = true
 tokio = { workspace = true, features = ["rt", "test-util"] }

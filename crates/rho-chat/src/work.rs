@@ -1,11 +1,12 @@
 //! What an agent's work is called, read from the directory of agents and
 //! the mail together (`agents.An agent is labour, not a colleague`): the
-//! project and subject of the thread it works for. The agents directory
+//! primary label and subject of the thread it works for, or the swarm
+//! label its standing agent is bound to. The agents directory
 //! is [`rho_agents_client`]'s; the threads are the mail's. Here too is
 //! which agent or workset a command about agents means on the screen in
 //! view ([`Here`]), and how a prompt offers each.
 
-use rho_agent_types::{Address as Party, AgentId, EndpointId};
+use rho_agent_types::{Address as Party, AgentId, EndpointId, LabelName};
 use rho_agents_client::AgentMap;
 use rho_agents_client::address::AgentAddress;
 use rho_agents_client::work_name::WorkName;
@@ -17,9 +18,9 @@ use crate::{HostChat, ThreadId};
 pub trait Mail {
     /// The log of the host with that identity, once it is held.
     fn chat(&self, host: EndpointId) -> Option<&HostChat>;
-    /// A project's address as the window shows it, from its root: its
-    /// name, with the host's when another host has a project of that name.
-    fn project_address(&self, root: ThreadId) -> Option<String>;
+    /// A label of the host's as the window shows it: its name, with the
+    /// host's when another host has a label of that name.
+    fn label_shown(&self, host: EndpointId, label: &LabelName) -> String;
 }
 
 /// The point is in a thread's draft, which names the agent that works on
@@ -38,6 +39,9 @@ pub enum Target {
     Among(Vec<AgentId>),
     /// The screen says nothing: the command asks among all.
     Anything,
+    /// The screen is a `🔒` local thread, which no host holds: no command
+    /// about agents acts from it.
+    Sealed,
 }
 
 impl Target {
@@ -102,6 +106,7 @@ pub fn read_here(
             Target::of(leads)
         }
         Target::Anything => Target::Anything,
+        Target::Sealed => Target::Sealed,
     };
     Here { steer, work }
 }
@@ -156,30 +161,29 @@ impl<M: Mail + ?Sized> Work<'_, M> {
             .is_some_and(|workset| self.agents.workset_agent_count(workset) > 1)
     }
 
-    /// The project whose standing agent leads the agent's workset.
-    pub fn standing_project(&self, agent: AgentId) -> Option<ThreadId> {
+    /// The swarm label whose standing agent leads the agent's workset, as
+    /// the window shows it.
+    pub fn swarm_label(&self, agent: AgentId) -> Option<String> {
         let lead = self.agents.workset_lead(agent).unwrap_or(agent);
         let host = self.endpoint(lead)?;
-        let root = self.mail.chat(host)?.standing_for(lead)?;
-        Some(ThreadId {
-            host,
-            message: root,
-        })
+        let label = self.mail.chat(host)?.swarm_of(lead)?;
+        Some(self.mail.label_shown(host, label))
     }
 
-    /// What the agent's work is called: the project and subject of the
-    /// thread it works for, or of its workset's lead when it joined none,
-    /// as a child does.
+    /// What the agent's work is called: the primary label and subject of
+    /// the thread it works for, or of its workset's lead when it joined
+    /// none, as a child does; the swarm label alone for a swarm's
+    /// standing agent, which works on every thread put under it.
     pub fn name(&self, agent: AgentId) -> WorkName {
         let code = self.agents.agent_code(agent);
         let shared = self.shares_workset(agent);
-        if let Some(root) = self.standing_project(agent) {
+        if let Some(label) = self.swarm_label(agent) {
             return WorkName {
-                project: self.mail.project_address(root),
+                label: Some(label),
                 subject: None,
                 code,
                 shared,
-                standing: true,
+                swarm: true,
             };
         }
         let thread = self.agent_thread(agent).or_else(|| {
@@ -188,28 +192,25 @@ impl<M: Mail + ?Sized> Work<'_, M> {
                 .filter(|lead| *lead != agent)
                 .and_then(|lead| self.agent_thread(lead))
         });
-        let (project, subject) = thread
+        let (label, subject) = thread
             .and_then(|thread| {
                 let chat = self.mail.chat(thread.host)?;
-                let root = chat.root_of(thread.message);
-                let project = self.mail.project_address(ThreadId {
-                    host: thread.host,
-                    message: root,
-                });
-                // A project's own root is not a piece of work's thread.
-                let subject = (thread.message != root)
-                    .then(|| chat.name(thread.message))
-                    .flatten()
+                let label = chat
+                    .labels_of(thread.message)
+                    .first()
+                    .map(|label| self.mail.label_shown(thread.host, label));
+                let subject = chat
+                    .name(thread.message)
                     .filter(|subject| !subject.trim().is_empty());
-                Some((project, subject))
+                Some((label, subject))
             })
             .unwrap_or_default();
         WorkName {
-            project,
+            label,
             subject,
             code,
             shared,
-            standing: false,
+            swarm: false,
         }
     }
 
@@ -218,6 +219,12 @@ impl<M: Mail + ?Sized> Work<'_, M> {
     /// under the point or the thread's members. On another screen, such as
     /// the desk, the point's thread says who.
     pub fn here(&self, shown: &Address, point: Option<&Address>) -> Here {
+        if crate::LocalThreadId::from_address(shown).is_some() {
+            return Here {
+                steer: Target::Sealed,
+                work: Target::Sealed,
+            };
+        }
         let known = |agent: &AgentId| self.agents.mirrored(*agent).is_some();
         let tool_owner = AgentAddress::from_address(shown)
             .map(|at| at.agent)
@@ -332,6 +339,32 @@ mod tests {
 
     fn agent(n: u64) -> AgentId {
         AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
+    }
+
+    /// A `🔒` local thread is sealed: no command about agents means anyone
+    /// from it, not even after asking.
+    #[test]
+    fn a_local_thread_means_no_agent() {
+        struct NoMail;
+        impl Mail for NoMail {
+            fn chat(&self, _: EndpointId) -> Option<&HostChat> {
+                None
+            }
+            fn label_shown(&self, _: EndpointId, label: &LabelName) -> String {
+                label.to_string()
+            }
+        }
+        let agents = AgentMap::default();
+        let work = Work {
+            agents: &agents,
+            mail: &NoMail,
+        };
+        let local = Address::parse("note:0123456789abcdef0123456789abcdef").unwrap();
+        assert!(crate::LocalThreadId::from_address(&local).is_some());
+        let here = work.here(&local, None);
+        assert_eq!((here.steer, here.work), (Target::Sealed, Target::Sealed));
+        let desk = work.here(&Address::new("desk", ""), None);
+        assert_eq!(desk.steer, Target::Anything);
     }
 
     /// In a thread, the message under the point names its writer; a draft

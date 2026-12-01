@@ -296,8 +296,9 @@ impl World {
                 .max();
             claims.push(Arc::new(claim));
         }
-        // A note the user snoozed is a reminder, waiting from when it is
-        // due, as the notes claim theirs.
+        // A note the user snoozed is a `🔒` local thread's reminder: a
+        // plain wait from when it is due, the user's own word then, as
+        // `rho-local` claims it.
         for (address, held) in self.marks.notes() {
             if let Some(snooze) = held.facts().snooze() {
                 let mut claim = Claim::new(
@@ -306,10 +307,11 @@ impl World {
                         head_start: REMINDER_HEAD_START,
                         since: snooze.until,
                     },
-                    CardKind::Due,
+                    CardKind::Waits,
                     snooze.set.timestamp().to_string(),
                 );
                 claim.title = held.title().to_owned();
+                claim.spoke = Some(snooze.until);
                 claims.push(Arc::new(claim));
             }
         }
@@ -676,16 +678,16 @@ fn n4_a_reminder_deals_when_due_until_done() {
     w.pass(mins(119));
     assert_eq!(w.hand(), "");
     w.pass(mins(1));
-    assert_eq!(w.hand(), "call the dentist · due · now");
+    assert_eq!(w.hand(), "call the dentist · waits · now");
     assert!(close(w.priority(&n).unwrap(), REMINDER_HEAD_START));
     w.pass(hours(1));
-    assert_eq!(w.hand(), "call the dentist · due · 1.0h");
+    assert_eq!(w.hand(), "call the dentist · waits · 1.0h");
 
     w.snooze(&n, hours(3));
     w.pass(mins(179));
     assert_eq!(w.hand(), "", "a reschedule holds it until the new time");
     w.pass(mins(1));
-    assert_eq!(w.hand(), "call the dentist · due · now");
+    assert_eq!(w.hand(), "call the dentist · waits · now");
 
     w.done(&n);
     assert_eq!(w.hand(), "");
@@ -705,11 +707,14 @@ fn n5_a_reminder_come_due_is_live_for_the_hour() {
     w.snooze(&n, hours(2));
     w.pass(hours(2));
     let hand = w.deal();
-    assert_eq!(w.hand(), "call the dentist · due · now\na · waits · 2.0h");
+    assert_eq!(w.hand(), "call the dentist · waits · now\na · waits · 2.0h");
     assert!(hand.cards[0].live);
     assert_eq!(hand.next_change, Some(w.at() + LIVE_WINDOW));
     w.pass(LIVE_WINDOW);
-    assert_eq!(w.hand(), "a · waits · 3.0h\ncall the dentist · due · 1.0h");
+    assert_eq!(
+        w.hand(),
+        "a · waits · 3.0h\ncall the dentist · waits · 1.0h"
+    );
 }
 
 // Every history

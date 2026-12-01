@@ -6,17 +6,16 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use rho_agent_types::{
-    Address, AgentId, ChatEvent, ChatRecord, ContentPart, MessageId, ProjectChange, ProjectConfig,
-    ProjectId, ProjectMode, ProjectName, ProjectPlace, Role, RuntimeLabel, Stop, Voice,
-    WorksetKind, Wpos,
+    Address, AgentId, ChatEvent, ChatRecord, ContentPart, Directives, LabelBinding, LabelName,
+    MessageId, Role, RuntimeLabel, Stop, Voice, WorksetKind, Wpos,
 };
 use rho_agents_client::protocol::worksets;
 use rho_agents_client::protocol::worksets::{
     AgentLog, CreateWorkset, Eval, EvalResult, LogEvent, RestartWorkset, RewindAgent, StopAgent,
 };
 use rho_chat::protocol::{
-    ChangeProject, ClientFrame, CreateProject, Open, Post, PostIdea, PostIdeaReply, Project,
-    ResolveProject, RetryIdea, ServerFrame,
+    ClientFrame, Open, Post, RemoveLabel, RenameLabel, RetryStart, ServerFrame, StartThread,
+    Started, TagThread,
 };
 use rho_chat::{HostChat, cards};
 use rho_rpc::protocol::client::{call, connect};
@@ -60,7 +59,7 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
-async fn with_host(scenario: rho_fake_model::Scenario, projects: bool) -> anyhow::Result<()> {
+async fn with_host(scenario: rho_fake_model::Scenario, starts: bool) -> anyhow::Result<()> {
     let rig = tempfile::tempdir()?;
     let root = rig.path();
     let paths = RuntimePaths::new(Some(root.join("run")))?;
@@ -83,7 +82,7 @@ async fn with_host(scenario: rho_fake_model::Scenario, projects: bool) -> anyhow
     config.distribution.overload_bps = 0;
     config.distribution.disconnect_bps = 0;
     let model = rho_fake_model::FakeModel::start(config).await?;
-    if projects {
+    if starts {
         let policy = root.join("config/rho");
         std::fs::create_dir_all(&policy)?;
         std::fs::write(
@@ -118,9 +117,9 @@ def new_agent(*, runtime, **kwargs):
             .spawn()?,
     );
     let result = tokio::time::timeout(Duration::from_secs(55), async {
-        if projects {
+        if starts {
             let _ready = connect_chat(&paths).await?;
-            run_projects(&paths, root).await.context("project routing")
+            run_starts(&paths, root).await.context("thread starts")
         } else if scenario == rho_fake_model::Scenario::MailChain {
             run_peer_chain(&paths, root).await
         } else {
@@ -145,483 +144,277 @@ def new_agent(*, runtime, **kwargs):
     Ok(())
 }
 
-async fn run_projects(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String> {
-    let old = root.join("first-directory");
-    let new = root.join("different-directory");
+async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String> {
     let corrected = root.join("corrected-directory");
-    let repo = root.join("checkouts-tide");
-    for path in [&old, &new, &corrected, &repo] {
-        std::fs::create_dir(path)?;
-    }
-    let git = |args: &[&str]| -> anyhow::Result<()> {
-        let ran = Command::new("git").current_dir(&repo).args(args).output()?;
-        anyhow::ensure!(
-            ran.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        Ok(())
+    std::fs::create_dir(&corrected)?;
+    // Two repositories called `tide` under different owners, and one whose
+    // basename is a directive's.
+    let make_repo = |path: &Path, marker: &str| -> anyhow::Result<url::Url> {
+        std::fs::create_dir_all(path)?;
+        let git = |args: &[&str]| -> anyhow::Result<()> {
+            let ran = Command::new("git").current_dir(path).args(args).output()?;
+            anyhow::ensure!(
+                ran.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            Ok(())
+        };
+        git(&["init", "-b", "main"])?;
+        std::fs::write(path.join("fixture-name"), marker)?;
+        git(&["add", "fixture-name"])?;
+        git(&[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "commit",
+            "-m",
+            "test checkout",
+        ])?;
+        Ok(url::Url::from_file_path(path).unwrap())
     };
-    git(&["init", "-b", "main"])?;
-    std::fs::write(repo.join("fixture-name"), "tide-checked-out")?;
-    git(&["add", "fixture-name"])?;
-    git(&[
-        "-c",
-        "user.email=fixture@example.invalid",
-        "-c",
-        "user.name=Fixture",
-        "commit",
-        "-m",
-        "test checkout",
-    ])?;
+    let tide = make_repo(&root.join("org/tide"), "org-tide")?;
+    let other_tide = make_repo(&root.join("other-org/tide"), "other-org-tide")?;
+    let reserved = make_repo(&root.join("org/repo"), "org-repo")?;
 
-    let place = |path: &Path| ProjectPlace::parse(path.to_str().unwrap()).unwrap();
-    let one_config = ProjectConfig {
-        place: place(&old),
-        mode: ProjectMode::One,
-        runtime: RuntimeLabel::default(),
-    };
-    let make = |name, config| async move {
-        call(
-            paths,
-            CreateProject {
-                name: ProjectName::parse(name).unwrap(),
-                config,
-            },
-        )
-        .await
-    };
-    let one = make("same", one_config.clone()).await?;
-    let remote = url::Url::from_file_path(repo).unwrap();
-    let each_config = ProjectConfig {
-        place: ProjectPlace::parse(remote.as_str()).unwrap(),
-        mode: ProjectMode::PerIdea,
-        runtime: RuntimeLabel::parse("sol-low").unwrap(),
-    };
-    let each = make("independent", each_config.clone()).await?;
-    let failed_config = ProjectConfig {
-        place: place(&root.join("missing-place")),
-        mode: ProjectMode::One,
-        runtime: RuntimeLabel::default(),
-    };
-    let failed_project = make("asleep", failed_config.clone()).await?;
-    assert_eq!(make("SAME", one_config.clone()).await?, one);
-    assert!(make("same", failed_config.clone()).await.is_err());
-
-    let mut first_device = connect_chat(paths).await?;
-    let ServerFrame::Hello { head, .. } = read_frame(&mut first_device).await? else {
+    let mut device = connect_chat(paths).await?;
+    let ServerFrame::Hello { head, .. } = read_frame(&mut device).await? else {
         anyhow::bail!("no mail hello");
     };
-    write_frame(&mut first_device, &ClientFrame::Follow { since: head }).await?;
-    assert_eq!(
-        read_projects(paths).await?,
-        vec![
-            (one, one_config.clone()),
-            (each, each_config.clone()),
-            (failed_project, failed_config.clone())
-        ],
-    );
+    write_frame(&mut device, &ClientFrame::Follow { since: head }).await?;
 
-    let post_in = |project: ProjectId,
-                   client_id,
-                   text: &'static str,
-                   runtime,
-                   mode: Option<ProjectMode>| async move {
-        call(
-            paths,
-            PostIdea {
-                client_id,
-                project,
-                content: vec![ContentPart::Text { text: text.into() }],
-                host_label: "lab".into(),
-                runtime,
-                mode,
-            },
-        )
-        .await
+    let text = |text: &str| vec![ContentPart::Text { text: text.into() }];
+    let names = |names: &[&str]| -> Vec<LabelName> {
+        names
+            .iter()
+            .map(|name| LabelName::parse(name).unwrap())
+            .collect()
     };
-    let post_as =
-        |project, client_id, text, runtime| post_in(project, client_id, text, runtime, None);
-    let send = |project, client_id, text| async move {
-        let PostIdeaReply::Posted(message) = post_as(project, client_id, text, None).await? else {
-            anyhow::bail!("an idea without an override was refused");
+    let start = |client_id, labels: &[&str], directives: Directives, words: &str| {
+        let start = StartThread {
+            client_id,
+            labels: names(labels),
+            directives,
+            content: text(words),
+            host_label: "lab".into(),
         };
-        Ok(message)
+        async move { call(paths, start).await }
     };
-    // An idea starting on another connection cannot seed a second standing
-    // agent while the first one is being created.
-    let (a, b) = tokio::try_join!(
-        send(one, 801, "Test the channel's alpha clock."),
-        send(one, 802, "Test the channel's unequal beta clock."),
-    )?;
-    let standing = idea_agent(paths, a).await?;
-    assert_eq!(idea_agent(paths, b).await?, standing);
-    let continuing = wait_for_mail(&mut first_device, |row| row.seq == a.max(b).0).await?;
-    let continuing = rho_agent_types::Message::from_record(&continuing)
-        .context("the second idea must be logged as mail")?;
-    assert_eq!(continuing.from, Address::User);
-    assert_eq!(continuing.parent, Some(one.0));
-    assert_eq!(continuing.voice, Voice::Message);
-    wait_for_delivery(paths, standing, a).await?;
-    wait_for_delivery(paths, standing, b).await?;
-    assert_eq!(
-        send(one, 802, "This duplicate must not start anything.").await?,
-        b
-    );
-
-    let PostIdeaReply::Posted(switched) = post_as(
-        one,
-        850,
-        "Use a higher effort on the same timer.",
-        Some(RuntimeLabel::parse("sol-high").unwrap()),
-    )
-    .await?
-    else {
-        anyhow::bail!("the standing agent could not take a same-kind change");
+    let repo = |url: &url::Url| Directives {
+        repo: Some(url.to_string()),
+        ..Directives::default()
     };
-    assert_eq!(idea_agent(paths, switched).await?, standing);
-    wait_for_delivery(paths, standing, switched).await?;
-    let refused = post_as(
-        one,
-        851,
-        "This must stay in the draft.",
-        Some(RuntimeLabel::parse("opus-high").unwrap()),
-    )
-    .await?;
-    assert!(matches!(refused, PostIdeaReply::RuntimeRefused(reason)
-        if reason.contains("only a stopped agent that has never sent a request")));
-    let after_refusal = send(one, 851, "Now continue with the same runtime.").await?;
-    let receipt = wait_for_mail(&mut first_device, |row| row.seq == after_refusal.0).await?;
-    assert_eq!(
-        rho_agent_types::Message::from_record(&receipt)
-            .unwrap()
-            .text(),
-        "Now continue with the same runtime.",
-        "a refused override never posts the idea"
-    );
-    assert_eq!(idea_agent(paths, after_refusal).await?, standing);
 
-    let next_default = RuntimeLabel::parse("sol-xhigh").unwrap();
-    call(
-        paths,
-        ChangeProject {
-            project: one,
-            change: ProjectChange::Runtime(next_default.clone()),
+    // `:repo` clones it into a fresh isolated agent and keeps its basename
+    // as a label, which the thread carries.
+    let first = start(901, &[], repo(&tide), "Audit the retries.").await?;
+    assert_eq!(first.registered, names(&["tide"]).pop());
+    let first_agent = started_agent(paths, first.thread).await?;
+    wait_for_delivery(paths, first_agent, first.thread).await?;
+    // Sent again under the same client id, it is the same thread and no
+    // second agent.
+    assert_eq!(
+        start(901, &[], repo(&tide), "Audit the retries.").await?,
+        Started {
+            thread: first.thread,
+            registered: None,
+        }
+    );
+    // Another owner's `tide` takes `org/name`.
+    let other = start(902, &[], repo(&other_tide), "Audit theirs.").await?;
+    assert_eq!(other.registered, names(&["other-org/tide"]).pop());
+    // A reserved basename is never a label.
+    let odd = start(903, &[], repo(&reserved), "Look at the odd one.").await?;
+    assert_eq!(odd.registered, names(&["org/repo"]).pop());
+    // `:tide` alone now clones it again, and registers nothing new.
+    let again = start(904, &["tide", "flaky"], Directives::default(), "Again.").await?;
+    assert_eq!(again.registered, None);
+    let again_agent = started_agent(paths, again.thread).await?;
+    assert_ne!(again_agent, first_agent);
+
+    // A start the host cannot run is still a thread, with a stop in it.
+    let missing = root.join("missing-place");
+    let refused = start(
+        905,
+        &["flaky"],
+        Directives {
+            dir: Some(missing.to_str().unwrap().into()),
+            ..Directives::default()
         },
-    )
-    .await?;
-    assert_eq!(
-        read_projects(paths).await?[0],
-        (
-            one,
-            ProjectConfig {
-                runtime: next_default.clone(),
-                ..one_config.clone()
-            }
-        )
-    );
-
-    call(paths, StopAgent { agent: standing }).await?;
-    let after_stop = send(one, 803, "Test the stopped channel's stern clock.").await?;
-    assert_eq!(idea_agent(paths, after_stop).await?, standing);
-    wait_for_delivery(paths, standing, after_stop).await?;
-    // Woken by an idea whose `on:` was left alone, it keeps the runtime it
-    // was switched to, not the project's newer default.
-    assert_eq!(agent_runtime(paths, standing).await?, "sol-high");
-    // Every device can name the standing agent's workset by the project.
-    assert_eq!(standing_agent(paths, one).await?, Some(standing));
-
-    // `in: new` gives this one idea a fresh agent; the standing agent
-    // stays the project's and takes the next idea.
-    let PostIdeaReply::Posted(fresh_idea) = post_in(
-        one,
-        806,
-        "Try this one on its own.",
-        None,
-        Some(ProjectMode::PerIdea),
-    )
-    .await?
-    else {
-        anyhow::bail!("an `in: new` idea was refused");
-    };
-    let fresh_one = idea_agent(paths, fresh_idea).await?;
-    assert_ne!(fresh_one, standing);
-    assert_eq!(
-        agent_runtime(paths, fresh_one).await?,
-        next_default.as_str()
-    );
-    wait_for_delivery(paths, fresh_one, fresh_idea).await?;
-    assert_eq!(standing_agent(paths, one).await?, Some(standing));
-    let back_to_standing = send(one, 807, "And this one goes to the usual agent.").await?;
-    assert_eq!(idea_agent(paths, back_to_standing).await?, standing);
-
-    let PostIdeaReply::Posted(first) = post_as(
-        each,
-        810,
-        "Check the first isolated checkout.",
-        Some(RuntimeLabel::parse("sol-xhigh").unwrap()),
-    )
-    .await?
-    else {
-        anyhow::bail!("a fresh per-idea agent could not start on the chosen runtime");
-    };
-    let first_agent = idea_agent(paths, first).await?;
-    let second = send(each, 811, "Check the second isolated checkout.").await?;
-    let second_agent = idea_agent(paths, second).await?;
-    assert_ne!(first_agent, second_agent);
-    wait_for_delivery(paths, first_agent, first).await?;
-    wait_for_delivery(paths, second_agent, second).await?;
-    assert_eq!(standing_agent(paths, each).await?, None);
-    // `in: one` in a per-idea project starts its standing agent, and the
-    // next `in: one` idea goes to that same agent.
-    let mut ones = Vec::new();
-    for (client_id, text) in [
-        (812, "Keep one agent on the docs."),
-        (813, "And the changelog."),
-    ] {
-        let PostIdeaReply::Posted(idea) =
-            post_in(each, client_id, text, None, Some(ProjectMode::One)).await?
-        else {
-            anyhow::bail!("an `in: one` idea was refused");
-        };
-        ones.push(idea_agent(paths, idea).await?);
-    }
-    assert_eq!(ones[0], ones[1]);
-    assert!(![first_agent, second_agent].contains(&ones[0]));
-    assert_eq!(standing_agent(paths, each).await?, Some(ones[0]));
-
-    // A project renamed is the same project under its new name; a name
-    // another project has is refused.
-    let rename = |name: &str| ChangeProject {
-        project: each,
-        change: ProjectChange::Name(ProjectName::parse(name).unwrap()),
-    };
-    call(paths, rename("apart")).await?;
-    let resolved = call(
-        paths,
-        ResolveProject {
-            name: "apart".into(),
-        },
-    )
-    .await?;
-    assert_eq!(resolved.map(|project| project.id), Some(each));
-    assert!(call(paths, rename("same")).await.is_err());
-    // Retired, it starts nothing new; its settings and threads stay.
-    call(
-        paths,
-        ChangeProject {
-            project: each,
-            change: ProjectChange::Retire,
-        },
-    )
-    .await?;
-    assert!(
-        post_as(each, 814, "Too late for this project.", None)
-            .await
-            .is_err()
-    );
-
-    let failed = send(
-        failed_project,
-        820,
         "Retry this work without losing the brief.",
     )
     .await?;
-    let failure = wait_for_mail(&mut first_device, |row| {
+    let failure = wait_for_mail(&mut device, |row| {
         matches!(row.event, ChatEvent::Posted {
-        from: Address::StartFailed, parent: Some(idea), ..
-    } if idea == failed)
+            from: Address::StartFailed, parent: Some(thread), ..
+        } if thread == refused.thread)
     })
     .await?;
     let stop = rho_agent_types::Message::from_record(&failure).unwrap();
-    assert_eq!(stop.parent, Some(failed));
+    let said = stop.text();
     assert!(
-        stop.text()
-            .contains(&format!("{} on lab", failed_config.place.as_str()))
+        said.starts_with(&format!(
+            "failed · did not start · {} on lab: ",
+            missing.display()
+        )),
+        "{said}"
     );
-    assert!(
-        stop.text()
-            .contains("reply to retry, or change where it works with set project place")
-    );
-    assert_eq!(
-        send(
-            failed_project,
-            820,
-            "A retry of this network request is not a new stop."
-        )
-        .await?,
-        failed
-    );
-    // An idea that named its own agent and runtime is refused the same
-    // way; its retry below still asks for both.
-    let PostIdeaReply::Posted(chosen) = post_in(
-        failed_project,
-        822,
-        "Try this apart, on the strongest runtime.",
-        Some(RuntimeLabel::parse("sol-xhigh").unwrap()),
-        Some(ProjectMode::PerIdea),
-    )
-    .await?
-    else {
-        anyhow::bail!("an idea with its own lines was refused before it was posted");
+    assert!(said.ends_with("reply with a corrected :repo, :dir, :model or :host to retry"));
+    // The retry's `:dir` and `:model` win over the start's, and its labels
+    // join the thread's; a new agent reads the brief, then the retry.
+    let retry_call = || RetryStart {
+        client_id: 906,
+        failed_start: stop.id,
+        labels: names(&["clock"]),
+        directives: Directives {
+            dir: Some(corrected.to_str().unwrap().into()),
+            model: Some(RuntimeLabel::parse("sol-low").unwrap()),
+            ..Directives::default()
+        },
+        content: text("Use the corrected place now."),
+        host_label: "lab".into(),
     };
-    let chosen_stop = wait_for_mail(&mut first_device, |row| {
-        matches!(row.event, ChatEvent::Posted {
-        from: Address::StartFailed, parent: Some(idea), ..
-    } if idea == chosen)
-    })
-    .await?;
-    let chosen_stop = rho_agent_types::Message::from_record(&chosen_stop).unwrap();
+    let retry = call(paths, retry_call()).await?;
+    let retry_agent = started_agent(paths, refused.thread).await?;
+    wait_for_delivery(paths, retry_agent, retry).await?;
+    assert_eq!(
+        delivered(paths, retry_agent).await?[..2],
+        [refused.thread, retry]
+    );
+    // The same retry sent again is the same attempt; another is refused,
+    // as the thread's agent takes replies now.
+    assert_eq!(call(paths, retry_call()).await?, retry);
+    let late = RetryStart {
+        client_id: 907,
+        ..retry_call()
+    };
+    assert!(call(paths, late).await.is_err());
 
+    // A reply's labels go on its thread; the user tags, renames and
+    // removes labels.
     call(
         paths,
-        ChangeProject {
-            project: one,
-            change: ProjectChange::Place(place(&new)),
+        Post {
+            client_id: 908,
+            parent: first.thread,
+            settles: None,
+            labels: names(&["flaky"]),
+            content: text("This one is flaky too."),
         },
     )
     .await?;
-    let changed = read_projects(paths).await?;
-    assert_eq!(
-        changed[0],
-        (
-            one,
-            ProjectConfig {
-                place: place(&new),
-                mode: ProjectMode::One,
-                runtime: next_default.clone(),
-            }
-        )
-    );
-    let next = send(one, 804, "Use the new directory only for this next idea.").await?;
-    let next_agent = idea_agent(paths, next).await?;
-    assert_ne!(standing, next_agent);
-    wait_for_delivery(paths, next_agent, next).await?;
-    assert_eq!(idea_agent(paths, a).await?, standing);
-
-    // The user fixes the place and the runtime between the refusal and the
-    // reply; the retry starts with both as they are now.
-    for change in [
-        ProjectChange::Place(place(&corrected)),
-        ProjectChange::Runtime(RuntimeLabel::parse("sol-low").unwrap()),
-    ] {
+    call(
+        paths,
+        TagThread {
+            thread: odd.thread,
+            labels: names(&["chores", "org/repo"]),
+        },
+    )
+    .await?;
+    call(
+        paths,
+        RenameLabel {
+            from: names(&["tide"]).remove(0),
+            to: names(&["tides"]).remove(0),
+        },
+    )
+    .await?;
+    assert!(
         call(
             paths,
-            ChangeProject {
-                project: failed_project,
-                change,
+            RenameLabel {
+                from: names(&["flaky"]).remove(0),
+                to: names(&["chores"]).remove(0),
+            },
+        )
+        .await
+        .is_err(),
+        "a name another label has is refused"
+    );
+    call(
+        paths,
+        RemoveLabel {
+            name: names(&["other-org/tide"]).remove(0),
+        },
+    )
+    .await?;
+
+    // A new device folds the same labels from the log.
+    let chat = folded(paths).await?;
+    let labels_of = |thread| chat.labels_of(thread).to_vec();
+    assert_eq!(labels_of(first.thread), names(&["tides", "flaky"]));
+    assert_eq!(labels_of(other.thread), names(&[]));
+    assert_eq!(labels_of(odd.thread), names(&["chores", "org/repo"]));
+    assert_eq!(labels_of(again.thread), names(&["tides", "flaky"]));
+    assert_eq!(labels_of(refused.thread), names(&["flaky", "clock"]));
+    assert_eq!(
+        chat.binding(&names(&["tides"])[0]),
+        Some(&LabelBinding::Repo(tide.to_string()))
+    );
+    assert_eq!(chat.binding(&names(&["tide"])[0]), None);
+    assert_eq!(chat.binding(&names(&["other-org/tide"])[0]), None);
+
+    let (worksets, agents) = directory(paths).await?;
+    let entry = |id| agents.iter().find(|agent| agent.agent == id).unwrap();
+    let kind = |id| {
+        &worksets
+            .iter()
+            .find(|workset| workset.workset == entry(id).workset)
+            .unwrap()
+            .kind
+    };
+    for (agent, marker) in [(first_agent, "org-tide"), (again_agent, "org-tide")] {
+        assert_eq!(kind(agent), &WorksetKind::Isolated);
+        let checkout = call(
+            paths,
+            Eval {
+                workset: entry(agent).workset,
+                code: "from pathlib import Path\nprint(Path('/src/tide/fixture-name').read_text())"
+                    .into(),
             },
         )
         .await?;
+        assert_eq!(checkout.error, None);
+        assert_eq!(checkout.output.trim(), marker);
     }
-    let retry = call(
-        paths,
-        RetryIdea {
-            client_id: 821,
-            failed_start: stop.id,
-            content: vec![ContentPart::Text {
-                text: "Use the corrected place now.".into(),
-            }],
-            host_label: "lab".into(),
-        },
-    )
-    .await?;
-    let retry_agent = idea_agent(paths, failed).await?;
-    wait_for_delivery(paths, retry_agent, failed).await?;
-    wait_for_delivery(paths, retry_agent, retry).await?;
-    let log = call(
-        paths,
-        AgentLog {
-            agent: retry_agent,
-            from: Wpos::ZERO,
-        },
-    )
-    .await?;
-    let deliveries: Vec<_> = log
-        .rows
-        .into_iter()
-        .filter_map(|(_, row)| match row {
-            LogEvent::Request { inputs, .. } => Some(inputs),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|input| input.message)
-        .collect();
-    assert_eq!(deliveries[..2], [failed, retry]);
+    assert_ne!(entry(first_agent).workset, entry(again_agent).workset);
     assert_eq!(
-        standing_agent(paths, failed_project).await?,
-        Some(retry_agent)
-    );
-    // The project now has a standing agent and a newer runtime, but the
-    // retried idea asked for its own agent on `sol-xhigh`.
-    call(
-        paths,
-        RetryIdea {
-            client_id: 823,
-            failed_start: chosen_stop.id,
-            content: vec![ContentPart::Text {
-                text: "The place is fixed now.".into(),
-            }],
-            host_label: "lab".into(),
-        },
-    )
-    .await?;
-    let chosen_agent = idea_agent(paths, chosen).await?;
-    assert_ne!(chosen_agent, retry_agent);
-    assert_eq!(agent_runtime(paths, chosen_agent).await?, "sol-xhigh");
-    assert_eq!(
-        standing_agent(paths, failed_project).await?,
-        Some(retry_agent)
-    );
-
-    call(
-        paths,
-        ChangeProject {
-            project: one,
-            change: ProjectChange::Mode(ProjectMode::PerIdea),
-        },
-    )
-    .await?;
-    let per_idea = send(one, 805, "Use a fresh agent after the mode changes.").await?;
-    let fresh = idea_agent(paths, per_idea).await?;
-    assert_ne!(fresh, next_agent);
-    assert_ne!(fresh, standing);
-    wait_for_delivery(paths, fresh, per_idea).await?;
-    // A new session sees the host's settings.
-    assert_eq!(
-        read_projects(paths).await?,
-        vec![
-            (
-                one,
-                ProjectConfig {
-                    place: place(&new),
-                    mode: ProjectMode::PerIdea,
-                    runtime: next_default.clone(),
-                }
-            ),
-            (each, each_config),
-            (
-                failed_project,
-                ProjectConfig {
-                    place: place(&corrected),
-                    mode: ProjectMode::One,
-                    runtime: RuntimeLabel::parse("sol-low").unwrap(),
-                }
-            ),
-        ],
-    );
-
-    let mut directory = connect(paths).await?;
-    write_open(&mut directory, &worksets::Open::Session).await?;
-    let (worksets, agents) = loop {
-        if let worksets::ServerFrame::Directory { worksets, agents } =
-            read_frame(&mut directory).await?
-        {
-            break (worksets, agents);
+        kind(retry_agent),
+        &WorksetKind::Host {
+            cwd: corrected.to_str().unwrap().into()
         }
-    };
+    );
+    assert_eq!(entry(retry_agent).spec.runtime_label(), "sol-low");
+    let starts = [
+        first.thread,
+        other.thread,
+        odd.thread,
+        again.thread,
+        refused.thread,
+    ];
+    assert_eq!(
+        agents
+            .iter()
+            .filter(|agent| {
+                agent
+                    .spec
+                    .props
+                    .get("origin")
+                    .and_then(|origin| origin.strip_prefix("chat:"))
+                    .and_then(|origin| origin.parse::<u64>().ok())
+                    .is_some_and(|origin| starts.iter().any(|thread| thread.0.0 == origin))
+            })
+            .count(),
+        5,
+        "resent and refused starts create no extra agents"
+    );
+
+    // The session goes on to stream the workset it follows.
+    let mut session = connect(paths).await?;
+    write_open(&mut session, &worksets::Open::Session).await?;
     write_frame(
-        &mut directory,
+        &mut session,
         &worksets::ClientFrame::FollowWorksets {
             from: vec![(worksets[0].workset, Wpos::ZERO)],
         },
@@ -629,189 +422,23 @@ async fn run_projects(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Strin
     .await?;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if let worksets::ServerFrame::Rows { .. } = read_frame(&mut directory).await? {
+            if let worksets::ServerFrame::Rows { .. } = read_frame(&mut session).await? {
                 return anyhow::Ok(());
             }
         }
     })
     .await
     .context("the session streams the workset it follows")??;
-    let runtime = |id| {
-        agents
-            .iter()
-            .find(|agent| agent.agent == id)
-            .unwrap()
-            .spec
-            .runtime_label()
-    };
-    assert_eq!(
-        runtime(standing),
-        "sol-high",
-        "unspecified ideas keep the standing runtime"
-    );
-    assert_eq!(
-        runtime(first_agent),
-        "sol-xhigh",
-        "a new agent uses the explicit runtime"
-    );
-    assert_eq!(
-        runtime(second_agent),
-        "sol-low",
-        "an unspecified new agent uses the project setting"
-    );
-    assert_eq!(
-        runtime(next_agent),
-        "sol-xhigh",
-        "a new agent uses the changed project default"
-    );
-    let by_agent = |id| {
-        agents
-            .iter()
-            .find(|agent| agent.agent == id)
-            .unwrap()
-            .workset
-    };
-    let kind = |id| {
-        &worksets
-            .iter()
-            .find(|entry| entry.workset == by_agent(id))
-            .unwrap()
-            .kind
-    };
-    let first_workset = by_agent(first_agent);
-    let second_workset = by_agent(second_agent);
-    assert_ne!(first_workset, second_workset);
-    for id in [first_agent, second_agent] {
-        assert_eq!(kind(id), &WorksetKind::Isolated);
-    }
-    for workset in [first_workset, second_workset] {
-        let checkout = call(paths, Eval {
-            workset,
-            code: "from pathlib import Path\nprint(Path('/src/checkouts-tide/fixture-name').read_text())".into(),
-        }).await?;
-        assert_eq!(checkout.error, None);
-        assert_eq!(checkout.output.trim(), "tide-checked-out");
-    }
-    let create_at = |agent| {
-        agents
-            .iter()
-            .find(|entry| entry.agent == agent)
-            .unwrap()
-            .spec
-            .props
-            .get("cwd")
-            .map(String::as_str)
-            .unwrap()
-    };
-    assert_eq!(create_at(standing), old.to_str().unwrap());
-    assert_eq!(create_at(next_agent), new.to_str().unwrap());
-    assert_eq!(
-        create_at(retry_agent),
-        corrected.to_str().unwrap(),
-        "a retried refused start works where the project works now"
-    );
-    assert_eq!(
-        runtime(retry_agent),
-        "sol-low",
-        "a retried refused start runs on the project's runtime now"
-    );
-    assert_ne!(
-        by_agent(next_agent),
-        by_agent(fresh),
-        "per idea creates a fresh directory workset too"
-    );
-    assert_eq!(
-        agents
-            .iter()
-            .filter(|entry| {
-                entry
-                    .spec
-                    .props
-                    .get("origin")
-                    .and_then(|s| s.strip_prefix("chat:"))
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .is_some_and(|origin| {
-                        [
-                            a, b, after_stop, first, second, next, retry, per_idea, failed,
-                        ]
-                        .iter()
-                        .any(|mail| origin == mail.0.0)
-                    })
-            })
-            .count(),
-        6,
-        "reused and refused starts create no extra agents"
-    );
 
     Ok(format!(
-        "project delivery: one {standing:?} reused after stop; isolated clones {first_workset}, {second_workset}; place/mode change and failure retry persisted across devices"
+        "thread starts: :repo cloned and named tide, other-org/tide and org/repo; :tide cloned again; refused #{} retried in {}",
+        refused.thread.0.0,
+        corrected.display()
     ))
 }
 
-/// Each project's settings as a new session folds them from the log: the
-/// latest `Project` event of each root, in the order the roots became
-/// projects.
-async fn read_projects(paths: &RuntimePaths) -> anyhow::Result<Vec<(ProjectId, ProjectConfig)>> {
-    let mut stream = connect_chat(paths).await?;
-    let ServerFrame::Hello { head, .. } = read_frame(&mut stream).await? else {
-        anyhow::bail!("no chat hello");
-    };
-    write_frame(
-        &mut stream,
-        &ClientFrame::Follow {
-            since: rho_agent_types::ChatSeq::ZERO,
-        },
-    )
-    .await?;
-    let mut projects: Vec<(ProjectId, ProjectConfig)> = Vec::new();
-    let mut seen = rho_agent_types::ChatSeq::ZERO;
-    while seen < head {
-        let ServerFrame::Messages { records } = read_frame(&mut stream).await? else {
-            continue;
-        };
-        for record in records {
-            seen = seen.max(record.seq);
-            if let ChatEvent::Project { project, config } = record.event {
-                match projects.iter_mut().find(|(id, _)| *id == project) {
-                    Some((_, held)) => *held = config,
-                    None => projects.push((project, config)),
-                }
-            }
-        }
-    }
-    Ok(projects)
-}
-
-/// The runtime the agent's spec names now, `sol-high`.
-async fn agent_runtime(paths: &RuntimePaths, agent: AgentId) -> anyhow::Result<String> {
-    let log = call(
-        paths,
-        AgentLog {
-            agent,
-            from: Wpos::ZERO,
-        },
-    )
-    .await?;
-    log.rows
-        .iter()
-        .rev()
-        .find_map(|(_, row)| match row {
-            LogEvent::AgentCreated {
-                agent: of, spec, ..
-            }
-            | LogEvent::AgentChanged {
-                agent: of, spec, ..
-            } if *of == agent => Some(spec.runtime_label()),
-            _ => None,
-        })
-        .context("the agent has no spec")
-}
-
-/// The agent that stands for `project`, as a new device folds the log.
-async fn standing_agent(
-    paths: &RuntimePaths,
-    project: ProjectId,
-) -> anyhow::Result<Option<AgentId>> {
+/// The chat as a new device folds it from the whole log.
+async fn folded(paths: &RuntimePaths) -> anyhow::Result<HostChat> {
     let mut stream = connect_chat(paths).await?;
     let ServerFrame::Hello { head, .. } = read_frame(&mut stream).await? else {
         anyhow::bail!("no chat hello");
@@ -832,13 +459,47 @@ async fn standing_agent(
             chat.tell(record);
         }
     }
-    Ok(chat
-        .standing_agents()
-        .find(|(root, _)| *root == project.0)
-        .map(|(_, agent)| agent))
+    Ok(chat)
 }
 
-async fn idea_agent(paths: &RuntimePaths, thread: MessageId) -> anyhow::Result<AgentId> {
+/// The host's worksets and agents, as its directory says them.
+async fn directory(
+    paths: &RuntimePaths,
+) -> anyhow::Result<(Vec<worksets::WorksetEntry>, Vec<worksets::AgentEntry>)> {
+    let mut directory = connect(paths).await?;
+    write_open(&mut directory, &worksets::Open::Session).await?;
+    loop {
+        if let worksets::ServerFrame::Directory { worksets, agents } =
+            read_frame(&mut directory).await?
+        {
+            return Ok((worksets, agents));
+        }
+    }
+}
+
+/// The messages `agent` was handed, in order.
+async fn delivered(paths: &RuntimePaths, agent: AgentId) -> anyhow::Result<Vec<MessageId>> {
+    let log = call(
+        paths,
+        AgentLog {
+            agent,
+            from: Wpos::ZERO,
+        },
+    )
+    .await?;
+    Ok(log
+        .rows
+        .into_iter()
+        .filter_map(|(_, row)| match row {
+            LogEvent::Request { inputs, .. } => Some(inputs),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|input| input.message)
+        .collect())
+}
+
+async fn started_agent(paths: &RuntimePaths, thread: MessageId) -> anyhow::Result<AgentId> {
     // Each read is a different device cursor. Unlike a race with a single
     // consumed frame, it can observe joins already delivered in a batch.
     let mut stream = connect_chat(paths).await?;
@@ -888,8 +549,18 @@ async fn run_live_ask(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Strin
         anyhow::bail!("no mail hello");
     };
     write_frame(&mut stream, &ClientFrame::Follow { since: head }).await?;
-    let project = post(paths, 110, None, "lighthouse").await?;
-    let thread = post(paths, 111, Some(project), "Check the clock offsets.").await?;
+    // A start refused before any agent existed leaves a thread nobody
+    // reads yet, which the two agents below join.
+    let thread = start_thread(
+        paths,
+        111,
+        Directives {
+            dir: Some(root.join("missing-place").to_str().unwrap().into()),
+            ..Directives::default()
+        },
+        "Check the clock offsets.",
+    )
+    .await?;
     // Each in a directory of its own: the fake model counts its tool
     // rounds in a file in the working directory, and both agents work at
     // once when one reply wakes them.
@@ -1051,8 +722,9 @@ async fn run_live_ask(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Strin
         paths,
         Post {
             client_id: 112,
-            parent: Some(thread),
+            parent: thread,
             settles: Some(seen),
+            labels: vec![],
             content: vec![ContentPart::Text {
                 text: "Use clock B.".into(),
             }],
@@ -1111,48 +783,20 @@ async fn run(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String> {
         anyhow::bail!("no chat hello");
     };
     write_frame(&mut stream, &ClientFrame::Follow { since: head }).await?;
-    let config = ProjectConfig {
-        place: ProjectPlace::parse(root.to_str().unwrap()).unwrap(),
-        mode: ProjectMode::One,
-        runtime: RuntimeLabel::default(),
-    };
-    let id = call(
+    // The thread starts its agent where it says, on a native runtime.
+    let thread = start_thread(paths, 8, native_in(root), "Check the real mail path.").await?;
+    let tide = LabelName::parse("tide").unwrap();
+    call(
         paths,
-        CreateProject {
-            name: ProjectName::parse("tide").unwrap(),
-            config: config.clone(),
+        TagThread {
+            thread,
+            labels: vec![tide.clone()],
         },
     )
     .await?;
-    let project = id.0;
-    let thread = post(paths, 8, Some(project), "Check the real mail path.").await?;
-    let address = call(
-        paths,
-        ResolveProject {
-            name: " tide ".to_owned(),
-        },
-    )
-    .await?;
-    assert_eq!(
-        address,
-        Some(Project {
-            id,
-            name: "tide".to_owned(),
-            config,
-        })
-    );
-
-    let created = call(paths, CreateWorkset {
-        kind: WorksetKind::Host { cwd: root.to_str().unwrap().into() },
-        code: format!(
-            r#"new_agent(runtime={{"kind": "native", "model": "sol", "effort": "medium"}}, origin="chat:{}")"#,
-            thread.0.0
-        ),
-    }).await?;
-    let agent = created
-        .result
-        .agent
-        .with_context(|| format!("agent not created: {:?}", created.result.error))?;
+    assert_eq!(folded(paths).await?.labels_of(thread), [tide]);
+    let agent = started_agent(paths, thread).await?;
+    let workset = workset_of(paths, agent).await?;
     call(
         paths,
         worksets::TellAgent {
@@ -1166,11 +810,11 @@ async fn run(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String> {
         ChatEvent::Posted { parent: Some(parent), from: Address::Agent(from), voice: Voice::Message, .. }
         if *parent == thread && *from == agent
     )).await?;
-    let tool_thread = post(paths, 90, Some(project), "Check the interface.").await?;
+    let tool_thread = post(paths, 90, thread, "Check the interface.").await?;
     let EvalResult { output, error, .. } = call(
         paths,
         Eval {
-            workset: created.workset,
+            workset,
             code: format!(
                 r#"
 import os
@@ -1179,16 +823,15 @@ chat = Chat("{}")
 note = await chat.send("Use polling for this check.", "message", thread={})
 assert isinstance(note, int)
 chat.edit(note, "Use sockets for this check.")
-hits = await chat.search("sockets", project={})
+hits = await chat.search("sockets", label="tide")
 assert [row["message"] for row in hits] == [note]
+assert not chat.search("sockets", label="other")
 chat.delete(note)
-assert not chat.search("sockets", project={})
+assert not chat.search("sockets", label="tide")
 print(f"worker:{{os.getpid()}} note:{{note}}")
 "#,
                 agent.encoded(),
                 tool_thread.0.0,
-                project.0.0,
-                project.0.0,
             ),
         },
     )
@@ -1263,8 +906,9 @@ print(f"worker:{{os.getpid()}} note:{{note}}")
         paths,
         Post {
             client_id: 10,
-            parent: Some(thread),
+            parent: thread,
             settles: Some(seen),
+            labels: vec![],
             content: vec![ContentPart::Text {
                 text: "Thanks for checking.".into(),
             }],
@@ -1277,8 +921,8 @@ print(f"worker:{{os.getpid()}} note:{{note}}")
     assert_eq!(reply.voice, Voice::Message);
     assert_eq!(reply.thread_reply.unwrap().settles, Some(seen));
     Ok(format!(
-        "mail wire: project {}, fake model result #{}, edit/delete #{}, lost stop #{}, and thread-wide reply #{}",
-        project.0.0, origin_result.seq.0, note.0.0, stopped.seq.0, answer.0.0
+        "mail wire: thread {}, fake model result #{}, edit/delete #{}, lost stop #{}, and thread-wide reply #{}",
+        thread.0.0, origin_result.seq.0, note.0.0, stopped.seq.0, answer.0.0
     ))
 }
 
@@ -1295,23 +939,19 @@ async fn run_startup_failure(paths: &RuntimePaths, root: &Path) -> anyhow::Resul
         anyhow::bail!("no mail hello");
     };
     write_frame(&mut stream, &ClientFrame::Follow { since: head }).await?;
-    let project = post(paths, 70, None, "clock").await?;
-    let thread = post(paths, 71, Some(project), "Check the failing clock test.").await?;
-    let created = call(
+    let thread = start_thread(
         paths,
-        CreateWorkset {
-            kind: WorksetKind::Host { cwd: root.to_str().unwrap().into() },
-            code: format!(
-                r#"new_agent(runtime={{"kind": "claude", "model": "opus", "effort": "high"}}, origin="chat:{}")"#,
-                thread.0.0
-            ),
+        71,
+        Directives {
+            dir: Some(root.to_str().unwrap().into()),
+            model: Some(RuntimeLabel::parse("opus-high").unwrap()),
+            ..Directives::default()
         },
+        "Check the failing clock test.",
     )
     .await?;
-    let agent = created
-        .result
-        .agent
-        .with_context(|| format!("agent not created: {:?}", created.result.error))?;
+    let agent = started_agent(paths, thread).await?;
+    let workset = workset_of(paths, agent).await?;
     let stop = wait_for_mail(&mut stream, |row| {
         matches!(row.event, ChatEvent::Posted {
             from: Address::System { agent: stopped, stop: Stop::Failed, .. },
@@ -1347,8 +987,9 @@ async fn run_startup_failure(paths: &RuntimePaths, root: &Path) -> anyhow::Resul
             paths,
             Post {
                 client_id,
-                parent: Some(thread),
+                parent: thread,
                 settles,
+                labels: vec![],
                 content: vec![ContentPart::Text { text: text.into() }],
             },
         )
@@ -1383,7 +1024,7 @@ async fn run_startup_failure(paths: &RuntimePaths, root: &Path) -> anyhow::Resul
         3
     );
 
-    let later = post(paths, 74, Some(thread), "Actually check it twice.").await?;
+    let later = post(paths, 74, thread, "Actually check it twice.").await?;
     replies.push(later);
     wait_for_mail(&mut stream, |row| {
         matches!(row.event, ChatEvent::Posted {
@@ -1395,7 +1036,7 @@ async fn run_startup_failure(paths: &RuntimePaths, root: &Path) -> anyhow::Resul
     let switched = call(
         paths,
         Eval {
-            workset: created.workset,
+            workset,
             code: format!(
                 r#"rho.agent("{}").set_runtime({{"kind": "native", "model": "sol", "effort": "medium"}})"#,
                 agent.encoded()
@@ -1451,7 +1092,7 @@ async fn run_startup_failure(paths: &RuntimePaths, root: &Path) -> anyhow::Resul
     let refused = call(
         paths,
         Eval {
-            workset: created.workset,
+            workset,
             code: format!(
                 r#"rho.agent("{}").set_runtime({{"kind": "claude", "model": "opus", "effort": "high"}})"#,
                 agent.encoded()
@@ -1480,21 +1121,10 @@ async fn run_reply_wakes(paths: &RuntimePaths, root: &Path) -> anyhow::Result<St
         anyhow::bail!("no chat hello");
     };
     write_frame(&mut stream, &ClientFrame::Follow { since: head }).await?;
-    let project = post(paths, 130, None, "harbor").await?;
-    let thread = post(paths, 131, Some(project), "Keep the harbor clock honest.").await?;
     let cwd = root.join("harbor");
     std::fs::create_dir_all(&cwd)?;
-    let created = call(paths, CreateWorkset {
-        kind: WorksetKind::Host { cwd: cwd.to_str().unwrap().into() },
-        code: format!(
-            r#"new_agent(runtime={{"kind": "native", "model": "sol", "effort": "medium"}}, origin="chat:{}")"#,
-            thread.0.0
-        ),
-    }).await?;
-    let agent = created
-        .result
-        .agent
-        .with_context(|| format!("agent not created: {:?}", created.result.error))?;
+    let thread = start_thread(paths, 131, native_in(&cwd), "Keep the harbor clock honest.").await?;
+    let agent = started_agent(paths, thread).await?;
     wait_for_mail(&mut stream, |row| {
         matches!(&row.event, ChatEvent::Posted {
             parent: Some(parent), from: Address::Agent(from), voice: Voice::Message, ..
@@ -1512,13 +1142,13 @@ async fn run_reply_wakes(paths: &RuntimePaths, root: &Path) -> anyhow::Result<St
 
     // (a) Stopped by the user: a reply wakes the same agent with the reply.
     call(paths, StopAgent { agent }).await?;
-    let after_stop = post(paths, 132, Some(thread), "Carry on after the stop.").await?;
+    let after_stop = post(paths, 132, thread, "Carry on after the stop.").await?;
     wait_for_delivery(paths, agent, after_stop).await?;
     // The fake model refuses that turn, so the agent is now `failed`.
     wait_for_mail(&mut stream, stopped_after(after_stop, Stop::Failed)).await?;
 
     // (b) Failed: a reply retries it, with the reply.
-    let after_failure = post(paths, 133, Some(thread), "Try that again.").await?;
+    let after_failure = post(paths, 133, thread, "Try that again.").await?;
     wait_for_delivery(paths, agent, after_failure).await?;
     wait_for_mail(&mut stream, stopped_after(after_failure, Stop::Failed)).await?;
 
@@ -1526,7 +1156,7 @@ async fn run_reply_wakes(paths: &RuntimePaths, root: &Path) -> anyhow::Result<St
     let EvalResult { output, error, .. } = call(
         paths,
         Eval {
-            workset: created.workset,
+            workset: workset_of(paths, agent).await?,
             code: "import os\nprint(os.getpid())".into(),
         },
     )
@@ -1535,7 +1165,7 @@ async fn run_reply_wakes(paths: &RuntimePaths, root: &Path) -> anyhow::Result<St
     let worker = rustix::process::Pid::from_raw(output.trim().parse()?).context("no worker pid")?;
     rustix::process::kill_process(worker, rustix::process::Signal::KILL)?;
     wait_for_mail(&mut stream, stopped_after(after_failure, Stop::Lost)).await?;
-    let after_loss = post(paths, 134, Some(thread), "Carry on after the loss.").await?;
+    let after_loss = post(paths, 134, thread, "Carry on after the loss.").await?;
     wait_for_delivery(paths, agent, after_loss).await?;
     Ok(format!(
         "reply wakes: agent {agent:?} read #{} after a stop, #{} after a failure and #{} after a loss",
@@ -1549,25 +1179,8 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
         anyhow::bail!("no mail hello");
     };
     write_frame(&mut stream, &ClientFrame::Follow { since: head }).await?;
-    let project = post(paths, 1, None, "tide").await?;
-    let work = post(paths, 2, Some(project), "MAIL-RIG-START").await?;
-    let code = format!(
-        r#"new_agent(runtime={{"kind": "native", "model": "sol", "effort": "medium"}}, origin="chat:{}")"#,
-        work.0.0
-    );
-    let leader = call(
-        paths,
-        CreateWorkset {
-            kind: WorksetKind::Host {
-                cwd: root.to_str().unwrap().into(),
-            },
-            code,
-        },
-    )
-    .await?
-    .result
-    .agent
-    .context("no parent agent")?;
+    let work = start_thread(paths, 2, native_in(root), "MAIL-RIG-START").await?;
+    let leader = started_agent(paths, work).await?;
 
     let mut history = HostChat::default();
     let mut brief = None;
@@ -1582,7 +1195,8 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
                 };
                 match mail.text().as_str() {
                     "MAIL-RIG-CHILD-BRIEF" => {
-                        assert_eq!(mail.parent, Some(project));
+                        // Peer mail goes in the writer's own thread.
+                        assert_eq!(mail.parent, Some(work));
                         assert_eq!(mail.from, Address::Agent(leader));
                         let Voice::ToAgent(child) = mail.voice else {
                             anyhow::bail!("the brief is not to the child")
@@ -1599,7 +1213,7 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
                                 endpoint: host,
                                 chat: &history,
                                 name: "local",
-                                names: &rho_chat::names::ProjectNames::default(),
+                                names: &rho_chat::names::LabelNames::default(),
                             },
                             &rho_dealer::Marks::default(),
                             None,
@@ -1627,11 +1241,12 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
         paths,
         Post {
             client_id: 3,
-            parent: Some(work),
+            parent: work,
             settles: Some(rho_agent_types::MessageVersion {
                 message: ask,
                 version: ask.0,
             }),
+            labels: vec![],
             content: vec![ContentPart::Text {
                 text: "MAIL-RIG-USER-ANSWER".into(),
             }],
@@ -1772,7 +1387,7 @@ async fn connect_chat(paths: &RuntimePaths) -> anyhow::Result<rho_rpc::Stream> {
 async fn post(
     paths: &RuntimePaths,
     client_id: u64,
-    parent: Option<MessageId>,
+    parent: MessageId,
     text: &str,
 ) -> anyhow::Result<MessageId> {
     call(
@@ -1781,10 +1396,54 @@ async fn post(
             client_id,
             parent,
             settles: None,
+            labels: vec![],
             content: vec![ContentPart::Text { text: text.into() }],
         },
     )
     .await
+}
+
+/// A thread the user starts, with no labels: its root.
+async fn start_thread(
+    paths: &RuntimePaths,
+    client_id: u64,
+    directives: Directives,
+    text: &str,
+) -> anyhow::Result<MessageId> {
+    let started = call(
+        paths,
+        StartThread {
+            client_id,
+            labels: vec![],
+            directives,
+            content: vec![ContentPart::Text { text: text.into() }],
+            host_label: "lab".into(),
+        },
+    )
+    .await?;
+    Ok(started.thread)
+}
+
+/// The words for a fresh agent in `dir` on a native runtime.
+fn native_in(dir: &Path) -> Directives {
+    Directives {
+        dir: Some(dir.to_str().unwrap().into()),
+        model: Some(RuntimeLabel::parse("sol-medium").unwrap()),
+        ..Directives::default()
+    }
+}
+
+/// The workset `agent` lives in.
+async fn workset_of(
+    paths: &RuntimePaths,
+    agent: AgentId,
+) -> anyhow::Result<rho_agent_types::WorksetId> {
+    let (_, agents) = directory(paths).await?;
+    agents
+        .iter()
+        .find(|entry| entry.agent == agent)
+        .map(|entry| entry.workset)
+        .context("no such agent")
 }
 
 async fn wait_for_mail(

@@ -9,7 +9,7 @@ use floem_editor_core::{
     register::{Clipboard, Register, RegisterData},
     selection::{SelRegion, Selection},
     word::WordCursor,
-    xi_rope::{Rope, RopeDelta, Transformer},
+    xi_rope::{DeltaElement, Rope, RopeDelta, Transformer},
 };
 use kurbo::{Point, Rect, Size, Vec2};
 use peniko::Color;
@@ -126,6 +126,24 @@ pub struct Label {
     pub covers: std::ops::Range<usize>,
 }
 
+/// A quiet text drawn after the caret as if it were typed there, such as the rest of a
+/// completion: it is not part of the text, and the caret stays before it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ghost {
+    pub text: String,
+    pub color: Color,
+}
+
+/// How an edit came about, which says what becomes of the host's ranges
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// A new edit: the ranges move with the text, and the history takes the result
+    Edit,
+    /// Undo and redo: the text goes back to one it had, and so do the ranges
+    Undo,
+    Redo,
+}
+
 /// IME composition text, shown at the primary caret but not yet part of the buffer
 #[derive(Clone, Debug)]
 pub(crate) struct Preedit {
@@ -174,6 +192,19 @@ pub struct CodeEditor {
     reveal_caret: bool,
     /// The host's byte offsets ([`CodeEditor::set_marks`]), moved with every edit
     marks: Vec<usize>,
+    /// The host's ranges ([`CodeEditor::set_ranges`]): sorted, apart, none empty
+    ranges: Vec<std::ops::Range<usize>>,
+    /// Each text the edits left since the host first kept a range, with the ranges it had,
+    /// and which of them the text is at: undo and redo find theirs here. Empty while the
+    /// host keeps none, so an editor that never does pays nothing.
+    range_history: Vec<(Rope, Vec<std::ops::Range<usize>>)>,
+    range_at: usize,
+    /// The text is from before `range_at`: an undo went back past the first text kept.
+    range_before: bool,
+    /// What the last edit wrote ([`CodeEditor::inserted`])
+    inserted: Vec<std::ops::Range<usize>>,
+    /// The ghost and the offset of the caret it follows ([`CodeEditor::set_ghost`])
+    ghost: Option<(usize, Ghost)>,
     /// Drawn over the text until an edit ([`CodeEditor::set_labels`])
     pub(crate) labels: Vec<Label>,
     /// Each label as painted, worked out once for every paint while it shows: at the first
@@ -206,6 +237,12 @@ impl CodeEditor {
             caret_visible: true,
             reveal_caret: false,
             marks: Vec::new(),
+            ranges: Vec::new(),
+            range_history: Vec::new(),
+            range_at: 0,
+            range_before: false,
+            inserted: Vec::new(),
+            ghost: None,
             labels: Vec::new(),
             label_paint: Vec::new(),
         }
@@ -242,6 +279,10 @@ impl CodeEditor {
         for mark in &mut self.marks {
             *mark = (*mark).min(len);
         }
+        self.ranges.clear();
+        self.range_history.clear();
+        self.inserted.clear();
+        self.ghost = None;
         self.set_labels(Vec::new());
     }
 
@@ -294,6 +335,99 @@ impl CodeEditor {
     pub fn set_marks(&mut self, marks: Vec<usize>) {
         let len = self.buffer.len();
         self.marks = marks.into_iter().map(|mark| mark.min(len)).collect();
+    }
+
+    /// The ranges [`CodeEditor::set_ranges`] kept, as the edits since left them
+    pub fn ranges(&self) -> &[std::ops::Range<usize>] {
+        &self.ranges
+    }
+
+    /// Keeps byte ranges of the text apart for the host, as what was pasted rather than
+    /// typed. Each edit moves them with their text: what is taken away leaves them, so they
+    /// shrink, split or go, and what is written never joins them, not even inside one, which
+    /// it splits. Undo and redo bring back the ranges the text had when it read as it does
+    /// again. They are kept as a set of bytes: sorted, apart (ranges that touch merge) and
+    /// none empty, clamped to the text. Replacing the whole text drops them.
+    pub fn set_ranges(&mut self, ranges: Vec<std::ops::Range<usize>>) {
+        let len = self.buffer.len();
+        let ranges = ranges
+            .into_iter()
+            .map(|range| range.start.min(len)..range.end.min(len));
+        self.ranges = normalized(ranges.collect());
+        if self.range_history.is_empty() && self.ranges.is_empty() {
+            return;
+        }
+        // The text as it is now holds these, for an undo that comes back to it.
+        let text = self.buffer.text().clone();
+        match self.range_history.get_mut(self.range_at) {
+            Some((had, ranges)) if same_text(had, &text) => ranges.clone_from(&self.ranges),
+            _ => self.push_ranges(),
+        }
+    }
+
+    /// The byte ranges the last edit wrote, in the text as it is now: what a paste put in,
+    /// for a host that keeps it apart ([`CodeEditor::set_ranges`])
+    pub fn inserted(&self) -> &[std::ops::Range<usize>] {
+        &self.inserted
+    }
+
+    /// Draws `ghost` after the primary caret, until an edit, or while the caret is elsewhere
+    /// or more than one; `None` takes it away. It takes no room of its own: a ghost that runs
+    /// past the end of a wrapped row is drawn on into the row below.
+    pub fn set_ghost(&mut self, ghost: Option<Ghost>) {
+        self.ghost = ghost.map(|ghost| (self.caret(), ghost));
+    }
+
+    /// The ghost, while it shows ([`CodeEditor::set_ghost`])
+    pub fn ghost(&self) -> Option<&Ghost> {
+        let (at, ghost) = self.ghost.as_ref()?;
+        let selection = self.selection();
+        let [region] = selection.regions() else {
+            return None;
+        };
+        (region.is_caret() && region.end == *at && self.preedit.is_none()).then_some(ghost)
+    }
+
+    fn push_ranges(&mut self) {
+        let entry = (self.buffer.text().clone(), self.ranges.clone());
+        self.range_before = false;
+        if self.range_history.is_empty() {
+            self.range_history.push(entry);
+            self.range_at = 0;
+            return;
+        }
+        self.range_history.truncate(self.range_at + 1);
+        self.range_history.push(entry);
+        self.range_at = self.range_history.len() - 1;
+    }
+
+    /// After an edit: the ranges as `step` leaves them, and the history of them
+    fn step_ranges(&mut self, step: Step) {
+        if self.range_history.is_empty() {
+            return;
+        }
+        let text = self.buffer.text();
+        let found = match step {
+            Step::Edit => None,
+            Step::Undo => (0..self.range_at)
+                .rev()
+                .find(|&at| same_text(&self.range_history[at].0, text)),
+            // From where the text was, which is before `range_at` after an undo past it.
+            Step::Redo => (self.range_at + usize::from(!self.range_before)
+                ..self.range_history.len())
+                .find(|&at| same_text(&self.range_history[at].0, text)),
+        };
+        match (step, found) {
+            (Step::Edit, _) => self.push_ranges(),
+            (_, Some(at)) => {
+                self.range_at = at;
+                self.range_before = false;
+                self.ranges.clone_from(&self.range_history[at].1);
+            }
+            // A text the history never had, from before the host kept a range: as an edit
+            // moved them.
+            (_, None) => self.range_before = true,
+        }
     }
 
     pub fn style(&self) -> &EditorStyle {
@@ -453,7 +587,7 @@ impl CodeEditor {
                 EditType::Other,
             );
             this.cursor.apply_delta(&delta.1);
-            this.apply_deltas(&[delta], &mut resp);
+            this.apply_deltas(&[delta], &mut resp, Step::Edit);
         });
         resp.handled = true;
         resp.redraw = true;
@@ -683,7 +817,7 @@ impl CodeEditor {
             let text = preedit.text.clone();
             let layout = self
                 .cache
-                .line_with_preedit(cx, &self.buffer, line, col, &text);
+                .line_with_preedit(cx, &self.buffer, line, col, &text, None);
             point = caret_point(&layout, ime_col) + Vec2::new(0.0, self.line_top(line));
         }
         let origin = Point::new(self.text_x() + point.x, point.y) - self.scroll;
@@ -779,19 +913,28 @@ impl CodeEditor {
         &mut self,
         deltas: &[(Rope, RopeDelta, InvalLines)],
         resp: &mut EditorResponse,
+        step: Step,
     ) {
         let num_lines = self.buffer.num_lines();
+        let mut inserted = Vec::new();
         for (_, delta, inval) in deltas {
             self.cache.invalidate(inval, num_lines);
             let mut moved = Transformer::new(delta);
             for mark in &mut self.marks {
                 *mark = moved.transform(*mark, false);
             }
+            self.ranges = carried(&self.ranges, delta);
+            inserted = carried(&inserted, delta);
+            inserted.extend(written(delta));
+            inserted = normalized(inserted);
         }
         if !deltas.is_empty() {
             // Earlier selections refer to offsets in the old text, and so do labels
             self.cursor.history_selections.clear();
             self.set_labels(Vec::new());
+            self.ghost = None;
+            self.inserted = inserted;
+            self.step_ranges(step);
             resp.text_changed = true;
         }
     }
@@ -815,7 +958,12 @@ impl CodeEditor {
             &mut self.register,
             conf,
         );
-        self.apply_deltas(&deltas, resp);
+        let step = match cmd {
+            EditCommand::Undo => Step::Undo,
+            EditCommand::Redo => Step::Redo,
+            _ => Step::Edit,
+        };
+        self.apply_deltas(&deltas, resp, step);
         resp.set_clipboard = clipboard.0;
     }
 
@@ -829,7 +977,7 @@ impl CodeEditor {
                 false,
                 false,
             );
-            this.apply_deltas(&deltas, resp);
+            this.apply_deltas(&deltas, resp, Step::Edit);
         })
     }
 
@@ -842,7 +990,7 @@ impl CodeEditor {
             };
             let data = RegisterData { content, mode };
             let deltas = Action::do_paste(&mut this.cursor, &mut this.buffer, &data);
-            this.apply_deltas(&deltas, resp);
+            this.apply_deltas(&deltas, resp, Step::Edit);
             resp.handled = true;
             resp.redraw = true;
         })
@@ -1218,7 +1366,7 @@ impl CodeEditor {
                 let end = (caret + after_bytes).min(self.buffer.len());
                 let selection = Selection::region(start, end, CursorAffinity::Backward);
                 let delta = self.buffer.edit([(&selection, "")], EditType::Delete);
-                self.apply_deltas(&[delta], resp);
+                self.apply_deltas(&[delta], resp, Step::Edit);
                 self.set_selection(Selection::caret(start, CursorAffinity::Backward));
             }
         }
@@ -1226,6 +1374,63 @@ impl CodeEditor {
         resp.redraw = true;
         self.scroll_to_caret(cx);
     }
+}
+
+/// `ranges` as a set of bytes: sorted, apart, none empty
+fn normalized(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    ranges.retain(|range| range.start < range.end);
+    ranges.sort_by_key(|range| range.start);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
+/// What of `ranges` the text `delta` makes keeps, where it lands: nothing it writes joins
+/// them
+fn carried(ranges: &[std::ops::Range<usize>], delta: &RopeDelta) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for element in &delta.els {
+        match element {
+            DeltaElement::Copy(start, end) => {
+                for range in ranges {
+                    let (from, to) = (range.start.max(*start), range.end.min(*end));
+                    if from < to {
+                        out.push(at + from - start..at + to - start);
+                    }
+                }
+                at += end - start;
+            }
+            DeltaElement::Insert(text) => at += text.len(),
+        }
+    }
+    normalized(out)
+}
+
+/// The ranges `delta` writes, in the text it makes
+fn written(delta: &RopeDelta) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for element in &delta.els {
+        match element {
+            DeltaElement::Copy(start, end) => at += end - start,
+            DeltaElement::Insert(text) => {
+                out.push(at..at + text.len());
+                at += text.len();
+            }
+        }
+    }
+    out
+}
+
+/// Whether two ropes hold the same text
+fn same_text(a: &Rope, b: &Rope) -> bool {
+    a.len() == b.len() && a.slice_to_cow(..) == b.slice_to_cow(..)
 }
 
 /// The index of editor-core's primary selection, the last inserted, among its selections

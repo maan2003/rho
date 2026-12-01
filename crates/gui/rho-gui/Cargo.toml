@@ -62,7 +62,6 @@ rho-gui-desk.workspace = true
 # The window's fonts, handed to the text editors.
 rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
-rho-gui-notes.workspace = true
 rho-gui-raw.workspace = true
 rho-iroh-auth.workspace = true
 rho-journal.workspace = true

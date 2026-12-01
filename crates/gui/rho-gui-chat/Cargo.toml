@@ -10,6 +10,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   # An image hanging into the next column of a message's strip pushes that
   # column's lines aside as a float would.
@@ -30,8 +31,10 @@ rho-gui-content = { path = "../rho-gui-content" }
 rho-gui-editor.workspace = true
 rho-gui-frame.workspace = true
 rho-gui-reading.workspace = true
-# A private reply is a note: its model, and the typing shared with Notes.
-rho-notes.workspace = true
+rho-ledger = { workspace = true, features = ["client"] }
+rho-local.workspace = true
+rho-places.workspace = true
+rho-tokens.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 uuid.workspace = true

@@ -2,11 +2,11 @@
 //! in time order.
 //!
 //! Attention facts are kept per node for [`crate::facts::Facts`] to read.
-//! What a note is about settles on the last one said. A note is its newest
-//! revision, and so is a bookmark. A retracted entry counts for nothing,
-//! whenever the retract arrives. The label, deadline and name facts older
-//! builds wrote are about no node ([`Fact::node`]), so nothing here reads
-//! them.
+//! What a note is about settles on the last one said, and so do a node's
+//! name and tags. A note is its newest revision, and so is a bookmark. A
+//! retracted entry counts for nothing, whenever the retract arrives. The
+//! label and deadline facts older builds wrote are about no node
+//! ([`Fact::node`]), so nothing here reads them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,13 +24,19 @@ pub struct NodeMarks {
     pub facts: Vec<Entry>,
     /// A note's text; its first line is its title.
     pub body: Option<String>,
-    /// When the note's newest revision was written.
-    pub written_ms: Option<i64>,
-    pub created_ms: Option<i64>,
+    /// When the note's newest revision was said.
+    pub written: Option<Timestamp>,
+    /// When its first revision was said, the same on every revision: the
+    /// order notes were begun in, to the instant.
+    pub created: Option<Timestamp>,
     /// A note the user deleted.
     pub deleted: bool,
     /// What a note is about.
     pub about: Option<Address>,
+    /// What the user called the node, when they did.
+    pub name: Option<String>,
+    /// The tags the user put on the node.
+    pub tags: Vec<String>,
     /// A bookmark's page, until it is removed.
     pub bookmark: Option<Bookmark>,
 }
@@ -45,10 +51,12 @@ pub struct Bookmark {
 static EMPTY: NodeMarks = NodeMarks {
     facts: Vec::new(),
     body: None,
-    written_ms: None,
-    created_ms: None,
+    written: None,
+    created: None,
     deleted: false,
     about: None,
+    name: None,
+    tags: Vec::new(),
     bookmark: None,
 };
 
@@ -76,6 +84,9 @@ pub struct Marks {
     /// The nodes that are notes ([`is_note`]): a few among every thread
     /// and card the user marked, read on every rank.
     notes: BTreeSet<Address>,
+    /// The notes among them by what each is about, for a node's notes to
+    /// be read without walking every note.
+    notes_about: HashMap<Address, BTreeSet<Address>>,
     /// The nodes the user muted or snoozed ([`is_minded`]): a few among
     /// every thread and card the user marked, read as `Places` opens.
     minded: BTreeSet<Address>,
@@ -96,6 +107,7 @@ impl Default for Marks {
             by_node: HashMap::new(),
             nodes: HashMap::new(),
             notes: BTreeSet::new(),
+            notes_about: HashMap::new(),
             minded: BTreeSet::new(),
             newest: None,
             identity: MADE.fetch_add(1, Ordering::Relaxed),
@@ -206,6 +218,7 @@ impl Marks {
                 by_node: self.by_node.clone(),
                 nodes: self.nodes.clone(),
                 notes: self.notes.clone(),
+                notes_about: self.notes_about.clone(),
                 minded: self.minded.clone(),
                 newest: self.newest,
                 ..Marks::default()
@@ -260,8 +273,8 @@ impl Marks {
                 Fact::About { about, .. } => marks.about = about.clone(),
                 Fact::Wrote { text, created, .. } => {
                     marks.body = Some(text.clone());
-                    marks.written_ms = Some(entry.at.timestamp().as_millisecond());
-                    marks.created_ms = Some(created.as_millisecond());
+                    marks.written = Some(entry.at.timestamp());
+                    marks.created = Some(*created);
                     marks.deleted = false;
                 }
                 Fact::Deleted { .. } => marks.deleted = true,
@@ -272,8 +285,9 @@ impl Marks {
                     });
                 }
                 Fact::Unbookmarked { .. } => marks.bookmark = None,
+                Fact::Named { name, .. } => marks.name = name.clone(),
+                Fact::Tagged { tags, .. } => marks.tags = tags.clone(),
                 Fact::Deadline { .. }
-                | Fact::Named { .. }
                 | Fact::Label { .. }
                 | Fact::Unlabel { .. }
                 | Fact::Repository { .. }
@@ -282,8 +296,19 @@ impl Marks {
                 | Fact::Retract { .. } => {}
             }
         }
+        if let Some(about) = self.nodes.get(node).and_then(|was| was.about.as_ref())
+            && let Some(notes) = self.notes_about.get_mut(about)
+        {
+            notes.remove(node);
+            if notes.is_empty() {
+                self.notes_about.remove(about);
+            }
+        }
         if is_note(node, &marks) {
             self.notes.insert(node.clone());
+            if let Some(about) = &marks.about {
+                (self.notes_about.entry(about.clone()).or_default()).insert(node.clone());
+            }
         } else {
             self.notes.remove(node);
         }
@@ -335,31 +360,11 @@ impl Marks {
             .filter_map(|(node, marks)| Some((node, marks.bookmark.as_ref()?)))
     }
 
-    /// The user's private replies under `node`: the notes about it, oldest
-    /// first. A note made and not yet typed into has no text and is not
-    /// a reply yet.
-    pub fn replies_to(&self, node: &Address) -> Vec<(&Address, &NodeMarks)> {
-        let mut replies: Vec<_> = self
-            .notes()
-            .filter(|(_, marks)| marks.about.as_ref() == Some(node))
-            .collect();
-        replies.sort_by_key(|(_, marks)| marks.created_ms);
-        replies
-    }
-
-    /// Every private reply, by what it is about, as [`Self::replies_to`]
-    /// says each node's: one walk of the notes for a page of many nodes.
-    pub fn replies(&self) -> HashMap<&Address, Vec<(&Address, &NodeMarks)>> {
-        let mut replies: HashMap<&Address, Vec<_>> = HashMap::new();
-        for (note, marks) in self.notes() {
-            if let Some(about) = &marks.about {
-                replies.entry(about).or_default().push((note, marks));
-            }
-        }
-        for under in replies.values_mut() {
-            under.sort_by_key(|(_, marks)| marks.created_ms);
-        }
-        replies
+    /// The notes about `node`, that have text and are not deleted: the
+    /// entries of a `🔒` local thread, or the private replies older builds
+    /// kept under a message. In no order.
+    pub fn notes_about(&self, node: &Address) -> impl Iterator<Item = (&Address, &NodeMarks)> {
+        (self.notes_about.get(node).into_iter().flatten()).map(|note| (note, &self.nodes[note]))
     }
 }
 
@@ -495,11 +500,11 @@ mod tests {
         );
     }
 
-    /// The label, deadline and name facts older builds wrote still decode,
-    /// and come to nothing: no node, no move. A deadline left in a log
-    /// can never deal a card that no verdict settles.
+    /// The label and deadline facts older builds wrote still decode, and
+    /// come to nothing: no node, no move. A deadline left in a log can
+    /// never deal a card that no verdict settles.
     #[test]
-    fn old_label_deadline_and_name_facts_come_to_nothing() {
+    fn old_label_and_deadline_facts_come_to_nothing() {
         let mut marks = Marks::default();
         let label = uuid::Uuid::new_v4();
         let entries = [
@@ -547,14 +552,6 @@ mod tests {
                     lead_days: 3,
                 },
             ),
-            said(
-                LAPTOP,
-                6,
-                Fact::Named {
-                    node: agent(),
-                    name: Some("fixer".into()),
-                },
-            ),
         ];
         let read: Vec<Entry> = entries
             .iter()
@@ -563,6 +560,60 @@ mod tests {
         assert!(marks.apply(read).is_empty());
         assert_eq!(marks.nodes().count(), 0);
         assert!(!marks.is_empty(), "the entries are still held");
+    }
+
+    /// A node's name and tags are the last said of each, from any device,
+    /// apart from each other: a retract of the last brings back the one
+    /// before, and `None` takes the name back.
+    #[test]
+    fn a_name_and_tags_are_the_last_said_of_each() {
+        let node = Address::note(uuid::Uuid::new_v4());
+        let named = |device, minute, name: Option<&str>| {
+            said(
+                device,
+                minute,
+                Fact::Named {
+                    node: node.clone(),
+                    name: name.map(str::to_owned),
+                },
+            )
+        };
+        let tagged = |device, minute, tags: &[&str]| {
+            said(
+                device,
+                minute,
+                Fact::Tagged {
+                    node: node.clone(),
+                    tags: tags.iter().map(|tag| tag.to_string()).collect(),
+                },
+            )
+        };
+        let renamed = named(PHONE, 3, Some("groceries"));
+        let mut marks = Marks::default();
+        marks.apply([
+            renamed.clone(),
+            tagged(LAPTOP, 4, &["home"]),
+            named(LAPTOP, 1, Some("shopping")),
+            tagged(PHONE, 2, &["home", "errands"]),
+        ]);
+        let held = marks.get(&node);
+        assert_eq!(held.name.as_deref(), Some("groceries"));
+        assert_eq!(held.tags, ["home"]);
+        marks.apply([said(LAPTOP, 5, Fact::Retract { of: renamed.id() })]);
+        assert_eq!(marks.get(&node).name.as_deref(), Some("shopping"));
+        marks.apply([named(LAPTOP, 6, None), tagged(PHONE, 7, &[])]);
+        assert_eq!(marks.get(&node), &NodeMarks::default());
+        // What an older build called an agent still decodes, as its name.
+        let fixer = said(
+            LAPTOP,
+            8,
+            Fact::Named {
+                node: agent(),
+                name: Some("fixer".into()),
+            },
+        );
+        marks.apply([Entry::decode(&fixer.encode()).unwrap()]);
+        assert_eq!(marks.get(&agent()).name.as_deref(), Some("fixer"));
     }
 
     #[test]
@@ -606,8 +657,8 @@ mod tests {
         marks.apply([wrote(PHONE, 2, "buy milk"), wrote(LAPTOP, 1, "buy")]);
         let note = marks.get(&Address::note(id));
         assert_eq!(note.title(), "buy milk");
-        assert_eq!(note.created_ms, Some(at(0).timestamp().as_millisecond()));
-        assert_eq!(note.written_ms, Some(at(2).timestamp().as_millisecond()));
+        assert_eq!(note.created, Some(at(0).timestamp()));
+        assert_eq!(note.written, Some(at(2).timestamp()));
         assert_eq!(marks.notes().count(), 1);
     }
 
@@ -652,60 +703,70 @@ mod tests {
         assert_eq!(marks.notes().count(), 1);
     }
 
-    /// A note about a message is a private reply under it, in the order
-    /// the notes were made, whatever order they were last written in. A
-    /// deleted one, and one with no text yet, are not replies.
+    /// The notes about a node are those whose last `About` names it, with
+    /// text and not deleted, whatever order the revisions, deletions,
+    /// moves to another node and retracts come in: the index says what a
+    /// walk of every note does.
     #[test]
-    fn notes_about_a_message_are_its_private_replies_oldest_first() {
+    fn the_notes_about_a_node_are_what_a_walk_of_the_notes_finds() {
+        let mut seed = 7u64;
+        let mut next = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let notes: Vec<uuid::Uuid> = (0..5).map(|_| uuid::Uuid::new_v4()).collect();
+        let abouts = [
+            agent(),
+            Address::new("thread", "x"),
+            Address::note(notes[0]),
+        ];
         let mut marks = Marks::default();
-        let (first, second, empty, gone) = (
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-        );
-        let about = |minute, note| {
-            said(
-                LAPTOP,
-                minute,
-                Fact::About {
+        let mut sent: Vec<Entry> = Vec::new();
+        let mut found = 0;
+        for round in 0..400 {
+            let note = notes[next(notes.len())];
+            let fact = match next(5) {
+                0 => Fact::About {
                     node: Address::note(note),
-                    about: Some(agent()),
+                    about: [None, Some(abouts[next(3)].clone())][next(2)].clone(),
                 },
-            )
-        };
-        let wrote = |minute, note, text: &str, created| {
-            said(
-                PHONE,
-                minute,
-                Fact::Wrote {
+                1 => Fact::Wrote {
                     note,
-                    text: text.into(),
-                    created: at(created).timestamp(),
+                    text: ["", "words"][next(2)].into(),
+                    created: at(0).timestamp(),
                 },
-            )
-        };
-        marks.apply([
-            about(0, first),
-            about(1, second),
-            about(2, empty),
-            about(3, gone),
-            wrote(9, first, "first, edited last", 0),
-            wrote(5, second, "second", 1),
-            wrote(6, gone, "gone", 3),
-            said(PHONE, 7, Fact::Deleted { note: gone }),
-        ]);
-        let replies: Vec<&str> = marks
-            .replies_to(&agent())
-            .into_iter()
-            .map(|(_, marks)| marks.title())
-            .collect();
-        assert_eq!(replies, ["first, edited last", "second"]);
-        assert!(marks.replies_to(&Address::note(first)).is_empty());
-        // All at once, the same.
-        let all = marks.replies();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[&agent()], marks.replies_to(&agent()));
+                2 => Fact::Deleted { note },
+                3 => match sent.get(next(sent.len().max(1))) {
+                    Some(entry) => Fact::Retract { of: entry.id() },
+                    None => Fact::Deleted { note },
+                },
+                _ => Fact::Mute {
+                    node: Address::note(note),
+                },
+            };
+            // Mostly in the order said, some from a device that lagged.
+            let minute = round - next(30) as i64;
+            let entry = said([LAPTOP, PHONE][next(2)], minute, fact);
+            sent.push(entry.clone());
+            marks.apply([entry]);
+            for about in &abouts {
+                let indexed: BTreeSet<&Address> =
+                    marks.notes_about(about).map(|(note, _)| note).collect();
+                let walked: BTreeSet<&Address> = (marks.notes())
+                    .filter(|(_, held)| held.about.as_ref() == Some(about))
+                    .map(|(note, _)| note)
+                    .collect();
+                assert_eq!(indexed, walked, "round {round}, about {about}");
+                found += indexed.len();
+            }
+        }
+        assert!(found > 100, "the notes were about something often: {found}");
+        let copy = marks.snapshot();
+        for about in &abouts {
+            assert!(copy.marks().notes_about(about).eq(marks.notes_about(about)));
+        }
     }
 
     #[test]

@@ -454,7 +454,7 @@ struct WorkRecord {
 }
 
 /// One rank of the desk: what moved since the last, each system by its
-/// kinds (`threads/thread/chat/pending-idea`), `rank` for what the rank
+/// kinds (`threads/thread/unsent/note/labeled`), `rank` for what the rank
 /// itself read, `clock` for its timer, `start` for the first.
 #[derive(serde::Serialize, Debug, PartialEq)]
 struct RankRecord {

@@ -19,7 +19,7 @@ use rho_dealer::Addressed as _;
 use rho_gui_frame::{Answer, Command, Frame, Prompt, ShipIt, Spelling, Target, Via};
 
 use crate::model::Model;
-use crate::steer::{answered, with_names};
+use crate::steer::{LOCAL_THREAD, answered, with_names};
 
 pub static ALLOW_MAIN_PUSHES: Spelling = Spelling {
     name: "allow main pushes",
@@ -100,6 +100,7 @@ fn named(target: &Lease) -> String {
 
 pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     let shown = match choose(targets(frame, model)) {
+        _ if sealed(frame) => LOCAL_THREAD.to_owned(),
         Choice::Grant(target) => named(&target),
         Choice::Ask {
             targets,
@@ -114,6 +115,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         .filter(|target| target.leased(now))
         .collect();
     let revoked = match leased.as_slice() {
+        _ if sealed(frame) => LOCAL_THREAD.to_owned(),
         [] => "no lease holds".to_owned(),
         [target] => named(target),
         _ => "pick lease…".to_owned(),
@@ -139,10 +141,21 @@ fn from_commands(frame: Frame, via: Via, spelling: &Spelling) -> bool {
     via == Via::Commands
 }
 
+/// Whether the screen in view is a `🔒` local thread, which no host
+/// holds and no lease is granted or ended from.
+fn sealed(frame: Frame) -> bool {
+    frame
+        .here()
+        .is_some_and(|here| rho_chat::LocalThreadId::from_address(&here).is_some())
+}
+
 fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
     const NAME: &str = ALLOW_MAIN_PUSHES.name;
     if !from_commands(frame, via, &ALLOW_MAIN_PUSHES) {
         return;
+    }
+    if sealed(frame) {
+        return frame.echo(LOCAL_THREAD);
     }
     let typed: String = typed.unwrap_or_default().split_whitespace().collect();
     let (said, lasts) = if typed.is_empty() {
@@ -201,6 +214,9 @@ fn revoke(frame: Frame, model: Model, via: Via) {
     const NAME: &str = REVOKE_MAIN_PUSHES.name;
     if !from_commands(frame, via, &REVOKE_MAIN_PUSHES) {
         return;
+    }
+    if sealed(frame) {
+        return frame.echo(LOCAL_THREAD);
     }
     let now = UnixMs::now();
     let leased: Vec<Lease> = targets(frame, model)

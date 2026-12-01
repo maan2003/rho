@@ -87,7 +87,7 @@ pub(crate) static SET_DEALER_FOCUS: Spelling = Spelling {
         ("focus on", 8),
         ("mute everything", 4),
     ],
-    argument: Some("a project, quiet 45m, or off"),
+    argument: Some("a :label, quiet 45m, or off"),
 };
 
 pub(crate) static CLEAR_DEALER_FOCUS: Spelling = Spelling {

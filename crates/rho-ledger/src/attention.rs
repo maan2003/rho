@@ -22,7 +22,8 @@ use rho_dealer::{Address, Marks, Until};
 use crate::stream::{LedgerEvent, LedgerStreams};
 use crate::{Channel, Item, Ledger, Pairing, Secret};
 
-/// Something the user says: a fact, or a note's new text or state.
+/// Something the user says: a fact, or a note's new text or state, as
+/// each entry of a `🔒` local thread is a note.
 #[derive(Clone, Debug)]
 pub enum Write {
     Fact(Fact),
@@ -88,7 +89,7 @@ pub struct Attention {
 /// and the retracts that take back the entries it wrote.
 #[derive(Clone, Debug)]
 pub struct Said {
-    /// The verdict as the echo line names it: `done`, `snooze note`.
+    /// The verdict as the echo line names it: `done`, `snooze thread`.
     pub verb: String,
     pub address: Address,
     pub taken: Vec<Takeback>,
@@ -178,9 +179,13 @@ impl Attention {
                     deleted,
                 } => {
                     let held = self.marks.get(&Address::note(note));
-                    let created = held.created_ms.map_or(now.timestamp(), |ms| {
-                        jiff::Timestamp::from_millisecond(ms).expect("a created instant read back")
-                    });
+                    // A new note is begun at the instant its first revision
+                    // is said, which sorts after everything this device has
+                    // seen, so the notes it begins keep the order it began
+                    // them in.
+                    let created = held
+                        .created
+                        .unwrap_or_else(|| self.marks.next_at(&now).timestamp());
                     // A note brought back is its text said again.
                     let restored = deleted == Some(false) && held.deleted && body.is_none();
                     let text =

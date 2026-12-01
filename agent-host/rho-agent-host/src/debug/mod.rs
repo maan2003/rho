@@ -206,8 +206,9 @@ pub async fn run(args: DebugArgs) -> anyhow::Result<()> {
         } => {
             let call = rho_chat::protocol::Post {
                 client_id: uuid::Uuid::new_v4().as_u64_pair().0,
-                parent: Some(rho_agent_types::MessageId(rho_agent_types::ChatSeq(thread))),
+                parent: rho_agent_types::MessageId(rho_agent_types::ChatSeq(thread)),
                 settles: None,
+                labels: Vec::new(),
                 content: vec![rho_agent_types::ContentPart::Text { text }],
             };
             let id = rho_rpc::protocol::client::call(&host_paths(runtime_dir)?, call).await?;

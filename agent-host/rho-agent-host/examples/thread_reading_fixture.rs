@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use rho_agent::store::{MailWrite, NewMessage, StoreWrite};
 use rho_agent_types::{
-    Address, AgentId, AgentIdDomain, ContentPart, MessageId, ProjectConfig, ProjectId, ProjectMode,
-    ProjectPlace, RuntimeLabel, UnixMs, Voice, WorksetId, WorksetKind,
+    Address, AgentId, AgentIdDomain, ContentPart, LabelBinding, LabelName, MessageId, UnixMs,
+    Voice, WorksetId, WorksetKind,
 };
 use rho_agents_client::protocol::worksets::{CreateWorkset, Eval};
 use rho_rpc::protocol::RuntimePaths;
@@ -75,21 +75,14 @@ async fn seed(path: PathBuf, flash_lead: Option<u64>) -> anyhow::Result<()> {
     let old = UnixMs(UnixMs::now().0 - 30 * 24 * 60 * 60_000);
     let today = UnixMs(UnixMs::now().0 - 13 * 60_000);
     let opening = "Check the long clock history.";
-    let (project, thread) = {
-        let project = tx.post(old, None, message(Address::User, "clock".into()), None)?;
-        tx.set_project(
-            old,
-            ProjectId(project),
-            ProjectConfig {
-                place: ProjectPlace::parse("~/src/clock").map_err(anyhow::Error::msg)?,
-                mode: ProjectMode::One,
-                runtime: RuntimeLabel::default(),
-            },
-        );
+    let clock = LabelName::parse("clock").map_err(anyhow::Error::msg)?;
+    let thread = {
+        tx.set_label(old, &clock, Some(LabelBinding::Dir("~/src/clock".into())));
+        let thread = tx.post(old, None, message(Address::User, opening.into()), None)?;
+        tx.tag(old, thread, vec![clock.clone()])?;
         let mut post = |at: UnixMs, parent: Option<MessageId>, from, text: String| {
             tx.post(at, parent, message(from, text), None)
         };
-        let thread = post(old, Some(project), Address::User, opening.into())?;
         for n in 1..=10 {
             post(
                 old,
@@ -108,7 +101,7 @@ async fn seed(path: PathBuf, flash_lead: Option<u64>) -> anyhow::Result<()> {
             Address::User,
             "Go ahead with the steady clock.".into(),
         )?;
-        (project, thread)
+        thread
     };
     let ask_at = if let Some(lead) = flash_lead {
         anyhow::ensure!(
@@ -148,7 +141,7 @@ async fn seed(path: PathBuf, flash_lead: Option<u64>) -> anyhow::Result<()> {
     )?;
     tx.commit();
     drop(db);
-    println!("clock project {}, thread {}", project.0.0, thread.0.0);
+    println!("thread {} carries :{clock}", thread.0.0);
     Ok(())
 }
 

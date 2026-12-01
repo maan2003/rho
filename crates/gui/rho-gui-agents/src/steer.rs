@@ -186,14 +186,20 @@ fn row(target: &Target, names: &Names, model: Model, ask: Ask) -> rho_gui_frame:
         (Target::One(lead), Ask::Workset) => {
             rho_gui_frame::Target::Here(names.work_name(*lead).work())
         }
+        (Target::Sealed, _) => rho_gui_frame::Target::Shown(LOCAL_THREAD.to_owned()),
         (_, ask) => rho_gui_frame::Target::Pick(ask.noun()),
     }
 }
+
+/// What a command about agents says from a `🔒` local thread, which no
+/// host holds.
+pub(crate) const LOCAL_THREAD: &str = "local thread";
 
 /// Runs `then` on the target when it is one, and otherwise asks which.
 pub(crate) fn choose(frame: Frame, model: Model, target: &Target, ask: Ask, then: Then) {
     let agents = match target {
         Target::One(agent) => return then(frame, *agent),
+        Target::Sealed => return frame.echo(LOCAL_THREAD),
         Target::Among(agents) => agents.clone(),
         Target::Anything => with_names(frame, model, |names| match ask {
             Ask::Agent => names.work().every_agent(),
@@ -400,6 +406,9 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         {
             let here = here.clone();
             Command::new(&OPEN_LOG, move |frame, _, _| {
+                if here.work == Target::Sealed {
+                    return frame.echo(LOCAL_THREAD);
+                }
                 let Some(thread) = thread_here(frame) else {
                     frame.echo("open log: open a thread first");
                     return;

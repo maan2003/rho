@@ -1,5 +1,12 @@
 //! A host's log folded into its forest: every message, where each hangs,
-//! what each thread is named, and who is a member of what.
+//! what each thread is named and labelled, the host's labels, and who is
+//! a member of what.
+//!
+//! A thread is a root the user or an agent started: not deleted, and not
+//! the container of agent mail, posted as one agent's words to another
+//! ([`Voice::ToAgent`]), which no one reads as a thread. Replies hang
+//! under it; a thread under a message below a root is a tangent, which
+//! carries its root's labels.
 //!
 //! The fold is told each record once, oldest first, and answers what the
 //! record changed ([`Told`]) so a screen refreshes only that. A client
@@ -10,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 
 use rho_agent_types::{
-    Address, AgentId, ChatEvent, ChatRecord, ChatSeq, Message, MessageId, ProjectConfig, ProjectId,
+    Address, AgentId, ChatEvent, ChatRecord, ChatSeq, LabelBinding, LabelName, Message, MessageId,
     Revision, ThreadWork, UnixMs, Voice, one_line,
 };
 use senax_encoder::{Decode, Encode};
@@ -51,8 +58,12 @@ pub enum Told {
         from: Option<MessageId>,
         to: Option<MessageId>,
     },
-    /// A mail's content or a thread's members or name changed.
+    /// A mail's content or a thread's members, name or labels changed.
     Thread(MessageId),
+    /// The host's labels changed: what one binds, its name, or that it is
+    /// gone. Every thread that carried a renamed or removed one is touched
+    /// ([`HostChat::touched`]).
+    Labels,
     /// A record that changed nothing.
     Nothing,
 }
@@ -69,14 +80,12 @@ pub struct Thread {
 }
 
 /// What the log says of a message beyond its words, kept beside it in
-/// the client's copy ([`crate::cache`]): what names it, whether it is a
-/// project, and who is a member of it.
+/// the client's copy ([`crate::cache`]): what names it, the labels it
+/// carries as a thread, and who is a member of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub(crate) struct Facts {
     pub name: Option<String>,
-    pub project: Option<ProjectConfig>,
-    pub standing: Option<AgentId>,
-    pub retired: bool,
+    pub labels: Vec<LabelName>,
     /// What each agent last said about it: joined or left.
     pub members: Vec<(AgentId, bool)>,
 }
@@ -138,20 +147,19 @@ pub struct HostChat {
     /// `messages` ([`expired`]).
     children: BTreeMap<Option<MessageId>, Vec<MessageId>>,
     names: HashMap<MessageId, String>,
-    /// Each project's newest settings, by its anchor.
-    projects: BTreeMap<MessageId, ProjectConfig>,
-    /// The agent that stands for each project that has one, by its anchor.
-    standing: BTreeMap<MessageId, AgentId>,
-    /// The projects the user retired, by their anchors.
-    retired: BTreeSet<MessageId>,
+    /// What each of the host's labels binds.
+    labels: BTreeMap<LabelName, LabelBinding>,
+    /// The labels each thread carries, as the host last tagged it; none
+    /// for one that carries none.
+    tags: HashMap<MessageId, Vec<LabelName>>,
     work: BTreeMap<MessageId, ThreadWork>,
     /// What each agent last said about each thread: joined or left.
     members: BTreeMap<(MessageId, AgentId), bool>,
     /// The first thread each agent joined: its thread, the one it started
     /// from, where a stop it did not choose draws the user.
     first_joined: BTreeMap<AgentId, MessageId>,
-    /// The threads each agent joined, the latest join last: a standing
-    /// agent joins each idea's thread as it takes it up.
+    /// The threads each agent joined, the latest join last: a swarm's
+    /// standing agent joins each thread put under its label.
     joins: BTreeMap<AgentId, Vec<MessageId>>,
     /// The newest record that changed each message, anything under it,
     /// or where it hangs ([`Self::touched`]).
@@ -338,30 +346,50 @@ impl HostChat {
                     to: *parent,
                 }
             }
-            ChatEvent::Project { project, config } => {
-                if !self.messages.contains_key(&project.0) {
+            // What projects were is said again after them as labels,
+            // tags and moves (`rho_agent_types::ChatEvent::Project`).
+            ChatEvent::Project { .. } | ChatEvent::Standing { .. } | ChatEvent::Retired { .. } => {
+                Told::Nothing
+            }
+            ChatEvent::Label { name, binding } => {
+                match binding {
+                    Some(binding) => {
+                        self.labels.insert(name.clone(), binding.clone());
+                    }
+                    None => {
+                        self.labels.remove(name);
+                        self.retag(record.seq, name, None);
+                    }
+                }
+                Told::Labels
+            }
+            ChatEvent::LabelRenamed { from, to } => {
+                if from == to {
                     return Told::Nothing;
                 }
-                // A root that becomes a project comes into the catalogue
-                // with what hangs under it.
-                if self.projects.insert(project.0, config.clone()).is_none() {
-                    self.refresh_text_tree(project.0, true);
+                if let Some(binding) = self.labels.remove(from) {
+                    self.labels.insert(to.clone(), binding);
                 }
-                self.touch(project.0, record.seq);
-                Told::Thread(project.0)
+                self.retag(record.seq, from, Some(to));
+                Told::Labels
             }
-            ChatEvent::Standing { project, agent } => {
-                match agent {
-                    Some(agent) => self.standing.insert(project.0, *agent),
-                    None => self.standing.remove(&project.0),
-                };
-                self.touch(project.0, record.seq);
-                Told::Thread(project.0)
-            }
-            ChatEvent::Retired { project } => {
-                self.retired.insert(project.0);
-                self.touch(project.0, record.seq);
-                Told::Thread(project.0)
+            ChatEvent::Tagged { thread, labels } => {
+                if !self.messages.contains_key(thread) {
+                    return Told::Nothing;
+                }
+                let mut whole: Vec<LabelName> = Vec::with_capacity(labels.len());
+                for label in labels {
+                    if !whole.contains(label) {
+                        whole.push(label.clone());
+                    }
+                }
+                if whole.is_empty() {
+                    self.tags.remove(thread);
+                } else {
+                    self.tags.insert(*thread, whole);
+                }
+                self.touch_tree(*thread, record.seq);
+                Told::Thread(*thread)
             }
             ChatEvent::Joined { thread, agent } => {
                 self.members.insert((*thread, *agent), true);
@@ -382,7 +410,6 @@ impl HostChat {
             | ChatEvent::TakenBack { message, .. }
             | ChatEvent::Recovered { message, .. }
             | ChatEvent::Deleted { message } => {
-                let was_agent_only = self.agent_only(*message);
                 if !self.messages.contains_key(message) {
                     return Told::Nothing;
                 }
@@ -390,12 +417,7 @@ impl HostChat {
                 let mail = self.messages.get_mut(message).expect("checked");
                 mail.apply_revision(record);
                 self.count_activity(*message, true);
-                if was_agent_only != self.agent_only(*message) && self.root_of(*message) == *message
-                {
-                    self.refresh_text_tree(*message, true);
-                } else {
-                    self.refresh_text(*message, true);
-                }
+                self.refresh_text(*message, true);
                 self.touch(*message, record.seq);
                 let told = Told::Thread(self.subthread_of(*message));
                 self.let_go(*message);
@@ -414,6 +436,47 @@ impl HostChat {
                 self.touch(*thread, record.seq);
                 Told::Thread(*thread)
             }
+        }
+    }
+
+    /// Takes `from` off every thread that carries it, putting `to` in its
+    /// place when there is one: a label renamed or removed on the host.
+    fn retag(&mut self, seq: ChatSeq, from: &LabelName, to: Option<&LabelName>) {
+        for thread in self.carrying(from) {
+            let labels = self.tags.get_mut(&thread).expect("found above");
+            let at = labels
+                .iter()
+                .position(|label| label == from)
+                .expect("found");
+            match to {
+                Some(to) if !labels.contains(to) => labels[at] = to.clone(),
+                _ => {
+                    labels.remove(at);
+                }
+            }
+            if labels.is_empty() {
+                self.tags.remove(&thread);
+            }
+            self.touch_tree(thread, seq);
+        }
+    }
+
+    /// The threads that carry `label` as the host last tagged them.
+    pub(crate) fn carrying(&self, label: &LabelName) -> Vec<MessageId> {
+        self.tags
+            .iter()
+            .filter(|(_, labels)| labels.contains(label))
+            .map(|(thread, _)| *thread)
+            .collect()
+    }
+
+    /// Notes that `seq` changed `id` and everything under it, as a
+    /// tangent carries its root's labels.
+    fn touch_tree(&mut self, id: MessageId, seq: ChatSeq) {
+        let mut changed = vec![id];
+        while let Some(id) = changed.pop() {
+            self.touch(id, seq);
+            changed.extend_from_slice(self.children(Some(id)));
         }
     }
 
@@ -470,7 +533,6 @@ impl HostChat {
     fn searchable(&self, id: MessageId) -> Option<&Message> {
         self.messages.get(&id).filter(|mail| {
             mail.revision != Revision::Deleted
-                && !self.is_project(id)
                 && !self.agent_only(id)
                 && !self.agent_only(self.root_of(id))
         })
@@ -578,17 +640,20 @@ impl HostChat {
 
     /// The forest the client's copy kept ([`crate::cache`]), read through
     /// `head`: every message as it stands, the facts of each message that
-    /// has any, and each agent's joins. What the fold keeps beside them is
-    /// made from them, so it is the forest the log they came from folds to.
+    /// has any, each agent's joins and what each label binds. What the
+    /// fold keeps beside them is made from them, so it is the forest the
+    /// log they came from folds to.
     pub(crate) fn from_heads(
         head: ChatSeq,
         mail: impl IntoIterator<Item = (MessageId, Message)>,
         facts: impl IntoIterator<Item = (MessageId, Facts)>,
         joins: impl IntoIterator<Item = (AgentId, Joins)>,
+        labels: impl IntoIterator<Item = (LabelName, LabelBinding)>,
     ) -> Self {
         let mut chat = HostChat {
             head,
             messages: mail.into_iter().collect(),
+            labels: labels.into_iter().collect(),
             ..HostChat::default()
         };
         // An expired flash that nothing hangs under is let go, as telling
@@ -613,22 +678,14 @@ impl HostChat {
         for (id, facts) in facts {
             let Facts {
                 name,
-                project,
-                standing,
-                retired,
+                labels,
                 members,
             } = facts;
             if let Some(name) = name {
                 chat.names.insert(id, name);
             }
-            if let Some(project) = project {
-                chat.projects.insert(id, project);
-            }
-            if let Some(standing) = standing {
-                chat.standing.insert(id, standing);
-            }
-            if retired {
-                chat.retired.insert(id);
+            if !labels.is_empty() {
+                chat.tags.insert(id, labels);
             }
             for (agent, joined) in members {
                 chat.members.insert((id, agent), joined);
@@ -659,9 +716,7 @@ impl HostChat {
     pub(crate) fn facts(&self, id: MessageId) -> Facts {
         Facts {
             name: self.names.get(&id).cloned(),
-            project: self.projects.get(&id).cloned(),
-            standing: self.standing.get(&id).copied(),
-            retired: self.retired.contains(&id),
+            labels: self.tags.get(&id).cloned().unwrap_or_default(),
             members: self
                 .members
                 .range((id, AgentId::MIN)..=(id, AgentId::MAX))
@@ -798,57 +853,53 @@ impl HostChat {
             .map(|(&thread, work)| (thread, work.clone()))
     }
 
-    /// A project by its anchor, with the name used in its address.
-    pub fn project(&self, root: MessageId) -> Option<crate::protocol::Project> {
-        if !self.is_project(root) {
-            return None;
-        }
-        Some(crate::protocol::Project {
-            id: ProjectId(root),
-            name: self.name(root)?,
-            config: self.projects.get(&root)?.clone(),
+    /// What each of the host's labels binds, by name.
+    pub fn labels(&self) -> impl Iterator<Item = (&LabelName, &LabelBinding)> {
+        self.labels.iter()
+    }
+
+    /// What the label called `name` binds, while the host has one.
+    pub fn binding(&self, name: &LabelName) -> Option<&LabelBinding> {
+        self.labels.get(name)
+    }
+
+    /// The labels `thread` carries: its root's, so a tangent and every
+    /// message in a thread read the thread's.
+    pub fn labels_of(&self, thread: MessageId) -> &[LabelName] {
+        self.tags
+            .get(&self.root_of(thread))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The label whose standing agent is `agent`, while one binds it.
+    pub fn swarm_of(&self, agent: AgentId) -> Option<&LabelName> {
+        self.labels
+            .iter()
+            .find(|(_, binding)| **binding == LabelBinding::Swarm(agent))
+            .map(|(name, _)| name)
+    }
+
+    /// Whether `id` is a thread: a root that is not deleted and not the
+    /// container of agent mail.
+    pub fn is_thread(&self, id: MessageId) -> bool {
+        self.message(id).is_some_and(|root| {
+            root.parent.is_none() && root.revision != Revision::Deleted && !self.agent_only(id)
         })
     }
 
-    /// Whether the user retired the project anchored at `root`.
-    pub fn is_retired(&self, root: MessageId) -> bool {
-        self.retired.contains(&root)
-    }
-
-    /// Every project's standing agent, by the project's anchor.
-    pub fn standing_agents(&self) -> impl Iterator<Item = (MessageId, AgentId)> + '_ {
-        self.standing.iter().map(|(root, agent)| (*root, *agent))
-    }
-
-    /// The project `agent` stands for, by its anchor, while it does.
-    pub fn standing_for(&self, agent: AgentId) -> Option<MessageId> {
-        self.standing
+    /// Every thread, oldest first ([`Self::is_thread`]).
+    pub fn threads(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.roots()
             .iter()
-            .find(|(_, standing)| **standing == agent)
-            .map(|(root, _)| *root)
+            .copied()
+            .filter(|root| self.is_thread(*root))
     }
 
-    /// Every live project, oldest first.
-    pub fn projects(&self) -> impl Iterator<Item = crate::protocol::Project> + '_ {
-        self.projects.keys().filter_map(|root| self.project(*root))
-    }
-
-    /// A root the log made a project, and did not delete.
-    pub fn is_project(&self, id: MessageId) -> bool {
-        self.projects.contains_key(&id)
-            && self
-                .message(id)
-                .is_some_and(|root| root.parent.is_none() && root.revision != Revision::Deleted)
-    }
-
-    /// What the user does not see in the catalogue: one agent's words to
-    /// another, and any root that is not a project, such as the container
-    /// of agents that work outside every project.
+    /// What the user does not see: one agent's words to another, and the
+    /// root that holds agent mail in no thread, which is posted so.
     pub fn agent_only(&self, id: MessageId) -> bool {
-        let Some(mail) = self.message(id) else {
-            return false;
-        };
-        matches!(mail.voice, Voice::ToAgent(_)) || (mail.parent.is_none() && !self.is_project(id))
+        self.message(id)
+            .is_some_and(|mail| matches!(mail.voice, Voice::ToAgent(_)))
     }
 
     pub fn message(&self, id: MessageId) -> Option<&Message> {
@@ -875,38 +926,19 @@ impl HostChat {
         self.children(None)
     }
 
-    /// The thread a message belongs to: the message right under the root
-    /// above it, which is what a screen opens and what a card is. A root
-    /// is a stream and belongs to itself; a message right under a root
-    /// starts a thread.
+    /// The thread a message belongs to: the root above it, which a card
+    /// of the thread's own words is, whatever tangent it hangs in.
     pub fn thread_of(&self, id: MessageId) -> MessageId {
-        let mut cursor = id;
-        loop {
-            let Some(parent) = self
-                .messages
-                .get(&cursor)
-                .and_then(|message| message.parent)
-            else {
-                return cursor;
-            };
-            if self
-                .messages
-                .get(&parent)
-                .is_none_or(|message| message.parent.is_none())
-            {
-                return cursor;
-            }
-            cursor = parent;
-        }
+        self.root_of(id)
     }
 
-    /// The screen that reads a mail: itself for a root or project row,
-    /// otherwise its parent, including an addressed root mail.
+    /// The screen that reads a mail: the thread or tangent it is in, its
+    /// parent; a root reads in itself.
     pub fn subthread_of(&self, id: MessageId) -> MessageId {
-        let Some(parent) = self.messages.get(&id).and_then(|message| message.parent) else {
-            return id;
-        };
-        if self.is_project(parent) { id } else { parent }
+        self.messages
+            .get(&id)
+            .and_then(|message| message.parent)
+            .unwrap_or(id)
     }
 
     /// The root above a message, or the message when it is one.
@@ -959,6 +991,24 @@ impl HostChat {
         })
     }
 
+    /// The `failed` stop of a start the host refused at the top of
+    /// `thread`, while no agent took the thread up since: the newest, which
+    /// a reply answers to start the thread again.
+    pub fn failed_start(&self, thread: MessageId) -> Option<MessageId> {
+        if !self.members_under(Some(thread)).is_empty() {
+            return None;
+        }
+        self.children(Some(thread))
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                self.messages.get(id).is_some_and(|mail| {
+                    mail.from == rho_agent_types::Address::StartFailed && counts(mail)
+                })
+            })
+    }
+
     /// Whom a message under `parent` reaches by membership: for each agent
     /// with a record at `parent` or above, the nearest decides.
     pub fn members_under(&self, parent: Option<MessageId>) -> Vec<AgentId> {
@@ -979,16 +1029,6 @@ impl HostChat {
         decided
             .into_iter()
             .filter_map(|(agent, joined)| joined.then_some(agent))
-            .collect()
-    }
-
-    /// Who works anywhere under this project, including in its threads.
-    pub fn members_in_project(&self, project: MessageId) -> BTreeSet<AgentId> {
-        self.members
-            .iter()
-            .filter_map(|(&(thread, agent), &joined)| {
-                (joined && self.root_of(thread) == project).then_some(agent)
-            })
             .collect()
     }
 
@@ -1056,15 +1096,6 @@ impl HostChat {
         }
         newest
     }
-
-    /// The root whose name is `name`, if there is one.
-    pub fn root_named(&self, name: &str) -> Option<MessageId> {
-        let wanted = one_line(name);
-        self.roots().iter().rev().copied().find(|root| {
-            self.project(*root)
-                .is_some_and(|project| project.name == wanted)
-        })
-    }
 }
 
 #[cfg(test)]
@@ -1078,7 +1109,6 @@ mod tests {
         let long = "log ".repeat(STATUS_BYTES);
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "project"));
-        make_project(&mut log, 1);
         log.tell(&posted(2, Some(1), Address::User, &long));
         log.tell(&posted(3, Some(2), Address::Agent(agent(3)), &long));
         log.tell(&voiced(
@@ -1096,7 +1126,6 @@ mod tests {
     fn thread_row_prefers_the_newest_flash_then_falls_back_after_its_tombstone() {
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "project"));
-        make_project(&mut log, 1);
         log.tell(&posted(2, Some(1), Address::User, "idea"));
         let project_words = |seq, words, voice| {
             voiced(posted(seq, Some(2), Address::Agent(agent(3)), words), voice)
@@ -1303,7 +1332,6 @@ mod tests {
         let flashes: u64 = 20_000;
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "project"));
-        make_project(&mut log, 1);
         let threads = [3, 4, 5];
         for thread in threads {
             log.tell(&posted(thread, Some(1), Address::User, "idea"));
@@ -1345,7 +1373,6 @@ mod tests {
     fn a_deleted_flash_goes_once_nothing_hangs_under_it() {
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "project"));
-        make_project(&mut log, 1);
         log.tell(&posted(3, Some(1), Address::User, "idea"));
         let agent = Address::Agent(agent(3));
         log.tell(&posted(10, Some(3), agent, "on it"));
@@ -1383,7 +1410,6 @@ mod tests {
     fn text_projection_follows_edits_deletion_and_moves_into_or_out_of_private_roots() {
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "visible project"));
-        make_project(&mut log, 1);
         log.tell(&posted(
             2,
             Some(1),
@@ -1395,7 +1421,7 @@ mod tests {
             posted(4, None, Address::Agent(agent(3)), "private root"),
             Voice::ToAgent(agent(7)),
         ));
-        assert_eq!(log.text.body(&id(1)), None);
+        assert_eq!(log.text.body(&id(1)), Some("visible project"));
         assert_eq!(log.text.body(&id(2)), Some("Clock report"));
         assert_eq!(log.text.body(&id(3)), Some("loose winding"));
         assert_eq!(log.text.body(&id(4)), None);
@@ -1435,7 +1461,6 @@ mod tests {
     fn a_human_idea_is_catalogued_but_one_agents_words_to_another_are_not() {
         let mut log = HostChat::default();
         log.tell(&posted(1, None, Address::User, "tide"));
-        make_project(&mut log, 1);
         log.tell(&posted(2, Some(1), Address::User, "Measure clock jitter."));
         log.tell(&posted(
             3,
@@ -1500,18 +1525,18 @@ mod tests {
         record
     }
 
-    fn config() -> ProjectConfig {
-        ProjectConfig {
-            place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-            mode: rho_agent_types::ProjectMode::One,
-            runtime: rho_agent_types::RuntimeLabel::default(),
-        }
+    fn label(name: &str) -> LabelName {
+        LabelName::parse(name).unwrap()
     }
 
-    /// Makes `root` a project the way a host log does, but with no seq of
-    /// its own, so a test keeps message ids equal to seqs.
-    fn make_project(log: &mut HostChat, root: u64) {
-        log.projects.insert(id(root), config());
+    fn tagged(seq: u64, thread: u64, labels: &[&str]) -> ChatRecord {
+        record(
+            seq,
+            ChatEvent::Tagged {
+                thread: id(thread),
+                labels: labels.iter().map(|name| label(name)).collect(),
+            },
+        )
     }
 
     #[test]
@@ -1585,84 +1610,167 @@ mod tests {
         assert_eq!(touched(&log), [9, 7, 9, 9]);
     }
 
+    /// An old log as the host's migration left it: the project `rho`
+    /// (1) with a thread (2) that has a tangent (3, with 4 under it), and
+    /// the old container of agent mail (5, with 6 in it). The migration
+    /// makes the project a label, moves the thread to a root and tags it,
+    /// deletes the anchor, and moves the agent mail into a new container
+    /// posted as words to an agent (11), deleting the old one. The thread
+    /// is a root thread carrying the label, the tangent is still a
+    /// tangent and reads its root's labels, and neither anchor nor
+    /// container is a thread.
     #[test]
-    fn a_root_is_a_project_only_once_the_host_says_so() {
-        let mut mail = HostChat::default();
-        mail.tell(&posted(1, None, Address::User, "Restart fixture"));
-        mail.tell(&posted(2, Some(1), Address::Agent(agent(1)), "Restarted"));
-        mail.tell(&posted(3, None, Address::User, "Calendar repairs"));
-        mail.tell(&posted(4, Some(3), Address::User, "Fix the leap day"));
-        assert!(mail.agent_only(id(3)));
-        assert_eq!(mail.root_named("Calendar repairs"), None);
-        assert_eq!(mail.text.body(&id(4)), None);
-
-        assert_eq!(
-            mail.tell(&record(
-                5,
+    fn an_old_log_after_the_hosts_migration_lists_its_threads_as_labelled_roots() {
+        let (a, b) = (agent(1), agent(2));
+        let mut log = HostChat::default();
+        let records = vec![
+            posted(1, None, Address::User, "rho"),
+            record(
+                2,
                 ChatEvent::Project {
-                    project: ProjectId(id(3)),
-                    config: config(),
-                }
-            )),
-            Told::Thread(id(3))
-        );
-        assert!(!mail.is_project(id(1)));
-        assert!(mail.agent_only(id(1)));
-        assert!(mail.root_named("Restart fixture").is_none());
-        assert_eq!(mail.root_named("Calendar repairs"), Some(id(3)));
-        assert!(!mail.agent_only(id(3)));
+                    project: rho_agent_types::ProjectId(id(1)),
+                    config: rho_agent_types::ProjectConfig {
+                        place: rho_agent_types::ProjectPlace("~/src/rho".into()),
+                        mode: rho_agent_types::ProjectMode::PerIdea,
+                        runtime: rho_agent_types::RuntimeLabel::default(),
+                    },
+                },
+            ),
+            posted(3, Some(1), Address::User, "Fix the clock"),
+            posted(4, Some(3), Address::Agent(a), "which clock?"),
+            posted(5, None, Address::Agent(b), "agents' container"),
+            posted(6, Some(5), Address::Agent(b), "a brief"),
+            posted(7, Some(4), Address::User, "the second one"),
+            record(
+                8,
+                ChatEvent::Label {
+                    name: label("rho"),
+                    binding: Some(LabelBinding::Dir("~/src/rho".into())),
+                },
+            ),
+            record(
+                9,
+                ChatEvent::Reparented {
+                    message: id(3),
+                    parent: None,
+                },
+            ),
+            tagged(10, 3, &["rho"]),
+            record(11, ChatEvent::Deleted { message: id(1) }),
+            voiced(posted(12, None, Address::Agent(b), ""), Voice::ToAgent(b)),
+            record(
+                13,
+                ChatEvent::Reparented {
+                    message: id(6),
+                    parent: Some(id(12)),
+                },
+            ),
+            record(14, ChatEvent::Deleted { message: id(5) }),
+        ];
+        for record in &records {
+            log.tell(record);
+        }
+        assert_eq!(log.threads().collect::<Vec<_>>(), [id(3)]);
+        assert_eq!(log.labels_of(id(3)), [label("rho")]);
         assert_eq!(
-            mail.project(id(3)).map(|project| project.config),
-            Some(config())
+            log.binding(&label("rho")),
+            Some(&LabelBinding::Dir("~/src/rho".into()))
         );
-        assert_eq!(mail.text.body(&id(4)), Some("Fix the leap day"));
-
-        // A project event for a message the fold does not know changes
-        // nothing.
-        assert_eq!(
-            mail.tell(&record(
-                6,
-                ChatEvent::Project {
-                    project: ProjectId(id(40)),
-                    config: config(),
-                }
-            )),
-            Told::Nothing
-        );
-        assert!(!mail.is_project(id(40)));
+        // The tangent under the agent's question stays one, in the thread.
+        assert_eq!(log.subthread_of(id(7)), id(4));
+        assert_eq!(log.thread_of(id(7)), id(3));
+        assert_eq!(log.labels_of(id(4)), [label("rho")], "its root's labels");
+        assert!(!log.is_root(id(4)));
+        for gone in [1, 5, 12] {
+            assert!(!log.is_thread(id(gone)), "{gone} is no thread");
+        }
+        assert!(log.agent_only(id(12)));
+        assert_eq!(log.text().body(&id(6)), None, "agent mail is not searched");
+        assert_eq!(log.text().body(&id(3)), Some("Fix the clock"));
+        // The legacy project event said nothing the fold keeps.
+        let mut without = HostChat::default();
+        for record in records.iter().filter(|record| record.seq != ChatSeq(2)) {
+            without.tell(record);
+        }
+        without.head = log.head;
+        assert_eq!(without.untouched(), log.clone().untouched());
     }
 
+    /// A rename moves the label on every thread that carries it, keeping
+    /// its place, and in the registry, and touches those threads and the
+    /// tangents in them, and no other; renamed onto a label a thread
+    /// already carries, the thread carries it once. A label removed comes
+    /// off every thread.
     #[test]
-    fn project_members_include_threads_but_not_another_project_or_left_members() {
-        let mut mail = HostChat::default();
-        for (seq, parent) in [
-            (1, None),
-            (2, None),
-            (3, Some(1)),
-            (4, Some(2)),
-            (5, Some(3)),
-        ] {
-            mail.tell(&posted(seq, parent, Address::User, "work"));
-        }
-        let (a, b, c) = (agent(1), agent(2), agent(3));
-        for (seq, thread, agent) in [(6, 1, a), (7, 3, a), (8, 5, b), (9, 3, c), (10, 4, c)] {
-            mail.tell(&record(
-                seq,
-                ChatEvent::Joined {
-                    thread: id(thread),
-                    agent,
-                },
-            ));
-        }
-        mail.tell(&record(
-            11,
-            ChatEvent::Left {
-                thread: id(3),
-                agent: c,
+    fn a_renamed_or_removed_label_moves_on_every_thread_that_carries_it() {
+        let mut log = HostChat::default();
+        log.tell(&posted(1, None, Address::User, "one"));
+        log.tell(&posted(2, None, Address::User, "two"));
+        log.tell(&posted(3, None, Address::User, "three"));
+        log.tell(&posted(4, Some(1), Address::Agent(agent(1)), "a tangent"));
+        log.tell(&posted(5, Some(4), Address::User, "in it"));
+        log.tell(&record(
+            6,
+            ChatEvent::Label {
+                name: label("rho"),
+                binding: Some(LabelBinding::Repo("git@github.com:org/rho.git".into())),
             },
         ));
-        assert_eq!(mail.members_in_project(id(1)), BTreeSet::from([a, b]));
-        assert_eq!(mail.members_in_project(id(2)), BTreeSet::from([c]));
+        log.tell(&tagged(7, 1, &["flaky", "rho", "flaky"]));
+        log.tell(&tagged(8, 2, &["rho", "tide"]));
+        log.tell(&tagged(9, 3, &["tide"]));
+        assert_eq!(log.labels_of(id(1)), [label("flaky"), label("rho")]);
+        assert_eq!(
+            log.tell(&record(
+                10,
+                ChatEvent::LabelRenamed {
+                    from: label("rho"),
+                    to: label("org/rho"),
+                },
+            )),
+            Told::Labels
+        );
+        assert_eq!(log.labels_of(id(1)), [label("flaky"), label("org/rho")]);
+        assert_eq!(log.labels_of(id(2)), [label("org/rho"), label("tide")]);
+        assert_eq!(log.labels_of(id(3)), [label("tide")]);
+        assert_eq!(log.labels_of(id(5)), [label("flaky"), label("org/rho")]);
+        assert_eq!(log.binding(&label("rho")), None);
+        assert_eq!(
+            log.binding(&label("org/rho")),
+            Some(&LabelBinding::Repo("git@github.com:org/rho.git".into()))
+        );
+        let touched = |log: &HostChat| [1, 2, 3, 4, 5].map(|n| log.touched(id(n)).0);
+        assert_eq!(touched(&log), [10, 10, 9, 10, 10]);
+        // Onto a label the second thread carries already: once.
+        log.tell(&record(
+            11,
+            ChatEvent::LabelRenamed {
+                from: label("org/rho"),
+                to: label("tide"),
+            },
+        ));
+        assert_eq!(log.labels_of(id(2)), [label("tide")]);
+        assert_eq!(log.labels_of(id(1)), [label("flaky"), label("tide")]);
+        assert_eq!(touched(&log), [11, 11, 9, 11, 11]);
+        log.tell(&record(
+            12,
+            ChatEvent::Label {
+                name: label("tide"),
+                binding: None,
+            },
+        ));
+        assert_eq!(log.labels_of(id(1)), [label("flaky")]);
+        assert_eq!(log.labels_of(id(2)), [] as [LabelName; 0]);
+        assert_eq!(log.labels_of(id(3)), [] as [LabelName; 0]);
+        assert_eq!(touched(&log), [12, 12, 12, 12, 12]);
+        // Tagged says the labels whole: none takes them all off.
+        log.tell(&tagged(13, 1, &[]));
+        assert_eq!(log.labels_of(id(1)), [] as [LabelName; 0]);
+        assert_eq!(log, {
+            let mut bare = log.clone();
+            bare.tags.clear();
+            bare
+        });
     }
 
     /// The user meets an agent in the thread it works in; an agent with no
@@ -1671,9 +1779,7 @@ mod tests {
     #[test]
     fn an_agent_is_met_in_its_own_thread_or_its_makers() {
         let mut mail = HostChat::default();
-        mail.tell(&posted(1, None, Address::User, "rho"));
-        make_project(&mut mail, 1);
-        mail.tell(&posted(2, Some(1), Address::User, "Fix the clock"));
+        mail.tell(&posted(2, None, Address::User, "Fix the clock"));
         let (worker, helper, lost) = (agent(1), agent(2), agent(3));
         mail.tell(&record(
             3,
@@ -1706,12 +1812,11 @@ mod tests {
                 thread: id(1)
             }
         );
-        make_project(&mut mail, 1);
         assert_eq!(
             mail.tell(&posted(2, Some(1), Address::User, "Fix it\nmore")),
             Told::Posted {
                 message: id(2),
-                thread: id(2)
+                thread: id(1)
             }
         );
         assert_eq!(
@@ -1728,14 +1833,14 @@ mod tests {
             mail.tell(&posted(4, Some(2), Address::Agent(a), "on it")),
             Told::Posted {
                 message: id(4),
-                thread: id(2)
+                thread: id(1)
             }
         );
         assert_eq!(
             mail.tell(&posted(5, Some(4), Address::User, "deeper")),
             Told::Posted {
                 message: id(5),
-                thread: id(2)
+                thread: id(1)
             }
         );
         assert_eq!(
@@ -1784,9 +1889,10 @@ mod tests {
         assert_eq!(mail.roots(), [id(1)]);
         assert_eq!(mail.children(Some(id(2))), [id(4)]);
         assert_eq!(mail.thread_of(id(1)), id(1));
-        assert_eq!(mail.thread_of(id(2)), id(2));
-        assert_eq!(mail.thread_of(id(4)), id(2));
-        assert_eq!(mail.thread_of(id(5)), id(2));
+        assert_eq!(mail.thread_of(id(2)), id(1));
+        assert_eq!(mail.thread_of(id(5)), id(1));
+        assert_eq!(mail.subthread_of(id(1)), id(1));
+        assert_eq!(mail.subthread_of(id(2)), id(1));
         assert_eq!(mail.subthread_of(id(4)), id(2));
         assert_eq!(mail.subthread_of(id(5)), id(4));
         assert_eq!(mail.root_of(id(5)), id(1));
@@ -1805,8 +1911,6 @@ mod tests {
         assert_eq!(mail.members_under(Some(id(2))), [a, b]);
         assert_eq!(mail.members_under(Some(id(1))), [b]);
         assert_eq!(mail.newest_in(id(2)), Some((id(5).0, UnixMs(5))));
-        assert_eq!(mail.root_named(" rho "), Some(id(1)));
-        assert_eq!(mail.root_named("ops"), None);
 
         // Under itself or its own child: nothing. Elsewhere: the subtree goes.
         assert_eq!(

@@ -1,9 +1,10 @@
 //! What the work is called on every screen and prompt about it
-//! (`agents.An agent is labour, not a colleague`): `<project> · <thread
-//! subject>`, read from the thread the work is for, or `<project>` alone
-//! for the workset of the agent that stands for a project (`one` mode),
-//! which works on every idea sent to it. An agent's short code follows
-//! only where it tells two agents of one workset apart.
+//! (`agents.An agent is labour, not a colleague`): `<label> · <thread
+//! subject>`, read from the thread the work is for and its primary label,
+//! such as `rho · Flaky clock test`, or `<label>` alone for the workset of
+//! a swarm's standing agent, which works on every thread put under its
+//! label. An agent's short code follows only where it tells two agents of
+//! one workset apart.
 
 use crate::address::Part;
 
@@ -11,15 +12,16 @@ use crate::address::Part;
 /// it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkName {
-    /// The project's address, `tide` or `tide@lab`; none for work in no
-    /// project, or before the chat log is read.
-    pub project: Option<String>,
+    /// The primary label of the thread, `rho` or `rho@lab`, or the swarm
+    /// label of a standing agent; none for a thread with no label, or
+    /// before the chat log is read.
+    pub label: Option<String>,
     /// The subject of the thread the work is for; none until the log says.
     pub subject: Option<String>,
     /// The agent's short code, `eng-q9tz`.
     pub code: String,
-    /// The work is the project's standing agent's: it has no one subject.
-    pub standing: bool,
+    /// The work is a swarm's standing agent's: it has no one subject.
+    pub swarm: bool,
     /// Another agent works in the same workset.
     pub shared: bool,
 }
@@ -28,7 +30,7 @@ impl WorkName {
     /// The agent: its work, with its code after it in a shared workset.
     pub fn agent(&self) -> String {
         let mut label = self.work();
-        if self.shared && (self.subject.is_some() || self.standing && self.project.is_some()) {
+        if self.shared && (self.subject.is_some() || self.swarm && self.label.is_some()) {
             label.push_str(" · ");
             label.push_str(&self.code);
         }
@@ -38,16 +40,16 @@ impl WorkName {
     /// The workset, and its tools: the work alone, never an agent's code
     /// while the subject is known.
     pub fn work(&self) -> String {
-        if self.standing
-            && let Some(project) = &self.project
+        if self.swarm
+            && let Some(label) = &self.label
         {
-            return project.clone();
+            return label.clone();
         }
-        match (&self.project, &self.subject) {
-            (Some(project), Some(subject)) => format!("{project} · {subject}"),
+        match (&self.label, &self.subject) {
+            (Some(label), Some(subject)) => format!("{label} · {subject}"),
             (None, Some(subject)) => subject.clone(),
             // The subject is not known yet: the code stands in for it.
-            (Some(project), None) => format!("{project} · {}", self.code),
+            (Some(label), None) => format!("{label} · {}", self.code),
             (None, None) => self.code.clone(),
         }
     }
@@ -83,42 +85,43 @@ pub fn log_title(work: &str) -> String {
 mod tests {
     use super::*;
 
-    fn name(project: Option<&str>, subject: Option<&str>, shared: bool) -> WorkName {
+    fn name(label: Option<&str>, subject: Option<&str>, shared: bool) -> WorkName {
         WorkName {
-            project: project.map(str::to_owned),
+            label: label.map(str::to_owned),
             subject: subject.map(str::to_owned),
             code: "eng-q9tz".into(),
             shared,
-            standing: false,
+            swarm: false,
         }
     }
 
-    fn standing(shared: bool) -> WorkName {
+    fn swarm(shared: bool) -> WorkName {
         WorkName {
-            standing: true,
-            ..name(Some("tide"), Some("Flaky clock test"), shared)
+            swarm: true,
+            ..name(Some("roboman"), Some("Flaky clock test"), shared)
         }
     }
 
-    /// The standing agent works on every idea of its project, so its
-    /// workset is the project's, whatever thread it last joined.
+    /// A swarm's standing agent works on every thread put under its
+    /// label, so its workset is the label's, whatever thread it last
+    /// joined.
     #[test]
-    fn a_standing_workset_is_called_by_its_project_alone() {
-        let alone = standing(false);
-        assert_eq!(alone.work(), "tide");
-        assert_eq!(alone.agent(), "tide");
-        let shared = standing(true);
-        assert_eq!(shared.work(), "tide");
-        assert_eq!(shared.agent(), "tide · eng-q9tz");
+    fn a_swarms_workset_is_called_by_its_label_alone() {
+        let alone = swarm(false);
+        assert_eq!(alone.work(), "roboman");
+        assert_eq!(alone.agent(), "roboman");
+        let shared = swarm(true);
+        assert_eq!(shared.work(), "roboman");
+        assert_eq!(shared.agent(), "roboman · eng-q9tz");
         assert_eq!(
             tool_title(&shared.work(), &crate::address::Part::Terminal(1)),
-            "tide · term 1"
+            "roboman · term 1"
         );
-        // Before the log names the project, the code stands in.
+        // Before the log names the label, the code stands in.
         let early = WorkName {
-            project: None,
+            label: None,
             subject: None,
-            ..standing(false)
+            ..swarm(false)
         };
         assert_eq!(early.work(), "eng-q9tz");
     }

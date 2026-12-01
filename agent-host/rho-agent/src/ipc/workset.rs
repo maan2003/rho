@@ -52,23 +52,24 @@ pub(crate) enum PyRequest {
         control: crate::ipc::protocol::Control,
     },
     Delivered(rho_agent_types::AgentId),
-    /// Speaks to the user in `thread`, as the project.
+    /// Speaks to the user in `thread`, as an agent speaks to the user.
     SendChat {
         sender: rho_agent_types::AgentId,
         thread: rho_agent_types::MessageId,
         content: Vec<rho_agent_types::ContentPart>,
         kind: ChatKind,
     },
-    /// One agent's words to another, kept under the sender's project.
+    /// One agent's words to another, kept in the sender's own thread.
     MessageAgent {
         sender: rho_agent_types::AgentId,
         to: rho_agent_types::AgentId,
         content: Vec<rho_agent_types::ContentPart>,
     },
-    /// The project of this name, made at the agent's place if it is new.
-    StartProject {
-        agent: rho_agent_types::AgentId,
-        name: String,
+    /// The agent's words as a new thread carrying `labels` (`Seq`).
+    StartThread {
+        sender: rho_agent_types::AgentId,
+        labels: Vec<rho_agent_types::LabelName>,
+        content: Vec<rho_agent_types::ContentPart>,
     },
     Join {
         thread: rho_agent_types::MessageId,
@@ -144,12 +145,13 @@ pub(crate) enum PyRequest {
         agent: rho_agent_types::AgentId,
         message: rho_agent_types::MessageId,
     },
+    /// Messages with the query's words, in threads that carry `label`
+    /// when it names one.
     Search {
         query: String,
-        project: Option<rho_agent_types::MessageId>,
+        label: Option<rho_agent_types::LabelName>,
         limit: u64,
     },
-    ProjectNamed(String),
 }
 
 #[derive(Encode, Decode)]
@@ -165,7 +167,6 @@ pub(crate) enum PyReply {
     Done,
     Error(String),
     Search(Vec<crate::store::MailHit>),
-    Project(Option<rho_agent_types::MessageId>),
     Handle(Option<String>),
 }
 

@@ -8,7 +8,7 @@
 mod gccp;
 mod mail;
 mod naming;
-mod projects;
+mod starts;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +17,6 @@ use anyhow::Context as _;
 pub use gccp::{
     Envelope, MAX_BODY_LEN, MessageResult, RETRY_WAITS, Reason, Transport, WIRE_MAX_BODY_LEN,
 };
-pub use projects::{ProjectIdea, ProjectIdeaResult};
 use rho_agent_types::{AgentId, ChatSeq, ContentPart, Message, MessageId, UnixMs, WorksetKind};
 use rho_db::RhoDb;
 use rho_fs_view::{Layout, WorksetId, Worksets};
@@ -80,7 +79,9 @@ pub struct AgentPool {
     /// the one clock every device reads an agent's age by.
     doing: std::sync::Mutex<HashMap<AgentId, rho_agent_types::Doing>>,
     mail: mail::Mail,
-    projects: projects::Projects,
+    /// Orders thread starts and label changes, so two devices cannot both
+    /// start one thread or register one name.
+    starts: Mutex<()>,
     /// Per-id activation serialization; unrelated cold loads remain
     /// concurrent, while one persisted agent can never restore two loops.
     load_locks: Mutex<HashMap<AgentId, Arc<Mutex<()>>>>,
@@ -248,7 +249,7 @@ impl AgentPool {
             statuses: std::sync::Mutex::new(Vec::new()),
             doing: std::sync::Mutex::new(HashMap::new()),
             mail: mail::Mail::default(),
-            projects: projects::Projects::default(),
+            starts: Mutex::new(()),
             load_locks: Mutex::new(HashMap::new()),
             usage: Mutex::new(HashMap::new()),
             first_agent: std::sync::Mutex::default(),
@@ -922,19 +923,31 @@ impl AgentPool {
         })
     }
 
-    /// A message from the user, under `parent` or as a root. A resend under
-    /// the same `client_id` is the same message.
+    /// A message from the user under `parent`, in its thread or as a
+    /// tangent. The labels its words name go on the thread first, so a
+    /// swarm among them reads it. A resend under the same `client_id` is
+    /// the same message.
     pub async fn post_user(
         self: &Arc<Self>,
         client_id: u64,
-        parent: Option<MessageId>,
+        parent: MessageId,
         settles: Option<rho_agent_types::MessageVersion>,
+        labels: Vec<rho_agent_types::LabelName>,
         content: Vec<ContentPart>,
     ) -> anyhow::Result<MessageId> {
+        let _gate = if labels.is_empty() {
+            None
+        } else {
+            Some(self.starts.lock().await)
+        };
         let mut write = self.db.write().await;
+        let at = UnixMs::now();
+        if !labels.is_empty() {
+            starts::add_labels(&mut write, at, parent, &labels)?;
+        }
         let id = write.post_user_reply(
-            UnixMs::now(),
-            parent,
+            at,
+            Some(parent),
             rho_agent_types::ThreadReply { settles },
             content,
             client_id,
@@ -954,13 +967,13 @@ impl AgentPool {
         parent: Option<MessageId>,
         text: String,
     ) -> anyhow::Result<MessageId> {
-        // The thread is the parent when the parent is in a thread, else
-        // the new message, as in `MailRead::mail_thread`.
-        let in_thread = {
-            let read = self.db.read();
-            anyhow::ensure!(read.agent(agent).is_some(), "no agent {}", agent.encoded());
-            parent.filter(|parent| read.message(*parent).is_some_and(|m| m.parent.is_some()))
-        };
+        // The thread is the parent, or a new root its own, as in
+        // `MailRead::mail_thread`.
+        anyhow::ensure!(
+            self.db.read().agent(agent).is_some(),
+            "no agent {}",
+            agent.encoded()
+        );
         let mut write = self.db.write().await;
         let at = UnixMs::now();
         let id = write.post_user_reply(
@@ -972,7 +985,7 @@ impl AgentPool {
         )?;
         // The post reached the members it had; the agent joins after it,
         // so it is handed this message as well.
-        write.join(at, in_thread.unwrap_or(id), agent)?;
+        write.join(at, parent.unwrap_or(id), agent)?;
         write.deliver(agent, id);
         write.commit();
         self.wake_receivers(id, None);
@@ -1408,11 +1421,16 @@ impl AgentPool {
                 to,
                 content,
             } => PyReply::Seq(self.message_agent(workset, sender, to, content).await?.0),
-            PyRequest::StartProject { agent, name } => {
-                self.own_agent(workset, agent)?;
-                let name = rho_agent_types::ProjectName::parse(&name)
-                    .map_err(|error| anyhow::anyhow!("{error}"))?;
-                PyReply::Project(Some(self.agent_project(agent, name).await?.0))
+            PyRequest::StartThread {
+                sender,
+                labels,
+                mut content,
+            } => {
+                super::images::prepare_content(&mut content).await?;
+                let thread = self
+                    .agent_start_thread(workset, sender, labels, content)
+                    .await?;
+                PyReply::Seq(thread.0)
             }
             PyRequest::Edit {
                 agent,
@@ -1440,14 +1458,13 @@ impl AgentPool {
             }
             PyRequest::Search {
                 query,
-                project,
+                label,
                 limit,
             } => PyReply::Search(self.db.read().search_mail(
                 &query,
-                project,
+                label.as_ref(),
                 limit.min(100) as usize,
             )?),
-            PyRequest::ProjectNamed(name) => PyReply::Project(self.db.read().project_named(&name)),
             PyRequest::Message(id) => {
                 PyReply::Messages(self.db.read().message(id).into_iter().collect())
             }

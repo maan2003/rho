@@ -139,8 +139,10 @@ pub enum Fact {
         label: uuid::Uuid,
         present: bool,
     },
-    /// What the user called a node. Written by no build, read by none:
-    /// a thread is named on its host. It stays so old entries decode.
+    /// What the user called a node; `None` takes the name back. A host's
+    /// thread is named on its host; what reads this is a `🔒` local
+    /// thread's name (`rho-local`), which no host may hold. Older builds
+    /// said it of agents, where nothing reads it.
     Named {
         node: Address,
         name: Option<String>,
@@ -226,6 +228,13 @@ pub enum Fact {
         node: Address,
         until: Until,
     },
+    /// The tags the user put on a node, all of them: the newest said is
+    /// the set. A `🔒` local thread's tags (`rho-local`) are said here,
+    /// sealed, as no host may hold them. Later still than `Remind`.
+    Tagged {
+        node: Address,
+        tags: Vec<String>,
+    },
 }
 
 /// How long the user had the card in view before they skipped it
@@ -250,7 +259,7 @@ impl Dwell {
 
 impl Fact {
     /// The node the fact is about; `None` for a retract, and for the facts
-    /// no build reads any more: the label facts, deadlines and names.
+    /// no build reads any more: the label facts and deadlines.
     pub fn node(&self) -> Option<Address> {
         match self {
             Self::Snooze { node, .. }
@@ -263,11 +272,12 @@ impl Fact {
             | Self::Read { node, .. }
             | Self::Bookmarked { node, .. }
             | Self::Unbookmarked { node }
+            | Self::Named { node, .. }
+            | Self::Tagged { node, .. }
             | Self::Skip { node, .. }
             | Self::Remind { node, .. } => Some(node.clone()),
             Self::Wrote { note, .. } | Self::Deleted { note } => Some(Address::note(*note)),
             Self::Deadline { .. }
-            | Self::Named { .. }
             | Self::Label { .. }
             | Self::Unlabel { .. }
             | Self::Repository { .. }
@@ -285,7 +295,8 @@ pub enum Seen {
     /// before topics replaced them. Read by none; it stays so old entries
     /// still decode.
     Agent(u64),
-    /// A note or a user-assigned date: there is nothing more to see.
+    /// A `🔒` local thread, or an old user-assigned date: there is nothing
+    /// more to see.
     #[default]
     Whole,
     /// A chat thread read through this position in its host's log: every
@@ -555,6 +566,24 @@ mod tests {
                     dwell,
                 },
             );
+            assert_eq!(Entry::decode(&said.encode()), Some(said));
+        }
+    }
+
+    #[test]
+    fn a_name_and_tags_read_back_as_they_were_said() {
+        let node = Address::new("note", "0123456789abcdef0123456789abcdef");
+        for fact in [
+            Fact::Named {
+                node: node.clone(),
+                name: Some("Trip".into()),
+            },
+            Fact::Tagged {
+                node: node.clone(),
+                tags: vec!["home".into(), "org/tide".into()],
+            },
+        ] {
+            let said = entry(4, fact);
             assert_eq!(Entry::decode(&said.encode()), Some(said));
         }
     }

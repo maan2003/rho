@@ -102,14 +102,10 @@ hold are Linked Specs beside the code (`agent-host/specs`,
 
 ### Private messages
 
-- A note is a private message: `note:<uuid>`, text in the log, and
-  `About { node, about }` is its parent, which may be any address. A
-  note with no parent is a private root, a room only your devices have;
-  a note about a host message is a private reply under it, shown inline
-  in the thread, dim and marked private.
-- A reply may narrow who reads, never widen: a private reply under a
-  public message is allowed, a public message is never under a private
-  one. To make a private message public, post a copy.
+- A note is a 🔒 local thread: `note:<uuid>`, text in the log, sealed
+  to your devices. Private replies under host messages are gone; each
+  one an older build wrote reads as its own 🔒 thread, quoting what it
+  was about. To make a private message public, post a copy.
 - Host messages keep the host's dense ids: an agent sees `#41` on its
   host, the GUI holds `ThreadId { host, message }`. The host log has an
   orderer, so it needs no log per writer; private messages have none,
@@ -214,6 +210,12 @@ hold are Linked Specs beside the code (`agent-host/specs`,
   words, with the keys it has in the menus as a hint, and every place
   the systems `find`. Transients stay only where the list is the
   information: the verdicts, the snooze times, and where an agent starts.
+- Projects went on 2026-11-30. A thread is a root carrying `:labels`,
+  each bound by its host to a repository, a directory, a swarm or
+  nothing; the host starts a thread's work from its labels and
+  directives, and moved each project to a label once. Mail between two
+  agents is a tangent in the writer's own thread, or under the host's
+  agent-mail root.
 - Starting an agent goes through the agents system's rows on a thread
   surface, from the palette: `start agent here` from the message under
   the point, `send and start agent` from a draft; where (`new on`,
@@ -222,11 +224,9 @@ hold are Linked Specs beside the code (`agent-host/specs`,
 - Notes are `Wrote` facts in the log since 2026-11-16. The slot blobs
   they synced as before, their tables and the `Put` and `Slot` frames
   are gone (epoch 51); a device that held slot blobs said each once as
-  a fact when it first ran a build of that day. A thread shows
-  the notes about each of its messages under it as the user's private
-  replies, `reply privately` makes one, and Home lists the notes about
-  nothing as private rooms. `new note` makes one about nothing, with no
-  prompt. A note still opens as its own surface.
+  a fact when it first ran a build of that day. Notes are 🔒 local
+  threads on the one Thread screen; `new local thread` (`new note`)
+  makes one, and Places finds them with `local:` or `note:`.
 - The verdicts are done, mute and snooze; the dealer still ranks a
   `Deadline`, though no verdict says one yet. Labels, piles and todos
   are gone from the GUI, the dealer and the fold; their facts stay

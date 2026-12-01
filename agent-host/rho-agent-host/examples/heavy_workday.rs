@@ -3,29 +3,29 @@
 //! hosts and one device in the middle of a messy eight-hour day.
 //!
 //! `seed RIG` writes, before anything runs:
-//! - `lab`'s store: projects `tide`, `rho` and `infra` with waiting asks,
+//! - `lab`'s store: labels `tide`, `rho` and `infra` with waiting asks,
 //!   results, three stops and a refused start, the long `Flaky clock test`
 //!   thread (code, quotes, links, an edit and a fresh flash), a muted and a
 //!   snoozed ask, a settled corpus of more than 200 messages, Claude allowance
 //!   for two accounts and thirty days of spend;
 //! - `gpu-box`'s store, whose log also goes into the device's copy, so the
 //!   device holds its cards while it is away (it never runs);
-//! - `ci`'s store: the `nightly` project that `ci-day` puts to work;
+//! - `ci`'s store: the `nightly` label that `ci-day` puts to work;
 //! - the device: a paired ledger with fifteen notes, a private reply, the mute,
 //!   the snooze and the done verdicts, plus the long thread's draft.
 //!
 //! `scale RIG THREADS MESSAGES NOTES OPEN`, after `seed` and before the hosts
 //! start, grows the rig to the user's real scale: `lab` gets THREADS more
-//! ideas over twelve more projects, MESSAGES messages in all with a long
+//! threads over twelve more labels, MESSAGES messages in all with a long
 //! tail (a few threads of thousands), each its own agent; the device gets
 //! NOTES more notes, a done verdict on every thread but OPEN of them, and
 //! `lab`'s whole log in its copy, as a device that has followed the host
 //! for months holds it.
 //!
-//! `ci-day RIG MODEL_PID` runs on the live `ci` host: an idea runs real
+//! `ci-day RIG MODEL_PID` runs on the live `ci` host: a thread runs real
 //! commands, its model then goes away (MODEL_PID is killed) and a reply
 //! leaves it retrying, which is `working` until it is `stuck`; a second
-//! idea is stopped, which is `stopped by you`.
+//! thread is stopped, which is `stopped by you`.
 //!
 //! `say RIG HOST THREAD TEXT [flash]` posts as a fresh agent on a live host
 //! (the `↑ new` notice); `edit` revises what it said; `py RIG HOST CODE`
@@ -43,9 +43,8 @@ use rho_agent::db::{AgentWriteTxnExt as _, QuotaModel, QuotaObservationRecord, Q
 use rho_agent::log::{AGENT_USAGE_BUCKET_MS, AgentUsageBucket, AgentUsageModel};
 use rho_agent::store::{MailRead as _, MailWrite as _, NewMessage, StoreWrite as _};
 use rho_agent_types::{
-    Address, AgentId, AgentIdDomain, ChatRecord, ChatSeq, ContentPart, EndpointId, MessageId,
-    ProjectConfig, ProjectId, ProjectMode, ProjectPlace, RuntimeLabel, Stop, UnixMs, Voice,
-    WorksetId, WorksetKind,
+    Address, AgentId, AgentIdDomain, ChatRecord, ChatSeq, ContentPart, EndpointId, LabelBinding,
+    LabelName, MessageId, Stop, UnixMs, Voice, WorksetId, WorksetKind,
 };
 use rho_agents_client::protocol::worksets::{CreateWorkset, Eval, StopAgent};
 use rho_dealer::Addressed as _;
@@ -115,7 +114,7 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 #[derive(Default)]
 struct Ids {
     endpoints: BTreeMap<&'static str, EndpointId>,
-    /// Named threads and projects, by a stable key, per host.
+    /// Named threads, by a stable key, per host.
     threads: BTreeMap<String, (&'static str, MessageId)>,
 }
 
@@ -223,9 +222,9 @@ fn said(from: Address, words: impl Into<String>) -> NewMessage {
     }
 }
 
-/// A thread to write: its fixture key, its project, its subject, and its
+/// A thread to write: its fixture key, its label, its subject, and its
 /// turns (`true` for the user's).
-type Exchange<'a> = (&'a str, MessageId, &'a str, &'a [(bool, &'a str)]);
+type Exchange<'a> = (&'a str, &'a str, &'a str, &'a [(bool, &'a str)]);
 
 /// One host's chat as the fixture writes it: every post at its own time.
 struct Chat<'a> {
@@ -233,38 +232,34 @@ struct Chat<'a> {
 }
 
 impl Chat<'_> {
-    fn project(
-        &mut self,
-        at: UnixMs,
-        name: &str,
-        place: &Path,
-        mode: ProjectMode,
-    ) -> anyhow::Result<MessageId> {
-        let root = self.tx.post(at, None, said(Address::User, name), None)?;
-        self.tx.set_project(
+    /// The label `name`, bound to the directory `place`: what a project
+    /// became when its host moved to labels.
+    fn label<'n>(&mut self, at: UnixMs, name: &'n str, place: &Path) -> &'n str {
+        let label = LabelName::parse(name).expect("a fixture label");
+        self.tx.set_label(
             at,
-            ProjectId(root),
-            ProjectConfig {
-                place: ProjectPlace::parse(&place.to_string_lossy()).map_err(anyhow::Error::msg)?,
-                mode,
-                runtime: RuntimeLabel::parse("sol-medium").map_err(anyhow::Error::msg)?,
-            },
+            &label,
+            Some(LabelBinding::Dir(place.to_string_lossy().into_owned())),
         );
-        Ok(root)
+        name
     }
 
-    /// The user's idea under `project`, named, with `worker` joined to it.
-    fn idea(
+    /// The user's thread carrying `label`, named, with `worker` joined to
+    /// it.
+    fn thread(
         &mut self,
         at: UnixMs,
-        project: MessageId,
+        label: &str,
         name: &str,
         words: &str,
         worker: AgentId,
     ) -> anyhow::Result<MessageId> {
-        let thread = self
-            .tx
-            .post(at, Some(project), said(Address::User, words), None)?;
+        let thread = self.tx.post(at, None, said(Address::User, words), None)?;
+        self.tx.tag(
+            at,
+            thread,
+            vec![LabelName::parse(label).map_err(anyhow::Error::msg)?],
+        )?;
         self.tx.name(at, thread, name.to_owned())?;
         self.tx.join(at, thread, worker)?;
         Ok(thread)
@@ -657,13 +652,10 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
     let mut tx = db.write().await;
     tx.init_store_tables();
     let mut chat = Chat { tx: &mut tx };
-    let tide = chat.project(day, "tide", &repo(rig, "tide"), ProjectMode::One)?;
-    let rho = chat.project(day, "rho", &repo(rig, "rho"), ProjectMode::One)?;
-    let infra = chat.project(day, "infra", &repo(rig, "infra"), ProjectMode::One)?;
-    for (key, id) in [("lab/tide", tide), ("lab/rho", rho), ("lab/infra", infra)] {
-        ids.thread(key, "lab", id);
-    }
-    let projects = BTreeMap::from([("tide", tide), ("rho", rho), ("infra", infra)]);
+    let tide = chat.label(day, "tide", &repo(rig, "tide"));
+    let rho = chat.label(day, "rho", &repo(rig, "rho"));
+    let infra = chat.label(day, "infra", &repo(rig, "infra"));
+    let labels = BTreeMap::from([("tide", tide), ("rho", rho), ("infra", infra)]);
 
     // The settled day: what the user already dealt with.
     let mut corpus_messages = 0;
@@ -671,9 +663,9 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
     for (index, (project, subject, turns)) in CORPUS.iter().enumerate() {
         let worker = agent(100 + index as u64);
         let opened = ago(now, 8 * HOUR - index as u64 * 15 * MINUTE);
-        let thread = chat.idea(
+        let thread = chat.thread(
             opened,
-            projects[project],
+            labels[project],
             subject,
             &format!("{subject}: look into it and tell me what you find."),
             worker,
@@ -707,7 +699,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
     // The long thread.
     let clock_worker = agent(1);
     let opened = ago(now, 6 * HOUR + 40 * MINUTE);
-    let flaky = chat.idea(
+    let flaky = chat.thread(
         opened,
         tide,
         "Flaky clock test",
@@ -829,7 +821,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
     for (offset, (key, project, subject, turns)) in waiting.iter().enumerate() {
         let worker = agent(10 + offset as u64);
         let opened = ago(now, 3 * HOUR - offset as u64 * 20 * MINUTE);
-        let thread = chat.idea(opened, *project, subject, &format!("{subject}."), worker)?;
+        let thread = chat.thread(opened, *project, subject, &format!("{subject}."), worker)?;
         chat.exchange(
             ago(now, 25 * MINUTE + offset as u64 * 9 * MINUTE),
             thread,
@@ -868,7 +860,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
         let worker = agent(20 + offset as u64);
         let thread = match subject {
             Some(subject) => {
-                let thread = chat.idea(
+                let thread = chat.thread(
                     ago(now, 2 * HOUR + offset as u64 * 10 * MINUTE),
                     infra,
                     subject,
@@ -893,15 +885,20 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
         )?;
     }
 
-    // A start the host refused: the project's place moved.
+    // A start the host refused: it named a model the host does not offer.
     let refused = chat.tx.post(
         ago(now, 70 * MINUTE),
-        Some(rho),
+        None,
         said(
             Address::User,
-            "Profile the GUI frame drop when the Desk has 40 cards.",
+            ":rho :model opus-max Profile the GUI frame drop when the Desk has 40 cards.",
         ),
         None,
+    )?;
+    chat.tx.tag(
+        ago(now, 70 * MINUTE),
+        refused,
+        vec![LabelName::parse(rho).map_err(anyhow::Error::msg)?],
     )?;
     chat.tx.name(
         ago(now, 70 * MINUTE),
@@ -913,7 +910,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
         refused,
         Address::StartFailed,
         &format!(
-            "failed · did not start · {} on lab: runtime refused: `opus-max` is not offered on this host; try opus-high\n\nreply to retry, or change where it works with set project place",
+            "failed · did not start · {} on lab: the host has no model opus-max\n\nreply with a corrected :repo, :dir, :model or :host to retry",
             repo(rig, "rho").display()
         ),
     )?;
@@ -936,7 +933,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
             agent(31),
         ),
     ] {
-        let thread = chat.idea(
+        let thread = chat.thread(
             ago(now, 5 * HOUR),
             project,
             subject,
@@ -1052,16 +1049,11 @@ async fn seed_ci(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> {
     let mut tx = db.write().await;
     tx.init_store_tables();
     let mut chat = Chat { tx: &mut tx };
-    // An agent per idea, so the checks and the bisect each have their own.
-    let nightly = chat.project(
-        ago(now, 8 * HOUR),
-        "nightly",
-        &repo(rig, "nightly"),
-        ProjectMode::PerIdea,
-    )?;
-    ids.thread("ci/nightly", "ci", nightly);
+    // A fresh agent per thread, so the checks and the bisect each have their
+    // own.
+    let nightly = chat.label(ago(now, 8 * HOUR), "nightly", &repo(rig, "nightly"));
     let worker = agent(40);
-    let thread = chat.idea(
+    let thread = chat.thread(
         ago(now, 7 * HOUR),
         nightly,
         "Last night's acceptance run",
@@ -1087,20 +1079,8 @@ async fn seed_gpu_box(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<
     let mut tx = db.write().await;
     tx.init_store_tables();
     let mut chat = Chat { tx: &mut tx };
-    let tide = chat.project(
-        ago(now, 9 * HOUR),
-        "tide",
-        Path::new("/srv/tide"),
-        ProjectMode::One,
-    )?;
-    let train = chat.project(
-        ago(now, 9 * HOUR),
-        "train",
-        Path::new("/srv/train"),
-        ProjectMode::PerIdea,
-    )?;
-    ids.thread("gpu-box/tide", "gpu-box", tide);
-    ids.thread("gpu-box/train", "gpu-box", train);
+    let tide = chat.label(ago(now, 9 * HOUR), "tide", Path::new("/srv/tide"));
+    let train = chat.label(ago(now, 9 * HOUR), "train", Path::new("/srv/train"));
     let threads: [Exchange; 4] = [
         (
             "gpu-box/clock-soak",
@@ -1159,7 +1139,7 @@ async fn seed_gpu_box(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<
     ];
     for (offset, (key, project, subject, turns)) in threads.iter().enumerate() {
         let worker = agent(50 + offset as u64);
-        let thread = chat.idea(
+        let thread = chat.thread(
             ago(now, 7 * HOUR - offset as u64 * 30 * MINUTE),
             *project,
             subject,
@@ -1222,9 +1202,11 @@ fn seed_device(rig: &Path, now: UnixMs, ids: &Ids, gpu_log: Vec<ChatRecord>) -> 
         &gpu_log,
     );
     cache.write_draft(
-        ids.endpoints["lab"],
-        Some(ids.get("lab/flaky")),
-        "Merge it, but keep the old clock behind `legacy-clock` for one release.\nAnd add a line about ManualClock to the 0.9 release notes.".into(),
+        &ids.address("lab/flaky"),
+        rho_chat::draft::Draft {
+            text: "Merge it, but keep the old clock behind `legacy-clock` for one release.\nAnd add a line about ManualClock to the 0.9 release notes.".into(),
+            pasted: Vec::new(),
+        },
     );
     cache.flush();
     drop(cache);
@@ -1453,19 +1435,14 @@ fn scale(rig: &Path, scale: Scale) -> anyhow::Result<()> {
         let db = rho_db::RhoDb::open(path);
         rho_agent::db::prepare(&db).await;
         let span = 120 * DAY;
-        let mut projects = Vec::new();
+        let names: Vec<String> = (0..12).map(|index| format!("project-{index:02}")).collect();
+        let mut labels = Vec::new();
         {
             let mut tx = db.write().await;
             let mut chat = Chat { tx: &mut tx };
-            for index in 0..12 {
-                let name = format!("project-{index:02}");
+            for (index, name) in names.iter().enumerate() {
                 let place = repo(&rig, ["tide", "rho", "infra", "nightly"][index % 4]);
-                projects.push(chat.project(
-                    ago(now, span + DAY),
-                    &name,
-                    &place,
-                    ProjectMode::One,
-                )?);
+                labels.push(chat.label(ago(now, span + DAY), name, &place));
             }
             tx.commit();
         }
@@ -1483,7 +1460,7 @@ fn scale(rig: &Path, scale: Scale) -> anyhow::Result<()> {
                     now,
                     span - span * index as u64 / scale.threads as u64 + 2 * HOUR,
                 );
-                let project = projects[rng.below(projects.len())];
+                let project = labels[rng.below(labels.len())];
                 let ask = message_words(&mut rng, 0);
                 let chars = 20 + rng.below(30);
                 // The longest threads are named, so a run can open them.
@@ -1491,7 +1468,7 @@ fn scale(rig: &Path, scale: Scale) -> anyhow::Result<()> {
                     900.. => format!("Soak log of {size} runs"),
                     _ => prose(&mut rng, chars),
                 };
-                let thread = chat.idea(opened, project, &subject, &ask, worker)?;
+                let thread = chat.thread(opened, project, &subject, &ask, worker)?;
                 let mut last = thread;
                 for turn in 1..size {
                     let at = UnixMs(opened.0 + turn as u64 * 20_000);
@@ -1590,13 +1567,6 @@ fn fixture(rig: &Path) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-fn fixture_thread(fixture: &serde_json::Value, key: &str) -> anyhow::Result<MessageId> {
-    fixture["threads"][key]["id"]
-        .as_u64()
-        .map(|id| MessageId(ChatSeq(id)))
-        .with_context(|| format!("fixture.json names no thread {key}"))
-}
-
 fn host_paths(rig: &Path, host: &str) -> anyhow::Result<RuntimePaths> {
     RuntimePaths::new(Some(rig.join(host).join("runtime")))
 }
@@ -1648,36 +1618,25 @@ async fn until<T>(
     }
 }
 
-async fn post_idea(
-    paths: &RuntimePaths,
-    project: MessageId,
-    words: &str,
-) -> anyhow::Result<MessageId> {
-    match call(
+/// A thread the user starts on `ci`, carrying `label`.
+async fn start_thread(paths: &RuntimePaths, label: &str, words: &str) -> anyhow::Result<MessageId> {
+    let started = call(
         paths,
-        rho_chat::protocol::PostIdea {
+        rho_chat::protocol::StartThread {
             client_id: client_id(),
-            project: ProjectId(project),
-            runtime: None,
-            mode: None,
+            labels: vec![LabelName::parse(label).map_err(anyhow::Error::msg)?],
+            directives: rho_agent_types::Directives::default(),
             content: text(words),
             host_label: "ci".into(),
         },
     )
-    .await?
-    {
-        rho_chat::protocol::PostIdeaReply::Posted(id) => Ok(id),
-        rho_chat::protocol::PostIdeaReply::RuntimeRefused(why) => {
-            anyhow::bail!("ci refused the idea's runtime: {why}")
-        }
-    }
+    .await?;
+    Ok(started.thread)
 }
 
 /// `ci`'s day: real commands, then its model goes away mid-thread.
 async fn ci_day(rig: &Path, model_pid: i32) -> anyhow::Result<()> {
     let rig = rig.canonicalize()?;
-    let fixture = fixture(&rig)?;
-    let nightly = fixture_thread(&fixture, "ci/nightly")?;
     let paths = host_paths(&rig, "ci")?;
     // A workset of the fixture's own, to read the chat with.
     let helper = call(
@@ -1692,9 +1651,9 @@ async fn ci_day(rig: &Path, model_pid: i32) -> anyhow::Result<()> {
     .await?
     .workset;
 
-    let checks = post_idea(
+    let checks = start_thread(
         &paths,
-        nightly,
+        "nightly",
         "Run the nightly acceptance checks on main and send me the proof.",
     )
     .await?;
@@ -1719,19 +1678,20 @@ async fn ci_day(rig: &Path, model_pid: i32) -> anyhow::Result<()> {
         &paths,
         rho_chat::protocol::Post {
             client_id: client_id(),
-            parent: Some(checks),
+            parent: checks,
             settles: Some(rho_agent_types::MessageVersion {
                 message: MessageId(ChatSeq(proof_id)),
                 version: ChatSeq(proof_id),
             }),
+            labels: vec![],
             content: text("Good. Run them once more on the release branch, then tag 0.9."),
         },
     )
     .await?;
 
-    let bisect = post_idea(
+    let bisect = start_thread(
         &paths,
-        nightly,
+        "nightly",
         "Bisect the flaky integration shard between last Tuesday and today.",
     )
     .await?;

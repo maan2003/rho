@@ -19,7 +19,7 @@ class State:
         self.elsewhere = set()  # agents of the host's other worksets
         self.events = 0  # the chat log's newest seq
         self.messages = []  # MessageRecord, in order, with `_to`: who receives it
-        self.projects = set()  # the roots the host made projects
+        self.labels = {}  # root -> the labels it carries
         self.send_error = None
         self.members = {}  # (thread, agent) -> joined (True) or left
         self.names = {}  # thread -> name
@@ -186,7 +186,7 @@ def _post(sender, parent, text, voice="message", to=None, retry_of=None):
     """With the lock held. Who receives a message is fixed when it is
     posted, as the host's inbox index fixes it: the user's message reaches
     the members, one agent's words to another reach that agent, and the
-    project's words to the user reach no agent."""
+    agent's words to the user reach no agent."""
     if parent is not None and _message(parent) is None:
         raise ValueError(f"no message {parent}")
     if not text.strip():
@@ -237,8 +237,9 @@ def _root_of(id):
 
 
 def message_agent(sender, to, text):
-    """As the host keeps it: under the project of the sender, or of the
-    agent that started it, in the pair's thread."""
+    """As the host keeps it: in the thread of the sender, or of the agent
+    that started it, in the pair's conversation; in none, under the
+    agent-mail root, an agent's words to itself."""
     with STATE.lock:
         if sender not in STATE.agents:
             raise ValueError(f"{sender} is not an agent of this workset")
@@ -246,38 +247,36 @@ def message_agent(sender, to, text):
             raise ValueError("agent was deleted or does not exist")
         if sender == to:
             raise ValueError("an agent does not message itself")
-        who, project = sender, None
+        who, thread = sender, None
         while who in STATE.agents:
             props = STATE.agents[who]["props"]
             if props.get("origin"):
-                project = _root_of(int(props["origin"].split(":")[1]))
+                thread = _root_of(int(props["origin"].split(":")[1]))
             elif joined := next((thread for thread, name in STATE.members if name == who), None):
-                project = _root_of(joined)
-            if project:
+                thread = _root_of(joined)
+            if thread:
                 break
             who = props.get("parent") or props.get("started_by")
-        if project is None:
-            project = next((m["id"] for m in STATE.messages if m["parent"] is None and m["text"] == "Agent mail"), None)
-            if project is None:
-                project = _post(sender, None, "Agent mail")
-        pair = {sender, to}
-        thread = next((m["id"] for m in STATE.messages
-            if m["parent"] == project and m["voice"] == "agent" and {m["sender"], m["to"]} == pair), None)
-        id = _post(sender, thread or project, text, "agent", to)
         if thread is None:
+            thread = next((m["id"] for m in STATE.messages
+                if m["parent"] is None and m["voice"] == "agent" and m["sender"] == m["to"]), None)
+            if thread is None:
+                thread = _post(sender, None, "Agent mail", "agent", sender)
+        pair = {sender, to}
+        conversation = next((m["id"] for m in STATE.messages
+            if m["parent"] == thread and m["voice"] == "agent" and {m["sender"], m["to"]} == pair), None)
+        id = _post(sender, conversation or thread, text, "agent", to)
+        if conversation is None:
             STATE.names[id] = " ↔ ".join(sorted(pair))
         return id
 
 
-def start_project(agent, name):
+def start_thread(sender, text, labels):
     with STATE.lock:
-        assert agent in STATE.agents, agent
-    found = project_named(name)
-    if found is not None:
-        return found
-    with STATE.lock:
-        id = _post(agent, None, name)
-        STATE.projects.add(id)
+        if sender not in STATE.agents:
+            raise ValueError(f"{sender} is not an agent of this workset")
+        id = _post(sender, None, text)
+        STATE.labels[id] = [label.removeprefix(":") for label in labels]
         return id
 
 
@@ -403,7 +402,9 @@ def thread(id):
         while cursor is not None:
             path.append((cursor, _name(cursor)))
             cursor = _message(cursor)["parent"]
-        return {"id": id, "name": _name(id), "path": path[::-1], "agents": _members_under(id)}
+        path = path[::-1]
+        return {"id": id, "name": _name(id), "path": path, "agents": _members_under(id),
+                "labels": list(STATE.labels.get(path[0][0], []))}
 
 
 def message(id):
@@ -416,22 +417,6 @@ def read(thread, last):
         if thread is not None and _message(thread) is None:
             raise ValueError(f"no message {thread}")
         return [_public(m) for m in STATE.messages if m["parent"] == thread][-last:] if last else []
-
-
-def project_named(name):
-    def headline(text):
-        return next((" ".join(line.split()) for line in text.splitlines() if line.strip()), "")
-
-    wanted = headline(name)
-    with STATE.lock:
-        return next(
-            (
-                m["id"]
-                for m in reversed(STATE.messages)
-                if m["parent"] is None and not m.get("deleted") and headline(_name(m["id"])) == wanted
-            ),
-            None,
-        )
 
 
 def post_user(parent, text):

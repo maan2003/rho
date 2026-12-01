@@ -19,7 +19,7 @@
 //!
 //! In `INS` the keys are typed into the screen: the frame takes only
 //! `escape` (to `NOR`), the [`os`] gestures, `ctrl-shift-;` (`Commands`),
-//! `ctrl-alt-m` (`write idea`), and, while the user writes in an editor,
+//! `ctrl-alt-m` (`new thread`), and, while the user writes in an editor,
 //! `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace` (close); those work
 //! in `NOR` too. A raw place's live input sends those last three to its
 //! guest, as rho-gui did. The rest goes to the screen, and a key it passes

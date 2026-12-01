@@ -13,14 +13,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use dioxus_native::prelude::*;
-use rho_chat::ThreadId;
 use rho_gui_frame::{Item, Items, ListWindow};
 use rho_gui_reading::Listed;
-use rho_notes::note::NoteId;
 
 use super::flashes::{self, Earlier};
-use super::{Reply, tangent_line};
-use crate::view::{Messages, Shown, Standing, text_rows};
+use super::tangent_line;
+use crate::view::{Messages, Shown, Standing};
 
 /// A row of the thread, as the frame's tokens say (`--row`).
 const ROW: f64 = 24.0;
@@ -32,9 +30,6 @@ const COLUMNS_AT_MOST: f64 = 26.0 * ROW;
 
 /// How many items a run of the window's holds.
 const RUN: usize = 64;
-
-/// Every private reply, by the message it is written under.
-pub(super) type Replies = Rc<HashMap<ThreadId, Vec<Reply>>>;
 
 /// Every message of a thread, kept as they change. They are kept oldest
 /// first, the window's numbering; the reader reads them top to bottom,
@@ -54,34 +49,17 @@ pub(super) struct Regions {
     /// the run it is in and those after it, and leaves the rest the same
     /// `Rc`, which the window passes over.
     runs: Vec<Rc<[Item]>>,
-    /// The replies they were made with, and the one being written, which
-    /// is the editor's.
-    replied: Option<(Replies, Option<NoteId>)>,
 }
 
 impl Regions {
-    /// Follows the messages `shown`, in reading order, with the private
-    /// replies under them but the one being `written`: those that came
-    /// or changed are made again. New replies make every message again.
-    pub(super) fn follow(&mut self, shown: &Messages, replies: &Replies, written: Option<NoteId>) {
-        let replied = Some((replies.clone(), written));
-        let same_replies = matches!(
-            (&self.replied, &replied),
-            (Some((was, was_written)), Some((now, now_written)))
-                if Rc::ptr_eq(was, now) && was_written == now_written
-        );
-        self.replied = replied;
+    /// Follows the messages `shown`, in reading order: those that came
+    /// or changed are made again.
+    pub(super) fn follow(&mut self, shown: &Messages) {
         let kept = self.shown.len();
         let len = shown.len();
         // The messages the same at the start and at the end.
-        let (start, end) = match same_replies {
-            true => {
-                let start = same_start(&self.shown, shown);
-                let end = same_end(&self.shown, shown).min(kept.min(len) - start);
-                (start, end)
-            }
-            false => (0, 0),
-        };
+        let start = same_start(&self.shown, shown);
+        let end = same_end(&self.shown, shown).min(kept.min(len) - start);
         if start == kept && start == len {
             self.shown = shown.clone();
             return;
@@ -90,15 +68,7 @@ impl Regions {
             self.index.remove(&message.key);
         }
         let now: Vec<&Rc<Shown>> = shown.iter().skip(start).take(len - start - end).collect();
-        let items: Vec<Item> = now
-            .iter()
-            .map(|message| {
-                let replies = super::replies_of(replies, message)
-                    .into_iter()
-                    .filter(|reply| written != Some(reply.note));
-                made(message, replies)
-            })
-            .collect();
+        let items: Vec<Item> = now.iter().map(|message| made(message)).collect();
         self.stamps.splice(
             start..kept - end,
             now.iter().map(|message| message_stamp(message)),
@@ -213,8 +183,8 @@ fn message_stamp(message: &Shown) -> u64 {
     stamp.finish()
 }
 
-/// `message`'s item, with the lines under it, `replies` among them.
-fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> Item {
+/// `message`'s item, with the lines under it.
+fn made(message: &Rc<Shown>) -> Item {
     let mut lines = Vec::new();
     let mut height = message_height(message);
     if let Some(flashes::Flash {
@@ -224,10 +194,6 @@ fn made(message: &Rc<Shown>, replies: impl Iterator<Item = Reply>) -> Item {
     {
         lines.push(earlier_line(earlier));
         height += 2.0 * ROW;
-    }
-    for reply in replies {
-        height += (2 + text_rows(&reply.body)) as f64 * ROW;
-        lines.push(format!("{}\n{}", reply.head(), reply.body));
     }
     if let Some(tangent) = &message.tangent {
         lines.push(tangent_line(tangent));
@@ -329,7 +295,7 @@ mod tests {
     use rho_agent_types::{Address, AgentId, AgentIdDomain, UnixMs};
 
     use super::*;
-    use crate::view::Tangent;
+    use crate::view::{Tangent, text_rows};
 
     fn message(key: &str, text: &str) -> Shown {
         Shown {
@@ -368,9 +334,9 @@ mod tests {
         )
     }
 
-    fn followed(shown: &[Rc<Shown>], replies: &Replies) -> Regions {
+    fn followed(shown: &[Rc<Shown>]) -> Regions {
         let mut regions = Regions::default();
-        regions.follow(&runs(&Messages::default(), shown), replies, None);
+        regions.follow(&runs(&Messages::default(), shown));
         regions
     }
 
@@ -386,21 +352,16 @@ mod tests {
     #[test]
     fn a_message_region_keeps_its_own_messages_stamp() {
         let (a, c) = (Rc::new(message("a", "one")), Rc::new(message("c", "three")));
-        let replies = Replies::default();
-        let mut regions = followed(&[a.clone(), c.clone()], &replies);
+        let mut regions = followed(&[a.clone(), c.clone()]);
         let b = Rc::new(message("b", "two"));
         let edited = Rc::new(Shown {
             version: 1,
             ..(*c).clone()
         });
-        regions.follow(
-            &runs(
-                &regions.shown.clone(),
-                &[a.clone(), b.clone(), edited.clone()],
-            ),
-            &replies,
-            None,
-        );
+        regions.follow(&runs(
+            &regions.shown.clone(),
+            &[a.clone(), b.clone(), edited.clone()],
+        ));
         let stamps: Vec<u64> = (0..regions.len()).map(|at| regions.stamp(at)).collect();
         let newest_first = [&edited, &b, &a].map(|message| message_stamp(message));
         assert_eq!(stamps, newest_first);
@@ -409,13 +370,12 @@ mod tests {
 
     /// Three messages, oldest first: the regions go newest first, a
     /// message each, and what is under a message, its fold line, a tangent
-    /// line or a private reply, is no region of its own: the focus steps
+    /// line, is no region of its own: the focus steps
     /// from message to message. A region's text is the message's words as
     /// written, not the name line above them.
     #[test]
     fn the_regions_are_the_messages_top_to_bottom() {
         let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
-        let note = NoteId(uuid::Uuid::from_u128(7));
         let mut middle = message("b", "two");
         middle.voice = Some("eng-pip".to_owned());
         middle.flash = Some(flashes::Flash {
@@ -430,21 +390,8 @@ mod tests {
             messages: 3,
             newest: UnixMs(0),
         });
-        let mut a = message("a", "one");
-        a.id = Some(ThreadId {
-            host: rho_agent_types::EndpointId([1; 32]),
-            message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(1)),
-        });
-        let replies: Replies = Rc::new(HashMap::from([(
-            a.id.unwrap(),
-            vec![Reply {
-                note,
-                when: "now".to_owned(),
-                body: "mine".to_owned(),
-            }],
-        )]));
-        let shown = [a, middle, message("c", "three")].map(Rc::new);
-        let regions = followed(&shown, &replies);
+        let shown = [message("a", "one"), middle, message("c", "three")].map(Rc::new);
+        let regions = followed(&shown);
         let key = |key: &str, item| (key.to_owned(), item);
         assert_eq!(read(&regions), [key("c", 2), key("b", 1), key("a", 0)]);
         let keys: Vec<_> = regions
@@ -458,10 +405,6 @@ mod tests {
         assert_eq!(regions.index("c"), Some(0));
         assert_eq!(regions.text(1), "two");
         assert_eq!(regions.text(2), "one");
-        // The reply under `a` is in its item's height, not a region.
-        let unreplied = followed(&shown, &Replies::default());
-        let height = |regions: &Regions| regions.items()[0][0].estimate;
-        assert_eq!(height(&regions) - height(&unreplied), 3.0 * ROW);
     }
 
     /// Regions kept as the thread changes read as regions made afresh:
@@ -470,7 +413,6 @@ mod tests {
     #[test]
     fn kept_regions_are_those_made_afresh() {
         let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
-        let replies: Replies = Rc::default();
         let flash = |key: &str, earlier: Option<usize>| {
             let mut flash = message(key, key);
             flash.flash = Some(flashes::Flash {
@@ -516,8 +458,8 @@ mod tests {
         ];
         let mut kept = Regions::default();
         for (step, shown) in steps.iter().enumerate() {
-            kept.follow(&runs(&kept.shown.clone(), shown), &replies, None);
-            let fresh = followed(shown, &replies);
+            kept.follow(&runs(&kept.shown.clone(), shown));
+            let fresh = followed(shown);
             assert_eq!(read(&kept), read(&fresh), "step {step}");
             assert_eq!(kept.items(), fresh.items(), "step {step}");
             let texts = |regions: &Regions| -> Vec<String> {
@@ -537,13 +479,11 @@ mod tests {
 
     /// A message's item is stamped with what its row draws: the same
     /// message made again keeps its stamp, and its words, its name line,
-    /// how it stands, its fold line and a reply under it each move it.
+    /// how it stands and its fold line each move it.
     #[test]
     fn a_messages_item_is_stamped_with_what_its_row_draws() {
         let agent = AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
-        let stamp = |message: Shown, replies: Vec<Reply>| {
-            made(&Rc::new(message), replies.into_iter()).stamp
-        };
+        let stamp = |message: Shown| made(&Rc::new(message)).stamp;
         let base = || {
             let mut flash = message("a", "one");
             flash.flash = Some(flashes::Flash {
@@ -555,13 +495,8 @@ mod tests {
             });
             flash
         };
-        let reply = Reply {
-            note: NoteId(uuid::Uuid::from_u128(7)),
-            when: "now".to_owned(),
-            body: "mine".to_owned(),
-        };
-        let was = stamp(base(), Vec::new());
-        assert_eq!(stamp(base(), Vec::new()), was, "made again");
+        let was = stamp(base());
+        assert_eq!(stamp(base()), was, "made again");
         let changed = [
             Shown {
                 text: "one, edited".to_owned(),
@@ -587,9 +522,8 @@ mod tests {
             },
         ];
         for message in changed {
-            assert_ne!(stamp(message.clone(), Vec::new()), was, "{message:?}");
+            assert_ne!(stamp(message.clone()), was, "{message:?}");
         }
-        assert_ne!(stamp(base(), vec![reply]), was, "a reply under it");
     }
 
     /// A message taller than its columns can be is estimated as tall as
@@ -610,7 +544,7 @@ mod tests {
             tangent,
         ]
         .map(Rc::new);
-        let regions = followed(&shown, &Rc::default());
+        let regions = followed(&shown);
         // Oldest first. Each has the row under it.
         let rows: Vec<f64> = regions
             .items()

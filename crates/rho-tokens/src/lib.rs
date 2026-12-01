@@ -1,0 +1,113 @@
+//! The words of a `Draft` that act: `:labels` and the value directives
+//! (`product/chat.md`, `concept Label`).
+//!
+//! The user writes `:rho fix the flaky clock test`, or `:roboman :rho
+//! look at the queue`, or `:repo git@github.com:org/tide.git :model
+//! fable-high audit retries`, in plain prose. This crate reads such words
+//! the same way for every screen that writes an opening: which tokens act
+//! ([`scan`]), which of them a host knows and so show `design.marked`
+//! rather than `design.attention` ([`classify`]), what `:` completes to
+//! ([`completion`]), what a send says ([`opening`]) and which host it goes
+//! to ([`resolve_host`]). It knows nothing of the window, so its rules are
+//! tested here, without one; the window says what the hosts offer in a
+//! [`Catalog`].
+//!
+//! What highlights is what acts. A token acts only in typed plain prose:
+//! never in a `>` quote line, a code span or fenced block, or anything
+//! pasted. The sent words stay as they were typed; these functions only
+//! read them.
+
+mod catalog;
+mod opening;
+mod scan;
+
+use std::ops::Range;
+
+pub use catalog::{Catalog, Class, Completion, Host, classify, completion};
+pub use opening::{
+    LabelRef, Opening, Resolved, Unresolved, Why, carried_labels, opening, resolve_host,
+};
+pub use scan::scan;
+
+/// A `:token` that acts, where it is in the words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    /// From the `:` to the end of its name, or of its value for a
+    /// directive that has one.
+    pub range: Range<usize>,
+    pub kind: TokenKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    /// `:rho`, or `:rho@lab` for the `rho` of the host this window calls
+    /// `lab`. The name has a label's letters, but no host may have it.
+    Label { name: String, host: Option<String> },
+    /// `:repo`, `:dir`, `:model` or `:host`, and the word after it on its
+    /// line, with where that is; `None` while it has none (incomplete).
+    Directive {
+        which: Directive,
+        value: Option<(Range<usize>, String)>,
+    },
+}
+
+/// The four value directives ([`rho_agent_types::DIRECTIVES`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Directive {
+    /// A repository to clone, its address or its path on the host.
+    Repo,
+    /// A directory on the host.
+    Dir,
+    /// The runtime a fresh agent starts on.
+    Model,
+    /// Which attached host the start goes to: the window's alone.
+    Host,
+}
+
+impl Directive {
+    pub const ALL: [Self; 4] = [Self::Repo, Self::Dir, Self::Model, Self::Host];
+
+    /// What follows the `:`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Repo => "repo",
+            Self::Dir => "dir",
+            Self::Model => "model",
+            Self::Host => "host",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|which| which.name() == name)
+    }
+}
+
+impl Token {
+    /// The token as the user wrote it, one space before a value: `:rhoo`,
+    /// `:rho@lab`, `:model fable-hgh`.
+    pub fn words(&self) -> String {
+        match &self.kind {
+            TokenKind::Label { name, host: None } => format!(":{name}"),
+            TokenKind::Label {
+                name,
+                host: Some(host),
+            } => format!(":{name}@{host}"),
+            TokenKind::Directive { which, value: None } => format!(":{}", which.name()),
+            TokenKind::Directive {
+                which,
+                value: Some((_, value)),
+            } => format!(":{} {value}", which.name()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_directives_are_the_reserved_names() {
+        let names: Vec<_> = Directive::ALL.iter().map(|which| which.name()).collect();
+        assert_eq!(names, rho_agent_types::DIRECTIVES);
+    }
+}

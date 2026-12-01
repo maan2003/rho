@@ -1,14 +1,15 @@
-//! Chat in rho-gui: the threads on every attached host, one thread
-//! top to bottom with its draft at the bottom, and replies sent through
-//! the outbox (`product/chat.md`).
+//! Chat in rho-gui: the threads on every attached host, those this device
+//! is writing that no host has yet, and the user's `🔒` local ones, each
+//! read on one screen top to bottom under its draft (`product/chat.md`,
+//! `product/notes.md`).
 //!
-//! The system owns four kinds of place: `threads:`, the list of every
-//! thread, newest first; `thread:<endpoint>/<message>`, one thread;
-//! `chat:idea`, the idea being written (`idea`); and
-//! `pending-idea:<id>`, an idea sent that has no thread yet (`pending`).
-//! It makes the one [`Mailbox`] and publishes it at the root as a
-//! `Signal<Mailbox>`, for the systems that read the mail (the desk's
-//! cards, the agents' asks).
+//! The system owns `threads:`, the list of every thread, newest first;
+//! one thread at `thread:<endpoint>/<message>`, `unsent:<id>` or
+//! `note:<id>` ([`key::ThreadKey`]); and `labeled:<endpoint>/<name>`, a
+//! host's label, which has no screen: choosing it narrows `Places` to the
+//! threads it tags ([`labels`]). It makes the one [`Mailbox`] and
+//! publishes it at the root as a `Signal<Mailbox>`, for the systems that
+//! read the mail (the desk's cards, the agents' asks).
 //!
 //! The mail copy on disk can be hundreds of megabytes; folding it takes
 //! seconds. So the mailbox opens with what hosts need to attach
@@ -17,10 +18,11 @@
 //! host's catch-up that arrived meanwhile, and the screens say `reading
 //! the mail…` until they are in.
 
-mod idea;
+mod key;
+mod labels;
 mod list;
-mod pending;
-mod projects;
+mod local;
+mod start;
 mod thread;
 mod view;
 
@@ -35,22 +37,24 @@ use dioxus_native::prelude::dioxus_vdom::ReactiveContext;
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use rho_agent_hosts::{HostId, HostStream, Link};
-use rho_agent_types::{
-    ChatSeq, EndpointId, MessageId, ProjectConfig, ProjectMode, Revision, ThreadWork,
-};
+use rho_agent_types::{ChatSeq, EndpointId, LabelName, MessageId, Revision, ThreadWork};
 use rho_chat::cards::ModelCause;
+use rho_chat::draft::{Draft, Unsent};
 use rho_chat::fold::HostChat;
-use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, idea_title};
-use rho_chat::names::ProjectNames;
+use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent};
 use rho_chat::stream::MailEvent;
-use rho_chat::{PendingIdeaId, ThreadId};
+use rho_chat::{ThreadId, UnsentId, cards};
 use rho_dealer::{Addressed as _, Claim, Marks, Snapshot};
 use rho_gui_frame::{
-    Address, Command, Finds, Found, FoundText, FoundThread, Frame, Project, ScreenProps,
-    SearchPoint, Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget,
-    WRITE_IDEA,
+    Address, Command, Finds, Found, FoundText, FoundThread, Frame, Label, ScreenProps, SearchPoint,
+    Spelling, System, TextIndex, TextKind, TextPresenter, TextSearch, TextTarget,
 };
+use rho_places::Zone;
 
+use crate::key::ThreadKey;
+use crate::labels::LabelKey;
+
+/// The list of every thread.
 /// The list of every thread.
 pub const THREADS: &str = "threads";
 
@@ -102,8 +106,6 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
     frame.publish(rho_gui_frame::ModelStuck(Memo::new(move || {
         mailbox.read().stuck()
     })));
-    let wanted = idea::Wanted(Signal::new(None));
-    frame.publish(wanted);
     frame.publish(thread::Lefts::default());
     let rows = Rc::new(RefCell::new(Rows::default()));
     let pumped = rows.clone();
@@ -121,23 +123,23 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
     spawn(tell(frame, mailbox));
     Rc::new(Chat {
         mailbox,
-        wanted,
         frame,
         rows,
+        locals: local::Locals::default(),
     })
 }
 
 struct Chat {
     mailbox: Signal<Mailbox>,
-    wanted: idea::Wanted,
     frame: Frame,
     /// The rows `Places` listed last.
     rows: Rc<RefCell<Rows>>,
+    locals: local::Locals,
 }
 
 /// Says what came of what the user sent, whichever system sent it: an
-/// idea that is a thread now takes the place of the idea among the
-/// places.
+/// unsent thread a host took is that host's thread now, and takes its
+/// place among the places.
 async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
     let (watch, mut moved) = ReactiveContext::new();
     loop {
@@ -145,26 +147,27 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
             let said = mailbox.write().take_said();
             for said in said {
                 match said {
-                    Said::IdeaPosted {
-                        idea,
+                    Said::Started {
+                        unsent,
                         thread,
-                        project,
+                        registered,
                         text,
                     } => {
-                        frame.replace(&idea.address(), thread.address());
-                        let idea = idea_title(&text);
-                        let project = mailbox.peek().project_address(project);
-                        frame.echo(match project {
-                            Some(project) => format!("sent to {project}: {idea}"),
-                            None => format!("sent: {idea}"),
+                        frame.replace(&unsent.address(), thread.address());
+                        frame.echo(match registered {
+                            Some(label) => format!(
+                                "started · :{}",
+                                mailbox.peek().label_shown(thread.host, &label)
+                            ),
+                            None => format!("started: {}", view::first_line(&text)),
                         });
                     }
-                    Said::Refused { idea, reason } => {
-                        let what = if idea { "idea" } else { "reply" };
-                        frame.echo(format!(
-                            "{what} not sent: {}",
-                            rho_agent_types::one_line(&reason)
-                        ));
+                    Said::Refused { what, reason } => {
+                        let what = match what {
+                            Sent::Unsent(_) => "not started",
+                            Sent::Reply(_) => "reply not sent",
+                        };
+                        frame.echo(format!("{what}: {}", rho_agent_types::one_line(&reason)));
                     }
                 }
             }
@@ -185,19 +188,32 @@ pub static OPEN_THREADS: Spelling = Spelling {
 /// together.
 pub static SPELLINGS: &[&Spelling] = &[
     &OPEN_THREADS,
-    &thread::REPLY_PRIVATELY,
-    &pending::WRITE_IDEA_AGAIN,
+    &start::NEW_LOCAL_THREAD,
+    &labels::LIST_LABELS,
+    &labels::RENAME_LABEL,
+    &labels::REMOVE_LABEL,
+    &labels::TAG_THREAD,
+    &labels::UNTAG_THREAD,
     &thread::commands::QUOTE_MESSAGE,
     &thread::commands::WRITE_REPLY_AGAIN,
     &thread::commands::SEND_MESSAGE,
     &thread::commands::FORK_THREAD,
-    &projects::NEW_PROJECT,
-    &projects::RENAME_PROJECT,
-    &projects::RETIRE_PROJECT,
-    &projects::SET_PROJECT_MODE,
-    &projects::SET_PROJECT_PLACE,
-    &projects::SET_PROJECT_RUNTIME,
 ];
+
+/// What an unsent thread is called: its first written line, else what it
+/// is.
+fn unsent_title(unsent: &Unsent) -> String {
+    let written = unsent
+        .draft
+        .text
+        .strip_prefix(unsent.carried.as_str())
+        .unwrap_or(&unsent.draft.text);
+    match view::first_line(written) {
+        line if !line.is_empty() => line,
+        _ if unsent.under.is_some() => "new tangent".to_owned(),
+        _ => "new thread".to_owned(),
+    }
+}
 
 impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
@@ -205,22 +221,21 @@ impl System for Chat {
             THREADS,
             ModelCause::KIND,
             ThreadId::KIND,
-            idea::KIND,
-            PendingIdeaId::KIND,
+            UnsentId::KIND,
+            Address::NOTE,
+            LabelKey::KIND,
         ]
     }
 
+    /// A label has no screen; nor has an unsent thread once it is gone.
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
         if address.kind() == THREADS || ModelCause::from_address(address).is_some() {
             return Some(list::Threads);
         }
-        if *address == idea::address() {
-            return Some(idea::Idea);
-        }
-        if PendingIdeaId::from_address(address).is_some() {
-            return Some(pending::Pending);
-        }
-        ThreadId::from_address(address)?;
+        match ThreadKey::from_address(address)? {
+            ThreadKey::Unsent(id) => self.mailbox.peek().unsent(id)?,
+            _ => return Some(thread::Thread),
+        };
         Some(thread::Thread)
     }
 
@@ -228,9 +243,8 @@ impl System for Chat {
         include_str!("chat.css")
     }
 
-    /// Reading the mail subscribes: a list that names a message, such as
-    /// `Notes` naming what a private reply is about, names it again once
-    /// the mail is read in.
+    /// Reading the mail subscribes: a list that names a thread names it
+    /// again once the mail is read in.
     fn title(&self, address: &Address) -> Option<String> {
         if address.kind() == THREADS {
             return Some("threads".to_owned());
@@ -238,20 +252,28 @@ impl System for Chat {
         if let Some(cause) = ModelCause::from_address(address) {
             return Some(cause.title());
         }
-        if *address == idea::address() {
-            return Some("idea".to_owned());
+        if let Some(label) = LabelKey::from_address(address) {
+            return Some(format!(
+                ":{}",
+                self.mailbox.read().label_shown(label.host, &label.name)
+            ));
         }
-        if let Some(id) = PendingIdeaId::from_address(address) {
-            return pending::title(&self.mailbox.read(), id);
+        match ThreadKey::from_address(address)? {
+            ThreadKey::Remote(id) => self.mailbox.read().chat(id.host)?.name(id.message),
+            ThreadKey::Unsent(id) => Some(unsent_title(self.mailbox.read().unsent(id)?)),
+            ThreadKey::Local(id) => {
+                let attention = self.frame.attention();
+                let thread = rho_local::thread(&attention.read().marks, id);
+                Some(local::title(thread.as_ref()))
+            }
         }
-        let id = ThreadId::from_address(address)?;
-        self.mailbox.read().chat(id.host)?.name(id.message)
     }
 
-    /// A thread's draft, as the mailbox keeps it for the editor.
+    /// A thread's draft, as the mailbox keeps it for the editor: a host
+    /// thread's, an unsent one's or a `🔒` one's.
     fn draft(&self, address: &Address) -> Option<String> {
-        let id = ThreadId::from_address(address)?;
-        Some(self.mailbox.peek().draft(id).to_owned())
+        let key = ThreadKey::from_address(address)?;
+        Some(thread::draft_of(&self.mailbox.peek(), key).text)
     }
 
     fn streams(
@@ -278,83 +300,64 @@ impl System for Chat {
         }
     }
 
-    /// A message is read in its thread: under its parent, or its own
-    /// when it opens a thread of a project.
-    fn shown_in(&self, address: &Address) -> Option<Address> {
-        let id = ThreadId::from_address(address)?;
-        let mailbox = self.mailbox.read();
-        let chat = mailbox.chat(id.host)?;
-        let parent = chat.message(id.message)?.parent?;
-        let message = match chat.is_project(parent) {
-            true => id.message,
-            false => parent,
-        };
-        Some(
-            ThreadId {
-                host: id.host,
-                message,
-            }
-            .address(),
-        )
+    /// A host's thread carries its root's labels; a label carries itself.
+    fn labels(&self, address: &Address) -> Vec<Label> {
+        labels::labels_of(&self.mailbox.peek(), address)
     }
 
-    /// A thread is in the project at its root, by the name the window
-    /// calls it; a project's own thread is in itself.
-    fn project(&self, address: &Address) -> Option<Project> {
-        let mailbox = self.mailbox.peek();
-        let Some(id) = PendingIdeaId::from_address(address) else {
-            return view::project(&mailbox, address);
-        };
-        let (project, _) = mailbox.pending_idea(id)?;
-        let project = idea::project_at(&mailbox, project)?;
-        Some(Project {
-            address: project.thread.address(),
-            name: project.name,
-        })
-    }
-
-    /// A thread lives on the host whose log holds it; an idea not yet a
-    /// thread, on its project's.
+    /// A thread lives on the host whose log holds it; an unsent one on
+    /// none yet, and a `🔒` one on none ever.
     fn host(&self, address: &Address) -> Option<HostId> {
         let mailbox = self.mailbox.peek();
-        let endpoint = match PendingIdeaId::from_address(address) {
-            Some(id) => mailbox.pending_idea(id)?.0.host,
-            None => ThreadId::from_address(address)?.host,
-        };
-        mailbox.host_of(endpoint)
+        mailbox.host_of(ThreadId::from_address(address)?.host)
     }
 
-    fn commands(&self, frame: Frame) -> Vec<Command> {
-        let (mailbox, wanted) = (self.mailbox, self.wanted);
-        let mut commands = vec![
-            Command::new(&OPEN_THREADS, |frame, _, _| frame.open(threads())),
-            Command::new(&WRITE_IDEA, move |frame, _, _| {
-                idea::write(frame, mailbox, wanted)
-            })
-            .keys("ctrl-alt-m"),
-        ];
-        commands.extend(projects::commands(self.mailbox, frame));
+    fn commands(&self, _frame: Frame) -> Vec<Command> {
+        let mut commands = vec![Command::new(&OPEN_THREADS, |frame, _, _| {
+            frame.open(threads())
+        })];
+        commands.extend(start::commands(self.mailbox));
+        commands.extend(labels::commands(self.mailbox));
         commands
     }
 
     fn find(&self) -> Finds {
-        find(&self.mailbox.peek(), &mut self.rows.borrow_mut())
+        let attention = self.frame.attention();
+        let marks = &attention.peek().marks;
+        find(
+            &self.mailbox.peek(),
+            marks,
+            &self.locals,
+            &mut self.rows.borrow_mut(),
+        )
     }
 
-    /// The words of every host's messages, and the draft of the thread in
-    /// view.
+    /// The words of every host's messages, every unsent thread's, the
+    /// draft of the thread in view, and with `local:` every `🔒` entry.
     fn text_sources(&self, search: &mut TextSearch, current: Option<&Address>) {
+        let attention = self.frame.attention();
+        self.locals.text_sources(&attention.peek().marks, search);
         if !search.includes(TextKind::Chat) {
             return;
         }
         let mailbox = self.mailbox.peek();
+        let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+        let mut unsent = TextIndex::default();
+        for (id, held) in mailbox.unsents() {
+            unsent.update(id, held.draft.text.clone(), held.at.0);
+        }
+        search.add(unsent, |id: UnsentId| TextTarget::Draft(id.address()));
         if let Some(current) = current
-            && let Some(thread) = ThreadId::from_address(current)
+            && let Some(key) = ThreadKey::from_address(current)
         {
-            let mut draft = TextIndex::default();
-            let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
-            draft.update((), mailbox.draft(thread).to_owned(), now);
-            search.add_draft(&draft, &(), current.clone());
+            let draft = match key {
+                ThreadKey::Remote(thread) => mailbox.draft(thread),
+                ThreadKey::Local(thread) => mailbox.local_draft(thread),
+                ThreadKey::Unsent(_) => &Draft::default(),
+            };
+            let mut index = TextIndex::default();
+            index.update((), draft.text.clone(), now);
+            search.add_draft(&index, &(), current.clone());
         }
         for (host, _) in mailbox.hosts() {
             if let Some(chat) = mailbox.chat(host) {
@@ -367,22 +370,19 @@ impl System for Chat {
     }
 
     /// A message's words are found in the thread it is read in, named
-    /// with the thread's subject and its project's address; a draft's in
-    /// its thread.
+    /// with the thread's subject and its labels; a draft's in its thread,
+    /// and an entry's in its `🔒` thread.
     fn text_presenter(&self) -> Option<TextPresenter<'_>> {
         let mailbox = self.mailbox.peek();
-        let names = ProjectNames::new(
-            mailbox
-                .hosts()
-                .iter()
-                .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
-        );
+        let names = mailbox.label_names();
         let aliases: HashMap<EndpointId, String> = mailbox.hosts().into_iter().collect();
         let mut threads: HashMap<ThreadId, (Address, String)> = HashMap::new();
+        let mut local = self.locals.presenter();
+        let frame = self.frame;
         Some(Box::new(move |hit| {
             let (host, message) = match &hit.target {
                 TextTarget::Draft(address) => {
-                    ThreadId::from_address(address)?;
+                    ThreadKey::from_address(address)?;
                     return Some(FoundText {
                         address: address.clone(),
                         title: "Draft".into(),
@@ -391,29 +391,32 @@ impl System for Chat {
                     });
                 }
                 &TextTarget::Message { host, message } => (host, message),
-                TextTarget::Note(_) => return None,
+                TextTarget::Local(_) => {
+                    let attention = frame.attention();
+                    return local(hit, &attention.peek().marks);
+                }
             };
             let chat = mailbox.chat(host)?;
-            if !hit.is_from(chat.text(), &message) {
-                return None;
-            }
-            let thread = chat.subthread_of(message);
-            // A project root is no place to read.
-            if chat.is_project(thread) {
+            if !hit.is_from(chat.text(), &message) || chat.agent_only(chat.thread_of(message)) {
                 return None;
             }
             let thread = ThreadId {
                 host,
-                message: thread,
+                message: chat.subthread_of(message),
             };
             let (owner, title) = match threads.entry(thread) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let subject = chat.name(chat.thread_of(thread.message))?;
-                    let project = context(&names, chat, &aliases[&host], thread.message);
-                    let title = match project.is_empty() {
-                        true => format!("Message · {subject}"),
-                        false => format!("Message · {subject} · {project}"),
+                    let host = cards::Host {
+                        endpoint: host,
+                        chat,
+                        name: &aliases[&host],
+                        names: &names,
+                    };
+                    let title = match context(&host, thread.message) {
+                        Some(labels) => format!("Message · {subject} · {labels}"),
+                        None => format!("Message · {subject}"),
                     };
                     entry.insert((thread.address(), title))
                 }
@@ -431,20 +434,23 @@ impl System for Chat {
     }
 
     fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
-        self.mailbox.read().claims(marks)
+        let mut claims = self.mailbox.read().claims(marks);
+        claims.extend(self.locals.claims(marks));
+        claims
     }
 }
 
-/// Every thread and project `Places` lists, as rho-gui listed them: a
-/// thread with its status words and where it is, a project with where
-/// and how its agents work. `tide@lab` finds what shows as `tide`. While
-/// every row is made anew, each call makes the rows it can in [`PIECE`]
-/// and says more are to come ([`Finds::Part`]).
-fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
+/// Every thread and label `Places` lists: a host's thread with its status
+/// words and its labels, an unsent thread as it is being written, a `🔒`
+/// thread with its newest words, and a label with what it binds.
+/// `:tide@lab` finds what shows as `:tide`. While every host's row is made
+/// anew, each call makes the rows it can in [`PIECE`] and says more are
+/// to come ([`Finds::Part`]).
+fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Rows) -> Finds {
     let hosts = mailbox.hosts();
     let mut gone: Vec<Address> = Vec::new();
-    if let Some(projects) = rows.anew_wanted(mailbox, &hosts) {
-        rows.projects = Some(projects);
+    if let Some(labels) = rows.anew_wanted(mailbox) {
+        rows.labels = Some(labels);
         let held: HashSet<EndpointId> = hosts.iter().map(|(host, _)| *host).collect();
         rows.hosts.retain(|host, kept| {
             let stays = held.contains(host);
@@ -465,52 +471,64 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
             }
         }
     }
-    let names = ProjectNames::new(
-        hosts
-            .iter()
-            .filter_map(|(endpoint, _)| mailbox.chat(*endpoint)),
-    );
-    // An idea the outbox holds, under the project it goes to.
+    let names = mailbox.label_names();
+    // The unsent threads and the labels, every time.
     let mut listed: Vec<Rc<Found>> = mailbox
-        .pending_ideas()
-        .map(|(id, project, outgoing)| Found {
+        .unsents()
+        .map(|(id, unsent)| Found {
             address: id.address(),
-            title: idea_title(&rho_agent_types::content_text(&outgoing.content)),
-            description: mailbox.project_address(project).unwrap_or_default(),
+            title: unsent_title(unsent),
+            description: unsent.carried.trim().to_owned(),
             thread: Some(FoundThread {
-                status: Some(pending::status(&outgoing.state).to_owned()),
+                status: Some("unsent".to_owned()),
                 work: None,
+                zone: Zone::Remote,
+                unsent: true,
             }),
-            recency: outgoing.at.0,
+            recency: unsent.at.0,
             also: Vec::new(),
         })
+        .chain(labels::rows(mailbox))
         .map(Rc::new)
         .collect();
-    let ideas: HashSet<Address> = listed.iter().map(|idea| idea.address.clone()).collect();
-    gone.extend(rows.ideas.difference(&ideas).cloned());
-    rows.ideas = ideas;
+    let every: HashSet<Address> = listed.iter().map(|found| found.address.clone()).collect();
+    gone.extend(rows.every_time.difference(&every).cloned());
+    rows.every_time = every;
+    locals.find(marks, &mut listed, &mut gone);
     let until = Instant::now() + PIECE;
     let mut more = false;
-    for (host, alias) in &hosts {
-        let Some(chat) = mailbox.chat(*host) else {
+    for (endpoint, alias) in &hosts {
+        let Some(chat) = mailbox.chat(*endpoint) else {
             continue;
         };
-        let kept = rows.hosts.entry(*host).or_insert_with(|| {
+        let host = cards::Host {
+            endpoint: *endpoint,
+            chat,
+            name: alias,
+            names: &names,
+        };
+        let kept = rows.hosts.entry(*endpoint).or_insert_with(|| {
             let mut new = HostRows::default();
             new.anew(chat);
             new
         });
-        more |= kept.make(&names, chat, *host, alias, until, &mut listed, &mut gone);
+        more |= kept.make(&host, until, &mut listed, &mut gone);
     }
     if more {
         let new = rows.hosts.values().map(HostRows::new).sum();
         return Finds::Part { listed, gone, new };
     }
-    for (host, alias) in &hosts {
-        if let Some(chat) = mailbox.chat(*host)
-            && let Some(kept) = rows.hosts.get_mut(host)
+    for (endpoint, alias) in &hosts {
+        if let Some(chat) = mailbox.chat(*endpoint)
+            && let Some(kept) = rows.hosts.get_mut(endpoint)
         {
-            kept.moved(&names, chat, *host, alias, &mut listed, &mut gone);
+            let host = cards::Host {
+                endpoint: *endpoint,
+                chat,
+                name: alias,
+                names: &names,
+            };
+            kept.moved(&host, &mut listed, &mut gone);
         }
     }
     Finds::Moved { listed, gone }
@@ -524,102 +542,94 @@ fn find(mailbox: &Mailbox, rows: &mut Rows) -> Finds {
 /// not counted.
 const PIECE: Duration = Duration::from_micros(100);
 
-/// The row of `thread` on the host `alias` names, if `Places` lists it.
-fn row(names: &ProjectNames, chat: &HostChat, alias: &str, thread: ThreadId) -> Option<Found> {
-    let id = thread.message;
-    let mail = chat.message(id)?;
-    if mail.revision == Revision::Deleted || chat.agent_only(id) {
+/// The row of `thread` on `host`, if `Places` lists it: a root the user
+/// reads, with its status words and its labels, or its host's name when
+/// it has none.
+fn row(host: &cards::Host<'_>, thread: MessageId) -> Option<Found> {
+    let chat = host.chat;
+    let mail = chat.message(thread)?;
+    if mail.revision == Revision::Deleted || !chat.is_thread(thread) || chat.agent_only(thread) {
         return None;
     }
-    let subject = chat.name(id)?;
-    let project = context(names, chat, alias, id);
-    let qualified = chat
-        .project(chat.root_of(id))
-        .map(|held| rho_chat::names::qualified(&held.name, alias))
-        .filter(|qualified| *qualified != project);
-    let address = thread.address();
-    Some(if chat.is_project(id) {
-        // A project row says where and how its agents work.
-        Found {
-            address,
-            title: project,
-            description: chat
-                .project(id)
-                .map(|held| project_details(&held.config))
-                .unwrap_or_default(),
-            thread: None,
-            recency: 0,
-            also: qualified.into_iter().collect(),
+    let (words, latest) = chat.thread_activity(thread);
+    let labels = context(host, thread);
+    // `:tide@lab` finds a thread whose label shows as `:tide`.
+    let also = chat
+        .labels_of(thread)
+        .iter()
+        .map(|label| format!(":{}", rho_chat::names::qualified(label.as_str(), host.name)))
+        .filter(|qualified| {
+            labels
+                .as_deref()
+                .is_none_or(|labels| !labels.split(' ').any(|shown| shown == qualified))
+        })
+        .collect();
+    Some(Found {
+        address: ThreadId {
+            host: host.endpoint,
+            message: thread,
         }
-    } else {
-        let (words, latest) = chat.thread_activity(id);
-        Found {
-            address,
-            title: subject,
-            description: project,
-            thread: Some(FoundThread {
-                status: words,
-                work: chat.work(id),
-            }),
-            recency: latest.map_or(0, |at| at.0),
-            also: qualified.into_iter().collect(),
-        }
+        .address(),
+        title: chat.name(thread)?,
+        description: labels.unwrap_or_else(|| host.name.to_owned()),
+        thread: Some(FoundThread {
+            status: words,
+            work: chat.work(thread),
+            zone: Zone::Remote,
+            unsent: false,
+        }),
+        recency: latest.map_or(0, |at| at.0),
+        also,
     })
 }
 
-/// Every held host's projects by name, under the host's alias: what a
-/// thread's row says of where it is.
-type HeldProjects = Vec<(EndpointId, String, Vec<(MessageId, String)>)>;
-
-fn held_projects(mailbox: &Mailbox, hosts: &[(EndpointId, String)]) -> HeldProjects {
-    hosts
-        .iter()
-        .map(|(host, alias)| {
-            let projects = mailbox.chat(*host).map_or_else(Vec::new, |chat| {
-                chat.projects()
-                    .map(|project| (project.id.0, project.name))
-                    .collect()
-            });
-            (*host, alias.clone(), projects)
-        })
-        .collect()
+/// The labels of the thread `message` is in, `:tide :flaky`, if it has
+/// any.
+fn context(host: &cards::Host<'_>, message: MessageId) -> Option<String> {
+    let labels = cards::labels(host, host.chat.thread_of(message));
+    (!labels.is_empty()).then(|| {
+        labels
+            .iter()
+            .map(|label| format!(":{label}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
+
+/// Every label as the window shows it: what every row's labels are said
+/// in.
+type ShownLabels = Vec<(EndpointId, LabelName, String)>;
 
 /// Every thread's row as `Places` last took it. Making a row walks the
 /// thread's messages for its status, thousands in a long one, for every
 /// thread on every `space f`; so a listing makes again only the rows of
 /// threads something moved under since ([`HostChat::touched_since`]: a
-/// message, a name, a move, a project's config) and of those whose work moved,
-/// which the host says whole ([`HostChat::works`]). Every row is made again
-/// when the projects rows are named under move, or a host's log is read again
-/// from the start; tens of thousands of rows take tens of milliseconds, so they
-/// are made a piece at a time.
+/// message, a name, a move, a label) and of those whose work moved, which
+/// the host says whole ([`HostChat::works`]). Every row is made again when
+/// the labels are shown otherwise, or a host's log is read again from the
+/// start; tens of thousands of rows take tens of milliseconds, so they are
+/// made a piece at a time.
 #[derive(Default)]
 pub(crate) struct Rows {
-    /// The projects the rows were named under; none before the first
-    /// listing.
-    projects: Option<HeldProjects>,
+    /// The labels the rows were said with; none before the first listing.
+    labels: Option<ShownLabels>,
     hosts: HashMap<EndpointId, HostRows>,
-    /// The ideas the outbox held, which are listed every time.
-    ideas: HashSet<Address>,
+    /// The unsent threads and labels, which are listed every time.
+    every_time: HashSet<Address>,
 }
 
 impl Rows {
-    /// The projects every row is to be made anew under, when the rows were
-    /// named under others or a host's log was read again from the start.
-    fn anew_wanted(
-        &self,
-        mailbox: &Mailbox,
-        hosts: &[(EndpointId, String)],
-    ) -> Option<HeldProjects> {
-        let reread = hosts.iter().any(|(host, _)| {
+    /// The labels every row is to be made anew with, when the rows were
+    /// said with others or a host's log was read again from the start.
+    fn anew_wanted(&self, mailbox: &Mailbox) -> Option<ShownLabels> {
+        let reread = mailbox.hosts().iter().any(|(host, _)| {
             mailbox
                 .chat(*host)
                 .zip(self.hosts.get(host))
                 .is_some_and(|(chat, kept)| chat.head < kept.head)
         });
-        let projects = held_projects(mailbox, hosts);
-        (reread || self.projects.as_ref() != Some(&projects)).then_some(projects)
+        let labels = mailbox.labels();
+        (reread || self.labels.as_ref() != Some(&labels)).then_some(labels)
     }
 }
 
@@ -648,14 +658,7 @@ impl HostRows {
     /// Begins making every thread's row anew, as of the newest record:
     /// what moves meanwhile is made again after ([`Self::moved`]).
     fn anew(&mut self, chat: &HostChat) {
-        // A root has no parent, so no id comes twice.
-        let mut todo: Vec<MessageId> = chat
-            .roots()
-            .iter()
-            .flat_map(|&root| {
-                std::iter::once(root).chain(chat.children(Some(root)).iter().copied())
-            })
-            .collect();
+        let mut todo: Vec<MessageId> = chat.roots().to_vec();
         // Made from the end: the first roots first.
         todo.reverse();
         let mut was = std::mem::take(&mut self.listed);
@@ -685,13 +688,9 @@ impl HostRows {
     /// Makes rows left to make anew until `until`, at least one, and says
     /// whether some are still left; once none are, the threads not listed
     /// again go.
-    #[allow(clippy::too_many_arguments)]
     fn make(
         &mut self,
-        names: &ProjectNames,
-        chat: &HostChat,
-        host: EndpointId,
-        alias: &str,
+        host: &cards::Host<'_>,
         until: Instant,
         listed: &mut Vec<Rc<Found>>,
         gone: &mut Vec<Address>,
@@ -700,8 +699,7 @@ impl HostRows {
             return false;
         };
         while let Some(id) = anew.todo.pop() {
-            let thread = ThreadId { host, message: id };
-            if let Some(found) = row(names, chat, alias, thread) {
+            if let Some(found) = row(host, id) {
                 anew.was.remove(&id);
                 self.listed.insert(id);
                 listed.push(Rc::new(found));
@@ -714,11 +712,14 @@ impl HostRows {
             return true;
         }
         let anew = self.anew.take().expect("being made anew");
-        gone.extend(
-            anew.was
-                .into_iter()
-                .map(|message| ThreadId { host, message }.address()),
-        );
+        let endpoint = host.endpoint;
+        gone.extend(anew.was.into_iter().map(|message| {
+            ThreadId {
+                host: endpoint,
+                message,
+            }
+            .address()
+        }));
         false
     }
 
@@ -726,14 +727,15 @@ impl HostRows {
     /// no longer listed.
     fn moved(
         &mut self,
-        names: &ProjectNames,
-        chat: &HostChat,
-        host: EndpointId,
-        alias: &str,
+        host: &cards::Host<'_>,
         listed: &mut Vec<Rc<Found>>,
         gone: &mut Vec<Address>,
     ) {
-        let mut again: BTreeSet<MessageId> = chat.touched_since(self.head).collect();
+        let chat = host.chat;
+        let mut again: BTreeSet<MessageId> = chat
+            .touched_since(self.head)
+            .map(|id| chat.thread_of(id))
+            .collect();
         let work: BTreeMap<_, _> = chat.works().collect();
         if work != self.work {
             again.extend(
@@ -744,45 +746,29 @@ impl HostRows {
             again.extend(self.work.keys().filter(|id| !work.contains_key(id)));
             self.work = work;
         }
+        // A thread moved under another is listed no longer.
+        again.extend(chat.touched_since(self.head));
         for id in again {
-            let thread = ThreadId { host, message: id };
-            // A thread is listed if it is a root or under one.
-            let shallow = chat.message(id).is_some_and(|mail| {
-                mail.parent
-                    .is_none_or(|parent| chat.message(parent).is_some_and(|up| up.parent.is_none()))
-            });
-            match shallow.then(|| row(names, chat, alias, thread)).flatten() {
+            match row(host, id) {
                 Some(found) => {
                     self.listed.insert(id);
                     listed.push(Rc::new(found));
                 }
                 None => {
                     if self.listed.remove(&id) {
-                        gone.push(thread.address());
+                        gone.push(
+                            ThreadId {
+                                host: host.endpoint,
+                                message: id,
+                            }
+                            .address(),
+                        );
                     }
                 }
             }
         }
         self.head = chat.head;
     }
-}
-
-/// Where a thread is: the address of the project above it, or the host
-/// for a thread in no project.
-fn context(names: &ProjectNames, chat: &HostChat, alias: &str, thread: MessageId) -> String {
-    chat.project(chat.root_of(thread)).map_or_else(
-        || alias.to_owned(),
-        |project| names.address(&project.name, alias),
-    )
-}
-
-/// Where and how a project's agents work: `on rho · one agent · sol-medium`.
-fn project_details(config: &ProjectConfig) -> String {
-    let mode = match config.mode {
-        ProjectMode::One => "one agent",
-        ProjectMode::PerIdea => "per idea",
-    };
-    format!("on {} · {mode} · {}", config.place.label(), config.runtime)
 }
 
 /// Hands every host's session events to the mailbox, and sends what they
@@ -802,7 +788,7 @@ async fn pump(
             deliver(mailbox, delivery);
         }
         let held = mailbox.peek();
-        if rows.borrow().anew_wanted(&held, &held.hosts()).is_some() {
+        if rows.borrow().anew_wanted(&held).is_some() {
             frame.places_moved();
         }
     }
@@ -833,10 +819,14 @@ pub(crate) fn use_mailbox() -> Signal<Mailbox> {
 #[cfg(test)]
 mod tests {
     use rho_agent_types::{
-        Address as From, ChatEvent, ChatRecord, ContentPart, ProjectId, UnixMs, Voice,
+        Address as From, AgentIdDomain, ChatEvent, ChatRecord, ContentPart, LabelBinding,
+        RuntimeCatalogue, UnixMs, Voice,
     };
+    use rho_chat::LocalThreadId;
+    use rho_chat::names::LabelNames;
 
     use super::*;
+    use crate::start::{Plan, Sending};
 
     fn id(n: u64) -> MessageId {
         MessageId(ChatSeq(n))
@@ -865,19 +855,68 @@ mod tests {
         }
     }
 
+    fn label(name: &str) -> LabelName {
+        LabelName::parse(name).unwrap()
+    }
+
+    fn labelled(seq: u64, name: &str, binding: LabelBinding) -> ChatRecord {
+        record(
+            seq,
+            ChatEvent::Label {
+                name: label(name),
+                binding: Some(binding),
+            },
+        )
+    }
+
+    fn tagged(seq: u64, thread: u64, names: &[&str]) -> ChatRecord {
+        record(
+            seq,
+            ChatEvent::Tagged {
+                thread: id(thread),
+                labels: names.iter().map(|name| label(name)).collect(),
+            },
+        )
+    }
+
+    const HOST: EndpointId = EndpointId([7; 32]);
+
     /// Makes every row anew at once.
-    fn every(
-        kept: &mut HostRows,
-        names: &ProjectNames,
-        chat: &HostChat,
-        host: EndpointId,
-        listed: &mut Vec<Rc<Found>>,
-    ) {
+    fn every(kept: &mut HostRows, chat: &HostChat, listed: &mut Vec<Rc<Found>>) {
+        let names = LabelNames::new([(HOST, chat)]);
+        let host = cards::Host {
+            endpoint: HOST,
+            chat,
+            name: "lab",
+            names: &names,
+        };
         kept.anew(chat);
         let mut gone = Vec::new();
         let until = Instant::now() + Duration::from_secs(3600);
-        assert!(!kept.make(names, chat, host, "lab", until, listed, &mut gone));
+        assert!(!kept.make(&host, until, listed, &mut gone));
         assert!(gone.is_empty(), "nothing was listed before");
+    }
+
+    fn fresh(chat: &HostChat) -> BTreeMap<Address, Found> {
+        let mut listed = Vec::new();
+        every(&mut HostRows::default(), chat, &mut listed);
+        listed
+            .into_iter()
+            .map(|found| (found.address.clone(), (*found).clone()))
+            .collect()
+    }
+
+    fn moved(kept: &mut HostRows, chat: &HostChat) -> (Vec<Rc<Found>>, Vec<Address>) {
+        let names = LabelNames::new([(HOST, chat)]);
+        let host = cards::Host {
+            endpoint: HOST,
+            chat,
+            name: "lab",
+            names: &names,
+        };
+        let (mut listed, mut gone) = (Vec::new(), Vec::new());
+        kept.moved(&host, &mut listed, &mut gone);
+        (listed, gone)
     }
 
     /// Lists through each step what a listing made anew lists: rows made
@@ -885,49 +924,28 @@ mod tests {
     /// listed. Each step stands for a way a row moves.
     #[test]
     fn the_rows_that_moved_list_what_every_row_lists() {
-        let host = EndpointId([7; 32]);
-        let names = |chat: &HostChat| ProjectNames::new([chat]);
-        let fresh = |chat: &HostChat| {
-            let mut listed = Vec::new();
-            every(
-                &mut HostRows::default(),
-                &names(chat),
-                chat,
-                host,
-                &mut listed,
-            );
-            let mut fresh: Vec<Found> = listed.into_iter().map(|found| (*found).clone()).collect();
-            fresh.sort_by(|a, b| a.address.cmp(&b.address));
-            fresh
-        };
         let mut chat = HostChat::default();
-        chat.tell(&posted(1, None, From::User, "tide"));
-        chat.tell(&record(
-            2,
-            ChatEvent::Project {
-                project: ProjectId(id(1)),
-                config: ProjectConfig {
-                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                    mode: ProjectMode::One,
-                    runtime: rho_agent_types::RuntimeLabel::default(),
-                },
-            },
-        ));
-        chat.tell(&posted(3, Some(1), From::User, "clock drift"));
-        chat.tell(&posted(4, Some(1), From::User, "lint the docs"));
-        chat.tell(&posted(5, Some(3), From::User, "first word"));
+        chat.tell(&labelled(1, "tide", LabelBinding::Dir("~/src/tide".into())));
+        chat.tell(&posted(2, None, From::User, "clock drift"));
+        chat.tell(&tagged(3, 2, &["tide"]));
+        chat.tell(&posted(4, None, From::User, "lint the docs"));
+        chat.tell(&posted(5, Some(2), From::User, "first word"));
         let mut kept = HostRows::default();
-        let mut listing: BTreeMap<Address, Found> = BTreeMap::new();
         let mut listed = Vec::new();
-        every(&mut kept, &names(&chat), &chat, host, &mut listed);
-        listing.extend(
-            listed
-                .into_iter()
-                .map(|found| (found.address.clone(), (*found).clone())),
+        every(&mut kept, &chat, &mut listed);
+        let mut listing: BTreeMap<Address, Found> = listed
+            .into_iter()
+            .map(|found| (found.address.clone(), (*found).clone()))
+            .collect();
+        assert_eq!(
+            listing
+                .values()
+                .map(|found| (found.title.as_str(), found.description.as_str()))
+                .collect::<Vec<_>>(),
+            [("clock drift", ":tide"), ("lint the docs", "lab")],
         );
         let mut step = |chat: &HostChat, what: &str| {
-            let (mut listed, mut gone) = (Vec::new(), Vec::new());
-            kept.moved(&names(chat), chat, host, "lab", &mut listed, &mut gone);
+            let (listed, gone) = moved(&mut kept, chat);
             for address in &gone {
                 assert!(
                     listing.remove(address).is_some(),
@@ -940,18 +958,14 @@ mod tests {
                     .into_iter()
                     .map(|found| (found.address.clone(), (*found).clone())),
             );
-            assert_eq!(
-                listing.values().cloned().collect::<Vec<_>>(),
-                fresh(chat),
-                "{what}"
-            );
+            assert_eq!(listing, fresh(chat), "{what}");
             made
         };
         assert!(step(&chat, "nothing moved").is_empty());
-        chat.tell(&posted(6, Some(3), From::User, "second word"));
-        assert_eq!(step(&chat, "a message"), ["tide", "clock drift"]);
+        chat.tell(&posted(6, Some(2), From::User, "second word"));
+        assert_eq!(step(&chat, "a message"), ["clock drift"]);
         chat.tell(&posted(7, Some(5), From::User, "deep down"));
-        step(&chat, "a reply under a message");
+        assert_eq!(step(&chat, "a reply under a message"), ["clock drift"]);
         chat.tell(&record(
             8,
             ChatEvent::Named {
@@ -959,41 +973,31 @@ mod tests {
                 name: "Lint the docs again".into(),
             },
         ));
-        step(&chat, "a name");
+        assert_eq!(step(&chat, "a name"), ["Lint the docs again"]);
         chat.set_work(vec![(id(4), ThreadWork::Working)]);
         assert_eq!(step(&chat, "work starts"), ["Lint the docs again"]);
         chat.set_work(Vec::new());
         assert_eq!(step(&chat, "work ends"), ["Lint the docs again"]);
-        chat.tell(&record(
-            9,
-            ChatEvent::Reparented {
-                message: id(4),
-                parent: Some(id(3)),
-            },
-        ));
-        step(&chat, "a thread moved under another goes");
+        chat.tell(&tagged(9, 4, &["tide"]));
+        assert_eq!(step(&chat, "a tag"), ["Lint the docs again"]);
         chat.tell(&record(
             10,
             ChatEvent::Reparented {
                 message: id(4),
-                parent: Some(id(1)),
+                parent: Some(id(2)),
+            },
+        ));
+        step(&chat, "a thread moved under another goes");
+        chat.tell(&record(
+            11,
+            ChatEvent::Reparented {
+                message: id(4),
+                parent: None,
             },
         ));
         step(&chat, "and comes back");
-        chat.tell(&record(11, ChatEvent::Deleted { message: id(3) }));
+        chat.tell(&record(12, ChatEvent::Deleted { message: id(2) }));
         step(&chat, "a deleted thread goes");
-        chat.tell(&record(
-            12,
-            ChatEvent::Project {
-                project: ProjectId(id(1)),
-                config: ProjectConfig {
-                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                    mode: ProjectMode::PerIdea,
-                    runtime: rho_agent_types::RuntimeLabel::default(),
-                },
-            },
-        ));
-        assert!(step(&chat, "how a project's agents work").contains(&"tide".to_owned()));
     }
 
     /// A thread whose agent cannot reach its model says `stuck` on its
@@ -1001,35 +1005,24 @@ mod tests {
     /// empty allowance says so; the host posts no stop mail for either.
     #[test]
     fn a_thread_held_up_outside_its_work_says_why_on_its_row() {
-        let host = EndpointId([7; 32]);
-        let agent =
-            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(0)).unwrap();
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
         let mut chat = HostChat::default();
-        chat.tell(&posted(1, None, From::User, "tide"));
-        chat.tell(&record(
-            2,
-            ChatEvent::Project {
-                project: ProjectId(id(1)),
-                config: ProjectConfig {
-                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                    mode: ProjectMode::One,
-                    runtime: rho_agent_types::RuntimeLabel::default(),
-                },
-            },
-        ));
-        chat.tell(&posted(3, Some(1), From::User, "clock drift"));
+        chat.tell(&posted(1, None, From::User, "clock drift"));
         chat.tell(&posted(
-            4,
-            Some(3),
+            2,
+            Some(1),
             From::Agent(agent),
             "Rerunning the clock test.",
         ));
-        let thread = ThreadId {
-            host,
-            message: id(3),
-        };
         let status = |chat: &HostChat| {
-            row(&ProjectNames::new([chat]), chat, "lab", thread)
+            let names = LabelNames::new([(HOST, chat)]);
+            let host = cards::Host {
+                endpoint: HOST,
+                chat,
+                name: "lab",
+                names: &names,
+            };
+            row(&host, id(1))
                 .and_then(|found| found.thread)
                 .expect("a thread row")
         };
@@ -1042,26 +1035,20 @@ mod tests {
             trouble: rho_agent_types::ModelTrouble::Unreachable,
             since: UnixMs(1),
         };
-        chat.set_work(vec![(id(3), stuck.clone())]);
-        assert_eq!(
-            status(&chat),
-            FoundThread {
-                status: Some("stuck".into()),
-                work: Some(stuck),
-            }
-        );
+        chat.set_work(vec![(id(1), stuck.clone())]);
+        let thread = |status: &str, work| FoundThread {
+            status: Some(status.into()),
+            work: Some(work),
+            zone: Zone::Remote,
+            unsent: false,
+        };
+        assert_eq!(status(&chat), thread("stuck", stuck));
         let empty = ThreadWork::AllowanceEmpty {
             account: "work".into(),
             since: UnixMs(4),
         };
-        chat.set_work(vec![(id(3), empty.clone())]);
-        assert_eq!(
-            status(&chat),
-            FoundThread {
-                status: Some("allowance empty".into()),
-                work: Some(empty),
-            }
-        );
+        chat.set_work(vec![(id(1), empty.clone())]);
+        assert_eq!(status(&chat), thread("allowance empty", empty));
     }
 
     /// Rows made anew a piece at a time end where making every row at once
@@ -1070,53 +1057,25 @@ mod tests {
     /// made, one renamed once made, and one posted meanwhile.
     #[test]
     fn rows_made_anew_in_pieces_list_what_every_row_lists() {
-        let host = EndpointId([7; 32]);
-        let names = |chat: &HostChat| ProjectNames::new([chat]);
-        let fresh = |chat: &HostChat| {
-            let mut listed = Vec::new();
-            every(
-                &mut HostRows::default(),
-                &names(chat),
-                chat,
-                host,
-                &mut listed,
-            );
-            listed
-                .into_iter()
-                .map(|found| (found.address.clone(), (*found).clone()))
-                .collect::<BTreeMap<_, _>>()
-        };
         let mut chat = HostChat::default();
-        chat.tell(&posted(1, None, From::User, "tide"));
-        chat.tell(&record(
-            2,
-            ChatEvent::Project {
-                project: ProjectId(id(1)),
-                config: ProjectConfig {
-                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-                    mode: ProjectMode::One,
-                    runtime: rho_agent_types::RuntimeLabel::default(),
-                },
-            },
-        ));
-        for seq in 3..43 {
+        for seq in 1..41 {
             chat.tell(&posted(
                 seq,
-                Some(1),
+                None,
                 From::User,
                 &format!("tide thread {seq}"),
             ));
         }
         let mut kept = HostRows::default();
         let mut listed = Vec::new();
-        every(&mut kept, &names(&chat), &chat, host, &mut listed);
+        every(&mut kept, &chat, &mut listed);
         let mut listing: BTreeMap<Address, Found> = listed
             .into_iter()
             .map(|found| (found.address.clone(), (*found).clone()))
             .collect();
         let address = |seq| {
             ThreadId {
-                host,
+                host: HOST,
                 message: id(seq),
             }
             .address()
@@ -1130,48 +1089,248 @@ mod tests {
                     listing.insert(found.address.clone(), (*found).clone());
                 }
             };
-        chat.tell(&record(43, ChatEvent::Deleted { message: id(30) }));
+        chat.tell(&record(41, ChatEvent::Deleted { message: id(30) }));
         kept.anew(&chat);
         let mut pieces = 0;
         loop {
+            let names = LabelNames::new([(HOST, &chat)]);
+            let host = cards::Host {
+                endpoint: HOST,
+                chat: &chat,
+                name: "lab",
+                names: &names,
+            };
             let (mut listed, mut gone) = (Vec::new(), Vec::new());
             // Past its time at once: one row a piece.
-            let more = kept.make(
-                &names(&chat),
-                &chat,
-                host,
-                "lab",
-                Instant::now(),
-                &mut listed,
-                &mut gone,
-            );
+            let more = kept.make(&host, Instant::now(), &mut listed, &mut gone);
             assert!(listed.len() <= 1);
             take(&mut listing, listed, gone);
             pieces += 1;
             if !more {
                 break;
             }
-            if pieces == 3 {
-                // The project's row, then its first threads: 3 and 4 are
-                // made, 42 is not yet.
-                chat.tell(&record(44, ChatEvent::Deleted { message: id(3) }));
-                chat.tell(&record(45, ChatEvent::Deleted { message: id(42) }));
+            if pieces == 2 {
+                // 1 and 2 are made, 40 is not yet.
+                chat.tell(&record(42, ChatEvent::Deleted { message: id(1) }));
+                chat.tell(&record(43, ChatEvent::Deleted { message: id(40) }));
                 chat.tell(&record(
-                    46,
+                    44,
                     ChatEvent::Named {
-                        thread: id(4),
+                        thread: id(2),
                         name: "Tide thread renamed".into(),
                     },
                 ));
-                chat.tell(&posted(47, Some(1), From::User, "posted meanwhile"));
+                chat.tell(&posted(45, None, From::User, "posted meanwhile"));
             }
         }
         assert!(pieces > 2, "{pieces} pieces");
-        let (mut listed, mut gone) = (Vec::new(), Vec::new());
-        kept.moved(&names(&chat), &chat, host, "lab", &mut listed, &mut gone);
+        let (listed, gone) = moved(&mut kept, &chat);
         take(&mut listing, listed, gone);
         let fresh = fresh(&chat);
-        assert!(fresh.contains_key(&address(47)) && !fresh.contains_key(&address(42)));
+        assert!(fresh.contains_key(&address(45)) && !fresh.contains_key(&address(40)));
         assert_eq!(listing, fresh);
+    }
+
+    /// A mailbox with one host, `lab`, whose log holds `records`.
+    fn mailbox(records: Vec<ChatRecord>) -> (tempfile::TempDir, Mailbox) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: HOST,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records,
+        });
+        (dir, mailbox)
+    }
+
+    /// `new thread` from a host's thread carries where that thread works,
+    /// its repository's and directory's labels, and never a swarm or a
+    /// plain tag; from a `🔒` thread it carries nothing at all, not even
+    /// the thread it came from.
+    #[test]
+    fn a_new_thread_carries_where_work_ran_and_nothing_from_a_local_thread() {
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+        let (_dir, mailbox) = mailbox(vec![
+            labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+            labelled(2, "docs", LabelBinding::Dir("~/docs".into())),
+            labelled(3, "roboman", LabelBinding::Swarm(agent)),
+            labelled(4, "flaky", LabelBinding::Tag),
+            posted(5, None, From::User, "clock drift"),
+            tagged(6, 5, &["tide", "docs", "roboman", "flaky"]),
+            posted(7, Some(5), From::User, "deep in it"),
+        ]);
+        let thread = ThreadId {
+            host: HOST,
+            message: id(5),
+        };
+        let reply = ThreadId {
+            host: HOST,
+            message: id(7),
+        };
+        for from in [thread, reply] {
+            let unsent = start::opened_from(&mailbox, Some(ThreadKey::Remote(from)));
+            assert_eq!(unsent.carried, ":tide :docs ");
+            assert_eq!(unsent.draft.text, unsent.carried);
+            assert_eq!(unsent.origin, Some(from));
+            assert!(unsent.is_empty(), "only what it was opened with");
+        }
+        let sealed = LocalThreadId(uuid::Uuid::from_u128(9));
+        let unsent = start::opened_from(&mailbox, Some(ThreadKey::Local(sealed)));
+        assert_eq!(
+            (
+                unsent.carried.as_str(),
+                unsent.draft.text.as_str(),
+                unsent.origin,
+                unsent.under
+            ),
+            ("", "", None, None)
+        );
+    }
+
+    /// Nothing about a `🔒` thread's Draft is a way to a host: it has no
+    /// catalog for its tokens and no way to be sent but into its sealed
+    /// entries, and keeping it leaves the outbox and the unsent threads as
+    /// they were.
+    #[test]
+    fn a_local_draft_never_reaches_a_host() {
+        let (_dir, mut mailbox) = mailbox(vec![posted(1, None, From::User, "clock drift")]);
+        let sealed = ThreadKey::Local(LocalThreadId(uuid::Uuid::from_u128(9)));
+        let ThreadKey::Local(thread) = sealed else {
+            unreachable!()
+        };
+        mailbox.set_local_draft(
+            thread,
+            Draft {
+                text: ":tide :repo github.com/acme/tide fix it".into(),
+                pasted: Vec::new(),
+            },
+        );
+        assert_eq!(start::catalog(&mailbox, sealed), None);
+        assert_eq!(Sending::of(&mailbox, sealed), None);
+        assert_eq!(mailbox.unsents().count(), 0);
+        let remote = ThreadId {
+            host: HOST,
+            message: id(1),
+        };
+        assert!(mailbox.local_in(remote).is_empty());
+        assert_eq!(
+            mailbox.local_draft(thread).text,
+            ":tide :repo github.com/acme/tide fix it"
+        );
+        // What is kept of it as it closes is its own entry, nothing else.
+        let marks = Marks::default();
+        let writes = thread::closed(&mut mailbox, &marks, sealed);
+        assert_eq!(writes.len(), 1);
+        assert!(
+            matches!(&writes[0], rho_ledger::attention::Write::Note { .. }),
+            "{writes:?}"
+        );
+        assert!(mailbox.local_draft(thread).is_empty());
+        assert!(thread::closed(&mut mailbox, &marks, sealed).is_empty());
+    }
+
+    /// Closed, an unsent thread holding only what it was opened with goes;
+    /// one written in stays, among the places too.
+    #[test]
+    fn an_empty_unsent_thread_goes_as_it_closes() {
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "tide", LabelBinding::Dir("~/src/tide".into())),
+            posted(2, None, From::User, "clock drift"),
+            tagged(3, 2, &["tide"]),
+        ]);
+        let from = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(2),
+        });
+        let empty = mailbox.new_unsent(start::opened_from(&mailbox, Some(from)));
+        let written = mailbox.new_unsent(start::opened_from(&mailbox, Some(from)));
+        mailbox.set_unsent_draft(
+            written,
+            Draft {
+                text: ":tide fix the clock".into(),
+                pasted: Vec::new(),
+            },
+        );
+        let marks = Marks::default();
+        for unsent in [empty, written] {
+            assert!(thread::closed(&mut mailbox, &marks, ThreadKey::Unsent(unsent)).is_empty());
+        }
+        assert!(mailbox.unsent(empty).is_none());
+        assert!(mailbox.unsent(written).is_some());
+        let mut rows = Rows::default();
+        let Finds::Moved { listed, .. } =
+            find(&mailbox, &marks, &local::Locals::default(), &mut rows)
+        else {
+            panic!("the rows are made at once");
+        };
+        let unsent: Vec<_> = listed
+            .iter()
+            .filter(|found| found.thread.as_ref().is_some_and(|thread| thread.unsent))
+            .map(|found| (found.address.clone(), found.title.as_str()))
+            .collect();
+        assert_eq!(unsent, [(written.address(), "fix the clock")]);
+    }
+
+    /// A fresh thread's first send holds on tokens nothing knows, once:
+    /// sent again they are words. A reply never holds on them.
+    #[test]
+    fn an_unknown_token_holds_a_start_once() {
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
+            posted(2, None, From::User, "clock drift"),
+        ]);
+        let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let key = ThreadKey::Unsent(unsent);
+        let catalog = start::catalog(&mailbox, key).unwrap();
+        let sending = Sending::of(&mailbox, key).unwrap();
+        assert_eq!(sending, Sending::Start);
+        let text = ":rhoo fix it";
+        assert_eq!(
+            start::plan(sending, text, &[], &catalog, false),
+            Plan::Unknown("unknown :rhoo · enter again sends as words".into())
+        );
+        assert_eq!(
+            start::plan(sending, text, &[], &catalog, true),
+            Plan::Start {
+                host: HOST,
+                labels: Vec::new(),
+                directives: Default::default(),
+            }
+        );
+        // Known, it goes at once and carries the label.
+        assert_eq!(
+            start::plan(sending, ":rho fix it", &[], &catalog, false),
+            Plan::Start {
+                host: HOST,
+                labels: vec![label("rho")],
+                directives: Default::default(),
+            }
+        );
+        // Pasted, it is no token at all.
+        assert_eq!(
+            start::plan(sending, text, &[0..5], &catalog, false),
+            Plan::Start {
+                host: HOST,
+                labels: Vec::new(),
+                directives: Default::default(),
+            }
+        );
+        let reply = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(2),
+        });
+        let catalog = start::catalog(&mailbox, reply).unwrap();
+        assert_eq!(
+            start::plan(Sending::Reply, text, &[], &catalog, false),
+            Plan::Reply { labels: Vec::new() }
+        );
     }
 }

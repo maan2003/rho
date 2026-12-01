@@ -953,32 +953,32 @@ mod tests {
         });
     }
 
-    /// An idea sent from its screen is remembered right behind the place
-    /// the user is back on, and turns into its thread where it stands, in
-    /// view or not, the thread's older place going.
+    /// An unsent thread started from its screen is remembered right behind the
+    /// place the user is back on, and turns into its thread where it
+    /// stands, in view or not, the thread's older place going.
     #[test]
     fn a_remembered_place_is_replaced_where_it_stands() {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (dom, frame) = open();
-        let (a, b, idea, thread) = (
+        let (a, b, unsent, thread) = (
             Address::new("blank", "a"),
             Address::new("blank", "b"),
-            Address::new("blank", "idea"),
+            Address::new("blank", "unsent"),
             Address::new("blank", "thread"),
         );
         dom.in_runtime(|| {
             for address in [&thread, &a, &b] {
                 frame.open(address.clone());
             }
-            frame.remember(idea.clone());
+            frame.remember(unsent.clone());
             assert_eq!(
                 frame.recent()[..4],
-                [b.clone(), idea.clone(), a.clone(), thread.clone()]
+                [b.clone(), unsent.clone(), a.clone(), thread.clone()]
             );
-            frame.replace(&idea, thread.clone());
+            frame.replace(&unsent, thread.clone());
             assert_eq!(frame.recent()[..3], [b.clone(), thread.clone(), a.clone()]);
-            assert!(!frame.recent().contains(&idea));
+            assert!(!frame.recent().contains(&unsent));
             assert_eq!(
                 frame
                     .recent()
@@ -988,13 +988,13 @@ mod tests {
                 1
             );
             // In view, the new name is what is shown.
-            frame.open(idea.clone());
-            frame.replace(&idea, a.clone());
+            frame.open(unsent.clone());
+            frame.replace(&unsent, a.clone());
             assert_eq!(frame.here(), Some(a.clone()));
             assert_eq!(frame.recent().iter().filter(|held| **held == a).count(), 1);
             // Not among the places, nothing moves.
             let before = frame.recent();
-            frame.replace(&idea, b.clone());
+            frame.replace(&unsent, b.clone());
             assert_eq!(frame.recent(), before);
         });
     }
@@ -1150,11 +1150,11 @@ mod tests {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (dom, frame) = open();
-        let [first, thread, idea, page, term] =
-            ["a", "thread", "idea", "page", "term"].map(|key| Address::new("blank", key));
+        let [first, thread, unsent, page, term] =
+            ["a", "thread", "unsent", "page", "term"].map(|key| Address::new("blank", key));
         dom.in_runtime(|| {
             frame.open(thread.clone());
-            frame.remember(idea.clone());
+            frame.remember(unsent.clone());
             frame.open(page.clone());
             frame.open(term.clone());
             assert_eq!(
@@ -1163,7 +1163,7 @@ mod tests {
                     term.clone(),
                     page.clone(),
                     thread.clone(),
-                    idea.clone(),
+                    unsent.clone(),
                     first.clone()
                 ]
             );
@@ -1174,7 +1174,7 @@ mod tests {
                     term.clone(),
                     thread.clone(),
                     page.clone(),
-                    idea.clone(),
+                    unsent.clone(),
                     first.clone()
                 ]
             );

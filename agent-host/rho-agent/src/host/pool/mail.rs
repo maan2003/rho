@@ -162,18 +162,24 @@ impl AgentPool {
         self.mail.work_changed.send_replace(());
     }
 
-    /// The project the sender works in; children and advisors inherit
-    /// their spawner's project.
-    pub(super) fn mail_project(&self, mut agent: AgentId) -> Option<MessageId> {
+    /// The thread the sender works in: the one it was started from, else
+    /// the first it joined. Children and advisors inherit their spawner's.
+    pub(super) fn own_thread(&self, mut agent: AgentId) -> Option<MessageId> {
         let read = self.db.read();
         let mut seen = std::collections::HashSet::new();
         while seen.insert(agent) {
-            if let Some(project) = origin(&read, agent)
+            if let Some(thread) = origin(&read, agent)
                 .map(|mail| mail.id)
                 .or_else(|| read.first_thread(agent))
                 .and_then(|id| read.root_of(id))
+                // An anchor the move from projects deleted is no thread.
+                .filter(|root| {
+                    read.message(*root).is_some_and(|root| {
+                        root.voice == Voice::Message && root.revision != Revision::Deleted
+                    })
+                })
             {
-                return Some(project);
+                return Some(thread);
             }
             let head = read.agent(agent)?;
             let parent = head
@@ -186,7 +192,7 @@ impl AgentPool {
         None
     }
 
-    /// The project's message to the user in `thread`: one live message per
+    /// An agent's message to the user in `thread`: one live message per
     /// agent since the user last wrote there, which the agent edits.
     pub(super) async fn send_chat_message(
         self: &Arc<Self>,
@@ -221,8 +227,9 @@ impl AgentPool {
         Ok(id)
     }
 
-    /// One agent's words to another, under the sender's project; the user
-    /// can read them there and is never dealt them.
+    /// One agent's words to another, in the sender's own thread or, in
+    /// none, under the agent-mail container; the user can read them there
+    /// and is never dealt them.
     pub(super) async fn message_agent(
         self: &Arc<Self>,
         workset: WorksetId,
@@ -233,12 +240,12 @@ impl AgentPool {
         self.own_agent(workset, sender)?;
         self.workset_of(to)?;
         anyhow::ensure!(sender != to, "cannot message yourself");
-        let project = self.mail_project(sender);
+        let thread = self.own_thread(sender);
         let mut write = self.db.write().await;
         let at = UnixMs::now();
         let id = write.post_peer(
             at,
-            project,
+            thread,
             NewMessage {
                 from: Address::Agent(sender),
                 voice: Voice::ToAgent(to),
@@ -478,7 +485,7 @@ fn work_of_threads<'a>(
     work.into_iter().collect()
 }
 
-fn record_agent_post(
+pub(super) fn record_agent_post(
     write: &mut rho_db::WriteTxn,
     workset: WorksetId,
     at: UnixMs,

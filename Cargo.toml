@@ -46,7 +46,6 @@ members = [
   "crates/gui/rho-gui-editor",
   "crates/gui/rho-gui-frame",
   "crates/gui/rho-gui-motion",
-  "crates/gui/rho-gui-notes",
   "crates/gui/rho-gui-raw",
   "crates/gui/rho-gui-reading",
   "crates/octo-types",
@@ -65,12 +64,13 @@ members = [
   "crates/rho-iroh-auth",
   "crates/rho-journal",
   "crates/rho-ledger",
-  "crates/rho-notes",
+  "crates/rho-local",
   "crates/rho-places",
   "crates/rho-profiling",
   "crates/rho-rpc",
   "crates/rho-rtc",
   "crates/rho-terminal",
+  "crates/rho-tokens",
   "crates/senax-encoder",
   "crates/senax-encoder/derive",
 ]
@@ -157,7 +157,6 @@ rho-gui-desk = { path = "crates/gui/rho-gui-desk" }
 rho-gui-editor = { path = "crates/gui/rho-gui-editor" }
 rho-gui-frame = { path = "crates/gui/rho-gui-frame" }
 rho-gui-motion = { path = "crates/gui/rho-gui-motion" }
-rho-gui-notes = { path = "crates/gui/rho-gui-notes" }
 rho-gui-raw = { path = "crates/gui/rho-gui-raw" }
 rho-gui-reading = { path = "crates/gui/rho-gui-reading" }
 rho-image = { path = "agent-host/rho-image" }
@@ -166,14 +165,15 @@ rho-iroh-auth = { path = "crates/rho-iroh-auth" }
 rho-journal = { path = "crates/rho-journal" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
+rho-local = { path = "crates/rho-local" }
 rho-notebook = { path = "agent-host/rho-notebook" }
-rho-notes = { path = "crates/rho-notes" }
 rho-openai-realtime = { path = "agent-host/rho-openai-realtime" }
 rho-places = { path = "crates/rho-places" }
 rho-profiling = { path = "crates/rho-profiling" }
 rho-rpc = { path = "crates/rho-rpc", default-features = false }
 rho-rtc = { path = "crates/rho-rtc" }
 rho-terminal = { path = "crates/rho-terminal" }
+rho-tokens = { path = "crates/rho-tokens" }
 rho-tool-shell = { path = "agent-host/rho-tool-shell" }
 rho-watch = { path = "agent-host/rho-watch" }
 rho-web-search = { path = "agent-host/rho-web-search" }

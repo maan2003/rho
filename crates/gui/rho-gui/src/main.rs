@@ -293,7 +293,6 @@ fn run() -> Result<()> {
                 desk,
                 rho_gui_raw::make,
                 rho_gui_agents::make,
-                rho_gui_notes::make,
                 telemetry::make,
             ],
             hosts,

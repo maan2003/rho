@@ -52,6 +52,7 @@ class ThreadRecord(TypedDict):
     name: str  # as named, else the first line of its message
     path: list[tuple[int, str]]  # ids and names from the root down to it
     agents: list[str]  # who a message posted in it reaches by membership
+    labels: list[str]  # the labels its root carries
 
 class AgentsFile(TypedDict):
     path: str
@@ -146,7 +147,6 @@ def new_cache_key(agent: str) -> None:
 # them.
 
 class Hit(TypedDict):
-    project: int
     thread: int
     message: int
     subject: str
@@ -157,15 +157,20 @@ def send_chat(sender: str, thread: int, text: str, kind: Literal["message", "fla
     pings and must pass the STE check; a flash does not ping. Refused while
     the sender has a live message in the thread: edit that one."""
 def message_agent(sender: str, to: str, text: str) -> int:
-    """`sender`'s words to agent `to`, under the sender's project in the
-    pair's thread, and return their id. They never reach the user's deal."""
-def start_project(agent: str, name: str) -> int:
-    """The id of the project named `name`; a new one is made at the place
-    `agent` works."""
+    """`sender`'s words to agent `to`, in the pair's conversation in the
+    sender's own thread (else under the agent-mail root), and return their
+    id. They never reach the user's deal."""
+def start_thread(sender: str, text: str, labels: list[str]) -> int:
+    """`sender`'s words to the user as a new thread, a root carrying
+    `labels`, and return its id. A name that is no label yet becomes a
+    plain tag; every swarm label's agent joins the thread. The sender does
+    not. The words pass the STE check."""
 def edit_message(agent: str, id: int, text: str) -> None:
     """Change your own message or flash; its voice stays."""
 def delete_message(agent: str, id: int) -> None: ...
-def search(query: str, project: int | None, limit: int) -> list[Hit]: ...
+def search(query: str, label: str | None, limit: int) -> list[Hit]:
+    """Messages with every word of `query`, newest first, in threads that
+    carry `label` when one is named."""
 def agent_handle(agent: str) -> str | None: ...
 def resolve_agent(prefix: str) -> str:
     """The id of the one agent of the host, in any workset, whose id starts
@@ -195,7 +200,6 @@ def reparent(agent: str, message: int, parent: int | None) -> None:
     delivers nothing again."""
 def name(agent: str, thread: int, name: str) -> None:
     """Name a thread for `agent`; an empty name takes the name back."""
-def project_named(name: str) -> int | None: ...
 def thread(id: int) -> ThreadRecord | None: ...
 def message(id: int) -> MessageRecord | None:
     """A message, under the parent it has now: messages may be moved."""

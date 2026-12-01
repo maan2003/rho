@@ -9,7 +9,7 @@ use std::rc::Rc;
 use dioxus_native::prelude::*;
 use rho_dealer::desk::{DeskRow, DeskRows, Tone, desk_rows};
 use rho_gui_frame::{
-    Behaviour, CardHere, Keyed, Mode, ScreenProps, Via, WRITE_IDEA, use_here, use_minute,
+    Behaviour, CardHere, Keyed, Mode, NEW_THREAD, ScreenProps, Via, use_here, use_minute,
     use_screen,
 };
 
@@ -37,7 +37,6 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
         let rows = desk_rows(
             &hand,
             minute.read().timestamp(),
-            |card| desk.project(card.address()).map(|project| project.name),
             |_| None,
             |address| {
                 desk.host_of(address)
@@ -83,8 +82,8 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     }
 }
 
-/// One waiting row: its subject and exception tag, its project and its
-/// age, each a cell of the table's own column. A click on any of them
+/// One waiting row: its subject and exception tag, its first label and
+/// its age, each a cell of the table's own column. A click on any of them
 /// opens the row's card, on its column as a deal does.
 #[component]
 fn Row(row: DeskRow) -> Element {
@@ -105,7 +104,7 @@ fn Row(row: DeskRow) -> Element {
                 span { class: "tag {tone}", "{words}" }
             }
         }
-        div { class: "project", onclick: open.clone(), "{first_line(&row.project)}" }
+        div { class: "label", onclick: open.clone(), "{row.label.as_deref().unwrap_or_default()}" }
         div { class: "age", onclick: open, "{first_line(&row.age)}" }
     }
 }
@@ -114,7 +113,7 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// `i` starts a thread, as everywhere else a new idea is written.
+/// `i` opens a new unsent thread, as `new thread` does everywhere.
 fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
     if mode != Mode::Normal {
         return Keyed::Passed;
@@ -129,7 +128,7 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
             match frame
                 .commands()
                 .into_iter()
-                .find(|command| command.spelling.name == WRITE_IDEA.name)
+                .find(|command| command.spelling.name == NEW_THREAD.name)
             {
                 Some(command) => (command.run)(frame, Via::Keys, None),
                 None => frame.echo("no system here starts a thread"),
@@ -142,7 +141,7 @@ fn keys(desk: Desk, key: &KeyboardData, mode: Mode) -> Keyed {
 
 /// The sheet is at most `92ch` wide and centred, with the reading inset
 /// on either side when the window is narrower; the heading stands on its
-/// left edge, left of the notch. The subjects take what the project
+/// left edge, left of the notch. The subjects take what the label
 /// column (at most a quarter of the sheet) and the ages leave; both are
 /// right-aligned, `24px` apart, and a tag stands `12px` after its subject.
 /// The desk is a glance, not reading: rho-gui drew it in `14px` words on
@@ -167,7 +166,7 @@ const CSS: &str = r#"
 .desk .table {
   display: grid; grid-template-columns: minmax(0, 1fr) fit-content(25%) auto; column-gap: 24px;
 }
-.desk .subject, .desk .project, .desk .age, .desk .more {
+.desk .subject, .desk .label, .desk .age, .desk .more {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
 }
 .desk .subject { display: flex; color: var(--reading-text); }
@@ -175,6 +174,6 @@ const CSS: &str = r#"
 .desk .subject .tag { flex-shrink: 0; margin-left: 12px; }
 .desk .tag.stop { color: var(--failed); }
 .desk .tag.away { color: var(--quiet); }
-.desk .project, .desk .age { text-align: right; color: var(--quiet); }
+.desk .label, .desk .age { text-align: right; color: var(--quiet); }
 .desk .more { color: var(--quiet); }
 "#;

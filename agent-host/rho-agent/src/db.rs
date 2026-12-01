@@ -51,35 +51,23 @@ const GLOBAL_AGENT_USAGE: TableDefinition<GlobalAgentUsageKey, Sen<AgentUsageBuc
 const CLAUDE_ACCOUNT: TableDefinition<(), String> = TableDefinition::new("claude_account");
 /// The stamp of the workset store
 /// ([ARCH-agent-host](../../specs/ARCH-agent-host.md)).
-const CURRENT_AGENT_DB_FORMAT: &str = "5d0e8a13";
+const CURRENT_AGENT_DB_FORMAT: &str = "b4e71c09";
 /// One hop: from a format, to the next, by this rewrite.
 type Migration = (&'static str, &'static str, fn(&mut WriteTxn));
 /// The hops a store takes to the current format, one build at a time,
 /// each from a savepoint `rho debug rollback` can put it back to. Oldest
 /// first. Older stores open with this build's predecessor first.
 const MIGRATIONS: &[Migration] = &[
-    // Each post gets one voice and project settings move into the log. An
-    // older host cannot decode the voiced log.
-    ("7c2a5f9d", "3e9d51b7", migrate_voices),
-    // Each project's standing agent moves onto the log, so every device
-    // names its workset by the project. An older host cannot decode it.
-    ("3e9d51b7", CURRENT_AGENT_DB_FORMAT, |write| {
-        crate::store::log_standing_agents(write)
+    // Each project becomes a label and its threads roots that carry it. An
+    // older host cannot fold the labels.
+    ("5d0e8a13", CURRENT_AGENT_DB_FORMAT, |write| {
+        let agents = crate::store::agent_heads_in(write)
+            .into_iter()
+            .map(|(agent, _)| agent)
+            .collect();
+        crate::store::labels_from_projects(write, &agents);
     }),
 ];
-
-/// The place an agent works: its repository for a clone, else its directory.
-fn migrate_voices(write: &mut WriteTxn) {
-    use crate::store::ProjectWrite as _;
-    write.init_project_tables();
-    let heads: std::collections::HashMap<_, _> =
-        crate::store::agent_heads_in(write).into_iter().collect();
-    crate::store::migrate_voices(write, |agent| {
-        let props = &heads.get(&agent)?.spec.props;
-        let place = props.get("repo").or_else(|| props.get("cwd"))?;
-        rho_agent_types::ProjectPlace::parse(place).ok()
-    });
-}
 
 const QUOTA_RESET_JITTER_SECONDS: u64 = 60;
 
@@ -578,103 +566,79 @@ fn machine_seed(write: &mut WriteTxn) -> u64 {
 mod tests {
     use super::*;
 
-    /// A store at the format before voices takes the one hop, behind a
-    /// savepoint, and reads a project's place from the agent that made it.
+    /// A store from before labels takes the one hop once, behind a
+    /// savepoint: its project is a label after it.
     #[tokio::test]
-    async fn the_voice_hop_runs_once_and_finds_a_place_in_the_agents_props() {
-        use rho_agent_types::{Address, ProjectId};
+    async fn the_label_hop_runs_once_behind_a_savepoint() {
+        use rho_agent_types::{
+            Address, ChatEvent, ContentPart, LabelBinding, LabelName, ProjectConfig, ProjectId,
+            ProjectMode, ProjectPlace, Voice,
+        };
 
-        use crate::store::{ProjectRead as _, StoreWrite as _};
+        use crate::store::{LabelRead as _, MailRead as _, MailWrite as _, StoreWrite as _};
 
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::RhoDb::open(dir.path().join("db"));
         let mut write = db.write().await;
         write.init_agent_tables();
-        let workset = rho_agent_types::WorksetId([1; 6]);
-        write.create_workset(
-            workset,
-            UnixMs(1),
-            rho_agent_types::WorksetKind::Isolated,
-            String::new(),
-        );
         write.init_store_tables();
-        let agent = write.alloc_agent_id();
-        let spec = crate::record::AgentSpec {
-            runtime: crate::record::Runtime::Native {
-                model: crate::inference::config::InferenceModel::Sol,
-                profile: crate::inference::config::InferenceProfile {
-                    effort: crate::inference::config::ReasoningEffort::High,
-                    fast_mode: false,
+        let anchor = write
+            .post(
+                UnixMs(1),
+                None,
+                crate::store::NewMessage {
+                    from: Address::User,
+                    voice: Voice::Message,
+                    content: vec![ContentPart::Text {
+                        text: "Clock".into(),
+                    }],
                 },
-                cache_key: crate::inference::PromptCacheKey::generate(),
-            },
-            props: [("repo".to_owned(), "github.com/example/clock".to_owned())].into(),
-        };
-        write
-            .append(
-                workset,
-                &crate::record::Record {
-                    at: UnixMs(2),
-                    event: crate::record::Event::AgentCreated { agent, spec },
-                },
+                None,
             )
             .unwrap();
-        let root = crate::store::old_root(&mut write, Address::Agent(agent), "Clock lab");
-        write.open_table(FORMAT).insert((), "7c2a5f9d".to_owned());
+        let event = ChatEvent::Project {
+            project: ProjectId(anchor),
+            config: ProjectConfig {
+                place: ProjectPlace("~/src/clock".into()),
+                mode: ProjectMode::PerIdea,
+                runtime: Default::default(),
+            },
+        };
+        crate::store::log_event(&mut write, event);
+        let idea = write
+            .post(
+                UnixMs(1),
+                Some(anchor),
+                crate::store::NewMessage {
+                    from: Address::User,
+                    voice: Voice::Message,
+                    content: vec![ContentPart::Text {
+                        text: "tick".into(),
+                    }],
+                },
+                None,
+            )
+            .unwrap();
+        write.open_table(FORMAT).insert((), "5d0e8a13".to_owned());
         write.commit();
 
         prepare(&db).await;
+        let head = db.read().mail_head();
+        prepare(&db).await;
         let read = db.read();
+        assert_eq!(read.mail_head(), head);
+        let clock = LabelName::parse("clock").unwrap();
         assert_eq!(
-            read.project(ProjectId(root)).map(|config| config.place),
-            Some(rho_agent_types::ProjectPlace::parse("github.com/example/clock").unwrap())
+            read.label(&clock),
+            Some(LabelBinding::Dir("~/src/clock".into()))
         );
+        assert_eq!(read.thread_labels(idea), [clock]);
         let hops: Vec<_> = savepoints(&db)
             .await
             .into_iter()
             .map(|(_, hop)| hop.unwrap())
             .collect();
-        assert_eq!(
-            hops,
-            [
-                "7c2a5f9d->3e9d51b7".to_owned(),
-                format!("3e9d51b7->{CURRENT_AGENT_DB_FORMAT}")
-            ]
-        );
-    }
-
-    /// A store from before the standing agent was logged logs it once, so
-    /// every device folds the same standing agent the index holds.
-    #[tokio::test]
-    async fn the_standing_hop_logs_each_standing_agent_once() {
-        use rho_agent_types::{ChatEvent, ProjectId};
-
-        use crate::store::{MailRead as _, ProjectRead as _, ProjectWrite as _};
-
-        let dir = tempfile::tempdir().unwrap();
-        let db = rho_db::RhoDb::open(dir.path().join("db"));
-        let mut write = db.write().await;
-        write.init_agent_tables();
-        write.init_store_tables();
-        let agent = write.alloc_agent_id();
-        let project = ProjectId(rho_agent_types::MessageId(rho_agent_types::ChatSeq(4)));
-        write.index_standing_agent(project, Some(agent));
-        write.open_table(FORMAT).insert((), "3e9d51b7".to_owned());
-        write.commit();
-
-        prepare(&db).await;
-        prepare(&db).await;
-        let read = db.read();
-        assert_eq!(read.standing_agents(), [(project, agent)]);
-        let logged: Vec<_> = read
-            .mail_since(rho_agent_types::ChatSeq(0), usize::MAX)
-            .into_iter()
-            .filter_map(|record| match record.event {
-                ChatEvent::Standing { project, agent } => Some((project, agent)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(logged, [(project, Some(agent))]);
+        assert_eq!(hops, [format!("5d0e8a13->{CURRENT_AGENT_DB_FORMAT}")]);
     }
 
     /// A savepoint recorded for a hop this build does not know goes when

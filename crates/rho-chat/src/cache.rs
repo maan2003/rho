@@ -12,76 +12,521 @@
 //! copy the host still has, so a table whose shape changed is dropped and
 //! read again from the host.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc;
 
 use redb::{TableDefinition, TableHandle as _};
 use rho_agent_types::{
-    Address, AgentId, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId, Message, MessageId,
-    Revision, Voice, content_text,
+    Address, AgentId, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId, LabelBinding,
+    LabelName, Message, MessageId, Revision, UnixMs, Voice, content_text,
 };
 use rho_db::{RhoDb, Sen, SenValue};
+use rho_dealer::Addressed as _;
 use senax_encoder::{Decode, Encode};
 
-use crate::ThreadId;
+use crate::draft::{Draft, Unsent, UnsentState};
 use crate::fold::{Facts, HostChat, Joins};
 use crate::outbox::{Kept, Outgoing};
+use crate::{LocalThreadId, ThreadId, UnsentId};
 
 /// A host in a key: its iroh identity's bytes.
 type Host = [u8; 32];
 
 /// Every message of each host's log as it stands, deleted ones as their
 /// mark, by the host and the message's id.
-const MAIL: TableDefinition<(Host, u64), Sen<Message>> = TableDefinition::new("chat8_mail");
+const MAIL: TableDefinition<(Host, u64), Sen<Message>> = TableDefinition::new("chat9_mail");
 /// What the log says of a message beyond its words ([`Facts`]), for each
 /// that has any.
-const FACTS: TableDefinition<(Host, u64), Sen<Facts>> = TableDefinition::new("chat8_facts");
+const FACTS: TableDefinition<(Host, u64), Sen<Facts>> = TableDefinition::new("chat9_facts");
 /// The threads each agent joined.
-const JOINS: TableDefinition<(Host, AgentId), Sen<Joins>> = TableDefinition::new("chat8_joins");
+const JOINS: TableDefinition<(Host, AgentId), Sen<Joins>> = TableDefinition::new("chat9_joins");
+/// What each of a host's labels binds, by the host and the label's name.
+const LABELS: TableDefinition<(Host, &str), Sen<LabelBinding>> =
+    TableDefinition::new("chat9_labels");
 /// What a version of a message said once it is not the one the message
 /// shows, for a transcript's writing step that names it: by the host, the
 /// message and the version.
 const WRITTEN: TableDefinition<(Host, u64, u64), Sen<WrittenMail>> =
-    TableDefinition::new("chat8_written");
+    TableDefinition::new("chat9_written");
 /// How far this client read each host's log: what the mail tables hold.
-const CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat8_cursor");
-/// The copy older builds kept: each host's log, every record, and how far
-/// they read it. Temporary: folded once into the mail as it stands when
-/// the copy opens, until every device has run this build
-/// (`temp-migration`).
-const CHAT7_LOG: TableDefinition<(Host, u64), Sen<ChatRecord>> = TableDefinition::new("chat7_log");
-const CHAT7_CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat7_cursor");
+const CURSOR: TableDefinition<Host, u64> = TableDefinition::new("chat9_cursor");
 /// What the user wrote that no host has taken yet, by host and client id.
-const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> = TableDefinition::new("chat3_outbox");
-/// What the user is writing under each parent and has not sent, by host
-/// and the parent's id (zero for a root). Sending moves it to the outbox.
-const LAST_PROJECT: TableDefinition<(), (Host, u64)> = TableDefinition::new("chat_last_project_v1");
-const DRAFTS: TableDefinition<(Host, u64), &str> = TableDefinition::new("chat3_draft");
-/// The idea being written on this device ([`IdeaDraft`]); no row when none
-/// is.
-const IDEA: TableDefinition<(), Sen<IdeaDraft>> = TableDefinition::new("chat_idea_draft_v1");
-/// Where the frame kept the idea draft before chat did. Temporary: moved
-/// into [`IDEA`] when the copy opens, until every device has run this
-/// build (`temp-migration`).
-const FRAME_IDEA_V1: TableDefinition<(), (&str, &str)> =
-    TableDefinition::new("gui_frame_idea_draft_v1");
-const FRAME_IDEA_V2: TableDefinition<(), Sen<Option<IdeaDraft>>> =
-    TableDefinition::new("gui_frame_idea_draft_v2");
+const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> = TableDefinition::new("chat4_outbox");
+/// What the user is writing in each thread and has not sent, by the
+/// thread's address: a host's `thread:` or a local thread's `note:`.
+/// Sending moves it to the outbox.
+const DRAFTS: TableDefinition<&str, Sen<DraftRow>> = TableDefinition::new("chat4_draft");
+/// The threads this device is writing that no host has yet, by their id.
+const UNSENT: TableDefinition<u64, Sen<UnsentRow>> = TableDefinition::new("chat4_unsent");
 
-/// The idea the user is writing (`chat.Write an idea`): its words and its
-/// `to:` and `on:` lines as written, kept until it is sent.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct IdeaDraft {
-    /// The address of the project chosen on the `to:` line, while that
-    /// line still names it.
-    pub address: Option<String>,
-    pub recipient: String,
-    /// The `on:` line, when it overrides the project's runtime.
-    pub runtime: Option<String>,
-    /// The `in:` line, when it overrides the project's mode.
-    #[senax(default)]
-    pub mode: Option<String>,
-    pub text: String,
+/// A [`Draft`] on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+struct DraftRow {
+    text: String,
+    pasted: Vec<(usize, usize)>,
+}
+
+impl DraftRow {
+    fn of(draft: &Draft) -> Self {
+        Self {
+            text: draft.text.clone(),
+            pasted: draft
+                .pasted
+                .iter()
+                .map(|range| (range.start, range.end))
+                .collect(),
+        }
+    }
+
+    fn draft(self) -> Draft {
+        Draft {
+            text: self.text,
+            pasted: self
+                .pasted
+                .into_iter()
+                .map(|(start, end)| start..end)
+                .collect(),
+        }
+    }
+}
+
+/// An [`Unsent`] thread on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+struct UnsentRow {
+    at: UnixMs,
+    draft: DraftRow,
+    carried: String,
+    origin: Option<(EndpointId, MessageId)>,
+    under: Option<(EndpointId, MessageId)>,
+    /// The host it was sent to, while it waits for a thread.
+    sending: Option<EndpointId>,
+}
+
+impl UnsentRow {
+    fn of(unsent: &Unsent) -> Self {
+        let thread = |thread: ThreadId| (thread.host, thread.message);
+        Self {
+            at: unsent.at,
+            draft: DraftRow::of(&unsent.draft),
+            carried: unsent.carried.clone(),
+            origin: unsent.origin.map(thread),
+            under: unsent.under.map(thread),
+            sending: match unsent.state {
+                UnsentState::Writing => None,
+                UnsentState::Sending(host) => Some(host),
+            },
+        }
+    }
+
+    fn unsent(self) -> Unsent {
+        let thread = |(host, message)| ThreadId { host, message };
+        Unsent {
+            at: self.at,
+            draft: self.draft.draft(),
+            carried: self.carried,
+            origin: self.origin.map(thread),
+            under: self.under.map(thread),
+            state: self
+                .sending
+                .map_or(UnsentState::Writing, UnsentState::Sending),
+        }
+    }
+}
+
+/// What older builds kept of the user's words, converted once when the
+/// copy opens into the tables above, in the same transaction that drops
+/// the old ones. Temporary (`temp-migration`): until every device has run
+/// this build. The older mail copies (`chat7_*`, `chat8_*`) are dropped
+/// with them and read again from the hosts: they held projects, which
+/// each host has since made labels, tags and moves in its own log.
+///
+/// What converts: each queued reply and retry, as it was; each idea the
+/// outbox held, queued or refused, and the idea being written, as an
+/// unsent thread of its words, a queued idea still queued as a start to
+/// its host. An idea names its project's label in front of its words, as
+/// `:tide`, only when the project's name is one the host's migration
+/// keeps as it is: already a label, and no other project on the host
+/// reads the same once its punctuation and case are gone, so none took
+/// the name first. A queued idea whose label cannot be named so waits as
+/// an unsent thread for the user to send, rather than start somewhere its
+/// words did not ask for. Its `on:` line comes along as `:model`.
+mod legacy {
+    use rho_agent_types::{
+        Directives, MessageVersion, ProjectConfig, ProjectMode, RuntimeLabel, UnixMs,
+    };
+
+    use super::*;
+    use crate::outbox::{Delivery, OutgoingState};
+
+    pub(super) const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> =
+        TableDefinition::new("chat3_outbox");
+    pub(super) const DRAFTS: TableDefinition<(Host, u64), &str> =
+        TableDefinition::new("chat3_draft");
+    pub(super) const IDEA: TableDefinition<(), Sen<IdeaDraft>> =
+        TableDefinition::new("chat_idea_draft_v1");
+    pub(super) const FRAME_IDEA_V1: TableDefinition<(), (&str, &str)> =
+        TableDefinition::new("gui_frame_idea_draft_v1");
+    pub(super) const FRAME_IDEA_V2: TableDefinition<(), Sen<Option<IdeaDraft>>> =
+        TableDefinition::new("gui_frame_idea_draft_v2");
+    pub(super) const MAIL: TableDefinition<(Host, u64), Sen<Message>> =
+        TableDefinition::new("chat8_mail");
+    pub(super) const FACTS: TableDefinition<(Host, u64), Sen<Facts>> =
+        TableDefinition::new("chat8_facts");
+    /// Every table an older build kept that this one drops.
+    const GONE: [&str; 13] = [
+        "chat3_outbox",
+        "chat3_draft",
+        "chat_idea_draft_v1",
+        "chat_last_project_v1",
+        "gui_frame_idea_draft_v1",
+        "gui_frame_idea_draft_v2",
+        "chat7_log",
+        "chat7_cursor",
+        "chat8_mail",
+        "chat8_facts",
+        "chat8_joins",
+        "chat8_written",
+        "chat8_cursor",
+    ];
+
+    /// A message in the old outbox.
+    #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+    pub(super) struct Outgoing {
+        pub at: UnixMs,
+        pub parent: Option<MessageId>,
+        #[senax(rename = "reply_to")]
+        pub failed_start: Option<MessageId>,
+        pub settles: Option<MessageVersion>,
+        pub content: Vec<ContentPart>,
+        #[senax(default)]
+        pub delivery: OldDelivery,
+        pub runtime: Option<RuntimeLabel>,
+        #[senax(default)]
+        pub mode: Option<ProjectMode>,
+        #[senax(default)]
+        pub state: OutgoingState,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+    pub(super) enum OldDelivery {
+        #[default]
+        Mail,
+        Idea,
+        Retry,
+    }
+
+    /// The idea being written, with its `to:`, `on:` and `in:` lines.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+    pub(super) struct IdeaDraft {
+        /// The project's `thread:` address the `to:` line chose.
+        pub address: Option<String>,
+        pub recipient: String,
+        pub runtime: Option<String>,
+        #[senax(default)]
+        pub mode: Option<String>,
+        pub text: String,
+    }
+
+    /// What the old copy said of a message, of which only a project's
+    /// name is read.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+    pub(super) struct Facts {
+        pub name: Option<String>,
+        pub project: Option<ProjectConfig>,
+    }
+
+    /// What converts, to be written in the new tables.
+    #[derive(Default)]
+    pub(super) struct Converted {
+        outbox: Vec<(Host, u64, super::Outgoing)>,
+        drafts: Vec<(String, Draft)>,
+        unsent: Vec<(u64, Unsent)>,
+        /// Whether any old table is there to drop.
+        old: bool,
+    }
+
+    impl Converted {
+        pub(super) fn write(self, write: &mut rho_db::WriteTxn) {
+            if !self.old {
+                return;
+            }
+            let mut outbox = write.open_table(super::OUTBOX);
+            for (host, id, outgoing) in &self.outbox {
+                outbox.insert((*host, *id), SenValue::borrowed(outgoing));
+            }
+            drop(outbox);
+            let mut drafts = write.open_table(super::DRAFTS);
+            for (thread, draft) in &self.drafts {
+                drafts.insert(thread.as_str(), SenValue::Owned(DraftRow::of(draft)));
+            }
+            drop(drafts);
+            let mut unsent = write.open_table(super::UNSENT);
+            for (id, thread) in &self.unsent {
+                unsent.insert(*id, SenValue::Owned(UnsentRow::of(thread)));
+            }
+            drop(unsent);
+            for table in GONE {
+                write.delete_table(table);
+            }
+        }
+    }
+
+    /// The project names an old copy of a host's mail holds, by anchor.
+    struct Projects<'a> {
+        read: &'a rho_db::ReadTxn,
+        hosts: HashMap<Host, Vec<(MessageId, String)>>,
+    }
+
+    impl Projects<'_> {
+        fn on(&mut self, host: Host) -> &[(MessageId, String)] {
+            let read = self.read;
+            self.hosts.entry(host).or_insert_with(|| {
+                if !read.has_table(FACTS.name()) || !read.has_table(MAIL.name()) {
+                    return Vec::new();
+                }
+                let mail = read.open_table(MAIL);
+                read.open_table(FACTS)
+                    .range((host, 0)..=(host, u64::MAX))
+                    .filter_map(|(key, facts)| {
+                        let facts = facts.value().into_owned();
+                        facts.project?;
+                        let anchor = MessageId(ChatSeq(key.value().1));
+                        let name = facts.name.or_else(|| {
+                            Some(
+                                mail.get((host, anchor.0.0))?
+                                    .value()
+                                    .into_owned()
+                                    .headline(),
+                            )
+                        })?;
+                        Some((anchor, name))
+                    })
+                    .collect()
+            })
+        }
+
+        /// The label the host's migration made of the project at
+        /// `anchor`, when it can be named with no doubt.
+        fn label(&mut self, host: Host, anchor: MessageId) -> Option<LabelName> {
+            let projects = self.on(host);
+            let (_, name) = projects.iter().find(|(id, _)| *id == anchor)?;
+            let label = LabelName::parse(name).ok()?;
+            let bare = |name: &str| -> String {
+                name.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect()
+            };
+            let alike = projects
+                .iter()
+                .filter(|(_, other)| bare(other) == bare(name))
+                .count();
+            (alike == 1).then_some(label)
+        }
+
+        /// The version of `message` the old copy shows, for a reply that
+        /// named it before replies said what they saw.
+        fn version(&self, host: Host, message: MessageId) -> ChatSeq {
+            if !self.read.has_table(MAIL.name()) {
+                return message.0;
+            }
+            self.read
+                .open_table(MAIL)
+                .get((host, message.0.0))
+                .map_or(message.0, |mail| mail.value().into_owned().version().0)
+        }
+    }
+
+    /// An unsent thread's words: the label and model an idea named on its
+    /// lines, as tokens, then what it said.
+    fn words(label: Option<&LabelName>, model: Option<&str>, text: &str) -> String {
+        let mut words = String::new();
+        if let Some(label) = label {
+            words.push(':');
+            words.push_str(label.as_str());
+            words.push(' ');
+        }
+        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+            words.push_str(":model ");
+            words.push_str(model);
+            words.push(' ');
+        }
+        words.push_str(text);
+        words
+    }
+
+    fn unsent(at: UnixMs, text: String, origin: Option<ThreadId>, state: UnsentState) -> Unsent {
+        Unsent {
+            at,
+            draft: Draft {
+                text,
+                pasted: Vec::new(),
+            },
+            carried: String::new(),
+            origin,
+            under: None,
+            state,
+        }
+    }
+
+    pub(super) fn read(db: &RhoDb) -> Converted {
+        let read = db.read();
+        let mut converted = Converted {
+            old: GONE.iter().any(|table| read.has_table(table)),
+            ..Converted::default()
+        };
+        if !converted.old {
+            return converted;
+        }
+        let mut projects = Projects {
+            read: &read,
+            hosts: HashMap::new(),
+        };
+        if read.has_table(OUTBOX.name()) {
+            for (key, row) in read.open_table(OUTBOX).iter() {
+                let (host, id) = key.value();
+                let old = row.value().into_owned();
+                let text = content_text(&old.content);
+                let model = old.runtime.as_ref().map(ToString::to_string);
+                let delivery = match (old.delivery, old.parent, old.failed_start) {
+                    (OldDelivery::Retry, Some(thread), Some(failed_start)) => Delivery::Retry {
+                        thread,
+                        failed_start,
+                        directives: Directives::default(),
+                    },
+                    (OldDelivery::Mail | OldDelivery::Retry, Some(parent), named) => {
+                        Delivery::Mail {
+                            parent,
+                            settles: old.settles.or_else(|| {
+                                let message = named?;
+                                Some(MessageVersion {
+                                    message,
+                                    version: projects.version(host, message),
+                                })
+                            }),
+                        }
+                    }
+                    (OldDelivery::Idea, Some(anchor), _) => {
+                        let label = projects.label(host, anchor);
+                        let origin = Some(ThreadId {
+                            host: EndpointId(host),
+                            message: anchor,
+                        });
+                        let words = words(label.as_ref(), model.as_deref(), &text);
+                        match (label, &old.state) {
+                            (Some(label), OutgoingState::Queued) => {
+                                converted.outbox.push((
+                                    host,
+                                    id,
+                                    super::Outgoing {
+                                        at: old.at,
+                                        labels: vec![label],
+                                        content: old.content.clone(),
+                                        delivery: Delivery::Start {
+                                            directives: Directives {
+                                                model: old.runtime.clone(),
+                                                ..Directives::default()
+                                            },
+                                        },
+                                        state: OutgoingState::Queued,
+                                    },
+                                ));
+                                let sending = UnsentState::Sending(EndpointId(host));
+                                converted
+                                    .unsent
+                                    .push((id, unsent(old.at, words, origin, sending)));
+                            }
+                            _ => converted
+                                .unsent
+                                .push((id, unsent(old.at, words, origin, UnsentState::Writing))),
+                        }
+                        continue;
+                    }
+                    // Words for no thread: the user's still, to send again.
+                    _ => {
+                        let words = words(None, model.as_deref(), &text);
+                        converted
+                            .unsent
+                            .push((id, unsent(old.at, words, None, UnsentState::Writing)));
+                        continue;
+                    }
+                };
+                converted.outbox.push((
+                    host,
+                    id,
+                    super::Outgoing {
+                        at: old.at,
+                        labels: Vec::new(),
+                        content: old.content,
+                        delivery,
+                        state: old.state,
+                    },
+                ));
+            }
+        }
+        if read.has_table(DRAFTS.name()) {
+            for (key, text) in read.open_table(DRAFTS).iter() {
+                let ((host, parent), text) = (key.value(), text.value().to_owned());
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if parent == 0 {
+                    let id = rand::random();
+                    let thread = unsent(UnixMs::now(), text, None, UnsentState::Writing);
+                    converted.unsent.push((id, thread));
+                    continue;
+                }
+                let thread = ThreadId {
+                    host: EndpointId(host),
+                    message: MessageId(ChatSeq(parent)),
+                };
+                converted.drafts.push((
+                    thread.address().to_string(),
+                    Draft {
+                        text,
+                        pasted: Vec::new(),
+                    },
+                ));
+            }
+        }
+        if let Some(idea) = idea_draft(&read) {
+            let project = idea
+                .address
+                .as_deref()
+                .and_then(rho_dealer::Address::parse)
+                .and_then(|address| ThreadId::from_address(&address));
+            let label = project.and_then(|project| projects.label(project.host.0, project.message));
+            let words = words(label.as_ref(), idea.runtime.as_deref(), &idea.text);
+            if !words.trim().is_empty() {
+                let thread = unsent(UnixMs::now(), words, project, UnsentState::Writing);
+                converted.unsent.push((rand::random(), thread));
+            }
+        }
+        converted
+    }
+
+    /// The idea being written: chat's, or, on a device that never moved
+    /// it, the frame's. A written `gui_frame_idea_draft_v2`, even an empty
+    /// one, replaced v1.
+    fn idea_draft(read: &rho_db::ReadTxn) -> Option<IdeaDraft> {
+        if read.has_table(IDEA.name()) {
+            return Some(read.open_table(IDEA).get(())?.value().into_owned());
+        }
+        if read.has_table(FRAME_IDEA_V2.name()) {
+            return read.open_table(FRAME_IDEA_V2).get(())?.value().into_owned();
+        }
+        if !read.has_table(FRAME_IDEA_V1.name()) {
+            return None;
+        }
+        let table = read.open_table(FRAME_IDEA_V1);
+        let row = table.get(())?;
+        let (address, text) = row.value();
+        Some(IdeaDraft {
+            address: Some(address.to_owned()),
+            text: text.to_owned(),
+            ..IdeaDraft::default()
+        })
+    }
 }
 
 /// What the copy holds when a client starts.
@@ -90,9 +535,9 @@ pub struct Loaded {
     /// Each host's cursor.
     pub cursors: Vec<(EndpointId, ChatSeq)>,
     pub outbox: Vec<(EndpointId, u64, Outgoing)>,
-    pub last_project: Option<ThreadId>,
-    pub drafts: Vec<(EndpointId, Option<MessageId>, String)>,
-    pub idea: Option<IdeaDraft>,
+    pub drafts: Vec<(ThreadId, Draft)>,
+    pub local_drafts: Vec<(LocalThreadId, Draft)>,
+    pub unsent: Vec<(UnsentId, Unsent)>,
 }
 
 enum Write {
@@ -106,13 +551,17 @@ enum Write {
         gone: Vec<MessageId>,
         facts: Vec<(MessageId, Facts)>,
         joins: Vec<(AgentId, Joins)>,
+        /// Each label a record named, with what it binds after the run.
+        labels: Vec<(LabelName, Option<LabelBinding>)>,
         written: Vec<((MessageId, ChatSeq), WrittenMail)>,
     },
     /// A host's log is not the one the copy holds: the copy starts over.
     Reset(Host),
-    Outbox(Host, Kept, Option<MessageId>),
-    Draft(Host, Option<MessageId>, String),
-    Idea(Option<IdeaDraft>),
+    Outbox(Host, Kept),
+    /// A thread's draft, by its address, as it stands; an empty one goes.
+    Draft(String, Draft),
+    /// An unsent thread as it stands; `None` once it is gone.
+    Unsent(UnsentId, Option<Unsent>),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -201,26 +650,19 @@ impl Cache {
     /// touches the copy's and nothing else.
     pub fn open_on(db: RhoDb) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        let frame_idea = frame_idea_draft(&db);
+        let converted = legacy::read(&db);
         runtime.block_on(async {
             let mut write = db.write().await;
             open_or_rebuild(&mut write, MAIL);
             open_or_rebuild(&mut write, FACTS);
             open_or_rebuild(&mut write, JOINS);
+            open_or_rebuild(&mut write, LABELS);
             open_or_rebuild(&mut write, WRITTEN);
             open_or_rebuild(&mut write, CURSOR);
             write.open_table(OUTBOX);
             write.open_table(DRAFTS);
-            write.open_table(LAST_PROJECT);
-            let mut idea = write.open_table(IDEA);
-            if let Some(draft) = frame_idea
-                && idea.get(()).is_none()
-            {
-                idea.insert((), SenValue::borrowed(&draft));
-            }
-            drop(idea);
-            write.delete_table(FRAME_IDEA_V1.name());
-            write.delete_table(FRAME_IDEA_V2.name());
+            write.open_table(UNSENT);
+            converted.write(&mut write);
             write.commit();
         });
         let (sender, receiver) = mpsc::channel();
@@ -237,24 +679,24 @@ impl Cache {
 
     pub fn load(&self) -> Loaded {
         let read = self.db.read();
-        let mut cursors: BTreeMap<Host, u64> = read
-            .open_table(CURSOR)
-            .iter()
-            .map(|(host, cursor)| (host.value(), cursor.value()))
-            .collect();
-        // An older build's copy is folded in when the mail is read
-        // ([`chat7_read`]); how far it read stands until then.
-        if read.has_table(CHAT7_LOG.name()) && read.has_table(CHAT7_CURSOR.name()) {
-            cursors.extend(
-                read.open_table(CHAT7_CURSOR)
-                    .iter()
-                    .map(|(host, cursor)| (host.value(), cursor.value())),
-            );
+        let mut drafts = Vec::new();
+        let mut local_drafts = Vec::new();
+        for (key, row) in read.open_table(DRAFTS).iter() {
+            let draft = row.value().into_owned().draft();
+            let Some(address) = rho_dealer::Address::parse(key.value()) else {
+                continue;
+            };
+            if let Some(thread) = ThreadId::from_address(&address) {
+                drafts.push((thread, draft));
+            } else if let Some(local) = LocalThreadId::from_address(&address) {
+                local_drafts.push((local, draft));
+            }
         }
         Loaded {
-            cursors: cursors
-                .into_iter()
-                .map(|(host, cursor)| (EndpointId(host), ChatSeq(cursor)))
+            cursors: read
+                .open_table(CURSOR)
+                .iter()
+                .map(|(host, cursor)| (EndpointId(host.value()), ChatSeq(cursor.value())))
                 .collect(),
             outbox: read
                 .open_table(OUTBOX)
@@ -264,29 +706,13 @@ impl Cache {
                     (EndpointId(host), id, value.value().into_owned())
                 })
                 .collect(),
-            last_project: read.open_table(LAST_PROJECT).get(()).map(|row| {
-                let (host, message) = row.value();
-                ThreadId {
-                    host: EndpointId(host),
-                    message: MessageId(ChatSeq(message)),
-                }
-            }),
-            drafts: read
-                .open_table(DRAFTS)
+            drafts,
+            local_drafts,
+            unsent: read
+                .open_table(UNSENT)
                 .iter()
-                .map(|(key, value)| {
-                    let (host, parent) = key.value();
-                    (
-                        EndpointId(host),
-                        parent_of(parent),
-                        value.value().to_owned(),
-                    )
-                })
+                .map(|(id, row)| (UnsentId(id.value()), row.value().into_owned().unsent()))
                 .collect(),
-            idea: read
-                .open_table(IDEA)
-                .get(())
-                .map(|row| row.value().into_owned()),
         }
     }
 
@@ -311,31 +737,10 @@ impl Cache {
             .collect()
     }
 
-    /// The user's own words for one host: what waits unsent, by client
-    /// id, and the drafts by parent.
-    #[allow(clippy::type_complexity)]
-    pub fn load_host(
-        &self,
-        host: EndpointId,
-    ) -> (Vec<(u64, Outgoing)>, Vec<(Option<MessageId>, String)>) {
-        let read = self.db.read();
-        let outbox = read
-            .open_table(OUTBOX)
-            .range((host.0, 0)..=(host.0, u64::MAX))
-            .map(|(key, value)| (key.value().1, value.value().into_owned()))
-            .collect();
-        let drafts = read
-            .open_table(DRAFTS)
-            .range((host.0, 0)..=(host.0, u64::MAX))
-            .map(|(key, value)| (parent_of(key.value().1), value.value().to_owned()))
-            .collect();
-        (outbox, drafts)
-    }
-
     /// Tells `chat`, `host`'s mail as this client holds it, each of
-    /// `records`, and writes what they changed: each message, fact and
-    /// join a record names, as `chat` holds it after the run, and the words
-    /// of each version a record put out of sight.
+    /// `records`, and writes what they changed: each message, fact, join
+    /// and label a record names, as `chat` holds it after the run, and the
+    /// words of each version a record put out of sight.
     pub fn fold(&self, host: EndpointId, chat: &mut HostChat, records: &[ChatRecord]) {
         if let Some(folded) = folded(host.0, chat, records) {
             self.send(folded);
@@ -353,18 +758,19 @@ impl Cache {
         }
     }
 
-    pub fn write_outbox(&self, host: EndpointId, kept: Kept, project: Option<MessageId>) {
-        self.send(Write::Outbox(host.0, kept, project));
+    pub fn write_outbox(&self, host: EndpointId, kept: Kept) {
+        self.send(Write::Outbox(host.0, kept));
     }
 
-    /// A draft as it stands; empty drops it.
-    pub fn write_draft(&self, host: EndpointId, parent: Option<MessageId>, text: String) {
-        self.send(Write::Draft(host.0, parent, text));
+    /// A thread's draft as it stands, by the thread's address; empty drops
+    /// it.
+    pub fn write_draft(&self, thread: &rho_dealer::Address, draft: Draft) {
+        self.send(Write::Draft(thread.to_string(), draft));
     }
 
-    /// The idea as it stands; `None` once it is sent or cleared.
-    pub fn write_idea(&self, draft: Option<IdeaDraft>) {
-        self.send(Write::Idea(draft));
+    /// An unsent thread as it stands; `None` once it is sent or gone.
+    pub fn write_unsent(&self, id: UnsentId, unsent: Option<Unsent>) {
+        self.send(Write::Unsent(id, unsent));
     }
 
     /// Waits until everything sent so far is committed.
@@ -407,14 +813,6 @@ impl Drop for Cache {
     }
 }
 
-fn parent_key(parent: Option<MessageId>) -> u64 {
-    parent.map_or(0, |parent| parent.0.0)
-}
-
-fn parent_of(key: u64) -> Option<MessageId> {
-    (key != 0).then_some(MessageId(ChatSeq(key)))
-}
-
 fn writer(db: RhoDb, receiver: mpsc::Receiver<Write>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -453,6 +851,7 @@ fn apply(
             gone,
             facts,
             joins,
+            labels,
             written,
         } => {
             let mut table = transaction.open_table(MAIL);
@@ -474,6 +873,16 @@ fn apply(
             let mut table = transaction.open_table(JOINS);
             for (agent, joins) in &joins {
                 table.insert((host, *agent), SenValue::borrowed(joins));
+            }
+            drop(table);
+            let mut table = transaction.open_table(LABELS);
+            for (name, binding) in &labels {
+                match binding {
+                    Some(binding) => {
+                        table.insert((host, name.as_str()), SenValue::borrowed(binding))
+                    }
+                    None => table.remove((host, name.as_str())),
+                };
             }
             drop(table);
             let mut table = transaction.open_table(WRITTEN);
@@ -513,6 +922,16 @@ fn apply(
                 table.remove((host, agent));
             }
             drop(table);
+            let mut table = transaction.open_table(LABELS);
+            let held: Vec<String> = table
+                .range((host, "")..)
+                .take_while(|(key, _)| key.value().0 == host)
+                .map(|(key, _)| key.value().1.to_owned())
+                .collect();
+            for name in held {
+                table.remove((host, name.as_str()));
+            }
+            drop(table);
             let mut table = transaction.open_table(WRITTEN);
             let held: Vec<(u64, u64)> = table
                 .range((host, 0, 0)..=(host, u64::MAX, u64::MAX))
@@ -527,58 +946,32 @@ fn apply(
             drop(table);
             transaction.open_table(CURSOR).remove(host);
         }
-        Write::Outbox(host, Kept::Put(id, outgoing), project) => {
+        Write::Outbox(host, Kept::Put(id, outgoing)) => {
             transaction
                 .open_table(OUTBOX)
                 .insert((host, id), SenValue::borrowed(&outgoing));
-            if let Some(project) = project {
-                transaction
-                    .open_table(LAST_PROJECT)
-                    .insert((), (host, project.0.0));
-            }
         }
-        Write::Outbox(host, Kept::Gone(id), _) => {
+        Write::Outbox(host, Kept::Gone(id)) => {
             transaction.open_table(OUTBOX).remove((host, id));
         }
-        Write::Draft(host, parent, text) => {
+        Write::Draft(thread, draft) => {
             let mut drafts = transaction.open_table(DRAFTS);
-            let key = (host, parent_key(parent));
-            if text.is_empty() {
-                drafts.remove(key);
+            if draft.is_empty() {
+                drafts.remove(thread.as_str());
             } else {
-                drafts.insert(key, text.as_str());
+                drafts.insert(thread.as_str(), SenValue::Owned(DraftRow::of(&draft)));
             }
         }
-        Write::Idea(Some(draft)) => {
+        Write::Unsent(id, Some(unsent)) => {
             transaction
-                .open_table(IDEA)
-                .insert((), SenValue::borrowed(&draft));
+                .open_table(UNSENT)
+                .insert(id.0, SenValue::Owned(UnsentRow::of(&unsent)));
         }
-        Write::Idea(None) => {
-            transaction.open_table(IDEA).remove(());
+        Write::Unsent(id, None) => {
+            transaction.open_table(UNSENT).remove(id.0);
         }
         Write::Flush(done) => flushed.push(done),
     }
-}
-
-/// The unsent idea the frame kept, if this device has not yet moved it. A
-/// written `gui_frame_idea_draft_v2`, even an empty one, replaced v1.
-fn frame_idea_draft(db: &RhoDb) -> Option<IdeaDraft> {
-    let read = db.read();
-    if read.has_table(FRAME_IDEA_V2.name()) {
-        return read.open_table(FRAME_IDEA_V2).get(())?.value().into_owned();
-    }
-    if !read.has_table(FRAME_IDEA_V1.name()) {
-        return None;
-    }
-    let table = read.open_table(FRAME_IDEA_V1);
-    let row = table.get(())?;
-    let (address, text) = row.value();
-    Some(IdeaDraft {
-        address: Some(address.to_owned()),
-        text: text.to_owned(),
-        ..IdeaDraft::default()
-    })
 }
 
 /// Tells `chat`, `host`'s mail, each of `records`, and says what they
@@ -588,10 +981,20 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
     let mut mail = BTreeSet::new();
     let mut facts = BTreeSet::new();
     let mut joins = BTreeSet::new();
+    let mut labels = BTreeSet::new();
     let mut written = Vec::new();
     let mut gone = BTreeSet::new();
     for record in records {
         written.extend(put_away(chat, record));
+        // A label renamed or removed comes off the threads that carry it.
+        if let ChatEvent::LabelRenamed { from: label, .. }
+        | ChatEvent::Label {
+            name: label,
+            binding: None,
+        } = &record.event
+        {
+            facts.extend(chat.carrying(label));
+        }
         // What a record lets go ([`HostChat::tell`]) is the message it
         // names or where that hung, and what that hung under in turn.
         let named = match &record.event {
@@ -618,12 +1021,17 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
             | ChatEvent::Deleted { message } => {
                 mail.insert(*message);
             }
-            ChatEvent::Project { project, .. }
-            | ChatEvent::Standing { project, .. }
-            | ChatEvent::Retired { project } => {
-                facts.insert(project.0);
+            ChatEvent::Project { .. } | ChatEvent::Standing { .. } | ChatEvent::Retired { .. } => {}
+            ChatEvent::Label { name, .. } => {
+                labels.insert(name.clone());
             }
-            ChatEvent::Named { thread, .. } | ChatEvent::Left { thread, .. } => {
+            ChatEvent::LabelRenamed { from, to } => {
+                labels.insert(from.clone());
+                labels.insert(to.clone());
+            }
+            ChatEvent::Named { thread, .. }
+            | ChatEvent::Left { thread, .. }
+            | ChatEvent::Tagged { thread, .. } => {
                 facts.insert(*thread);
             }
             ChatEvent::Joined { thread, agent } => {
@@ -648,50 +1056,15 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
             .into_iter()
             .filter_map(|agent| Some((agent, chat.joins_of(agent)?)))
             .collect(),
+        labels: labels
+            .into_iter()
+            .map(|label| {
+                let binding = chat.binding(&label).cloned();
+                (label, binding)
+            })
+            .collect(),
         written,
     })
-}
-
-/// Each host's mail from an older build's copy, the log itself: folded
-/// once, written as the mail as it stands with how far it was read, and
-/// the log dropped, in one transaction. `None` when there is none.
-/// Temporary, with [`CHAT7_LOG`].
-pub(crate) fn chat7_read(db: &RhoDb) -> Option<HashMap<EndpointId, HostChat>> {
-    let read = db.read();
-    if !read.has_table(CHAT7_LOG.name()) || !read.has_table(CHAT7_CURSOR.name()) {
-        return None;
-    }
-    let log = read.open_table(CHAT7_LOG);
-    let mut chats = HashMap::new();
-    let mut writes = Vec::new();
-    for (host, cursor) in read.open_table(CHAT7_CURSOR).iter() {
-        let host = host.value();
-        let records: Vec<ChatRecord> = log
-            .range((host, 0)..=(host, u64::MAX))
-            .map(|(_, record)| record.value().into_owned())
-            .collect();
-        let mut chat = HostChat::default();
-        writes.push((host, folded(host, &mut chat, &records), cursor.value()));
-        chats.insert(EndpointId(host), chat);
-    }
-    drop((log, read));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("build the mail copy's runtime");
-    runtime.block_on(async {
-        let mut write = db.write().await;
-        for (host, folded, cursor) in writes {
-            apply(&mut write, Write::Reset(host), &mut Vec::new());
-            if let Some(folded) = folded {
-                apply(&mut write, folded, &mut Vec::new());
-            }
-            write.open_table(CURSOR).insert(host, cursor);
-        }
-        write.delete_table(CHAT7_LOG.name());
-        write.delete_table(CHAT7_CURSOR.name());
-        write.commit();
-    });
-    Some(chats)
 }
 
 /// Whether `version` is what `mail` shows now: a write of it reads its
@@ -781,6 +1154,7 @@ pub(crate) fn read_mail(db: &RhoDb, host: EndpointId, head: ChatSeq) -> HostChat
     let mail = read.open_table(MAIL);
     let facts = read.open_table(FACTS);
     let joins = read.open_table(JOINS);
+    let labels = read.open_table(LABELS);
     // Decoding every message is most of reading a long history: the ids
     // are cut into a run for each core.
     let mut ids = mail
@@ -828,12 +1202,19 @@ pub(crate) fn read_mail(db: &RhoDb, host: EndpointId, head: ChatSeq) -> HostChat
         joins
             .range((host.0, AgentId::MIN)..=(host.0, AgentId::MAX))
             .map(|(key, joins)| (key.value().1, joins.value().into_owned())),
+        labels
+            .range((host.0, "")..)
+            .take_while(|(key, _)| key.value().0 == host.0)
+            .filter_map(|(key, binding)| {
+                let name = LabelName::parse(key.value().1).ok()?;
+                Some((name, binding.value().into_owned()))
+            }),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::{Address, ChatEvent, ContentPart, UnixMs};
+    use rho_agent_types::{Address, ChatEvent, ContentPart, Directives, UnixMs};
 
     use super::*;
     use crate::random_log::{Dice, random_log};
@@ -981,209 +1362,420 @@ mod tests {
         assert!(written_mail(&HostChat::default(), &cache, H2, &writes).is_empty());
     }
 
-    /// An older build's copy, the log itself, is folded once into the
-    /// mail as it stands when the mail is read: the forest and how far it
-    /// was read are what the log folds to, nothing is read from a host
-    /// again, and unsent mail and drafts stay where they are.
-    #[test]
-    fn an_older_copy_of_the_log_opens_as_the_forest_it_folds_to() {
-        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
-        for round in 0..10 {
-            let length = 20 + dice.roll(140);
-            let log = random_log(&mut dice, length);
-            let dir = tempfile::tempdir().unwrap();
-            let db = rho_db::client::open(dir.path()).unwrap();
-            let outgoing = Outgoing {
-                at: UnixMs(3),
-                parent: Some(MessageId(ChatSeq(2))),
-                failed_start: None,
-                settles: None,
-                content: text("unsent"),
-                delivery: crate::outbox::Delivery::Idea,
-                runtime: None,
-                mode: None,
-                state: crate::outbox::OutgoingState::Queued,
-            };
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let mut write = db.write().await;
-                    let mut chat7 = write.open_table(CHAT7_LOG);
-                    for record in &log {
-                        chat7.insert((H1.0, record.seq.0), SenValue::borrowed(record));
-                    }
-                    chat7.insert((H2.0, 2), SenValue::borrowed(&record(2)));
-                    drop(chat7);
-                    let mut cursor = write.open_table(CHAT7_CURSOR);
-                    cursor.insert(H1.0, length);
-                    cursor.insert(H2.0, 2);
-                    drop(cursor);
-                    write
-                        .open_table(OUTBOX)
-                        .insert((H1.0, 17), SenValue::borrowed(&outgoing));
-                    write
-                        .open_table(DRAFTS)
-                        .insert((H2.0, 8), "keep this draft");
-                    write.commit();
-                });
-            let cache = Cache::open_on(db.clone()).unwrap();
-            let mut loaded = cache.load();
-            loaded.cursors.sort();
-            assert_eq!(
-                loaded.cursors,
-                [(H1, ChatSeq(length)), (H2, ChatSeq(2))],
-                "round {round}: hosts attach from where the log was read"
-            );
-            let (replayed, versions) = replayed(&log);
-            let chats = chat7_read(&db).unwrap();
-            assert_eq!(
-                chats[&H1].clone().untouched(),
-                replayed.clone().untouched(),
-                "round {round}"
-            );
-            let mut cursors = cache.load().cursors;
-            cursors.sort();
-            assert_eq!(cursors, loaded.cursors, "round {round}");
-            assert!(chat7_read(&db).is_none(), "folded once");
-            assert!(!db.read().has_table(CHAT7_LOG.name()));
-            assert!(!db.read().has_table(CHAT7_CURSOR.name()));
-            assert_eq!(loaded.outbox, [(H1, 17, outgoing)]);
-            assert_eq!(
-                loaded.drafts,
-                [(H2, Some(MessageId(ChatSeq(8))), "keep this draft".into())]
-            );
-            let read = read_mail(&db, H1, ChatSeq(length));
-            assert_eq!(
-                read.clone().untouched(),
-                replayed.untouched(),
-                "round {round}"
-            );
-            let found = written_mail(&read, &cache, H1, &steps(&versions));
-            for ((message, version), words) in &versions {
-                assert_eq!(
-                    found.get(&(*message, Some(*version))),
-                    Some(words),
-                    "round {round}: {message:?} at {version:?}"
-                );
-            }
-            let other = read_mail(&db, H2, ChatSeq(2));
-            assert_eq!(
-                other.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>(),
-                [2]
-            );
-            drop(cache);
-            // Opened again: there is nothing to fold.
-            let cache = Cache::open_on(db.clone()).unwrap();
-            assert_eq!(cache.load().cursors.len(), 2);
-            assert_eq!(
-                read_mail(&db, H1, ChatSeq(length)).untouched(),
-                read.untouched()
-            );
+    fn write_old(db: &rho_db::RhoDb, write: impl FnOnce(&mut rho_db::WriteTxn)) {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut txn = db.write().await;
+                write(&mut txn);
+                txn.commit();
+            });
+    }
+
+    fn old_outgoing(
+        parent: Option<u64>,
+        delivery: legacy::OldDelivery,
+        words: &str,
+    ) -> legacy::Outgoing {
+        legacy::Outgoing {
+            at: UnixMs(parent.unwrap_or(0) + 100),
+            parent: parent.map(|parent| MessageId(ChatSeq(parent))),
+            failed_start: None,
+            settles: None,
+            content: text(words),
+            delivery,
+            runtime: None,
+            mode: None,
+            state: crate::outbox::OutgoingState::Queued,
         }
     }
 
-    /// The idea draft the frame kept moves into the copy once, as written.
-    /// An empty v2 row means the user sent the idea, so the v1 draft it
-    /// replaced never comes back.
+    /// The words an older build kept convert once, none lost: replies and
+    /// retries wait as they were; each idea, queued or refused, and the
+    /// idea being written are unsent threads of their words, a queued one
+    /// still sent as a start to its host. An idea names its project's
+    /// label only when the project's name is one the host kept as a
+    /// label: `tide` is, `Flaky clock` is not one, and `reef` is not
+    /// sure, as `Reef` reads the same.
     #[test]
-    fn the_frames_unsent_idea_moves_into_the_copy_once() {
-        let written = IdeaDraft {
-            address: Some("thread:lab/1".into()),
-            recipient: "tide@lab".into(),
-            runtime: Some("sol-high".into()),
-            mode: None,
-            text: "Check the tide\nand the moon".into(),
+    fn an_older_builds_words_are_unsent_threads_replies_and_drafts() {
+        use legacy::OldDelivery::{Idea, Mail, Retry};
+        let (dir, db) = {
+            let dir = tempfile::tempdir().unwrap();
+            let db = rho_db::client::open(dir.path()).unwrap();
+            (dir, db)
         };
-        let v1_only = IdeaDraft {
-            address: Some("thread:lab/9".into()),
-            text: "An older thought".into(),
-            ..IdeaDraft::default()
+        let id = |seq| MessageId(ChatSeq(seq));
+        let config = rho_agent_types::ProjectConfig {
+            place: rho_agent_types::ProjectPlace("~/src/tide".into()),
+            mode: rho_agent_types::ProjectMode::PerIdea,
+            runtime: rho_agent_types::RuntimeLabel::parse("sol-high").unwrap(),
+        };
+        let thread = |seq| ThreadId {
+            host: H1,
+            message: id(seq),
+        };
+        let idea = legacy::IdeaDraft {
+            address: Some(thread(1).address().to_string()),
+            recipient: "tide".into(),
+            runtime: Some("sol-low".into()),
+            mode: None,
+            text: "the idea being written".into(),
+        };
+        write_old(&db, |write| {
+            let mut mail = write.open_table(legacy::MAIL);
+            for seq in [1, 2, 3, 4, 5, 6] {
+                let mut message = Message::from_record(&record(seq)).unwrap();
+                if seq == 5 {
+                    message.revision = Revision::Edited {
+                        seq: ChatSeq(9),
+                        at: UnixMs(9),
+                    };
+                }
+                if seq == 1 {
+                    message.content = text("tide\nwhere the tide is");
+                }
+                mail.insert((H1.0, seq), SenValue::Owned(message));
+            }
+            drop(mail);
+            let mut facts = write.open_table(legacy::FACTS);
+            let project = |name: Option<&str>| legacy::Facts {
+                name: name.map(Into::into),
+                project: Some(config.clone()),
+            };
+            // 1 is named by its headline.
+            facts.insert((H1.0, 1), SenValue::Owned(project(None)));
+            facts.insert((H1.0, 2), SenValue::Owned(project(Some("Flaky clock"))));
+            facts.insert((H1.0, 3), SenValue::Owned(project(Some("reef"))));
+            facts.insert((H1.0, 4), SenValue::Owned(project(Some("Reef"))));
+            drop(facts);
+            let mut outbox = write.open_table(legacy::OUTBOX);
+            let mut put = |client_id, outgoing: legacy::Outgoing| {
+                outbox.insert((H1.0, client_id), SenValue::Owned(outgoing));
+            };
+            put(
+                10,
+                legacy::Outgoing {
+                    runtime: Some(rho_agent_types::RuntimeLabel::parse("sol-high").unwrap()),
+                    ..old_outgoing(Some(1), Idea, "check the tide")
+                },
+            );
+            put(
+                11,
+                legacy::Outgoing {
+                    state: crate::outbox::OutgoingState::Refused {
+                        reason: "no".into(),
+                    },
+                    ..old_outgoing(Some(1), Idea, "check it again")
+                },
+            );
+            put(12, old_outgoing(Some(3), Idea, "count the reef"));
+            put(13, old_outgoing(Some(2), Idea, "fix the clock"));
+            put(
+                14,
+                legacy::Outgoing {
+                    failed_start: Some(id(5)),
+                    ..old_outgoing(Some(5), Mail, "yes")
+                },
+            );
+            put(
+                15,
+                legacy::Outgoing {
+                    failed_start: Some(id(8)),
+                    ..old_outgoing(Some(6), Retry, "again")
+                },
+            );
+            put(16, old_outgoing(None, Mail, "no thread"));
+            drop(outbox);
+            let mut drafts = write.open_table(legacy::DRAFTS);
+            drafts.insert((H1.0, 0), "a fresh one");
+            drafts.insert((H1.0, 6), "under six");
+            drafts.insert((H2.0, 3), "");
+            drop(drafts);
+            write
+                .open_table(legacy::IDEA)
+                .insert((), SenValue::Owned(idea.clone()));
+            write
+                .open_table(legacy::FRAME_IDEA_V1)
+                .insert((), ("thread:x/1", "the frame's, which chat's replaced"));
+            write.open_table(CURSOR_V8).insert(H1.0, 6);
+        });
+        let cache = Cache::open_on(db.clone()).unwrap();
+        let loaded = cache.load();
+        assert!(loaded.cursors.is_empty(), "the mail is read again");
+        let tide = LabelName::parse("tide").unwrap();
+        let model = |model: &str| Directives {
+            model: Some(rho_agent_types::RuntimeLabel::parse(model).unwrap()),
+            ..Directives::default()
+        };
+        let mut outbox = loaded.outbox.clone();
+        outbox.sort_by_key(|(_, client_id, _)| *client_id);
+        let outgoing = |labels: Vec<LabelName>, words: &str, at, delivery| Outgoing {
+            at: UnixMs(at),
+            labels,
+            content: text(words),
+            delivery,
+            state: crate::outbox::OutgoingState::Queued,
+        };
+        assert_eq!(
+            outbox,
+            [
+                (
+                    H1,
+                    10,
+                    outgoing(
+                        vec![tide.clone()],
+                        "check the tide",
+                        101,
+                        crate::outbox::Delivery::Start {
+                            directives: model("sol-high")
+                        }
+                    )
+                ),
+                (
+                    H1,
+                    14,
+                    outgoing(
+                        Vec::new(),
+                        "yes",
+                        105,
+                        crate::outbox::Delivery::Mail {
+                            parent: id(5),
+                            settles: Some(rho_agent_types::MessageVersion {
+                                message: id(5),
+                                version: ChatSeq(9),
+                            }),
+                        }
+                    )
+                ),
+                (
+                    H1,
+                    15,
+                    outgoing(
+                        Vec::new(),
+                        "again",
+                        106,
+                        crate::outbox::Delivery::Retry {
+                            thread: id(6),
+                            failed_start: id(8),
+                            directives: Directives::default(),
+                        }
+                    )
+                ),
+            ]
+        );
+        let unsent: Vec<(Option<u64>, String, Option<ThreadId>, UnsentState)> = {
+            let mut unsent: Vec<_> = loaded
+                .unsent
+                .iter()
+                .map(|(id, unsent)| {
+                    assert_eq!(unsent.under, None);
+                    assert_eq!(unsent.carried, "");
+                    let kept = (10..=16).contains(&id.0).then_some(id.0);
+                    (kept, unsent.draft.text.clone(), unsent.origin, unsent.state)
+                })
+                .collect();
+            unsent.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            unsent
+        };
+        use UnsentState::{Sending, Writing};
+        assert_eq!(
+            unsent,
+            [
+                (
+                    None,
+                    ":tide :model sol-low the idea being written".into(),
+                    Some(thread(1)),
+                    Writing
+                ),
+                (None, "a fresh one".into(), None, Writing),
+                (
+                    Some(10),
+                    ":tide :model sol-high check the tide".into(),
+                    Some(thread(1)),
+                    Sending(H1)
+                ),
+                (
+                    Some(11),
+                    ":tide check it again".into(),
+                    Some(thread(1)),
+                    Writing
+                ),
+                (Some(12), "count the reef".into(), Some(thread(3)), Writing),
+                (Some(13), "fix the clock".into(), Some(thread(2)), Writing),
+                (Some(16), "no thread".into(), None, Writing),
+            ]
+        );
+        assert_eq!(
+            loaded.drafts,
+            [(
+                thread(6),
+                Draft {
+                    text: "under six".into(),
+                    pasted: Vec::new()
+                }
+            )]
+        );
+        let read = db.read();
+        for table in [
+            "chat3_outbox",
+            "chat3_draft",
+            "chat_idea_draft_v1",
+            "chat8_mail",
+            "chat8_cursor",
+            "gui_frame_idea_draft_v1",
+        ] {
+            assert!(!read.has_table(table), "{table}");
+        }
+        drop(read);
+        drop(cache);
+        // Opened again: nothing converts twice.
+        let again = Cache::open_on(db).unwrap().load();
+        assert_eq!(again.unsent.len(), loaded.unsent.len());
+        assert_eq!(again.outbox.len(), 3);
+        drop(dir);
+    }
+
+    const CURSOR_V8: TableDefinition<Host, u64> = TableDefinition::new("chat8_cursor");
+
+    /// The frame's idea draft, on a device that never moved it into chat's
+    /// table, converts too; an empty v2 row means the user sent it, so the
+    /// v1 draft it replaced never comes back.
+    #[test]
+    fn the_frames_idea_draft_is_an_unsent_thread_unless_it_was_sent() {
+        let written = legacy::IdeaDraft {
+            text: "Check the tide".into(),
+            ..legacy::IdeaDraft::default()
         };
         for (v2, expected) in [
-            (Some(Some(written.clone())), Some(written.clone())),
-            (Some(None), None),
-            (None, Some(v1_only.clone())),
+            (Some(Some(written)), vec!["Check the tide"]),
+            (Some(None), vec![]),
+            (None, vec!["An older thought"]),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let db = rho_db::client::open(dir.path()).unwrap();
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let mut write = db.write().await;
+            write_old(&db, |write| {
+                write
+                    .open_table(legacy::FRAME_IDEA_V1)
+                    .insert((), ("thread:lab/9", "An older thought"));
+                if let Some(v2) = &v2 {
                     write
-                        .open_table(FRAME_IDEA_V1)
-                        .insert((), ("thread:lab/9", "An older thought"));
-                    if let Some(v2) = &v2 {
-                        write
-                            .open_table(FRAME_IDEA_V2)
-                            .insert((), SenValue::borrowed(v2));
-                    }
-                    write.commit();
-                });
-            let cache = Cache::open_on(db.clone()).unwrap();
-            assert_eq!(cache.load().idea, expected, "{v2:?}");
-            let read = db.read();
-            assert!(!read.has_table(FRAME_IDEA_V1.name()));
-            assert!(!read.has_table(FRAME_IDEA_V2.name()));
-            drop(read);
-            // What is written after the move is what the next start reads.
-            cache.write_idea(None);
-            drop(cache);
-            assert_eq!(Cache::open_on(db).unwrap().load().idea, None);
+                        .open_table(legacy::FRAME_IDEA_V2)
+                        .insert((), SenValue::borrowed(v2));
+                }
+            });
+            let loaded = Cache::open_on(db.clone()).unwrap().load();
+            let words: Vec<_> = loaded
+                .unsent
+                .iter()
+                .map(|(_, unsent)| unsent.draft.text.as_str())
+                .collect();
+            assert_eq!(words, expected, "{v2:?}");
+            assert!(!db.read().has_table(legacy::FRAME_IDEA_V2.name()));
         }
     }
 
-    /// The mail, cursor, outbox and drafts come back as written; a reset
-    /// drops one host's mail and cursor and leaves the other's.
+    /// The mail, labels, cursor, outbox, drafts and unsent threads come
+    /// back as written; a reset drops one host's mail, labels and cursor
+    /// and leaves the other's, and the user's words.
     #[test]
     fn the_copy_reads_back_what_was_written() {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
         let cache = Cache::open_on(db.clone()).unwrap();
         let (mut one, mut two) = (HostChat::default(), HostChat::default());
-        cache.fold(H1, &mut one, &[record(1), record(2)]);
-        cache.fold(H2, &mut two, &[record(1)]);
-        cache.fold(H1, &mut one, &[record(3)]);
+        let label = |seq, name: &str, binding| ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(seq),
+            event: ChatEvent::Label {
+                name: LabelName::parse(name).unwrap(),
+                binding,
+            },
+        };
+        cache.fold(
+            H1,
+            &mut one,
+            &[
+                record(1),
+                record(2),
+                label(3, "tide", Some(LabelBinding::Tag)),
+                label(4, "reef", Some(LabelBinding::Tag)),
+                ChatRecord {
+                    seq: ChatSeq(5),
+                    at: UnixMs(5),
+                    event: ChatEvent::Tagged {
+                        thread: MessageId(ChatSeq(1)),
+                        labels: vec![LabelName::parse("tide").unwrap()],
+                    },
+                },
+            ],
+        );
+        cache.fold(
+            H2,
+            &mut two,
+            &[record(1), label(2, "tide", Some(LabelBinding::Tag))],
+        );
+        cache.fold(
+            H1,
+            &mut one,
+            &[
+                label(6, "reef", None),
+                ChatRecord {
+                    seq: ChatSeq(7),
+                    at: UnixMs(7),
+                    event: ChatEvent::LabelRenamed {
+                        from: LabelName::parse("tide").unwrap(),
+                        to: LabelName::parse("org/tide").unwrap(),
+                    },
+                },
+            ],
+        );
         let outgoing = Outgoing {
             at: UnixMs(5),
-            parent: Some(MessageId(ChatSeq(2))),
-            failed_start: Some(MessageId(ChatSeq(1))),
-            settles: None,
-            content: vec![ContentPart::Text { text: "hi".into() }],
-            delivery: crate::outbox::Delivery::Retry,
-            runtime: None,
-            mode: None,
+            labels: vec![LabelName::parse("tide").unwrap()],
+            content: text("hi"),
+            delivery: crate::outbox::Delivery::Retry {
+                thread: MessageId(ChatSeq(2)),
+                failed_start: MessageId(ChatSeq(1)),
+                directives: Directives::default(),
+            },
             state: crate::outbox::OutgoingState::Refused {
                 reason: "target was removed".into(),
             },
         };
-        cache.write_outbox(
-            H1,
-            Kept::Put(7, outgoing.clone()),
-            Some(MessageId(ChatSeq(23))),
-        );
-        cache.write_outbox(H1, Kept::Put(8, outgoing.clone()), None);
-        cache.write_outbox(H1, Kept::Gone(8), None);
-        cache.write_draft(H1, None, "a root".into());
-        cache.write_draft(H1, Some(MessageId(ChatSeq(2))), "under two".into());
-        cache.write_draft(H1, Some(MessageId(ChatSeq(2))), String::new());
-        let idea = IdeaDraft {
-            address: None,
-            recipient: "tide@".into(),
-            runtime: Some("sol-high".into()),
-            mode: Some("new".into()),
-            text: "Check the tide".into(),
+        cache.write_outbox(H1, Kept::Put(7, outgoing.clone()));
+        cache.write_outbox(H1, Kept::Put(8, outgoing.clone()));
+        cache.write_outbox(H1, Kept::Gone(8));
+        let thread = |message| ThreadId {
+            host: H1,
+            message: MessageId(ChatSeq(message)),
         };
-        cache.write_idea(Some(idea.clone()));
+        let draft = |words: &str, pasted: Vec<std::ops::Range<usize>>| Draft {
+            text: words.into(),
+            pasted,
+        };
+        cache.write_draft(
+            &thread(1).address(),
+            draft("pasted here", vec![0..6, 7..11]),
+        );
+        cache.write_draft(&thread(2).address(), draft("under two", Vec::new()));
+        cache.write_draft(&thread(2).address(), Draft::default());
+        let note = LocalThreadId::from_rest(&format!("{:032x}", 5)).unwrap();
+        cache.write_draft(&note.address(), draft("a private one", vec![0..1, 2..7]));
+        let sent = Unsent {
+            state: UnsentState::Sending(H2),
+            ..Unsent::new(":tide ".into(), Some(thread(1)), Some(thread(2)))
+        };
+        cache.write_unsent(UnsentId(3), Some(sent.clone()));
+        cache.write_unsent(UnsentId(4), Some(Unsent::new(String::new(), None, None)));
+        cache.write_unsent(UnsentId(4), None);
         cache.flush();
 
         let loaded = cache.load();
-        assert_eq!(loaded.idea, Some(idea), "an idea with no project yet");
         let mut cursors = loaded.cursors.clone();
         cursors.sort();
-        assert_eq!(cursors, [(H1, ChatSeq(3)), (H2, ChatSeq(1))]);
+        assert_eq!(cursors, [(H1, ChatSeq(7)), (H2, ChatSeq(2))]);
         assert_eq!(loaded.outbox, [(H1, 7, outgoing.clone())]);
         assert!(
             crate::outbox::Outbox::load(loaded.outbox)
@@ -1192,32 +1784,44 @@ mod tests {
             "restarting must not retry a refusal",
         );
         assert_eq!(
-            loaded.last_project,
-            Some(ThreadId {
-                host: H1,
-                message: MessageId(ChatSeq(23))
-            })
+            loaded.drafts,
+            [(thread(1), draft("pasted here", vec![0..6, 7..11]))]
         );
-        assert_eq!(loaded.drafts, [(H1, None, "a root".to_owned())]);
         assert_eq!(
-            cache.load_host(H1),
-            (vec![(7, outgoing)], vec![(None, "a root".to_owned())])
+            loaded.local_drafts,
+            [(note, draft("a private one", vec![0..1, 2..7]))]
         );
-        assert_eq!(cache.load_host(H2), (Vec::new(), Vec::new()));
-        let ids = |chat: HostChat| chat.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>();
-        assert_eq!(ids(read_mail(&db, H1, ChatSeq(3))), [1, 2, 3]);
+        assert_eq!(loaded.unsent, [(UnsentId(3), sent)]);
+        let ids = |chat: &HostChat| chat.messages().map(|mail| mail.id.0.0).collect::<Vec<_>>();
+        let labels = |chat: &HostChat| {
+            chat.labels()
+                .map(|(name, _)| name.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let read = read_mail(&db, H1, ChatSeq(7));
+        assert_eq!(ids(&read), [1, 2]);
+        assert_eq!(labels(&read), ["org/tide"]);
+        assert_eq!(
+            read.labels_of(MessageId(ChatSeq(1))),
+            one.labels_of(MessageId(ChatSeq(1)))
+        );
+        assert_eq!(read.clone().untouched(), one.clone().untouched());
 
         cache.reset(H1);
         cache.flush();
-        assert!(ids(read_mail(&db, H1, ChatSeq(3))).is_empty());
-        assert_eq!(cache.load().cursors, [(H2, ChatSeq(1))]);
-        assert_eq!(ids(read_mail(&db, H2, ChatSeq(1))), [1]);
+        let read = read_mail(&db, H1, ChatSeq(7));
+        assert!(ids(&read).is_empty());
+        assert!(labels(&read).is_empty());
+        assert_eq!(cache.load().cursors, [(H2, ChatSeq(2))]);
+        assert_eq!(labels(&read_mail(&db, H2, ChatSeq(2))), ["tide"]);
+        assert_eq!(cache.load().unsent.len(), 1, "the user's words stay");
         drop(cache);
         // Opened again on the same file: the tables are the same shape, so
         // nothing is dropped.
         let _cache = Cache::open_on(db.clone()).unwrap();
-        assert_eq!(ids(read_mail(&db, H2, ChatSeq(1))), [1]);
+        assert_eq!(ids(&read_mail(&db, H2, ChatSeq(2))), [1]);
     }
+
     /// The mail the copy kept, read back without the log, is the forest
     /// the log folds to, however the log came in runs and whatever was in
     /// it; and a writing step finds the words of every version it could

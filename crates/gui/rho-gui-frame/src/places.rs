@@ -30,13 +30,13 @@ use rho_places::{TextHit, TextQuery, TextSearch};
 
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
-use crate::system::{Found, FoundText, Project};
+use crate::system::{Found, FoundText, Label};
 use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt, ShipIt};
 
 /// What `Places` holds while it is open.
 struct Open {
     listing: Rc<RefCell<Listing>>,
-    /// Only the places in this project, when choosing one narrowed it.
+    /// Only the places with this label, when choosing one narrowed it.
     scope: Option<Address>,
     /// The rows for the line last asked, which every render asks again.
     answered: Option<(String, Vec<Answer>)>,
@@ -57,28 +57,26 @@ impl Frame {
         self.places_in(None);
     }
 
-    /// `Places`, or with `scope` only the places in that project.
-    fn places_in(&self, scope: Option<Project>) {
+    /// `Places`, or with `scope` only the places with that label.
+    fn places_in(&self, scope: Option<Label>) {
         let listing = listed(*self);
         let listing = match &scope {
             None => listing,
-            Some(project) => {
+            Some(label) => {
                 let within = listing.borrow().within(|place| {
-                    place.found.address != project.address
-                        && self
-                            .project_of(&place.found.address)
-                            .is_some_and(|of| of.address == project.address)
+                    place.found.address != label.address
+                        && self.has_label(&place.found.address, &label.address)
                 });
                 Rc::new(RefCell::new(within))
             }
         };
         let question = match &scope {
-            Some(project) => format!("places · {}:", project.name),
+            Some(label) => format!("places · :{}", label.name),
             None => "places:".to_owned(),
         };
         let open = Rc::new(RefCell::new(Open {
             listing,
-            scope: scope.map(|project| project.address),
+            scope: scope.map(|label| label.address),
             answered: None,
             named: None,
             found: None,
@@ -136,13 +134,17 @@ impl Frame {
         );
     }
 
-    /// What choosing a place does. A project has no screen of its own:
-    /// choosing one narrows `Places` to its threads. Any other place
-    /// opens, as it was left if it was open.
-    fn choose_place(&self, address: Address) {
-        match self.project_of(&address) {
-            Some(project) if project.address == address => self.places_in(Some(project)),
-            _ => self.open(address),
+    /// What choosing a place does. A label has no screen of its own:
+    /// choosing one narrows `Places` to the threads it tags. Any other
+    /// place opens, as it was left if it was open.
+    pub fn choose_place(&self, address: Address) {
+        match self
+            .labels_of(&address)
+            .into_iter()
+            .find(|label| label.address == address)
+        {
+            Some(label) => self.places_in(Some(label)),
+            None => self.open(address),
         }
     }
 
@@ -166,9 +168,17 @@ impl Frame {
             .collect()
     }
 
-    /// The project `address` is in, by the system that holds it.
-    pub fn project_of(&self, address: &Address) -> Option<Project> {
-        self.system_of(address)?.project(address)
+    /// The labels `address` carries, by the system that holds it.
+    pub fn labels_of(&self, address: &Address) -> Vec<Label> {
+        self.system_of(address)
+            .map_or_else(Vec::new, |system| system.labels(address))
+    }
+
+    /// Whether `address` carries the label at `label`.
+    pub fn has_label(&self, address: &Address, label: &Address) -> bool {
+        self.labels_of(address)
+            .iter()
+            .any(|of| of.address == *label)
     }
 }
 
@@ -473,7 +483,7 @@ fn find_words(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
 }
 
 /// The rows for words found in messages and notes, by the systems whose
-/// they are; within a project's scope, only those in its threads.
+/// they are; within a label's scope, only those in the threads it tags.
 fn describe(
     frame: Frame,
     hits: Vec<TextHit>,
@@ -487,11 +497,7 @@ fn describe(
     hits.into_iter()
         .filter_map(|hit| {
             let row = presenters.iter_mut().find_map(|describe| describe(&hit))?;
-            let in_scope = scope.is_none_or(|scope| {
-                frame
-                    .project_of(&row.address)
-                    .is_some_and(|project| project.address == *scope)
-            });
+            let in_scope = scope.is_none_or(|scope| frame.has_label(&row.address, scope));
             in_scope.then_some((row, hit.marks))
         })
         .collect()
@@ -540,7 +546,7 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
     listing.take_on(usize::MAX);
     kept.warming.through();
     // A visited place stays reachable by name, whether or not its system
-    // lists it: a transcript, a terminal or a sent idea. The frame lists
+    // lists it: a transcript, a terminal or a started thread. The frame lists
     // them after the systems; the deal lists the places cards wait in.
     let own = systems.len();
     let desk = Address::new(DESK, "");

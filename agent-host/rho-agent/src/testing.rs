@@ -100,8 +100,8 @@ pub(crate) fn services_pair(
 }
 
 /// The policy every test notebook gets: fixed instructions, a `human`
-/// whose sends go to one project of the agent's, a message unless they
-/// are a status, and a fixed text after a compaction.
+/// whose sends go in one thread of the agent's, a message unless they are
+/// a status, and a fixed text after a compaction.
 const TEST_POLICY: &str = r#"
 import _rho
 from rho import hooks
@@ -114,7 +114,7 @@ def on_notebook(agent, ns):
     class Human:
         def send(self, text, kind):
             if not thread:
-                thread.append(_rho.start_project(agent.id, "tests"))
+                thread.append(_rho.start_thread(agent.id, "tests", []))
             _rho.send_chat(agent.id, thread[0], text, "flash" if kind == "status" else "message")
     ns["human"] = Human()
 
@@ -170,18 +170,22 @@ pub(crate) fn python(agent: rho_agent_types::AgentId, db: &rho_db::RhoDb) {
                                 .collect(),
                         )
                     }
-                    PyRequest::StartProject { agent, name } => {
-                        let db = db(agent)?;
+                    // The thread's opening is the user's here, so a test
+                    // reads the agent's own words alone.
+                    PyRequest::StartThread {
+                        sender, content, ..
+                    } => {
+                        let db = db(sender)?;
                         let mut write = db.write().await;
                         let message = NewMessage {
                             from: rho_agent_types::Address::User,
                             voice: rho_agent_types::Voice::Message,
-                            content: vec![rho_agent_types::ContentPart::Text { text: name }],
+                            content,
                         };
                         match write.post(rho_agent_types::UnixMs::now(), None, message, None) {
                             Ok(id) => {
                                 write.commit();
-                                PyReply::Project(Some(id))
+                                PyReply::Seq(id.0)
                             }
                             Err(error) => PyReply::Error(format!("{error:#}")),
                         }
@@ -215,7 +219,7 @@ pub(crate) fn python(agent: rho_agent_types::AgentId, db: &rho_db::RhoDb) {
                             Err(error) => PyReply::Error(format!("{error:#}")),
                         }
                     }
-                    _ => PyReply::Error("tests answer only agents, projects and chat".into()),
+                    _ => PyReply::Error("tests answer only agents and chat".into()),
                 })
             })
         });

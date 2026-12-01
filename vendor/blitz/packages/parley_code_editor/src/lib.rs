@@ -13,7 +13,9 @@ mod paint;
 mod style;
 mod text;
 
-pub use editor::{CodeEditor, Command, EditorResponse, Label, Movement, MultiSelectCommand};
+pub use editor::{
+    CodeEditor, Command, EditorResponse, Ghost, Label, Movement, MultiSelectCommand,
+};
 pub use floem_editor_core::command::EditCommand;
 pub use floem_editor_core::xi_rope::Rope;
 #[cfg(feature = "syntaxmate")]

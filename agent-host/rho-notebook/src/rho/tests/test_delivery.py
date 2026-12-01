@@ -18,8 +18,8 @@ class Delivery(WorksetCase):
     def seed(self, state):
         self.a = add_agent(state, native(), preset="engineer", cwd="/")
         self.b = add_agent(state, native(), preset="child", parent=self.a, cwd="/")
-        # Root 1, the project `rho`. The user's thread 2, which `a` joined,
-        # goes on with 3 and 4.
+        # Root 1, the thread `rho`. Its reply 2 has a tangent under it,
+        # which `a` joined, and which goes on with 3 and 4.
         self.rho = fake_rho.post_user(None, "rho")
         self.mine = fake_rho.post_user(self.rho, "Fix it")
         fake_rho.join(self.mine, self.a)
@@ -63,7 +63,7 @@ class Delivery(WorksetCase):
         self.assertEqual(len(self.inputs(self.b)), 1)
         self.assertNotIn((self.mine, self.b), self.state.members)
 
-    def test_the_projects_words_to_the_user_reach_no_member(self):
+    def test_an_agents_words_to_the_user_reach_no_member(self):
         wait_for(lambda: len(self.inputs(self.a)) == 3, "delivery to a")
         fake_rho.join(self.mine, self.b)
         said = fake_rho.post(self.a, self.mine, "Done.")
@@ -106,8 +106,7 @@ class Delivery(WorksetCase):
         self.assertNotIn((brief["id"], new), self.state.members)
 
     def test_an_agent_started_from_a_message_joins_its_thread_and_starts_from_it(self):
-        ops = fake_rho.post_user(None, "ops")
-        origin = fake_rho.post_user(ops, "deploy it")
+        origin = fake_rho.post_user(None, "deploy it")
         fake_rho.post_user(origin, "before it exists")
         output, error = rho._eval(f"print(new_agent(cwd='/', runtime={native()!r}, origin='chat:{origin}'))")
         self.assertIsNone(error)
@@ -116,7 +115,7 @@ class Delivery(WorksetCase):
         wait_for(lambda: self.inputs(new), "the origin message")
         later = fake_rho.post_user(origin, "and then this")
         wait_for(lambda: len(self.inputs(new)) == 2, "a later message of the thread")
-        where = header(origin, "ops", "deploy it")
+        where = header(origin, "deploy it")
         self.assertEqual(self.inputs(new), [
             (f"{where} Message from the user:\ndeploy it", "user", origin),
             (f"{where} Message from the user:\nand then this", "user", later),

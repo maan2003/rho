@@ -15,7 +15,9 @@ use std::time::Duration;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule};
-use rho_agent_types::{Address, AgentId, ChatSeq, ContentPart, MessageId, Role, Voice, WorksetId};
+use rho_agent_types::{
+    Address, AgentId, ChatSeq, ContentPart, LabelName, MessageId, Role, Voice, WorksetId,
+};
 use tokio::sync::oneshot;
 
 use crate::inference::PromptCacheKey;
@@ -370,11 +372,10 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(new_cache_key, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(send_chat, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(message_agent, &module)?)?;
-    module.add_function(pyo3::wrap_pyfunction!(start_project, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(start_thread, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(edit_message, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(delete_message, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(search, &module)?)?;
-    module.add_function(pyo3::wrap_pyfunction!(project_named, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(join, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(leave, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(reparent, &module)?)?;
@@ -818,8 +819,8 @@ fn send_chat(py: Python<'_>, sender: &str, thread: u64, text: String, kind: &str
     }
 }
 
-/// One agent's words to another; the host chooses the thread under the
-/// sender's project.
+/// One agent's words to another; the host keeps them in the sender's own
+/// thread.
 #[pyfunction]
 fn message_agent(py: Python<'_>, sender: &str, to: &str, text: String) -> PyResult<u64> {
     match PyHost::block(
@@ -835,17 +836,24 @@ fn message_agent(py: Python<'_>, sender: &str, to: &str, text: String) -> PyResu
     }
 }
 
-/// The project of this name; a new one works where `agent` works.
+/// `sender`'s words to the user as a new thread carrying `labels`, which
+/// every swarm among them joins. The sender joins it only if it asks.
 #[pyfunction]
-fn start_project(py: Python<'_>, agent: &str, name: String) -> PyResult<u64> {
+fn start_thread(py: Python<'_>, sender: &str, text: String, labels: Vec<String>) -> PyResult<u64> {
+    let labels = labels
+        .iter()
+        .map(|label| LabelName::parse(label.strip_prefix(':').unwrap_or(label)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(PyValueError::new_err)?;
     match PyHost::block(
         py,
-        PyRequest::StartProject {
-            agent: agent_id(agent)?,
-            name,
+        PyRequest::StartThread {
+            sender: agent_id(sender)?,
+            labels,
+            content: chat_content(py, text, true)?,
         },
     )? {
-        PyReply::Project(Some(id)) => Ok(id.0.0),
+        PyReply::Seq(id) => Ok(id.0),
         _ => Err(unexpected()),
     }
 }
@@ -893,12 +901,16 @@ fn delete_message(py: Python<'_>, agent: &str, id: u64) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn search(py: Python<'_>, query: String, project: Option<u64>, limit: u64) -> PyResult<Py<PyAny>> {
+fn search(py: Python<'_>, query: String, label: Option<String>, limit: u64) -> PyResult<Py<PyAny>> {
+    let label = label
+        .map(|label| LabelName::parse(label.strip_prefix(':').unwrap_or(&label)))
+        .transpose()
+        .map_err(PyValueError::new_err)?;
     match PyHost::block(
         py,
         PyRequest::Search {
             query,
-            project: project.map(|id| MessageId(ChatSeq(id))),
+            label,
             limit,
         },
     )? {
@@ -906,7 +918,6 @@ fn search(py: Python<'_>, query: String, project: Option<u64>, limit: u64) -> Py
             let list = PyList::empty(py);
             for hit in hits {
                 let entry = PyDict::new(py);
-                entry.set_item("project", hit.project.0.0)?;
                 entry.set_item("thread", hit.thread.0.0)?;
                 entry.set_item("message", hit.message.0.0)?;
                 entry.set_item("subject", hit.subject)?;
@@ -999,15 +1010,6 @@ fn external_contacts(py: Python<'_>, agent: &str) -> PyResult<Py<PyAny>> {
     }
 }
 
-/// The newest local project with this name.
-#[pyfunction]
-fn project_named(py: Python<'_>, name: String) -> PyResult<Option<u64>> {
-    match PyHost::block(py, PyRequest::ProjectNamed(name))? {
-        PyReply::Project(project) => Ok(project.map(|id| id.0.0)),
-        _ => Err(unexpected()),
-    }
-}
-
 /// One message as a dict, or None.
 #[pyfunction]
 fn message(py: Python<'_>, id: u64) -> PyResult<Option<Py<PyAny>>> {
@@ -1092,8 +1094,8 @@ fn name(py: Python<'_>, agent: &str, thread: u64, name: String) -> PyResult<()> 
     }
 }
 
-/// The thread under a message: its name, its path from the root, and its
-/// members; None for no message.
+/// The thread under a message: its name, its path from the root, its
+/// members, and the labels its root carries; None for no message.
 #[pyfunction]
 fn thread(py: Python<'_>, id: u64) -> PyResult<Option<Py<PyAny>>> {
     match PyHost::block(py, PyRequest::Thread(MessageId(ChatSeq(id))))? {
@@ -1114,6 +1116,13 @@ fn thread(py: Python<'_>, id: u64) -> PyResult<Option<Py<PyAny>>> {
                 head.members
                     .iter()
                     .map(|agent| agent.encoded().to_string())
+                    .collect::<Vec<_>>(),
+            )?;
+            out.set_item(
+                "labels",
+                head.labels
+                    .iter()
+                    .map(|label| label.as_str().to_owned())
                     .collect::<Vec<_>>(),
             )?;
             Ok(Some(out.into_any().unbind()))

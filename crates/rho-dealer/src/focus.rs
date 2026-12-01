@@ -4,7 +4,9 @@
 //!
 //! The focus is a device's, kept with where the user was, since it says
 //! how the user is working here and now and not anything about a card.
-//! It is known on disk by its type name, `DealerFocus`.
+//! It is known on disk by its type name, `DealerFocus`; a focus an older
+//! build kept on a project no longer decodes, and its reader takes it as
+//! all.
 
 use jiff::{SignedDuration, Timestamp};
 use senax_encoder::{Decode, Encode};
@@ -17,8 +19,9 @@ pub enum DealerFocus {
     /// Every card deals and signals.
     #[default]
     All,
-    /// Only the cards of the project at this address deal and signal.
-    Project(Address),
+    /// Only the cards of threads carrying this label deal and signal: the
+    /// label as the window shows it, `rho`, or `rho@lab` for one host's.
+    Label(String),
     /// Every card deals when the user asks, and none signals, until then.
     QuietUntil(Timestamp),
 }
@@ -32,15 +35,17 @@ impl DealerFocus {
         }
     }
 
-    /// Whether the card at `card`, in `project`, deals on `space-j` and
-    /// may ring the chime. A project focus lets the
-    /// user's own due notes through, which belong to no project; a quiet
-    /// holds everything until it ends.
-    pub fn admits(&self, card: &Address, project: Option<&Address>, now: Timestamp) -> bool {
+    /// Whether the card at `card`, whose thread carries `labels` as the
+    /// window shows them, deals on `space-j` and may ring the chime. A
+    /// label focus lets the user's own due `🔒` local threads through,
+    /// which carry no label; a quiet holds everything until it ends.
+    pub fn admits(&self, card: &Address, labels: &[String], now: Timestamp) -> bool {
         match self.at(now) {
             Self::All => true,
             Self::QuietUntil(_) => false,
-            Self::Project(focus) => card.as_note().is_some() || project == Some(focus),
+            Self::Label(focus) => {
+                card.as_note().is_some() || labels.iter().any(|label| same_label(focus, label))
+            }
         }
     }
 
@@ -48,17 +53,16 @@ impl DealerFocus {
     pub fn quiet_left(&self, now: Timestamp) -> Option<String> {
         match self.at(now) {
             Self::QuietUntil(until) => Some(format!("quiet {}", left(now, *until))),
-            Self::All | Self::Project(_) => None,
+            Self::All | Self::Label(_) => None,
         }
     }
 
-    /// The quiet note beside the Desk count and on the status line:
-    /// `focus tide` or `quiet 45m`; nothing while every card counts.
-    /// `name` is what the user calls the project at an address now.
-    pub fn note(&self, name: impl Fn(&Address) -> String, now: Timestamp) -> Option<String> {
+    /// The quiet note on the status line: `focus :rho` or `quiet 45m`;
+    /// nothing while every card counts.
+    pub fn note(&self, now: Timestamp) -> Option<String> {
         match self.at(now) {
             Self::All => None,
-            Self::Project(project) => Some(format!("focus {}", name(project))),
+            Self::Label(label) => Some(format!("focus :{label}")),
             Self::QuietUntil(_) => self.quiet_left(now),
         }
     }
@@ -68,9 +72,26 @@ impl DealerFocus {
     pub fn next_change(&self, now: Timestamp) -> Option<Timestamp> {
         match self.at(now) {
             Self::QuietUntil(until) => Some((*until).min(now + SignedDuration::from_mins(1))),
-            Self::All | Self::Project(_) => None,
+            Self::All | Self::Label(_) => None,
         }
     }
+}
+
+/// Whether a focus on `focus` takes a thread's label shown as `label`:
+/// the same name, and the same host when both say one. A bare `rho`
+/// takes every host's `rho`; `rho@lab` takes lab's, which shows bare while
+/// no other host has one.
+fn same_label(focus: &str, label: &str) -> bool {
+    let split = |shown: &str| match shown.rsplit_once('@') {
+        Some((name, host)) => (name.to_owned(), Some(host.to_lowercase())),
+        None => (shown.to_owned(), None),
+    };
+    let ((focus, focus_host), (label, label_host)) = (split(focus), split(label));
+    focus == label
+        && match (focus_host, label_host) {
+            (Some(focus), Some(label)) => focus == label,
+            _ => true,
+        }
 }
 
 /// How long is left until `until`, in the words every age is said in,
@@ -82,13 +103,10 @@ pub fn left(now: Timestamp, until: Timestamp) -> String {
     crate::curve::age(now, now + shown)
 }
 
-/// A project the user can focus on: its address, and every name that
-/// finds it (`tide`, `tide@lab`).
+/// A label the user can focus on: what the window shows it as (`rho`,
+/// `rho@lab`), and every other name that finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Focusable {
-    /// The project's own address.
-    pub address: Address,
-    /// What the user calls it now.
     pub name: String,
     pub also: Vec<String>,
 }
@@ -96,9 +114,10 @@ pub struct Focusable {
 const HOW_LONG: &str = "say how long, such as 45m, 2h or 1d";
 
 /// What the words typed after `set dealer focus` ask for, at `now`:
-/// `off` or `all`; `quiet 45m`, or the time alone; a project by name,
-/// with `project` before it or not. `projects` are the projects there are.
-pub fn parse(text: &str, projects: &[Focusable], now: Timestamp) -> Result<DealerFocus, String> {
+/// `off` or `all`; `quiet 45m`, or the time alone; a label, `rho` or
+/// `:rho`. `labels` are the labels there are; a name two hosts' labels
+/// share focuses on both.
+pub fn parse(text: &str, labels: &[Focusable], now: Timestamp) -> Result<DealerFocus, String> {
     let text = text.trim().to_lowercase();
     if matches!(text.as_str(), "off" | "all" | "none" | "everything") {
         return Ok(DealerFocus::All);
@@ -111,13 +130,9 @@ pub fn parse(text: &str, projects: &[Focusable], now: Timestamp) -> Result<Deale
         let quiet_for = duration(rest).ok_or(HOW_LONG)?;
         return Ok(DealerFocus::QuietUntil(now + quiet_for));
     }
-    let name = match rest.strip_prefix("project") {
-        Some(name) if name.is_empty() || name.starts_with(' ') => name.trim(),
-        _ => rest,
-    };
-    project_named(name, projects).map(|project| DealerFocus::Project(project.address.clone()))
+    let name = rest.strip_prefix(':').unwrap_or(rest).trim();
+    label_named(name, labels).map(DealerFocus::Label)
 }
-
 /// `45m`, `2h`, `1 day`: a count and a unit of minutes, hours or days.
 pub fn duration(text: &str) -> Option<SignedDuration> {
     let digits = text
@@ -133,20 +148,22 @@ pub fn duration(text: &str) -> Option<SignedDuration> {
     unit.checked_mul(i32::try_from(count).ok()?)
 }
 
-/// The one project `name` means: the one called that, or else the one
-/// whose name starts with it.
-fn project_named<'a>(name: &str, projects: &'a [Focusable]) -> Result<&'a Focusable, String> {
+/// The label `name` means, as a focus holds it: the one called that, or
+/// else the one whose name starts with it; a name several hosts' labels
+/// share is all of them.
+fn label_named(name: &str, labels: &[Focusable]) -> Result<String, String> {
     if name.is_empty() {
-        return Err("name a project, quiet 45m, or off".to_owned());
+        return Err("name a label, quiet 45m, or off".to_owned());
     }
-    let names = |focusable: &'a Focusable| {
+    let names = |focusable: &Focusable| {
         std::iter::once(focusable.name.to_lowercase())
             .chain(focusable.also.iter().map(|also| also.to_lowercase()))
+            .collect::<Vec<_>>()
     };
-    let pick = |fits: &dyn Fn(&str) -> bool| -> Vec<&'a Focusable> {
-        projects
+    let pick = |fits: &dyn Fn(&str) -> bool| -> Vec<&Focusable> {
+        labels
             .iter()
-            .filter(|focusable| names(focusable).any(|known| fits(&known)))
+            .filter(|focusable| names(focusable).iter().any(|known| fits(known)))
             .collect()
     };
     let exact = pick(&|known| known == name);
@@ -154,13 +171,22 @@ fn project_named<'a>(name: &str, projects: &'a [Focusable]) -> Result<&'a Focusa
         [] => pick(&|known| known.starts_with(name)),
         _ => exact,
     };
+    let bare = |focusable: &Focusable| {
+        let name = focusable.name.as_str();
+        name.rsplit_once('@')
+            .map_or(name, |(name, _)| name)
+            .to_owned()
+    };
     match fits.as_slice() {
-        [project] => Ok(project),
-        [] => Err(format!("no project called {name}")),
+        [label] => Ok(label.name.clone()),
+        [] => Err(format!("no label called {name}")),
+        [first, rest @ ..] if rest.iter().all(|label| bare(label) == bare(first)) => {
+            Ok(bare(first))
+        }
         many => Err(format!(
-            "{name} is more than one project: {}",
+            "{name} is more than one label: {}",
             many.iter()
-                .map(|project| project.name.as_str())
+                .map(|label| label.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -175,37 +201,41 @@ mod tests {
         "2026-11-26T12:00:00Z".parse().unwrap()
     }
 
-    fn project(key: &str, name: &str, also: &[&str]) -> Focusable {
+    fn label(name: &str, also: &[&str]) -> Focusable {
         Focusable {
-            address: Address::new("thread", key),
             name: name.to_owned(),
             also: also.iter().map(|word| (*word).to_owned()).collect(),
         }
     }
 
-    fn projects() -> Vec<Focusable> {
+    fn labels() -> Vec<Focusable> {
         vec![
-            project("lab/1", "tide", &["tide@lab"]),
-            project("box/1", "tidepool", &[]),
-            project("lab/9", "reef", &[]),
+            label("tide", &["tide@lab"]),
+            label("tidepool", &[]),
+            label("rho@lab", &["rho"]),
+            label("rho@box", &["rho"]),
+            label("reef", &[]),
         ]
     }
 
     #[test]
     fn typed_words_name_a_focus() {
-        let at = |key: &str| Ok(DealerFocus::Project(Address::new("thread", key)));
+        let on = |name: &str| Ok(DealerFocus::Label(name.to_owned()));
         let quiet = |mins| {
             Ok(DealerFocus::QuietUntil(
                 noon() + SignedDuration::from_mins(mins),
             ))
         };
         for (typed, focus) in [
-            ("tide", at("lab/1")),
-            ("Tide", at("lab/1")),
-            ("project tide", at("lab/1")),
-            ("tide@lab", at("lab/1")),
-            ("tidep", at("box/1")),
-            ("re", at("lab/9")),
+            ("tide", on("tide")),
+            ("Tide", on("tide")),
+            (":tide", on("tide")),
+            ("tide@lab", on("tide")),
+            ("tidep", on("tidepool")),
+            ("re", on("reef")),
+            ("rho@box", on("rho@box")),
+            (":rho", on("rho")),
+            ("rh", on("rho")),
             ("45m", quiet(45)),
             ("quiet 45m", quiet(45)),
             ("quiet 2h", quiet(120)),
@@ -213,7 +243,7 @@ mod tests {
             ("off", Ok(DealerFocus::All)),
             (" ALL ", Ok(DealerFocus::All)),
         ] {
-            assert_eq!(parse(typed, &projects(), noon()), focus, "{typed:?}");
+            assert_eq!(parse(typed, &labels(), noon()), focus, "{typed:?}");
         }
     }
 
@@ -224,82 +254,109 @@ mod tests {
             ("quiet soon", HOW_LONG.to_owned()),
             ("0m", HOW_LONG.to_owned()),
             ("45x", HOW_LONG.to_owned()),
-            ("kelp", "no project called kelp".to_owned()),
-            (
-                "ti",
-                "ti is more than one project: tide, tidepool".to_owned(),
-            ),
-            ("project ", "name a project, quiet 45m, or off".to_owned()),
-            ("", "name a project, quiet 45m, or off".to_owned()),
+            ("kelp", "no label called kelp".to_owned()),
+            ("ti", "ti is more than one label: tide, tidepool".to_owned()),
+            (":", "name a label, quiet 45m, or off".to_owned()),
+            ("", "name a label, quiet 45m, or off".to_owned()),
         ] {
-            assert_eq!(parse(typed, &projects(), noon()), Err(why), "{typed:?}");
+            assert_eq!(parse(typed, &labels(), noon()), Err(why), "{typed:?}");
         }
-        // `quieter` is a project's name, not a quiet.
-        let quieter = vec![project("lab/3", "quieter", &[])];
+        // `quieter` is a label, not a quiet.
         assert_eq!(
-            parse("quieter", &quieter, noon()),
-            Ok(DealerFocus::Project(Address::new("thread", "lab/3")))
+            parse("quieter", &[label("quieter", &[])], noon()),
+            Ok(DealerFocus::Label("quieter".to_owned()))
         );
     }
 
-    /// A project focus admits only its own cards and the user's due
-    /// notes, which are in no project; a quiet admits nothing, notes
+    /// A label focus admits only the cards of threads carrying it and the
+    /// user's due notes, which carry none; a quiet admits nothing, notes
     /// included, until it ends, then is all again.
     #[test]
     fn focus_decides_what_deals_and_signals() {
-        let tide = Address::new("thread", "lab/1");
-        let reef = Address::new("thread", "lab/9");
         let clock = Address::new("thread", "lab/2");
-        let retry = Address::new("thread", "lab/10");
         let note = Address::note(uuid::Uuid::new_v4());
-        let focus = DealerFocus::Project(tide.clone());
-        for (card, project, admits) in [
-            (&clock, Some(&tide), true),
-            (&retry, Some(&reef), false),
-            (&retry, None, false),
-            (&note, None, true),
+        let shown = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let rho = DealerFocus::Label("rho".to_owned());
+        let lab = DealerFocus::Label("rho@lab".to_owned());
+        for (focus, card, labels, admits) in [
+            (&rho, &clock, shown(&["flaky", "rho"]), true),
+            (&rho, &clock, shown(&["rho@box"]), true),
+            (&rho, &clock, shown(&["tide"]), false),
+            (&rho, &clock, shown(&["rhombus"]), false),
+            (&rho, &clock, shown(&[]), false),
+            (&rho, &note, shown(&[]), true),
+            (&lab, &clock, shown(&["rho@lab"]), true),
+            (&lab, &clock, shown(&["rho@LAB"]), true),
+            (&lab, &clock, shown(&["rho@box"]), false),
+            (&lab, &clock, shown(&["rho"]), true),
         ] {
-            assert_eq!(focus.admits(card, project, noon()), admits, "{card:?}");
+            assert_eq!(
+                focus.admits(card, &labels, noon()),
+                admits,
+                "{focus:?} {labels:?}"
+            );
         }
         let until = noon() + SignedDuration::from_mins(45);
         let quiet = DealerFocus::QuietUntil(until);
-        for (card, project) in [(&clock, Some(&tide)), (&note, None)] {
-            assert!(!quiet.admits(card, project, noon()), "{card:?}");
+        for (card, labels) in [(&clock, shown(&["rho"])), (&note, shown(&[]))] {
+            assert!(!quiet.admits(card, &labels, noon()), "{card:?}");
             assert!(
-                quiet.admits(card, project, until),
+                quiet.admits(card, &labels, until),
                 "a quiet that ended is all"
             );
-            assert!(DealerFocus::All.admits(card, project, noon()));
+            assert!(DealerFocus::All.admits(card, &labels, noon()));
         }
         assert_eq!(quiet.at(until), &DealerFocus::All);
         assert_eq!(quiet.quiet_left(noon()).as_deref(), Some("quiet 45m"));
         assert_eq!(quiet.quiet_left(until), None);
-        assert_eq!(focus.quiet_left(noon()), None);
+        assert_eq!(rho.quiet_left(noon()), None);
+    }
+
+    /// A focus an older build kept on a project no longer decodes: it is
+    /// no focus this build has, so its reader takes it as all.
+    #[test]
+    fn an_old_project_focus_no_longer_decodes() {
+        mod old {
+            use senax_encoder::{Decode, Encode};
+
+            #[derive(Encode, Decode)]
+            pub enum DealerFocus {
+                All,
+                Project(crate::Address),
+                QuietUntil(jiff::Timestamp),
+            }
+        }
+        let encode = |focus: &old::DealerFocus| senax_encoder::encode(focus).unwrap();
+        let decode = |bytes: bytes::Bytes| senax_encoder::decode::<DealerFocus>(&mut &bytes[..]);
+        let project = encode(&old::DealerFocus::Project(Address::new("thread", "lab/1")));
+        assert!(decode(project).is_err());
+        assert_eq!(
+            decode(encode(&old::DealerFocus::All)).unwrap(),
+            DealerFocus::All
+        );
+        let until = noon();
+        assert_eq!(
+            decode(encode(&old::DealerFocus::QuietUntil(until))).unwrap(),
+            DealerFocus::QuietUntil(until)
+        );
     }
 
     #[test]
     fn the_note_says_the_focus_calmly() {
-        let name = |_: &Address| "tide".to_owned();
-        assert_eq!(DealerFocus::All.note(name, noon()), None);
+        assert_eq!(DealerFocus::All.note(noon()), None);
         assert_eq!(
-            DealerFocus::Project(Address::new("thread", "lab/1")).note(name, noon()),
-            Some("focus tide".to_owned())
+            DealerFocus::Label("rho".to_owned()).note(noon()),
+            Some("focus :rho".to_owned())
         );
         let quiet = |secs| DealerFocus::QuietUntil(noon() + SignedDuration::from_secs(secs));
+        assert_eq!(quiet(45 * 60).note(noon()), Some("quiet 45m".to_owned()));
         assert_eq!(
-            quiet(45 * 60).note(name, noon()),
+            quiet(44 * 60 + 1).note(noon()),
             Some("quiet 45m".to_owned())
         );
-        assert_eq!(
-            quiet(44 * 60 + 1).note(name, noon()),
-            Some("quiet 45m".to_owned())
-        );
-        assert_eq!(quiet(20).note(name, noon()), Some("quiet 1m".to_owned()));
-        assert_eq!(
-            quiet(90 * 60).note(name, noon()),
-            Some("quiet 1.5h".to_owned())
-        );
-        assert_eq!(quiet(0).note(name, noon()), None);
+        assert_eq!(quiet(20).note(noon()), Some("quiet 1m".to_owned()));
+        assert_eq!(quiet(90 * 60).note(noon()), Some("quiet 1.5h".to_owned()));
+        assert_eq!(quiet(0).note(noon()), None);
         assert_eq!(
             quiet(45 * 60).next_change(noon()),
             Some(noon() + SignedDuration::from_mins(1))

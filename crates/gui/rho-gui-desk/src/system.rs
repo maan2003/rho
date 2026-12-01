@@ -37,8 +37,8 @@ use rho_dealer::when::{
 };
 use rho_dealer::{Address, Addressed as _, Card, Claim, Saids, Snapshot, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, Project,
-    ScreenProps, System, Target, Via,
+    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, ScreenProps, System,
+    Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Verdict, Write};
 
@@ -303,9 +303,8 @@ impl Desk {
         let in_view = self.in_view();
         let aside = self.aside.peek();
         deal::dealing(hand, &aside)
-            .map(Card::address)
-            .find(|address| Some(*address) != in_view.as_ref() && self.admits(address, now))
-            .cloned()
+            .find(|card| Some(card.address()) != in_view.as_ref() && self.admits(card, now))
+            .map(|card| card.address().clone())
     }
 
     /// Every system's claims now ([`Claimed`]).
@@ -350,7 +349,7 @@ impl Desk {
             .hear(hand, |card| {
                 !on_desk
                     && Some(card.address()) != in_view.as_ref()
-                    && self.admits(card.address(), now)
+                    && self.admits(card, now)
                     && !self
                         .host_of(card.address())
                         .is_some_and(|host| away.contains(&host))
@@ -368,13 +367,13 @@ impl Desk {
             .await;
     }
 
-    /// The card the screen in view is: a thread or a note, or the notice
+    /// The card the screen in view is: a thread, a `🔒` one too, or the notice
     /// at a chart's point. A verdict on it puts the screen away.
     fn own_card(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Notice => self.frame.point(),
             // A pane is its thread's: put away, the thread is.
-            CardHere::Itself | CardHere::Reminder | CardHere::Attached => self.frame.here(),
+            CardHere::Itself | CardHere::Attached => self.frame.here(),
             CardHere::None => None,
         }
     }
@@ -388,11 +387,11 @@ impl Desk {
 
     /// The thread the reader is on, waiting or not: the screen in view, or
     /// the thread a pane in view is beside. `space m` and `space s` land on
-    /// it whatever it waits for; never a note.
+    /// it whatever it waits for.
     fn thread_here(&self) -> Option<Address> {
         match self.frame.card_here() {
             CardHere::Itself | CardHere::Attached => self.frame.here(),
-            CardHere::Reminder | CardHere::Notice | CardHere::None => None,
+            CardHere::Notice | CardHere::None => None,
         }
     }
 
@@ -480,14 +479,11 @@ impl Desk {
         }
     }
 
-    /// The thread or note in view, while it waits or a skip holds it out:
-    /// what `space d` reads through. A notice is never done.
+    /// The thread in view, a `🔒` one too, while it waits or a skip holds
+    /// it out: what `space d` reads through. A notice is never done.
     fn waiting_here(&self) -> Option<Address> {
-        match self.frame.card_here() {
-            CardHere::Reminder => self.frame.here(),
-            _ => self.thread_here(),
-        }
-        .filter(|address| self.waiting(address).is_some())
+        self.thread_here()
+            .filter(|address| self.waiting(address).is_some())
     }
 
     fn snoozed(&self, address: &Address) -> bool {
@@ -543,21 +539,12 @@ impl Desk {
             .collect()
     }
 
-    /// The project a card is in, as the window calls it: the card's
-    /// context, unless that only names the host of a thread in no project.
-    pub(crate) fn project(&self, address: &Address) -> Option<Project> {
-        self.frame
-            .systems()
-            .iter()
-            .find_map(|system| system.project(address))
-    }
-
     /// What the echo line says when a pull finds nothing to deal, and,
     /// calmly, which hosts are away, so an empty deal is not taken for an
     /// empty desk.
     fn nothing_waits(&self) -> String {
         let focus = match self.focus_now(Timestamp::now()) {
-            DealerFocus::Project(project) => Some(self.project_name(&project)),
+            DealerFocus::Label(label) => Some(format!(":{label}")),
             DealerFocus::All | DealerFocus::QuietUntil(_) => None,
         };
         let hosts = self.frame.hosts();
@@ -591,8 +578,7 @@ impl Desk {
         let pulled = {
             let (hand, aside) = (self.hand.peek(), self.aside.peek());
             // Only what the focus lets deal is dealt; the desk keeps the hand.
-            let admitted =
-                deal::dealing(&hand, &aside).filter(|card| self.admits(card.address(), now));
+            let admitted = deal::dealing(&hand, &aside).filter(|card| self.admits(card, now));
             deal::pull(admitted, in_view.as_ref(), drafted)
         };
         match pulled {
@@ -708,8 +694,11 @@ impl Desk {
     }
 
     fn mute(self) {
-        if self.frame.card_here() == CardHere::Reminder {
-            return self.frame.echo("mute: a note is never muted");
+        if self
+            .own_card()
+            .is_some_and(|here| here.kind() == Address::NOTE)
+        {
+            return self.frame.echo("mute: a local thread is never muted");
         }
         let Some(thread) = self.thread_here() else {
             return self.frame.echo("mute: no thread here");
@@ -748,6 +737,11 @@ impl Desk {
     /// `snooze thread` for as long as `typed` says, or `clear`; with
     /// nothing typed, `Commands` asks how long.
     fn snooze(self, typed: Option<String>) {
+        // A `🔒` thread keeps its Draft as an entry first: what it reminds
+        // of.
+        if !self.frame.keep() {
+            return self.frame.echo("nothing to remind");
+        }
         let Some(thread) = self.snoozable() else {
             return self.frame.echo("snooze thread: nothing to snooze here");
         };
@@ -845,12 +839,9 @@ impl Desk {
             )),
             None => Target::Shown("nothing to snooze".to_owned()),
         };
-        // A note takes `space s` as `snooze note`, from the notes system.
-        let mut snooze = Command::new(&SNOOZE_THREAD, move |_, _, typed| self.snooze(typed))
-            .target(snooze_target);
-        if self.frame.card_here() != CardHere::Reminder {
-            snooze = snooze.keys("space s");
-        }
+        let snooze = Command::new(&SNOOZE_THREAD, move |_, _, typed| self.snooze(typed))
+            .target(snooze_target)
+            .keys("space s");
         [
             Command::new(&DEAL_NEXT, move |_, _, _| self.pull()).keys("space j"),
             here(

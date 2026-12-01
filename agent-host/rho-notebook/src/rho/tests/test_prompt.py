@@ -33,7 +33,7 @@ class Templates(unittest.TestCase):
             acting = between(text, "Acting and talking", "Before ending a turn")
             for rule in [
                 "chat.send(text, kind, *, thread) → int",
-                "chat.start(project, text, kind) → int",
+                "chat.start(text, kind, *, labels=()) → int",
                 "chat.fork(message, text, kind) → int",
                 "does the user need to read this?",
                 "It makes a card on their desk and stays in the record.",

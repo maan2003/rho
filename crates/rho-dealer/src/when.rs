@@ -62,19 +62,19 @@ pub fn snooze_target(unit: SnoozeUnit, count: i64, now: &Zoned) -> (Until, Strin
     (until, format!("{name} · {}", at.strftime(clock)))
 }
 
-/// The times `snooze thread ` and `snooze note ` offer before anything is
-/// typed after them, each shown with when it lands.
+/// The times `snooze thread ` offers before anything is typed after it,
+/// each shown with when it lands.
 pub const SNOOZE_PRESETS: [&str; 5] = ["1h", "3h", "evening", "tomorrow", "next week"];
 
-/// What `clear` after `snooze thread ` or `snooze note ` says: no snooze
-/// at all, rather than a time.
+/// What `clear` after `snooze thread ` says: no snooze at all, rather
+/// than a time.
 pub const CLEAR_SNOOZE: &str = "clear";
 
 /// The time offered on a notice of an empty allowance: back as the
 /// allowance resets.
 pub const UNTIL_RESET: &str = "until reset";
 
-/// The times offered on a thread or note already snoozed: back `now`, or
+/// The times offered on a thread already snoozed: back `now`, or
 /// [`CLEAR_SNOOZE`], before the usual ones.
 pub const SNOOZED_PRESETS: [&str; 7] = [
     "now",
@@ -236,8 +236,8 @@ pub fn until_said(at: &Zoned, now: &Zoned) -> String {
     format!("until {}", clock_said(at, now))
 }
 
-/// A note's reminder, on its status line and its row in `Notes`: when it
-/// comes due, as [`until_said`] says it, or that it is due.
+/// A reminder on a quiet thread, as a snooze on it says it: when it comes
+/// due, as [`until_said`] says it, or that it is due.
 pub fn reminder_said(at: &Zoned, now: &Zoned) -> String {
     match at.timestamp() <= now.timestamp() {
         true => "reminder due".to_owned(),

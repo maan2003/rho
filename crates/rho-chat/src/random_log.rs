@@ -28,14 +28,19 @@ impl Dice {
 
 /// A log of every kind of record, on messages that are there and
 /// some that are not: posts in every voice, moves, edits, revisions,
-/// take-backs, recoveries, deletions, names, projects and members.
+/// take-backs, recoveries, deletions, names, the projects old logs hold,
+/// labels and tags, and members.
 pub(crate) fn random_log(dice: &mut Dice, length: u64) -> Vec<ChatRecord> {
     let mut log = Vec::new();
     for seq in 1..=length {
         // Mostly one of the messages before, sometimes one that is not.
         let some = |dice: &mut Dice| MessageId(ChatSeq(1 + dice.roll(seq + 1)));
         let party = |dice: &mut Dice| agent(1 + dice.roll(3));
-        let event = match dice.roll(16) {
+        let label = |dice: &mut Dice| {
+            rho_agent_types::LabelName::parse(["rho", "tide", "org/reef"][dice.roll(3) as usize])
+                .unwrap()
+        };
+        let event = match dice.roll(19) {
             0..=4 => {
                 // Under something before it: a log has no loops.
                 let parent = match dice.roll(4) {
@@ -109,7 +114,7 @@ pub(crate) fn random_log(dice: &mut Dice, length: u64) -> Vec<ChatRecord> {
             12 => ChatEvent::Project {
                 project: rho_agent_types::ProjectId(some(dice)),
                 config: rho_agent_types::ProjectConfig {
-                    place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
+                    place: rho_agent_types::ProjectPlace("~/src/tide".into()),
                     mode: rho_agent_types::ProjectMode::One,
                     runtime: rho_agent_types::RuntimeLabel::default(),
                 },
@@ -126,6 +131,23 @@ pub(crate) fn random_log(dice: &mut Dice, length: u64) -> Vec<ChatRecord> {
             14 => ChatEvent::Joined {
                 thread: some(dice),
                 agent: party(dice),
+            },
+            15 => ChatEvent::Label {
+                name: label(dice),
+                binding: match dice.roll(4) {
+                    0 => None,
+                    1 => Some(rho_agent_types::LabelBinding::Swarm(party(dice))),
+                    2 => Some(rho_agent_types::LabelBinding::Repo("~/src/rho".into())),
+                    _ => Some(rho_agent_types::LabelBinding::Tag),
+                },
+            },
+            16 => ChatEvent::LabelRenamed {
+                from: label(dice),
+                to: label(dice),
+            },
+            17 => ChatEvent::Tagged {
+                thread: some(dice),
+                labels: (0..dice.roll(4)).map(|_| label(dice)).collect(),
             },
             _ => ChatEvent::Left {
                 thread: some(dice),

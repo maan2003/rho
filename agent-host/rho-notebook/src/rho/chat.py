@@ -36,7 +36,7 @@ def send_chat(sender, text, kind, *, thread) -> Sent:
 
 
 def message_agent(sender, to, text) -> Sent:
-    """`sender`'s words to agent `to`, kept under the sender's project."""
+    """`sender`'s words to agent `to`, kept in the sender's own thread."""
     if sender == to:
         raise ValueError("cannot message yourself")
     return Sent(_rho.message_agent(sender, to, str(text).strip()))
@@ -53,9 +53,12 @@ def _may_address_user(sender):
         )
 
 
-def start_project(sender: str, name: str) -> int:
-    """The project named `name`; a new one works where `sender` works."""
-    return _rho.start_project(sender, str(name))
+def start_thread(sender: str, text: str, labels=()) -> int:
+    """`sender`'s words to the user as a new thread carrying `labels`
+    (`rho`, `:flaky`), which every swarm among them joins. The sender
+    joins it only if it asks."""
+    _may_address_user(sender)
+    return _rho.start_thread(sender, str(text).strip(), [str(label) for label in labels])
 
 
 def join(thread: int, agent: str) -> None:
@@ -93,11 +96,6 @@ def read(thread: int | None, last: int) -> list[dict]:
     return _rho.read(None if thread is None else int(thread), int(last))
 
 
-def root(name: str) -> int | None:
-    """The project whose name is `name`, if there is one."""
-    return _rho.project_named(name)
-
-
 def origin(id: int) -> str:
     """The `origin` prop of an agent started from message `id`."""
     return f"chat:{int(id)}"  # persisted origin tag, shared with the window
@@ -115,13 +113,10 @@ def origin_message(props: dict) -> int | None:
 
 
 def thread_of(record: dict) -> int:
-    """The thread a message belongs to. A root is a project, and a message
-    right under a root starts a thread of its own; anything deeper is a
-    reply in its parent's thread."""
+    """The thread a message is read in: a root is a thread of its own, and
+    any other message is in its parent's, the root's or a tangent's."""
     parent = record["parent"]
-    if parent is None or message(parent)["parent"] is None:
-        return record["id"]
-    return parent
+    return record["id"] if parent is None else parent
 
 
 async def inbox(agent: str, after: int) -> list[dict]:

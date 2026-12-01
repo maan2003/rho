@@ -18,14 +18,14 @@ pub struct Found {
     pub address: Address,
     pub title: String,
     pub description: String,
-    /// A thread and its current status (if any), shown before its project
-    /// address.
+    /// A thread and its current status (if any), shown before its
+    /// `:labels`.
     pub thread: Option<FoundThread>,
     /// When it last moved, for ordering unvisited places; zero when nothing
     /// says.
     pub recency: u64,
-    /// Other words that find it and are not shown, such as `tide@lab` for
-    /// a project shown as `tide`.
+    /// Other words that find it and are not shown, such as `:tide@lab` for
+    /// a label shown as `:tide`.
     pub also: Vec<String>,
 }
 
@@ -35,6 +35,21 @@ pub struct FoundThread {
     /// What its agents are doing, as its host last said: `Places` finds
     /// it under `working:` or `stopped:`.
     pub work: Option<rho_agent_types::ThreadWork>,
+    /// Where it lives: `Places` finds a `🔒` local thread under `local:`.
+    pub zone: Zone,
+    /// Still being written on this device, which no host has yet:
+    /// `Places` finds it under `unsent:`.
+    pub unsent: bool,
+}
+
+/// Where a thread lives, fixed when it is made (`notes.a local thread
+/// never leaves the trust zone`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// On a host, where its agents work.
+    Remote,
+    /// Sealed on the user's devices: a `🔒` local thread.
+    Local,
 }
 
 /// An exact location in the owning surface, not a separate place.

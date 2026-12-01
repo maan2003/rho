@@ -755,8 +755,8 @@ mod tests {
         );
     }
 
-    /// `alt-r` asks for a private reply; written in an editor, it must
-    /// not type an `r` as well. AltGr (`ctrl-alt`) still types.
+    /// An `alt` chord is a command; written in an editor, it must not
+    /// type its letter as well. AltGr (`ctrl-alt`) still types.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn an_alt_chord_types_nothing() {

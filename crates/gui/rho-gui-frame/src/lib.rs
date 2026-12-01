@@ -66,7 +66,7 @@ mod view;
 pub use clock::use_minute;
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, SPELLINGS, SWITCH_CLAUDE_ACCOUNT, Start, WRITE_IDEA,
+    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS, SWITCH_CLAUDE_ACCOUNT, Start,
     use_frame, use_frame_root,
 };
 pub use heading::Heading;
@@ -82,7 +82,7 @@ pub use screen::{
     Behaviour, CardHere, Here, ScreenProps, use_here, use_screen, use_shown_effect, use_shown_memo,
 };
 pub use system::{
-    Finds, Found, FoundText, FoundThread, Make, Project, SearchPoint, System, TextPresenter,
+    Finds, Found, FoundText, FoundThread, Label, Make, SearchPoint, System, TextPresenter,
 };
 pub use theme::Theme;
 pub use view::{CSS, FrameView};

@@ -112,19 +112,22 @@ class Tools(WorksetCase):
 
     def test_spawn_user_owned_engineer(self):
         ns, _ = self.notebook(self.root)
-        with self.assertRaisesRegex(ValueError, "pass thread="):
-            ns["agents"].spawn_user_owned_engineer(task_name="side", prompt="Do the side thing.")
-        # The spawner was started from a thread in the stream `ops`.
-        ops = fake_rho.post_user(None, "ops")
-        origin = fake_rho.post_user(ops, "Work.")
+        # Started from no thread, the brief carries no label.
+        run(lambda: ns["agents"].spawn_user_owned_engineer(task_name="loose", prompt="Loose end."))
+        self.assertEqual(fake_rho.thread(self.state.messages[-1]["id"])["labels"], [])
+        # The spawner was started from a reply in a thread carrying `ops`.
+        ops = fake_rho.post_user(None, "Work.")
+        self.state.labels[ops] = ["ops"]
+        origin = fake_rho.post_user(ops, "And this.")
         props = self.state.agents[self.root]["props"]
         props["origin"] = f"chat:{origin}"
         _, reply = run(lambda: ns["agents"].spawn_user_owned_engineer(task_name="side", prompt="Do the side thing."))
-        [owned] = [id for id in self.state.agents if id != self.root]
+        owned = next(id for id, spec in self.state.agents.items() if spec["props"].get("name") == "side")
         brief = self.state.messages[-1]
-        # The brief starts a thread of its own beside the spawner's, named
-        # for the task.
-        self.assertEqual((brief["parent"], brief["sender"], brief["text"]), (ops, self.root, "Do the side thing."))
+        # The brief starts a thread of its own, a root carrying the labels
+        # of the spawner's thread, named for the task.
+        self.assertEqual((brief["parent"], brief["sender"], brief["text"]), (None, self.root, "Do the side thing."))
+        self.assertEqual(fake_rho.thread(brief["id"])["labels"], ["ops"])
         self.assertEqual(self.state.names[brief["id"]], "side")
         self.assertEqual(self.state.agents[owned]["props"], {
             "name": "side", "preset": "engineer", "started_by": self.root, "cwd": self.tmp, "origin": f"chat:{brief['id']}",
@@ -136,12 +139,13 @@ class Tools(WorksetCase):
         # does not join.
         wait_for(lambda: any(a == owned for a, *_ in self.state.inputs), "the brief")
         self.assertEqual([m for a, _, _, m in self.state.inputs if a == owned], [brief["id"]])
-        self.assertEqual(self.state.members, {(brief["id"], owned): True})
-        # A thread given wins.
-        run(lambda: ns["agents"].spawn_user_owned_engineer(task_name="other", prompt="Other.", thread=brief["id"]))
-        self.assertEqual(self.state.messages[-1]["parent"], brief["id"])
-        with self.assertRaisesRegex(ValueError, "no thread #999"):
-            ns["agents"].spawn_user_owned_engineer(task_name="other", prompt="Other.", thread=999)
+        self.assertEqual({key for key in self.state.members if key[1] == owned}, {(brief["id"], owned)})
+        self.assertNotIn((brief["id"], self.root), self.state.members)
+        # Labels given win, and a word is no list.
+        run(lambda: ns["agents"].spawn_user_owned_engineer(task_name="other", prompt="Other.", labels=["rho"]))
+        self.assertEqual(fake_rho.thread(self.state.messages[-1]["id"])["labels"], ["rho"])
+        with self.assertRaisesRegex(ValueError, "labels is a list"):
+            ns["agents"].spawn_user_owned_engineer(task_name="other", prompt="Other.", labels="rho")
         # Its starter may not interrupt it; its own child may.
         with self.assertRaisesRegex(ValueError, "managed by the user"):
             ns["agents"].cancel(agent_id=f"eng-{owned}")
@@ -179,8 +183,8 @@ class Tools(WorksetCase):
     def test_a_post_can_be_awaited_for_its_id_without_sending_twice(self):
         ns, _ = self.notebook(self.root)
         chat = ns["chat"]
-        project = fake_rho.post_user(None, "rho")
-        thread = fake_rho.post_user(project, "Do it.")
+        top = fake_rho.post_user(None, "rho")
+        thread = fake_rho.post_user(top, "Do it.")
 
         _, posted = run(lambda: chat.send("Use the mock clock.", "message", thread=thread))
         self.assertEqual(len(self.state.messages), 3, "posting takes effect before await")
@@ -192,8 +196,8 @@ class Tools(WorksetCase):
 
     def test_chat_requires_kind(self):
         ns, _ = self.notebook(self.root)
-        project = fake_rho.post_user(None, "rho")
-        thread = fake_rho.post_user(project, "Do it.")
+        top = fake_rho.post_user(None, "rho")
+        thread = fake_rho.post_user(top, "Do it.")
         chat = ns["chat"]
         with mock.patch.object(fake_rho, "send_chat", return_value=41) as post:
             with self.assertRaises(TypeError):
@@ -217,8 +221,8 @@ class Tools(WorksetCase):
     def test_send_propagates_the_hosts_edit_instruction_without_posting(self):
         ns, _ = self.notebook(self.root)
         chat = ns["chat"]
-        project = fake_rho.post_user(None, "rho")
-        thread = fake_rho.post_user(project, "Do it.")
+        top = fake_rho.post_user(None, "rho")
+        thread = fake_rho.post_user(top, "Do it.")
         earlier = chat.send("My first finding.", "message", thread=thread)
         self.state.send_error = f"chat.send refused. Use chat.edit({earlier}, text) instead."
         with self.assertRaisesRegex(RuntimeError, rf"chat\.edit\({earlier}, text\)"):
@@ -228,8 +232,8 @@ class Tools(WorksetCase):
     def test_other_chat_tools_start_immediately_and_can_be_awaited(self):
         ns, _ = self.notebook(self.root)
         chat = ns["chat"]
-        project = fake_rho.post_user(None, "rho")
-        thread = fake_rho.post_user(project, "Do it.")
+        top = fake_rho.post_user(None, "rho")
+        thread = fake_rho.post_user(top, "Do it.")
         said = fake_rho.post_user(thread, "Look at the kernel.")
         _, forked = run(lambda: chat.fork(said, "What about the timer?", "message"))
         self.assertEqual(self.state.messages[-1]["parent"], said)
@@ -246,21 +250,21 @@ class Tools(WorksetCase):
                 self.assertIsNone(asyncio.run(_await(done)))
                 host.assert_called_once_with(*expected)
 
-        hits = [{"message": said, "thread": thread, "project": project, "subject": "Do it.", "excerpt": "kernel"}]
+        hits = [{"message": said, "thread": thread, "subject": "Do it.", "excerpt": "kernel"}]
         with mock.patch.object(fake_rho, "search", create=True, return_value=hits) as search:
-            _, found = run(lambda: chat.search("kernel", project=project, limit=2))
-            search.assert_called_once_with("kernel", project, 2)
+            _, found = run(lambda: chat.search("kernel", label="rho", limit=2))
+            search.assert_called_once_with("kernel", "rho", 2)
             self.assertEqual(found[0]["message"], said)
             awaited = asyncio.run(_await(found))
             self.assertEqual(awaited, hits)
             self.assertIs(type(awaited), list)
-            search.assert_called_once_with("kernel", project, 2)
+            search.assert_called_once_with("kernel", "rho", 2)
 
-    def test_chat_validation_and_starting_a_project(self):
+    def test_chat_validation_and_starting_a_thread(self):
         ns, _ = self.notebook(self.root)
         chat = ns["chat"]
-        project = fake_rho.post_user(None, "rho")
-        thread = fake_rho.post_user(project, "Do it.")
+        top = fake_rho.post_user(None, "rho")
+        thread = fake_rho.post_user(top, "Do it.")
         for where, text, error in [
             ("#99", "Hi.", "no message 99"),
             ("#-1", "Hi.", "expected a message id"),
@@ -276,13 +280,19 @@ class Tools(WorksetCase):
         self.assertEqual(len(self.state.messages), 2, "nothing refused was sent")
 
         with self.assertRaisesRegex(ValueError, "starts with a message"):
-            chat.start("ops", "Look.", "flash")
-        _, started = run(lambda: chat.start("ops", "Look.", "message"))
-        ops = self.state.messages[-2]
-        self.assertEqual((ops["parent"], ops["sender"], ops["text"]), (None, self.root, "ops"))
+            chat.start("Look.", "flash")
+        with self.assertRaisesRegex(ValueError, "labels is a list"):
+            chat.start("Look.", "message", labels="ops")
+        # A thread is a root of its own that carries its labels, and its
+        # starter follows it.
+        printed, started = run(lambda: chat.start("Look.", "message", labels=["ops", ":flaky"]))
+        root = self.state.messages[-1]
+        self.assertEqual((root["id"], root["parent"], root["sender"], root["text"]), (started, None, self.root, "Look."))
+        self.assertEqual(printed, f"Started #{started}.\n")
         self.assertEqual(fake_rho.thread(started)["agents"], [self.root])
-        _, again = run(lambda: chat.start(" ops ", "More.", "message"))
-        self.assertEqual(fake_rho.thread(again)["path"], [(ops["id"], "ops"), (again, "More.")])
+        self.assertEqual(fake_rho.thread(started)["labels"], ["ops", "flaky"])
+        with self.assertRaisesRegex(ValueError, f"agents.message\\(agent_id='eng-{self.root}'"):
+            tools.Chat(child).start("Look.", "message")
         self.state.elsewhere.update({"farther1", "farthest"})
         with self.assertRaisesRegex(ValueError, "names 2 agents"):
             ns["agents"].message(agent_id="eng-farth", message="Which?")
@@ -394,17 +404,6 @@ class Tools(WorksetCase):
         self.assertEqual(printed, f"[#{thread} rho › Done it]\n#{thread} user: Do it.\n#{ids[3]} user: m3\n")
         with self.assertRaisesRegex(ValueError, "names no message"):
             mailbox.read(999)
-
-    def test_roots_lists_the_streams(self):
-        ns, _ = self.notebook(self.root)
-        mailbox = ns["chat"]
-        printed, _ = run(lambda: mailbox.roots())
-        self.assertEqual(printed, "No threads yet.\n")
-        rho_ = fake_rho.post_user(None, "rho")
-        ops = fake_rho.post_user(None, "ops")
-        fake_rho.name("user", ops, "Operations")
-        printed, _ = run(lambda: mailbox.roots())
-        self.assertEqual(printed, f"#{rho_} rho\n#{ops} Operations\n")
 
     def test_an_agent_names_and_moves_only_in_its_threads(self):
         ns, _ = self.notebook(self.root)

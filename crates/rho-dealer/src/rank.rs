@@ -28,8 +28,6 @@ use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
 pub enum CardKind {
     Waits,
     Stop(&'static str),
-    /// A reminder the user set on a note came due.
-    Due,
     Other,
 }
 
@@ -38,7 +36,6 @@ impl CardKind {
         match self {
             Self::Waits => "waits · {age}".to_owned(),
             Self::Stop(word) => format!("{word} · {{age}}"),
-            Self::Due => "due · {age}".to_owned(),
             Self::Other => String::new(), // Deadlines supply their own words.
         }
     }
@@ -51,6 +48,10 @@ pub struct Claim {
     /// What the card is called, and where it is: `context › title`.
     pub title: String,
     pub context: String,
+    /// The labels of the thread it is, as the window shows them without
+    /// their colons (`rho`, `rho@lab`), the primary first: what a label
+    /// focus admits and what the Desk says quietly beside it.
+    pub labels: Vec<String>,
     pub curve: Curve,
     pub kind: CardKind,
     /// Where the source stands, in its own words, for a trace to say.
@@ -62,7 +63,8 @@ pub struct Claim {
     /// ahead of those that came before it, and chimes as it comes.
     pub latest: Timestamp,
     /// When the user last wrote to it: for [`curve::LIVE_WINDOW`] after,
-    /// the card is live.
+    /// the card is live. A `🔒` local thread's reminder speaks for the
+    /// user as it comes due: they asked to be brought it then.
     pub spoke: Option<Timestamp>,
 }
 
@@ -77,6 +79,7 @@ impl Claim {
             address,
             title: String::new(),
             context: String::new(),
+            labels: Vec::new(),
             curve,
             kind,
             cursor: cursor.into(),
@@ -86,15 +89,10 @@ impl Claim {
         }
     }
 
-    /// Until when the claim is live at `now`: while the user wrote in it
-    /// within [`curve::LIVE_WINDOW`], or a reminder came due within it.
-    /// `latest` is when the newest of it came, as a snooze's end leaves it.
-    fn live_until(&self, latest: Timestamp, now: Timestamp) -> Option<Timestamp> {
-        let from = match self.kind {
-            CardKind::Due => Some(latest),
-            CardKind::Waits | CardKind::Stop(_) | CardKind::Other => self.spoke,
-        }?;
-        let until = from.checked_add(curve::LIVE_WINDOW).ok()?;
+    /// Until when the claim is live at `now`: while the user spoke in it
+    /// within [`curve::LIVE_WINDOW`].
+    fn live_until(&self, now: Timestamp) -> Option<Timestamp> {
+        let until = self.spoke?.checked_add(curve::LIVE_WINDOW).ok()?;
         (now < until).then_some(until)
     }
 }
@@ -179,6 +177,12 @@ impl Card {
 
     pub fn context(&self) -> &str {
         &self.named.context
+    }
+
+    /// The labels of its thread, as the window shows them
+    /// ([`Claim::labels`]).
+    pub fn labels(&self) -> &[String] {
+        &self.named.labels
     }
 
     pub fn kind(&self) -> CardKind {
@@ -764,7 +768,7 @@ impl Ranker {
                 }
                 continue;
             }
-            let live = part.claim.live_until(part.latest, at);
+            let live = part.claim.live_until(at);
             steps.extend(live);
             if let Some(trace) = trace.as_deref_mut() {
                 let snooze = snooze.as_ref().map_or_else(

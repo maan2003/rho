@@ -16,6 +16,16 @@ const SELECTION: [f32; 3] = [0.35, 0.085, 85.0];
 /// Zed's theme's).
 const JUMP_LABEL: [f32; 3] = [0.82, 0.125, 185.0];
 
+/// A `:token` the words name that acts: `design.marked`.
+const MARKED: [f32; 3] = [0.72, 0.072, 185.0];
+
+/// A `:token` nothing knows: `design.attention`.
+const ATTENTION: [f32; 3] = [0.795, 0.145, 78.0];
+
+/// A ghost after the caret, the rest of a completion: `design.quiet`, as
+/// hints are.
+const QUIET: [f32; 3] = [0.56, 0.012, 110.0];
+
 /// How strongly the text's colour shades the caret's row, when it is
 /// shaded: as faint as rho-gui's active line.
 const CURRENT_LINE_ALPHA: f32 = 0.02;
@@ -114,6 +124,19 @@ fn srgb(color: &style::color::AbsoluteColor) -> Color {
 /// The colour of `gw`'s labels.
 pub(crate) fn jump_label() -> Color {
     oklch(JUMP_LABEL)
+}
+
+/// The colour of a ghost ([`crate::TextEditor::set_ghost`]).
+pub(crate) fn ghost() -> Color {
+    oklch(QUIET)
+}
+
+/// The colour of words marked with `ink` ([`crate::line_spans`]).
+pub(crate) fn ink(ink: crate::Ink) -> Color {
+    oklch(match ink {
+        crate::Ink::Marked => MARKED,
+        crate::Ink::Attention => ATTENTION,
+    })
 }
 
 fn oklch([l, c, h]: [f32; 3]) -> Color {

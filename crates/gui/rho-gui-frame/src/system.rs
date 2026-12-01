@@ -16,10 +16,11 @@ use crate::{Address, Command, Frame, Mode, ScreenProps};
 /// system's: the place it is in and its words ([`System::text_presenter`]).
 pub type TextPresenter<'a> = Box<dyn FnMut(&TextHit) -> Option<FoundText> + 'a>;
 
-/// A project as the window calls it, which the places in it belong to.
+/// A label as the window calls it, which the threads tagged with it
+/// carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Project {
-    /// The project's own address.
+pub struct Label {
+    /// The label's own address, the row `Places` lists it by.
     pub address: Address,
     /// What the user calls it, such as `tide`, or `tide@lab` when two
     /// hosts have a `tide`.
@@ -92,7 +93,7 @@ pub trait System: 'static {
     }
 
     /// Every place of its own that `Places` lists by name: threads,
-    /// projects, pages, bookmarks, notes and charts, never a command. The
+    /// labels, pages, bookmarks, notes and charts, never a command. The
     /// frame joins them with the cards that wait and the places the user
     /// visited, and keeps them from one `Places` to the next. A system that
     /// keeps its rows too may hand on only those that moved since it was
@@ -124,13 +125,6 @@ pub trait System: 'static {
         Vec::new()
     }
 
-    /// The screen that shows `address` as one of its lines, when it has
-    /// one: a message, the thread it is read in. A place about such a line
-    /// (a private reply) opens there.
-    fn shown_in(&self, _address: &Address) -> Option<Address> {
-        None
-    }
-
     /// The words the user has half written at `address`, such as a
     /// thread's draft, kept until sent; `None` where there are none.
     fn draft(&self, _address: &Address) -> Option<String> {
@@ -143,10 +137,9 @@ pub trait System: 'static {
         None
     }
 
-    /// The project `address` is in, when it is in one; a project is in
-    /// itself.
-    fn project(&self, _address: &Address) -> Option<Project> {
-        None
+    /// The labels `address` carries; a label carries itself.
+    fn labels(&self, _address: &Address) -> Vec<Label> {
+        Vec::new()
     }
 
     /// The panes on `place`'s strip, left to right after its own column:

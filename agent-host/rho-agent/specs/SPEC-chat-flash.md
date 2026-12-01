@@ -10,4 +10,4 @@ The notebook chooses the kind, the host enforces expiry from the journal, and de
 
 The clock starts at the original post, not at an edit. The host deletes a flash only if it is at least twenty minutes old and has a newer visible item in the same thread, from any writer. Either a deadline or a new item can supply the second condition. Re-exec keeps the original clock. The deletion is the same journal event devices already fold for a deleted message; search and visible history no longer show its words.
 
-Implements `chat.Flash` in the [product model](../../../product/chat.md), alongside [SPEC-live-project-mail](SPEC-live-project-mail.md).
+Implements `chat.Flash` in the [product model](../../../product/chat.md), alongside [SPEC-live-mail](SPEC-live-mail.md).

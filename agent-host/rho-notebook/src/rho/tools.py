@@ -95,7 +95,7 @@ def _spawner_of(props: dict) -> str | None:
 
 
 class Chat:
-    """The user's chat in project threads on this host."""
+    """The user's chat in threads on this host."""
 
     def __init__(self, agent: str):
         self._agent = agent
@@ -116,11 +116,12 @@ class Chat:
         _host(_rho.delete_message, self._agent, rho_chat.ident(message))
         return _DONE
 
-    def search(self, query, *, project=None, limit=20):
+    def search(self, query, *, label=None, limit=20):
         """Find messages by words in subjects and bodies, newest first. Set
-        `project` to a root id to scope it; omit for the whole host. Returns
-        hits with thread and message ids for `chat.read`."""
-        results = _host(_rho.search, _text(query), None if project is None else rho_chat.ident(project), int(limit))
+        `label` (`"rho"`) to search only threads that carry it; omit for the
+        whole host. Returns hits with thread and message ids for
+        `chat.read`."""
+        results = _host(_rho.search, _text(query), None if label is None else str(label), int(limit))
         for hit in results:
             print(f"#{hit['thread']} {_label_text(hit['subject'])} · message #{hit['message']} · {hit['excerpt']}")
         if not results:
@@ -134,24 +135,18 @@ class Chat:
         rho_chat.join(thread, self._agent)
         return _MessageId(thread)
 
-    def start(self, project, text, kind):
-        """Start and follow a thread with a message in a project, which is
-        made where you work if it is new."""
+    def start(self, text, kind, *, labels=()):
+        """Start and follow a new thread whose first message is `text`,
+        carrying `labels` (`["rho", "flaky"]`); a swarm label's agent joins
+        it too."""
         if kind != "message":
             raise ValueError("a thread starts with a message; post a flash in an existing thread")
-        root = rho_chat.start_project(self._agent, _text(project))
-        thread = self.send(text, kind, thread=root)
+        if isinstance(labels, str):
+            raise ValueError("labels is a list, like labels=['rho']")
+        thread = rho_chat.start_thread(self._agent, _text(text), labels)
         rho_chat.join(thread, self._agent)
         print(f"Started #{thread}.")
         return _MessageId(thread)
-
-    def roots(self):
-        """The projects, oldest first, each with its id."""
-        lines = [
-            f"#{record['id']} {_label_text(rho_chat.thread(record['id'])['name'])}"
-            for record in rho_chat.read(None, 1 << 31)
-        ]
-        return report("\n".join(lines) if lines else "No threads yet.")
 
     def join(self, thread):
         """Follow later messages in `thread` and under it."""
@@ -409,23 +404,21 @@ class Agents(Messages):
 class UserAgents(Agents):
     """An Engineer the user manages may also start Engineers for the user."""
 
-    def spawn_user_owned_engineer(self, *, task_name, prompt, workdir=None, thread=None):
+    def spawn_user_owned_engineer(self, *, task_name, prompt, workdir=None, labels=None):
         """Start an Engineer the user manages; it reports to the user, not to
         you. Its brief is the first message of a new thread named
-        `task_name`, in `thread`, or beside the thread you were started in:
-        a message to the user."""
+        `task_name`, a message to the user, carrying `labels`, or else the
+        labels of the thread you were started in."""
         if not str(prompt).strip():
             raise ValueError("prompt must not be empty")
+        if isinstance(labels, str):
+            raise ValueError("labels is a list, like labels=['rho']")
         me = self._me()
         cwd = _workdir(workdir) or me.props["cwd"]
-        if thread is None:
-            thread = _origin_root(me.props)
-            if thread is None:
-                raise ValueError("you were not started from a thread; pass thread=")
-        elif rho_chat.thread(int(thread)) is None:
-            raise ValueError(f"no thread #{int(thread)}")
+        if labels is None:
+            labels = _origin_labels(me.props)
         self._check_depth()
-        message = rho_chat.send_chat(me.id, str(prompt), "message", thread=thread)
+        message = rho_chat.start_thread(me.id, str(prompt), labels)
         rho_chat.name(me.id, message, str(task_name))
         props = {
             "name": task_name,
@@ -441,13 +434,13 @@ class UserAgents(Agents):
         )
 
 
-def _origin_root(props):
-    """The root of the thread an agent was started from, if any."""
+def _origin_labels(props):
+    """The labels of the thread an agent was started from; none if it was
+    started from none."""
     message = rho_chat.origin_message(props)
-    if message is None:
-        return None
-    head = rho_chat.thread(rho_chat.thread_of(rho_chat.message(message)))
-    return head["path"][0][0]
+    if message is None or rho_chat.message(message) is None:
+        return []
+    return rho_chat.thread(message)["labels"]
 
 
 def _workdir(workdir):

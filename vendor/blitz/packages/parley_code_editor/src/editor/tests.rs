@@ -1255,6 +1255,144 @@ fn marks_move_with_the_text_around_them() {
     assert_eq!(editor.marks(), &[0, 1, 1, 1, 1]);
 }
 
+/// What a paste wrote, kept apart as the host asked, through typing before it, at its edges
+/// and inside it, a deletion across its end, and undo and redo.
+#[test]
+fn ranges_move_split_and_come_back_with_undo() {
+    let (mut editor, mut cx) = editor("ab");
+    let undo = |editor: &mut CodeEditor, cx: &mut TextContext| {
+        editor.run(cx, Command::Edit(crate::EditCommand::Undo))
+    };
+    let redo = |editor: &mut CodeEditor, cx: &mut TextContext| {
+        editor.run(cx, Command::Edit(crate::EditCommand::Redo))
+    };
+    editor.select(&mut cx, 1, 1);
+    editor.handle_input(&mut cx, EditorInput::Paste(":rho".into()));
+    assert_eq!(editor.text(), "a:rhob");
+    assert_eq!(editor.inserted(), &[1..5]);
+    // Nothing is kept until the host says so.
+    assert_eq!(editor.ranges(), &[] as &[std::ops::Range<usize>]);
+    editor.set_ranges(editor.inserted().to_vec());
+    assert_eq!(editor.ranges(), &[1..5]);
+
+    // Written before it, and at either edge: it moves, and takes none of it.
+    editor.select(&mut cx, 0, 0);
+    type_text(&mut editor, &mut cx, "x");
+    assert_eq!(editor.text(), "xa:rhob");
+    assert_eq!(editor.ranges(), &[2..6]);
+    editor.select(&mut cx, 2, 2);
+    type_text(&mut editor, &mut cx, "y");
+    editor.select(&mut cx, 7, 7);
+    type_text(&mut editor, &mut cx, "z");
+    assert_eq!(editor.text(), "xay:rhozb");
+    assert_eq!(editor.ranges(), &[3..7]);
+    // Written inside it: it splits around what was written.
+    editor.select(&mut cx, 5, 5);
+    type_text(&mut editor, &mut cx, "Q");
+    assert_eq!(editor.text(), "xay:rQhozb");
+    assert_eq!(editor.ranges(), &[3..5, 6..8]);
+    // Taken away across its end: what is left of it stays.
+    editor.select(&mut cx, 7, 9);
+    key(&mut editor, &mut cx, Key::Backspace, Modifiers::default());
+    assert_eq!(editor.text(), "xay:rQhb");
+    assert_eq!(editor.ranges(), &[3..5, 6..7]);
+
+    // Undo brings back the letters and that they were pasted; redo takes them again.
+    undo(&mut editor, &mut cx);
+    assert_eq!(editor.text(), "xay:rQhozb");
+    assert_eq!(editor.ranges(), &[3..5, 6..8]);
+    redo(&mut editor, &mut cx);
+    assert_eq!(editor.text(), "xay:rQhb");
+    assert_eq!(editor.ranges(), &[3..5, 6..7]);
+    // Undone back past the paste, nothing is kept; redone, the paste is again.
+    for _ in 0..20 {
+        undo(&mut editor, &mut cx);
+    }
+    assert_eq!(editor.text(), "ab");
+    assert!(editor.ranges().is_empty());
+    redo(&mut editor, &mut cx);
+    assert_eq!(editor.text(), "a:rhob");
+    assert_eq!(editor.ranges(), &[1..5]);
+    // A new edit drops what redo would have brought back.
+    editor.select(&mut cx, 0, 0);
+    type_text(&mut editor, &mut cx, "n");
+    assert_eq!(editor.ranges(), &[2..6]);
+    redo(&mut editor, &mut cx);
+    assert_eq!(editor.text(), "na:rhob");
+
+    // Ranges that touch are one; a new text drops them.
+    editor.set_ranges(vec![4..6, 0..1, 1..2, 9..99]);
+    assert_eq!(editor.ranges(), &[0..2, 4..6]);
+    editor.set_text("x");
+    assert!(editor.ranges().is_empty());
+}
+
+/// The ghost shows after the caret it was set at, and goes with an edit; while the caret is
+/// elsewhere it does not show, and back there it does.
+#[test]
+fn a_ghost_follows_its_caret_until_an_edit() {
+    let (mut editor, mut cx) = editor(":rh");
+    let ghost = crate::Ghost {
+        text: "o".into(),
+        color: Color::WHITE,
+    };
+    editor.select(&mut cx, 3, 3);
+    editor.set_ghost(Some(ghost.clone()));
+    assert_eq!(editor.ghost(), Some(&ghost));
+    editor.select(&mut cx, 1, 1);
+    assert_eq!(editor.ghost(), None);
+    editor.select(&mut cx, 3, 3);
+    assert_eq!(editor.ghost(), Some(&ghost));
+    editor.select(&mut cx, 2, 3);
+    assert_eq!(editor.ghost(), None, "a selection, not a caret");
+    editor.select(&mut cx, 3, 3);
+    type_text(&mut editor, &mut cx, "o");
+    assert_eq!(editor.ghost(), None);
+    editor.select(&mut cx, 3, 3);
+    assert_eq!(editor.ghost(), None, "an edit took it away");
+}
+
+/// Painted, the ghost is its own colour's letters right after the caret, on the caret's line,
+/// and only while the editor has the focus.
+#[test]
+fn a_ghost_is_painted_after_the_caret_in_its_colour() {
+    let (mut editor, mut cx) = editor(":rh\nx");
+    editor.select(&mut cx, 3, 3);
+    editor.set_ghost(Some(crate::Ghost {
+        text: "o@lab".into(),
+        color: RED,
+    }));
+    let reds = |editor: &mut CodeEditor, cx: &mut TextContext| {
+        let mut scene = anyrender::Scene::new();
+        editor.paint(cx, &mut scene, Affine::IDENTITY, &PlainInk);
+        scene
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::GlyphRun(run) if run.brush == anyrender::Paint::Solid(RED) => Some(
+                    run.glyphs
+                        .iter()
+                        .map(|glyph| run.transform * Point::new(glyph.x as f64, glyph.y as f64))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    assert!(reds(&mut editor, &mut cx).is_empty(), "unfocused: no ghost");
+    editor.handle_input(&mut cx, EditorInput::Focus(true));
+    let drawn = reds(&mut editor, &mut cx);
+    let text_x = editor.text_x();
+    let lh = editor.line_height(&mut cx);
+    let layout = editor.cache.line(&mut cx, &editor.buffer, 0);
+    let after_caret = super::caret_point(layout, 3).x + text_x;
+    assert_eq!(drawn.len(), 5, "o@lab: {drawn:?}");
+    assert!((drawn[0].x - after_caret).abs() < 0.5, "{drawn:?} vs {after_caret}");
+    assert!(drawn.iter().all(|point| point.y < lh), "on the caret's line");
+    assert_eq!(editor.text(), ":rh\nx", "no part of the text");
+}
+
 #[test]
 #[cfg_attr(not(feature = "system-fonts"), ignore = "needs fonts")]
 fn an_italic_style_slants_every_line() {

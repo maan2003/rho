@@ -672,6 +672,67 @@ fn pasted_text(text: &str, request: Option<ClipboardRequest>) -> BlitzPasteEvent
     }
 }
 
+/// A paste in `INS` is kept apart from typing: typing before it moves it,
+/// typing at its edges or inside it is not pasted, a delete across its end
+/// takes what it took, and `u` and `U` bring back what the text had.
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn what_a_paste_put_in_stays_pasted_until_typed_inside_deleted_or_undone() {
+    let mut nor = nor("ab").at(0, 0);
+    let caret = |nor: &mut Nor, at: usize| {
+        let Core { editor, cx, .. } = &mut nor.core;
+        editor.select(cx, at, at);
+    };
+    let pasted = |nor: &Nor| nor.core.editor.ranges().to_vec();
+    nor.press("i");
+    nor.core.paste(&pasted_text(":rho", None));
+    assert_eq!(nor.text(), ":rhoab");
+    assert_eq!(pasted(&nor), [0..4]);
+    nor.core.type_in("x".into());
+    assert_eq!(nor.text(), ":rhoxab");
+    assert_eq!(pasted(&nor), [0..4], "typed at its end: not pasted");
+    caret(&mut nor, 0);
+    nor.core.type_in("y".into());
+    assert_eq!(pasted(&nor), [1..5], "typed before it: it moves");
+    caret(&mut nor, 3);
+    nor.core.type_in("Q".into());
+    assert_eq!(nor.text(), "y:rQhoxab");
+    assert_eq!(pasted(&nor), [1..3, 4..6], "typed inside: it splits");
+    nor.press("<esc>");
+    let mut nor = nor.at(5, 6);
+    nor.press("d");
+    assert_eq!(nor.text(), "y:rQhab");
+    assert_eq!(pasted(&nor), [1..3, 4..5]);
+    nor.press("u");
+    assert_eq!(nor.text(), "y:rQhoxab");
+    assert_eq!(pasted(&nor), [1..3, 4..6], "undone, the o is pasted again");
+    for _ in 0..10 {
+        nor.press("u");
+    }
+    assert_eq!(nor.text(), "ab");
+    assert!(pasted(&nor).is_empty());
+    nor.press("U");
+    assert_eq!(nor.text(), ":rhoab");
+    assert_eq!(pasted(&nor), [0..4], "redone, the paste is pasted");
+}
+
+/// `p` and `R` put a register's letters, which are pasted, not typed,
+/// whether the register is the editor's own or the clipboard.
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn a_put_is_pasted() {
+    let mut nor = nor("ab :x").at(3, 4);
+    nor.press("\"ay");
+    let mut nor = nor.at(0, 0);
+    nor.press("\"ap");
+    assert_eq!(nor.text(), "a:xb :x");
+    assert_eq!(nor.core.editor.ranges(), [1..3]);
+    let mut nor = self::nor("ab cd").at(3, 4);
+    put(&mut nor, "R", ":rho");
+    assert_eq!(nor.text(), "ab :rho");
+    assert_eq!(nor.core.editor.ranges(), [3..7]);
+}
+
 #[test]
 fn p_and_shift_p_put_the_clipboard_after_and_before_and_select_it() {
     let mut nor = nor("ab").at(0, 0);

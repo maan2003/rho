@@ -4,30 +4,35 @@
 //! how the user sets it.
 //!
 //! It is this device's, in the row every rho-gui on this device kept it
-//! in, so a focus set in one build holds in the next.
+//! in, so a focus set in one build holds in the next; one an older build
+//! set on a project no longer decodes, and holds as all.
 
 use dioxus_native::prelude::*;
 use jiff::Timestamp;
 use redb::{TableDefinition, TableHandle as _};
-use rho_db::{RhoDb, Sen, SenValue};
+use rho_db::{Lenient, RhoDb, Sen, SenValue};
 use rho_dealer::focus::{DealerFocus, Focusable, left, parse};
-use rho_gui_frame::{Answer, Command, Project, Prompt, Target};
+use rho_gui_frame::{Answer, Command, Label, Prompt, Target};
 
 use crate::spell::{CLEAR_DEALER_FOCUS, SET_DEALER_FOCUS};
 use crate::system::Desk;
 
 const FOCUS: TableDefinition<(), Sen<DealerFocus>> =
     TableDefinition::new("gui_frame_dealer_focus_v1");
+/// [`FOCUS`] as it is read: a focus this build has no word for is all.
+const FOCUS_READ: TableDefinition<(), Lenient<DealerFocus>> =
+    TableDefinition::new("gui_frame_dealer_focus_v1");
 
-/// The dealer focus this device was left with; all when none was set.
+/// The dealer focus this device was left with; all when none was set, or
+/// when it was one this build no longer has.
 pub(crate) fn load(db: &RhoDb) -> DealerFocus {
     let read = db.read();
-    if !read.has_table(FOCUS.name()) {
+    if !read.has_table(FOCUS_READ.name()) {
         return DealerFocus::All;
     }
-    read.open_table(FOCUS)
+    read.open_table(FOCUS_READ)
         .get(())
-        .map(|saved| saved.value().into_owned())
+        .and_then(|saved| saved.value())
         .unwrap_or_default()
 }
 
@@ -49,29 +54,14 @@ impl Desk {
         self.focus.peek().at(now).clone()
     }
 
-    /// Whether the dealer focus lets `address` deal and signal.
-    pub(crate) fn admits(&self, address: &rho_dealer::Address, now: Timestamp) -> bool {
-        let focus = self.focus.peek();
-        // Only a project focus asks which project the card is in.
-        let project = match focus.at(now) {
-            DealerFocus::Project(_) => self.project(address).map(|project| project.address),
-            DealerFocus::All | DealerFocus::QuietUntil(_) => None,
-        };
-        focus.admits(address, project.as_ref(), now)
+    /// Whether the dealer focus lets `card` deal and signal.
+    pub(crate) fn admits(&self, card: &rho_dealer::Card, now: Timestamp) -> bool {
+        self.focus.peek().admits(card.address(), card.labels(), now)
     }
 
-    /// `focus tide` or `quiet 45m`, while a focus holds.
+    /// `focus :rho` or `quiet 45m`, while a focus holds.
     pub(crate) fn focus_note(&self, now: Timestamp) -> Option<String> {
-        self.focus
-            .peek()
-            .note(|project| self.project_name(project), now)
-    }
-
-    /// What the user calls the project at `address` now, or its address
-    /// when no system knows it any more.
-    pub(crate) fn project_name(&self, address: &rho_dealer::Address) -> String {
-        self.project(address)
-            .map_or_else(|| address.key().to_owned(), |project| project.name)
+        self.focus.peek().note(now)
     }
 
     /// Sets the dealer focus, keeps it on this device, and says so.
@@ -79,9 +69,7 @@ impl Desk {
         let now = Timestamp::now();
         let said = match &focus {
             DealerFocus::All => "dealer focus: all".to_owned(),
-            DealerFocus::Project(project) => {
-                format!("dealer focus: {}", self.project_name(project))
-            }
+            DealerFocus::Label(label) => format!("dealer focus: :{label}"),
             DealerFocus::QuietUntil(until) => {
                 let zone = jiff::tz::TimeZone::system();
                 format!(
@@ -110,47 +98,49 @@ impl Desk {
         }
     }
 
-    /// The project the point is in, or the screen in view is.
-    fn context_project(&self) -> Option<Project> {
+    /// The first label of the thread the point is on, or of the screen
+    /// in view.
+    fn context_label(&self) -> Option<Label> {
+        let first =
+            |address: rho_dealer::Address| self.frame.labels_of(&address).into_iter().next();
         self.frame
             .point()
-            .and_then(|point| self.project(&point))
-            .or_else(|| self.project(&self.frame.here()?))
+            .and_then(first)
+            .or_else(|| first(self.frame.here()?))
     }
 
-    /// Every project a place is in, by every name that finds it: what the
+    /// Every label a place carries, by every name that finds it: what the
     /// window calls it, and `tide@lab` for a `tide` on host `lab`.
     fn focusable(&self) -> Vec<Focusable> {
         let systems = self.frame.systems();
         let hosts = self.frame.hosts();
-        let mut projects: Vec<Focusable> = Vec::new();
+        let mut labels: Vec<Label> = Vec::new();
         for found in self.frame.listed() {
-            let Some(project) = self.project(&found.address) else {
-                continue;
-            };
-            if projects
-                .iter()
-                .any(|known| known.address == project.address)
-            {
-                continue;
-            }
-            let host = systems
-                .iter()
-                .find_map(|system| system.host(&project.address))
-                .and_then(|host| hosts.iter().find(|view| view.id == host));
-            let also = match host {
-                Some(host) if !project.name.contains('@') => {
-                    vec![format!("{}@{}", project.name, host.name)]
+            for label in self.frame.labels_of(&found.address) {
+                if !labels.iter().any(|known| known.address == label.address) {
+                    labels.push(label);
                 }
-                _ => Vec::new(),
-            };
-            projects.push(Focusable {
-                address: project.address,
-                name: project.name,
-                also,
-            });
+            }
         }
-        projects
+        labels
+            .into_iter()
+            .map(|label| {
+                let host = systems
+                    .iter()
+                    .find_map(|system| system.host(&label.address))
+                    .and_then(|host| hosts.iter().find(|view| view.id == host));
+                let also = match host {
+                    Some(host) if !label.name.contains('@') => {
+                        vec![format!("{}@{}", label.name, host.name)]
+                    }
+                    _ => Vec::new(),
+                };
+                Focusable {
+                    name: label.name,
+                    also,
+                }
+            })
+            .collect()
     }
 
     /// `set dealer focus` and `clear dealer focus`, with what each acts on
@@ -162,8 +152,8 @@ impl Desk {
         vec![
             Command::new(&SET_DEALER_FOCUS, move |_, _, typed| match typed {
                 Some(typed) if !typed.trim().is_empty() => self.set_focus_typed(&typed),
-                _ => match self.context_project() {
-                    Some(project) => self.set_focus(DealerFocus::Project(project.address)),
+                _ => match self.context_label() {
+                    Some(label) => self.set_focus(DealerFocus::Label(label.name)),
                     None => self.ask_focus(),
                 },
             })
@@ -178,14 +168,14 @@ impl Desk {
         ]
     }
 
-    /// `set dealer focus` with nothing typed and no project in view: every
-    /// project, then quiet and all.
+    /// `set dealer focus` with nothing typed and no label in view: every
+    /// label, then quiet and all.
     fn ask_focus(self) {
         let answers = move |line: &str| {
             let needle = line.trim().to_lowercase();
             self.focusable()
                 .into_iter()
-                .map(|focusable| (focusable.name, "project"))
+                .map(|focusable| (format!(":{}", focusable.name), "label"))
                 .chain([
                     ("quiet 1h".to_owned(), "no lamp or chime"),
                     ("off".to_owned(), "every card"),
@@ -201,7 +191,7 @@ impl Desk {
                 .collect()
         };
         self.frame.ask(Prompt::new(
-            "set dealer focus (a project, quiet 45m, or off):",
+            "set dealer focus (a :label, quiet 45m, or off):",
             answers,
             move |_, line, answer| {
                 let typed = answer.map_or(line, |answer| answer.text);
@@ -216,7 +206,7 @@ mod tests {
     use super::*;
 
     /// The focus comes back after a restart as it was set last: a quiet
-    /// with its end, and a project by its address.
+    /// with its end, and a label by its name.
     #[test]
     fn the_dealer_focus_comes_back_as_it_was_last_set() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -225,11 +215,10 @@ mod tests {
         let db = RhoDb::in_memory();
         assert_eq!(load(&db), DealerFocus::All, "nothing set yet");
         let until: Timestamp = "2026-11-26T12:45:00Z".parse().unwrap();
-        let tide = rho_dealer::Address::new("thread", "lab/1");
         for focus in [
             DealerFocus::QuietUntil(until),
             DealerFocus::All,
-            DealerFocus::Project(tide),
+            DealerFocus::Label("rho@lab".to_owned()),
         ] {
             keep(db.clone(), runtime.handle(), focus.clone());
             runtime.block_on(async {
@@ -242,5 +231,47 @@ mod tests {
             });
             assert_eq!(load(&db), focus);
         }
+    }
+
+    /// A focus an older build set on a project comes back as all, and a
+    /// focus set since is kept over it.
+    #[test]
+    fn an_old_project_focus_comes_back_as_all() {
+        mod old {
+            #[derive(Debug, senax_encoder::Encode, senax_encoder::Decode)]
+            pub enum DealerFocus {
+                All,
+                Project(rho_dealer::Address),
+                QuietUntil(jiff::Timestamp),
+            }
+        }
+        const OLD: TableDefinition<(), Sen<old::DealerFocus>> =
+            TableDefinition::new("gui_frame_dealer_focus_v1");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let db = RhoDb::in_memory();
+        runtime.block_on(async {
+            let mut write = db.write().await;
+            write.open_table(OLD).insert(
+                (),
+                SenValue::Owned(old::DealerFocus::Project(rho_dealer::Address::new(
+                    "thread", "lab/1",
+                ))),
+            );
+            write.commit();
+        });
+        assert_eq!(load(&db), DealerFocus::All);
+        let rho = DealerFocus::Label("rho".to_owned());
+        keep(db.clone(), runtime.handle(), rho.clone());
+        runtime.block_on(async {
+            for _ in 0..1_000 {
+                if load(&db) == rho {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert_eq!(load(&db), rho);
     }
 }

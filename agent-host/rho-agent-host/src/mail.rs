@@ -4,14 +4,12 @@
 
 use std::sync::Arc;
 
-use anyhow::Context as _;
 use rho_agent::host::images;
-use rho_agent::host::pool::{ProjectIdea, ProjectIdeaResult};
-use rho_agent::store::{Appended, MailRead as _, ProjectRead as _};
+use rho_agent::store::{Appended, MailRead as _};
 use rho_agent_types::ChatSeq;
 use rho_chat::protocol::{
-    ChangeProject, ClientFrame, CreateProject, MockEvent, Name, Open, Post, PostIdea,
-    PostIdeaReply, Project, Request, ResolveProject, RetryIdea, ServerFrame,
+    ClientFrame, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel, Request, RetryStart,
+    ServerFrame, StartThread, TagThread,
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, write_frame};
@@ -194,124 +192,22 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     match request {
-        Request::ResolveProject(call) => {
-            respond(writer, call, |ResolveProject { name }| async move {
-                let name = rho_agent_types::one_line(&name);
-                anyhow::ensure!(!name.is_empty(), "a project needs a name");
-                let read = services.db.read();
-                Ok(read.project_named(&name).and_then(|root| {
-                    let id = rho_agent_types::ProjectId(root);
-                    Some(Project {
-                        id,
-                        name: read.thread(root)?.name,
-                        config: read.project(id)?,
-                    })
-                }))
+        Request::StartThread(call) => {
+            respond(writer, call, |mut start: StartThread| async move {
+                images::prepare_content(&mut start.content).await?;
+                let pool = services.pool.clone();
+                // A start outlives the call that asked for it: a client
+                // that goes away leaves the thread starting.
+                tokio::spawn(async move { pool.start_thread(start).await }).await?
             })
             .await
         }
-        Request::CreateProject(call) => {
-            respond(writer, call, |CreateProject { name, config }| async move {
-                services.pool.create_project(name, config).await
+        Request::RetryStart(call) => {
+            respond(writer, call, |mut retry: RetryStart| async move {
+                images::prepare_content(&mut retry.content).await?;
+                let pool = services.pool.clone();
+                tokio::spawn(async move { pool.retry_start(retry).await }).await?
             })
-            .await
-        }
-        Request::ChangeProject(call) => {
-            respond(
-                writer,
-                call,
-                |ChangeProject { project, change }| async move {
-                    services.pool.change_project(project, change).await
-                },
-            )
-            .await
-        }
-        Request::PostIdea(call) => {
-            respond(
-                writer,
-                call,
-                |PostIdea {
-                     client_id,
-                     project,
-                     runtime,
-                     mode,
-                     mut content,
-                     host_label,
-                 }| async move {
-                    images::prepare_content(&mut content).await?;
-                    let pool = services.pool.clone();
-                    // The connection does not own the start: after a drop the
-                    // outbox repeats the same client id and learns its receipt.
-                    let result = tokio::spawn(async move {
-                        pool.post_project_idea(ProjectIdea {
-                            client_id,
-                            project,
-                            parent: project.0,
-                            failed_start: None,
-                            content,
-                            host_label,
-                            runtime,
-                            mode,
-                        })
-                        .await
-                    })
-                    .await??;
-                    Ok(match result {
-                        ProjectIdeaResult::Posted(id) => PostIdeaReply::Posted(id),
-                        ProjectIdeaResult::RuntimeRefused(reason) => {
-                            PostIdeaReply::RuntimeRefused(reason)
-                        }
-                    })
-                },
-            )
-            .await
-        }
-        Request::RetryIdea(call) => {
-            respond(
-                writer,
-                call,
-                |RetryIdea {
-                     client_id,
-                     failed_start,
-                     mut content,
-                     host_label,
-                 }| async move {
-                    let (parent, project, choices) = {
-                        let read = services.db.read();
-                        let stop = read
-                            .message(failed_start)
-                            .filter(|message| message.from == rho_agent_types::Address::StartFailed)
-                            .context("retry needs a failed start")?;
-                        let parent = read.mail_thread(&stop);
-                        let project = rho_agent_types::ProjectId(
-                            read.root_of(parent).context("no such thread")?,
-                        );
-                        // The retry asks for what the idea's own `in:` and
-                        // `on:` lines asked for; the rest is the project's now.
-                        (parent, project, read.idea_choices(parent))
-                    };
-                    images::prepare_content(&mut content).await?;
-                    let pool = services.pool.clone();
-                    let result = tokio::spawn(async move {
-                        pool.post_project_idea(ProjectIdea {
-                            client_id,
-                            project,
-                            parent,
-                            failed_start: Some(failed_start),
-                            content,
-                            host_label,
-                            runtime: choices.runtime,
-                            mode: choices.mode,
-                        })
-                        .await
-                    })
-                    .await??;
-                    match result {
-                        ProjectIdeaResult::Posted(id) => Ok(id),
-                        ProjectIdeaResult::RuntimeRefused(reason) => anyhow::bail!("{reason}"),
-                    }
-                },
-            )
             .await
         }
         Request::Post(call) => {
@@ -322,12 +218,13 @@ where
                      client_id,
                      parent,
                      settles,
+                     labels,
                      mut content,
                  }| async move {
                     images::prepare_content(&mut content).await?;
                     services
                         .pool
-                        .post_user(client_id, parent, settles, content)
+                        .post_user(client_id, parent, settles, labels, content)
                         .await
                 },
             )
@@ -342,6 +239,24 @@ where
         Request::MockEvent(call) => {
             respond(writer, call, |event: MockEvent| async move {
                 services.pool.mock_event(event).await
+            })
+            .await
+        }
+        Request::TagThread(call) => {
+            respond(writer, call, |TagThread { thread, labels }| async move {
+                services.pool.tag_thread(thread, labels).await
+            })
+            .await
+        }
+        Request::RenameLabel(call) => {
+            respond(writer, call, |RenameLabel { from, to }| async move {
+                services.pool.rename_label(from, to).await
+            })
+            .await
+        }
+        Request::RemoveLabel(call) => {
+            respond(writer, call, |RemoveLabel { name }| async move {
+                services.pool.remove_label(name).await
             })
             .await
         }

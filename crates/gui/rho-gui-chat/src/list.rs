@@ -164,7 +164,7 @@ fn Row(row: ThreadRow, selected: bool) -> Element {
     rsx! {
         div { class: if selected { "row selected" } else { "row" },
             span { class: "name", "{row.name}" }
-            span { class: "quiet", "{row.project}{work}" }
+            span { class: "quiet", "{row.labels}{work}" }
         }
     }
 }

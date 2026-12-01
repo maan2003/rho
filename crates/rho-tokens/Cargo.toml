@@ -1,0 +1,13 @@
+# rho-tokens: the Draft's `:token` grammar, which every screen that writes
+# an opening shares: what acts, what is known, what completes, and which
+# host a start goes to. Pure, so its rules are tested without a window.
+[package]
+edition.workspace = true
+license.workspace = true
+name = "rho-tokens"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+rho-agent-types.workspace = true

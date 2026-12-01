@@ -10719,6 +10719,7 @@ dependencies = [
  "rho-chat",
  "rho-db",
  "rho-dealer",
+ "rho-local",
  "rho-places",
  "rho-rpc",
  "senax-encoder",
@@ -11017,7 +11018,6 @@ dependencies = [
  "rho-gui-desk",
  "rho-gui-editor",
  "rho-gui-frame",
- "rho-gui-notes",
  "rho-gui-raw",
  "rho-iroh-auth",
  "rho-journal",
@@ -11063,6 +11063,7 @@ dependencies = [
 name = "rho-gui-chat"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "dioxus-native",
  "futures",
  "jiff",
@@ -11076,7 +11077,10 @@ dependencies = [
  "rho-gui-editor",
  "rho-gui-frame",
  "rho-gui-reading",
- "rho-notes",
+ "rho-ledger",
+ "rho-local",
+ "rho-places",
+ "rho-tokens",
  "tempfile",
  "tokio",
  "tracing",
@@ -11108,6 +11112,7 @@ version = "0.1.0"
 dependencies = [
  "anyrender",
  "blitz-dom",
+ "bytes",
  "dioxus-native",
  "futures",
  "jiff",
@@ -11120,6 +11125,7 @@ dependencies = [
  "rho-dealer",
  "rho-gui-frame",
  "rho-ledger",
+ "senax-encoder",
  "tokio",
  "tracing",
 ]
@@ -11173,23 +11179,6 @@ name = "rho-gui-motion"
 version = "0.1.0"
 dependencies = [
  "unicode-segmentation",
-]
-
-[[package]]
-name = "rho-gui-notes"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dioxus-native",
- "jiff",
- "rho-db",
- "rho-dealer",
- "rho-gui-editor",
- "rho-gui-frame",
- "rho-ledger",
- "rho-notes",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -11380,6 +11369,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-local"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "jiff",
+ "rho-agent-types",
+ "rho-db",
+ "rho-dealer",
+ "rho-ledger",
+ "rho-places",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "rho-notebook"
 version = "0.1.0"
 dependencies = [
@@ -11393,19 +11397,6 @@ dependencies = [
  "senax-encoder",
  "tempfile",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rho-notes"
-version = "0.1.0"
-dependencies = [
- "futures-lite",
- "jiff",
- "rho-db",
- "rho-dealer",
- "rho-ledger",
- "tempfile",
  "uuid",
 ]
 
@@ -11497,6 +11488,13 @@ dependencies = [
  "rho-rpc",
  "rho-terminal",
  "senax-encoder",
+]
+
+[[package]]
+name = "rho-tokens"
+version = "0.1.0"
+dependencies = [
+ "rho-agent-types",
 ]
 
 [[package]]

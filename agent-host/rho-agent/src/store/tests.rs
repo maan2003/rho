@@ -1,8 +1,8 @@
 //! The store's folds, against a disposable database.
 
 use rho_agent_types::{
-    Address, ChatEvent, ChatSeq, ContentPart, MessageId, Revision, Role, UnixMs, Voice, WorksetId,
-    WorksetKind, Wpos,
+    Address, ChatEvent, ChatSeq, ContentPart, LabelBinding, LabelName, MessageId, Revision, Role,
+    UnixMs, Voice, WorksetId, WorksetKind, Wpos,
 };
 use rho_db::RhoDb;
 
@@ -301,9 +301,10 @@ fn ids(messages: &[rho_agent_types::Message]) -> Vec<MessageId> {
     messages.iter().map(|message| message.id).collect()
 }
 
-/// One agent's words to another go under the pair's thread in the
-/// project the sender names, reach only the addressee, and a thread moved
-/// out of the project no longer collects the pair's words there.
+/// One agent's words to another go under the pair's conversation in the
+/// thread the sender works in, reach only the addressee, and a
+/// conversation moved out of the thread no longer collects the pair's
+/// words there.
 #[tokio::test]
 async fn words_to_an_agent_keep_the_pairs_thread_and_only_reach_the_addressee() {
     let (_dir, db) = db().await;
@@ -313,46 +314,46 @@ async fn words_to_an_agent_keep_the_pairs_thread_and_only_reach_the_addressee() 
         ..said(Address::Agent(from), text)
     };
     let mut write = db.write().await;
-    let project_a = write
-        .post(UnixMs(1), None, said(Address::User, "A's project"), None)
+    let thread_a = write
+        .post(UnixMs(1), None, said(Address::User, "A's thread"), None)
         .unwrap();
-    let project_b = write
-        .post(UnixMs(2), None, said(Address::User, "B's project"), None)
+    let thread_b = write
+        .post(UnixMs(2), None, said(Address::User, "B's thread"), None)
         .unwrap();
     let topic = write
         .post(
             UnixMs(3),
-            Some(project_a),
+            Some(thread_a),
             said(Address::User, "A's ongoing work"),
             None,
         )
         .unwrap();
-    write.join(UnixMs(4), project_a, follower).unwrap();
+    write.join(UnixMs(4), thread_a, follower).unwrap();
     let first = write
-        .post_peer(UnixMs(5), Some(project_a), to(a, b, "First brief"))
+        .post_peer(UnixMs(5), Some(thread_a), to(a, b, "First brief"))
         .unwrap();
     let followup = write
-        .post_peer(UnixMs(6), Some(project_a), to(a, b, "Longer brief"))
+        .post_peer(UnixMs(6), Some(thread_a), to(a, b, "Longer brief"))
         .unwrap();
     let elsewhere = write
-        .post_peer(UnixMs(7), Some(project_b), to(b, a, "Different job"))
+        .post_peer(UnixMs(7), Some(thread_b), to(b, a, "Different job"))
         .unwrap();
     let answer = write
         .post_peer(
             UnixMs(8),
-            Some(project_b),
+            Some(thread_b),
             to(b, a, "Read your second brief"),
         )
         .unwrap();
     write.delete(UnixMs(9), a, first).unwrap();
     write.reparent(UnixMs(10), first, Some(topic)).unwrap();
     let again = write
-        .post_peer(UnixMs(11), Some(project_a), to(a, b, "Third brief"))
+        .post_peer(UnixMs(11), Some(thread_a), to(a, b, "Third brief"))
         .unwrap();
     for refused in [to(a, a, "Myself"), said(Address::Agent(a), "Nobody")] {
         assert!(
             write
-                .post_peer(UnixMs(12), Some(project_a), refused)
+                .post_peer(UnixMs(12), Some(thread_a), refused)
                 .is_err()
         );
     }
@@ -360,16 +361,134 @@ async fn words_to_an_agent_keep_the_pairs_thread_and_only_reach_the_addressee() 
 
     let read = db.read();
     assert_eq!(read.message(followup).unwrap().parent, Some(first));
-    assert_eq!(read.message(elsewhere).unwrap().parent, Some(project_b));
+    assert_eq!(read.message(elsewhere).unwrap().parent, Some(thread_b));
     assert_eq!(read.message(answer).unwrap().parent, Some(elsewhere));
-    assert_eq!(read.message(again).unwrap().parent, Some(project_a));
-    assert_eq!(read.root_of(followup), Some(project_a));
+    assert_eq!(read.message(again).unwrap().parent, Some(thread_a));
+    assert_eq!(read.root_of(followup), Some(thread_a));
     assert_eq!(read.recipients_of(&read.message(answer).unwrap()), [a]);
     assert_eq!(received(&read, a, 0), [elsewhere.0.0, answer.0.0]);
     assert_eq!(received(&read, b, 0), [followup.0.0, again.0.0]);
     assert!(
         received(&read, follower, 0).is_empty(),
-        "a member of the project does not hear words to another agent"
+        "a member of the thread does not hear words to another agent"
+    );
+}
+
+/// Words between agents in no thread go under one container, an agent's
+/// words to itself that no agent receives and that is no conversation, so
+/// every pair keeps its own conversation under it.
+#[tokio::test]
+async fn agent_mail_in_no_thread_shares_one_container() {
+    let (_dir, db) = db().await;
+    let (a, b, c) = (agent(1), agent(2), agent(3));
+    let to = |from, to, text| NewMessage {
+        voice: Voice::ToAgent(to),
+        ..said(Address::Agent(from), text)
+    };
+    let mut write = db.write().await;
+    let ab = write.post_peer(UnixMs(1), None, to(b, a, "one")).unwrap();
+    let bc = write.post_peer(UnixMs(2), None, to(c, b, "two")).unwrap();
+    let ab_again = write.post_peer(UnixMs(3), None, to(a, b, "three")).unwrap();
+    write.commit();
+
+    let read = db.read();
+    let roots = read.thread_messages(None, 10);
+    let [container] = &roots[..] else {
+        panic!("one root: {roots:?}");
+    };
+    assert_eq!(
+        (container.from, container.voice),
+        (Address::Agent(a), Voice::ToAgent(a))
+    );
+    assert!(!container.pings_user());
+    assert_eq!(read.message(ab).unwrap().parent, Some(container.id));
+    assert_eq!(read.message(bc).unwrap().parent, Some(container.id));
+    assert_eq!(read.message(ab_again).unwrap().parent, Some(ab));
+    assert!(read.recipients_of(container).is_empty());
+    assert_eq!(received(&read, a, 0), [ab.0.0]);
+    assert_eq!(received(&read, b, 0), [bc.0.0, ab_again.0.0]);
+    assert_eq!(received(&read, c, 0), Vec::<u64>::new());
+}
+
+/// Labels fold from the log: a name that is no label becomes a plain tag
+/// when a thread takes it, a rename moves it on every thread that carries
+/// it, and a removal takes it off every one. Only a root carries labels.
+#[tokio::test]
+async fn labels_move_and_go_with_every_thread_that_carries_them() {
+    let (_dir, db) = db().await;
+    let name = |text| LabelName::parse(text).unwrap();
+    let (tide, flaky, reef) = (name("tide"), name("flaky"), name("reef"));
+    let mut write = db.write().await;
+    let at = UnixMs(5);
+    let one = write
+        .post(at, None, said(Address::User, "one"), None)
+        .unwrap();
+    let two = write
+        .post(at, None, said(Address::User, "two"), None)
+        .unwrap();
+    let reply = write
+        .post(at, Some(one), said(Address::User, "reply"), None)
+        .unwrap();
+    write.set_label(
+        at,
+        &tide,
+        Some(LabelBinding::Repo("git@github.com:org/tide.git".into())),
+    );
+    write
+        .tag(at, one, vec![tide.clone(), flaky.clone(), tide.clone()])
+        .unwrap();
+    write
+        .tag(at, two, vec![flaky.clone(), tide.clone()])
+        .unwrap();
+    assert!(
+        write.tag(at, reply, vec![tide.clone()]).is_err(),
+        "a reply is no thread"
+    );
+    let head = db_head(&mut write);
+    write
+        .tag(at, one, vec![tide.clone(), flaky.clone()])
+        .unwrap();
+    assert_eq!(db_head(&mut write), head, "the same labels log nothing");
+    assert!(
+        write.rename_label(at, &tide, &flaky).is_err(),
+        "a name in use"
+    );
+    assert!(
+        write.rename_label(at, &reef, &name("x")).is_err(),
+        "no such label"
+    );
+    write.rename_label(at, &tide, &reef).unwrap();
+    write.set_label(at, &flaky, None);
+    write.commit();
+
+    let read = db.read();
+    assert_eq!(read.label(&flaky), None);
+    assert_eq!(read.label(&tide), None);
+    assert_eq!(
+        read.label(&reef),
+        Some(LabelBinding::Repo("git@github.com:org/tide.git".into()))
+    );
+    assert_eq!(read.thread_labels(one), [reef.clone()]);
+    assert_eq!(read.thread_labels(two), [reef.clone()]);
+    assert_eq!(read.labeled(&reef), [one, two]);
+    assert!(read.labeled(&flaky).is_empty());
+    assert!(read.labeled(&tide).is_empty());
+    assert_eq!(read.thread(reply).unwrap().labels, [reef]);
+    let logged: Vec<_> = read
+        .mail_since(ChatSeq::ZERO, usize::MAX)
+        .into_iter()
+        .filter_map(|record| match record.event {
+            ChatEvent::Label { name, binding } => Some(format!("{name}={binding:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            "tide=Some(Repo(\"git@github.com:org/tide.git\"))",
+            "flaky=Some(Tag)",
+            "flaky=None"
+        ]
     );
 }
 
@@ -450,7 +569,7 @@ async fn chat_delivers_down_the_tree_but_never_to_the_sender() {
             None,
         )
         .unwrap();
-    // The project's words to the user reach no agent.
+    // An agent's words to the user reach no agent.
     let to_user = write
         .post(
             UnixMs(7),
@@ -871,23 +990,12 @@ async fn live_project_mail_tracks_each_writer_until_the_next_user_post() {
     let mut write = db.write().await;
     let (a, b) = (agent(1), agent(2));
     let at = UnixMs(20);
-    let root = write
-        .post(at, None, said(Address::User, "Atlas"), None)
-        .unwrap();
+    // A thread an agent started: its opening words are its live message.
     let thread = write
-        .post(
-            at,
-            Some(root),
-            said(Address::Agent(a), "Release checks"),
-            None,
-        )
+        .post(at, None, said(Address::Agent(a), "Release checks"), None)
         .unwrap();
-    assert_eq!(write.live_project_mail(root, a), None, "not a conversation");
-    assert_eq!(
-        write.live_project_mail(thread, a),
-        Some(thread),
-        "top-level anchor"
-    );
+    assert_eq!(write.live_project_mail(thread, a), Some(thread), "a root");
+    assert_eq!(write.live_project_mail(thread, b), None);
 
     let words = |agent, text| said(Address::Agent(agent), text);
     let quiet = write
@@ -954,11 +1062,26 @@ async fn a_flash_needs_both_its_original_deadline_and_a_newer_item_in_the_same_t
         .unwrap();
     write.join(UnixMs(4), thread, b).unwrap();
 
+    // A thread's root takes a flash; words between agents take none.
+    let peer = write
+        .post_peer(
+            UnixMs(4),
+            Some(root),
+            NewMessage {
+                voice: Voice::ToAgent(b),
+                ..said(Address::Agent(a), "brief")
+            },
+        )
+        .unwrap();
     assert!(
         write
-            .post_flash(posted, root, a, said(Address::Agent(a), "progress").content)
+            .post_flash(posted, peer, a, said(Address::Agent(a), "progress").content)
             .is_err()
     );
+    let on_root = write
+        .post_flash(posted, root, a, said(Address::Agent(a), "progress").content)
+        .unwrap();
+    write.delete(posted, a, on_root).unwrap();
     let first = write
         .post_flash(
             posted,
@@ -994,9 +1117,8 @@ async fn a_flash_needs_both_its_original_deadline_and_a_newer_item_in_the_same_t
             .all(|item| item.id != first),
         "a flash never reaches agents"
     );
-    assert_eq!(
-        read.flash_deadlines().first(),
-        Some(&(first, deadline)),
+    assert!(
+        read.flash_deadlines().contains(&(first, deadline)),
         "restart restores the original deadline"
     );
     drop(read);
@@ -1041,11 +1163,7 @@ async fn a_flash_needs_both_its_original_deadline_and_a_newer_item_in_the_same_t
     let rows = read.mail_since(ChatSeq(third.0.0 - 1), 4);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].event, ChatEvent::Deleted { message: second });
-    assert!(
-        read.search_mail("testing now", Some(root), 8)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(read.search_mail("testing now", None, 8).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1189,27 +1307,14 @@ async fn mail_search_sees_the_current_subject_and_body_only_inside_scope() {
     let mut write = db.write().await;
     let at = UnixMs(7);
     let a = agent(7);
-    let tide = write
-        .post(at, None, said(Address::User, "tide"), None)
-        .unwrap();
-    let reef = write
-        .post(at, None, said(Address::User, "reef"), None)
-        .unwrap();
-    write.set_project(
-        at,
-        rho_agent_types::ProjectId(tide),
-        rho_agent_types::ProjectConfig {
-            place: rho_agent_types::ProjectPlace::parse("~/src/tide").unwrap(),
-            mode: rho_agent_types::ProjectMode::One,
-            runtime: rho_agent_types::RuntimeLabel::default(),
-        },
-    );
+    let tide = LabelName::parse("tide").unwrap();
     let topic = write
-        .post(at, Some(tide), said(Address::User, "Set it up"), None)
+        .post(at, None, said(Address::User, "Set it up"), None)
         .unwrap();
     write
         .name(at, topic, "NAPI socket strategy".into())
         .unwrap();
+    write.tag(at, topic, vec![tide.clone()]).unwrap();
     let reply = write
         .post(
             at,
@@ -1235,6 +1340,18 @@ async fn mail_search_sees_the_current_subject_and_body_only_inside_scope() {
         )
         .unwrap();
     write.delete(at, a, removed).unwrap();
+    // A tangent is in its root's scope, though it carries no label.
+    let aside = write
+        .post(
+            at,
+            Some(reply),
+            said(Address::User, "Why a socket, NAPI?"),
+            None,
+        )
+        .unwrap();
+    let reef = write
+        .post(at, None, said(Address::User, "reef"), None)
+        .unwrap();
     let different = write
         .post(
             at,
@@ -1246,22 +1363,16 @@ async fn mail_search_sees_the_current_subject_and_body_only_inside_scope() {
     write.commit();
 
     let read = db.read();
-    assert_eq!(read.project_named(" tide "), Some(tide));
-    assert_eq!(
-        read.project_named("NAPI socket strategy"),
-        None,
-        "a subject is not a project address"
-    );
-    let scoped = read.search_mail("Socket NAPI", Some(tide), 10).unwrap();
+    let scoped = read.search_mail("Socket NAPI", Some(&tide), 10).unwrap();
     assert_eq!(
         scoped
             .iter()
             .map(|hit| (hit.thread, hit.message))
             .collect::<Vec<_>>(),
-        [(topic, reply), (topic, topic)]
+        [(reply, aside), (topic, reply), (topic, topic)]
     );
     assert_eq!(
-        (&*scoped[0].subject, &*scoped[0].excerpt),
+        (&*scoped[1].subject, &*scoped[1].excerpt),
         ("NAPI socket strategy", "Use a native NAPI socket.")
     );
     assert_eq!(
@@ -1269,5 +1380,6 @@ async fn mail_search_sees_the_current_subject_and_body_only_inside_scope() {
         different
     );
     assert!(read.search_mail("polling", None, 10).unwrap().is_empty());
-    assert!(read.search_mail("NAPI", Some(topic), 10).is_err());
+    let nowhere = LabelName::parse("nowhere").unwrap();
+    assert!(read.search_mail("NAPI", Some(&nowhere), 10).is_err());
 }

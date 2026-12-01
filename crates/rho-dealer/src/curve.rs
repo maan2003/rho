@@ -12,10 +12,10 @@ use jiff::{SignedDuration, Timestamp};
 /// hour, so a thread left waiting overtakes a newer one in the end and
 /// none starves.
 pub const WAITING_SLOPE_PER_DAY: f64 = 12.0;
-/// A project mail addressed to the user: an ask, result, or stop.
+/// An agent's mail addressed to the user: an ask, result, or stop.
 pub const AGENT_BLOCKED_HEAD_START: f64 = 1.0;
-/// A note's reminder come due: the user asked to be brought it then, so
-/// it presses as mail addressed to them does.
+/// A `🔒` local thread's reminder come due: the user asked to be brought
+/// it then, so it presses as mail addressed to them does.
 pub const REMINDER_HEAD_START: f64 = 1.0;
 /// How many days before a deadline it starts to press, when the user did
 /// not say.

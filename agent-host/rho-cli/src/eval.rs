@@ -11,7 +11,7 @@ use rho_agent::entry::{compose, plain_text};
 use rho_agent::record::Event;
 use rho_agent::store::{Appended, MailRead as _, StoreRead as _};
 use rho_agent_types::{Address, AgentId, ContentPart, WorksetId, WorksetKind, Wpos};
-use rho_agents_client::snippets;
+use rho_agents_client::protocol::snippets;
 use rho_fs_view::{UserEnvironment, Worksets};
 use serde_json::{Value, json};
 

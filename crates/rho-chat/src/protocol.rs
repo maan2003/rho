@@ -9,8 +9,8 @@
 
 use bytes::{Buf, BytesMut};
 use rho_agent_types::{
-    ChatRecord, ChatSeq, ContentPart, EndpointId, MessageId, ProjectChange, ProjectConfig,
-    ProjectId, ProjectMode, ProjectName, RuntimeCatalogue, RuntimeLabel, ThreadWork,
+    ChatRecord, ChatSeq, ContentPart, Directives, EndpointId, LabelName, MessageId,
+    RuntimeCatalogue, ThreadWork,
 };
 use senax_encoder::{Decode, Decoder, Encode, Encoder, Pack, Packer, Unpack, Unpacker};
 
@@ -33,19 +33,24 @@ impl rho_rpc::protocol::ProtocolOpen for Open {
 
 rho_rpc::calls! {
     pub enum Request {
-        /// A message from the user. Logged once per `client_id`.
+        /// A message from the user in a thread, or under a message as a
+        /// tangent. Logged once per `client_id`.
         Post(Post) -> MessageId;
-        /// Post under a project and start the idea using the host's settings.
-        PostIdea(PostIdea) -> PostIdeaReply;
-        RetryIdea(RetryIdea) -> MessageId;
-        CreateProject(CreateProject) -> ProjectId;
-        ChangeProject(ChangeProject) -> ();
+        /// A new thread: its opening words, posted as a root, and the work
+        /// they start (`agents.a new thread starts the work automatically`).
+        /// Logged and started once per `client_id`.
+        StartThread(StartThread) -> Started;
+        /// A reply to a start the host refused before any agent existed,
+        /// which starts it again.
+        RetryStart(RetryStart) -> MessageId;
         /// Names a thread; an empty name takes the name back.
         Name(Name) -> ();
-        /// Looks up the project part of `project@host`. The GUI owns host aliases.
-        ResolveProject(ResolveProject) -> Option<Project>;
         /// What a `chat.Mock` island sent back to the agent that wrote it.
         MockEvent(MockEvent) -> ();
+        /// The labels a thread carries, whole.
+        TagThread(TagThread) -> ();
+        RenameLabel(RenameLabel) -> ();
+        RemoveLabel(RemoveLabel) -> ();
     }
 }
 
@@ -54,55 +59,52 @@ pub struct Post {
     /// The client's own random name for the message, so a resend after a
     /// lost answer is logged once.
     pub client_id: u64,
-    /// The thread it goes in; none starts a root.
-    pub parent: Option<MessageId>,
+    /// The thread it goes in, or the message a tangent hangs under.
+    pub parent: MessageId,
     /// The card seen when the user opened the thread, not a recipient.
     pub settles: Option<rho_agent_types::MessageVersion>,
+    /// The labels the reply's words name: the thread carries them from
+    /// now on, and a swarm's standing agent among them joins it.
+    pub labels: Vec<LabelName>,
     pub content: Vec<ContentPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct PostIdea {
+pub struct StartThread {
     pub client_id: u64,
-    pub project: ProjectId,
-    /// An explicit answer; without one the host keeps a standing agent's
-    /// runtime or uses the project's default for a new agent.
-    pub runtime: Option<RuntimeLabel>,
-    /// The idea's `in:` line: `One` for the project's standing agent,
-    /// `PerIdea` for a fresh agent in a fresh workset. Without one, the
-    /// project's mode.
-    pub mode: Option<ProjectMode>,
+    /// The labels the opening words name, as this host calls them: the
+    /// thread carries them, a swarm's standing agent among them joins it,
+    /// and with none a fresh agent starts, in the repository or directory
+    /// a label among them binds.
+    pub labels: Vec<LabelName>,
+    /// What the words say beside the labels; these win over what a label
+    /// binds.
+    pub directives: Directives,
     pub content: Vec<ContentPart>,
-    /// The name this device uses for the host, for a failed start's mail.
+    /// The name this device uses for the host, for a refused start's stop.
     pub host_label: String,
 }
 
-/// A runtime refusal happens before posting. The client can drop that
-/// attempt without discarding the draft; lost transport still means retry.
-#[derive(Clone, Debug, PartialEq, Pack, Unpack)]
-pub enum PostIdeaReply {
-    Posted(MessageId),
-    RuntimeRefused(String),
+/// A started thread: its root, and the label `:repo` made, if it made one
+/// (`started · :tide`). A start the host refuses is still a thread, with a
+/// `failed` stop in it.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
+pub struct Started {
+    pub thread: MessageId,
+    pub registered: Option<LabelName>,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct RetryIdea {
+pub struct RetryStart {
     pub client_id: u64,
+    /// The `failed` stop being answered.
     pub failed_start: MessageId,
+    /// Labels the reply names, added to the thread's.
+    pub labels: Vec<LabelName>,
+    /// What the reply names, over what the start was given.
+    pub directives: Directives,
     pub content: Vec<ContentPart>,
     pub host_label: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct CreateProject {
-    pub name: ProjectName,
-    pub config: ProjectConfig,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct ChangeProject {
-    pub project: ProjectId,
-    pub change: ProjectChange,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
@@ -112,8 +114,9 @@ pub struct Name {
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct ResolveProject {
-    pub name: String,
+pub struct TagThread {
+    pub thread: MessageId,
+    pub labels: Vec<LabelName>,
 }
 
 /// What an agent's `chat.Mock` island sent back, from a click or from its
@@ -183,14 +186,15 @@ impl Unpacker for MockPayload {
     }
 }
 
-/// A project: its anchor's id, its name (the anchor's thread name), and
-/// its settings. A client shows its name alone, or with its own alias for
-/// the host when two hosts have a project of that name (`names`).
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct Project {
-    pub id: ProjectId,
-    pub name: String,
-    pub config: ProjectConfig,
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct RenameLabel {
+    pub from: LabelName,
+    pub to: LabelName,
+}
+
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct RemoveLabel {
+    pub name: LabelName,
 }
 
 /// What a client says on its session.
@@ -225,7 +229,9 @@ pub enum ServerFrame {
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::{Address, AgentId, AgentIdDomain, ChatEvent, Stop, UnixMs, Voice};
+    use rho_agent_types::{
+        Address, AgentId, AgentIdDomain, ChatEvent, LabelBinding, RuntimeLabel, Stop, UnixMs, Voice,
+    };
 
     use super::*;
 
@@ -239,40 +245,67 @@ mod tests {
         assert_eq!(back, frame);
     }
 
+    fn label(name: &str) -> LabelName {
+        LabelName::parse(name).unwrap()
+    }
+
     #[test]
     fn frames_and_requests_round_trip() {
         let agent = AgentId::from_counter(3, &AgentIdDomain(7)).unwrap();
         round_trips(ClientFrame::Follow { since: ChatSeq(9) });
-        let project = ProjectId(MessageId(ChatSeq(2)));
-        let config = ProjectConfig {
-            place: rho_agent_types::ProjectPlace::parse("git@github.com:owner/reef").unwrap(),
-            mode: rho_agent_types::ProjectMode::PerIdea,
-            runtime: RuntimeLabel::parse("haiku-xhigh").unwrap(),
-        };
         round_trips(Open::Request(
-            CreateProject {
-                name: ProjectName::parse("reef").unwrap(),
-                config: config.clone(),
-            }
-            .into(),
-        ));
-        round_trips(Open::Request(
-            ChangeProject {
-                project,
-                change: ProjectChange::Runtime(RuntimeLabel::parse("sol-medium").unwrap()),
-            }
-            .into(),
-        ));
-        round_trips(Open::Request(
-            PostIdea {
+            StartThread {
                 client_id: 17,
-                project,
-                runtime: Some(RuntimeLabel::parse("sol-high").unwrap()),
-                mode: Some(ProjectMode::PerIdea),
+                labels: vec![label("roboman"), label("rho")],
+                directives: Directives {
+                    repo: Some("git@github.com:org/tide.git".into()),
+                    dir: None,
+                    model: Some(RuntimeLabel::parse("sol-high").unwrap()),
+                },
                 content: vec![ContentPart::Text {
-                    text: "New idea".into(),
+                    text: "audit retries".into(),
                 }],
                 host_label: "lab".into(),
+            }
+            .into(),
+        ));
+        round_trips(rho_rpc::protocol::Answer::Done(Started {
+            thread: MessageId(ChatSeq(4)),
+            registered: Some(label("tide")),
+        }));
+        round_trips(Open::Request(
+            RetryStart {
+                client_id: 18,
+                failed_start: MessageId(ChatSeq(5)),
+                labels: Vec::new(),
+                directives: Directives {
+                    dir: Some("~/src/tide".into()),
+                    ..Directives::default()
+                },
+                content: vec![ContentPart::Text {
+                    text: "again".into(),
+                }],
+                host_label: "lab".into(),
+            }
+            .into(),
+        ));
+        round_trips(Open::Request(
+            TagThread {
+                thread: MessageId(ChatSeq(4)),
+                labels: vec![label("flaky")],
+            }
+            .into(),
+        ));
+        round_trips(Open::Request(
+            RenameLabel {
+                from: label("tide"),
+                to: label("org/tide"),
+            }
+            .into(),
+        ));
+        round_trips(Open::Request(
+            RemoveLabel {
+                name: label("tide"),
             }
             .into(),
         ));
@@ -297,20 +330,6 @@ mod tests {
                 ),
             ],
         });
-        round_trips(ServerFrame::Work {
-            threads: Vec::new(),
-        });
-        round_trips(Open::Request(
-            ResolveProject {
-                name: "tide".into(),
-            }
-            .into(),
-        ));
-        round_trips(rho_rpc::protocol::Answer::Done(Some(Project {
-            id: project,
-            name: "tide".into(),
-            config: config.clone(),
-        })));
         round_trips(ServerFrame::Hello {
             head: ChatSeq(2),
             host: EndpointId([7; 32]),
@@ -338,38 +357,6 @@ mod tests {
                         parent: None,
                     },
                 },
-            ],
-        });
-        round_trips(ServerFrame::Messages {
-            records: vec![
-                ChatRecord {
-                    seq: ChatSeq(8),
-                    at: UnixMs(19),
-                    event: ChatEvent::Edited {
-                        message: MessageId(ChatSeq(4)),
-                        content: vec![ContentPart::Text {
-                            text: "fixed".into(),
-                        }],
-                    },
-                },
-                ChatRecord {
-                    seq: ChatSeq(9),
-                    at: UnixMs(22),
-                    event: ChatEvent::Deleted {
-                        message: MessageId(ChatSeq(5)),
-                    },
-                },
-                ChatRecord {
-                    seq: ChatSeq(10),
-                    at: UnixMs(28),
-                    event: ChatEvent::Revised {
-                        message: MessageId(ChatSeq(4)),
-                        author: agent,
-                        content: vec![ContentPart::Text {
-                            text: "Clock B?".into(),
-                        }],
-                    },
-                },
                 ChatRecord {
                     seq: ChatSeq(11),
                     at: UnixMs(29),
@@ -380,20 +367,36 @@ mod tests {
                         thread_reply: None,
                         from: Address::System {
                             agent,
-                            stop: Stop::Stuck,
+                            stop: Stop::Failed,
                             since: UnixMs(23),
                         },
                         content: vec![ContentPart::Text {
-                            text: "stuck · retries".into(),
+                            text: "failed · cargo exited 101".into(),
                         }],
                     },
                 },
                 ChatRecord {
                     seq: ChatSeq(12),
                     at: UnixMs(30),
-                    event: ChatEvent::Project {
-                        project,
-                        config: config.clone(),
+                    event: ChatEvent::Label {
+                        name: label("roboman"),
+                        binding: Some(LabelBinding::Swarm(agent)),
+                    },
+                },
+                ChatRecord {
+                    seq: ChatSeq(13),
+                    at: UnixMs(31),
+                    event: ChatEvent::LabelRenamed {
+                        from: label("tide"),
+                        to: label("org/tide"),
+                    },
+                },
+                ChatRecord {
+                    seq: ChatSeq(14),
+                    at: UnixMs(32),
+                    event: ChatEvent::Tagged {
+                        thread: MessageId(ChatSeq(4)),
+                        labels: vec![label("roboman"), label("org/tide")],
                     },
                 },
             ],
@@ -401,13 +404,14 @@ mod tests {
         round_trips(Open::Request(
             Post {
                 client_id: 7,
-                parent: Some(MessageId(ChatSeq(2))),
+                parent: MessageId(ChatSeq(2)),
                 settles: Some(rho_agent_types::MessageVersion {
                     message: MessageId(ChatSeq(4)),
                     version: ChatSeq(8),
                 }),
+                labels: vec![label("roboman")],
                 content: vec![ContentPart::Text {
-                    text: "root".into(),
+                    text: "reply".into(),
                 }],
             }
             .into(),

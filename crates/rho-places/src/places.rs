@@ -17,7 +17,7 @@ use rho_dealer::{Address, Card, Hand};
 
 use crate::matching::{Folded, Hit, hit_at, merge_marks, ordered_starts};
 use crate::text_search::{TextQuery, TextScope};
-use crate::{Found, FoundText, FoundThread};
+use crate::{Found, FoundText, FoundThread, Zone};
 
 // Eight rows are visible. Beyond this many results the user types more.
 pub const LISTED: usize = 100;
@@ -94,6 +94,16 @@ impl Place {
             PlaceState::Snoozed => self.said.snoozed,
             PlaceState::Skipped => self.said.skipped,
             PlaceState::ShipIt => self.said.ship_it,
+            PlaceState::Unsent => self
+                .found
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.unsent),
+            PlaceState::Local => self
+                .found
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.zone == Zone::Local),
         }
     }
 }
@@ -101,7 +111,8 @@ impl Place {
 /// A state `Places` narrows to by a prefix (`window.Places`): the threads
 /// at work, those stopped or failed, those stuck on a model, those the
 /// user muted, snoozed or skipped, so a muted thread is found again without
-/// its name, and those that may push `main` now.
+/// its name, those that may push `main` now; the threads still being
+/// written on this device; and the `🔒` local threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceState {
     Working,
@@ -111,10 +122,12 @@ pub enum PlaceState {
     Snoozed,
     Skipped,
     ShipIt,
+    Unsent,
+    Local,
 }
 
 impl PlaceState {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Working,
         Self::Stopped,
         Self::Stuck,
@@ -122,10 +135,12 @@ impl PlaceState {
         Self::Snoozed,
         Self::Skipped,
         Self::ShipIt,
+        Self::Unsent,
+        Self::Local,
     ];
 
-    fn bit(self) -> u8 {
-        1 << self as u8
+    fn bit(self) -> u16 {
+        1 << self as u16
     }
 
     /// What the query starts with to narrow to it.
@@ -138,6 +153,17 @@ impl PlaceState {
             Self::Snoozed => "snoozed:",
             Self::Skipped => "skipped:",
             Self::ShipIt => "ship-it:",
+            Self::Unsent => "unsent:",
+            Self::Local => "local:",
+        }
+    }
+
+    /// Other prefixes that narrow to it: `note:` finds the local threads,
+    /// as personal notes are local threads now.
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Local => &["note:"],
+            _ => &[],
         }
     }
 }
@@ -221,6 +247,8 @@ fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
             Some(away),
             Some(FoundThread {
                 work: Some(ThreadWork::Working),
+                zone: Zone::Remote,
+                unsent: false,
                 ..
             }),
         ) => away.as_str(),
@@ -1202,7 +1230,7 @@ struct Ranks {
     recency: u64,
     waits: bool,
     tie: u64,
-    states: u8,
+    states: u16,
 }
 
 impl Scoring {
@@ -1414,6 +1442,8 @@ mod tests {
                 thread: Some(FoundThread {
                     status: Some("Checking timing".into()),
                     work: None,
+                    zone: Zone::Remote,
+                    unsent: false,
                 }),
                 recency: 0,
                 also: Vec::new(),
@@ -1986,6 +2016,8 @@ mod tests {
         Rc::make_mut(&mut place.found).thread = Some(FoundThread {
             status: work.as_ref().map(|work| work.words().to_owned()),
             work,
+            zone: Zone::Remote,
+            unsent: false,
         });
         Rc::make_mut(&mut place.found).recency = recency;
         place.said.muted = states.contains(&PlaceState::Muted);
@@ -2086,6 +2118,33 @@ mod tests {
         assert_eq!(titles(&listing, " Muted:  "), titles(&listing, "muted:"));
     }
 
+    /// `unsent:` lists the threads still being written on this device,
+    /// `local:` and `note:` the `🔒` local threads, an unsent local one
+    /// under both; a sent remote thread under neither.
+    #[test]
+    fn unsent_and_local_prefixes_list_threads_by_where_and_whether_they_are_sent() {
+        let zoned = |title: &str, zone: Zone, unsent: bool, recency: u64| {
+            let mut place = stated(title, "", None, &[], recency);
+            let thread = Rc::make_mut(&mut place.found).thread.as_mut().unwrap();
+            (thread.zone, thread.unsent) = (zone, unsent);
+            place
+        };
+        let listing = listed(vec![
+            zoned("Fix the clock test", Zone::Remote, false, 40),
+            zoned("Audit retries", Zone::Remote, true, 30),
+            zoned("Bring signed copy", Zone::Local, false, 20),
+            zoned("Groceries", Zone::Local, true, 10),
+        ]);
+        assert_eq!(titles(&listing, "unsent:"), ["Audit retries", "Groceries"]);
+        assert_eq!(
+            titles(&listing, "local:"),
+            ["Bring signed copy", "Groceries"]
+        );
+        assert_eq!(titles(&listing, "note:"), titles(&listing, "local:"));
+        assert_eq!(titles(&listing, "local: copy"), ["Bring signed copy"]);
+        assert!(titles(&listing, "unsent: clock").is_empty());
+    }
+
     /// Words after the prefix narrow its places as any query does, by
     /// subject or by project.
     #[test]
@@ -2142,6 +2201,8 @@ mod tests {
         Rc::make_mut(&mut idle.found).thread = Some(FoundThread {
             status: Some("Docs pass".into()),
             work: None,
+            zone: Zone::Remote,
+            unsent: false,
         });
         idle.said.away = Some("lab away".into());
         let mut waiting = thread("Retry window", "tide", None, false, Some("waits · 2h"));
@@ -2149,6 +2210,8 @@ mod tests {
         Rc::make_mut(&mut waiting.found).thread = Some(FoundThread {
             status: Some("working".into()),
             work: Some(ThreadWork::Working),
+            zone: Zone::Remote,
+            unsent: false,
         });
         let listing = listed(vec![working, idle, waiting]);
         let details: Vec<&str> = (0..3)
@@ -2331,6 +2394,8 @@ mod tests {
                 found.thread = Some(FoundThread {
                     status: Some(sentence(14)),
                     work: None,
+                    zone: Zone::Remote,
+                    unsent: false,
                 });
                 place
             })

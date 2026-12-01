@@ -3,7 +3,7 @@
 //! owns the mail and publishes it; until it has, nothing is named but by
 //! its code.
 
-use rho_agent_types::{AgentId, EndpointId};
+use rho_agent_types::{AgentId, EndpointId, LabelName};
 use rho_agents_client::AgentMap;
 use rho_agents_client::work_name::WorkName;
 use rho_chat::mailbox::Mailbox;
@@ -24,8 +24,8 @@ impl Mail for Unread {
         None
     }
 
-    fn project_address(&self, _: ThreadId) -> Option<String> {
-        None
+    fn label_shown(&self, _: EndpointId, label: &LabelName) -> String {
+        label.to_string()
     }
 }
 

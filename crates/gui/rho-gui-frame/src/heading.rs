@@ -10,14 +10,9 @@ use dioxus_native::prelude::*;
 /// tags and markers) after it. Each screen draws its own corner; this is
 /// the one they draw it with, so every title starts where the sheet does
 /// and gives way first when the row runs into the notch, as rho-gui's
-/// left ear did. `class` is the title's own, such as `slanted` while a
-/// private reply is open.
+/// left ear did.
 #[component]
-pub fn Heading(
-    title: String,
-    #[props(default)] class: String,
-    #[props(default)] children: Element,
-) -> Element {
+pub fn Heading(title: String, #[props(default)] children: Element) -> Element {
     let frame = crate::use_frame();
     let here = use_hook(try_consume_context::<crate::Here>);
     // Only a pane in view is beside its place: the place is in front, and
@@ -30,7 +25,7 @@ pub fn Heading(
     });
     rsx! {
         div { class: "frame-heading",
-            div { class: "frame-heading-title {class}", "{title}" }
+            div { class: "frame-heading-title", "{title}" }
             {children}
             if news {
                 span { class: "frame-news", "↑ new" }

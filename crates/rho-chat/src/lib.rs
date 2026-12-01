@@ -4,12 +4,12 @@
 //! [`markdown`] how a message's words read; the host uses them alone. With the
 //! `client` feature the crate is also the mail as a client holds it: each
 //! host's log folded into its forest ([`fold`]), the disk copy a client starts
-//! from ([`cache`]), what the user wrote that no host has taken yet
-//! ([`outbox`]), the session that carries a host's log in ([`stream`]), what
-//! the window calls each project ([`names`]), what an agent's work is called
-//! ([`work`]), what the mail claims of the user's attention ([`cards`]), and
-//! what the hosts say of main pushes, read against the threads
-//! ([`main_pushes`]).
+//! from ([`cache`]), what the user is writing ([`draft`]) and wrote that no
+//! host has taken yet ([`outbox`]), the session that carries a host's log in
+//! ([`stream`]), what the window calls each label ([`names`]), what an
+//! agent's work is called ([`work`]), what the mail claims of the user's
+//! attention ([`cards`]), and what the hosts say of main pushes, read against
+//! the threads ([`main_pushes`]).
 //! Nothing here draws.
 
 pub mod markdown;
@@ -19,6 +19,8 @@ pub mod protocol;
 pub mod cache;
 #[cfg(feature = "client")]
 pub mod cards;
+#[cfg(feature = "client")]
+pub mod draft;
 #[cfg(feature = "client")]
 pub mod fold;
 #[cfg(feature = "client")]
@@ -50,12 +52,33 @@ pub use fold::{HostChat, Thread, Told};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AgentRef(pub rho_agent_types::AgentId);
 
-/// An idea the outbox holds before its host gives it a thread: one queued,
-/// or one its host refused, until the user writes it again. Its text form
-/// is `pending-idea:<client id>`; the client id is the outbox's.
+/// A thread this device is writing that no host has yet
+/// (`product/chat.md`, `flow Start a thread`): a new thread, or a tangent
+/// forked under a message, from its first keystroke until its host gives
+/// it a thread. Its text form is `unsent:<id>`; the id is minted once, at
+/// random, and is the outbox's client id once it is sent, so a resend is
+/// logged once. Unsent threads stay on the device where they were
+/// written.
 #[cfg(feature = "client")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PendingIdeaId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnsentId(pub u64);
+
+#[cfg(feature = "client")]
+impl rho_dealer::Addressed for UnsentId {
+    const KIND: &'static str = "unsent";
+
+    fn rest(&self) -> String {
+        self.0.to_string()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        let id: u64 = rest.parse().ok()?;
+        (id.to_string() == rest).then_some(Self(id))
+    }
+}
+
+#[cfg(feature = "client")]
+pub use rho_local::LocalThreadId;
 
 /// A thread wherever it is: the log of the host that keeps it, named by
 /// that host's iroh identity, which is the same on every device, and the

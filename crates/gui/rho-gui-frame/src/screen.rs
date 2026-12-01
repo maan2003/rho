@@ -22,7 +22,7 @@ pub struct ScreenProps {
 /// `space d` while it waits; a screen with no thread takes none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CardHere {
-    /// The screen is a thread.
+    /// The screen is a card: a thread, a `🔒` one too.
     Itself,
     /// The screen is a pane on the strip of the place in view, a terminal
     /// or desktop beside its thread (`agents.attached tools on a thread
@@ -30,8 +30,6 @@ pub enum CardHere {
     /// only through what its column showed ([`Behaviour::seen`]). The
     /// frame says it of every pane; a screen never does.
     Attached,
-    /// A note, which deals when its reminder comes due.
-    Reminder,
     /// The screen reads a runtime notice at its point, such as the usage
     /// chart on the row of an account whose allowance ran empty: while
     /// the notice is a card, a pull passes over it and `space s` snoozes
@@ -54,6 +52,7 @@ pub struct Behaviour {
     pub(crate) commands: Option<Rc<dyn Fn() -> Vec<Command>>>,
     pub(crate) card: Option<Rc<dyn Fn() -> CardHere>>,
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
+    pub(crate) keep: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) seen: Option<Rc<dyn Fn() -> Option<Seen>>>,
@@ -89,6 +88,14 @@ impl Behaviour {
     /// that wrote it).
     pub fn point(mut self, point: impl Fn() -> Option<Address> + 'static) -> Self {
         self.point = Some(Rc::new(point));
+        self
+    }
+
+    /// Keeps what is being written in the screen before a snooze, as a
+    /// `🔒` thread saves its Draft as an entry, and says whether anything
+    /// is there to be reminded of.
+    pub fn keep(mut self, keep: impl Fn() -> bool + 'static) -> Self {
+        self.keep = Some(Rc::new(keep));
         self
     }
 
@@ -137,6 +144,7 @@ impl Behaviour {
             commands,
             card,
             point,
+            keep,
             selecting,
             busy,
             seen,
@@ -153,6 +161,8 @@ impl Behaviour {
             point: point.map(|point| -> Rc<dyn Fn() -> Option<Address>> {
                 Rc::new(move || run(scope, || point()))
             }),
+            keep: keep
+                .map(|keep| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || keep())) }),
             selecting: selecting.map(|selecting| -> Rc<dyn Fn() -> bool> {
                 Rc::new(move || run(scope, || selecting()))
             }),
@@ -189,8 +199,8 @@ pub struct Here {
     /// how it takes them; [`use_screen`] hands them over, in order.
     pub(crate) early: CopyValue<Vec<Rc<KeyboardData>>>,
     /// The line to land on, which the frame sets when it opens the screen
-    /// for a place it shows (`System::shown_in`) or a line `Places` found
-    /// in it, open already or not. The screen takes it: `here.at.take()`.
+    /// for a line `Places` found in it, open already or not. The screen takes
+    /// it: `here.at.take()`.
     pub at: Signal<Option<SearchPoint>>,
     /// How many times the user has brought the place into view
     /// ([`Frame::open`](crate::Frame::open)). A place restored at start,

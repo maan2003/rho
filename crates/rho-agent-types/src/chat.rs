@@ -4,10 +4,12 @@
 //! A host's chat is one log of [`ChatEvent`]s, dense from one. A message is
 //! named by the position of the `Posted` event that made it, and the thread
 //! under a message is named by the message: conversation `41` is every
-//! message whose parent is `#41`. A message with no parent is a root, which
-//! a project's anchor when a [`ChatEvent::Project`] names it. Children are
-//! derived by the fold, never stored, so a move is a parent change and the
-//! subtree follows.
+//! message whose parent is `#41`. A message with no parent is a root: a
+//! thread the user or an agent started, or, posted as one agent's words
+//! to another ([`Voice::ToAgent`]), the container of agent mail that is in
+//! no thread, which no one reads as a thread. A thread under a message
+//! below a root is a tangent. Children are derived by the fold, never
+//! stored, so a move is a parent change and the subtree follows.
 //!
 //! Chat and the agents are two hierarchies that meet only here: an agent
 //! receives the user's words because it is a member of the thread they
@@ -108,8 +110,11 @@ pub enum ChatEvent {
         voice: Voice,
         content: Vec<ContentPart>,
     },
-    /// A root becomes a project, or its settings change: where, how and on
-    /// what model its next idea starts. The latest event for a root wins.
+    /// A root became a project, or its settings changed. Projects went
+    /// with labels (`product/chat.md`, `bet Flat threads with composable
+    /// :labels`): no host writes this, `Standing` or `Retired` any more,
+    /// and a host's log holds the labels, tags and moves that replaced
+    /// each project after them. They stay so old logs decode.
     Project {
         project: crate::ProjectId,
         config: crate::ProjectConfig,
@@ -165,17 +170,33 @@ pub enum ChatEvent {
         message: MessageId,
         content: Vec<ContentPart>,
     },
-    /// The agent that stands for a project (`one` mode) changes: it reads
-    /// every idea sent `in: one`, and its workset is called by the project
-    /// alone. `None`: no agent stands for it until the next such idea.
+    /// The agent that stood for a project changed. Written by no host;
+    /// see `Project`.
     Standing {
         project: crate::ProjectId,
         agent: Option<AgentId>,
     },
-    /// The project is done with: no idea starts in it and no device offers
-    /// it on a `to:` line. Its threads stay readable and searchable.
+    /// The project was done with. Written by no host; see `Project`.
     Retired {
         project: crate::ProjectId,
+    },
+    /// A label on this host binds `binding` from now on, or, with none, is
+    /// gone: no thread carries it any more and it completes nowhere. The
+    /// latest for a name wins.
+    Label {
+        name: crate::LabelName,
+        binding: Option<crate::LabelBinding>,
+    },
+    /// A label is called `to` from now on, what it binds and every thread
+    /// that carries it with it.
+    LabelRenamed {
+        from: crate::LabelName,
+        to: crate::LabelName,
+    },
+    /// The labels a thread carries now, whole: none takes them all off.
+    Tagged {
+        thread: MessageId,
+        labels: Vec<crate::LabelName>,
     },
 }
 
@@ -420,14 +441,13 @@ impl Message {
         !matches!(self.voice, Voice::ToAgent(_))
     }
 
-    /// Whether it waits for the user as a card: the project's message in a
-    /// thread, until it is taken back, recovered or deleted. A root names a
-    /// project and is never dealt, and neither is a stop older hosts posted
-    /// for a model out of reach ([`Self::system_cause_stop`]).
+    /// Whether it waits for the user as a card: the project's message,
+    /// a thread's first or one in it, until it is taken back, recovered or
+    /// deleted. A stop older hosts posted for a model out of reach
+    /// ([`Self::system_cause_stop`]) is never dealt.
     pub fn pings_user(&self) -> bool {
         self.voice == Voice::Message
             && self.from_project()
-            && self.parent.is_some()
             && matches!(self.revision, Revision::Original | Revision::Edited { .. })
             && !self.system_cause_stop()
     }
@@ -555,8 +575,8 @@ mod tests {
         assert_eq!(message.headline(), one_line(&message.text()));
     }
 
-    /// Only the project's message in a thread pings: never a flash, a word
-    /// to another agent, the user's own words, or a root.
+    /// Only the project's message pings, a root an agent started too:
+    /// never a flash, a word to another agent, or the user's own words.
     #[test]
     fn only_the_projects_message_in_a_thread_pings() {
         let a = Address::Agent(agent(1));
@@ -588,7 +608,8 @@ mod tests {
             (posted(3, Some(2), a, Voice::Flash), false),
             (posted(3, Some(2), a, Voice::ToAgent(agent(2))), false),
             (posted(3, Some(2), Address::User, Voice::Message), false),
-            (posted(3, None, a, Voice::Message), false),
+            (posted(3, None, a, Voice::Message), true),
+            (posted(3, None, Address::User, Voice::Message), false),
         ] {
             let message = Message::from_record(&record).unwrap();
             assert_eq!(message.pings_user(), pings, "{record:?}");

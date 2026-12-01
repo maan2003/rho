@@ -25,14 +25,14 @@ each of its cases is the mail's own, in `rho-chat/src/cards.rs`, tested
 there. The rows below are what the dealer makes of a source shaped like
 it, with a stand-in thread that asks and answers.
 
-A card is titled by the thread's subject and the project's address.
+A card is titled by the thread's subject and carries the thread's labels.
 
 | # | History and facts | Card |
 |---|---|---|
 | A1 | Unseen pinging mail | `waits`, rises |
 | A2 | A result that pings | `waits` just like a question, stays until answered |
 | A3 | An unseen flash | no card; it does not hide pinging mail |
-| A4 | An agent's message at a root, or its words to another agent | nothing, and it hides nothing |
+| A4 | An agent's words to another agent | nothing, and it hides nothing |
 | A5 | Several unseen pings | one card, waiting from the oldest |
 | A6 | Seen | nothing until newer pinging mail |
 | A7 | The user wrote in the thread within the hour | live for that hour: it deals ahead of every card that is not, newest answer first, and chimes as each answer arrives; after the hour it waits like any other |
@@ -77,8 +77,8 @@ names what it holds out, and the Desk counts it.
 ## What older builds wrote
 
 Piles and todos went with the rooms (`docs/rho2.md`); their facts stay in
-the user's logs and still read. Deadlines and names went too: their facts
-still decode and read as nothing.
+the user's logs and still read. Deadlines went too: their facts still decode
+and read as nothing.
 
 | # | History and facts | Card |
 |---|---|---|
@@ -86,18 +86,19 @@ still decode and read as nothing.
 | T1 | An old todo | a read: what it saw is handled, it takes nothing back and deals no card of its own |
 | T3 | An old deadline, on a thread or a note, late or not | nothing: no card, and the hand never changes for it |
 
-## Notes
+## Local threads
 
-A note the user wrote is no card. A snooze the user set on one is a
-reminder, which the notes claim (`rho-notes`); the rows below are what
+A `🔒` local thread the user wrote is no card. A snooze the user set on
+one is a reminder, which the local threads claim (`rho-local`) as an
+ordinary wait whose user spoke as it came due; the rows below are what
 the dealer makes of a source shaped like it.
 
 | # | History and facts | Card |
 |---|---|---|
-| N1 | A plain note | no card |
+| N1 | A plain local thread | no card |
 | N2 | An old deadline | as T3: nothing |
 | N3 | Done or deleted | nothing |
-| N4 | A reminder: the note snoozed | nothing until it is due, then one card, `due`, waiting from then (Z1, Z2); snoozed again it waits for the new time; done takes it back for good |
+| N4 | A reminder: the local thread snoozed | nothing until it is due, then one card, `waits`, waiting from then (Z1, Z2); snoozed again it waits for the new time; done takes it back for good |
 | N5 | A reminder come due | live for the hour after it came due (A7) |
 
 ## Every history

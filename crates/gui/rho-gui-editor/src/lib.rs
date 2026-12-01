@@ -35,6 +35,7 @@ mod registers;
 mod widget;
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -45,6 +46,7 @@ use dioxus_native::prelude::{ModifiersInteraction as _, *};
 use futures::StreamExt as _;
 pub use keys::NormalKey;
 pub use line::{PromptLine, use_prompt_line};
+use parley_code_editor::Ghost;
 pub use parley_code_editor::{
     Command, EditCommand, Movement, Rope, SpanStyle, StyledSpan, SyntaxHighlighter,
 };
@@ -110,6 +112,39 @@ impl Options {
         self.current_line = true;
         self
     }
+}
+
+/// How [`line_spans`] marks a stretch of the words: `Marked` for a
+/// `:token` that acts (`design.marked`), `Attention` for one nothing knows
+/// (`design.attention`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Marked,
+    Attention,
+}
+
+/// The spans [`TextEditor::set_line_spans`] takes for `text`, a list for
+/// each of its lines, colouring each byte range in `marks` with its ink.
+/// A range across lines is coloured on each of them.
+pub fn line_spans(text: &str, marks: &[(Range<usize>, Ink)]) -> Vec<Vec<StyledSpan>> {
+    let mut lines: Vec<Vec<StyledSpan>> = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        let end = start + line.len();
+        let spans = marks
+            .iter()
+            .filter(|(range, _)| range.start < end && range.end > start)
+            .map(|(range, ink)| StyledSpan {
+                range: range.start.max(start) - start..range.end.min(end) - start,
+                style: SpanStyle {
+                    foreground: Some(look::ink(*ink)),
+                    ..SpanStyle::default()
+                },
+            });
+        lines.push(spans.collect());
+        start = end + 1;
+    }
+    lines
 }
 
 /// One editor, as the screen that shows it holds it. Cheap to copy.
@@ -225,9 +260,69 @@ impl TextEditor {
         first.unwrap_or_default().into_owned()
     }
 
-    /// Bumps on every change of the text; read it to follow them.
+    /// Bumps on every change of the text, and of which of it was pasted
+    /// ([`Self::pasted`]); read it to follow them.
     pub fn version(&self) -> u64 {
         (self.version)()
+    }
+
+    /// The byte ranges of the text that were pasted rather than typed, in
+    /// order and apart: what the clipboard (`ctrl-shift-v`, `shift-insert`,
+    /// a paste the window sends) or a register (`p`, `P`, `R`, `ctrl-r`)
+    /// put in, less what was since deleted or typed inside it, as undo and
+    /// redo leave it. A `:token` there never acts (`chat.Label`). Reading
+    /// it subscribes to its changes.
+    pub fn pasted(&self) -> Vec<Range<usize>> {
+        let _ = (self.version)();
+        self.core.read().borrow().editor.ranges().to_vec()
+    }
+
+    /// Says which of the text was pasted, as [`Self::pasted`] said it of a
+    /// draft kept from before: after [`Self::set_text`], which forgets it.
+    pub fn set_pasted(&mut self, pasted: Vec<Range<usize>>) {
+        let core = self.core.read().clone();
+        let changed = {
+            let mut core = core.borrow_mut();
+            let before = core.editor.ranges().to_vec();
+            core.editor.set_ranges(pasted);
+            core.editor.ranges() != before
+        };
+        self.after_change(&core, changed);
+    }
+
+    /// Shows `rest` after the caret, quiet, as the rest of what a
+    /// completion would write: until the text changes, and while the caret
+    /// stays where it is now. `None`, or nothing, shows nothing.
+    pub fn set_ghost(&mut self, rest: Option<String>) {
+        let core = self.core.read().clone();
+        {
+            let mut core = core.borrow_mut();
+            let ghost = rest.filter(|rest| !rest.is_empty()).map(|text| Ghost {
+                text,
+                color: look::ghost(),
+            });
+            if core.editor.ghost() == ghost.as_ref() {
+                return;
+            }
+            core.editor.set_ghost(ghost);
+        }
+        self.after_change(&core, false);
+    }
+
+    /// Types the ghost in at the caret, as typed rather than pasted, when
+    /// one shows ([`Self::set_ghost`]): `tab` or `enter` taking a
+    /// completion. Returns whether one did.
+    pub fn accept_ghost(&mut self) -> bool {
+        let core = self.core.read().clone();
+        let changed = {
+            let mut core = core.borrow_mut();
+            let Some(rest) = core.editor.ghost().map(|ghost| ghost.text.clone()) else {
+                return false;
+            };
+            core.type_in(rest)
+        };
+        self.after_change(&core, changed);
+        true
     }
 
     /// Replaces the whole text, as from elsewhere (another device): the
@@ -698,7 +793,7 @@ pub fn Editor(props: EditorProps) -> Element {
 mod tests {
     use dioxus_native::prelude::*;
 
-    use super::{Height, Options, Rope, TextEditor, reads, use_editor};
+    use super::{Height, Ink, Options, Rope, TextEditor, line_spans, reads, use_editor};
 
     /// Compared chunk by chunk: a long text is in many, and a difference
     /// in the last of them, or one of length alone, is still a difference.
@@ -743,5 +838,67 @@ mod tests {
             editor.set_text("");
             assert_eq!(editor.first_line(), "");
         });
+    }
+
+    /// A draft kept from before says which of it was pasted, which moves
+    /// the version; the ghost after the caret is typed in, not pasted, and
+    /// goes once it is.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_kept_draft_s_pastes_and_a_ghost_typed_in() {
+        let mut dom = VirtualDom::new(window);
+        dom.rebuild_in_place();
+        let mut editor: TextEditor = dom.in_scope(ScopeId::APP, consume_context);
+        dom.in_runtime(|| {
+            editor.set_text("see :rh and :tide");
+            assert!(editor.pasted().is_empty());
+            let version = editor.version();
+            editor.set_pasted(vec![12..17]);
+            assert_eq!(editor.pasted(), [12..17]);
+            assert_eq!(editor.version(), version + 1);
+            editor.set_pasted(vec![12..17]);
+            assert_eq!(editor.version(), version + 1, "the same is no change");
+
+            assert!(!editor.accept_ghost(), "no ghost");
+            editor.select(7, 7);
+            editor.set_ghost(Some("o".into()));
+            editor.select(3, 3);
+            assert!(!editor.accept_ghost(), "the caret moved off it");
+            editor.select(7, 7);
+            assert!(editor.accept_ghost());
+            assert_eq!(editor.text(), "see :rho and :tide");
+            assert_eq!(editor.caret(), 8);
+            assert_eq!(editor.pasted(), [13..18], "typed, and before the paste");
+            assert!(!editor.accept_ghost(), "typed in, it is gone");
+            editor.set_ghost(Some(String::new()));
+            assert!(!editor.accept_ghost(), "nothing is no ghost");
+            editor.set_text("new");
+            assert!(editor.pasted().is_empty(), "a new text forgets them");
+        });
+    }
+
+    /// Each line gets the part of each mark on it, at its own offsets.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn marks_colour_the_lines_they_are_on() {
+        let text = "go :rho\n:rhoo x\n\nlast";
+        let spans = line_spans(text, &[(3..7, Ink::Marked), (8..13, Ink::Attention)]);
+        assert_eq!(spans.len(), 4);
+        let ranges: Vec<Vec<_>> = spans
+            .iter()
+            .map(|line| line.iter().map(|span| span.range.clone()).collect())
+            .collect();
+        assert_eq!(ranges, [vec![3..7], vec![0..5], vec![], vec![]]);
+        assert_ne!(
+            spans[0][0].style.foreground, spans[1][0].style.foreground,
+            "known and unknown differ"
+        );
+        // One across a line break is on both.
+        let across = line_spans("ab\ncd", &[(1..4, Ink::Marked)]);
+        let ranges: Vec<Vec<_>> = across
+            .iter()
+            .map(|line| line.iter().map(|span| span.range.clone()).collect())
+            .collect();
+        assert_eq!(ranges, [vec![1..2], vec![0..1]]);
     }
 }

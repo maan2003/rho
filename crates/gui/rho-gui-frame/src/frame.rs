@@ -23,7 +23,7 @@ use crate::keys::{self, Next, Route};
 use crate::macros::{self, Macros, Named};
 use crate::prompt::{Answer, Line, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
-use crate::system::{Make, SearchPoint, System};
+use crate::system::{Make, System};
 use crate::{Address, Mode, Theme, place, ranking};
 
 /// The address kind of the desk, which `tab` goes to.
@@ -503,28 +503,12 @@ impl Frame {
     }
 
     /// Brings `address` into view: the screen kept for it as it was left,
-    /// or a new one. A place about a line another screen shows, such as
-    /// a private reply about a message, is read there: that screen opens
-    /// with [`Here::at`] on the line.
+    /// or a new one.
     pub fn open(&self, address: Address) {
         if self
             .system_of(&address)
             .is_some_and(|system| system.visit(&address))
         {
-            return;
-        }
-        let about = self.attention.peek().marks.get(&address).about.clone();
-        if let Some(about) = about
-            && let Some(screen) = self.shown_in(&about)
-        {
-            self.bring(screen.clone());
-            if let Some(here) = self.here_of(&screen) {
-                let mut at = here.at;
-                at.set(Some(SearchPoint::Message {
-                    message: about,
-                    line: 0,
-                }));
-            }
             return;
         }
         self.bring(address);
@@ -610,7 +594,7 @@ impl Frame {
     }
 
     /// `address` was visited just now, though the user is still where
-    /// they were, such as an idea sent from its own screen: it is the most
+    /// they were, such as a thread started from its own screen: it is the most
     /// recent place behind the one in view.
     pub fn remember(&self, address: Address) {
         let mut recent = self.recent;
@@ -627,8 +611,9 @@ impl Frame {
     }
 
     /// `new` is `old` under another name and takes its place among the
-    /// places, in view or not, rather than adding one: a queued idea
-    /// becoming its thread. Nothing happens when `old` is not among them.
+    /// places, in view or not, rather than adding one: an unsent thread
+    /// becoming the thread it started. Nothing happens when `old` is not among
+    /// them.
     pub fn replace(&self, old: &Address, new: Address) {
         let mut recent = self.recent;
         let replaced = recent.with_mut(|recent| {
@@ -915,6 +900,12 @@ impl Frame {
             .filter(|draft| !draft.trim().is_empty())
     }
 
+    /// Keeps what the screen in view is writing, before a snooze, and says
+    /// whether it holds anything to be reminded of ([`Behaviour::keep`]).
+    pub fn keep(&self) -> bool {
+        self.behaviour().keep.is_none_or(|keep| keep())
+    }
+
     /// What `address` is called, by the system that holds it.
     pub fn title(&self, address: &Address) -> Option<String> {
         self.system_of(address)?.title(address)
@@ -925,14 +916,6 @@ impl Frame {
         self.systems()
             .iter()
             .find_map(|system| system.agent_name(agent))
-    }
-
-    /// The screen that shows `address` as one of its lines, if one does
-    /// ([`crate::System::shown_in`]): the thread a message is read in.
-    pub fn shown_in(&self, address: &Address) -> Option<Address> {
-        self.systems()
-            .iter()
-            .find_map(|system| system.shown_in(address))
     }
 
     /// Dials `spec`'s host with every system's streams. A machine named
@@ -1443,7 +1426,7 @@ impl Frame {
             Route::Commands => self.commands_prompt(""),
             Route::Close => self.close(),
             Route::Deal => self.run_named(DEAL_NEXT.name, None),
-            Route::NewThread => self.run_named(WRITE_IDEA.name, None),
+            Route::NewThread => self.run_named(NEW_THREAD.name, None),
             Route::SlideLeft => self.slide(true),
             Route::SlideRight => self.slide(false),
             Route::CloseAndDeal => self.close_and_deal(),
@@ -1830,12 +1813,10 @@ pub static SWITCH_CLAUDE_ACCOUNT: Spelling = Spelling {
 
 /// Spelled here so `ctrl-alt-m` finds it; the system that keeps threads
 /// lists it.
-pub static WRITE_IDEA: Spelling = Spelling {
-    name: "write idea",
+pub static NEW_THREAD: Spelling = Spelling {
+    name: "new thread",
     aliases: &[
-        ("idea", 9),
-        ("new idea", 9),
-        ("new thread", 7),
+        ("thread", 8),
         ("start agent", 6),
         ("compose", 5),
         ("ask", 4),
@@ -1883,7 +1864,7 @@ pub static SPELLINGS: &[&Spelling] = &[
     &CLOSE_SCREEN,
     &OPEN_DESK,
     &DEAL_NEXT,
-    &WRITE_IDEA,
+    &NEW_THREAD,
     &CLOSE_AND_DEAL,
     &TOGGLE_NOTCH_MASK,
     &SHOW_MESSAGES,

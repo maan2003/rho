@@ -125,10 +125,30 @@ impl CodeEditor {
                 .as_ref()
                 .filter(|_| self.focused && line == caret_line)
                 .map(|p| (selection.get_cursor_offset() - range.start, p.clone()));
-            let preedit_layout = preedit.as_ref().map(|(col, p)| {
-                self.cache
-                    .line_with_preedit(cx, &self.buffer, line, *col, &p.text)
-            });
+            // Else the ghost after the caret, in its own colour
+            let ghost = (preedit.is_none() && self.focused && line == caret_line)
+                .then(|| self.ghost())
+                .flatten()
+                .map(|ghost| (selection.get_cursor_offset() - range.start, ghost.clone()));
+            let preedit_layout = match (&preedit, &ghost) {
+                (Some((col, p)), _) => Some(self.cache.line_with_preedit(
+                    cx,
+                    &self.buffer,
+                    line,
+                    *col,
+                    &p.text,
+                    None,
+                )),
+                (None, Some((col, ghost))) => Some(self.cache.line_with_preedit(
+                    cx,
+                    &self.buffer,
+                    line,
+                    *col,
+                    &ghost.text,
+                    Some(ghost.color),
+                )),
+                (None, None) => None,
+            };
             // Composition text moves the columns after it: its line goes without backgrounds
             let (layout, spans): (&TextLayout, &[StyledSpan]) = match &preedit_layout {
                 Some(layout) => (layout, &[]),

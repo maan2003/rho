@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use rho_agent_types::{
-    ContentPart, EndpointId, MessageId, MessageVersion, ProjectMode, RuntimeLabel, UnixMs,
+    ContentPart, Directives, EndpointId, LabelName, MessageId, MessageVersion, UnixMs,
 };
 use senax_encoder::{Decode, Encode};
 
@@ -19,20 +19,11 @@ use senax_encoder::{Decode, Encode};
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct Outgoing {
     pub at: UnixMs,
-    /// The thread it goes in; none starts a root.
-    pub parent: Option<MessageId>,
-    /// Previously the address of an ordinary reply or the failed start.
-    /// On load, ordinary replies convert this to card settlement.
-    #[senax(rename = "reply_to")]
-    pub failed_start: Option<MessageId>,
-    pub settles: Option<MessageVersion>,
+    /// The labels its words name, as its host calls them: the thread
+    /// carries them from then on.
+    pub labels: Vec<LabelName>,
     pub content: Vec<ContentPart>,
-    #[senax(default)]
     pub delivery: Delivery,
-    pub runtime: Option<RuntimeLabel>,
-    /// An idea's `in:` line, when it overrides the project's mode.
-    #[senax(default)]
-    pub mode: Option<ProjectMode>,
     #[senax(default)]
     pub state: OutgoingState,
 }
@@ -46,30 +37,47 @@ pub enum OutgoingState {
     Refused { reason: String },
 }
 
+/// What the host is asked to do with the words.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum Delivery {
+    /// Post them in a thread, or under a message as the first words of a
+    /// tangent. `settles` is the card seen when the user wrote, which the
+    /// reply settles (`deal.a reply settles the card`).
+    Mail {
+        parent: MessageId,
+        settles: Option<MessageVersion>,
+    },
+    /// Start a thread with them: its opening words, posted as a root, and
+    /// the work they start (`agents.a new thread starts the work
+    /// automatically`).
+    Start { directives: Directives },
+    /// Reply in `thread` to the `failed` stop of a start the host refused,
+    /// which starts it again with `directives` over the start's.
+    Retry {
+        thread: MessageId,
+        failed_start: MessageId,
+        directives: Directives,
+    },
+}
+
 impl Outgoing {
-    pub(crate) fn import_addressed(
-        &mut self,
-        version: impl FnOnce(MessageId) -> rho_agent_types::ChatSeq,
-    ) {
-        if self.delivery != Delivery::Retry
-            && let Some(message) = self.failed_start.take()
-        {
-            self.settles = Some(MessageVersion {
-                message,
-                version: version(message),
-            });
+    /// The message it goes under: its thread for a reply or a retry, the
+    /// message a tangent hangs under; none for a start, which is a root.
+    pub fn parent(&self) -> Option<MessageId> {
+        match &self.delivery {
+            Delivery::Mail { parent, .. } => Some(*parent),
+            Delivery::Retry { thread, .. } => Some(*thread),
+            Delivery::Start { .. } => None,
         }
     }
 }
 
-/// Whether the host starts a project agent for this message. Former
-/// outbox rows are ordinary posts; they keep exactly their former meaning.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub enum Delivery {
-    #[default]
-    Mail,
-    Idea,
-    Retry,
+/// What a host said it logged: the message, and for a start, the label
+/// its `:repo` made, if it made one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub message: MessageId,
+    pub registered: Option<LabelName>,
 }
 
 /// What the outbox did, for the disk copy to follow.
@@ -84,7 +92,7 @@ pub enum Kept {
 /// A host's current delivery, first in flight, then awaiting its log.
 enum Sending {
     Posting(u64),
-    Logged { client_id: u64, message: MessageId },
+    Logged { client_id: u64, receipt: Receipt },
 }
 
 #[derive(Default)]
@@ -129,7 +137,7 @@ impl Outbox {
         Some((*id, outgoing.clone()))
     }
 
-    pub(crate) fn posted(&mut self, endpoint: EndpointId, message: MessageId) {
+    pub(crate) fn posted(&mut self, endpoint: EndpointId, receipt: Receipt) {
         let sending = self
             .sending
             .get_mut(&endpoint)
@@ -137,31 +145,32 @@ impl Outbox {
         let Sending::Posting(client_id) = *sending else {
             unreachable!("one receipt per request")
         };
-        *sending = Sending::Logged { client_id, message };
+        *sending = Sending::Logged { client_id, receipt };
     }
 
-    pub(crate) fn receipt(&self, endpoint: EndpointId) -> Option<MessageId> {
+    pub(crate) fn receipt(&self, endpoint: EndpointId) -> Option<&Receipt> {
         match self.sending.get(&endpoint)? {
-            Sending::Logged { message, .. } => Some(*message),
+            Sending::Logged { receipt, .. } => Some(receipt),
             Sending::Posting(_) => None,
         }
     }
 
-    /// A posted mail is in the local log, or the host refused definitively.
-    pub fn answered(&mut self, endpoint: EndpointId) -> Option<(u64, Outgoing, Kept)> {
-        let sent = match self.sending.remove(&endpoint)? {
-            Sending::Posting(id) | Sending::Logged { client_id: id, .. } => id,
+    /// A posted mail is in the local log: it leaves, with what the host
+    /// said of it.
+    pub fn answered(&mut self, endpoint: EndpointId) -> Option<(u64, Outgoing, Receipt, Kept)> {
+        let Sending::Logged { client_id, receipt } = self.sending.remove(&endpoint)? else {
+            return None;
         };
         let at = self
             .waiting
             .iter()
-            .position(|(host, id, _)| *host == endpoint && *id == sent)?;
+            .position(|(host, id, _)| *host == endpoint && *id == client_id)?;
         let (_, id, outgoing) = self.waiting.remove(at);
-        Some((id, outgoing, Kept::Gone(id)))
+        Some((id, outgoing, receipt, Kept::Gone(id)))
     }
 
-    /// The host refused the message in flight: a reply, or an idea whose
-    /// start it would not make. It stays, marked, and is not posted again.
+    /// The host refused the message in flight. It stays, marked, and is
+    /// not posted again.
     pub(crate) fn refuse(&mut self, endpoint: EndpointId, reason: String) -> (u64, Kept) {
         let Some(Sending::Posting(id)) = self.sending.remove(&endpoint) else {
             unreachable!("a refused message was in flight")
@@ -175,7 +184,8 @@ impl Outbox {
         (id, Kept::Put(id, outgoing.clone()))
     }
 
-    /// Takes a refused message out, for the user to write it again.
+    /// Takes a refused message out, for the user to write it again, or
+    /// the unsent thread it came from to hold its words again.
     pub(crate) fn withdraw_refused(&mut self, id: u64) -> Option<(EndpointId, Kept)> {
         let at = self.waiting.iter().position(|(_, client_id, outgoing)| {
             *client_id == id && matches!(outgoing.state, OutgoingState::Refused { .. })
@@ -196,8 +206,7 @@ impl Outbox {
             .rev()
             .find(|(host, _, outgoing)| {
                 *host == endpoint
-                    && outgoing.parent == Some(parent)
-                    && outgoing.delivery != Delivery::Idea
+                    && outgoing.parent() == Some(parent)
                     && matches!(outgoing.state, OutgoingState::Refused { .. })
             })
             .map(|(_, id, outgoing)| (*id, outgoing))
@@ -208,12 +217,14 @@ impl Outbox {
             if *host != endpoint || outgoing.state != OutgoingState::Queued {
                 return None;
             }
-            outgoing.settles.or_else(|| {
-                outgoing.failed_start.map(|message| MessageVersion {
-                    message,
-                    version: message.0,
-                })
-            })
+            match outgoing.delivery {
+                Delivery::Mail { settles, .. } => settles,
+                Delivery::Retry { failed_start, .. } => Some(MessageVersion {
+                    message: failed_start,
+                    version: failed_start.0,
+                }),
+                Delivery::Start { .. } => None,
+            }
         })
     }
 
@@ -226,16 +237,17 @@ impl Outbox {
     pub fn local_under(&self, endpoint: EndpointId, parent: Option<MessageId>) -> Vec<&Outgoing> {
         self.waiting
             .iter()
-            .filter(|(host, _, outgoing)| *host == endpoint && outgoing.parent == parent)
+            .filter(|(host, _, outgoing)| *host == endpoint && outgoing.parent() == parent)
             .map(|(_, _, outgoing)| outgoing)
             .collect()
     }
 
-    pub(crate) fn ideas(&self) -> impl Iterator<Item = (EndpointId, u64, &Outgoing)> {
+    /// The message with this client id, wherever it goes.
+    pub(crate) fn get(&self, id: u64) -> Option<(EndpointId, &Outgoing)> {
         self.waiting
             .iter()
-            .filter(|(_, _, outgoing)| outgoing.delivery == Delivery::Idea)
-            .map(|(host, id, outgoing)| (*host, *id, outgoing))
+            .find(|(_, client_id, _)| *client_id == id)
+            .map(|(host, _, outgoing)| (*host, outgoing))
     }
 
     /// Every host with something unsent.
@@ -252,7 +264,7 @@ impl Outbox {
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::ChatSeq;
+    use rho_agent_types::{ChatSeq, RuntimeLabel};
 
     use super::*;
 
@@ -260,17 +272,30 @@ mod tests {
         vec![ContentPart::Text { text: text.into() }]
     }
 
-    fn queued(parent: Option<MessageId>, words: &str) -> Outgoing {
+    fn mail(parent: MessageId, settles: Option<MessageVersion>) -> Delivery {
+        Delivery::Mail { parent, settles }
+    }
+
+    fn queued(delivery: Delivery, words: &str) -> Outgoing {
         Outgoing {
             at: UnixMs::now(),
-            parent,
-            failed_start: None,
-            settles: None,
+            labels: Vec::new(),
             content: text(words),
-            delivery: Delivery::Mail,
-            runtime: None,
-            mode: None,
+            delivery,
             state: OutgoingState::Queued,
+        }
+    }
+
+    fn start() -> Delivery {
+        Delivery::Start {
+            directives: Directives::default(),
+        }
+    }
+
+    fn receipt(message: u64) -> Receipt {
+        Receipt {
+            message: MessageId(ChatSeq(message)),
+            registered: None,
         }
     }
 
@@ -288,7 +313,7 @@ mod tests {
     #[test]
     fn a_hosts_messages_go_one_at_a_time_in_order() {
         let (a, b) = (EndpointId([1; 32]), EndpointId([2; 32]));
-        let thread = Some(MessageId(ChatSeq(4)));
+        let thread = MessageId(ChatSeq(4));
         let mut outbox = Outbox::default();
         let first = 77;
         let second = 78;
@@ -296,179 +321,130 @@ mod tests {
             message: MessageId(ChatSeq(7)),
             version: ChatSeq(14),
         };
-        let (_, kept) = outbox.keep(
-            a,
-            first,
-            Outgoing {
-                settles: Some(settlement),
-                ..queued(thread, "a1")
-            },
-        );
+        let (_, kept) = outbox.keep(a, first, queued(mail(thread, Some(settlement)), "a1"));
         assert!(matches!(kept, Kept::Put(id, _) if id == first));
-        outbox.keep(b, 91, queued(None, "b1"));
-        outbox.keep(a, second, queued(thread, "a2"));
+        outbox.keep(b, 91, queued(start(), "b1"));
+        outbox.keep(a, second, queued(mail(thread, None), "a2"));
         assert_eq!(outbox.hosts(), [a, b]);
 
         let (id, to_a) = outbox.next(a).expect("a post");
-        assert_eq!(
-            (id, to_a.parent, to_a.settles),
-            (first, thread, Some(settlement))
-        );
+        assert_eq!((id, to_a.delivery), (first, mail(thread, Some(settlement))));
         assert!(outbox.next(a).is_none(), "one post at a time");
         let (_, to_b) = outbox.next(b).expect("a post");
-        assert_eq!((to_b.parent, to_b.settles), (None, None));
+        assert_eq!((to_b.parent(), to_b.delivery), (None, start()));
 
         outbox.failed(a);
         assert_eq!(
-            outbox.next(a).map(|(id, post)| (id, post.settles)),
-            Some((first, Some(settlement))),
+            outbox.next(a).map(|(id, post)| (id, post.delivery)),
+            Some((first, mail(thread, Some(settlement)))),
             "posted again under the same id with the same card observation"
         );
-        let (id, outgoing, kept) = outbox.answered(a).unwrap();
-        assert_eq!((id, kept), (first, Kept::Gone(first)));
+        assert!(outbox.answered(a).is_none(), "no receipt yet");
+        outbox.next(a);
+        outbox.posted(a, receipt(9));
+        assert_eq!(outbox.receipt(a), Some(&receipt(9)));
+        let (id, outgoing, said, kept) = outbox.answered(a).unwrap();
+        assert_eq!((id, said, kept), (first, receipt(9), Kept::Gone(first)));
         assert_eq!(
             rho_agent_types::transcript::text_content(&outgoing.content),
             "a1"
         );
-        assert_eq!(texts(outbox.local_under(a, thread)), ["a2"]);
+        assert_eq!(texts(outbox.local_under(a, Some(thread))), ["a2"]);
         assert!(
-            outbox.local_under(b, thread).is_empty(),
+            outbox.local_under(b, Some(thread)).is_empty(),
             "the thread of a's host"
         );
+        assert_eq!(texts(outbox.local_under(b, None)), ["b1"]);
         assert_eq!(outbox.next(a).map(|(id, _)| id), Some(second));
+        outbox.posted(a, receipt(10));
         outbox.answered(a);
-        assert!(outbox.local_under(a, thread).is_empty());
+        assert!(outbox.local_under(a, Some(thread)).is_empty());
         assert!(outbox.next(a).is_none());
         assert_eq!(outbox.hosts(), [b]);
+        outbox.posted(b, receipt(3));
         assert!(outbox.answered(b).is_some());
         assert!(outbox.answered(b).is_none(), "nothing more was on its way");
     }
 
+    /// A start keeps its labels and directives when it goes again; once
+    /// the host refuses it, it is never posted again and later mail goes.
+    /// A queued reply settles what it saw, a retry its failed start, and a
+    /// start nothing.
     #[test]
-    fn mail_queued_before_reply_addresses_keeps_the_original_text() {
-        use rho_agent_types::AgentId;
-        #[derive(Encode)]
-        struct OldOutgoing {
-            at: UnixMs,
-            parent: Option<MessageId>,
-            mentions: Vec<AgentId>,
-            content: Vec<ContentPart>,
-        }
-        let content = text("queued offline");
-        let bytes = senax_encoder::encode(&OldOutgoing {
-            at: UnixMs(9),
-            parent: Some(MessageId(ChatSeq(4))),
-            mentions: vec![AgentId::from_counter(3, &rho_agent_types::AgentIdDomain(0)).unwrap()],
-            content: content.clone(),
-        })
-        .unwrap();
-        let decoded = senax_encoder::decode::<Outgoing>(&mut bytes.as_ref()).unwrap();
-        assert_eq!(decoded.content, content);
-        assert_eq!(decoded.parent, Some(MessageId(ChatSeq(4))));
-        assert_eq!(decoded.failed_start, None);
-        assert_eq!(decoded.delivery, Delivery::Mail);
-    }
-
-    #[test]
-    fn an_old_addressed_post_becomes_a_thread_reply_but_a_retry_keeps_its_failed_start() {
-        use rho_agent_types::AgentId;
-        #[derive(Encode)]
-        struct AddressedOutgoing {
-            at: UnixMs,
-            parent: Option<MessageId>,
-            reply_to: Option<MessageId>,
-            mentions: Vec<AgentId>,
-            content: Vec<ContentPart>,
-            delivery: Delivery,
-        }
-        let message = MessageId(ChatSeq(4));
-        for delivery in [Delivery::Mail, Delivery::Retry] {
-            let bytes = senax_encoder::encode(&AddressedOutgoing {
-                at: UnixMs(9),
-                parent: Some(MessageId(ChatSeq(2))),
-                reply_to: Some(message),
-                mentions: Vec::new(),
-                content: text("queued offline"),
-                delivery,
-            })
-            .unwrap();
-            let mut decoded = senax_encoder::decode::<Outgoing>(&mut bytes.as_ref()).unwrap();
-            decoded.import_addressed(|id| {
-                assert_eq!(id, message);
-                ChatSeq(8)
-            });
-            assert_eq!(decoded.content, text("queued offline"));
-            if delivery == Delivery::Retry {
-                assert_eq!(
-                    (decoded.failed_start, decoded.settles),
-                    (Some(message), None)
-                );
-            } else {
-                assert_eq!(
-                    (decoded.failed_start, decoded.settles),
-                    (
-                        None,
-                        Some(MessageVersion {
-                            message,
-                            version: ChatSeq(8)
-                        })
-                    )
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn an_idea_keeps_its_choice_when_resent_and_a_refusal_does_not_block_later_mail() {
+    fn a_start_keeps_its_directives_when_resent_and_a_refusal_does_not_block_later_mail() {
         let host = EndpointId([2; 32]);
-        let label = RuntimeLabel::parse("sol-high").unwrap();
+        let directives = Directives {
+            repo: Some("git@github.com:org/tide.git".into()),
+            dir: None,
+            model: Some(RuntimeLabel::parse("sol-high").unwrap()),
+        };
         let outgoing = Outgoing {
-            at: UnixMs(11),
-            parent: Some(MessageId(ChatSeq(75))),
-            failed_start: None,
-            settles: None,
-            content: text("explicit choice"),
-            delivery: Delivery::Idea,
-            runtime: Some(label.clone()),
-            mode: None,
-            state: OutgoingState::Queued,
+            labels: vec![LabelName::parse("roboman").unwrap()],
+            ..queued(
+                Delivery::Start {
+                    directives: directives.clone(),
+                },
+                "audit retries",
+            )
         };
         let bytes = senax_encoder::encode(&outgoing).unwrap();
         let saved = senax_encoder::decode::<Outgoing>(&mut bytes.as_ref()).unwrap();
+        assert_eq!(saved, outgoing);
         let mut outbox = Outbox::load(vec![(host, 31, saved)]);
-        let (next, _) = outbox.keep(host, 71, queued(None, "later"));
+        let failed = MessageId(ChatSeq(5));
+        let (next, _) = outbox.keep(
+            host,
+            71,
+            queued(
+                Delivery::Retry {
+                    thread: MessageId(ChatSeq(4)),
+                    failed_start: failed,
+                    directives: Directives::default(),
+                },
+                "again",
+            ),
+        );
         for _ in 0..2 {
             assert_eq!(
                 outbox
                     .next(host)
-                    .map(|(id, outgoing)| (id, outgoing.delivery, outgoing.runtime)),
-                Some((31, Delivery::Idea, Some(label.clone()))),
+                    .map(|(id, outgoing)| (id, outgoing.delivery, outgoing.labels)),
+                Some((
+                    31,
+                    Delivery::Start {
+                        directives: directives.clone()
+                    },
+                    outgoing.labels.clone()
+                )),
             );
             outbox.failed(host); // No definite answer keeps the same request.
         }
         outbox.next(host).unwrap();
-        assert_eq!(outbox.answered(host).unwrap().2, Kept::Gone(31));
+        assert_eq!(outbox.refuse(host, "no".into()).0, 31);
+        assert_eq!(
+            outbox.settlements(host).collect::<Vec<_>>(),
+            [MessageVersion {
+                message: failed,
+                version: failed.0
+            }]
+        );
         assert_eq!(outbox.next(host).map(|(id, _)| id), Some(next));
+        assert_eq!(outbox.withdraw_refused(31), Some((host, Kept::Gone(31))));
+        assert_eq!(outbox.withdraw_refused(31), None);
     }
 
     #[test]
     fn what_was_left_unsent_goes_in_the_order_written() {
         let outgoing = |at: u64, text: &str| Outgoing {
             at: UnixMs(at),
-            parent: None,
-            failed_start: None,
-            settles: None,
-            content: vec![ContentPart::Text { text: text.into() }],
-            delivery: Delivery::Mail,
-            runtime: None,
-            mode: None,
-            state: OutgoingState::Queued,
+            ..queued(start(), text)
         };
         let mut outbox = Outbox::load(vec![
             (EndpointId([1; 32]), 32, outgoing(2, "second")),
             (EndpointId([1; 32]), 31, outgoing(1, "first")),
         ]);
         assert_eq!(outbox.next(EndpointId([1; 32])).map(|(id, _)| id), Some(31));
+        outbox.posted(EndpointId([1; 32]), receipt(1));
         outbox.answered(EndpointId([1; 32]));
         assert_eq!(outbox.next(EndpointId([1; 32])).map(|(id, _)| id), Some(32));
     }

@@ -128,7 +128,7 @@ host's: it lives with the dealer's marks in the GUI's synced ledger.
 The host derives replies from the original `Posted` events: a move does
 not undo an answer. While an agent's message in a thread is live, the host
 refuses another and names the one to edit
-([SPEC-live-project-mail](../rho-agent/specs/SPEC-live-project-mail.md)). The
+([SPEC-live-mail](../rho-agent/specs/SPEC-live-mail.md)). The
 client compares the revision's log position with the user's verdict;
 the host cannot see the verdict.
 
@@ -139,29 +139,30 @@ user reply keeps it warm. Once a thread cools, the next model request can
 carry a one-time notice to make live mail stand alone, without initiating a
 request of its own.
 A stop produces durable system mail in the agent's thread, not another
-kind of card. When a start from mail is refused before there is an agent,
-the host writes the stop in the idea's thread instead. Neither is agent input.
+kind of card. When a thread's start is refused before there is an agent,
+the host writes the stop in that thread instead. Neither is agent input.
 
-A project is a root with a `Project` event in the log, which holds its
-place, mode and runtime; the latest event wins, so every device folds the
-same settings. The log also names each project's standing agent
-(`Standing`) and marks a retired project (`Retired`), so every device names
-the standing agent's work by its project and offers no retired project for an
-idea. A root without one, such as the root of agents' direct
-messages, is no project, and the GUI shows it as the agents'. The host says
-the runtimes it offers in its chat `Hello` (`RuntimeCatalogue`); the GUI
-offers and checks those, not its own build's list. The host alone chooses what
-an idea starts (see [SPEC-project-delivery](../../crates/rho-chat/specs/SPEC-project-delivery.md)).
-The settings and standing agent do not move when another agent starts in
-that project through explicit options.
+A label is a name the host binds to a repository, a directory, a swarm's
+standing agent or nothing (a plain tag); `Label`, `LabelRenamed` and `Tagged`
+events in the log hold the bindings and each root's labels, so every device
+folds the same ones. Labels live on roots and carry no history; a reply's
+labels go on its root. The host says the runtimes it offers in its chat
+`Hello` (`RuntimeCatalogue`); the GUI offers and checks those, not its own
+build's list. The host alone chooses what a thread starts (see
+[SPEC-thread-start](../../crates/rho-chat/specs/SPEC-thread-start.md)). Its
+label index and the record of each thread's start are folded from the log in
+the same commit as the event; logs from the project era decode, and a store
+moves to labels once when it opens (`db.rs`).
 
 Direct messages between two agents on a host (`agents.message`, voice
 `ToAgent`) use the same log and inbox.
-The first message between a pair starts a thread under the writer's project;
-an answer stays in that conversation even if the agents work in different
-projects. Children and Advisors inherit their spawner's project. Only the
-addressed agent gets the mail as tool input, even if others follow the
-project. The user can read the thread but gets no card for it. After an
+The first message between a pair starts a tangent in the writer's own thread,
+the one it was started from or first joined, or under the host's one
+agent-mail root (an agent's message to itself, which nobody receives) when it
+has none; an answer stays in that conversation even if the agents work in
+different threads. Children and Advisors inherit their spawner's thread. Only
+the addressed agent gets the mail as tool input, even if others follow the
+thread. The user can read the thread but gets no card for it. After an
 incompatible protocol upgrade, a client replays the host's log; unsent
 mail and drafts stay in their existing tables.
 
@@ -191,9 +192,9 @@ A message's voice is the only way it asks for the user's attention: an
 agent's `Message` under a root pings, and a `Flash` never does
 ([SPEC-chat-flash](../rho-agent/specs/SPEC-chat-flash.md)).
 
-The message comes first and the agent second. The GUI posts an idea under a
-project (`PostIdea`), and the host starts the work by the project's place,
-mode and runtime, or hands it to the project's standing agent. The agent's
+The message comes first and the agent second. The GUI starts a thread
+(`StartThread`), and the host starts a fresh agent where its labels and
+directives say, or joins the swarms its labels name. The agent's
 `origin` prop records that message (`chat:<message id>`), not a host field,
 so other origins such as Slack can follow. The default policy then joins the
 agent to that message's thread and hands it that message first.
@@ -202,7 +203,7 @@ Agents speak to the user with `chat.send` and to another agent with
 `agents.message`. Policy Python
 reads each agent's inbox and hands each message to the agent as an input that
 names it. The delivery position is derived from the `Request` rows that carried
-them, so the mail log keeps no cursors. Slack is separate from project mail: agents reach it through the host's
+them, so the mail log keeps no cursors. Slack is separate from chat mail: agents reach it through the host's
 Slack server as Python, and a workset may route its Slack messages to its agents (below).
 
 ## Slack

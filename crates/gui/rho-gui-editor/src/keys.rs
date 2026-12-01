@@ -1064,9 +1064,13 @@ impl Core {
                 let pieces = self.registers.pasted(text);
                 self.type_pieces(&pieces)
             }
-            Paste::Typed => self
-                .editor
-                .handle_input(&mut self.cx, EditorInput::Paste(text.clone())),
+            Paste::Typed => {
+                let response = self
+                    .editor
+                    .handle_input(&mut self.cx, EditorInput::Paste(text.clone()));
+                self.pasted(response.text_changed);
+                response
+            }
         };
         if response.text_changed {
             self.edited(!matches!(then, Paste::Put(..)));
@@ -1119,6 +1123,7 @@ impl Core {
         }
         let primary = self.editor.primary();
         let changed = self.replace(&edits);
+        self.pasted(changed);
         self.editor.set_selections(&mut self.cx, &carets, primary);
         EditorResponse {
             text_changed: changed,
@@ -1180,12 +1185,25 @@ impl Core {
                 None => selection,
             },
         );
+        self.pasted(changed);
         EditorResponse {
             text_changed: changed,
             handled: true,
             redraw: true,
             ..EditorResponse::default()
         }
+    }
+
+    /// What the last edit wrote was pasted, not typed, when it `changed` the
+    /// text: a register's or the clipboard's letters, which the text keeps
+    /// apart ([`crate::TextEditor::pasted`]).
+    fn pasted(&mut self, changed: bool) {
+        if !changed {
+            return;
+        }
+        let mut pasted = self.editor.ranges().to_vec();
+        pasted.extend_from_slice(self.editor.inserted());
+        self.editor.set_ranges(pasted);
     }
 
     /// `.`: the last change made again, with what was typed after it,
