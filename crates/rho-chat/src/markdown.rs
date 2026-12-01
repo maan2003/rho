@@ -35,9 +35,41 @@ pub fn image_targets(text: &str) -> Vec<String> {
     targets
 }
 
+/// Whether `text` holds a `chat.Mock` island: a fenced `html` block at the
+/// top level of the message, as every client runs one. A block nested in
+/// a list or a quote stays code.
+pub fn has_island(text: &str) -> bool {
+    let arena = Arena::new();
+    let root = parse_document(&arena, text, &options());
+    root.children().any(|node| match &node.data().value {
+        NodeValue::CodeBlock(block) => {
+            block.fenced && block.info.split_whitespace().next() == Some("html")
+        }
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::image_targets;
+    use super::{has_island, image_targets};
+
+    #[test]
+    fn an_island_is_a_top_level_html_fence() {
+        assert!(has_island(
+            "Pick one:\n\n```html\n<button>a</button>\n```\n"
+        ));
+        assert!(has_island("~~~html lang\n<p>x</p>\n~~~"));
+        for not in [
+            "no island here <button>a</button>",
+            "```js\nrho.send(1)\n```",
+            "- item\n\n  ```html\n  <b>nested</b>\n  ```",
+            "> ```html\n> <b>quoted</b>\n> ```",
+            "    <b>indented code</b>",
+            "`html` inline",
+        ] {
+            assert!(!has_island(not), "{not:?}");
+        }
+    }
 
     #[test]
     fn an_image_is_named_by_its_target_as_markdown_reads_it() {

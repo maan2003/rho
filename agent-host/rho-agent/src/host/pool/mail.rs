@@ -535,8 +535,10 @@ pub(super) fn record_agent_post(
 
 /// Who a mock event is for, and what it reads as: the agent that wrote the
 /// island's message to the user, while those words are still the
-/// message's. A message of the user's or of rho's holds no island that
-/// talks back.
+/// message's and hold an island. A message of the user's or of rho's holds
+/// no island that talks back, and a message with no island sends no
+/// event, so a caller cannot put words in an agent's input in the name of
+/// a message that never ran a mock.
 fn mock_input(read: &rho_db::ReadTxn, event: &MockEvent) -> anyhow::Result<(AgentId, String)> {
     let id = event.island.message;
     let message = read
@@ -561,6 +563,11 @@ fn mock_input(read: &rho_db::ReadTxn, event: &MockEvent) -> anyhow::Result<(Agen
     anyhow::ensure!(
         message.version().0 == event.island.version,
         "message #{} changed since its mock ran",
+        id.0.0
+    );
+    anyhow::ensure!(
+        rho_chat::markdown::has_island(&message.text()),
+        "message #{} holds no mock",
         id.0.0
     );
     anyhow::ensure!(
@@ -807,6 +814,7 @@ mod tests {
             voice,
             content: vec![ContentPart::Text { text: text.into() }],
         };
+        let mock = |words: &str| format!("{words}\n\n```html\n<button>go</button>\n```\n");
         let at = UnixMs(20);
         let mut write = db.write().await;
         write.init_store_tables();
@@ -857,7 +865,7 @@ mod tests {
             .post(
                 at,
                 Some(thread),
-                said(Address::Agent(a), Voice::Message, "Pick one"),
+                said(Address::Agent(a), Voice::Message, &mock("Pick one")),
                 None,
             )
             .unwrap();
@@ -865,7 +873,7 @@ mod tests {
             .post(
                 at,
                 Some(other),
-                said(Address::Agent(b), Voice::Message, "Or this"),
+                said(Address::Agent(b), Voice::Message, &mock("Or this")),
                 None,
             )
             .unwrap();
@@ -873,7 +881,7 @@ mod tests {
             .post(
                 at,
                 Some(thread),
-                said(Address::User, Voice::Message, "my mock"),
+                said(Address::User, Voice::Message, &mock("my mock")),
                 None,
             )
             .unwrap();
@@ -881,7 +889,7 @@ mod tests {
             .post(
                 at,
                 Some(thread),
-                said(Address::Agent(a), Voice::ToAgent(b), "psst"),
+                said(Address::Agent(a), Voice::ToAgent(b), &mock("psst")),
                 None,
             )
             .unwrap();
@@ -889,7 +897,7 @@ mod tests {
             .post(
                 at,
                 Some(thread),
-                said(Address::Agent(gone), Voice::Message, "old"),
+                said(Address::Agent(gone), Voice::Message, &mock("old")),
                 None,
             )
             .unwrap();
@@ -897,17 +905,31 @@ mod tests {
             .post(
                 at,
                 Some(thread),
-                said(Address::Agent(a), Voice::Message, "v1"),
+                said(Address::Agent(a), Voice::Message, &mock("v1")),
                 None,
             )
             .unwrap();
         let before_edit = write.mail_version(edited).unwrap();
+        // An agent's message that shows `html` as code, or none, ran no
+        // mock: an event in its name is a forgery.
+        let plain = write
+            .post(
+                at,
+                Some(thread),
+                said(
+                    Address::Agent(a),
+                    Voice::Message,
+                    "Done. <button>go</button>\n\n- ```html\n  <b>nested</b>\n  ```",
+                ),
+                None,
+            )
+            .unwrap();
         write
             .edit(
                 at,
                 a,
                 edited,
-                said(Address::Agent(a), Voice::Message, "v2").content,
+                said(Address::Agent(a), Voice::Message, &mock("v2")).content,
             )
             .unwrap();
         write.commit();
@@ -951,6 +973,7 @@ mod tests {
             (event(mine), "read-only"),
             (event(to_b), "not to the user"),
             (event(orphan), "is gone"),
+            (event(plain), "holds no mock"),
             (
                 MockEvent {
                     island: MessageVersion {
