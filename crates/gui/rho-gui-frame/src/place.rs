@@ -61,7 +61,9 @@ fn saved(db: &RhoDb) -> Option<Saved> {
     Some(read.open_table(RECENT).get(())?.value().into_owned())
 }
 
-fn last_input(db: &RhoDb) -> Option<Timestamp> {
+/// When the user last gave the window a key, as the last run wrote it
+/// down.
+pub(crate) fn last_input(db: &RhoDb) -> Option<Timestamp> {
     let read = db.read();
     if !read.has_table(LAST_INPUT.name()) {
         return None;

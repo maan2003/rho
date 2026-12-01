@@ -21,7 +21,7 @@ use rho_ledger::stream::LedgerEvent;
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Next, Route};
 use crate::macros::{self, Macros, Named};
-use crate::presence::Presence;
+use crate::presence::{Clocks, Presence};
 use crate::prompt::{Answer, Line, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, System};
@@ -193,8 +193,12 @@ pub struct Frame {
     acting: CopyValue<Option<Address>>,
     /// The sideways gesture under way, which slides along a strip once.
     swipe: CopyValue<crate::strip::Swipe>,
-    /// Whether the user is at the window ([`Frame::attended`]).
-    presence: CopyValue<Presence>,
+    /// Whether the user is at the window ([`Frame::attended`]), and when
+    /// they were away ([`Frame::away`]).
+    presence: Signal<Presence>,
+    /// The clocks as an input or a tick last looked at them: a jump of
+    /// the wall clock since is a sleep ([`Frame::look_at_clocks`]).
+    clocks: CopyValue<Clocks>,
     shared: CopyValue<RefCell<Shared>>,
 }
 
@@ -266,7 +270,11 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             swipe: CopyValue::new_in_scope(Default::default(), window),
-            presence: CopyValue::new_in_scope(Presence::default(), window),
+            presence: Signal::new_in_scope(
+                Presence::opened(place::last_input(&start.db), SystemTime::now()),
+                window,
+            ),
+            clocks: CopyValue::new_in_scope(Clocks::now(), window),
             shared: CopyValue::new_in_scope(
                 RefCell::new(Shared {
                     systems: Vec::new(),
@@ -313,6 +321,21 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         spawn(async move {
             while let Some(event) = events.next().await {
                 frame.host_event(event);
+            }
+        });
+        // A machine waking from sleep is seen within a tick of it, with
+        // no input: the monotonic clock the tick waits on stood still.
+        spawn(async move {
+            loop {
+                // The timer is made on the runtime: the window's thread has
+                // no reactor.
+                let tick = frame
+                    .runtime()
+                    .spawn(async { tokio::time::sleep(crate::presence::TICK).await });
+                if tick.await.is_err() {
+                    return;
+                }
+                frame.look_at_clocks();
             }
         });
         spawn(async move {
@@ -638,6 +661,39 @@ impl Frame {
     /// not is news to them, and chimes (`window.Status line`).
     pub fn attended(&self) -> bool {
         self.presence.peek().attended()
+    }
+
+    /// When the user was away from the window, now too while they are:
+    /// what a due snooze reads ([`rho_dealer::Away`]). Reading it follows
+    /// them as they leave and come back.
+    pub fn away(&self) -> rho_dealer::Away {
+        self.presence.read().away()
+    }
+
+    /// How often the machine woke from sleep while the window ran:
+    /// reading it follows each wake, as ages and the deal move on then.
+    pub fn woke(&self) -> u64 {
+        self.presence.read().woke()
+    }
+
+    /// Looks at the clocks, on each input and on a tick: when the wall
+    /// clock jumped past the monotonic one since the last look, the machine
+    /// slept, and a sleep at the window is time away, a cold return when
+    /// long (the lid shut seconds after the last key, before the device
+    /// counted as idle).
+    pub(crate) fn look_at_clocks(&self) {
+        let now = Clocks::now();
+        let mut clocks = self.clocks;
+        let before = *clocks.peek();
+        clocks.set(now);
+        let Some(from) = before.slept_since(&now) else {
+            return;
+        };
+        let mut presence = self.presence;
+        let away = presence.write().slept(from, SystemTime::now());
+        if let Some(away) = away {
+            self.returned(away);
+        }
     }
 
     /// The user is back after `away` without input anywhere on the device:
@@ -1465,6 +1521,7 @@ impl Frame {
         // What a slow key is measured from
         // (`RUST_LOG=rho_gui_frame::keys=trace`).
         tracing::trace!(target: "rho_gui_frame::keys", key = ?event.key(), "key");
+        self.look_at_clocks();
         self.shared
             .read()
             .borrow()

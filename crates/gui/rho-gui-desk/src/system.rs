@@ -213,9 +213,13 @@ impl Desk {
                 let attention = attention.read();
                 let saids = Saids::moved(&attention.marks, followed);
                 followed = Some(attention.marks.revision());
+                // A user back at the window, or the machine awake, ranks
+                // afresh: a snooze that came due meanwhile is live now.
+                let _ = self.frame.woke();
                 let ask = Ask {
                     claims,
                     saids,
+                    away: self.frame.away(),
                     now: Zoned::now(),
                 };
                 (ask, at, claimed, reading)
@@ -360,7 +364,7 @@ impl Desk {
         };
         let away = self.away_hosts();
         signals
-            .hear(hand, |card| {
+            .hear(hand, &self.frame.away(), |card| {
                 !on_desk
                     && !(Some(card.address()) == in_view.as_ref() && self.shows(card))
                     && self.admits(card, now)

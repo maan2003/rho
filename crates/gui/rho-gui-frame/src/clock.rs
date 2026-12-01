@@ -1,5 +1,6 @@
 //! The time a screen's words are said at: ages, reminders and snoozes
-//! move on the minute, as the window stays open.
+//! move on the minute, as the window stays open, and at once as the
+//! machine wakes from sleep.
 
 use dioxus_native::prelude::*;
 use jiff::Zoned;
@@ -10,6 +11,15 @@ use crate::Frame;
 /// again when the next minute starts.
 pub fn use_minute(frame: Frame) -> Signal<Zoned> {
     let now = use_signal(Zoned::now);
+    // The minute's timer stood still while the machine slept: a wake says
+    // the time at once.
+    let woke = use_memo(move || frame.woke());
+    use_effect(move || {
+        if woke() > 0 {
+            let mut now = now;
+            now.set(Zoned::now());
+        }
+    });
     use_hook(move || {
         spawn(async move {
             let mut now = now;

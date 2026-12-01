@@ -109,6 +109,7 @@ fn hand(marks: &Marks, now: &Zoned) -> Vec<String> {
     let sources = rho_dealer::rank::Sources {
         claims: &claims,
         saids: &saids,
+        away: &rho_dealer::Away::default(),
     };
     rho_dealer::rank(&sources, now)
         .cards

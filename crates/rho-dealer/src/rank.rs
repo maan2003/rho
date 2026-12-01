@@ -19,6 +19,7 @@ use std::sync::atomic::{self, AtomicU64};
 use jiff::{Timestamp, Zoned};
 
 use crate::address::Address;
+use crate::away::Away;
 use crate::curve::{self, Curve};
 use crate::facts::{Seen, Skipped, Snooze};
 use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
@@ -309,6 +310,9 @@ pub struct Sources<'a> {
     pub claims: &'a [Arc<Claim>],
     /// What the user said of each node, as of the marks ([`Saids`]).
     pub saids: &'a Saids,
+    /// When the user was away from the window: a snooze that came due
+    /// then is live from when they are back (Z2).
+    pub away: &'a Away,
 }
 
 /// One reason an address wants the user, as weighed: its claim, and its
@@ -648,10 +652,13 @@ impl Ranker {
             // Z2: an address back from a snooze counts from the snooze's
             // end, and is live from it, as if the user spoke then: they
             // asked to be brought it, so it deals first and chimes once.
+            // One that came due while they were away is live from when
+            // they are back, and while they are away still.
             if let Some(snooze) = snooze.as_ref() {
+                let back = sources.away.back_at(snooze.until).unwrap_or(at);
                 for part in &mut address_parts {
                     part.latest = part.latest.max(snooze.until);
-                    part.spoke = part.spoke.max(Some(snooze.until));
+                    part.spoke = part.spoke.max(Some(back));
                     match &mut part.curve {
                         Curve::Waiting { since, .. } if *since < snooze.until => {
                             *since = snooze.until;

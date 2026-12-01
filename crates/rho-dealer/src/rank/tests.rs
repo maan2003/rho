@@ -43,6 +43,8 @@ struct World {
     names: HashMap<Address, String>,
     /// Everything the user said, for marks made again from it.
     told: Vec<Entry>,
+    /// When the user was away from the window.
+    away: Away,
 }
 
 fn world() -> World {
@@ -54,6 +56,7 @@ fn world_in(zone: TimeZone) -> World {
         things: BTreeMap::new(),
         seq: 0,
         marks: Marks::default(),
+        away: Away::default(),
         now: "2026-08-23T09:00:00Z"
             .parse::<Timestamp>()
             .unwrap()
@@ -319,6 +322,7 @@ impl World {
             &Sources {
                 claims: &claims,
                 saids: &Saids::of(&self.marks),
+                away: &self.away,
             },
             &self.now,
         )
@@ -442,6 +446,7 @@ fn a7_kept_claims_stop_being_live_as_fresh_ones_do() {
             &Sources {
                 claims: &kept,
                 saids: &Saids::of(&w.marks),
+                away: &Away::default(),
             },
             &w.now,
         )
@@ -715,6 +720,41 @@ fn n5_a_reminder_come_due_is_live_for_the_hour() {
     assert_eq!(hand.next_change, Some(w.at() + LIVE_WINDOW));
     w.pass(LIVE_WINDOW);
     assert_eq!(w.hand(), "a · waits · 3h\ncall the dentist · waits · 1h");
+}
+
+/// A reminder that came due while the user was away, the lid shut for a
+/// night, is live while they are away still and for the hour after they
+/// are back: it deals first and chimes then, not an hour after it came
+/// due. One due before they left is live for its hour only.
+#[test]
+fn n6_a_reminder_due_while_away_is_live_from_the_return() {
+    let mut w = world();
+    let a = w.agent("a");
+    w.asks(&a);
+    let n = note(&mut w, "call the dentist");
+    w.snooze(&n, hours(2));
+    let left = w.at() + mins(30);
+    w.pass(hours(10));
+    w.away = Away::default().and_now(Some(left));
+    let hand = w.deal();
+    assert!(hand.cards[0].live, "away still: {}", w.hand());
+    assert_eq!(w.hand(), "call the dentist · waits · 8h\na · waits · 10h");
+
+    let back = w.at();
+    w.away.was(left, back);
+    w.away = w.away.and_now(None);
+    assert!(w.deal().cards[0].live, "back: {}", w.hand());
+    assert_eq!(w.deal().next_change, Some(back + LIVE_WINDOW));
+    w.pass(LIVE_WINDOW);
+    assert_eq!(w.hand(), "a · waits · 11h\ncall the dentist · waits · 9h");
+
+    // Due an hour after they came back, it is live for its own hour.
+    let m = note(&mut w, "water the plants");
+    w.snooze(&m, mins(30));
+    w.pass(mins(30));
+    assert!(w.deal().cards[0].live);
+    w.pass(LIVE_WINDOW);
+    assert!(!w.deal().cards.iter().any(|card| card.live));
 }
 
 // Every history
@@ -1060,7 +1100,8 @@ proptest::proptest! {
                 .collect();
             saids.follow(Saids::moved(&w.marks, followed));
             followed = Some(w.marks.revision());
-            let sources = Sources { claims: &claims, saids: &saids };
+            let away = Away::default();
+            let sources = Sources { claims: &claims, saids: &saids, away: &away };
             let warm = ranker.rank(&sources, &w.now);
             let whole = Saids::of(&w.marks);
             let cold = Sources { saids: &whole, ..sources };
@@ -1091,7 +1132,8 @@ proptest::proptest! {
                 .map(|claim| kept.iter().find(|before| **before == claim).cloned().unwrap_or(claim))
                 .collect();
             let saids = Saids::of(&w.marks);
-            let sources = Sources { claims: &claims, saids: &saids };
+            let away = Away::default();
+            let sources = Sources { claims: &claims, saids: &saids, away: &away };
             let hand = ranker.rank(&sources, &w.now);
             let says = |card: &Card| (card.order(), card.label());
             proptest::prop_assert!(hand.cards.windows(2).all(|pair| pair[0].order() < pair[1].order()));

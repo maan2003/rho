@@ -2283,6 +2283,7 @@ mod tests {
             let sources = Sources {
                 claims,
                 saids: &marks,
+                away: &rho_dealer::Away::default(),
             };
             ranker.rank(&sources, &now)
         };
@@ -2600,6 +2601,7 @@ mod tests {
                 &Sources {
                     claims: &held,
                     saids: &marks,
+                    away: &rho_dealer::Away::default(),
                 },
                 &now,
             );

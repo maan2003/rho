@@ -18,7 +18,9 @@ pub const AGENT_BLOCKED_HEAD_START: f64 = 1.0;
 /// it then, so it presses as mail addressed to them does.
 pub const REMINDER_HEAD_START: f64 = 1.0;
 /// How long a card stays live: a thread the user wrote in this recently,
-/// or a reminder this soon after it came due. A live card deals ahead of
+/// or a reminder this soon after it came due, or after the user was back
+/// at the window when it came due while they were away
+/// ([`crate::Away`]). A live card deals ahead of
 /// every card that is not, newest first, and it chimes as it arrives, so
 /// `space-j` after a chime deals what chimed (`deal.Card`). Waiting from
 /// before, or from a night away, is never live: a backlog does not chime.

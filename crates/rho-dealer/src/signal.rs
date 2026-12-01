@@ -5,20 +5,23 @@
 //! and `space-j` then deals what chimed. Waiting that is not live never
 //! rings: a backlog grows quietly behind the deal. A card that leaves the
 //! hand and comes back with nothing new, as a skip runs out or a done is
-//! taken back, rings nothing.
+//! taken back, rings nothing. As a window opens, only what arrived while
+//! the user was away rings, such as a reminder that came due while no
+//! window ran.
 
 use std::collections::HashMap;
 
 use jiff::Timestamp;
 
-use crate::Address;
 use crate::rank::{Card, Hand};
+use crate::{Address, Away};
 
 /// The live arrivals heard, so each rings once.
 #[derive(Debug, Default)]
 pub struct Signals {
     /// The newest arrival heard in each card that was ever live; `None`
-    /// before the first hearing, which rings for nothing.
+    /// before the first hearing, which rings only for what arrived while
+    /// the user was away.
     heard: Option<HashMap<Address, Timestamp>>,
 }
 
@@ -27,10 +30,13 @@ impl Signals {
     /// deal order of the live cards that arrived since the last hearing
     /// and may signal. `signals` says which may at all, such as none on
     /// the desk, nor the card in view. A card that arrives while it may
-    /// not signal is still heard arriving, so it rings no later.
+    /// not signal is still heard arriving, so it rings no later. The first
+    /// hearing rings only for a card that arrived while the user was
+    /// `away`, as before the window opened.
     pub fn hear<'a>(
         &mut self,
         hand: &'a Hand,
+        away: &Away,
         signals: impl Fn(&Card) -> bool,
     ) -> Option<&'a Card> {
         // Live cards deal first: the rest of a hand of thousands is not
@@ -47,7 +53,8 @@ impl Signals {
                 continue;
             }
             heard.insert(card.address().clone(), card.latest());
-            if !first && rings.is_none() && signals(card) {
+            let missed = || away.back_at(card.latest()) != Some(card.latest());
+            if (!first || missed()) && rings.is_none() && signals(card) {
                 rings = Some(card);
             }
         }
@@ -99,7 +106,7 @@ mod tests {
     fn rings(signals: &mut Signals, cards: Vec<Card>) -> Option<String> {
         let hand = hand(cards);
         signals
-            .hear(&hand, everywhere)
+            .hear(&hand, &Away::default(), everywhere)
             .map(|card| card.title().to_owned())
     }
 
@@ -109,6 +116,28 @@ mod tests {
     fn the_first_hearing_rings_nothing() {
         let mut signals = Signals::default();
         assert_eq!(rings(&mut signals, vec![card("a", 1, true)]), None);
+    }
+
+    /// As the window opens, a live card that arrived while the user was
+    /// away, as no window ran, rings; one that arrived before they left
+    /// does not.
+    #[test]
+    fn the_first_hearing_rings_for_what_came_while_away() {
+        let mut away = Away::default();
+        away.was(at(10), at(20));
+        let before = hand(vec![card("before", 5, true)]);
+        assert!(
+            Signals::default()
+                .hear(&before, &away, everywhere)
+                .is_none()
+        );
+        let both = hand(vec![card("due", 15, true), card("before", 5, true)]);
+        assert_eq!(
+            Signals::default()
+                .hear(&both, &away, everywhere)
+                .map(Card::title),
+            Some("due"),
+        );
     }
 
     /// A live card rings as it arrives, once; a newer message in it is a
@@ -145,8 +174,8 @@ mod tests {
         let mut signals = Signals::default();
         rings(&mut signals, vec![]);
         let hand = hand(vec![card("a", 1, true)]);
-        assert!(signals.hear(&hand, |_| false).is_none());
-        assert!(signals.hear(&hand, everywhere).is_none());
+        assert!(signals.hear(&hand, &Away::default(), |_| false).is_none());
+        assert!(signals.hear(&hand, &Away::default(), everywhere).is_none());
     }
 
     /// Of two arrivals the one that deals first rings, so `space-j` after
@@ -157,12 +186,17 @@ mod tests {
         let mut signals = Signals::default();
         rings(&mut signals, vec![]);
         let hand = hand(vec![card("b", 3, true), card("a", 2, true)]);
-        assert_eq!(signals.hear(&hand, everywhere).map(Card::title), Some("b"),);
+        assert_eq!(
+            signals
+                .hear(&hand, &Away::default(), everywhere)
+                .map(Card::title),
+            Some("b"),
+        );
         let mut signals = Signals::default();
         rings(&mut signals, vec![]);
         assert_eq!(
             signals
-                .hear(&hand, |card| card.title() != "b")
+                .hear(&hand, &Away::default(), |card| card.title() != "b")
                 .map(Card::title),
             Some("a"),
         );

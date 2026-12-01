@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use jiff::Zoned;
 use rho_dealer::rank::{Hand, Ranker, SaidsMoved, Sources};
-use rho_dealer::{Claim, Saids, Snapshot};
+use rho_dealer::{Away, Claim, Saids, Snapshot};
 
 /// What one rank reads, as the window's thread gathered it.
 pub(crate) struct Ask {
@@ -21,6 +21,8 @@ pub(crate) struct Ask {
     pub(crate) claims: Arc<[Arc<Claim>]>,
     /// What the user said that moved since the last ask.
     pub(crate) saids: SaidsMoved,
+    /// When the user was away from the window.
+    pub(crate) away: Away,
     pub(crate) now: Zoned,
 }
 
@@ -54,6 +56,7 @@ impl Ranking {
                         &Sources {
                             claims: &ask.claims,
                             saids: &saids,
+                            away: &ask.away,
                         },
                         &ask.now,
                     );

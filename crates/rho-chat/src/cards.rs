@@ -871,6 +871,7 @@ mod tests {
                 &Sources {
                     claims: &claims,
                     saids: &rho_dealer::Saids::of(&self.marks),
+                    away: &rho_dealer::Away::default(),
                 },
                 &self.now,
             )
@@ -1472,6 +1473,7 @@ mod tests {
             &Sources {
                 claims: &claims,
                 saids: &rho_dealer::Saids::default(),
+                away: &rho_dealer::Away::default(),
             },
             &home.now,
         );
