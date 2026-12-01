@@ -191,6 +191,93 @@ async fn a_rewind_past_an_archive_takes_it_back() {
     assert!(!db.read().agent(a).unwrap().native.archived);
 }
 
+/// What the user ended of an agent's work stands in its head, on disk,
+/// until the agent works again: a cancel until its next request, a stop,
+/// which archives it, until its fresh notebook or next request.
+#[tokio::test]
+async fn what_the_user_ended_stands_until_the_agent_works_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let ws = WorksetId([1; 6]);
+    let a = agent(1);
+    let notice = |notice| at_six(Event::Notice { agent: a, notice });
+    {
+        let db = RhoDb::open(&path);
+        let mut write = db.write().await;
+        write.init_store_tables();
+        write.create_workset(ws, UnixMs(1), WorksetKind::Isolated, "setup()".into());
+        write
+            .append(
+                ws,
+                &at_six(Event::AgentCreated {
+                    agent: a,
+                    spec: spec("a"),
+                }),
+            )
+            .unwrap();
+        assert_eq!(write.agent_head(a).unwrap().ended_by_user, None);
+        write.append(ws, &notice(Notice::Cancelled)).unwrap();
+        let head = write.agent_head(a).unwrap();
+        assert_eq!(head.ended_by_user, Some(EndedByUser::Cancelled));
+        assert!(!head.native.archived, "a cancel archives nothing");
+        write.append(ws, &input(a, Some(3))).unwrap();
+        assert_eq!(write.agent_head(a).unwrap().ended_by_user, None);
+        write.append(ws, &notice(Notice::StoppedByUser)).unwrap();
+        write.commit();
+    }
+    // As a restarted host reads it.
+    let db = RhoDb::open(&path);
+    let head = db.read().agent(a).unwrap();
+    assert_eq!(head.ended_by_user, Some(EndedByUser::Stopped));
+    assert!(head.native.archived);
+    let mut write = db.write().await;
+    write.append(ws, &notice(Notice::FreshNotebook)).unwrap();
+    let head = write.agent_head(a).unwrap();
+    assert_eq!(head.ended_by_user, None);
+    assert!(!head.native.archived);
+}
+
+/// A thread's readers are its members whose agent is still on the host:
+/// none once they left, or their workset is gone.
+#[tokio::test]
+async fn a_threads_readers_are_its_members_still_on_the_host() {
+    let (_dir, db) = db().await;
+    let (ws, other) = (WorksetId([1; 6]), WorksetId([2; 6]));
+    let (a, b) = (agent(1), agent(2));
+    let mut write = db.write().await;
+    write.init_mail_tables();
+    for (ws, agent) in [(ws, a), (other, b)] {
+        write.create_workset(ws, UnixMs(1), WorksetKind::Isolated, "setup()".into());
+        write
+            .append(
+                ws,
+                &at_six(Event::AgentCreated {
+                    agent,
+                    spec: spec("x"),
+                }),
+            )
+            .unwrap();
+    }
+    let said = |text: &str| NewMessage {
+        from: Address::User,
+        voice: Voice::Message,
+        content: vec![ContentPart::Text { text: text.into() }],
+    };
+    let thread = write.post(UnixMs(2), None, said("fix it"), None).unwrap();
+    let reply = write
+        .post(UnixMs(3), Some(thread), said("and this"), None)
+        .unwrap();
+    assert_eq!(write.readers_under(reply), Vec::<AgentId>::new());
+    write.join(UnixMs(4), thread, a).unwrap();
+    write.join(UnixMs(4), thread, b).unwrap();
+    // A tangent's readers are its thread's.
+    assert_eq!(write.readers_under(reply), [a, b]);
+    write.leave(UnixMs(5), thread, a).unwrap();
+    assert_eq!(write.readers_under(thread), [b]);
+    assert!(write.delete_workset(other));
+    assert_eq!(write.readers_under(thread), Vec::<AgentId>::new());
+}
+
 #[tokio::test]
 async fn a_row_for_an_agent_of_another_workset_is_refused() {
     let (_dir, db) = db().await;

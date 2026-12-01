@@ -210,6 +210,9 @@ pub enum ThreadWork {
     Working,
     /// The user stopped the thread's agent, and none works in it now.
     StoppedByYou,
+    /// The user cancelled the request the thread's agent had in flight,
+    /// and none works in it now.
+    CancelledByYou,
     /// The thread's agent cannot get an answer from its model: it has
     /// retried for [`crate::STUCK_AFTER`] or longer, or its provider
     /// refused it. Calm while it retries; the user hears of it, once for
@@ -238,6 +241,7 @@ impl ThreadWork {
         match self {
             Self::Working => "working",
             Self::StoppedByYou => "stopped by you",
+            Self::CancelledByYou => "cancelled",
             Self::Stuck { .. } => "stuck",
             Self::AllowanceEmpty { .. } => "allowance empty",
         }

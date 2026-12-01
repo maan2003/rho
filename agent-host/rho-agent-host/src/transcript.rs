@@ -140,7 +140,10 @@ pub fn strip(record: &Record<'_>) -> Option<LogEvent> {
             },
             Notice::Cancelled => LogEvent::Cancelled { agent: *agent, at },
             // The runtime state says these.
-            Notice::Archived | Notice::FreshNotebook | Notice::Recovered(_) => return None,
+            Notice::Archived
+            | Notice::StoppedByUser
+            | Notice::FreshNotebook
+            | Notice::Recovered(_) => return None,
         },
         Event::Step {
             agent,

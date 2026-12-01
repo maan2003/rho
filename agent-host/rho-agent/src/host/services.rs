@@ -314,8 +314,17 @@ impl Services {
             }
         }
         write.commit();
+        // A delivery changes what the thread says, and so does a cancel
+        // (`AgentHead::ended_by_user`).
         if records.iter().any(|record| {
             matches!(&record.event, Event::Request { inputs, .. } if inputs.iter().any(|input| input.message.is_some()))
+                || matches!(
+                    &record.event,
+                    Event::Notice {
+                        notice: crate::entry::Notice::Cancelled,
+                        ..
+                    }
+                )
         }) && let Some(pool) = self.pool.upgrade() {
             pool.thread_work_changed();
         }

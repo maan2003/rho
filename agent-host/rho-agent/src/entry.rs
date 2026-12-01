@@ -53,6 +53,10 @@ pub enum Notice {
     /// runtimes logged it to settle the streak's stop mail; a stuck agent
     /// posts none now, and nothing logs or reads it.
     Recovered(rho_agent_types::UnixMs),
+    /// The user stopped the agent (`stop agent`): it is archived like one
+    /// that ended itself, and its thread says `stopped by you` until it
+    /// works again.
+    StoppedByUser,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

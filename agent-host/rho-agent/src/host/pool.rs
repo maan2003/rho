@@ -30,7 +30,7 @@ use crate::ipc::workset::{ChatKind, PyReply, PyRequest};
 use crate::log::{AGENT_USAGE_BUCKET_MS, AgentUsageBucket};
 use crate::record::{AgentSpec, Event, Record, Runtime};
 use crate::store::{
-    GccpWrite as _, MailRead as _, MailWrite as _, StoreRead as _, StoreWrite as _,
+    GccpWrite as _, LabelRead as _, MailRead as _, MailWrite as _, StoreRead as _, StoreWrite as _,
 };
 use crate::{AgentStatus, InferenceState, RuntimeState};
 
@@ -41,6 +41,9 @@ pub const MAX_LOADED: usize = 100;
 /// How long a `_rho.inbox` call waits for a message before it answers with
 /// none. A handoff answers it at once instead.
 const INBOX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Why the host refuses a reply in a thread whose agents are gone: the
+/// user's window says it on the echo line.
+pub const NO_AGENT: &str = "no agent in this thread";
 
 #[derive(Default)]
 struct ExecutionSlot {
@@ -161,6 +164,37 @@ fn stamp(
         held.since = since;
     }
     held.since
+}
+
+/// The agents `agent` spawned, and those they spawned, nearest first: each
+/// names its spawner in its `parent` prop (a child, an advisor) or its
+/// `started_by` (an engineer it started in a thread of its own). One that
+/// archived itself is done, and is left out.
+fn spawned_by(heads: &[(AgentId, crate::store::AgentHead)], agent: AgentId) -> Vec<AgentId> {
+    let spawner = |head: &crate::store::AgentHead| {
+        let props = &head.spec.props;
+        props
+            .get("parent")
+            .or_else(|| props.get("started_by"))
+            .and_then(|handle| rho_agent_types::parse_full_handle(handle))
+    };
+    let mut found: Vec<AgentId> = Vec::new();
+    let mut seen = std::collections::HashSet::from([agent]);
+    let mut next = 0;
+    let mut spawners = vec![agent];
+    while next < spawners.len() {
+        let of = spawners[next];
+        next += 1;
+        for (id, head) in heads {
+            if spawner(head) == Some(of) && seen.insert(*id) {
+                spawners.push(*id);
+                if !head.native.archived {
+                    found.push(*id);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What code the GUI ran printed, its traceback if it raised, and the
@@ -750,10 +784,10 @@ impl AgentPool {
             let previous = held.get(&agent_id).copied();
             stamp(&mut held, agent_id, &status.runtime, UnixMs::now());
             let now = held[&agent_id];
-            (previous != Some(now)).then_some((previous, now))
+            (previous != Some(now)).then_some(now)
         };
-        if let Some((previous, doing)) = changed {
-            self.activity_changed(agent_id, previous, doing);
+        if let Some(doing) = changed {
+            self.thread_work_changed();
             self.observe_stop(agent_id, doing, &status.runtime);
         }
         let shown = self.shown(agent_id, &status);
@@ -926,7 +960,9 @@ impl AgentPool {
     /// A message from the user under `parent`, in its thread or as a
     /// tangent. The labels its words name go on the thread first, so a
     /// swarm among them reads it. A resend under the same `client_id` is
-    /// the same message.
+    /// the same message. A thread no agent would read, as its agents left
+    /// or their workset is gone, and whose start runs no more, takes none:
+    /// the user hears so rather than answer no one, and their card stays.
     pub async fn post_user(
         self: &Arc<Self>,
         client_id: u64,
@@ -940,11 +976,24 @@ impl AgentPool {
         } else {
             Some(self.starts.lock().await)
         };
+        let (resent, starting) = {
+            let read = self.db.read();
+            let thread = read.root_of(parent).unwrap_or(parent);
+            (
+                read.posted_by_client(client_id).is_some(),
+                read.start_directives(thread).is_some() && !read.start_done(thread),
+            )
+        };
         let mut write = self.db.write().await;
         let at = UnixMs::now();
         if !labels.is_empty() {
             starts::add_labels(&mut write, at, parent, &labels)?;
         }
+        // Dropped uncommitted, the write takes the labels back too.
+        anyhow::ensure!(
+            resent || starting || !write.readers_under(parent).is_empty(),
+            NO_AGENT
+        );
         let id = write.post_user_reply(
             at,
             Some(parent),
@@ -954,7 +1003,6 @@ impl AgentPool {
         )?;
         write.commit();
         self.wake_receivers(id, None);
-        self.consider_naming(id);
         Ok(id)
     }
 
@@ -1024,8 +1072,25 @@ impl AgentPool {
         }
     }
 
-    /// End this agent's work without stopping its workset or posting mail.
+    /// End the work of this agent and of every agent it spawned, theirs
+    /// too, without stopping a workset or posting mail. Its thread says
+    /// `stopped by you`, across restarts, until it works again. A spawned
+    /// agent already archived stays as it is.
     pub async fn stop_agent(self: &Arc<Self>, agent: AgentId) -> anyhow::Result<()> {
+        let spawned = {
+            let read = self.db.read();
+            anyhow::ensure!(read.agent(agent).is_some(), "no agent {}", agent.encoded());
+            spawned_by(&read.agents(), agent)
+        };
+        self.stop_one(agent).await?;
+        for agent in spawned {
+            self.stop_one(agent).await?;
+        }
+        self.thread_work_changed();
+        Ok(())
+    }
+
+    async fn stop_one(self: &Arc<Self>, agent: AgentId) -> anyhow::Result<()> {
         let lock = self
             .load_locks
             .lock()
@@ -1047,7 +1112,7 @@ impl AgentPool {
                 at,
                 event: Event::Notice {
                     agent,
-                    notice: crate::entry::Notice::Archived,
+                    notice: crate::entry::Notice::StoppedByUser,
                 },
             },
         )?;
@@ -1060,7 +1125,6 @@ impl AgentPool {
             ..AgentStatus::default()
         });
         self.status_changed(agent, &status);
-        self.user_stopped(agent);
         Ok(())
     }
 
@@ -1121,6 +1185,8 @@ impl AgentPool {
     }
 
     /// Cut off an agent's turn, if it is loaded; one that is not has none.
+    /// Once it logs the cancel, its thread says `cancelled` until it works
+    /// again.
     pub async fn cancel(&self, agent: AgentId) -> anyhow::Result<bool> {
         let Some(client) = self.get(agent).await else {
             return Ok(false);
@@ -1228,7 +1294,7 @@ impl AgentPool {
             .lock()
             .expect("poison")
             .retain(|agent, _| !agents.contains(agent));
-        self.agents_left_mail(&agents);
+        self.thread_work_changed();
         self.recent
             .lock()
             .expect("poison")
@@ -1776,5 +1842,213 @@ mod tests {
             UnixMs(70),
             "the same failure, heard again"
         );
+    }
+
+    async fn open_pool(dir: &std::path::Path, db: RhoDb) -> Arc<AgentPool> {
+        let worksets = Worksets::open(
+            dir.join("state"),
+            rho_fs_view::UserEnvironment::new(Vec::new()),
+            Default::default(),
+            rho_fs_view::StoreService::None,
+        )
+        .await
+        .unwrap();
+        AgentPool::new(
+            db,
+            crate::inference::testing::accounts(),
+            worksets,
+            rho_claude::accounts::ClaudePaths::at(
+                camino::Utf8PathBuf::from_path_buf(dir.join("claude")).unwrap(),
+            ),
+            None,
+        )
+        .await
+    }
+
+    fn spec(props: &[(&str, String)]) -> AgentSpec {
+        AgentSpec {
+            runtime: Runtime::Native {
+                model: crate::inference::config::InferenceModel::Sol,
+                profile: crate::inference::config::InferenceProfile::default(),
+                cache_key: crate::inference::PromptCacheKey::generate(),
+            },
+            props: props
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        }
+    }
+
+    fn create(write: &mut rho_db::WriteTxn, workset: WorksetId, agent: AgentId, spec: AgentSpec) {
+        write
+            .append(
+                workset,
+                &Record {
+                    at: UnixMs(2),
+                    event: Event::AgentCreated { agent, spec },
+                },
+            )
+            .unwrap();
+    }
+
+    fn user_words(text: &str) -> crate::store::NewMessage {
+        crate::store::NewMessage {
+            from: rho_agent_types::Address::User,
+            voice: rho_agent_types::Voice::Message,
+            content: vec![ContentPart::Text { text: text.into() }],
+        }
+    }
+
+    /// `stop agent` stops the agents its agent spawned and theirs, as a
+    /// child, an advisor or an engineer it started, but not one that
+    /// archived itself, nor another's; the thread says `stopped by you` to
+    /// a host that restarts, until the agent works again.
+    #[tokio::test]
+    async fn stopping_an_agent_stops_what_it_spawned_and_a_restart_still_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RhoDb::open(dir.path().join("db"));
+        let pool = open_pool(dir.path(), db.clone()).await;
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(7)).unwrap();
+        let (lead, child, grandchild, started, done, other) =
+            (agent(1), agent(2), agent(3), agent(4), agent(5), agent(6));
+        let (home, elsewhere) = (WorksetId([1; 6]), WorksetId([2; 6]));
+        let mut write = db.write().await;
+        let thread = write
+            .post(UnixMs(1), None, user_words("fix it"), None)
+            .unwrap();
+        let origin = format!("chat:{}", thread.0.0);
+        write.create_workset(home, UnixMs(1), WorksetKind::Isolated, String::new());
+        write.create_workset(elsewhere, UnixMs(1), WorksetKind::Isolated, String::new());
+        create(&mut write, home, lead, spec(&[("origin", origin.clone())]));
+        create(
+            &mut write,
+            home,
+            child,
+            spec(&[("parent", format!("eng-{}", lead.encoded()))]),
+        );
+        create(
+            &mut write,
+            home,
+            grandchild,
+            spec(&[("parent", child.encoded())]),
+        );
+        create(
+            &mut write,
+            elsewhere,
+            started,
+            spec(&[("started_by", lead.encoded())]),
+        );
+        create(&mut write, home, done, spec(&[("parent", lead.encoded())]));
+        write
+            .append(
+                home,
+                &Record {
+                    at: UnixMs(3),
+                    event: Event::Notice {
+                        agent: done,
+                        notice: crate::entry::Notice::Archived,
+                    },
+                },
+            )
+            .unwrap();
+        create(&mut write, home, other, spec(&[("origin", origin)]));
+        write.commit();
+
+        let spawned = spawned_by(&db.read().agents(), lead);
+        assert_eq!(spawned.len(), 3, "{spawned:?}");
+        assert!(spawned[..2].contains(&child) && spawned[..2].contains(&started));
+        assert_eq!(spawned[2], grandchild, "nearest first");
+        pool.stop_agent(lead).await.unwrap();
+        let ended = |agent| db.read().agent(agent).unwrap().ended_by_user;
+        for stopped in [lead, child, grandchild, started] {
+            assert_eq!(ended(stopped), Some(crate::store::EndedByUser::Stopped));
+            assert!(db.read().agent(stopped).unwrap().native.archived);
+        }
+        assert_eq!(ended(done), None, "it had ended itself");
+        assert_eq!(ended(other), None);
+        assert_eq!(
+            pool.thread_work().await,
+            [(thread, rho_agent_types::ThreadWork::StoppedByYou)]
+        );
+
+        // A host that restarts reads it from the agents' logs.
+        drop(pool);
+        let restarted = open_pool(dir.path(), db.clone()).await;
+        assert_eq!(
+            restarted.thread_work().await,
+            [(thread, rho_agent_types::ThreadWork::StoppedByYou)]
+        );
+    }
+
+    /// A reply reaches the thread's agents; with none left, as they left or
+    /// their workset is gone, the host refuses it, labels and all, unless a
+    /// start still runs there to read it. A resend of one it took is the
+    /// same message.
+    #[tokio::test]
+    async fn a_reply_to_a_thread_no_agent_reads_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RhoDb::open(dir.path().join("db"));
+        let pool = open_pool(dir.path(), db.clone()).await;
+        let agent = AgentId::from_counter(1, &AgentIdDomain(7)).unwrap();
+        let workset = WorksetId([1; 6]);
+        let tag = rho_agent_types::LabelName::parse("later").unwrap();
+        let words = || {
+            vec![ContentPart::Text {
+                text: "and?".into(),
+            }]
+        };
+        let mut write = db.write().await;
+        let thread = write
+            .post(UnixMs(1), None, user_words("fix it"), None)
+            .unwrap();
+        write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, String::new());
+        create(&mut write, workset, agent, spec(&[]));
+        write.commit();
+
+        let error = pool
+            .post_user(1, thread, None, vec![tag.clone()], words())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), NO_AGENT);
+        assert!(
+            db.read().thread_labels(thread).is_empty(),
+            "nothing is kept"
+        );
+
+        let mut write = db.write().await;
+        write.join(UnixMs(2), thread, agent).unwrap();
+        write.commit();
+        let taken = pool
+            .post_user(2, thread, None, Vec::new(), words())
+            .await
+            .unwrap();
+
+        let mut write = db.write().await;
+        assert!(write.delete_workset(workset));
+        write.commit();
+        assert_eq!(
+            pool.post_user(3, thread, None, Vec::new(), words())
+                .await
+                .unwrap_err()
+                .to_string(),
+            NO_AGENT
+        );
+        assert_eq!(
+            pool.post_user(2, thread, None, Vec::new(), words())
+                .await
+                .unwrap(),
+            taken,
+            "a resend is the message it took"
+        );
+
+        // A start that runs still takes replies for the agent it starts.
+        use crate::store::LabelWrite as _;
+        let mut write = db.write().await;
+        let starting = write.post(UnixMs(4), None, user_words("go"), None).unwrap();
+        write.record_start(starting, &Default::default());
+        write.commit();
+        pool.post_user(4, starting, None, Vec::new(), words())
+            .await
+            .unwrap();
     }
 }

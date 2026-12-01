@@ -15,14 +15,13 @@ use tokio::sync::watch;
 use super::AgentPool;
 use crate::ipc::protocol::Control;
 use crate::record::{Event, Record};
-use crate::store::{MailRead as _, MailWrite as _, NewMessage, StoreRead as _, StoreWrite as _};
+use crate::store::{
+    EndedByUser, MailRead as _, MailWrite as _, NewMessage, StoreRead as _, StoreWrite as _,
+};
 use crate::{InferenceState, RuntimeState};
 
 #[derive(Default)]
 pub(super) struct Mail {
-    /// Threads whose agent the user stopped, by that agent, until an agent
-    /// works there again.
-    stopped: Mutex<BTreeMap<MessageId, AgentId>>,
     work_changed: watch::Sender<()>,
     /// Each retrying agent's alarm at the instant it turns stuck, when no
     /// status comes to say so.
@@ -51,15 +50,6 @@ impl Mail {
         }
         *sent = nth + 1;
         true
-    }
-
-    fn forget_stopped_agent(&self, agent: AgentId) {
-        let mut stopped = self.stopped.lock().expect("poison");
-        let before = stopped.len();
-        stopped.retain(|_, owner| *owner != agent);
-        if stopped.len() != before {
-            self.work_changed.send_replace(());
-        }
     }
 }
 
@@ -143,42 +133,20 @@ impl AgentPool {
                 })
                 .collect()
         };
-        let stopped = self.mail.stopped.lock().expect("poison").clone();
         let read = self.db.read();
+        let ended = read
+            .agents()
+            .into_iter()
+            .filter_map(|(agent, head)| Some((agent, head.ended_by_user?)))
+            .collect();
         work_of_threads(
             at,
             &doing,
             &outside,
-            &stopped,
+            &ended,
             |agent| thread_for(&read, agent),
             |agent| read.agent(agent).map(|head| head.spec.runtime.provider()),
         )
-    }
-
-    pub(super) fn user_stopped(&self, agent: AgentId) {
-        if let Some(thread) = thread_for(&self.db.read(), agent) {
-            self.mail
-                .stopped
-                .lock()
-                .expect("poison")
-                .insert(thread, agent);
-            self.mail.work_changed.send_replace(());
-        }
-    }
-
-    pub(super) fn activity_changed(&self, agent: AgentId, _before: Option<Doing>, now: Doing) {
-        if is_working(now, UnixMs::now())
-            && let Some(thread) = thread_for(&self.db.read(), agent)
-        {
-            self.mail.stopped.lock().expect("poison").remove(&thread);
-        }
-        self.thread_work_changed();
-    }
-
-    pub(super) fn agents_left_mail(&self, agents: &[AgentId]) {
-        for &agent in agents {
-            self.mail.forget_stopped_agent(agent);
-        }
     }
 
     pub(crate) fn thread_work_changed(&self) {
@@ -446,34 +414,50 @@ fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop,
 
 /// What each thread's agents do, from what each agent does (`doing`), what
 /// failed each from outside its work (`outside`), whose model each runs on
-/// (`provider_of`), and the threads whose agent the user stopped. A retry
+/// (`provider_of`), and what the user ended of each (`ended`). A retry
 /// streak is stuck from [`rho_agent_types::STUCK_AFTER`] and an outage
 /// from [`rho_agent_types::OUTAGE_AFTER`]. Of two agents in one thread,
 /// the one at work says it, then one that waits on an allowance, then one
-/// that is stuck.
+/// that is stuck, then one the user stopped, then one whose request the
+/// user cancelled.
 fn work_of_threads<'a>(
     now: UnixMs,
     doing: &HashMap<AgentId, Doing>,
     outside: &HashMap<AgentId, Outside>,
-    stopped: &BTreeMap<MessageId, AgentId>,
+    ended: &BTreeMap<AgentId, EndedByUser>,
     thread_of: impl Fn(AgentId) -> Option<MessageId>,
     provider_of: impl Fn(AgentId) -> Option<&'a str>,
 ) -> Vec<(MessageId, ThreadWork)> {
     fn rank(work: &ThreadWork) -> (u8, Option<std::cmp::Reverse<(UnixMs, &str)>>) {
         match work {
-            ThreadWork::StoppedByYou => (0, None),
-            ThreadWork::Stuck { since, .. } => (1, Some(std::cmp::Reverse((*since, "")))),
+            ThreadWork::CancelledByYou => (0, None),
+            ThreadWork::StoppedByYou => (1, None),
+            ThreadWork::Stuck { since, .. } => (2, Some(std::cmp::Reverse((*since, "")))),
             // The one that has waited longest, so the thread says one.
             ThreadWork::AllowanceEmpty { account, since } => {
-                (2, Some(std::cmp::Reverse((*since, account.as_str()))))
+                (3, Some(std::cmp::Reverse((*since, account.as_str()))))
             }
-            ThreadWork::Working => (3, None),
+            ThreadWork::Working => (4, None),
         }
     }
-    let mut work: BTreeMap<MessageId, ThreadWork> = stopped
-        .keys()
-        .map(|thread| (*thread, ThreadWork::StoppedByYou))
-        .collect();
+    let mut work: BTreeMap<MessageId, ThreadWork> = BTreeMap::new();
+    let mut say = |thread: MessageId, said: ThreadWork| match work.get(&thread) {
+        Some(held) if rank(held) >= rank(&said) => {}
+        _ => {
+            work.insert(thread, said);
+        }
+    };
+    for (&agent, &ended) in ended {
+        if let Some(thread) = thread_of(agent) {
+            say(
+                thread,
+                match ended {
+                    EndedByUser::Stopped => ThreadWork::StoppedByYou,
+                    EndedByUser::Cancelled => ThreadWork::CancelledByYou,
+                },
+            );
+        }
+    }
     for (&agent, &doing) in doing {
         let stuck = |trouble| ThreadWork::Stuck {
             provider: provider_of(agent).unwrap_or("model").to_owned(),
@@ -501,12 +485,7 @@ fn work_of_threads<'a>(
         let Some(thread) = thread_of(agent) else {
             continue;
         };
-        match work.get(&thread) {
-            Some(held) if rank(held) >= rank(&said) => {}
-            _ => {
-                work.insert(thread, said);
-            }
-        }
+        say(thread, said);
     }
     work.into_iter().collect()
 }
@@ -1132,7 +1111,9 @@ mod tests {
     /// account an empty allowance failed it on, and nothing for a failure
     /// of the work's own, which its stop mail says. One agent at work in a
     /// thread outweighs another that waits; a thread the user stopped says
-    /// what an agent there does since.
+    /// what an agent there does since, else that the user stopped it, or
+    /// cancelled its request, though the agent is not loaded, as after a
+    /// restart.
     #[test]
     fn each_thread_says_what_its_agents_do() {
         use rho_agent_types::{AgentIdDomain, ChatSeq, OUTAGE_AFTER};
@@ -1146,11 +1127,16 @@ mod tests {
             since: UnixMs(since),
         };
         let now = UnixMs(base + 1_000) + rho_agent_types::STUCK_AFTER;
-        // Agent n works in thread n, but 5 and 6 share thread 5.
+        // Agent n works in thread n, but 5 and 6 share thread 5, and 13
+        // and 14 thread 13.
         let thread_of = |agent_id: AgentId| {
-            (1..=10)
-                .find(|n| agent(*n) == agent_id)
-                .map(|n| thread(if n == 6 { 5 } else { n }))
+            (1..=14).find(|n| agent(*n) == agent_id).map(|n| {
+                thread(match n {
+                    6 => 5,
+                    14 => 13,
+                    n => n,
+                })
+            })
         };
         let provider_of = |agent_id: AgentId| match agent_id == agent(9) {
             true => Some("gemini"),
@@ -1177,14 +1163,21 @@ mod tests {
             (agent(9), Outside::Model(ModelTrouble::Key)),
         ]
         .into();
-        let stopped: BTreeMap<MessageId, AgentId> = [(thread(7), agent(7))].into();
+        let ended: BTreeMap<AgentId, EndedByUser> = [
+            (agent(7), EndedByUser::Stopped),
+            (agent(11), EndedByUser::Stopped),
+            (agent(12), EndedByUser::Cancelled),
+            (agent(13), EndedByUser::Cancelled),
+            (agent(14), EndedByUser::Stopped),
+        ]
+        .into();
         let stuck = |provider: &str, trouble, since| ThreadWork::Stuck {
             provider: provider.into(),
             trouble,
             since: UnixMs(since),
         };
         assert_eq!(
-            work_of_threads(now, &doing, &outside, &stopped, thread_of, provider_of),
+            work_of_threads(now, &doing, &outside, &ended, thread_of, provider_of),
             [
                 (
                     thread(1),
@@ -1212,6 +1205,9 @@ mod tests {
                     thread(10),
                     stuck("gpt", ModelTrouble::Unreachable, long_ago + 1)
                 ),
+                (thread(11), ThreadWork::StoppedByYou),
+                (thread(12), ThreadWork::CancelledByYou),
+                (thread(13), ThreadWork::StoppedByYou),
             ]
         );
     }

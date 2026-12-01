@@ -58,6 +58,18 @@ pub struct AgentHead {
     pub native: NativeCursor,
     #[senax(default)]
     pub startup_failure: Option<StartupFailure>,
+    /// What the user ended of its work, until it works again: its thread
+    /// says so.
+    #[senax(default)]
+    pub ended_by_user: Option<EndedByUser>,
+}
+
+/// What the user ended of an agent's work: all of it (`stop agent`), or
+/// the request it had in flight (`cancel agent request`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum EndedByUser {
+    Stopped,
+    Cancelled,
 }
 
 /// The native replay position and recovery facts, derived from the agent's
@@ -98,7 +110,7 @@ impl NativeCursor {
             }
             Event::CompactionTrigger { manual, .. } => self.compaction.observe_trigger(*manual),
             Event::Notice {
-                notice: Notice::Archived,
+                notice: Notice::Archived | Notice::StoppedByUser,
                 ..
             } => self.archived = true,
             Event::Notice {
@@ -127,8 +139,21 @@ impl AgentHead {
             } if failure.runtime == self.spec.runtime => {
                 self.startup_failure = Some(failure.clone())
             }
+            Event::Notice {
+                notice: Notice::StoppedByUser,
+                ..
+            } => self.ended_by_user = Some(EndedByUser::Stopped),
+            Event::Notice {
+                notice: Notice::Cancelled,
+                ..
+            } => self.ended_by_user = Some(EndedByUser::Cancelled),
+            Event::Notice {
+                notice: Notice::FreshNotebook,
+                ..
+            } => self.ended_by_user = None,
             Event::Request { inputs, .. } => {
                 self.startup_failure = None;
+                self.ended_by_user = None;
                 let newest = inputs.iter().filter_map(|input| input.message).max();
                 if let Some(newest) = newest {
                     self.delivered = self.delivered.max(newest.0);
@@ -397,6 +422,7 @@ impl StoreWrite for WriteTxn {
                     delivered: ChatSeq::ZERO,
                     claude_rewind: None,
                     startup_failure: None,
+                    ended_by_user: None,
                     native: NativeCursor {
                         from: pos,
                         ..NativeCursor::default()

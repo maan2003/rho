@@ -570,6 +570,9 @@ pub trait MailWrite {
     /// when the thread's own record already says so, or when nothing up the
     /// chain made it a member.
     fn leave(&mut self, at: UnixMs, thread: MessageId, agent: AgentId) -> anyhow::Result<()>;
+    /// The agents that would read a message under `parent`: its members
+    /// whose agent is still on the host.
+    fn readers_under(&mut self, parent: MessageId) -> Vec<AgentId>;
     /// Names a thread; empty takes the name back. A name it has logs
     /// nothing.
     fn name(&mut self, at: UnixMs, thread: MessageId, name: String) -> anyhow::Result<()>;
@@ -1293,6 +1296,14 @@ impl MailWrite for WriteTxn {
         let seq = append(self, at, event.clone());
         self.index_mail_event(seq, &event);
         Ok(())
+    }
+
+    fn readers_under(&mut self, parent: MessageId) -> Vec<AgentId> {
+        use super::StoreWrite as _;
+        members_under_write(self, Some(parent))
+            .into_iter()
+            .filter(|agent| self.agent_head(*agent).is_some())
+            .collect()
     }
 
     fn name(&mut self, at: UnixMs, thread: MessageId, name: String) -> anyhow::Result<()> {
