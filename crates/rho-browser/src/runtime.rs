@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use rho_browser_wayland::{BrowserCompositor, BrowserRenderConfig, BrowserSession};
 use rho_dealer::Addressed as _;
 use serde_json::json;
@@ -52,7 +52,7 @@ impl BrowserRuntime {
             .write(true)
             .open(state_dir.join("chromium.lock"))?;
         if unsafe { libc::flock(runtime_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!("the Rho browser runtime is already in use by another rho-gui process");
+            return Err(BrowserInUse.into());
         }
 
         let executable = std::env::current_exe().context("resolve rho-gui executable")?;
@@ -156,10 +156,8 @@ impl BrowserRuntime {
                         self.browser.display()
                     ))
                     .into(),
-                    _ => anyhow!(
-                        "the browser quit as it started ({status}): {}",
-                        self.browser.display()
-                    ),
+                    _ => anyhow!("{}", self.browser.display())
+                        .context(format!("the browser quit as it started ({status})")),
                 });
             }
             thread::sleep(Duration::from_millis(50));
@@ -204,6 +202,18 @@ impl BrowserRuntime {
         });
     }
 }
+
+/// Another rho-gui on this device runs the browser: its profile takes one.
+#[derive(Debug)]
+pub struct BrowserInUse;
+
+impl std::fmt::Display for BrowserInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the browser is in use by another rho-gui")
+    }
+}
+
+impl std::error::Error for BrowserInUse {}
 
 /// Could not start the display side of an embedded page.
 #[derive(Debug)]

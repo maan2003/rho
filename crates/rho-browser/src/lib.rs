@@ -27,7 +27,7 @@ pub use rho_browser_wayland::{
     BrowserTiming, BrowserTimingKind, ExtensionFrameStats, record_browser_timing,
     snapshot_browser_timings, snapshot_extension_frame_stats,
 };
-pub use runtime::{CannotDraw, NoBrowser};
+pub use runtime::{BrowserInUse, CannotDraw, NoBrowser};
 pub use store::{PageId, PageRecord};
 use url::Url;
 
@@ -68,13 +68,18 @@ pub fn live_pages() -> Vec<(PageId, PageMetadata)> {
     native_host::page_metadata_entries()
 }
 
-pub fn page_open_echo(error: &anyhow::Error) -> &'static str {
+/// Why a page did not open, for the echo line: in the user's words for
+/// what they can act on, else what went wrong, without the causes under
+/// it, which the log keeps.
+pub fn page_open_echo(error: &anyhow::Error) -> String {
     if error.is::<CannotDraw>() {
-        "this display cannot draw a page"
+        "this display cannot draw a page".to_owned()
     } else if error.is::<NoBrowser>() {
-        "page: no browser found"
+        "page: no browser found".to_owned()
+    } else if error.is::<BrowserInUse>() {
+        format!("page: {BrowserInUse}")
     } else {
-        "page did not open"
+        format!("page did not open: {error}")
     }
 }
 
@@ -110,44 +115,90 @@ pub fn bookmark_page(pages: &[(PageId, PageMetadata)], bookmark: BookmarkId) -> 
 pub enum Typed {
     /// The open page called exactly that.
     Page(PageId),
-    /// A fresh tab at that address, whatever tab is already there.
+    /// A fresh tab at that address, whatever tab is already there: the
+    /// address typed, or a web search for the words.
     Fresh(Url),
-    /// Neither: the words are no web address.
+    /// An address with a scheme the web does not speak.
     Nothing,
 }
 
 /// What `open page` opens for `typed` among `pages` (most recent first):
-/// the open page the site titled so, else a fresh tab at the address
-/// typed. An untitled page goes by its host, which is an address, so it is
-/// never reached by name: an address always opens a fresh tab
-/// (`browser.a bookmark reuses the tab it opened`).
+/// a fresh tab at the address typed, whatever tab the site titled so (a
+/// link is an address, and never lands on a tab whose title spells it);
+/// else the open page the site titled so; else a fresh tab searching the
+/// web for the words. An address always opens a fresh tab (`browser.a
+/// bookmark reuses the tab it opened`).
 pub fn typed_page(typed: &str, pages: &[(PageId, PageMetadata)]) -> Typed {
-    if let Some((page, _)) = pages
+    if let Some(url) = typed_url(typed) {
+        return Typed::Fresh(url);
+    }
+    if typed.contains("://") {
+        return Typed::Nothing;
+    }
+    match pages
         .iter()
         .find(|(_, metadata)| page_title(metadata).as_deref() == Some(typed))
     {
-        return Typed::Page(*page);
+        Some((page, _)) => Typed::Page(*page),
+        None => Typed::Fresh(search_url(typed)),
     }
-    typed_url(typed).map_or(Typed::Nothing, Typed::Fresh)
 }
 
-/// What the user typed at `page:` as a web address. With no scheme named,
-/// `https://`, except for a host that is this machine or has no dot in its
-/// name (`127.0.0.1:8080`, `localhost:3000`, `intranet/wiki`): those are
-/// local servers, which rarely speak TLS, so `http://`. Only the web's own
-/// schemes open.
+/// A Google web search for `words`.
+pub fn search_url(words: &str) -> Url {
+    let mut url = Url::parse("https://www.google.com/search").expect("a web address");
+    url.query_pairs_mut().append_pair("q", words);
+    url
+}
+
+/// What the user typed at `page:` as a web address, when it is one: with a
+/// scheme the web speaks (`http://x`), or with none, a host that is
+/// `localhost`, a name with a top-level domain (`example.com`, `a.b/c`), an
+/// IP address, or any of those with a port (`intranet:8080`). Other words,
+/// a bare word too, are none. With no scheme named, `https://`, except for
+/// a host that is this machine or has no dot in its name (`127.0.0.1:8080`,
+/// `localhost:3000`): those are local servers, which rarely speak TLS, so
+/// `http://`.
 pub fn typed_url(input: &str) -> Option<Url> {
     if input.contains("://") {
         let url = Url::parse(input).ok()?;
         return matches!(url.scheme(), "http" | "https").then_some(url);
     }
     let mut url = Url::parse(&format!("https://{input}")).ok()?;
-    let local = match url.host() {
-        Some(url::Host::Domain(name)) => !name.contains('.'),
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
+    // The host and port as typed: the parsed host may read a number as an
+    // IPv4 address and drops a default port.
+    let authority = input.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => (bracketed.split(']').next().unwrap_or_default(), None),
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
     };
+    let ported =
+        port.is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    let (addressed, local) = match url.host()? {
+        url::Host::Domain(name) => {
+            let tld = name
+                .trim_end_matches('.')
+                .rsplit('.')
+                .next()
+                .unwrap_or_default();
+            // Punycode spells a TLD in other scripts.
+            let named = name.contains('.')
+                && (tld.starts_with("xn--")
+                    || !tld.is_empty() && tld.chars().all(char::is_alphabetic));
+            (named || name == "localhost", !name.contains('.'))
+        }
+        url::Host::Ipv4(address) => (host.split('.').count() == 4, address.is_loopback()),
+        url::Host::Ipv6(address) => (true, address.is_loopback()),
+    };
+    if !(addressed || ported) {
+        return None;
+    }
     if local {
         url.set_scheme("http").expect("https becomes http");
     }
@@ -185,14 +236,24 @@ mod page_name_tests {
         );
     }
 
+    /// The echo says why a page did not open, never the causes under it.
     #[test]
-    fn a_page_open_echo_does_not_include_diagnostics() {
+    fn a_page_open_echo_says_why_without_its_diagnostics() {
         let display = anyhow::anyhow!("failed to bind /run/user/123/rho-chrome-1")
             .context(CannotDraw)
             .context("launch browser");
         assert_eq!(page_open_echo(&display), "this display cannot draw a page");
-        let other = anyhow::anyhow!("extension replied with internal error");
-        assert_eq!(page_open_echo(&other), "page did not open");
+        let in_use = anyhow::Error::new(BrowserInUse).context("launch browser");
+        assert_eq!(
+            page_open_echo(&in_use),
+            "page: the browser is in use by another rho-gui"
+        );
+        let other = anyhow::anyhow!("/tmp/rho/bridge.sock: connection refused")
+            .context("browser extension request timed out: create");
+        assert_eq!(
+            page_open_echo(&other),
+            "page did not open: browser extension request timed out: create"
+        );
     }
 
     #[test]
@@ -249,6 +310,48 @@ mod page_name_tests {
         assert!(typed_url("javascript:alert(1)").is_none());
     }
 
+    /// `open page` opens an address as one, and searches the web for any
+    /// other words, a bare word too: only `localhost`, a host and port, a
+    /// name with a top-level domain, an IP address or a scheme is an
+    /// address.
+    #[test]
+    fn open_page_searches_the_web_for_words_that_are_no_address() {
+        let opens = |typed: &str| match typed_page(typed, &[]) {
+            Typed::Fresh(url) => url.to_string(),
+            other => panic!("{typed}: {other:?}"),
+        };
+        for (typed, opened) in [
+            ("localhost", "http://localhost/"),
+            ("localhost:3000", "http://localhost:3000/"),
+            ("intranet:8080/a", "http://intranet:8080/a"),
+            ("example.com", "https://example.com/"),
+            ("a.b/c", "https://a.b/c"),
+            ("http://x", "http://x/"),
+            ("192.168.1.4", "https://192.168.1.4/"),
+            ("例子.中国", "https://xn--fsqu00a.xn--fiqs8s/"),
+            ("foo", "https://www.google.com/search?q=foo"),
+            ("two words", "https://www.google.com/search?q=two+words"),
+            (
+                "intranet/wiki",
+                "https://www.google.com/search?q=intranet%2Fwiki",
+            ),
+            ("v1.2", "https://www.google.com/search?q=v1.2"),
+            ("1234", "https://www.google.com/search?q=1234"),
+            (
+                "c++ & rust?",
+                "https://www.google.com/search?q=c%2B%2B+%26+rust%3F",
+            ),
+            (
+                "javascript:alert(1)",
+                "https://www.google.com/search?q=javascript%3Aalert%281%29",
+            ),
+        ] {
+            assert_eq!(opens(typed), opened, "{typed}");
+        }
+        // A scheme the web does not speak is no search.
+        assert_eq!(typed_page("file:///etc/passwd", &[]), Typed::Nothing);
+    }
+
     /// A link from a message reaches `open page <url>` whole: its path,
     /// query and fragment open as they were written.
     #[test]
@@ -266,7 +369,6 @@ mod page_name_tests {
             ),
             ("localhost:3000", "http://localhost:3000/"),
             ("[::1]:8080/a", "http://[::1]:8080/a"),
-            ("intranet/wiki", "http://intranet/wiki"),
             // A dotted name or an address off this machine stays https.
             ("example.com:8443/x", "https://example.com:8443/x"),
             ("10.0.0.5:8080", "https://10.0.0.5:8080/"),
@@ -385,5 +487,26 @@ mod bookmark_tests {
             Typed::Fresh(Url::parse("https://docs.rs/").unwrap())
         );
         assert_eq!(typed_page("file:///etc/passwd", &pages), Typed::Nothing);
+    }
+
+    /// A link is an address: it opens fresh even where a tab's title spells
+    /// it, as a site with no title of its own may be titled by its URL.
+    /// Words that are no address still reach a tab by its title.
+    #[test]
+    fn a_link_never_lands_on_a_tab_titled_by_its_url() {
+        let link = "https://example.com/report";
+        let pages = [
+            tab(9, "https://example.com/report?old=1", link, None),
+            tab(10, "https://ci.example.com/", "Nightly build", None),
+        ];
+        assert_eq!(
+            typed_page(link, &pages),
+            Typed::Fresh(Url::parse(link).unwrap())
+        );
+        assert_eq!(
+            typed_page("example.com/report", &pages),
+            Typed::Fresh(Url::parse(link).unwrap())
+        );
+        assert_eq!(typed_page("Nightly build", &pages), Typed::Page(pages[1].0));
     }
 }

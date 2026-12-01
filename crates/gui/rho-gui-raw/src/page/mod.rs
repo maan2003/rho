@@ -31,8 +31,8 @@ use rho_browser::bookmarks::{self, BookmarkId};
 use rho_browser::browser::{Blocking, Browser, HANDOFF_ATTEMPTS, HANDOFF_PATIENCE, Work};
 use rho_browser::pages::{GRACE, Pages};
 use rho_browser::{
-    PLACE, PageId, Typed, bookmark_page, live_pages, page_open_echo, recent_pages, title,
-    typed_page, typed_url,
+    PLACE, PageId, PageMetadata, Typed, bookmark_page, live_pages, page_open_echo, recent_pages,
+    title, typed_page, typed_url,
 };
 use rho_browser_wayland::{BrowserCursor, BrowserEvent};
 use rho_dealer::{Address, Addressed as _};
@@ -348,8 +348,9 @@ impl Browsing {
         self.frame.echo(page_open_echo(&error));
     }
 
-    /// Opens the page the browser has open by the title typed, or a new one
-    /// at the address typed.
+    /// Opens a new page at the address typed, else the page the browser
+    /// has open by the title typed, else a new one searching the web for
+    /// the words ([`typed_page`]).
     fn open_typed(&self, typed: &str) {
         let typed = typed.trim();
         if typed.is_empty() {
@@ -443,26 +444,54 @@ impl Browsing {
         let _ = self.tabs.read();
         let attention = self.frame.attention();
         let named = bookmarks::named(&attention.peek().marks);
-        live_pages()
-            .into_iter()
-            .map(|(id, metadata)| Found {
+        places(recent_pages(), named)
+    }
+}
+
+/// The rows of `Places` for the open `pages` (most recent first) and the
+/// `named` bookmarks. A bookmark whose tab is open is one row: the tab's,
+/// which the window's history and the tab's last visit order, under the
+/// bookmark's name, the site's title still finding it. Choosing it brings
+/// that tab, as choosing the bookmark would (`browser.a bookmark reuses the
+/// tab it opened`).
+fn places(pages: Vec<(PageId, PageMetadata)>, named: Vec<bookmarks::Bookmark>) -> Vec<Found> {
+    let (open, closed): (Vec<_>, Vec<_>) = named
+        .into_iter()
+        .map(|bookmark| (bookmark_page(&pages, bookmark.id), bookmark))
+        .partition(|(page, _)| page.is_some());
+    let mut open: std::collections::HashMap<PageId, bookmarks::Bookmark> = open
+        .into_iter()
+        .filter_map(|(page, bookmark)| Some((page?, bookmark)))
+        .collect();
+    pages
+        .into_iter()
+        .map(|(id, metadata)| {
+            let (title, description, also) = match open.remove(&id) {
+                Some(bookmark) => (
+                    bookmark.title,
+                    format!("bookmark · {}", metadata.url),
+                    vec![title(id)],
+                ),
+                None => (title(id), format!("{PLACE} · {}", metadata.url), Vec::new()),
+            };
+            Found {
                 address: id.address(),
-                title: title(id),
-                description: format!("{PLACE} · {}", metadata.url),
+                title,
+                description,
                 thread: None,
                 recency: metadata.last_accessed_ms,
-                also: Vec::new(),
-            })
-            .chain(named.into_iter().map(|bookmark| Found {
-                address: bookmark.id.address(),
-                title: bookmark.title,
-                description: format!("bookmark · {}", bookmark.url.host_str().unwrap_or_default()),
-                thread: None,
-                recency: 0,
-                also: Vec::new(),
-            }))
-            .collect()
-    }
+                also,
+            }
+        })
+        .chain(closed.into_iter().map(|(_, bookmark)| Found {
+            address: bookmark.id.address(),
+            title: bookmark.title,
+            description: format!("bookmark · {}", bookmark.url.host_str().unwrap_or_default()),
+            thread: None,
+            recency: 0,
+            also: Vec::new(),
+        }))
+        .collect()
 }
 
 /// A page's tab is gone from the browser. Its place goes wherever it is
@@ -921,5 +950,53 @@ mod tests {
                 assert_eq!(frame.echo_line(), None);
             });
         });
+    }
+
+    /// A bookmark whose tab is open is one row in `Places`, the tab's, under
+    /// the bookmark's name and as recent as the tab; a bookmark whose tab
+    /// is closed keeps its own row.
+    #[test]
+    fn a_bookmark_and_its_open_tab_are_one_place() {
+        let bookmark = |title: &str, url: &str| {
+            let url = Url::parse(url).unwrap();
+            bookmarks::Bookmark {
+                id: BookmarkId::of(&url),
+                title: title.to_owned(),
+                url,
+            }
+        };
+        let (slack, docs) = (
+            bookmark("slack", "https://app.slack.com/client/T1"),
+            bookmark("tokio docs", "https://docs.rs/tokio"),
+        );
+        let tab = |n: u64, url: &str, bookmark: Option<BookmarkId>, last_accessed_ms| {
+            let metadata = PageMetadata {
+                title: String::new(),
+                url: url.to_owned(),
+                opened_from: None,
+                bookmark,
+                last_accessed_ms,
+            };
+            let id = format!("00000000-0000-4000-8000-{n:012}").parse().unwrap();
+            (id, metadata)
+        };
+        let pages = vec![
+            tab(1, "https://app.slack.com/client/T1/C9", Some(slack.id), 300),
+            // At the bookmark's address, opened by hand: not its tab.
+            tab(2, "https://docs.rs/tokio", None, 200),
+        ];
+        let rows = places(pages.clone(), vec![slack.clone(), docs.clone()]);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|found| (found.address.clone(), found.title.as_str(), found.recency))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (pages[0].0.address(), "slack", 300),
+                (pages[1].0.address(), "page", 200),
+                (docs.id.address(), "tokio docs", 0),
+            ]
+        );
     }
 }
