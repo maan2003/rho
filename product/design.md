@@ -150,7 +150,7 @@ decided: 2026-11-28 · floating 104ch square panel with its top at y = 92px, lif
 purpose: ask for a line of text, pick a place, run any command, or pick a snooze duration in one consistent overlay.
 looks: a floating `prompt panel` (`104 ch` wide, `0 px` corners, top at `y = 92 px`, lifted surface, faint edge a step lighter on top, no shadow). Opening a prompt dims the screen body, its top-left heading, and the Top-Right Global Status Bar uniformly (`behind the prompt`), leaving only the prompt panel and the center notch mask at full brightness. Question/prefix and input line sit at the top separated by a soft `1 px` divider, with selected position/total in `quiet` at the right end, followed by candidate rows below.
 states:
-- blank query: question/prefix and initial answers (MRU places in `Places`, recent + all commands in `Commands`, or quick duration presets with live resolved timestamps when prefilled with `:snooze thread `).
+- blank query: question/prefix and initial answers (MRU places in `Places`, recent + all commands in `Commands`, or, prefilled with `:snooze thread `, the `snooze thread` row offering `1h` with when it lands).
 - typing: text narrows the list (or previews custom snooze times live); moving the selection keeps the `current answer` among `prompt answers`.
 - no match: `no match` below the input when a choice is required and none fits.
 - closed: the panel disappears immediately and keys return to the screen underneath.

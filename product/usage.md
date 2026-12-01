@@ -9,7 +9,7 @@ sees: the chart's name and how far back it looks; the answer in words; the pictu
 does:
 - open, from `window.Places` with `usage` (or `open usage` from `window.Commands`): open a chart (typing `usage` puts `rate limit · 7d` first)
 - switch window or chart in place: change between `7d` and `30d`, or switch among the four pictures, keeping one `Chart` screen rather than opening separate screens
-- switch claude account, from `window.Commands` anywhere (inline `switch claude account lab/work` or prompt, or by stepping to an allowance row with `j`/`k` and pressing `enter`, or picking it with `f`): from `window.Commands` it defaults to every attached host currently on the empty account; a row such as `lab/work` switches that host only; **both already-running Claude agents (on their next request) and newly started Claude agents** use the switched account so stalled work unblocks immediately. When a Claude account's allowance runs empty, rho surfaces **one** per-account `needs you` card across attached hosts (`claude/<account> allowance empty · N threads wait`) that opens `usage.Chart`, chimes when blocking a live thread, takes `space s` (with an `until reset` preset) and `space-j` skip, and clears automatically once the active account has room (by switching accounts or after reset) — never N per-thread stop cards. (GPT account switching is already automatic on the host.)
+- switch claude account, from `window.Commands` anywhere (inline `switch claude account lab/work` or prompt, or by stepping to an allowance row with `j`/`k` and pressing `enter`, or picking it with `f`): from `window.Commands` it defaults to every attached host currently on the empty account; a row such as `lab/work` switches that host only; **both already-running Claude agents (on their next request) and newly started Claude agents** use the switched account so stalled work unblocks immediately. When a Claude account's allowance runs empty, rho surfaces **one** per-account `needs you` card across attached hosts (`claude/<account> allowance empty · N threads wait`) that opens `usage.Chart`, chimes when blocking a live thread, takes `space s` (with `until reset` as its time) and `space-j` skip, and clears automatically once the active account has room (by switching accounts or after reset) — never N per-thread stop cards. (GPT account switching is already automatic on the host.)
 todo:
 - auto-rotate Claude accounts on the host like GPT · 2026-11-27 · keep manual `switch claude account` plus the single per-account allowance card for now; design automatic Claude rotation later
 
@@ -19,7 +19,7 @@ The four pictures are:
 - `model usage share`: which models did the work recently, and how much work there was
 - `GPT agent cost`: how much a typical GPT agent costs and how much the costlier ones cost
 
-A usage chart is not a thread card: `space` in `NOR` offers `f` places and `u` undo — plus `space s` (`until reset` preset) while an allowance `needs you` card is active for this chart.
+A usage chart is not a thread card: `space` in `NOR` offers `f` places and `u` undo — plus `space s` (where `until reset` is a time it reads) while an allowance `needs you` card is active for this chart.
 
 ## screen Chart
 answers: How much allowance is left on each account, and when does it reset?
