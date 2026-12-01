@@ -20,7 +20,7 @@ sees: a `chat.Thread` clearly marked `🔒` in its title row, `window.Places` ro
 does:
 - new local thread, from `window.Commands` (alias `new note`): open a fresh unsent `🔒` local `chat.Thread` in Insert mode; disappears if left empty
 - edit or delete entry (`enter` on focused entry): pull that entry into `chat.Draft`; sending (`enter`/`ctrl-enter`) replaces it in place, and sending empty deletes it, echoing `deleted entry` (`space u` brings it back, echoing `undid delete entry: …`; a `🔒` thread with no entries disappears; last-writer-wins per entry across paired devices). With other words already in the `Draft`, `enter` on an entry echoes `send or clear the draft first`. An edit in progress survives `q` and a restart, so sending it later still replaces the entry rather than adding a new one; `cancel edit` (aliases `stop editing`, `discard edit`) in `window.Commands` leaves the entry as it was and echoes `edit cancelled`
-- fork: a `🔒` tangent forked from an entry shows what it is about as a quiet `about · <excerpt>` line
+- fork: a `🔒` tangent forked from an entry shows what it is about as a quiet `about · <excerpt>` line (`about · an entry not here` once that entry is deleted)
 - find in `window.Places`: searchable alongside all places by subject or full text, and filterable with `local:` or `note:`
 - snooze `space` then `s` (`:snooze thread `): schedule when this local thread should deal via `deal.Card.deal` using the exact same snooze, done, skip, and undo rules as every other thread (saving any unsent draft as the first entry once the user confirms the time, or echoing `nothing to remind` if empty); `unsnooze thread` clears the reminder
 - mute `space` then `m`: silence the local thread like any other thread
