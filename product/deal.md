@@ -83,7 +83,7 @@ user: the reply or verdict, and the time for a snooze.
 cases: a result from days ago that has not been read; a work failure reported as a message; an empty Claude allowance card; a snoozed thread or local reminder returns; a host is away (cached cards stay answerable).
 
 ## rule undo brings the card back in view
-when the user takes back a verdict, a skip, or a deleted `🔒` entry with `space u`, then the echo names what was taken back, such as `undid done: Flaky clock test`, `undid snooze until 15:00: …` or `undid delete entry: 🔒 Clinic paperwork`, naming a `🔒` thread as its title row does (after a restart a snooze reads `undid snooze: …`), and the thread opens, so the user sees what came back. One `undo` takes back the last of these, whichever screen said it.
+when the user takes back a verdict, a skip, or a deleted `🔒` entry with `space u`, then the echo names what was taken back, such as `undid done: Flaky clock test`, `undid snooze until 15:00: …` or `undid delete entry: pack the big bag`, the entry's first words (after a restart a snooze reads `undid snooze: …`), and the thread opens, so the user sees what came back. One `undo` takes back the last of these, whichever screen said it.
 
 ## rule a reply settles the card
 when the user replies to a `chat.Thread` that waits, then the thread is settled through the latest message visible when they replied, and its `Card` goes away. The reply is a message in the thread, read by every agent in it; only a newer message or edit after that deals the thread again.
