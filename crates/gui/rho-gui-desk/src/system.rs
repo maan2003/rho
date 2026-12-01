@@ -818,14 +818,7 @@ impl Desk {
             return self.unsnooze();
         }
         let now = Zoned::now();
-        let read = match typed.trim().eq_ignore_ascii_case(UNTIL_RESET) {
-            true => self
-                .resets(&thread)
-                .map(|at| Until::At(at.to_zoned(now.time_zone().clone()).datetime()))
-                .ok_or("no reset time is known here"),
-            false => read_snooze(&typed, &now),
-        };
-        match read {
+        match self.until(&thread, &typed, &now) {
             Ok(until) => {
                 // A `🔒` thread keeps its Draft as an entry once the time
                 // is known, not before: what it reminds of.
@@ -849,6 +842,33 @@ impl Desk {
                 self.frame.echo(format!("{}: {reason}", SNOOZE_THREAD.name));
             }
         }
+    }
+
+    /// When a snooze of `thread` for as long as `typed` says ends: `until
+    /// reset` is when its allowance resets.
+    fn until(&self, thread: &Address, typed: &str, now: &Zoned) -> Result<Until, &'static str> {
+        match typed.trim().eq_ignore_ascii_case(UNTIL_RESET) {
+            true => self
+                .resets(thread)
+                .map(|at| Until::At(at.to_zoned(now.time_zone().clone()).datetime()))
+                .ok_or("no reset time is known here"),
+            false => read_snooze(typed, now),
+        }
+    }
+
+    /// What `snooze thread` with `typed` after it comes to, as its row
+    /// says on every key: `→ today 23:38 · Flaky clock test`, or why the
+    /// words are no time yet.
+    fn snooze_lands(&self, thread: &Address, typed: &str) -> String {
+        let now = Zoned::now();
+        let lands = match typed.trim().eq_ignore_ascii_case(CLEAR_SNOOZE) {
+            true => "→ no snooze".to_owned(),
+            false => match self.until(thread, typed, &now) {
+                Ok(until) => snooze_preview(&until, &now),
+                Err(reason) => reason.to_owned(),
+            },
+        };
+        format!("{lands} · {}", self.called(thread))
     }
 
     fn unsnooze(self) {
@@ -912,6 +932,10 @@ impl Desk {
         let snooze = Command::new(&SNOOZE_THREAD, move |_, _, typed| self.snooze(typed))
             .target(snooze_target)
             .keys("space s");
+        let snooze = match snoozable.clone() {
+            Some(thread) => snooze.preview(move |typed| self.snooze_lands(&thread, typed)),
+            None => snooze,
+        };
         [
             Command::new(&DEAL_NEXT, move |_, _, _| self.pull(false)).keys("space j"),
             Command::new(&CLOSE_AND_DEAL, move |_, _, _| self.pull(true)).keys("space shift-j"),

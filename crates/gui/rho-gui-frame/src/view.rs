@@ -1698,9 +1698,14 @@ mod tests {
         };
         let before = dom.in_scope(ScopeId::APP, || frame.recent());
         assert_eq!(dom.in_scope(ScopeId::APP, || frame.here()), Some(a.clone()));
-        // Typed faster than `clock` is found: no row names it yet.
+        // Typed faster than `clock` is found: the command said whole is
+        // the row, still finding where.
         dom.in_scope(ScopeId::APP, || frame.commands_prompt("stop blank clock"));
-        assert!(answers(&dom, "stop blank clock").is_empty());
+        let finding = answers(&dom, "stop blank clock");
+        assert_eq!(
+            (finding[0].text.as_str(), finding[0].word.as_str()),
+            ("stop blank", "finding…")
+        );
         // Once found, the prompt is drawn again with it.
         for _ in 0..20 {
             runtime.block_on(async {
@@ -1708,7 +1713,7 @@ mod tests {
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wait).await;
             });
             dom.render_immediate_to_vec();
-            if !answers(&dom, "stop blank clock").is_empty() {
+            if answers(&dom, "stop blank clock")[0].word != "finding…" {
                 break;
             }
         }
@@ -1731,12 +1736,13 @@ mod tests {
         // Without words after it, it acts on the place in view.
         enter(&dom, "stop blank");
         assert_eq!(STOPPED.take(), [(Some(a.clone()), crate::CardHere::None)]);
-        // Words that find no place name no command.
+        // Words that find no place act nowhere, and say so: never on the
+        // place in view.
         enter(&dom, "stop blank zzz");
         assert!(STOPPED.take().is_empty());
         assert_eq!(
             dom.in_scope(ScopeId::APP, || frame.echo_line()).as_deref(),
-            Some("no match")
+            Some("stop blank: no place matches zzz")
         );
         // The command there has nothing to act on.
         enter(&dom, "stop blank bare");
@@ -2474,7 +2480,7 @@ mod tests {
             found = dom.in_scope(ScopeId::APP, || {
                 (frame.asking().expect(": asks").prompt.answers)("stop blank piece 50")
             });
-            if !found.is_empty() {
+            if found.first().is_some_and(|row| row.word != "finding…") {
                 break;
             }
             idle(&mut dom);

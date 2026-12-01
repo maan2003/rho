@@ -67,20 +67,25 @@ pub(crate) enum Inline {
     /// A place to act from, for a command that acts on the place in view:
     /// `stop agent clock`.
     Place { words: String, place: Resolved },
+    /// Words after a command named outright that acts on the place in
+    /// view, which find no place: `open terminal eng-xwso`. The command
+    /// still names the row, so another's alias never takes the line, and
+    /// it runs on no place, never on the one in view.
+    Nowhere(String),
 }
 
 impl Inline {
     /// The words as typed, which the row shows apart from the name.
     pub(crate) fn words(&self) -> &str {
         match self {
-            Self::Value(words) | Self::Place { words, .. } => words,
+            Self::Value(words) | Self::Place { words, .. } | Self::Nowhere(words) => words,
         }
     }
 
     pub(crate) fn value(self) -> Option<String> {
         match self {
             Self::Value(value) => Some(value),
-            Self::Place { .. } => None,
+            Self::Place { .. } | Self::Nowhere(_) => None,
         }
     }
 }
@@ -168,10 +173,16 @@ pub(crate) fn rank(
                                 .min_by_key(|(tier, weight)| (*tier, Reverse(*weight)))?,
                         };
                         let words = input[tokens[used].0..].trim_end().to_owned();
+                        // A place not found is no place, unless the words
+                        // said the command whole: then it is still the
+                        // command meant, on nowhere.
                         let inline = match find_place {
-                            Some(find_place) => Inline::Place {
-                                place: find_from(used, find_place, &words)?,
-                                words,
+                            Some(find_place) => match find_from(used, find_place, &words) {
+                                Some(place) => Inline::Place { place, words },
+                                None if matches!(tier, Tier::Name | Tier::Alias) => {
+                                    Inline::Nowhere(words)
+                                }
+                                None => return None,
                             },
                             None => Inline::Value(words),
                         };
@@ -846,12 +857,35 @@ mod tests {
         assert_eq!(inlines(&commands, "stop agent")[0], ("stop agent", None));
     }
 
-    /// Words that find no place are no place: the line names no command,
-    /// rather than one acting on the place in view with words ignored.
+    /// Words that find no place are no place: never the place in view
+    /// with the words ignored. A command said whole is still the command
+    /// the line means, on nowhere, so another command's alias never takes
+    /// the line: `open terminal eng-xwso` is no `open page` (`open` is its
+    /// alias) at `terminal eng-xwso`. A command only begun names none.
     #[test]
     fn words_that_find_no_place_name_no_command() {
         let commands = placed();
-        assert!(inlines(&commands, "stop agent zzz").is_empty());
+        assert_eq!(
+            inlines(&commands, "stop agent zzz")[0],
+            ("stop agent", Some(Inline::Nowhere("zzz".into())))
+        );
+        let rows = inlines(&commands, "open terminal eng-xwso");
+        assert_eq!(
+            rows[0],
+            ("open terminal", Some(Inline::Nowhere("eng-xwso".into()))),
+            "{rows:?}"
+        );
+        // A whole alias says it as surely as its name.
+        assert_eq!(
+            inlines(&commands, "term eng-xwso")[0],
+            ("open terminal", Some(Inline::Nowhere("eng-xwso".into())))
+        );
+        // Begun, not said: no command takes words that find nothing.
+        assert!(
+            !inlines(&commands, "open term eng-xwso")
+                .iter()
+                .any(|(name, _)| *name == "open terminal")
+        );
         // Without a way to find places, as without the frame, nothing does.
         assert!(rank(&commands, "stop agent clock", None).is_empty());
         // A command that acts on nothing in particular takes no place.

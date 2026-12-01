@@ -1819,14 +1819,20 @@ impl Frame {
                 .map(|pick| {
                     let command = &listed[pick.index];
                     // The words given after the name, then what it acts on:
-                    // the place those words found, when they name one.
-                    let word = match (&pick.inline, &command.target) {
-                        (Some(ranking::Inline::Place { place, .. }), _) => place.name.clone(),
-                        (_, Some(crate::Target::Shown(words) | crate::Target::Here(words))) => {
+                    // the place those words found, when they name one, or
+                    // what the value typed comes to.
+                    let word = match (&pick.inline, &command.target, &command.preview) {
+                        (Some(ranking::Inline::Place { place, .. }), _, _) => place.name.clone(),
+                        (Some(ranking::Inline::Nowhere(_)), _, _) => match finding.finding() {
+                            true => "finding…".to_owned(),
+                            false => "no place matches".to_owned(),
+                        },
+                        (Some(ranking::Inline::Value(value)), _, Some(preview)) => preview(value),
+                        (_, Some(crate::Target::Shown(words) | crate::Target::Here(words)), _) => {
                             words.clone()
                         }
-                        (_, Some(crate::Target::Pick(noun))) => format!("pick {noun}…"),
-                        (_, None) => String::new(),
+                        (_, Some(crate::Target::Pick(noun)), _) => format!("pick {noun}…"),
+                        (_, None, _) => String::new(),
                     };
                     let shape = match pick.inline {
                         Some(inline) => Shape::Given(inline.words().to_owned()),
@@ -1884,6 +1890,10 @@ impl Frame {
                     .and_then(|pick| pick.inline);
                 match inline {
                     Some(ranking::Inline::Place { place, .. }) => frame.run_at(command, place),
+                    Some(ranking::Inline::Nowhere(words)) => frame.echo(format!(
+                        "{}: no place matches {words}",
+                        command.spelling.name
+                    )),
                     inline => frame.run(
                         command,
                         Via::Commands,

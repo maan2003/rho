@@ -54,6 +54,9 @@ pub enum Target {
 
 pub type Run = Rc<dyn Fn(Frame, Via, Option<String>)>;
 
+/// What a row says the words typed after a command's name come to.
+pub type Preview = Rc<dyn Fn(&str) -> String>;
+
 /// One row of `Commands`.
 #[derive(Clone)]
 pub struct Command {
@@ -66,6 +69,10 @@ pub struct Command {
     /// It acts on the screen in view: among commands the words mean as
     /// surely, it comes first.
     pub here: bool,
+    /// What its row says once a value is typed after its name, in place
+    /// of its target's words, asked again on every key: `→ today 23:38 ·
+    /// Flaky clock test` for `snooze thread 3h`.
+    pub preview: Option<Preview>,
     pub run: Run,
 }
 
@@ -81,6 +88,7 @@ impl Command {
             target: None,
             keys: None,
             here: false,
+            preview: None,
             run: Rc::new(run),
         }
     }
@@ -92,6 +100,13 @@ impl Command {
 
     pub fn keys(mut self, keys: &'static str) -> Self {
         self.keys = Some(keys);
+        self
+    }
+
+    /// `preview` says what the value typed after its name comes to, for
+    /// a spelling with an [`Spelling::argument`].
+    pub fn preview(mut self, preview: impl Fn(&str) -> String + 'static) -> Self {
+        self.preview = Some(Rc::new(preview));
         self
     }
 

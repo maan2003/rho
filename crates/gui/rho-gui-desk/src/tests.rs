@@ -1003,6 +1003,73 @@ fn a_snooze_keeps_the_draft_only_once_its_time_is_known() {
     assert!(window.facts("ask", |facts| facts.snooze().is_some()));
 }
 
+/// `snooze thread`'s row says where the words typed after it land, anew
+/// on every key, and why words that name no time do not; `tomorrow ·
+/// 09:00`, as rho writes a time, reads back.
+#[test]
+fn the_snooze_row_previews_what_is_typed() {
+    use jiff::Zoned;
+
+    use crate::spell::SNOOZE_THREAD;
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 7, 10)]);
+    window.until("the card", |hand| hand.cards.len() == 1);
+    window.act(|frame| frame.open(stand_in("ask")));
+    let row = |window: &mut Window, typed: &str| {
+        window.act(|frame| {
+            let snooze = frame
+                .commands()
+                .into_iter()
+                .find(|command| command.spelling.name == SNOOZE_THREAD.name)
+                .expect("snooze thread is listed");
+            let preview = snooze.preview.expect("it previews what is typed");
+            preview(typed)
+        })
+    };
+    // Where `hours` from now lands, said apart from the code under test;
+    // either side of a minute turning.
+    let lands = |hours: i64| {
+        let now = Zoned::now();
+        let at = now.checked_add(SignedDuration::from_hours(hours)).unwrap();
+        let day = match at.date() == now.date() {
+            true => "today",
+            false => "tomorrow",
+        };
+        format!("→ {day} {}", at.strftime("%H:%M"))
+    };
+    let (before, said, after) = (lands(3), row(&mut window, "3h"), lands(3));
+    assert!(
+        said.starts_with(&format!("{before} · ")) || said.starts_with(&format!("{after} · ")),
+        "{said:?} for 3h, not {before:?}"
+    );
+    assert!(said.ends_with(" · ask"), "{said:?}");
+    let one = row(&mut window, "1h");
+    assert_ne!(one, said, "a key typed moves the preview");
+    for typed in ["tomorrow 9:00", "tomorrow · 09:00"] {
+        assert_eq!(
+            row(&mut window, typed),
+            "→ tomorrow 09:00 · ask",
+            "{typed:?}"
+        );
+    }
+    let wrong = row(&mut window, "soon-ish");
+    assert!(wrong.starts_with("say how long"), "{wrong:?}");
+    assert_eq!(row(&mut window, "clear"), "→ no snooze · ask");
+    // And it runs as it reads.
+    window.run(SNOOZE_THREAD.name, Some("tomorrow · 09:00"));
+    let until = window.facts("ask", |facts| facts.snooze().map(|snooze| snooze.until));
+    let tomorrow = Zoned::now().date().tomorrow().unwrap().at(9, 0, 0, 0);
+    assert_eq!(
+        until,
+        Some(
+            tomorrow
+                .to_zoned(jiff::tz::TimeZone::system())
+                .unwrap()
+                .timestamp()
+        )
+    );
+}
+
 /// While a system is still reading what it claims from, the desk says it
 /// is reading, not that nothing waits; once it has read, the hand is all
 /// that waits.

@@ -94,10 +94,15 @@ const HOW_LONG: &str = "say how long, such as 45m, 3h, 2d, evening, tomorrow or 
 /// What a snooze typed after its name says (`:snooze thread 3h`): a count
 /// and a unit (`45m`, `3h`, `2d`, `1w`), a preset (`now`, `evening`,
 /// `tomorrow`, `next week`), a day with an optional time (`mon`,
-/// `mon 9am`), or a time alone (`17:30`, `5pm`), which is today while it
-/// is still ahead.
+/// `mon 9am`, `tomorrow 9:00`), or a time alone (`17:30`, `5pm`), which
+/// is today while it is still ahead. A `·` between the words is a space,
+/// so a time reads back as rho writes it: `tomorrow · 09:00`.
 pub fn read_snooze(text: &str, now: &Zoned) -> Result<Until, &'static str> {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text
+        .split(|c: char| c.is_whitespace() || c == '·')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let text = text.to_lowercase();
     let tomorrow = |date: jiff::civil::Date| date.tomorrow().unwrap_or(date);
     match text.as_str() {
@@ -112,6 +117,10 @@ pub fn read_snooze(text: &str, now: &Zoned) -> Result<Until, &'static str> {
             return Ok(Until::At(date.at(EVENING, 0, 0, 0)));
         }
         _ => {}
+    }
+    if let Some(rest) = text.strip_prefix("tomorrow ") {
+        let time = clock(rest).ok_or(HOW_LONG)?;
+        return Ok(Until::At(tomorrow(now.date()).to_datetime(time)));
     }
     if let Some((day, rest)) = weekday(&text) {
         let time = match rest.trim() {
@@ -311,6 +320,11 @@ mod tests {
             ("12am", "→ tomorrow 00:00"),
             ("now", "→ now"),
             (" NOW", "→ now"),
+            // A time on tomorrow, also as rho writes it back.
+            ("tomorrow 9:00", "→ tomorrow 09:00"),
+            ("tomorrow · 09:00", "→ tomorrow 09:00"),
+            ("Tomorrow·7:15pm", "→ tomorrow 19:15"),
+            ("tomorrow 08:30", "→ tomorrow 08:30"),
         ] {
             assert_eq!(lands(typed, &now).as_deref(), Ok(preview), "{typed:?}");
         }
@@ -327,6 +341,9 @@ mod tests {
             "9:3",
             "mon 3",
             "25:00",
+            "·",
+            "tomorrow 9",
+            "tomorrow 25:00",
         ] {
             assert!(read_snooze(wrong, &now).is_err(), "{wrong:?}");
         }
