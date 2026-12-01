@@ -27,8 +27,9 @@ pub enum HostStatus {
     Disconnected(String),
     /// The host will not take this device until the user does something,
     /// for this reason, said after the host's name: `speaks rho/ui/72 ·
-    /// this window speaks rho/ui/73`. Nothing dials it again until the
-    /// user does.
+    /// this window speaks rho/ui/73`. A host on another wire is dialled
+    /// again every few minutes, to find one side updated; for any other
+    /// reason nothing dials it again until the user does.
     Refused(String),
     /// The host does not trust this device yet; `command`, run on the
     /// host, enrolls it.
@@ -107,15 +108,16 @@ impl HostsAway {
         Self::from_statuses(hosts.iter().map(|host| (host.name.as_str(), &host.status)))
     }
 
-    /// A host that dropped, has gone quiet, or needs the user's hand is
-    /// away; one dialling for the first time is connecting.
+    /// A host that dropped or has gone quiet is away; one dialling for
+    /// the first time is connecting. One that needs the user is neither:
+    /// it is a card of its own, so the deal is not empty of it.
     pub fn from_statuses<'a>(hosts: impl IntoIterator<Item = (&'a str, &'a HostStatus)>) -> Self {
         let mut away = Self::default();
         for (name, status) in hosts {
             match Reach::of(status) {
-                Reach::Online => {}
+                Reach::Online | Reach::NeedsYou => {}
                 Reach::Connecting => away.connecting.push(name.to_owned()),
-                Reach::Away | Reach::NeedsYou => away.away.push(name.to_owned()),
+                Reach::Away => away.away.push(name.to_owned()),
             }
         }
         away
@@ -461,9 +463,8 @@ mod reach_tests {
         );
     }
 
-    /// An away host is an everyday state, whatever kept it away: a drop, a
-    /// connection gone quiet, or a host that needs the user's hand. It is
-    /// named calmly and never with how long.
+    /// An away host is an everyday state, whatever kept it away: a drop or
+    /// a connection gone quiet. It is named calmly and never with how long.
     #[test]
     fn hosts_away_are_noted_calmly() {
         let lab_away = away(&[
@@ -473,7 +474,7 @@ mod reach_tests {
         assert_eq!(lab_away.nothing_waits(None), "nothing waits · lab away");
         let all_away = away(&[
             ("lab", HostStatus::Recovering),
-            ("reef", HostStatus::Unenrolled("rho enroll".into())),
+            ("reef", HostStatus::Disconnected("connection lost".into())),
         ]);
         assert_eq!(all_away.note().as_deref(), Some("2 hosts away"));
         let mixed = away(&[
@@ -489,6 +490,18 @@ mod reach_tests {
             !all_away.note().unwrap().contains("12s"),
             "no ticking counter"
         );
+    }
+
+    /// A host that needs the user is a card, not a host away: the deal
+    /// that finds nothing else does not name it as away.
+    #[test]
+    fn a_host_that_needs_you_is_not_noted_away() {
+        let hosts = away(&[
+            ("lab", HostStatus::Refused("refused the ssh login".into())),
+            ("reef", HostStatus::Unenrolled("rho enroll 7f3".into())),
+            ("sea", HostStatus::Recovering),
+        ]);
+        assert_eq!(hosts.nothing_waits(None), "nothing waits · sea away");
     }
 
     /// An empty focused deal names the project it looked in.

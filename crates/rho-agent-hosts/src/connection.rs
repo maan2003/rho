@@ -42,6 +42,8 @@ fn reopen() {
 
 const INITIAL_RECONNECT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 const MAX_RECONNECT_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often a host on another wire is dialled again, to find it updated.
+const WIRE_REDIAL_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 fn next_reconnect_delay(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(MAX_RECONNECT_DELAY)
@@ -90,10 +92,12 @@ pub enum ConnEvent {
     /// A dial failed or the connection dropped, for this reason; the
     /// window dials again by itself. Said once until the host answers.
     Disconnected(String),
-    /// The host will not take this device until the user does something,
-    /// for this reason, said from the host's side: `speaks rho/ui/72`,
-    /// `refused this device over ssh: …`. Nothing dials again until the
-    /// user asks ([`Connection::retry_now`]).
+    /// The host will not take this device, for this reason, said from the
+    /// host's side: `speaks rho/ui/72`, `refused this device over ssh: …`.
+    /// A host on another wire is dialled again every few minutes, as an
+    /// update on either side mends it; for any other reason nothing dials
+    /// again until the user asks ([`Connection::retry_now`]). Said until a
+    /// dial gets through.
     Refused(String),
     /// The host does not trust this device yet: `command`, run on the host,
     /// enrolls it, and the window tries again within half a minute.
@@ -292,10 +296,10 @@ async fn supervise(
     retry: Arc<tokio::sync::Notify>,
 ) {
     let mut delay = INITIAL_RECONNECT_DELAY;
-    // Whether the window has heard that the host is away since it last
-    // answered or refused: a host dialled again and again says it once,
-    // so the reason it went stays what the window shows.
-    let mut said_away = false;
+    // What the window has heard since the host last answered: a host
+    // dialled again and again says it once, so the reason it went stays
+    // what the window shows.
+    let mut said = Said::Nothing;
     loop {
         if closing() {
             break;
@@ -316,7 +320,6 @@ async fn supervise(
         }
         if connected {
             delay = INITIAL_RECONNECT_DELAY;
-            said_away = false;
         }
         let error = match result {
             Ok(()) => anyhow::anyhow!("the connection closed"),
@@ -325,7 +328,7 @@ async fn supervise(
         // Enrollment already reported its code and waited for approval;
         // a redial the user asked for goes at once. Neither adds backoff.
         if error.is::<EnrollmentPending>() || error.is::<Redial>() {
-            said_away = false;
+            said = Said::Nothing;
             delay = INITIAL_RECONNECT_DELAY;
             continue;
         }
@@ -333,22 +336,9 @@ async fn supervise(
         // failed is the log's.
         tracing::warn!(host = %target.describe(), detail = %format!("{error:#}"), "agent host connection ended");
         let refused = refusal(&error);
-        let said = match &refused {
-            Some(reason) => {
-                said_away = false;
-                events.unbounded_send(ConnEvent::Refused(reason.clone()))
-            }
-            None if said_away => Ok(()),
-            None => {
-                said_away = true;
-                let reason = match connected {
-                    true => "connection lost",
-                    false => "cannot reach the host",
-                };
-                events.unbounded_send(ConnEvent::Disconnected(reason.to_owned()))
-            }
-        };
-        if said.is_err() {
+        if let Some(event) = said.hear(refused.as_ref(), connected)
+            && events.unbounded_send(event).is_err()
+        {
             break;
         }
         // The waiters are made before the flag is read: a `close` or a
@@ -358,9 +348,9 @@ async fn supervise(
         if closing() {
             break;
         }
-        // A refusal does not mend itself: the next dial is the user's.
-        let wait = match refused {
-            Some(_) => futures::future::Either::Left(futures::future::pending()),
+        let wait = match refused.as_ref().map(Refusal::redial) {
+            Some(None) => futures::future::Either::Left(futures::future::pending()),
+            Some(Some(redial)) => futures::future::Either::Right(tokio::time::sleep(redial)),
             None => futures::future::Either::Right(tokio::time::sleep(delay)),
         };
         tokio::select! {
@@ -375,19 +365,81 @@ async fn supervise(
     }
 }
 
-/// Why the host will not take this device until the user does something,
-/// when that is why `error` ended the dial: in the host's words, as what
+/// What the window has heard of a host since it last answered.
+#[derive(Debug, PartialEq, Eq)]
+enum Said {
+    Nothing,
+    Away,
+    Refused(Refusal),
+}
+
+impl Said {
+    /// What the window hears of a dial that ended, refused or not, after
+    /// the host answered on it or not; nothing when that is what it heard.
+    fn hear(&mut self, refused: Option<&Refusal>, connected: bool) -> Option<ConnEvent> {
+        if connected {
+            *self = Self::Nothing;
+        }
+        match refused {
+            Some(refused) => {
+                *self = Self::Refused(refused.clone());
+                Some(ConnEvent::Refused(refused.reason().to_owned()))
+            }
+            // A host on another wire is restarted to update it: until a dial
+            // gets through, it still needs the update it needed.
+            None if matches!(self, Self::Away | Self::Refused(Refusal::Wire(_))) => None,
+            None => {
+                *self = Self::Away;
+                let reason = match connected {
+                    true => "connection lost",
+                    false => "cannot reach the host",
+                };
+                Some(ConnEvent::Disconnected(reason.to_owned()))
+            }
+        }
+    }
+}
+
+/// Why the host will not take this device, in the host's words, as what
 /// follows its name (`lab speaks rho/ui/72`).
-fn refusal(error: &anyhow::Error) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// It speaks another wire: an update on either side mends it.
+    Wire(String),
+    /// Only the user can mend it.
+    User(String),
+}
+
+impl Refusal {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Wire(reason) | Self::User(reason) => reason,
+        }
+    }
+
+    /// How long until the host is dialled again by itself: an update on
+    /// either side mends a host on another wire, so now and then; any
+    /// other refusal is the user's to mend, and the next dial is theirs.
+    fn redial(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::Wire(_) => Some(WIRE_REDIAL_DELAY),
+            Self::User(_) => None,
+        }
+    }
+}
+
+/// Why the host will not take this device, when that is why `error` ended
+/// the dial.
+fn refusal(error: &anyhow::Error) -> Option<Refusal> {
     if let Some(mismatch) = error.downcast_ref::<rho_rpc::WireMismatch>() {
-        return Some(format!(
+        return Some(Refusal::Wire(format!(
             "speaks {} · this window speaks {}",
             mismatch.host, mismatch.ours
-        ));
+        )));
     }
     error
         .downcast_ref::<NeedsYou>()
-        .map(|needs| needs.0.clone())
+        .map(|needs| Refusal::User(needs.0.clone()))
 }
 
 /// The host refused this device, for a reason only the user can mend.
@@ -956,8 +1008,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, abort_tasks, next_reconnect_delay, refusal,
-        ssh_failure,
+        ConnEvent, INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, Refusal, Said, abort_tasks,
+        next_reconnect_delay, refusal, ssh_failure,
     };
 
     /// SSH's own failures are told apart by what it said: a login refused
@@ -965,7 +1017,10 @@ mod tests {
     /// refusing needs the user too.
     #[test]
     fn a_refused_ssh_login_needs_the_user_and_an_unreached_host_is_away() {
-        let refused = |code, stderr: &str| refusal(&ssh_failure(code, stderr));
+        let refused = |code, stderr: &str| match refusal(&ssh_failure(code, stderr)) {
+            Some(Refusal::User(reason)) => Some(reason),
+            other => panic!("not the user's to mend: {other:?}"),
+        };
         assert_eq!(
             refused(
                 Some(255),
@@ -1002,10 +1057,52 @@ mod tests {
         })
         .context("dial");
         assert_eq!(
-            refusal(&error).as_deref(),
-            Some("speaks rho/ui/72 · this window speaks rho/ui/73")
+            refusal(&error),
+            Some(Refusal::Wire(
+                "speaks rho/ui/72 · this window speaks rho/ui/73".into()
+            ))
         );
         assert_eq!(refusal(&anyhow::anyhow!("timed out")), None);
+    }
+
+    /// An update on either side mends a host on another wire, so it is
+    /// dialled again by itself, slowly, and says it needs you until a dial
+    /// gets through, even while it restarts to update; a refusal only the
+    /// user can mend waits for them, and the host is away once it cannot
+    /// be reached after their retry.
+    #[test]
+    fn a_host_on_another_wire_is_dialled_again_and_needs_you_until_it_answers() {
+        let wire = Refusal::Wire("speaks rho/ui/72 · this window speaks rho/ui/73".into());
+        let login = Refusal::User("refused the ssh login: Permission denied".into());
+        assert_eq!(wire.redial(), Some(std::time::Duration::from_secs(300)));
+        assert_eq!(login.redial(), None, "the next dial is the user's");
+
+        let words = |heard: Option<ConnEvent>| match heard {
+            None => None,
+            Some(ConnEvent::Refused(reason)) => Some(format!("needs you · {reason}")),
+            Some(ConnEvent::Disconnected(reason)) => Some(format!("away · {reason}")),
+            Some(_) => panic!("neither refused nor away"),
+        };
+        let mut said = Said::Nothing;
+        assert_eq!(
+            words(said.hear(Some(&wire), false)).as_deref(),
+            Some("needs you · speaks rho/ui/72 · this window speaks rho/ui/73")
+        );
+        assert_eq!(words(said.hear(None, false)), None, "restarting to update");
+        assert_eq!(said, Said::Refused(wire.clone()), "still needs you");
+        assert_eq!(
+            words(said.hear(None, true)).as_deref(),
+            Some("away · connection lost"),
+            "a dial got through"
+        );
+
+        let mut said = Said::Nothing;
+        said.hear(Some(&login), false);
+        assert_eq!(
+            words(said.hear(None, false)).as_deref(),
+            Some("away · cannot reach the host")
+        );
+        assert!(said.hear(None, false).is_none(), "away is said once");
     }
 
     /// A stream that keeps failing opens again by itself, waiting longer
