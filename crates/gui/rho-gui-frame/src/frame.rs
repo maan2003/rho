@@ -695,8 +695,11 @@ impl Frame {
     /// `new` is `old` under another name and takes its place among the
     /// places, in view or not, rather than adding one: an unsent thread
     /// becoming the thread it started. Nothing happens when `old` is not among
-    /// them.
+    /// them. Its screen keeps the mode the old one was in: keys typed
+    /// while the new screen is still coming go on as they went, and none
+    /// typed in `INS` runs as a `NOR` command.
     pub fn replace(&self, old: &Address, new: Address) {
+        let mode = self.here_of(old).map(|here| *here.mode.peek());
         let mut recent = self.recent;
         let replaced = recent.with_mut(|recent| {
             let Some(at) = recent.iter().position(|held| held.address == *old) else {
@@ -714,6 +717,10 @@ impl Frame {
         });
         if replaced {
             self.keep_heres();
+            if let (Some(mode), Some(here)) = (mode, self.here_of(&new)) {
+                let mut kept = here.mode;
+                kept.set(mode);
+            }
             self.keep_place();
         }
     }

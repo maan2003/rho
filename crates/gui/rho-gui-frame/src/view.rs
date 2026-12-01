@@ -1012,6 +1012,31 @@ mod tests {
         });
     }
 
+    /// An unsent thread written in turns into its thread still in `INS`:
+    /// a key typed before the thread's screen says how it takes keys waits
+    /// for it, and never runs as the window's `NOR` key (`q` closing the
+    /// place).
+    #[test]
+    fn a_place_replaced_while_written_in_keeps_its_keys() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let (unsent, thread) = (
+            Address::new("blank", "unsent"),
+            Address::new("blank", "thread"),
+        );
+        dom.in_runtime(|| frame.open(unsent.clone()));
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            let mut mode = frame.here_of(&unsent).expect("the place is kept").mode;
+            mode.set(crate::Mode::Insert);
+            frame.replace(&unsent, thread.clone());
+            assert_eq!(frame.mode(), crate::Mode::Insert);
+            assert!(frame.take(&press(Key::Character("q".into()))));
+            assert_eq!(frame.here(), Some(thread.clone()), "q did not close it");
+        });
+    }
+
     /// A visit brings a place to the front without repeating it, so
     /// flipping between two places never grows the order: there is no
     /// stack to pile up.
