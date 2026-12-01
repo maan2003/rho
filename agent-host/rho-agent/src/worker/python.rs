@@ -741,29 +741,24 @@ fn new_cache_key(py: Python<'_>, agent: &str) -> PyResult<()> {
     control(py, agent, Control::CacheKey)
 }
 
-/// The content of an agent's words, refused when they are a message to
-/// the user in other than Simplified Technical English.
-fn agent_content(text: String, message: bool) -> PyResult<Vec<ContentPart>> {
+/// The content of an agent's words, refused when they are empty.
+fn agent_content(text: String) -> PyResult<Vec<ContentPart>> {
     if text.trim().is_empty() {
         return Err(PyValueError::new_err("a message needs text"));
-    }
-    if message {
-        crate::worker::ste::check_mail(&text)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
     }
     Ok(vec![ContentPart::Text { text }])
 }
 
 /// The content of an agent's words in a thread: [`agent_content`], with
 /// each image they show attached, so the user sees it.
-fn chat_content(py: Python<'_>, text: String, message: bool) -> PyResult<Vec<ContentPart>> {
+fn chat_content(py: Python<'_>, text: String) -> PyResult<Vec<ContentPart>> {
     // Relative to this thread's directory: the notebook's own.
     let cwd = std::env::current_dir()
         .map_err(|error| PyRuntimeError::new_err(format!("the notebook's directory: {error}")))?;
     let images = py
         .detach(|| attached_images(&text, &cwd))
         .map_err(|error| PyValueError::new_err(format!("{error:#}")))?;
-    let mut content = agent_content(text, message)?;
+    let mut content = agent_content(text)?;
     content.extend(images);
     Ok(content)
 }
@@ -810,7 +805,7 @@ fn send_chat(py: Python<'_>, sender: &str, thread: u64, text: String, kind: &str
         PyRequest::SendChat {
             sender: agent_id(sender)?,
             thread: MessageId(ChatSeq(thread)),
-            content: chat_content(py, text, kind == ChatKind::Message)?,
+            content: chat_content(py, text)?,
             kind,
         },
     )? {
@@ -828,7 +823,7 @@ fn message_agent(py: Python<'_>, sender: &str, to: &str, text: String) -> PyResu
         PyRequest::MessageAgent {
             sender: agent_id(sender)?,
             to: agent_id(to)?,
-            content: agent_content(text, false)?,
+            content: agent_content(text)?,
         },
     )? {
         PyReply::Seq(id) => Ok(id.0),
@@ -850,7 +845,7 @@ fn start_thread(py: Python<'_>, sender: &str, text: String, labels: Vec<String>)
         PyRequest::StartThread {
             sender: agent_id(sender)?,
             labels,
-            content: chat_content(py, text, true)?,
+            content: chat_content(py, text)?,
         },
     )? {
         PyReply::Seq(id) => Ok(id.0),
@@ -872,7 +867,7 @@ fn edit_message(py: Python<'_>, agent: &str, id: u64, text: String) -> PyResult<
     if existing.from != Address::Agent(agent) {
         return Err(PyValueError::new_err("you can only change your own words"));
     }
-    let content = chat_content(py, text, existing.voice == Voice::Message)?;
+    let content = chat_content(py, text)?;
     match PyHost::block(
         py,
         PyRequest::Edit {

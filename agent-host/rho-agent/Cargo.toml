@@ -50,7 +50,6 @@ rustls.workspace = true
 senax-encoder = { workspace = true, features = ["raw_value", "uuid"] }
 serde.workspace = true
 serde_json.workspace = true
-ste_checker = { path = "../../vendor/ste_checker/ste_checker" }
 tempfile.workspace = true
 tikv-jemalloc-ctl = "0.7"
 tokio = { workspace = true, features = ["signal"] }

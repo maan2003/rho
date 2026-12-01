@@ -154,8 +154,8 @@ class Hit(TypedDict):
 
 def send_chat(sender: str, thread: int, text: str, kind: Literal["message", "flash"]) -> int:
     """Speak to the user in `thread` and return the post's id. A message
-    pings and must pass the STE check; a flash does not ping. Refused while
-    the sender has a live message in the thread: edit that one."""
+    pings; a flash does not ping. Refused while the sender has a live
+    message in the thread: edit that one."""
 def message_agent(sender: str, to: str, text: str) -> int:
     """`sender`'s words to agent `to`, in the pair's conversation in the
     sender's own thread (else under the agent-mail root), and return their
@@ -164,7 +164,7 @@ def start_thread(sender: str, text: str, labels: list[str]) -> int:
     """`sender`'s words to the user as a new thread, a root carrying
     `labels`, and return its id. A name that is no label yet becomes a
     plain tag; every swarm label's agent joins the thread. The sender does
-    not. The words pass the STE check."""
+    not."""
 def edit_message(agent: str, id: int, text: str) -> None:
     """Change your own message or flash; its voice stays."""
 def delete_message(agent: str, id: int) -> None: ...

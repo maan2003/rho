@@ -874,30 +874,21 @@ async fn cancel_and_messages_remain_responsive_during_long_backoff() {
     }
 }
 
+/// A message says what its words say: no check on their style holds one
+/// back, a contraction, a semicolon or a long sentence included.
 #[tokio::test]
-async fn a_post_outside_simplified_technical_english_raises_and_is_not_posted() {
+async fn a_message_is_posted_as_written() {
     let harness = Harness::new().await;
     let script = Arc::new(Scripted::new());
-    script
-        .then(
-            "human.send(\"I am reading.\", kind='status')\nhuman.send(\"It's done.\", kind='result')",
-        )
-        .then("human.send('It is done.', kind='result')\nend_turn()");
+    let words = "It's done; after reading the logs I found that the flaky clock test was \
+                 failing because the timer it waits on is shared with another test that \
+                 runs at the same time.";
+    script.then(&format!("human.send({words:?}, kind='result')\nend_turn()"));
     let (handle, _task) = harness.start(&script).await;
 
     say(&handle, "hi").await;
-    // The raised cell returns at once, not after a failure's 20 seconds.
-    let second = tokio::time::timeout(Duration::from_secs(10), requests(&script, 2))
-        .await
-        .unwrap();
-    let told = told(&second[1]);
-    assert!(
-        told.contains("line 1, contraction: `It's` is a contraction."),
-        "{told}"
-    );
-    harness.until_sent("It is done.").await;
-    // Progress is user mail too; unlike the invalid words it is kept.
-    assert_eq!(harness.sent(), ["I am reading.", "It is done."]);
+    harness.until_sent(words).await;
+    assert_eq!(harness.sent(), [words]);
     drop(handle);
 }
 

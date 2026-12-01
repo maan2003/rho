@@ -9,7 +9,6 @@ pub(crate) mod python;
 mod runtime;
 pub(crate) mod shared;
 mod slack;
-pub(crate) mod ste;
 pub mod terminal;
 mod workset;
 
