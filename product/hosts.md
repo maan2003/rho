@@ -125,5 +125,5 @@ so that: the user stays aware of host reachability without noisy red alarms for 
 steps:
 1. any `away` or `connecting` host appears calmly in `quiet` in the Top-Right Global Status Bar (never repeated inside Desk); any host in `needs you` state (key touch / enroll) or an `away` host needed by the current screen shows in red in the Top-Right Global Status Bar
 2. for full details and reasons, the user runs `list hosts` in `window.Commands`; each row shows host name, state, and drop reason, and picking it reconnects or copies its enrollment command
-system: reconnects quietly by itself in the background (waiting up to ten seconds between tries) and keeps the latest drop reason on the host's `list hosts` row.
+system: notices a remote host that went silent within about ten seconds, reconnects quietly by itself in the background (waiting up to ten seconds between tries), and keeps the latest drop reason on the host's `list hosts` row.
 user: nothing for an `away` host; key touch or enrollment only for `needs you`.
