@@ -136,11 +136,13 @@ principle: an agent runs the app it is testing and attaches its live desktop to 
 sees: the app live, scaled to fit the window, on the thread's horizontal strip; at the top, `<workset label> · desktop`, its name, and `↑ new` if a newer message arrived in the thread, with `INS` while live and `NOR` when escaped; while drawing, a line along the bottom with `DRAW`, `u undo`, `y copy`, and `esc stop drawing`.
 does:
 - attach / open: agents can attach a live desktop to their `chat.Thread`'s horizontal strip, or the user can open one with `open desktop` in `window.Commands` (never cluttering global `window.Places`)
-- live input (`Guest` `INS`): keys (including `space`), composed text from the input method, clicks, and wheel go to the remote app, and copy and paste pass between it and the user's clipboard (`ctrl-shift-v` types the clipboard into it); `escape` enters rho `NOR`; `physical-escape` forwards literal `escape`; `alt-h` / `alt-l` slides between thread panes; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly
+- live input (`Guest` `INS`): keys (including `space`), composed text from the input method, clicks, and wheel go to the remote app, and `ctrl-shift-v` types the user's clipboard into it; `escape` enters rho `NOR`; `physical-escape` forwards literal `escape`; `alt-h` / `alt-l` slides between thread panes; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly
 - normal (`NOR`): standard `window.Screen` keys (including thread verdict chords `space d` / `space m` / `space s`), `alt-h` / `q` return to thread column; `i` or clicking returns to live input
 - draw on desktop, from `window.Commands`: hold the picture still; dragging draws red lines (`u` undo, `y` copy; `escape` or `ctrl-g` leaves drawing for `NOR`, and `back to live` resumes live view)
+todo:
+- copying text out of the remote app onto the user's clipboard · 2026-12-01 · the remote app's selection lives only in the desktop compositor, which needs a change to what it sends the window
 
-Only a host reached over the network shows a desktop. Panning onto a desktop or opening it from a restore starts in `NOR`. A desktop out of view drops its stream on this window and connects again when shown; another device watching it keeps its live picture. A desktop that drops, or that falls too far behind on the user's input, shows `desktop disconnected` and connects again by itself. Text copied inside the remote app lands on the user's clipboard. When the window loses keyboard focus, held keys/buttons are released.
+Only a host reached over the network shows a desktop. Panning onto a desktop or opening it from a restore starts in `NOR`. A desktop out of view drops its stream on this window and connects again when shown; another device watching it keeps its live picture. A desktop that drops, or that falls too far behind on the user's input, shows `desktop disconnected` and connects again by itself. When the window loses keyboard focus, held keys/buttons are released.
 
 ## flow Inspect the raw log
 runs: 3 a day
