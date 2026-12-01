@@ -1568,7 +1568,10 @@ impl Reader {
                 if let Some(text) = focus
                     .region()
                     .and_then(|key| whole(&page, listed.as_deref(), key))
-                    && let Some(text) = self.registers.peek().write(register, vec![text], true)
+                    && let Some(text) =
+                        self.registers
+                            .peek()
+                            .write(register, vec![text], true, false)
                     && let Some(clipboard) = clipboard
                 {
                     let _ = clipboard.set_clipboard_text(text);
@@ -1895,6 +1898,7 @@ impl Reader {
                         register,
                         vec![page.text(selection.start(), selection.end())],
                         true,
+                        false,
                     )
                     && let Some(clipboard) = clipboard
                 {

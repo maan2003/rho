@@ -716,16 +716,50 @@ fn what_a_paste_put_in_stays_pasted_until_typed_inside_deleted_or_undone() {
     assert_eq!(pasted(&nor), [0..4], "redone, the paste is pasted");
 }
 
-/// `p` and `R` put a register's letters, which are pasted, not typed,
-/// whether the register is the editor's own or the clipboard.
+/// `p` and `R` put a register's letters, pasted unless the user typed
+/// every one of them in a text they write: `d` and `p` moving their own
+/// `:x` leave it typed, through the clipboard too, while letters pasted
+/// before, a message's, or the clipboard's from elsewhere are
+/// pasted.
 #[test]
 #[allow(clippy::single_range_in_vec_init)]
-fn a_put_is_pasted() {
+fn a_put_is_pasted_unless_the_user_typed_it() {
     let mut nor = nor("ab :x").at(3, 4);
     nor.press("\"ay");
     let mut nor = nor.at(0, 0);
     nor.press("\"ap");
     assert_eq!(nor.text(), "a:xb :x");
+    assert!(nor.core.editor.ranges().is_empty(), "typed, put back typed");
+    // Moved with `d` and `p` through the clipboard: still typed.
+    let mut nor = self::nor(":rho fix").at(0, 4);
+    nor.press("d");
+    assert_eq!(nor.text(), "fix");
+    let mut nor = nor.at(2, 2);
+    put(&mut nor, "p", ":rho ");
+    assert_eq!(nor.text(), "fix:rho ");
+    assert!(nor.core.editor.ranges().is_empty(), "the user's own :rho");
+    // Taken with a pasted letter in it: pasted where it is put.
+    let mut nor = self::nor("ab").at(0, 0);
+    nor.press("i");
+    nor.core.paste(&pasted_text(":x", None));
+    nor.press("<esc>");
+    let mut nor = nor.at(0, 2);
+    nor.press("\"by");
+    let mut nor = nor.at(3, 3);
+    nor.press("\"bp");
+    assert_eq!(nor.text(), ":xab:xa");
+    assert_eq!(nor.core.editor.ranges(), [0..2, 4..7]);
+    // A message's letters, as the reader keeps them, are never the
+    // user's.
+    let mut nor = self::nor("ab").at(0, 0);
+    nor.core.registers.write(
+        Register::named('c').unwrap(),
+        vec![":x".into()],
+        true,
+        false,
+    );
+    nor.press("\"cp");
+    assert_eq!(nor.text(), "a:xb");
     assert_eq!(nor.core.editor.ranges(), [1..3]);
     let mut nor = self::nor("ab cd").at(3, 4);
     put(&mut nor, "R", ":rho");

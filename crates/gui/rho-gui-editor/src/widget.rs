@@ -900,9 +900,9 @@ mod tests {
         let registers = Registers::default();
         let piece = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect();
         let named = |name| crate::Register::named(name).unwrap();
-        registers.write(named('a'), piece(&["one"]), true);
-        registers.write(named('b'), piece(&["L", "R"]), true);
-        registers.write(named('c'), piece(&["p", "q", "r"]), true);
+        registers.write(named('a'), piece(&["one"]), true, false);
+        registers.write(named('b'), piece(&["L", "R"]), true, false);
+        registers.write(named('c'), piece(&["p", "q", "r"]), true, false);
         let shell = Arc::new(Clipboard::default());
         let mut core = Core::new(
             &Options::new("x-y", Height::Content),
@@ -958,7 +958,7 @@ mod tests {
         // `"` waits on the clipboard: what this window put there comes
         // back a piece per caret.
         core.registers
-            .write(crate::Register::Clipboard, piece(&["1", "2"]), true);
+            .write(crate::Register::Clipboard, piece(&["1", "2"]), true, false);
         carets(&mut core, &[0, 5]);
         press(&mut core, letter("r"), ctrl, None);
         press(&mut core, letter("\""), none, Some("\""));

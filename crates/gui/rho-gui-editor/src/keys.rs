@@ -985,7 +985,18 @@ impl Core {
         if pieces.iter().all(String::is_empty) {
             return;
         }
-        if let Some(text) = self.registers.write(register, pieces, yank) {
+        // Typed by the user when the text is theirs to write and nothing
+        // taken was pasted into it.
+        let typed = !self.read_only
+            && selections.all.iter().all(|selection| {
+                let taken = selection.start()..after(text, selection.end());
+                !self
+                    .editor
+                    .ranges()
+                    .iter()
+                    .any(|pasted| pasted.start < taken.end && taken.start < pasted.end)
+            });
+        if let Some(text) = self.registers.write(register, pieces, yank, typed) {
             self.respond(&EditorResponse {
                 set_clipboard: Some(text),
                 ..EditorResponse::default()
@@ -1056,13 +1067,13 @@ impl Core {
         };
         let response = match then {
             Paste::Put(put, count) => {
-                let pieces = self.registers.pasted(text);
-                self.put(put, count, &pieces)
+                let (pieces, typed) = self.registers.pasted(text);
+                self.put(put, count, &pieces, typed)
             }
             _ if self.read_only => return,
             Paste::Register => {
-                let pieces = self.registers.pasted(text);
-                self.type_pieces(&pieces)
+                let (pieces, typed) = self.registers.pasted(text);
+                self.type_pieces(&pieces, typed)
             }
             Paste::Typed => {
                 let response = self
@@ -1095,7 +1106,7 @@ impl Core {
                 self.ask_clipboard(Paste::Register);
                 handled
             }
-            Kept::Pieces(pieces) => self.type_pieces(&pieces),
+            Kept::Pieces { pieces, typed } => self.type_pieces(&pieces, typed),
             Kept::Nothing => handled,
         }
     }
@@ -1103,8 +1114,8 @@ impl Core {
     /// Types `pieces` over each selection, a piece each when there are as
     /// many as selections, else all of them a line each at every one, as
     /// Zed pasted a register's selections; each caret goes after what it
-    /// typed.
-    fn type_pieces(&mut self, pieces: &[String]) -> EditorResponse {
+    /// typed. They are pasted unless the user `typed` them.
+    fn type_pieces(&mut self, pieces: &[String], typed: bool) -> EditorResponse {
         let regions = self.editor.selections();
         let joined = pieces.join("\n");
         let mut grown = 0isize;
@@ -1123,7 +1134,7 @@ impl Core {
         }
         let primary = self.editor.primary();
         let changed = self.replace(&edits);
-        self.pasted(changed);
+        self.pasted(changed && !typed);
         self.editor.set_selections(&mut self.cx, &carets, primary);
         EditorResponse {
             text_changed: changed,
@@ -1136,8 +1147,9 @@ impl Core {
     /// A register's pieces for `p`, `P` or `R`: put where it asked at
     /// each selection, and selected. As Helix pairs them: the first piece
     /// at the first selection and so on, the last at every selection
-    /// past the pieces; whole lines when any piece ends a line.
-    fn put(&mut self, put: Put, count: usize, pieces: &[String]) -> EditorResponse {
+    /// past the pieces; whole lines when any piece ends a line. They are
+    /// pasted unless the user `typed` them.
+    fn put(&mut self, put: Put, count: usize, pieces: &[String], typed: bool) -> EditorResponse {
         let text = self.editor.text();
         let lines = pieces.iter().any(|piece| piece.ends_with('\n'));
         let changed = self.edit_each(
@@ -1185,7 +1197,7 @@ impl Core {
                 None => selection,
             },
         );
-        self.pasted(changed);
+        self.pasted(changed && !typed);
         EditorResponse {
             text_changed: changed,
             handled: true,
@@ -1574,7 +1586,9 @@ impl Core {
                     self.ask_clipboard(Paste::Put(put, count));
                     (false, false)
                 }
-                Kept::Pieces(pieces) => (false, self.put(put, count, &pieces).text_changed),
+                Kept::Pieces { pieces, typed } => {
+                    (false, self.put(put, count, &pieces, typed).text_changed)
+                }
                 Kept::Nothing => (false, false),
             },
             Act::Join => {
