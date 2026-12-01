@@ -14,7 +14,7 @@ does:
 
 A page is never a dealable `deal.Card`; `space` never offers `done`, `mute`, or `snooze` for a page.
 
-A link in a message is drawn underlined, in the accent colour. A page the window restores at start shows in `NOR`, so keys typed after a restart reach no site. Closing a page closes its tab. A page the window restores at start keeps its tab. A tab no page in `window.Places` shows, such as one the browser reopened on its own, is closed after ten minutes. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
+A link in a message is drawn underlined, in the accent colour. A page the window restores at start shows in `NOR`, so keys typed after a restart reach no site. Closing a page closes its tab. A page among the places (`window.Places`), including one the window restored at start, is never closed on its own. Any other tab, such as one the browser reopened on its own, is closed after ten minutes unseen. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
 rejected:
 - a bundled Vim key layer injected into every page (hint links, scrolling, tab keys) · 2026-12-01 · it took the site's own keys in `INS`; `f` on a thread, `window.Places`, and `window.Commands` already reach pages
 - dedicated `ctrl-shift-f9` / `ctrl-shift-f10` / `ctrl-shift-f11` bindings for back, forward, and close · 2026-11-26 · replaced by `window.raw places share one dual-escape model`
@@ -54,7 +54,7 @@ purpose: let the user return to a page by name, including a Slack page under the
 principle: the user bookmarks the Slack page they often need and reaches it by name in `window.Places` on every paired device.
 sees: a saved page by name in `window.Places`.
 does:
-- bookmark page, from `window.Commands`: uses the open page or prompts for an address, and saves it under the chosen name or page title (supports inline name)
+- bookmark page, from `window.Commands`: uses the open page or, with no page in view, asks `bookmark address:`, and saves it under the chosen name or page title (supports inline name)
 - remove bookmark, from `window.Commands`: removes a saved bookmark (prompting which one, or offering the current page's bookmark first); echoes `no bookmarks` when none exist
 - open: find the bookmark by name in `window.Places`; closing its tab does not remove it
 
