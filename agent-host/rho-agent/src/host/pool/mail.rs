@@ -16,7 +16,8 @@ use super::AgentPool;
 use crate::ipc::protocol::Control;
 use crate::record::{Event, Record};
 use crate::store::{
-    EndedByUser, MailRead as _, MailWrite as _, NewMessage, StoreRead as _, StoreWrite as _,
+    EndedByUser, LastTurn, MailRead as _, MailWrite as _, NewMessage, StoreRead as _,
+    StoreWrite as _,
 };
 use crate::{InferenceState, RuntimeState};
 
@@ -134,18 +135,21 @@ impl AgentPool {
                 .collect()
         };
         let read = self.db.read();
-        let ended = read
+        let turns = read
             .agents()
             .into_iter()
-            .filter_map(|(agent, head)| Some((agent, head.ended_by_user?)))
+            .filter_map(|(agent, head)| Some((agent, head.last_turn?)))
             .collect();
         work_of_threads(
             at,
             &doing,
             &outside,
-            &ended,
+            &turns,
             |agent| thread_for(&read, agent),
-            |agent| read.agent(agent).map(|head| head.spec.runtime.provider().name()),
+            |agent| {
+                read.agent(agent)
+                    .map(|head| head.spec.runtime.provider().name())
+            },
         )
     }
 
@@ -414,17 +418,18 @@ fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop,
 
 /// What each thread's agents do, from what each agent does (`doing`), what
 /// failed each from outside its work (`outside`), whose model each runs on
-/// (`provider_of`), and what the user ended of each (`ended`). A retry
-/// streak is stuck from [`rho_agent_types::STUCK_AFTER`] and an outage
-/// from [`rho_agent_types::OUTAGE_AFTER`]. Of two agents in one thread,
-/// the one at work says it, then one that waits on an allowance, then one
-/// that is stuck, then one the user stopped, then one whose request the
-/// user cancelled.
+/// (`provider_of`), and each one's newest turn or end by the user
+/// (`turns`). A retry streak is stuck from
+/// [`rho_agent_types::STUCK_AFTER`] and an outage from
+/// [`rho_agent_types::OUTAGE_AFTER`]. Of two agents in one thread, the one
+/// at work says it, then one that waits on an allowance, then one that is
+/// stuck. Else the thread says what the user ended, when that is the
+/// newest in it: a turn any agent there takes after a stop is newer.
 fn work_of_threads<'a>(
     now: UnixMs,
     doing: &HashMap<AgentId, Doing>,
     outside: &HashMap<AgentId, Outside>,
-    ended: &BTreeMap<AgentId, EndedByUser>,
+    turns: &BTreeMap<AgentId, LastTurn>,
     thread_of: impl Fn(AgentId) -> Option<MessageId>,
     provider_of: impl Fn(AgentId) -> Option<&'a str>,
 ) -> Vec<(MessageId, ThreadWork)> {
@@ -447,15 +452,20 @@ fn work_of_threads<'a>(
             work.insert(thread, said);
         }
     };
-    for (&agent, &ended) in ended {
+    let mut newest: BTreeMap<MessageId, LastTurn> = BTreeMap::new();
+    for (&agent, &turn) in turns {
         if let Some(thread) = thread_of(agent) {
-            say(
-                thread,
-                match ended {
-                    EndedByUser::Stopped => ThreadWork::StoppedByYou,
-                    EndedByUser::Cancelled => ThreadWork::CancelledByYou,
-                },
-            );
+            let held = newest.entry(thread).or_insert(turn);
+            if turn.at > held.at {
+                *held = turn;
+            }
+        }
+    }
+    for (thread, turn) in newest {
+        match turn.ended_by_user {
+            Some(EndedByUser::Stopped) => say(thread, ThreadWork::StoppedByYou),
+            Some(EndedByUser::Cancelled) => say(thread, ThreadWork::CancelledByYou),
+            None => {}
         }
     }
     for (&agent, &doing) in doing {
@@ -1113,7 +1123,7 @@ mod tests {
     /// thread outweighs another that waits; a thread the user stopped says
     /// what an agent there does since, else that the user stopped it, or
     /// cancelled its request, though the agent is not loaded, as after a
-    /// restart.
+    /// restart, until any agent there takes a turn after that.
     #[test]
     fn each_thread_says_what_its_agents_do() {
         use rho_agent_types::{AgentIdDomain, ChatSeq, OUTAGE_AFTER};
@@ -1127,13 +1137,14 @@ mod tests {
             since: UnixMs(since),
         };
         let now = UnixMs(base + 1_000) + rho_agent_types::STUCK_AFTER;
-        // Agent n works in thread n, but 5 and 6 share thread 5, and 13
-        // and 14 thread 13.
+        // Agent n works in thread n, but 5 and 6 share thread 5, 13 and
+        // 14 thread 13, and 15 and 16 thread 15.
         let thread_of = |agent_id: AgentId| {
-            (1..=14).find(|n| agent(*n) == agent_id).map(|n| {
+            (1..=16).find(|n| agent(*n) == agent_id).map(|n| {
                 thread(match n {
                     6 => 5,
                     14 => 13,
+                    16 => 15,
                     n => n,
                 })
             })
@@ -1163,12 +1174,20 @@ mod tests {
             (agent(9), Outside::Model(ModelTrouble::Key)),
         ]
         .into();
-        let ended: BTreeMap<AgentId, EndedByUser> = [
-            (agent(7), EndedByUser::Stopped),
-            (agent(11), EndedByUser::Stopped),
-            (agent(12), EndedByUser::Cancelled),
-            (agent(13), EndedByUser::Cancelled),
-            (agent(14), EndedByUser::Stopped),
+        let turn = |at, ended_by_user| LastTurn {
+            at: UnixMs(at),
+            ended_by_user,
+        };
+        let turns: BTreeMap<AgentId, LastTurn> = [
+            (agent(7), turn(5, Some(EndedByUser::Stopped))),
+            (agent(11), turn(5, Some(EndedByUser::Stopped))),
+            (agent(12), turn(5, Some(EndedByUser::Cancelled))),
+            // The user cancelled 13's request after stopping 14.
+            (agent(13), turn(6, Some(EndedByUser::Cancelled))),
+            (agent(14), turn(5, Some(EndedByUser::Stopped))),
+            // 16 took a turn after the user stopped 15, and is done.
+            (agent(15), turn(5, Some(EndedByUser::Stopped))),
+            (agent(16), turn(6, None)),
         ]
         .into();
         let stuck = |provider: &str, trouble, since| ThreadWork::Stuck {
@@ -1177,7 +1196,7 @@ mod tests {
             since: UnixMs(since),
         };
         assert_eq!(
-            work_of_threads(now, &doing, &outside, &ended, thread_of, provider_of),
+            work_of_threads(now, &doing, &outside, &turns, thread_of, provider_of),
             [
                 (
                     thread(1),
@@ -1207,7 +1226,7 @@ mod tests {
                 ),
                 (thread(11), ThreadWork::StoppedByYou),
                 (thread(12), ThreadWork::CancelledByYou),
-                (thread(13), ThreadWork::StoppedByYou),
+                (thread(13), ThreadWork::CancelledByYou),
             ]
         );
     }

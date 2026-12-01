@@ -315,7 +315,7 @@ impl Services {
         }
         write.commit();
         // A delivery changes what the thread says, and so does a cancel
-        // (`AgentHead::ended_by_user`).
+        // (`AgentHead::last_turn`).
         if records.iter().any(|record| {
             matches!(&record.event, Event::Request { inputs, .. } if inputs.iter().any(|input| input.message.is_some()))
                 || matches!(

@@ -140,7 +140,8 @@ A thread's current status is host memory, sent outside the log. A stop
 clears that status only if the stopped agent wrote the current line. What
 the user ended of an agent (`stop agent`, which reaches every agent it
 spawned, or `cancel agent request`) is in the agent's own log, so its
-thread says so across a restart until the agent works again. A reply to a
+thread says so across a restart until any agent in the thread takes a turn
+after it. A reply to a
 thread no agent reads any more, and whose start is done, is refused rather
 than kept for no one. The GUI
 reports thread focus without changing its verdict; an open thread or a

@@ -191,9 +191,14 @@ async fn a_rewind_past_an_archive_takes_it_back() {
     assert!(!db.read().agent(a).unwrap().native.archived);
 }
 
+fn ended(head: &AgentHead) -> Option<EndedByUser> {
+    head.last_turn?.ended_by_user
+}
+
 /// What the user ended of an agent's work stands in its head, on disk,
-/// until the agent works again: a cancel until its next request, a stop,
-/// which archives it, until its fresh notebook or next request.
+/// with when, until the agent works again: a cancel until its next
+/// request, a stop, which archives it, until its fresh notebook or next
+/// request.
 #[tokio::test]
 async fn what_the_user_ended_stands_until_the_agent_works_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,25 +220,31 @@ async fn what_the_user_ended_stands_until_the_agent_works_again() {
                 }),
             )
             .unwrap();
-        assert_eq!(write.agent_head(a).unwrap().ended_by_user, None);
+        assert_eq!(ended(&write.agent_head(a).unwrap()), None);
         write.append(ws, &notice(Notice::Cancelled)).unwrap();
         let head = write.agent_head(a).unwrap();
-        assert_eq!(head.ended_by_user, Some(EndedByUser::Cancelled));
+        assert_eq!(
+            head.last_turn,
+            Some(LastTurn {
+                at: UnixMs(6),
+                ended_by_user: Some(EndedByUser::Cancelled)
+            })
+        );
         assert!(!head.native.archived, "a cancel archives nothing");
         write.append(ws, &input(a, Some(3))).unwrap();
-        assert_eq!(write.agent_head(a).unwrap().ended_by_user, None);
+        assert_eq!(ended(&write.agent_head(a).unwrap()), None);
         write.append(ws, &notice(Notice::StoppedByUser)).unwrap();
         write.commit();
     }
     // As a restarted host reads it.
     let db = RhoDb::open(&path);
     let head = db.read().agent(a).unwrap();
-    assert_eq!(head.ended_by_user, Some(EndedByUser::Stopped));
+    assert_eq!(ended(&head), Some(EndedByUser::Stopped));
     assert!(head.native.archived);
     let mut write = db.write().await;
     write.append(ws, &notice(Notice::FreshNotebook)).unwrap();
     let head = write.agent_head(a).unwrap();
-    assert_eq!(head.ended_by_user, None);
+    assert_eq!(ended(&head), None);
     assert!(!head.native.archived);
 }
 

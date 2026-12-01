@@ -58,9 +58,17 @@ pub struct AgentHead {
     pub native: NativeCursor,
     #[senax(default)]
     pub startup_failure: Option<StartupFailure>,
-    /// What the user ended of its work, until it works again: its thread
-    /// says so.
+    /// Its newest turn, or the user's end of its work after it.
     #[senax(default)]
+    pub last_turn: Option<LastTurn>,
+}
+
+/// When an agent last started a turn or had its work ended by the user,
+/// and which. Its thread says what the newest of its agents' says: a stop
+/// until any agent there takes a turn after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct LastTurn {
+    pub at: UnixMs,
     pub ended_by_user: Option<EndedByUser>,
 }
 
@@ -123,7 +131,8 @@ impl NativeCursor {
 }
 
 impl AgentHead {
-    fn fold(&mut self, pos: Wpos, event: &Event<'_>) {
+    fn fold(&mut self, pos: Wpos, at: UnixMs, event: &Event<'_>) {
+        let turn = |ended_by_user| Some(LastTurn { at, ended_by_user });
         self.last = pos;
         self.native.observe(pos, event);
         match event {
@@ -142,18 +151,18 @@ impl AgentHead {
             Event::Notice {
                 notice: Notice::StoppedByUser,
                 ..
-            } => self.ended_by_user = Some(EndedByUser::Stopped),
+            } => self.last_turn = turn(Some(EndedByUser::Stopped)),
             Event::Notice {
                 notice: Notice::Cancelled,
                 ..
-            } => self.ended_by_user = Some(EndedByUser::Cancelled),
+            } => self.last_turn = turn(Some(EndedByUser::Cancelled)),
             Event::Notice {
                 notice: Notice::FreshNotebook,
                 ..
-            } => self.ended_by_user = None,
+            } => self.last_turn = turn(None),
             Event::Request { inputs, .. } => {
                 self.startup_failure = None;
-                self.ended_by_user = None;
+                self.last_turn = turn(None);
                 let newest = inputs.iter().filter_map(|input| input.message).max();
                 if let Some(newest) = newest {
                     self.delivered = self.delivered.max(newest.0);
@@ -422,7 +431,7 @@ impl StoreWrite for WriteTxn {
                     delivered: ChatSeq::ZERO,
                     claude_rewind: None,
                     startup_failure: None,
-                    ended_by_user: None,
+                    last_turn: None,
                     native: NativeCursor {
                         from: pos,
                         ..NativeCursor::default()
@@ -463,7 +472,7 @@ impl StoreWrite for WriteTxn {
                         }
                     }
                 }
-                agent_head.fold(pos, &record.event);
+                agent_head.fold(pos, record.at, &record.event);
                 self.open_table(AGENT_HEADS)
                     .insert(agent, SenValue::borrowed(&agent_head));
                 if matches!(record.event, Event::Rewound { .. }) {

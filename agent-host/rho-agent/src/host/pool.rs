@@ -1959,7 +1959,7 @@ mod tests {
         assert!(spawned[..2].contains(&child) && spawned[..2].contains(&started));
         assert_eq!(spawned[2], grandchild, "nearest first");
         pool.stop_agent(lead).await.unwrap();
-        let ended = |agent| db.read().agent(agent).unwrap().ended_by_user;
+        let ended = |agent| db.read().agent(agent).unwrap().last_turn?.ended_by_user;
         for stopped in [lead, child, grandchild, started] {
             assert_eq!(ended(stopped), Some(crate::store::EndedByUser::Stopped));
             assert!(db.read().agent(stopped).unwrap().native.archived);
