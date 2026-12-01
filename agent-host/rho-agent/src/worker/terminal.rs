@@ -338,6 +338,10 @@ impl Session {
         let mut command = rho_devshell::command(cwd.as_std_path(), &spawn.shell).await;
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        // The workset's identity, as its agents' shells have it: Octo
+        // weighs a push from here under the workset's `allow main pushes`
+        // lease.
+        command.env("RHO_AGENT_ID", agent_id.encoded().to_string());
         rho_fs_view::command_stdio_only(&mut command);
         command.current_dir(&cwd);
         command.stdin(std::process::Stdio::from(slave.try_clone()?));
