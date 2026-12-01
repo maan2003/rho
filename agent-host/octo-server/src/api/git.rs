@@ -167,13 +167,14 @@ fn access_of(commands: &Commands) -> Result<GitAccess, AppError> {
 
 /// The report of a push refused for `reason`: every ref it would set is
 /// rejected, as GitHub rejects a push to a protected branch, so Git prints
-/// `! [remote rejected] main -> main (<reason>)`. A client that asked for
-/// no report reads a plain 403.
+/// `! [remote rejected] main -> main (<reason>)`. A refusal reads the same
+/// in `report-status` and `report-status-v2`, which Git asks for whenever
+/// GitHub offers it. A client that asked for no report reads a plain 403.
 fn refused(commands: &Commands, reason: &str) -> Response {
     let capabilities = &commands.parsed.capabilities;
     if !capabilities
         .iter()
-        .any(|capability| capability == "report-status")
+        .any(|capability| matches!(capability.as_str(), "report-status" | "report-status-v2"))
     {
         return (StatusCode::FORBIDDEN, reason.to_owned()).into_response();
     }
@@ -391,16 +392,40 @@ mod tests {
     async fn octo(leased: bool) -> (String, Asked, Arc<std::sync::atomic::AtomicUsize>) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let pushed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let upstream = Router::new().route(
-            "/acme/library.git/git-receive-pack",
-            post({
-                let pushed = pushed.clone();
-                move |_: Bytes| {
-                    pushed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    async { (StatusCode::OK, "forwarded") }
-                }
-            }),
-        );
+        let upstream = Router::new()
+            .route(
+                "/acme/library.git/info/refs",
+                get(|| async {
+                    // An empty repository, offering what GitHub offers.
+                    let mut body = pkt_line(b"# service=git-receive-pack\n");
+                    body.extend(b"0000");
+                    body.extend(pkt_line(
+                        format!(
+                            "{ZERO} capabilities^{{}}\0report-status report-status-v2 \
+                             delete-refs side-band-64k quiet atomic ofs-delta agent=github\n"
+                        )
+                        .as_bytes(),
+                    ));
+                    body.extend(b"0000");
+                    (
+                        [(
+                            "content-type",
+                            "application/x-git-receive-pack-advertisement",
+                        )],
+                        body,
+                    )
+                }),
+            )
+            .route(
+                "/acme/library.git/git-receive-pack",
+                post({
+                    let pushed = pushed.clone();
+                    move |_: Bytes| {
+                        pushed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        async { (StatusCode::OK, "forwarded") }
+                    }
+                }),
+            );
         let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_addr = upstream_listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(upstream_listener, upstream).await.unwrap() });
@@ -514,6 +539,47 @@ mod tests {
             bare.text().await.unwrap(),
             "main push needs allow main pushes"
         );
+    }
+
+    /// Git itself, offered `report-status-v2` as GitHub offers it, prints
+    /// the refusal's reason rather than an HTTP error.
+    #[tokio::test]
+    async fn git_prints_why_a_main_push_is_refused() {
+        let (octo, _, pushed) = octo(false).await;
+        fn git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+            std::process::Command::new("git")
+                .args(["-c", "user.name=rho", "-c", "user.email=rho@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .unwrap()
+        }
+        let work = tempfile::tempdir().unwrap();
+        assert!(git(work.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(
+                work.path(),
+                &["commit", "-q", "--allow-empty", "-m", "change"]
+            )
+            .status
+            .success()
+        );
+        let url = format!("{octo}/git/acme/library.git");
+        let push = tokio::task::spawn_blocking(move || {
+            git(work.path(), &["push", &url, "HEAD:refs/heads/main"])
+        })
+        .await
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&push.stderr);
+        assert!(!push.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("[remote rejected] HEAD -> main (main push needs allow main pushes)"),
+            "{stderr}"
+        );
+        assert_eq!(pushed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// Under a lease, `main` goes to GitHub with the pack.
