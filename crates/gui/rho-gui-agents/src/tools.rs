@@ -12,6 +12,7 @@ use rho_agent_types::AgentId;
 use rho_agents_client::address::AgentAddress;
 use rho_agents_client::map::AgentMap;
 use rho_agents_client::work_name::tool_title;
+use rho_chat::work::Target as Works;
 use rho_dealer::Addressed as _;
 use rho_desktop_client::stream::Desktops;
 use rho_gui_frame::{Answer, Command, Frame, Prompt, Spelling, Target};
@@ -42,16 +43,26 @@ pub static OPEN_DESKTOP: Spelling = Spelling {
 /// `open terminal`, `new terminal` and `open desktop`, on the workset in
 /// context.
 pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
-    let here = Rc::new(steer::here(frame, model));
-    let row = steer::with_names(frame, model, |names| match &here.work {
-        rho_chat::work::Target::One(lead) => Target::Here(names.work_name(*lead).work()),
-        rho_chat::work::Target::Sealed => Target::Shown(steer::LOCAL_THREAD.to_owned()),
-        _ => Target::Pick("workset"),
+    let here = steer::here(frame, model);
+    let (work, row) = steer::with_names(frame, model, |names| {
+        let work = names.work();
+        let work = on_threads(
+            &here.work,
+            || work.every_workset(),
+            |lead| work.workset_thread(lead).is_some(),
+        );
+        let row = match &work {
+            Works::One(lead) => Target::Here(names.work_name(*lead).work()),
+            Works::Sealed => Target::Shown(steer::LOCAL_THREAD.to_owned()),
+            Works::Among(leads) if leads.is_empty() => Target::Here("no workset".to_owned()),
+            Works::Among(_) | Works::Anything => Target::Pick("workset"),
+        };
+        (Rc::new(work), row)
     });
     let command = |spelling: &'static Spelling, then: Then| {
-        let here = here.clone();
+        let work = work.clone();
         Command::new(spelling, move |frame, _, _| {
-            steer::choose(frame, model, &here.work, Ask::Workset, then.clone())
+            steer::choose(frame, model, &work, Ask::Workset, then.clone())
         })
         .target(row.clone())
     };
@@ -75,6 +86,39 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
             Rc::new(move |frame, agent| desktop(frame, model, agent)),
         ),
     ]
+}
+
+/// Of the worksets `work` means, those whose tools have a thread to slide
+/// in beside (`has_thread`): a tool opens only there. A workset here with
+/// none is not offered, nor taken without asking; then every workset
+/// with one is asked among, and none leaves the list empty.
+fn on_threads(
+    work: &Works,
+    every: impl FnOnce() -> Vec<AgentId>,
+    has_thread: impl Fn(AgentId) -> bool,
+) -> Works {
+    match work {
+        Works::Sealed => Works::Sealed,
+        Works::One(lead) if has_thread(*lead) => Works::One(*lead),
+        Works::Among(leads) => {
+            match Works::of(
+                leads
+                    .iter()
+                    .copied()
+                    .filter(|lead| has_thread(*lead))
+                    .collect(),
+            ) {
+                Works::Anything => Works::Among(Vec::new()),
+                kept => kept,
+            }
+        }
+        Works::One(_) | Works::Anything => Works::Among(
+            every()
+                .into_iter()
+                .filter(|lead| has_thread(*lead))
+                .collect(),
+        ),
+    }
 }
 
 /// The agent the host says runs a tool, when it is of `agent`'s workset.
@@ -199,4 +243,53 @@ fn ask(frame: Frame, model: Model, question: &'static str, tools: Vec<(AgentAddr
             }
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_agent_types::AgentIdDomain;
+
+    use super::*;
+
+    fn agent(n: u64) -> AgentId {
+        AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
+    }
+
+    /// A workset whose tools have no thread to open beside is never taken
+    /// or offered: the one here without a thread gives way to asking among
+    /// those with one, a thread's several narrow to the ones with a
+    /// thread, and with none the list is empty rather than everything.
+    #[test]
+    fn only_worksets_on_a_thread_are_offered() {
+        let (threaded, speaker, other) = (agent(1), agent(2), agent(3));
+        let every = || vec![speaker, threaded, other];
+        let has = |lead| lead != speaker;
+        assert_eq!(
+            on_threads(&Works::One(threaded), every, has),
+            Works::One(threaded)
+        );
+        assert_eq!(
+            on_threads(&Works::One(speaker), every, has),
+            Works::Among(vec![threaded, other]),
+            "the speaker's workset is not the default"
+        );
+        assert_eq!(
+            on_threads(&Works::Anything, every, has),
+            Works::Among(vec![threaded, other])
+        );
+        assert_eq!(
+            on_threads(&Works::Among(vec![speaker, other]), every, has),
+            Works::One(other),
+            "of the thread's own, the one with a thread"
+        );
+        assert_eq!(
+            on_threads(&Works::Among(vec![speaker]), every, has),
+            Works::Among(Vec::new())
+        );
+        assert_eq!(
+            on_threads(&Works::Anything, every, |_| false),
+            Works::Among(Vec::new())
+        );
+        assert_eq!(on_threads(&Works::Sealed, every, has), Works::Sealed);
+    }
 }

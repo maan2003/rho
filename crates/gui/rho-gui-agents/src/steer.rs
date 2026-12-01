@@ -147,6 +147,27 @@ fn thread_here(frame: Frame) -> Option<ThreadId> {
         .or_else(|| frame.point().as_ref().and_then(ThreadId::from_address))
 }
 
+/// Where `open log` opens the log from: its row says what running it
+/// does, so the two agree.
+#[derive(Clone, Copy)]
+enum LogFrom {
+    /// Beside this thread, on a workset of `here.work`.
+    Thread(ThreadId),
+    /// Nowhere, and why, as the row and the echo say it.
+    Nowhere(&'static str),
+    Local,
+}
+
+/// Where `open log` opens from: the thread here, when an agent works in it.
+fn log_from(frame: Frame, work: &Target) -> LogFrom {
+    match (work, thread_here(frame)) {
+        (Target::Sealed, _) => LogFrom::Local,
+        (_, None) => LogFrom::Nowhere("no thread"),
+        (Target::Anything, Some(_)) => LogFrom::Nowhere("no workset"),
+        (Target::One(_) | Target::Among(_), Some(thread)) => LogFrom::Thread(thread),
+    }
+}
+
 /// What a steering command's row shows: the agent with what it does and
 /// its runtime, `tide · Flaky clock test · working (opus-high)`.
 fn agent_state(names: &Names, model: Model, agent: AgentId) -> String {
@@ -404,19 +425,19 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
             }),
         ),
         {
+            let from = log_from(frame, &here.work);
+            let row = match from {
+                LogFrom::Thread(_) => work_row.clone(),
+                LogFrom::Nowhere(why) => rho_gui_frame::Target::Here(why.to_owned()),
+                LogFrom::Local => rho_gui_frame::Target::Shown(LOCAL_THREAD.to_owned()),
+            };
             let here = here.clone();
             Command::new(&OPEN_LOG, move |frame, _, _| {
-                if here.work == Target::Sealed {
-                    return frame.echo(LOCAL_THREAD);
-                }
-                let Some(thread) = thread_here(frame) else {
-                    frame.echo("open log: open a thread first");
-                    return;
+                let thread = match from {
+                    LogFrom::Thread(thread) => thread,
+                    LogFrom::Nowhere(why) => return frame.echo(why),
+                    LogFrom::Local => return frame.echo(LOCAL_THREAD),
                 };
-                if matches!(here.work, Target::Anything) {
-                    frame.echo("open log: no agent works in this thread");
-                    return;
-                }
                 let act: Then =
                     Rc::new(
                         move |frame, agent| match model.map.peek().agent_workset(agent) {
@@ -428,7 +449,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
                     );
                 choose(frame, model, &here.work, Ask::Workset, act);
             })
-            .target(work_row.clone())
+            .target(row)
         },
     ];
     commands
