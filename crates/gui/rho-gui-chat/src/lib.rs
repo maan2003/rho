@@ -1476,6 +1476,60 @@ mod tests {
         );
     }
 
+    /// A reply tags its thread with the plain tags it names and nothing
+    /// else: a workspace or swarm label in it is a word, which nothing
+    /// highlights as acting. A retry still takes a workspace label.
+    #[test]
+    fn a_reply_tags_only_with_plain_tags() {
+        let swarm = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(1)).unwrap();
+        let (_dir, mailbox) = mailbox(vec![
+            labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
+            labelled(2, "roboman", LabelBinding::Swarm(swarm)),
+            labelled(3, "urgent", LabelBinding::Tag),
+            posted(4, None, From::User, "clock drift"),
+            posted(5, None, From::User, "fix the clock"),
+            posted(6, Some(5), From::StartFailed, "no such repo"),
+        ]);
+        let reply = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(4),
+        });
+        let catalog = start::catalog(&mailbox, reply).unwrap();
+        let text = ":rho :roboman :urgent look again";
+        assert_eq!(
+            start::plan(Sending::Reply, text, &[], &catalog, false),
+            Plan::Reply {
+                labels: vec![label("urgent")]
+            }
+        );
+        let classes: Vec<_> = rho_tokens::classify(&rho_tokens::scan(text, &[]), &catalog)
+            .into_iter()
+            .map(|(_, class)| class)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                rho_tokens::Class::Unknown,
+                rho_tokens::Class::Unknown,
+                rho_tokens::Class::Known
+            ]
+        );
+        let retry = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(5),
+        });
+        let sending = Sending::of(&mailbox, retry).unwrap();
+        let catalog = start::catalog(&mailbox, retry).unwrap();
+        assert_eq!(
+            start::plan(sending, ":rho :urgent again", &[], &catalog, false),
+            Plan::Retry {
+                failed: id(6),
+                labels: vec![label("rho"), label("urgent")],
+                directives: Default::default(),
+            }
+        );
+    }
+
     /// A retry starts the thread again on its own host: `:host` naming
     /// that host, in any case, retries; naming another attached host, or
     /// a workspace only another has, refuses, never dropped and never sent

@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use rho_agent_types::{Directives, EndpointId, LabelName, MessageId};
+use rho_agent_types::{Directives, EndpointId, LabelBinding, LabelName, MessageId};
 use rho_chat::draft::{Draft, LocalDraft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
@@ -71,8 +71,10 @@ fn attached(mailbox: &Mailbox) -> Vec<Host<EndpointId>> {
 /// for a fresh thread or a reply to a start the host refused, which reads
 /// as a start does so words that would choose another host are seen to
 /// (and refused, [`plan`]); the thread's own for a reply or a tangent. The
-/// value directives act in a fresh thread and in a retry. A `🔒` thread
-/// has none.
+/// value directives act in a fresh thread and in a retry. A reply only
+/// tags: of its host's labels it knows the plain tags alone, so a
+/// workspace or swarm label in it is a word and never a second workspace
+/// or swarm on the thread. A `🔒` thread has none.
 pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey) -> Option<Catalog<EndpointId>> {
     match key {
         ThreadKey::Local(_) => None,
@@ -81,11 +83,18 @@ pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey) -> Option<Catalog<Endpo
             opened_from: Some(thread.host),
             directives: true,
         }),
-        ThreadKey::Remote(thread) => Some(Catalog {
-            hosts: host(mailbox, thread.host).into_iter().collect(),
-            opened_from: Some(thread.host),
-            directives: false,
-        }),
+        ThreadKey::Remote(thread) => {
+            let mut hosts: Vec<_> = host(mailbox, thread.host).into_iter().collect();
+            for host in &mut hosts {
+                host.labels
+                    .retain(|(_, binding)| *binding == LabelBinding::Tag);
+            }
+            Some(Catalog {
+                hosts,
+                opened_from: Some(thread.host),
+                directives: false,
+            })
+        }
         ThreadKey::Unsent(id) => {
             let unsent = mailbox.unsent(id)?;
             Some(match unsent.under {
