@@ -260,17 +260,18 @@ fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
 impl Place {
     // Blank input lists only places we have been, then places that wait,
     // in the deal's order. A visited waiting place keeps its card words in
-    // both cases. A place with a key of its own is reached by it, so it
-    // does not crowd the recent places.
+    // both cases, on the Desk too: the places visited are pure MRU. A
+    // place with a key of its own is reached by it, so it does not crowd
+    // the recent places.
     fn blank(&self, desk: bool) -> Option<(u8, u64)> {
         let said = &self.said;
-        if said.current || said.key.is_some() || (desk && said.waits.is_some()) {
+        if said.current || said.key.is_some() {
             return None;
         }
         match (said.visit, &said.waits) {
             (Some(visit), _) => Some((0, visit as u64)),
-            (None, Some(waits)) => Some((1, waits.order)),
-            (None, None) => None,
+            (None, Some(waits)) if !desk => Some((1, waits.order)),
+            (None, _) => None,
         }
     }
 
@@ -1105,7 +1106,7 @@ impl Listing {
         if query.terms.is_empty() {
             // Only places something is said of are visited or wait: those
             // visited, then the first that wait, in the deal's order. On
-            // the desk, which deals them, they are not listed.
+            // the desk, which deals them, only those visited are listed.
             let said = self.said.iter().filter_map(|&index| {
                 let place = &self.rows[index].place;
                 Some((place.blank(self.desk)?, place.tie(), index))
@@ -1672,7 +1673,8 @@ mod tests {
     }
 
     /// Nothing typed: the places visited, most recent first, then what
-    /// waits; never the place in view, and on Desk never what waits.
+    /// waits; never the place in view. On Desk, which deals what waits,
+    /// only the places visited, waiting or not.
     #[test]
     fn blank_is_recent_places_then_what_waits() {
         let places = vec![
@@ -1685,7 +1687,7 @@ mod tests {
         let mut listing = listed(places);
         assert_eq!(ids(&listing, " "), [4, 0, 3]);
         listing.desk = true;
-        assert_eq!(ids(&listing, ""), [4]);
+        assert_eq!(ids(&listing, ""), [4, 0]);
         assert_eq!(ids(&listing, "urrent"), [1]);
     }
 

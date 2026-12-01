@@ -627,7 +627,7 @@ impl Desk {
                 }
                 match next {
                     Some(card) => {
-                        self.frame.open_on_column(card.address().clone());
+                        self.frame.open(card.address().clone());
                         if let Some(skipped) = skipped {
                             self.frame.echo(skipped);
                         }
@@ -710,7 +710,7 @@ impl Desk {
         };
         match next {
             Some(next) => {
-                self.frame.open_on_column(next);
+                self.frame.open(next);
                 self.frame.echo(said);
             }
             None => {
@@ -728,7 +728,7 @@ impl Desk {
         // From a pane, done reads only what the column showed: with more
         // waiting, the column comes back to show it instead.
         if self.frame.card_here() == CardHere::Attached && self.frame.unseen(&address) {
-            self.frame.open_on_column(address.clone());
+            self.frame.open(address.clone());
             return self.frame.echo(format!(
                 "done: a newer message waits in {}",
                 self.called(&address)
@@ -850,7 +850,7 @@ impl Desk {
         let called = self.called(&address);
         self.frame.echo(format!("undid {verb}: {called}"));
         if self.frame.here().as_ref() != Some(&address) {
-            self.frame.open_on_column(address);
+            self.frame.open(address);
         }
     }
 

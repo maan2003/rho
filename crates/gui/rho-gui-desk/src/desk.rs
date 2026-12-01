@@ -70,7 +70,7 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
                 if let Some(overflow) = overflow {
                     div {
                         class: "more",
-                        onclick: move |_| frame.open_on_column(overflow.first.clone()),
+                        onclick: move |_| frame.open(overflow.first.clone()),
                         "{overflow.words}"
                     }
                 }
@@ -86,7 +86,7 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
 fn Row(row: DeskRow) -> Element {
     let desk = use_context::<Desk>();
     let card = row.card.clone();
-    let open = move |_| desk.frame.open_on_column(card.clone());
+    let open = move |_| desk.frame.open(card.clone());
     let tag = row.tag.map(|tag| {
         let tone = match tag.tone {
             Tone::Stop => "stop",

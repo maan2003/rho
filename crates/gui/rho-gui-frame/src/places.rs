@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, current_scope_id};
+use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, ScopeId, current_scope_id};
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use jiff::Timestamp;
@@ -151,7 +151,7 @@ impl Frame {
     /// Opens the place a remembered line is in, and its screen lands on
     /// that line: the message in its thread, the line in a note.
     fn open_found(&self, found: FoundText) {
-        self.open_on_column(found.address.clone());
+        self.open(found.address.clone());
         if let Some(here) = self.here().and_then(|here| self.here_of(&here)) {
             let mut at = here.at;
             at.set(Some(found.point));
@@ -424,8 +424,10 @@ fn search(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
             held.answered = None;
             held.named = Some((line.clone(), rows));
         }
-        frame.answers_moved();
+        // The words are being looked for before the prompt hears of the
+        // places: an `enter` that waits for rows waits for them too.
         find_words(frame, &open, &line);
+        frame.answers_moved();
     });
 }
 
@@ -444,9 +446,8 @@ fn find_words(frame: Frame, open: &Rc<RefCell<Open>>, line: &str) {
         let slots = LISTED - held.listing.borrow().text_position(rows);
         let mut batch = TextSearch::new(folded, slots);
         if slots != 0 {
-            let here = frame.here();
             for system in frame.systems() {
-                system.text_sources(&mut batch, here.as_ref());
+                system.text_sources(&mut batch);
             }
         }
         batch
@@ -773,22 +774,52 @@ impl Frame {
                     .runtime()
                     .spawn(async { tokio::time::sleep(Duration::from_millis(1)).await })
                     .await;
-                if !warm(frame) {
-                    break;
+                match warm(frame) {
+                    Slice::More => {}
+                    Slice::Held => frame.unprompted().await,
+                    Slice::Done => break,
                 }
             }
         });
     }
+
+    /// Waits until no prompt is open.
+    async fn unprompted(&self) {
+        loop {
+            let (tell, mut told) = futures::channel::mpsc::unbounded();
+            let watch = ReactiveContext::new_with_callback(
+                move || {
+                    let _ = tell.unbounded_send(());
+                },
+                ScopeId::ROOT,
+                std::panic::Location::caller(),
+            );
+            if !watch.run_in(|| self.is_asking()) {
+                return;
+            }
+            told.next().await;
+        }
+    }
 }
 
-/// One slice of warming; whether more are left.
-fn warm(frame: Frame) -> bool {
+/// What one slice of warming leaves.
+enum Slice {
+    /// More is left.
+    More,
+    /// An open `Places` or `:` holds the listing: more is left once it
+    /// closes.
+    Held,
+    Done,
+}
+
+/// One slice of warming.
+fn warm(frame: Frame) -> Slice {
     let kept = frame.kept_places();
     let warming = &kept.warming;
     // An open `Places` or `:` holds the listing and the rows it showed by
     // their place in it: they stay until it closes.
     if Rc::strong_count(&kept.listing) > 1 {
-        return true;
+        return Slice::Held;
     }
     let started = Instant::now();
     let systems = frame.systems();
@@ -796,7 +827,7 @@ fn warm(frame: Frame) -> bool {
     while let Some(at) = warming.at.get() {
         let next = match at {
             Warm::Through => warming.again.take(),
-            _ if started.elapsed() >= SLICE => return true,
+            _ if started.elapsed() >= SLICE => return Slice::More,
             _ if listing.take_on(TAKEN) => Some(at),
             Warm::Asking(from) => Some(match systems.get(from) {
                 Some(system) if hand_on(&mut listing, from, system.find()) => at,
@@ -810,7 +841,7 @@ fn warm(frame: Frame) -> bool {
         };
         warming.at.set(next);
     }
-    false
+    Slice::Done
 }
 
 /// How many places one piece takes of what a system handed on, folding

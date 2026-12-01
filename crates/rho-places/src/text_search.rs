@@ -580,26 +580,6 @@ impl TextSearch {
             }));
     }
 
-    pub fn add_draft<K: Clone + Ord>(&mut self, index: &TextIndex<K>, key: &K, address: Address) {
-        let Some(doc) = index.docs.get(key).cloned() else {
-            return;
-        };
-        let generation = index.generation.clone();
-        self.sources.push(Box::new(move |pattern, _, _| {
-            doc.find(pattern)
-                .map(|(row, score)| TextHit {
-                    target: TextTarget::Draft(address),
-                    row,
-                    marks: Vec::new(),
-                    score,
-                    doc,
-                    generation,
-                })
-                .into_iter()
-                .collect()
-        }));
-    }
-
     pub fn is_empty(&self) -> bool {
         self.limit == 0 || self.sources.is_empty()
     }
@@ -887,15 +867,16 @@ mod tests {
         mail.update(2, "clock".into(), 10);
         note.update(1, "clock".into(), 20);
         draft.update(1, "a stopwatch".into(), 0);
+        let open = |_| TextTarget::Draft(Address::new("thread", "open"));
         let mut search = TextSearch::new("watch".into(), 3);
-        search.add_draft(&draft, &1, Address::new("thread", "open"));
+        search.add(draft.clone(), open);
         assert!(matches!(
             search.find(&AtomicBool::new(false))[0].target,
             TextTarget::Draft(_)
         ));
         draft.update(1, "a clockwork".into(), 0);
         let mut search = TextSearch::new("clock".into(), 3);
-        search.add_draft(&draft, &1, Address::new("thread", "open"));
+        search.add(draft, open);
         search.add(mail, |id| TextTarget::Message {
             host: EndpointId([1; 32]),
             message: MessageId(rho_agent_types::ChatSeq(id)),

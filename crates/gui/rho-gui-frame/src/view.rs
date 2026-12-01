@@ -62,51 +62,59 @@ pub fn FrameView() -> Element {
     } else {
         (frame.mode(), frame.mode_word())
     };
-    let status = match frame.echo_line() {
-        Some(echo) => rsx! { span { class: "frame-echo", "{echo}" } },
-        None => {
-            let needed = frame.host_here();
-            let hosts = frame.hosts();
-            let needed = hosts
+    // The echo hides the quiet notices for its few seconds, never the
+    // focus nor what is red (`window.Status line`).
+    let echo = frame.echo_line();
+    let status = {
+        let needed = frame.host_here();
+        let hosts = frame.hosts();
+        let needed = hosts
+            .iter()
+            .find(|host| Some(host.id) == needed)
+            .map(|host| host.name.as_str());
+        let notices: Vec<(String, &str)> = notice(
+            hosts
                 .iter()
-                .find(|host| Some(host.id) == needed)
-                .map(|host| host.name.as_str());
-            let notices = notice(
-                hosts
-                    .iter()
-                    .map(|host| (host.name.as_str(), Reach::of(&host.status))),
-                needed,
+                .map(|host| (host.name.as_str(), Reach::of(&host.status))),
+            needed,
+        )
+        .into_iter()
+        .filter(|notice| notice.alarm || echo.is_none())
+        .map(|notice| {
+            (
+                notice.words,
+                if notice.alarm {
+                    "frame-lost"
+                } else {
+                    "frame-quiet"
+                },
             )
-            .into_iter()
-            .map(|notice| {
-                (
-                    notice.words,
-                    if notice.alarm {
-                        "frame-lost"
-                    } else {
-                        "frame-quiet"
-                    },
-                )
-            });
-            let unpaired = frame.attention().read().pairing() != Pairing::Paired;
-            let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
-            let stuck = frame
+        })
+        .collect();
+        let unpaired = echo.is_none() && frame.attention().read().pairing() != Pairing::Paired;
+        let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
+        let stuck = match echo {
+            Some(_) => Vec::new(),
+            None => frame
                 .published::<ModelStuck>()
                 .map(|stuck| (stuck.0)())
-                .unwrap_or_default();
-            rsx! {
-                if let Some(focus) = focus {
-                    span { class: "frame-quiet", "{focus}" }
-                }
-                for (words, class) in notices {
-                    span { class: "{class}", "{words}" }
-                }
-                for words in stuck {
-                    span { class: "frame-quiet", "{words}" }
-                }
-                if unpaired {
-                    span { class: "frame-quiet", "{UNPAIRED}" }
-                }
+                .unwrap_or_default(),
+        };
+        rsx! {
+            if let Some(echo) = echo {
+                span { class: "frame-echo", "{echo}" }
+            }
+            if let Some(focus) = focus {
+                span { class: "frame-quiet", "{focus}" }
+            }
+            for (words, class) in notices {
+                span { class: "{class}", "{words}" }
+            }
+            for words in stuck {
+                span { class: "frame-quiet", "{words}" }
+            }
+            if unpaired {
+                span { class: "frame-quiet", "{UNPAIRED}" }
             }
         }
     };
@@ -531,6 +539,8 @@ mod tests {
         static HAND: std::cell::Cell<Option<Signal<rho_dealer::Hand>>> = const { std::cell::Cell::new(None) };
         /// Whether a model is out of reach, as the chat system says.
         static STUCK: std::cell::Cell<Option<Signal<Vec<String>>>> = const { std::cell::Cell::new(None) };
+        /// The dealer focus's note, as the desk says it.
+        static FOCUS: std::cell::Cell<Option<Signal<Option<String>>>> = const { std::cell::Cell::new(None) };
         /// How often `Blank` was asked what it finds.
         static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The pieces `Blank` has left to hand on, and has handed on.
@@ -835,6 +845,9 @@ mod tests {
                     let stuck = Signal::new(Vec::new());
                     STUCK.set(Some(stuck));
                     frame.publish(crate::ModelStuck(Memo::new(move || stuck.read().clone())));
+                    let focus = Signal::new(None);
+                    FOCUS.set(Some(focus));
+                    frame.publish(crate::FocusNote(focus));
                     Rc::new(Blank)
                 }],
                 hosts: Vec::new(),
@@ -1285,6 +1298,19 @@ mod tests {
                 && !echoed.contains(&notice),
             "an echo has the room while it lasts: {echoed:?}"
         );
+        // The focus is no quiet notice: it stays beside the echo.
+        let mut focus = FOCUS.get().expect("the desk publishes it");
+        doc.vdom
+            .in_runtime(|| focus.set(Some("focus :rho".to_owned())));
+        let echoed = said(&mut doc);
+        assert_eq!(
+            echoed[..2],
+            [
+                ("done: Flaky clock".to_owned(), "frame-echo".to_owned()),
+                ("focus :rho".to_owned(), "frame-quiet".to_owned())
+            ],
+            "{echoed:?}"
+        );
     }
 
     /// `show messages` lists what the echo line said, newest first, a line
@@ -1544,21 +1570,37 @@ mod tests {
     }
 
     /// `toggle notch mask` takes the mask off the notch and puts it back,
-    /// saying which.
+    /// saying which; the device keeps it for the next start.
     #[test]
     fn the_notch_mask_toggles() {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (dom, frame) = open();
+        let db = dom.in_scope(ScopeId::APP, || frame.db());
+        let kept = |runtime: &tokio::runtime::Runtime, on: bool| {
+            runtime.block_on(async {
+                for _ in 0..1_000 {
+                    if crate::frame::notch_mask(&db) == on {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                panic!("the mask was never kept {on}");
+            })
+        };
         dom.in_scope(ScopeId::APP, || {
             assert!(frame.notch_masked());
             frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
             assert!(!frame.notch_masked());
             assert_eq!(frame.echo_line().as_deref(), Some("notch mask off"));
+        });
+        kept(&runtime, false);
+        dom.in_scope(ScopeId::APP, || {
             frame.run_named(crate::frame::TOGGLE_NOTCH_MASK.name, None);
             assert!(frame.notch_masked());
             assert_eq!(frame.echo_line().as_deref(), Some("notch mask on"));
         });
+        kept(&runtime, true);
     }
 
     /// `stop blank clock` runs `stop blank` at the place `clock` finds,
@@ -1793,6 +1835,66 @@ mod tests {
         assert_eq!(answered.borrow().as_deref(), Some("abc pasted x"));
     }
 
+    /// `enter` on a prompt that picks rows, while none answers yet and more
+    /// may come in (`searching…`), waits for the first to come rather than
+    /// find none; once none can, it finds none.
+    #[test]
+    fn enter_while_searching_waits_for_the_first_row() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (dom, frame) = open();
+        let rows = Rc::new(std::cell::RefCell::new(Vec::<crate::Answer>::new()));
+        let searching = Rc::new(std::cell::Cell::new(true));
+        let answered = Rc::new(std::cell::RefCell::new(Vec::<Option<String>>::new()));
+        dom.in_runtime(|| {
+            let (rows, searching, answered) = (rows.clone(), searching.clone(), answered.clone());
+            frame.ask(
+                crate::Prompt::new(
+                    "places:",
+                    move |_| rows.borrow().clone(),
+                    move |_, _, answer| answered.borrow_mut().push(answer.map(|row| row.text)),
+                )
+                .chooses_row()
+                .searching(move || searching.get())
+                .line("clock"),
+            )
+        });
+        let take =
+            |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| assert!(frame.take(&key)));
+        take(&dom, press(Key::Named(NamedKey::Enter)));
+        assert!(answered.borrow().is_empty(), "no row yet: it waits");
+        assert!(dom.in_runtime(|| frame.is_asking()));
+        dom.in_runtime(|| frame.answers_moved());
+        assert!(answered.borrow().is_empty(), "still searching");
+        rows.borrow_mut().push(crate::Answer {
+            text: "Clock check".to_owned(),
+            ..Default::default()
+        });
+        dom.in_runtime(|| frame.answers_moved());
+        assert_eq!(*answered.borrow(), [Some("Clock check".to_owned())]);
+        assert!(!dom.in_runtime(|| frame.is_asking()));
+
+        // Nothing came, and nothing more can: no match.
+        rows.borrow_mut().clear();
+        dom.in_runtime(|| {
+            let (rows, searching, answered) = (rows.clone(), searching.clone(), answered.clone());
+            frame.ask(
+                crate::Prompt::new(
+                    "places:",
+                    move |_| rows.borrow().clone(),
+                    move |_, _, answer| answered.borrow_mut().push(answer.map(|row| row.text)),
+                )
+                .chooses_row()
+                .searching(move || searching.get())
+                .line("kelp"),
+            )
+        });
+        take(&dom, press(Key::Named(NamedKey::Enter)));
+        searching.set(false);
+        dom.in_runtime(|| frame.answers_moved());
+        assert_eq!(answered.borrow().last(), Some(&None));
+    }
+
     /// The window on `blank:strip` in front of `blank:a`, its screens
     /// drawn and the first start's pairing prompt gone.
     fn on_strip() -> (tokio::runtime::Runtime, VirtualDom, Frame) {
@@ -1927,7 +2029,7 @@ mod tests {
     /// `q` on a pane shows its thread's column, never the place before
     /// the thread; the pane is no place of its own, so `Places` and the
     /// places kept for the next start never hold it, and a place left on
-    /// a pane comes back on it, unless it is dealt.
+    /// a pane comes back on its column.
     #[test]
     fn q_on_a_pane_returns_to_the_column_and_panes_are_no_places() {
         let (runtime, dom, frame) = on_strip();
@@ -1948,14 +2050,7 @@ mod tests {
             frame.open(a.clone());
             assert_eq!(frame.recent(), [a.clone(), strip.clone()]);
             frame.open(strip.clone());
-            assert_eq!(frame.in_view(), Some(pane.clone()), "back as it was left");
-            frame.open(a.clone());
-            frame.open_on_column(strip.clone());
-            assert_eq!(
-                frame.in_view(),
-                Some(strip.clone()),
-                "a deal lands on the column"
-            );
+            assert_eq!(frame.in_view(), Some(strip.clone()), "back on the column");
         });
     }
 

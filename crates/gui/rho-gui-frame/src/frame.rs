@@ -38,6 +38,24 @@ const KEPT: usize = 24;
 /// system lists is still found by name.
 const REMEMBERED: usize = 100;
 
+/// Whether the mask over the notch is drawn, as this device was left
+/// (`toggle notch mask`).
+const NOTCH_MASK: redb::TableDefinition<(), bool> =
+    redb::TableDefinition::new("gui_frame_notch_mask_v1");
+
+/// Whether this device draws the mask over the notch: on, until the user
+/// turned it off.
+pub(crate) fn notch_mask(db: &rho_db::RhoDb) -> bool {
+    use redb::TableHandle as _;
+    let read = db.read();
+    if !read.has_table(NOTCH_MASK.name()) {
+        return true;
+    }
+    read.open_table(NOTCH_MASK)
+        .get(())
+        .is_none_or(|on| on.value())
+}
+
 /// How long an echo stays before the status comes back.
 const ECHO: Duration = Duration::from_secs(4);
 /// How long the window rests before the screen ahead is made: making it
@@ -122,6 +140,9 @@ pub(crate) struct Asking {
     /// The line as the prompt was last told of it ([`Frame::line_moved`]):
     /// a paste changes it after its key.
     told: String,
+    /// `enter` came while no row answered yet and more may come in
+    /// (`searching…`): the first row to come answers it.
+    entered: bool,
 }
 
 /// The window, as every system and screen holds it. Cheap to copy into
@@ -229,7 +250,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             hosts: Signal::new_in_scope(Vec::new(), window),
             armed: Signal::new_in_scope(false, window),
             macros: Signal::new_in_scope(Macros::default(), window),
-            notch_mask: Signal::new_in_scope(true, window),
+            notch_mask: Signal::new_in_scope(notch_mask(&start.db), window),
             heres: Signal::new_in_scope(HashMap::new(), window),
             ahead: Signal::new_in_scope(None, window),
             readies: CopyValue::new_in_scope(0, window),
@@ -401,20 +422,6 @@ impl Frame {
         self.show_pane(Some(pane));
     }
 
-    /// Brings `address` into view on its own column, never a pane: a dealt
-    /// card is read there (`chat.Thread.open`).
-    pub fn open_on_column(&self, address: Address) {
-        self.open(address);
-        if self
-            .recent
-            .peek()
-            .first()
-            .is_some_and(|front| front.pane.is_some())
-        {
-            self.show_pane(None);
-        }
-    }
-
     /// `alt-h` (`left`) or `alt-l`: the next screen along the strip of the
     /// place in view, stopping at either end. A pane the strip does not
     /// list, such as a workset's log or a terminal still starting, sits
@@ -535,10 +542,16 @@ impl Frame {
     fn bring(&self, address: Address) {
         let mut recent = self.recent;
         recent.with_mut(|recent| {
-            // Brought back, a place comes back on the pane it was left on.
+            // Brought back, a place comes back on its column, whatever pane
+            // it was left on (`chat.Thread.open`).
             let kept = recent.iter().find(|held| held.address == address).cloned();
             recent.retain(|held| held.address != address);
-            recent.insert(0, kept.unwrap_or_else(|| Place::new(address.clone())));
+            // The panes it showed stay mounted (`Place::shown`).
+            let place = match kept {
+                Some(kept) => Place { pane: None, ..kept },
+                None => Place::new(address.clone()),
+            };
+            recent.insert(0, place);
         });
         self.keep_heres();
         if let Some(here) = self.here_of(&address) {
@@ -813,6 +826,7 @@ impl Frame {
             prompt,
             chosen: 0,
             told: text.clone(),
+            entered: false,
         }));
         if let Some(typed) = typed {
             typed(*self, &text);
@@ -846,6 +860,7 @@ impl Frame {
         let typed = asking.write().as_mut().and_then(|open| {
             open.told = text.clone();
             open.chosen = 0;
+            open.entered = false;
             open.prompt.typed.clone()
         });
         if let Some(typed) = typed {
@@ -854,10 +869,26 @@ impl Frame {
     }
 
     /// The open prompt's answers moved without a key, as `Places`' words
-    /// found in messages come in: it is drawn again.
+    /// found in messages come in: it is drawn again, and an `enter` that
+    /// waited for them is answered once a row came, or none can.
     pub(crate) fn answers_moved(&self) {
         let mut asking = self.asking;
-        asking.write();
+        let entered = asking.peek().as_ref().is_some_and(|open| open.entered);
+        if !entered {
+            asking.write();
+            return;
+        }
+        let Some(open) = asking.peek().clone() else {
+            return;
+        };
+        let text = self.line();
+        let answers = (open.prompt.answers)(&text);
+        if answers.is_empty() && open.searching() {
+            asking.write();
+            return;
+        }
+        asking.set(None);
+        (open.prompt.answer)(*self, text, answers.into_iter().next());
     }
 
     /// The user's ledger: read `attention().read().marks` in a component
@@ -1780,6 +1811,13 @@ impl Frame {
                 }
                 return;
             }
+            // With no row yet and rows still coming in, `enter` waits for
+            // the first ([`Frame::answers_moved`]) rather than find none.
+            Key::Named(NamedKey::Enter)
+                if answers.is_empty() && open.prompt.takes == Takes::Row && open.searching() =>
+            {
+                open.entered = true;
+            }
             Key::Named(NamedKey::Enter) => {
                 asking.set(None);
                 let answer = answers.get(open.chosen).cloned();
@@ -1806,10 +1844,25 @@ impl Frame {
                 line.key(event);
             }
         }
-        if asking.peek().as_ref().map(|open| open.chosen) != Some(open.chosen) {
+        if asking
+            .peek()
+            .as_ref()
+            .map(|held| (held.chosen, held.entered))
+            != Some((open.chosen, open.entered))
+        {
             asking.set(Some(open));
         }
         self.line_moved();
+    }
+}
+
+impl Asking {
+    /// Whether rows for the line may still come in.
+    fn searching(&self) -> bool {
+        self.prompt
+            .searching
+            .as_ref()
+            .is_some_and(|searching| searching())
     }
 }
 
@@ -1991,6 +2044,12 @@ impl Frame {
         let mut mask = self.notch_mask;
         let on = !*mask.peek();
         mask.set(on);
+        let db = self.db();
+        self.runtime().spawn(async move {
+            let mut write = db.write().await;
+            write.open_table(NOTCH_MASK).insert((), on);
+            write.commit();
+        });
         self.echo(format!("notch mask {}", if on { "on" } else { "off" }));
     }
 

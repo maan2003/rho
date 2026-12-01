@@ -737,16 +737,13 @@ fn a_skip_from_a_pane_reads_only_what_the_column_showed() {
 }
 
 /// A card dealt opens on its column, though its thread was last left on
-/// a pane; opened by name it comes back on the pane.
+/// a pane.
 #[test]
 fn a_dealt_card_lands_on_its_column() {
     let mut window = Window::open();
     window.claim(vec![waits("ask", 3.0, 5, 10)]);
     window.until("the card", |hand| cards(hand) == ["ask"]);
     window.act(|frame| frame.open_pane(stand_in("ask"), pane_of("ask")));
-    window.act(|frame| frame.open(Address::new(DESK, "")));
-    window.act(|frame| frame.open(stand_in("ask")));
-    assert_eq!(window.in_view(), Some(pane_of("ask")), "as it was left");
     window.act(|frame| frame.open(Address::new(DESK, "")));
     window.deal_next();
     assert_eq!(

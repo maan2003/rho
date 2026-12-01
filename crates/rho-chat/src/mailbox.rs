@@ -812,6 +812,11 @@ impl Mailbox {
         self.drafts.get(&thread).unwrap_or(&NO_DRAFT)
     }
 
+    /// Every thread's draft that holds words.
+    pub fn drafts(&self) -> impl Iterator<Item = (ThreadId, &Draft)> {
+        self.drafts.iter().map(|(thread, draft)| (*thread, draft))
+    }
+
     pub fn set_draft(&mut self, thread: ThreadId, draft: Draft) {
         self.cache.write_draft(&thread.address(), draft.clone());
         if draft.is_empty() {
@@ -825,6 +830,13 @@ impl Mailbox {
     /// sent.
     pub fn local_draft(&self, thread: LocalThreadId) -> &Draft {
         self.local_drafts.get(&thread).unwrap_or(&NO_DRAFT)
+    }
+
+    /// Every `🔒` thread's draft that holds words.
+    pub fn local_drafts(&self) -> impl Iterator<Item = (LocalThreadId, &Draft)> {
+        self.local_drafts
+            .iter()
+            .map(|(thread, draft)| (*thread, draft))
     }
 
     pub fn set_local_draft(&mut self, thread: LocalThreadId, draft: Draft) {

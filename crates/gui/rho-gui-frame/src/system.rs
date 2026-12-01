@@ -106,9 +106,8 @@ pub trait System: 'static {
 
     /// Hands `search` a snapshot of each text index it keeps, for the
     /// kinds the search includes: `Places` searches the words in messages
-    /// and notes on a thread of its own. `current` is the place in view,
-    /// whose draft is searched too.
-    fn text_sources(&self, _search: &mut TextSearch, _current: Option<&Address>) {}
+    /// and notes on a thread of its own, and every draft half written.
+    fn text_sources(&self, _search: &mut TextSearch) {}
 
     /// Says what each hit the search found in its sources is.
     fn text_presenter(&self) -> Option<TextPresenter<'_>> {

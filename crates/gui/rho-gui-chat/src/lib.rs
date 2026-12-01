@@ -39,7 +39,7 @@ use futures::StreamExt as _;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{ChatSeq, EndpointId, LabelName, MessageId, Revision, ThreadWork};
 use rho_chat::cards::ModelCause;
-use rho_chat::draft::{Draft, Unsent};
+use rho_chat::draft::Unsent;
 use rho_chat::fold::HostChat;
 use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent};
 use rho_chat::stream::MailEvent;
@@ -364,7 +364,7 @@ impl System for Chat {
 
     /// The words of every host's messages, every unsent thread's, the
     /// draft of the thread in view, and with `local:` every `🔒` entry.
-    fn text_sources(&self, search: &mut TextSearch, current: Option<&Address>) {
+    fn text_sources(&self, search: &mut TextSearch) {
         let attention = self.frame.attention();
         self.locals.text_sources(&attention.peek().marks, search);
         if !search.includes(TextKind::Chat) {
@@ -377,18 +377,15 @@ impl System for Chat {
             unsent.update(id, held.draft.text.clone(), held.at.0);
         }
         search.add(unsent, |id: UnsentId| TextTarget::Draft(id.address()));
-        if let Some(current) = current
-            && let Some(key) = ThreadKey::from_address(current)
-        {
-            let draft = match key {
-                ThreadKey::Remote(thread) => mailbox.draft(thread),
-                ThreadKey::Local(thread) => mailbox.local_draft(thread),
-                ThreadKey::Unsent(_) => &Draft::default(),
-            };
-            let mut index = TextIndex::default();
-            index.update((), draft.text.clone(), now);
-            search.add_draft(&index, &(), current.clone());
+        // Every reply half written, in any thread.
+        let mut drafts = TextIndex::default();
+        for (thread, draft) in mailbox.drafts() {
+            drafts.update(thread.address(), draft.text.clone(), now);
         }
+        for (thread, draft) in mailbox.local_drafts() {
+            drafts.update(thread.address(), draft.text.clone(), now);
+        }
+        search.add(drafts, TextTarget::Draft);
         for (host, _) in mailbox.hosts() {
             if let Some(chat) = mailbox.chat(host) {
                 search.add(chat.text().clone(), move |message| TextTarget::Message {
@@ -955,6 +952,7 @@ mod tests {
         RuntimeCatalogue, UnixMs, Voice,
     };
     use rho_chat::LocalThreadId;
+    use rho_chat::draft::Draft;
     use rho_chat::names::LabelNames;
 
     use super::*;
