@@ -204,6 +204,17 @@ pub(crate) fn plan(
         },
         _ => None,
     };
+    // A retry starts the thread again where it is: `:host` may name only
+    // the thread's own host, the one its catalog holds.
+    if let (Sending::Retry(_), Some(named)) = (sending, &opening.host) {
+        let own = catalog.hosts.first().map(|own| own.alias.as_str());
+        if !own.is_some_and(|own| own.eq_ignore_ascii_case(named)) {
+            return Plan::Refuse(format!(
+                "a retry stays on {} · start a new thread with :host {named}",
+                own.unwrap_or("its host")
+            ));
+        }
+    }
     let fresh = matches!(sending, Sending::Start | Sending::Tangent);
     if fresh && !held && !opening.unknown.is_empty() {
         return Plan::Unknown(format!(

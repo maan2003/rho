@@ -1466,6 +1466,48 @@ mod tests {
         );
     }
 
+    /// A retry starts the thread again on its own host: `:host` naming
+    /// that host, in any case, retries; naming another refuses, never
+    /// dropped and never sent elsewhere.
+    #[test]
+    fn a_retry_goes_to_its_own_host_or_refuses() {
+        let (_dir, mailbox) = mailbox(vec![
+            posted(2, None, From::User, "fix the clock"),
+            posted(3, Some(2), From::StartFailed, "no such repo"),
+        ]);
+        let thread = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(2),
+        });
+        let sending = Sending::of(&mailbox, thread).unwrap();
+        assert_eq!(sending, Sending::Retry(id(3)));
+        let catalog = start::catalog(&mailbox, thread).unwrap();
+        assert_eq!(
+            start::plan(
+                sending,
+                ":host LAB :dir ~/src/rho again",
+                &[],
+                &catalog,
+                false
+            ),
+            Plan::Retry {
+                failed: id(3),
+                labels: Vec::new(),
+                directives: rho_tokens::opening(":dir ~/src/rho", &[], &catalog).directives,
+            }
+        );
+        assert_eq!(
+            start::plan(
+                sending,
+                ":host moon :dir ~/src/rho again",
+                &[],
+                &catalog,
+                false
+            ),
+            Plan::Refuse("a retry stays on lab · start a new thread with :host moon".into())
+        );
+    }
+
     /// `ctrl-alt-m` then `enter` starts nothing with only the labels it
     /// carried: no paid agent on a bare `:rho`. Words beside them start.
     #[test]
