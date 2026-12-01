@@ -18,7 +18,7 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - keys in motion · `oklch(82.0% 0.125 185)` · font color only (never a background pill) for `INS` mode and active keyboard hints.
 - choice value · `oklch(66.0% 0.120 135)` · the value attached to a choice, not its name or key.
 - point · `oklch(78.0% 0.012 95)` · where the user's attention is in the editor, and marks that guide the eye through text.
-- current answer · `oklch(35.5% 0.022 150)` · the prompt row that Enter would take.
+- current answer · `oklch(33.0% 0.022 150)` · the prompt row that Enter would take; its quieter words draw in `reading text` on it, at least `4.5:1`.
 - seam · `oklch(32.0% 0.018 150)` · a crisp `1 px` square boundary (`oklch(27.8% 0.016 150)` for soft internal dividers).
 - code surface · `oklch(25.8% 0.019 150)` · the field under a fenced code block, a step off the `reading surface`.
 - command strip · reading surface lifted slightly (`oklch(25.4% 0.019 150)`) · the area that takes a question or choice, and `chat.Thread`'s canopy while its draft is stuck.
@@ -48,11 +48,12 @@ The built window puts the work in one editor with sharp `0 px` square corners th
 - focus stroke · `2 px` bar in `point`, in its own slot `4 px` left of the `draft gutter stroke` (`2 px` clear between them) · marks the focused message in a thread without taking the user's voice bar.
 - agent message gap · one `reading rhythm` row and `12 px` (`36 px`) between two agent messages one under the other; a turn between the user and an agent, or to and from rho's own lines, stays one row (`24 px`) · keeps two agent messages from reading as one.
 - row air · two text spaces · leave space between a row name and its words.
+- caret air · `2 px` clear between a bar caret (the prompt line, the Draft in `INS`) and the letter before it.
 - prompt panel · `104 ch` floating square panel with its top at `y = 92 px` (`58 px` below the `top line`), on a lifted `oklch(27.6% 0.020 150)` surface with a faint `1 px` `oklch(30.5% 0.016 150)` edge, a step lighter `oklch(33.5% 0.018 150)` on top, and no shadow, over the screen dimmed by `behind the prompt` · brings `Places`, `Commands`, and `:snooze` into natural eye line without jumping to the bottom edge.
 - prompt answers · up to eight visible rows · keep the answer being considered in sight without making a second screen.
 
 ## token time
-- echo life · `4 s` · long enough to see the result of the last action in the Top-Right Global Status Bar (temporarily hiding quiet notices; full history in `show messages`).
+- echo life · `4 s`, even when the screen that said it has closed · long enough to see the result of the last action in the Top-Right Global Status Bar (temporarily hiding quiet notices; full history in `show messages`).
 - slow send · `2 s` · how long the user's sent words read as sent before they turn `quiet`; a host that takes them in time never shows a sending state.
 - age beat · `1 min` · refresh elapsed ages on thread summaries without a ticking clock on every row.
 - card age step · `now` during the first minute, nearest minute thereafter under an hour, tenth of an hour under a day, tenth of a day after that · change the words when the displayed age changes.
@@ -90,7 +91,7 @@ purpose: let the user glance at waiting work on Desk or pick a place, command, o
 looks: one row of `editor text` (`0 px` corners).
 - on `desk.Desk`: pure view-only `92 ch` tabular text list starting on row 1 after the `top gap` (`desk · N wait` and quiet `· M skipped` sit in Desk's top-left title row on the table's left edge; `away` hosts stay in the Top-Right Global Status Bar). Up to seven 1-line rows in deal order: subject (`🔒` if local), optional exception tag (`failed` in `failed`, `away` in `quiet`), right-aligned `quiet` primary `:label`, and right-aligned `quiet` age; `and N more · …` sits quietly below. No cursor and no row selection.
 - on `window.Places`: inside the upper-third `104 ch` square prompt panel; columns show clean subject/name (`🔒` if local), the `away` tag in `quiet` right after the subject of a thread whose host is away (as on `desk.Desk`), `attention` card words or `quiet` latest words (or matched text snippet for full-text search), `quiet` `:labels`/kind, and flush-right key sequence if the place has a shortcut. Query matches use `marked`; the highlighted prompt row uses `current answer` fill with a `2 px` left `keys in motion` bar.
-- on `window.Commands`: inside the upper-third `104 ch` square prompt panel; lists **every** action in rho (including `deal next`, `close and deal`, `done`, `mute`, `unmute`, `snooze thread`, `unsnooze thread`, `undo`, `open log`, `allow main pushes`, `revoke main pushes`, `new thread`, `new local thread`, `open places`, `open desk`, `close screen`, `show messages`, `toggle notch mask`). Each row shows flat verb-noun command name in `reading text`, visually distinct parsed inline target/argument (or live resolved snooze timestamp preview), live target/current value in `quiet` / `choice value`, and its key sequence quietly flush-right. Query matches use `marked`.
+- on `window.Commands`: inside the upper-third `104 ch` square prompt panel; lists **every** action in rho (including `deal next`, `close and deal`, `done`, `mute`, `unmute`, `snooze thread`, `unsnooze thread`, `undo`, `open log`, `allow main pushes`, `revoke main pushes`, `new thread`, `new local thread`, `open places`, `open desk`, `close screen`, `show messages`, `toggle notch mask`). Each row shows flat verb-noun command name in `reading text`, visually distinct parsed inline target/argument (or live resolved snooze timestamp preview), live target/current value in `quiet` / `choice value`, and its key sequence quietly flush-right; a row short of room cuts its word first, then the typed value, never the command name. Query matches use `marked`; the typed value draws in the terminal's green, its bright green on the chosen row, where the quiet words draw in `reading text`.
 states:
 - desk: up to seven 1-line rows in deal order + quiet overflow (`and N more`); counts from local cache while hosts connect.
 - places (`window.Places`): MRU rows or search/full-text matches with highlighted matches.

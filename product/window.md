@@ -112,7 +112,7 @@ sees: with nothing typed, recently run commands pinned at the top, then **every*
 does:
 - open `:` in `NOR`, or `ctrl-shift-;` from a `Guest` surface or while typing: open the commands prompt; the screen underneath does not see the keys
 - search: match typed words against command names and weighted aliases/synonyms, ranking stronger intent matches first and marking matched letters
-- run with inline target or argument `enter`: typing a target override or value right after the command runs it in one shot without a follow-up `Prompt` (such as `:ship-it 2d`, `:model sol-medium`, `:stop agent clock`, `:focus rho`, `:quiet 45m`, `:rename Fix clock race`, `:snooze 3h`, `:open https://…`); context target is the default shown on the row, and typed target words override it; omitting a required target or value opens the completion `Prompt`
+- run with inline target or argument `enter`: typing a target override or value right after the command runs it in one shot without a follow-up `Prompt` (such as `:ship-it 2d`, `:model sol-medium`, `:stop agent clock`, `:focus rho`, `:quiet 45m`, `:rename Fix clock race`, `:snooze 3h`, `:open https://…`); context target is the default shown on the row, and typed target words override it; a command said whole (its name or a whole alias) keeps its line even when the words after it find no place, so `:open terminal eng-xwso` reads `open terminal eng-xwso  no place matches` (`finding…` while it looks) and `enter` echoes `open terminal: no place matches eng-xwso`, never running on the place in view or becoming another command; omitting a required target or value opens the completion `Prompt`
 - choose `up`, `down`, `ctrl-p`, `ctrl-n`, or click a row: move through or pick rows, wrapping at both ends without changing the typed words
 - quit, from `Commands`: close the rho window
 rejected:
@@ -143,7 +143,7 @@ starts: `Run a command I rarely use`
 ## concept Prompt
 purpose: ask the user for one line of text, with completion, so a question never needs a dialog.
 principle: the user runs `detach host` from `Commands`; the prompt line reads `detach host:` and lists the hosts; they press tab to complete one and enter to detach it.
-sees: the question, such as `detach host:` or `runtime (sol-medium):`, the text typed so far, and below it the answers that fit, each with a word on what it is.
+sees: the question, such as `detach host:` or `runtime (sol-medium):`, the text typed so far, and below it the answers that fit, each with a word on what it is that typing also matches (`opus-high  claude · high effort · host default`, `sol-high  rho · high effort`).
 does:
 - answer `enter`, or click a row: take the highlighted answer, or the text typed
 - next and previous `ctrl-n`, `ctrl-p`, or the arrows: move through the answers, wrapping at both ends
