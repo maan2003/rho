@@ -904,8 +904,16 @@ impl AgentPool {
         let mut write = self.db.write().await;
         write.create_workset(workset, UnixMs::now(), kind, code.clone());
         write.commit();
-        let evaluated = self.run(workset, code).await?;
-        Ok((workset, evaluated))
+        match self.run(workset, code).await {
+            Ok(evaluated) => Ok((workset, evaluated)),
+            Err(error) => {
+                // Its code never ran: the workset is no one's.
+                if let Err(also) = self.delete_workset(workset).await {
+                    eprintln!("rho-agent: removing workset {workset} that never ran: {also:#}");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Run `code` in the workset namespace, logged first.

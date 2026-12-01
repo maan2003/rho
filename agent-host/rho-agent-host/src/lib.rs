@@ -774,6 +774,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         phases.mark("adopt");
     }
     pool.replace_stale_worksets();
+    pool.fail_interrupted_starts().await;
     let services = Arc::new(
         Services::new(
             db,

@@ -136,11 +136,16 @@ pub struct Directives {
 }
 
 impl Directives {
-    /// These, with each that `over` names in its place.
+    /// These, with each that `over` names in its place. `:repo` and
+    /// `:dir` are one workspace: naming either replaces both.
     pub fn overridden_by(&self, over: &Directives) -> Directives {
+        let workspace = match over.repo.is_some() || over.dir.is_some() {
+            true => over,
+            false => self,
+        };
         Directives {
-            repo: over.repo.clone().or_else(|| self.repo.clone()),
-            dir: over.dir.clone().or_else(|| self.dir.clone()),
+            repo: workspace.repo.clone(),
+            dir: workspace.dir.clone(),
             model: over.model.clone().or_else(|| self.model.clone()),
         }
     }
@@ -149,6 +154,43 @@ impl Directives {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A retry's `:dir` replaces the start's `:repo`, and its `:repo` the
+    /// start's `:dir`; what it does not name stays.
+    #[test]
+    fn a_retry_names_one_workspace_in_place_of_the_start() {
+        let model = RuntimeLabel::parse("sol-high").unwrap();
+        let start = Directives {
+            repo: Some("git@github.com:org/tide.git".into()),
+            dir: None,
+            model: Some(model.clone()),
+        };
+        let dir = Directives {
+            dir: Some("~/src/tide".into()),
+            ..Directives::default()
+        };
+        assert_eq!(
+            start.overridden_by(&dir),
+            Directives {
+                repo: None,
+                dir: Some("~/src/tide".into()),
+                model: Some(model.clone()),
+            }
+        );
+        let repo = Directives {
+            repo: Some("org/tide".into()),
+            ..Directives::default()
+        };
+        assert_eq!(
+            start.overridden_by(&dir).overridden_by(&repo),
+            Directives {
+                repo: Some("org/tide".into()),
+                dir: None,
+                model: Some(model),
+            }
+        );
+        assert_eq!(start.overridden_by(&Directives::default()), start);
+    }
 
     #[test]
     fn a_label_name_is_what_can_follow_a_colon() {

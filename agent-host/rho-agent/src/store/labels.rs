@@ -8,8 +8,9 @@
 //!
 //! Beside them is what each start asked for, which is no event: the
 //! directives its words named, kept so a reply to its refusal can retry
-//! with its own over them, and which attempts are done, so a resend after
-//! a lost answer never starts one twice.
+//! with its own over them, which attempts are done, so a resend after a
+//! lost answer never starts one twice, and which still run, so a host that
+//! stopped refuses them rather than leave them hanging.
 
 use redb::TableDefinition;
 use rho_agent_types::{ChatSeq, Directives, LabelBinding, LabelName, MessageId};
@@ -28,6 +29,20 @@ const STARTS: TableDefinition<u64, Sen<Directives>> = TableDefinition::new("chat
 /// set in the commit that joins their agents, or once a fresh agent or the
 /// refusal is recorded, so a lost answer never starts one twice.
 const STARTED: TableDefinition<u64, ()> = TableDefinition::new("chat_starts_done");
+/// The attempts logged and not yet done, by the attempt, with the thread
+/// each starts and the name the user's device gave the host: a host that
+/// stopped refuses them when it starts again.
+const RUNNING: TableDefinition<u64, (u64, &str)> = TableDefinition::new("chat_starts_running");
+
+/// A start attempt logged and not yet done: `attempt`, the thread's
+/// opening words or a retry's, starts `thread`, and a refusal names the
+/// host as `host_label`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningStart {
+    pub thread: MessageId,
+    pub attempt: MessageId,
+    pub host_label: String,
+}
 
 pub trait LabelRead {
     fn label(&self, name: &LabelName) -> Option<LabelBinding>;
@@ -39,6 +54,8 @@ pub trait LabelRead {
     /// What a thread's start named, if the host started it.
     fn start_directives(&self, thread: MessageId) -> Option<Directives>;
     fn start_done(&self, attempt: MessageId) -> bool;
+    /// Every attempt logged and not yet done.
+    fn running_starts(&self) -> Vec<RunningStart>;
 }
 
 impl LabelRead for ReadTxn {
@@ -78,6 +95,20 @@ impl LabelRead for ReadTxn {
     fn start_done(&self, attempt: MessageId) -> bool {
         self.open_table(STARTED).get(attempt.0.0).is_some()
     }
+
+    fn running_starts(&self) -> Vec<RunningStart> {
+        self.open_table(RUNNING)
+            .iter()
+            .map(|(attempt, row)| {
+                let (thread, host_label) = row.value();
+                RunningStart {
+                    thread: MessageId(ChatSeq(thread)),
+                    attempt: MessageId(ChatSeq(attempt.value())),
+                    host_label: host_label.to_owned(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// A name the index wrote, which was a label's when it did.
@@ -102,6 +133,8 @@ pub trait LabelWrite {
     fn index_tagged(&mut self, thread: MessageId, labels: &[LabelName]);
     /// What a thread's start names from now on.
     fn record_start(&mut self, thread: MessageId, directives: &Directives);
+    /// Logs `start` as running until [`Self::complete_start`].
+    fn begin_start(&mut self, start: &RunningStart);
     fn complete_start(&mut self, attempt: MessageId);
 }
 
@@ -112,6 +145,7 @@ impl LabelWrite for WriteTxn {
         self.open_table(CARRIERS);
         self.open_table(STARTS);
         self.open_table(STARTED);
+        self.open_table(RUNNING);
     }
 
     fn held_label(&mut self, name: &LabelName) -> Option<LabelBinding> {
@@ -195,8 +229,16 @@ impl LabelWrite for WriteTxn {
             .insert(thread.0.0, SenValue::borrowed(directives));
     }
 
+    fn begin_start(&mut self, start: &RunningStart) {
+        self.open_table(RUNNING).insert(
+            start.attempt.0.0,
+            (start.thread.0.0, start.host_label.as_str()),
+        );
+    }
+
     fn complete_start(&mut self, attempt: MessageId) {
         self.open_table(STARTED).insert(attempt.0.0, ());
+        self.open_table(RUNNING).remove(attempt.0.0);
     }
 }
 

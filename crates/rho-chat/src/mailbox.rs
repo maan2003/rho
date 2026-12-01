@@ -311,7 +311,7 @@ pub enum Said {
     /// The host took an unsent thread and its log holds it: it is
     /// `thread` now, a fresh thread's root or the message a tangent hangs
     /// under, and the unsent thread is gone. `registered` is the label
-    /// its `:repo` made (`started · :tide`).
+    /// its `:repo` made (`started: Fix the clock · :tide`).
     Started {
         unsent: UnsentId,
         thread: ThreadId,

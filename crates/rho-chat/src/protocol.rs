@@ -89,8 +89,8 @@ pub struct StartThread {
 }
 
 /// A started thread: its root, and the label `:repo` made, if it made one
-/// (`started · :tide`). A start the host refuses is still a thread, with a
-/// `failed` stop in it.
+/// (`started: Fix the clock · :tide`). A start the host refuses is still a
+/// thread, with a `failed` stop in it.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub struct Started {
     pub thread: MessageId,

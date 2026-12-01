@@ -162,12 +162,14 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                         if writing && let Some(writing) = frame.published::<thread::Writing>() {
                             writing.carry(thread);
                         }
+                        let named =
+                            format!("started: {}", view::first_line(rho_tokens::subject(&text)));
                         frame.echo(match registered {
                             Some(label) => format!(
-                                "started · :{}",
+                                "{named} · :{}",
                                 mailbox.peek().label_shown(thread.host, &label)
                             ),
-                            None => format!("started: {}", view::first_line(&text)),
+                            None => named,
                         });
                     }
                     Said::Refused { what, reason } => {

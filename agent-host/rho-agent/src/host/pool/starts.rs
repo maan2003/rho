@@ -18,8 +18,8 @@ use rho_chat::protocol::{RetryStart, StartThread, Started};
 
 use super::AgentPool;
 use crate::store::{
-    LabelRead as _, LabelWrite as _, MailRead as _, MailWrite as _, NewMessage, StoreRead as _,
-    StoreWrite as _,
+    LabelRead as _, LabelWrite as _, MailRead as _, MailWrite as _, NewMessage, RunningStart,
+    StoreRead as _, StoreWrite as _,
 };
 
 /// Where a fresh agent works.
@@ -105,10 +105,7 @@ fn plan(labels: &[(LabelName, Option<LabelBinding>)], directives: &Directives) -
 /// becomes the repository's label. `None` when every name is taken.
 fn repo_label(repo: &str, held: &[(LabelName, LabelBinding)]) -> Option<(LabelName, bool)> {
     let repo = repo.trim();
-    if let Some((name, _)) = held
-        .iter()
-        .find(|(_, binding)| *binding == LabelBinding::Repo(repo.to_owned()))
-    {
+    if let Some((name, _)) = held.iter().find(|(_, binding)| binds(binding, repo)) {
         return Some((name.clone(), false));
     }
     LabelName::of_repository(repo).into_iter().find_map(|name| {
@@ -140,35 +137,37 @@ fn with(held: Vec<LabelName>, more: &[LabelName]) -> Vec<LabelName> {
 
 impl AgentPool {
     /// The user's opening words as a new thread, and the work they start.
-    /// A resend under the same `client_id` is the same thread and starts
-    /// nothing more.
+    /// The answer comes once the words are logged; the work starts after
+    /// it, outside the gate, so a slow clone holds up no other start,
+    /// label change or reply. A resend under the same `client_id` is the
+    /// same thread and starts nothing more.
     pub async fn start_thread(self: &Arc<Self>, start: StartThread) -> anyhow::Result<Started> {
-        let _gate = self.starts.lock().await;
-        let posted = {
-            let read = self.db.read();
-            let posted = read.posted_by_client(start.client_id);
-            if let Some(thread) = posted
-                && read.start_done(thread)
-            {
-                return Ok(Started {
-                    thread,
-                    registered: registered(&read, &start.directives),
-                });
+        let thread = {
+            let _gate = self.starts.lock().await;
+            match self.db.read().posted_by_client(start.client_id) {
+                Some(thread) => thread,
+                None => {
+                    let mut write = self.db.write().await;
+                    let at = UnixMs::now();
+                    let thread =
+                        write.post_user_start(at, None, None, start.content, start.client_id)?;
+                    write.record_start(thread, &start.directives);
+                    let labels = with(write.held_thread_labels(thread), &start.labels);
+                    write.tag(at, thread, labels)?;
+                    register_repo(&mut write, at, thread, &start.directives)?;
+                    let attempt = RunningStart {
+                        thread,
+                        attempt: thread,
+                        host_label: start.host_label,
+                    };
+                    write.begin_start(&attempt);
+                    write.commit();
+                    self.consider_naming(thread);
+                    self.spawn_start(attempt);
+                    thread
+                }
             }
-            posted
         };
-        let mut write = self.db.write().await;
-        let at = UnixMs::now();
-        let thread = write.post_user_start(at, None, None, start.content, start.client_id)?;
-        if posted.is_none() {
-            write.record_start(thread, &start.directives);
-            let labels = with(write.held_thread_labels(thread), &start.labels);
-            write.tag(at, thread, labels)?;
-        }
-        write.commit();
-        self.consider_naming(thread);
-        self.run_start(thread, thread, posted.is_some(), &start.host_label)
-            .await?;
         Ok(Started {
             thread,
             registered: registered(&self.db.read(), &start.directives),
@@ -176,12 +175,17 @@ impl AgentPool {
     }
 
     /// A reply to a start the host refused, which starts the thread again
-    /// with the reply's directives over the start's, one by one. A newly
-    /// started agent reads the thread's opening words, then the reply's.
+    /// with the reply's directives over the start's (a workspace, `:repo`
+    /// or `:dir`, in place of the start's). A newly started agent reads the
+    /// thread's opening words, then the reply's. As a start, it is answered
+    /// once logged.
     pub async fn retry_start(self: &Arc<Self>, retry: RetryStart) -> anyhow::Result<MessageId> {
         let _gate = self.starts.lock().await;
-        let (thread, posted) = {
+        let thread = {
             let read = self.db.read();
+            if let Some(message) = read.posted_by_client(retry.client_id) {
+                return Ok(message);
+            }
             let stop = read
                 .message(retry.failed_start)
                 .filter(|stop| stop.from == Address::StartFailed)
@@ -191,25 +195,25 @@ impl AgentPool {
                 read.mail_thread(&stop) == thread,
                 "the refused start is not in its thread"
             );
-            let posted = read.posted_by_client(retry.client_id);
-            if let Some(message) = posted
-                && read.start_done(message)
-            {
-                return Ok(message);
-            }
+            anyhow::ensure!(
+                !read
+                    .running_starts()
+                    .iter()
+                    .any(|running| running.thread == thread),
+                "the thread is starting again; a reply goes to its agents"
+            );
             // A device that has not seen the start run yet may still
             // answer its old stop; the thread's agents take replies.
             let origin = format!("chat:{}", thread.0.0);
             anyhow::ensure!(
-                posted.is_some()
-                    || (read.members_under(Some(thread)).is_empty()
-                        && !read
-                            .agents()
-                            .into_iter()
-                            .any(|(_, head)| { head.spec.props.get("origin") == Some(&origin) })),
+                read.members_under(Some(thread)).is_empty()
+                    && !read
+                        .agents()
+                        .into_iter()
+                        .any(|(_, head)| { head.spec.props.get("origin") == Some(&origin) }),
                 "the thread's start ran; a reply goes to its agents"
             );
-            (thread, posted)
+            thread
         };
         let mut write = self.db.write().await;
         let at = UnixMs::now();
@@ -220,30 +224,113 @@ impl AgentPool {
             retry.content,
             retry.client_id,
         )?;
-        if posted.is_none() {
-            let held = self.db.read().start_directives(thread).unwrap_or_default();
-            write.record_start(thread, &held.overridden_by(&retry.directives));
-            let labels = with(write.held_thread_labels(thread), &retry.labels);
-            write.tag(at, thread, labels)?;
-        }
+        let held = self.db.read().start_directives(thread).unwrap_or_default();
+        let directives = held.overridden_by(&retry.directives);
+        write.record_start(thread, &directives);
+        let labels = with(write.held_thread_labels(thread), &retry.labels);
+        write.tag(at, thread, labels)?;
+        register_repo(&mut write, at, thread, &directives)?;
+        let attempt = RunningStart {
+            thread,
+            attempt: message,
+            host_label: retry.host_label,
+        };
+        write.begin_start(&attempt);
         write.commit();
-        self.run_start(thread, message, posted.is_some(), &retry.host_label)
-            .await?;
+        self.spawn_start(attempt);
         Ok(message)
     }
 
-    /// Starts the work of `thread` for `attempt`, its opening words or a
-    /// retry's, by the labels it carries and its start's directives now,
-    /// and marks the attempt done. `resumed`: an earlier try posted the
-    /// attempt and was lost before it was done.
-    async fn run_start(
-        self: &Arc<Self>,
-        thread: MessageId,
-        attempt: MessageId,
-        resumed: bool,
-        host_label: &str,
-    ) -> anyhow::Result<()> {
-        let (plan, directives, gone) = {
+    /// Ends as refused every start a host that stopped left undone: a
+    /// restart starts nothing nobody asked for again
+    /// (`DECISION-a-restart-does-not-resume-by-itself`), and a reply to the
+    /// `failed` stop retries as after any refusal. An agent the start had
+    /// made, which never had its words, goes with its workset.
+    pub async fn fail_interrupted_starts(self: &Arc<Self>) {
+        for start in self.db.read().running_starts() {
+            if let Err(error) = self.fail_interrupted(&start).await {
+                eprintln!(
+                    "rho-agent: ending the interrupted start of #{}: {error:#}",
+                    start.thread.0.0
+                );
+            }
+        }
+    }
+
+    async fn fail_interrupted(self: &Arc<Self>, start: &RunningStart) -> anyhow::Result<()> {
+        let origin = format!("chat:{}", start.thread.0.0);
+        let (made, place) = {
+            let read = self.db.read();
+            let made: Vec<WorksetId> = read
+                .agents()
+                .into_iter()
+                .filter(|(_, head)| head.spec.props.get("origin") == Some(&origin))
+                .map(|(_, head)| head.workset)
+                .collect();
+            let directives = read.start_directives(start.thread).unwrap_or_default();
+            let labels = bound(&read, &read.thread_labels(start.thread));
+            let place = match plan(&labels, &directives) {
+                Plan::Join(_) => "its swarms".to_owned(),
+                Plan::Fresh { place, .. } => place.describe(),
+            };
+            (made, place)
+        };
+        for workset in made {
+            self.delete_workset(workset).await?;
+        }
+        let mut write = self.db.write().await;
+        self.refuse(
+            &mut write,
+            start.thread,
+            &place,
+            &start.host_label,
+            INTERRUPTED,
+        )?;
+        write.complete_start(start.attempt);
+        write.commit();
+        Ok(())
+    }
+
+    /// Runs `attempt` apart from whoever asked for it. Whatever stops it
+    /// short is its refusal, so no start is left undone while the host
+    /// runs.
+    fn spawn_start(self: &Arc<Self>, attempt: RunningStart) {
+        let pool = Arc::clone(self);
+        tokio::spawn(async move {
+            let Err(error) = pool.run_start(&attempt).await else {
+                return;
+            };
+            let mut write = pool.db.write().await;
+            let refused = pool.refuse(
+                &mut write,
+                attempt.thread,
+                "the thread",
+                &attempt.host_label,
+                &format!("{error:#}"),
+            );
+            match refused {
+                Ok(()) => {
+                    write.complete_start(attempt.attempt);
+                    write.commit();
+                }
+                Err(also) => eprintln!(
+                    "rho-agent: start of #{}: {error:#}; and its refusal: {also:#}",
+                    attempt.thread.0.0
+                ),
+            }
+        });
+    }
+
+    /// Starts the work of the attempt's thread by the labels it carries
+    /// and its start's directives now, and marks the attempt done.
+    async fn run_start(self: &Arc<Self>, attempt: &RunningStart) -> anyhow::Result<()> {
+        let RunningStart {
+            thread,
+            attempt,
+            host_label,
+        } = attempt;
+        let (thread, attempt) = (*thread, *attempt);
+        let (plan, gone) = {
             let read = self.db.read();
             let directives = read.start_directives(thread).unwrap_or_default();
             let labels = bound(&read, &read.thread_labels(thread));
@@ -254,7 +341,7 @@ impl AgentPool {
                 }
                 _ => None,
             });
-            (plan(&labels, &directives), directives, gone)
+            (plan(&labels, &directives), gone)
         };
         if let Some(label) = gone {
             let mut write = self.db.write().await;
@@ -296,38 +383,36 @@ impl AgentPool {
         let started = if RuntimeCatalogue::host().choice(&runtime).is_none() {
             Err(anyhow!("the host has no model {runtime}"))
         } else {
-            self.start_fresh_agent(thread, &place, &runtime, resumed)
-                .await
+            self.start_fresh_agent(thread, &place, &runtime).await
         };
-        let mut write = self.db.write().await;
-        let at = UnixMs::now();
-        match started {
-            Ok(agent) => {
-                words(&mut write, agent);
-                if let Some(repo) = &directives.repo {
-                    let held = write.held_labels();
-                    if let Some((label, new)) = repo_label(repo, &held) {
-                        if new {
-                            write.set_label(
-                                at,
-                                &label,
-                                Some(LabelBinding::Repo(repo.trim().into())),
-                            );
-                        }
-                        let labels = with(write.held_thread_labels(thread), &[label]);
-                        write.tag(at, thread, labels)?;
-                    }
-                }
-                write.complete_start(attempt);
-                write.commit();
-                self.wake_agent(agent).await;
-            }
+        let agent = match started {
+            Ok(agent) => agent,
             Err(error) => {
+                let mut write = self.db.write().await;
                 let error = format!("{error:#}");
                 self.refuse(&mut write, thread, &place.describe(), host_label, &error)?;
                 write.complete_start(attempt);
                 write.commit();
+                return Ok(());
             }
+        };
+        let mut write = self.db.write().await;
+        words(&mut write, agent);
+        write.complete_start(attempt);
+        write.commit();
+        if let Err(error) = self.load(agent).await {
+            // An agent that cannot run is no start: it goes, so a reply
+            // retries, and the thread says why.
+            let workset = self.db.read().agent(agent).map(|head| head.workset);
+            if let Some(workset) = workset
+                && let Err(also) = self.delete_workset(workset).await
+            {
+                eprintln!("rho-agent: removing workset {workset} of a failed start: {also:#}");
+            }
+            let mut write = self.db.write().await;
+            let error = format!("{error:#}");
+            self.refuse(&mut write, thread, &place.describe(), host_label, &error)?;
+            write.commit();
         }
         Ok(())
     }
@@ -347,38 +432,31 @@ impl AgentPool {
             write,
             thread,
             format!(
-                "failed · did not start · {place} on {}: {}\n\nreply with a corrected :repo, :dir, :model or :host to retry",
+                "failed · did not start · {place} on {}: {}\n\nreply with a corrected :repo, :dir or :model to retry here",
                 one_line(host_label),
                 one_line(error),
             ),
         )
     }
 
-    /// The agent `thread` starts, in a fresh workset at `place`. A start
-    /// resumed after a lost receipt finds the agent an earlier try made.
+    /// The agent `thread` starts, in a fresh workset at `place`.
     async fn start_fresh_agent(
         self: &Arc<Self>,
         thread: MessageId,
         place: &Workplace,
         runtime: &RuntimeLabel,
-        resumed: bool,
     ) -> anyhow::Result<AgentId> {
-        let origin = format!("chat:{}", thread.0.0);
-        if resumed
-            && let Some((agent, _)) = self
-                .db
-                .read()
-                .agents()
-                .into_iter()
-                .find(|(_, head)| head.spec.props.get("origin") == Some(&origin))
-        {
-            return Ok(agent);
-        }
         let function = Function::default();
         let (kind, code) = match place {
             Workplace::Clone(repo) => (
                 WorksetKind::Isolated,
-                snippets::new_agent_on(&function, Utf8Path::new(repo), "", runtime, Some(thread)),
+                snippets::new_agent_on(
+                    &function,
+                    Utf8Path::new(&clone_source(repo)),
+                    "",
+                    runtime,
+                    Some(thread),
+                ),
             ),
             Workplace::Dir(dir) => {
                 let cwd = host_path(dir)?;
@@ -391,17 +469,22 @@ impl AgentPool {
                 snippets::new_agent_in(&function, Utf8Path::new("/src"), runtime, Some(thread)),
             ),
         };
-        let (_, evaluated) = self.create_workset(kind, code).await?;
-        evaluated.agent.ok_or_else(|| {
-            anyhow!(
-                "{}",
-                evaluated
-                    .error
-                    .as_deref()
-                    .map(last_error)
-                    .unwrap_or("no agent was created")
-            )
-        })
+        let (workset, evaluated) = self.create_workset(kind, code).await?;
+        if let Some(agent) = evaluated.agent {
+            return Ok(agent);
+        }
+        // A workset whose code made no agent is no one's: it goes.
+        if let Err(error) = self.delete_workset(workset).await {
+            eprintln!("rho-agent: removing workset {workset} of a failed start: {error:#}");
+        }
+        Err(anyhow!(
+            "{}",
+            evaluated
+                .error
+                .as_deref()
+                .map(last_error)
+                .unwrap_or("no agent was created")
+        ))
     }
 
     /// Hands a swarm's or a new agent its words: stop unloads a persistent
@@ -541,14 +624,96 @@ fn tag_joining(
     Ok(agents)
 }
 
+/// Why a start a host that stopped left undone was refused.
+const INTERRUPTED: &str = "the host restarted before the thread started";
+
+/// Registers the label `:repo` keeps the repository as for next time
+/// (`chat.md`: `started · :tide`), when the start of `thread`, carrying
+/// the labels it does now, clones the repository `directives` name. It is
+/// the user's word, kept whether or not the clone comes to succeed.
+fn register_repo(
+    write: &mut rho_db::WriteTxn,
+    at: UnixMs,
+    thread: MessageId,
+    directives: &Directives,
+) -> anyhow::Result<()> {
+    let Some(repo) = &directives.repo else {
+        return Ok(());
+    };
+    let labels: Vec<_> = write
+        .held_thread_labels(thread)
+        .into_iter()
+        .map(|label| {
+            let binding = write.held_label(&label);
+            (label, binding)
+        })
+        .collect();
+    if !matches!(
+        plan(&labels, directives),
+        Plan::Fresh {
+            place: Workplace::Clone(_),
+            ..
+        }
+    ) {
+        return Ok(());
+    }
+    let held = write.held_labels();
+    let Some((label, new)) = repo_label(repo, &held) else {
+        return Ok(());
+    };
+    if new {
+        write.set_label(at, &label, Some(LabelBinding::Repo(repo.trim().into())));
+    }
+    let labels = with(write.held_thread_labels(thread), &[label]);
+    write.tag(at, thread, labels)?;
+    Ok(())
+}
+
 /// The label `:repo` registered or reuses for `directives`, as a resent
 /// start says it again.
 fn registered(read: &rho_db::ReadTxn, directives: &Directives) -> Option<LabelName> {
-    let repo = directives.repo.as_deref()?.trim();
+    let repo = directives.repo.as_deref()?;
     read.labels()
         .into_iter()
-        .find(|(_, binding)| *binding == LabelBinding::Repo(repo.to_owned()))
+        .find(|(_, binding)| binds(binding, repo))
         .map(|(name, _)| name)
+}
+
+/// Whether `binding` binds the repository `repo` names, however each
+/// writes it.
+fn binds(binding: &LabelBinding, repo: &str) -> bool {
+    matches!(binding, LabelBinding::Repo(bound) if repository(bound) == repository(repo))
+}
+
+/// Which repository `repo` names, the same however it is written: over
+/// ssh, scp-like or https, with or without a user, a port, `.git` or a
+/// trailing slash, in any case, `git@github.com:Org/tide.git` and
+/// `https://github.com/org/tide` are `github.com/org/tide`. A path on the
+/// host is its own, `~` the host's home.
+fn repository(repo: &str) -> String {
+    let repo = repo.trim().trim_end_matches('/');
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let (authority, path) = match repo.split_once("://") {
+        Some(("file", path)) => return clone_source(path),
+        Some((_, rest)) => rest.split_once('/').unwrap_or((rest, "")),
+        None => match repo.split_once(':') {
+            Some((authority, path)) if !authority.contains('/') => (authority, path),
+            _ => return clone_source(repo),
+        },
+    };
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    format!("{host}/{}", path.trim_matches('/')).to_ascii_lowercase()
+}
+
+/// What the workset clones for `:repo <repo>`: a path on the host with
+/// `~` for its home, as the user wrote it, made the host's; a URL as is.
+fn clone_source(repo: &str) -> String {
+    let repo = repo.trim();
+    match repo.starts_with('~') {
+        true => host_path(repo).map_or_else(|_| repo.to_owned(), String::from),
+        false => repo.to_owned(),
+    }
 }
 
 /// A directory as the user wrote it, `~` for the host's home.
@@ -623,6 +788,47 @@ mod tests {
         );
     }
 
+    /// One repository however it is written registers one label: over
+    /// https or ssh, with `.git` or without, in another case.
+    #[test]
+    fn a_repository_written_another_way_is_the_same_one() {
+        let held = [(label("tide"), repo("git@github.com:Org/tide.git"))];
+        for other in [
+            "https://github.com/org/tide",
+            "https://github.com/org/tide.git/",
+            "ssh://git@github.com:22/org/tide.git",
+            "git@github.com:org/tide",
+        ] {
+            assert_eq!(
+                repo_label(other, &held),
+                Some((label("tide"), false)),
+                "{other}"
+            );
+        }
+        assert_eq!(
+            repo_label("https://gitlab.com/org/tide", &held),
+            Some((label("org/tide"), true)),
+            "another forge's tide is another repository"
+        );
+        let home = dirs::home_dir().unwrap();
+        let held = [(
+            label("notes"),
+            repo(&format!("{}/src/notes", home.display())),
+        )];
+        assert_eq!(
+            repo_label("~/src/notes", &held),
+            Some((label("notes"), false))
+        );
+        assert_eq!(
+            clone_source("~/src/notes"),
+            format!("{}/src/notes", home.display())
+        );
+        assert_eq!(
+            clone_source(" git@github.com:org/tide.git"),
+            "git@github.com:org/tide.git"
+        );
+    }
+
     /// A swarm joins whatever else is named; else a directive wins over a
     /// label, and within each a repository over a directory.
     #[test]
@@ -693,6 +899,47 @@ mod tests {
             Ok((Workplace::Scratch, "opus-high".into()))
         );
     }
+    /// A start logged and not done outlasts the host, to be refused; done,
+    /// it is no longer running and a resend finds it done.
+    #[tokio::test]
+    async fn an_undone_start_outlasts_the_host() {
+        use crate::store::StoreWrite as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let message = |n| MessageId(rho_agent_types::ChatSeq(n));
+        let (root, retry) = (message(3), message(9));
+        {
+            let db = rho_db::RhoDb::open(&path);
+            let mut write = db.write().await;
+            write.init_store_tables();
+            for attempt in [root, retry] {
+                write.begin_start(&RunningStart {
+                    thread: root,
+                    attempt,
+                    host_label: "lab".into(),
+                });
+            }
+            write.complete_start(root);
+            write.commit();
+        }
+        let db = rho_db::RhoDb::open(&path);
+        assert_eq!(
+            db.read().running_starts(),
+            [RunningStart {
+                thread: root,
+                attempt: retry,
+                host_label: "lab".into(),
+            }]
+        );
+        assert!(db.read().start_done(root) && !db.read().start_done(retry));
+        let mut write = db.write().await;
+        write.complete_start(retry);
+        write.commit();
+        assert!(db.read().running_starts().is_empty());
+        assert!(db.read().start_done(retry));
+    }
+
     /// An agent's new thread is posted and labelled in one write: the
     /// labels must find the root that write posted, before it commits
     /// (`agent_start_thread`), and a reply under it labels that root.
