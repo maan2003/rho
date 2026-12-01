@@ -28,7 +28,7 @@ use peniko::Color;
 use peniko::color::{Oklch, OpaqueColor};
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::HostStatus;
-use rho_agents_client::charts::{self, Request, Summary, Usage, UsageChart};
+use rho_agents_client::charts::{self, Chart, Request, Summary, Usage, UsageChart};
 use rho_agents_client::now_ms;
 use rho_agents_client::protocol::{
     AgentCostDistribution, ClaudeAccounts, GlobalUsage, QuotaHistory,
@@ -88,6 +88,24 @@ impl HostNames for Named {
     fn names(&self) -> Vec<(HostId, String)> {
         self.0.clone()
     }
+}
+
+/// The attached hosts whose answers `chart` shows: an away one among
+/// them is red in the status bar while it is in view, as what it shows of
+/// that host may be old. An away host it holds nothing from is not read,
+/// and is said calmly.
+pub(crate) fn reads(desk: Desk, chart: UsageChart) -> Vec<HostId> {
+    let (answers, quotas) = (desk.answers.read(), quotas(desk));
+    let quotas = quotas.read();
+    desk.frame
+        .hosts()
+        .into_iter()
+        .map(|host| host.id)
+        .filter(|host| match chart.chart {
+            Chart::RateLimit => quotas.has_history_of(*host),
+            _ => answers.usage.answered(chart, *host),
+        })
+        .collect()
 }
 
 /// Asks every host in `hosts` for what `chart` draws.
@@ -178,9 +196,10 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
     // The words, a line each, and what they summarise, as of what the
     // hosts answered.
     let shown = use_memo(move || shown(desk, chart()));
-    // The line the point is on, by what it reports, in the picture and
+    // The row the point is on, by what it reports, in the picture and
     // window it was put on: a live update keeps it on its row, another
-    // picture or window puts it back on the first line after the title.
+    // picture or window puts it back on the first row. The words above
+    // the rows are never under it.
     let picked = use_signal(|| None::<(UsageChart, Row)>);
     let at = move || {
         let picked = picked().filter(|(on, _)| *on == chart());
@@ -188,10 +207,16 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
     };
     let go = move |to: usize| {
         let row = shown.peek().lines.get(to).map(|line| line.row.clone());
-        let mut picked = picked;
-        picked.set(row.map(|row| (*chart.peek(), row)));
+        if let Some(row) = row.filter(Row::takes_point) {
+            let mut picked = picked;
+            picked.set(Some((*chart.peek(), row)));
+        }
     };
-    let step = move |down: bool| go(moved(at(), down, shown.peek().lines.len()));
+    let step = move |down: bool| {
+        if let Some(to) = moved(&shown.peek().lines, at(), down) {
+            go(to);
+        }
+    };
     // `/`, `?`, `n` and `N` find a line by its words, the point going to it.
     let search = use_item_search();
     let lines: ItemTexts = Rc::new(move || {
@@ -207,11 +232,9 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
             .run_named(SWITCH_CLAUDE_ACCOUNT.name, Some(account));
     };
     let switch = move || {
-        let account = shown
-            .peek()
-            .lines
-            .get(at())
-            .and_then(|line| line.account.clone());
+        let account = at()
+            .and_then(|at| shown.peek().lines.get(at).cloned())
+            .and_then(|line| line.account);
         match account {
             Some(account) => {
                 switch_to(account);
@@ -261,7 +284,8 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                 };
                 let held = *pending.peek();
                 if held.is_none() {
-                    let keyed = search.key(desk.frame, key, lines.clone(), at(), go.clone());
+                    let from = at().unwrap_or_default();
+                    let keyed = search.key(desk.frame, key, lines.clone(), from, go.clone());
                     if keyed == Keyed::Handled {
                         return keyed;
                     }
@@ -356,14 +380,30 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
             div {
                 class: "sheet",
                 onmounted: move |event: MountedEvent| sheet.set(Some(event.data())),
-                for (index, line) in shown.lines.iter().enumerate() {
+                for (index, line) in shown.lines.iter().enumerate().filter(|(_, line)| line.entry.is_none()) {
                     Line {
                         key: "{index}",
                         text: line.text.clone(),
-                        color: line.color.clone(),
                         quiet: line.quiet,
-                        picked: index == at,
-                        account: line.account.clone(),
+                        picked: Some(index) == at,
+                    }
+                }
+                // The legend's stars, names and values each in a column of
+                // their own, so the values line up.
+                div { class: "legend",
+                    for (index, line, entry) in shown
+                        .lines
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, line)| Some((index, line, line.entry.clone()?)))
+                    {
+                        LegendRow {
+                            key: "{index}",
+                            entry,
+                            color: line.color.clone(),
+                            picked: Some(index) == at,
+                            account: line.account.clone(),
+                        }
                     }
                 }
                 div {
@@ -438,39 +478,51 @@ impl Asked {
     }
 }
 
-/// The line the point is on when a chart opens or its words change: the
-/// first after the title, the answer, as rho-gui put it.
-const HOME: usize = 1;
-
 /// The line the point is on among `lines`: the one reporting `picked`
-/// while it is there, else the first after the title.
-fn line_of(lines: &[Words], picked: Option<&Row>) -> usize {
+/// while it is there, else the first row that takes the point; none
+/// when no row does.
+fn line_of(lines: &[Words], picked: Option<&Row>) -> Option<usize> {
     picked
         .and_then(|row| lines.iter().position(|line| line.row == *row))
-        .unwrap_or(HOME)
-        .min(lines.len().saturating_sub(1))
+        .or_else(|| lines.iter().position(|line| line.row.takes_point()))
 }
 
-/// The line `down` (`j`) or up (`k`) from `at` among `count`, staying on
-/// the first or the last.
-fn moved(at: usize, down: bool, count: usize) -> usize {
+/// The row `down` (`j`) or up (`k`) from `at` among `lines` that takes the
+/// point, staying on the first or the last of them: never on the words
+/// above them.
+fn moved(lines: &[Words], at: Option<usize>, down: bool) -> Option<usize> {
+    let rows = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.row.takes_point())
+        .map(|(index, _)| index);
+    let at = at?;
     match down {
-        true => (at + 1).min(count.saturating_sub(1)),
-        false => at.saturating_sub(1),
+        true => rows.clone().find(|&row| row > at),
+        false => rows.clone().filter(|&row| row < at).last(),
     }
+    .or(Some(at))
 }
 
 /// What a line of the chart reports, which the point stays on while its
 /// words change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Row {
-    /// The title or the answer, by its place among them.
+    /// The answer, by its place among the words above the rows.
     Header(usize),
     /// A host that did not answer, by what it said.
     NoAnswer(String),
     /// A legend entry, by the series it names: no two in a picture share
     /// a colour.
     Legend(SeriesColor),
+}
+
+impl Row {
+    /// Whether the point steps onto it: every row but the words above
+    /// them.
+    fn takes_point(&self) -> bool {
+        !matches!(self, Self::Header(_))
+    }
 }
 
 /// The chart's words, a line each, and the summary they are read from.
@@ -487,12 +539,15 @@ impl PartialEq for Shown {
     }
 }
 
-/// One line of words: the title, a total, a host that did not answer,
-/// or a legend entry in its colour.
+/// One line of words: a total, a host that did not answer, or a legend
+/// entry in its colour.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Words {
     row: Row,
+    /// The words, as `/` finds them.
     text: String,
+    /// A legend entry's cells.
+    entry: Option<Entry>,
     color: Option<String>,
     /// Said quietly, as a host that did not answer is.
     quiet: bool,
@@ -500,6 +555,14 @@ struct Words {
     /// `switch claude account` takes it: `host/account` with several
     /// hosts attached.
     account: Option<String>,
+}
+
+/// A legend entry's cells ([`rho_agents_client::usage::Legend`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Entry {
+    active: bool,
+    name: String,
+    value: String,
 }
 
 /// What `chart` says from what the hosts answered.
@@ -532,7 +595,7 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
             COLUMNS,
         )
     };
-    let header = charts::header(chart, summary.as_ref().map_err(String::as_str));
+    let header = charts::header(summary.as_ref().map_err(String::as_str));
     let legend = summary.as_ref().map_or(&[][..], Summary::legend);
     let online: Vec<HostId> = desk
         .frame
@@ -548,6 +611,7 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
         .map(|(index, text)| Words {
             row: Row::Header(index),
             text,
+            entry: None,
             color: None,
             quiet: false,
             account: None,
@@ -555,13 +619,19 @@ fn shown(desk: Desk, chart: UsageChart) -> Shown {
         .chain(unanswered.into_iter().map(|text| Words {
             row: Row::NoAnswer(text.clone()),
             text,
+            entry: None,
             color: None,
             quiet: true,
             account: None,
         }))
         .chain(legend.iter().map(|entry| Words {
             row: Row::Legend(entry.color),
-            text: entry.label.clone(),
+            text: entry.words(),
+            entry: Some(Entry {
+                active: entry.active,
+                name: entry.name.clone(),
+                value: entry.value.clone(),
+            }),
             color: Some(css(entry.color)),
             quiet: false,
             account: entry.claude_account.clone(),
@@ -601,21 +671,10 @@ fn one_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// A line, with the point's block on its first letter and the line lit
-/// as an editor's current line when it is `picked`. An account's row is
-/// one `f` labels ([`rho_gui_content::PICK`]).
+/// A line of words above the legend, or a host that did not answer, lit
+/// as an editor's current line when the point is on it.
 #[component]
-fn Line(
-    text: String,
-    color: Option<String>,
-    quiet: bool,
-    picked: bool,
-    account: Option<String>,
-) -> Element {
-    let style = color.map_or_else(String::new, |color| format!("color: {color}"));
-    let mut letters = text.chars();
-    let first = letters.next().filter(|_| picked);
-    let rest = letters.as_str().to_owned();
+fn Line(text: String, quiet: bool, picked: bool) -> Element {
     let class = match (picked, quiet) {
         (true, true) => "line picked quiet",
         (true, false) => "line picked",
@@ -623,14 +682,29 @@ fn Line(
         (false, false) => "line",
     };
     rsx! {
-        div { class, style, "data-pick": account,
-            if let Some(first) = first {
-                span { class: "cursor", "{first}" }
-                "{rest}"
-            } else {
-                "{text}"
-            }
-        }
+        div { class, "{text}" }
+    }
+}
+
+/// A legend entry in its colour: the star of an account a host's agents
+/// run on, in a slot every row keeps, its name and its value, each a cell
+/// of the legend's own column, the row lit when the point is on it. An
+/// account's row is one `f` labels ([`rho_gui_content::PICK`]), in the
+/// star's slot.
+#[component]
+fn LegendRow(
+    entry: Entry,
+    color: Option<String>,
+    picked: bool,
+    account: Option<String>,
+) -> Element {
+    let style = color.map_or_else(String::new, |color| format!("color: {color}"));
+    let lit = if picked { " picked" } else { "" };
+    let star = if entry.active { "★" } else { "" };
+    rsx! {
+        div { class: "star{lit}", style: style.clone(), "data-pick": account, "{star}" }
+        div { class: "name{lit}", style: style.clone(), "{entry.name}" }
+        div { class: "value{lit}", style, "{entry.value}" }
     }
 }
 
@@ -803,8 +877,8 @@ fn day_labels(midnights: &[DayMark]) -> Vec<Day> {
             let at = jiff::Timestamp::from_millisecond(mark.at_ms as i64).ok()?;
             let at = at.to_zoned(jiff::tz::TimeZone::UTC);
             let words = at.strftime(if month { "%b %-d" } else { "%a" }).to_string();
-            // Rho's font is near enough 0.6 em per letter at 11 px.
-            let width = words.chars().count() as f32 * 7.0;
+            // Rho's font is near enough 0.6 em per letter at 12 px.
+            let width = words.chars().count() as f32 * 7.2;
             let left = (WIDTH * mark.x - width / 2.0).clamp(0.0, WIDTH - width);
             (left >= after_previous).then(|| {
                 after_previous = left + width + 4.0;
@@ -828,7 +902,8 @@ fn paint(color: SeriesColor) -> Color {
         [0xa7, 0x8b, 0xfa],
         [0x34, 0xd3, 0x99],
         [0xfb, 0xbf, 0x24],
-        [0xfb, 0x71, 0x85],
+        // Lime, not rose: an account's colour never reads as `failed`.
+        [0xa3, 0xe6, 0x35],
     ];
     // Rho OKSolar P3's `terminal.ansi.*`.
     let oklch = |l: f32, c: f32, h: f32| -> Color {
@@ -872,15 +947,21 @@ const CSS: &str = r#"
 }
 .chart .line { flex: none; white-space: pre; }
 .chart .line.quiet { color: var(--quiet); }
-/* The line the point is on, as an editor's current line. */
-.chart .line.picked { background: oklch(24.5% 0.018 150); }
-.chart .line .cursor { background: var(--keys-in-motion); color: var(--reading-surface); }
-/* What the words leave: the picture takes its whole rows. */
-.chart .room { flex: 1 1 0; min-height: 0; position: relative; }
+/* The legend: a star's slot every row keeps, the names, and the values
+   lined up `2ch` after the longest name. */
+.chart .legend { flex: none; display: grid; grid-template-columns: 1.5em auto 1fr; }
+.chart .legend .star, .chart .legend .name, .chart .legend .value { white-space: pre; }
+.chart .legend .value { padding-left: 2ch; }
+/* The row the point is on, lit as a Read surface's current line, with no
+   cursor of its own. */
+.chart .picked { background: var(--soft-divider); }
+/* What the words leave: the picture takes its whole rows, a row below
+   the last of the words. */
+.chart .room { flex: 1 1 0; min-height: 0; position: relative; margin-top: var(--row); }
 .chart .room .row { position: absolute; top: 0; left: 0; width: 0; height: var(--row); }
 .chart .picture {
   height: 100%; min-height: 242px; display: flex; padding: 0 8px 4px; box-sizing: border-box;
-  font-size: 11px; line-height: 14px; color: var(--quiet);
+  font-size: 12px; line-height: 14px; color: var(--quiet);
 }
 .chart .values {
   flex: none; padding-right: 8px; margin-bottom: 18px;
@@ -961,40 +1042,56 @@ mod tests {
         assert!(no_answer(&answers.failed, chart, &hosts, &online).is_empty());
     }
 
-    /// The point moves a line at a time and stays on the first and the
-    /// last.
+    /// The point steps a row at a time among the rows that take it, and
+    /// stays on the first and the last of them: `k` never puts it on the
+    /// words above them.
     #[test]
-    fn the_point_stays_among_the_lines() {
-        assert_eq!(moved(HOME, true, 4), 2);
-        assert_eq!(moved(3, true, 4), 3, "the last line holds it");
-        assert_eq!(moved(1, false, 4), 0);
-        assert_eq!(moved(0, false, 4), 0, "the title holds it");
-        assert_eq!(moved(0, true, 1), 0, "a title alone holds it");
+    fn the_point_stays_among_the_rows() {
+        let lines = [
+            line(Row::Header(0), "$3 estimated API cost"),
+            line(Row::NoAnswer("lab".to_owned()), "lab · no answer"),
+            line(Row::Legend(SeriesColor::Opus), "opus"),
+            line(Row::Legend(SeriesColor::Fable), "fable"),
+        ];
+        assert_eq!(line_of(&lines, None), Some(1), "the first row");
+        assert_eq!(moved(&lines, Some(1), true), Some(2));
+        assert_eq!(moved(&lines, Some(3), true), Some(3), "the last holds it");
+        assert_eq!(moved(&lines, Some(2), false), Some(1));
+        assert_eq!(
+            moved(&lines, Some(1), false),
+            Some(1),
+            "the first row holds it"
+        );
+        let words = &lines[..1];
+        assert_eq!(line_of(words, None), None, "words alone take no point");
+        assert_eq!(moved(words, None, false), None);
+    }
+
+    fn line(row: Row, text: &str) -> Words {
+        Words {
+            row,
+            text: text.to_owned(),
+            entry: None,
+            color: None,
+            quiet: false,
+            account: None,
+        }
     }
 
     /// The point stays on the row it reports as its words change with a
     /// live update, even when a row above it comes or goes; once its row
-    /// is gone it is back on the first line after the title.
+    /// is gone it is back on the first row.
     #[test]
     fn the_point_stays_on_its_row_as_the_words_change() {
-        let line = |row: Row, text: &str| Words {
-            row,
-            text: text.to_owned(),
-            color: None,
-            quiet: false,
-            account: None,
-        };
         let opus = Row::Legend(SeriesColor::Opus);
         let before = [
-            line(Row::Header(0), "rate limit"),
-            line(Row::Header(1), "2 accounts"),
+            line(Row::Header(0), "2 accounts"),
             line(Row::Legend(SeriesColor::Auth(0)), "gpt/work  50% left"),
             line(opus.clone(), "opus  40% left"),
         ];
-        assert_eq!(line_of(&before, Some(&opus)), 3);
+        assert_eq!(line_of(&before, Some(&opus)), Some(2));
         let after = [
-            line(Row::Header(0), "rate limit"),
-            line(Row::Header(1), "2 accounts"),
+            line(Row::Header(0), "2 accounts"),
             line(
                 Row::NoAnswer("lab · no answer".to_owned()),
                 "lab · no answer",
@@ -1002,9 +1099,16 @@ mod tests {
             line(Row::Legend(SeriesColor::Auth(0)), "gpt/work  49% left"),
             line(opus.clone(), "opus  39% left"),
         ];
-        assert_eq!(line_of(&after, Some(&opus)), 4, "on opus, a row lower");
-        assert_eq!(line_of(&after[..4], Some(&opus)), HOME, "opus is gone");
-        assert_eq!(line_of(&after[..1], None), 0, "a title alone holds it");
+        assert_eq!(
+            line_of(&after, Some(&opus)),
+            Some(3),
+            "on opus, a row lower"
+        );
+        assert_eq!(
+            line_of(&after[..3], Some(&opus)),
+            Some(1),
+            "opus is gone: the first row"
+        );
     }
 
     /// A week names every day under its midnight, and a name that would

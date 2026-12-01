@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use rho_dealer::Addressed;
 
 use crate::HostId;
-use crate::protocol::{AgentCostSeries, AgentUsageSeries, QuotaSeries};
-use crate::quota::ActiveAccount;
+use crate::protocol::{AgentCostSeries, AgentUsageSeries};
+use crate::quota::{ActiveAccount, HostSeries};
 use crate::usage::{self, AgentCostSummary, CostSummary, Legend, QuotaSummary, ShareSummary};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -249,6 +249,23 @@ impl Usage {
             .insert(host, series);
     }
 
+    /// Whether `host` answered the spend `chart` shows, which it shows
+    /// until the host is detached. Quota history is kept with the quotas
+    /// ([`crate::quota::Quotas::has_history_of`]).
+    pub fn answered(&self, chart: UsageChart, host: HostId) -> bool {
+        match chart.chart {
+            Chart::RateLimit => false,
+            Chart::ModelCost | Chart::UsageShare => self
+                .spend
+                .get(&chart)
+                .is_some_and(|hosts| hosts.contains_key(&host)),
+            Chart::AgentCost => self
+                .agent_cost
+                .get(&chart.days)
+                .is_some_and(|hosts| hosts.contains_key(&host)),
+        }
+    }
+
     /// Drops a host that has gone, so its last numbers stop being counted.
     pub fn forget(&mut self, host: HostId) {
         for hosts in self.spend.values_mut() {
@@ -343,7 +360,7 @@ impl Summary {
 pub struct Answers<'a> {
     /// Every host's quota history merged, with the accounts agents run on;
     /// `None` until a host has answered.
-    pub quota: Option<(Vec<QuotaSeries>, Vec<ActiveAccount>)>,
+    pub quota: Option<(Vec<HostSeries>, Vec<ActiveAccount>)>,
     pub usage: &'a Usage,
     pub attached_hosts: usize,
 }
@@ -365,7 +382,7 @@ pub fn summarize(
     let summary = match chart.chart {
         Chart::RateLimit => {
             let (series, active) = answers.quota.as_ref().ok_or_else(waiting)?;
-            if series.iter().all(|series| series.points.is_empty()) {
+            if series.iter().all(|series| series.series.points.is_empty()) {
                 return Err("no account has reported its allowance yet".to_owned());
             }
             Summary::Quota(usage::quota_summary(series, active, days, now, columns))
@@ -395,14 +412,10 @@ pub fn summarize(
     Ok(summary)
 }
 
-/// The chart's words above its legend: what it is and how far back it
-/// looks, then the totals, or why there is no picture.
-pub fn header(chart: UsageChart, summary: Result<&Summary, &str>) -> Vec<String> {
-    let mut lines = vec![format!(
-        "{} · last {} days",
-        chart.chart.title(),
-        chart.days.count()
-    )];
+/// The chart's words above its legend: the totals, or why there is no
+/// picture. What it is and how far back it looks is its title row's.
+pub fn header(summary: Result<&Summary, &str>) -> Vec<String> {
+    let mut lines = Vec::new();
     let requests =
         |requests: u64| format!("{requests} request{}", if requests == 1 { "" } else { "s" });
     match summary {

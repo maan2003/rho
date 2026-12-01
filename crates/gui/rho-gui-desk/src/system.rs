@@ -991,19 +991,12 @@ impl System for DeskSystem {
         self.desk.commands()
     }
 
-    /// A usage chart shows what every attached host said: one away is red
-    /// while it is in view.
+    /// A usage chart reads the hosts whose answers it shows: one away is
+    /// red while it is in view ([`chart::reads`]).
     fn reads(&self, address: &Address) -> Vec<HostId> {
-        match UsageChart::from_address(address) {
-            Some(_) => self
-                .desk
-                .frame
-                .hosts()
-                .into_iter()
-                .map(|host| host.id)
-                .collect(),
-            None => Vec::new(),
-        }
+        UsageChart::from_address(address)
+            .map(|chart| chart::reads(self.desk, chart))
+            .unwrap_or_default()
     }
 
     /// The eight charts, each found by `usage` too, as rho-gui listed

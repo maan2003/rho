@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use crate::quota::{ActiveAccount, Provider};
+use crate::quota::{ActiveAccount, HostSeries, Provider};
 
 const HOUR_MS: u64 = 60 * 60 * 1_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
@@ -51,15 +51,34 @@ pub enum SeriesColor {
 }
 
 /// One entry of a chart's legend: the words and the colour they are in.
+/// A chart sets its entries' names, values and stars in columns of their
+/// own, so the values line up.
 #[derive(Clone, Debug)]
 pub struct Legend {
     pub color: SeriesColor,
-    pub label: String,
+    /// What the series is: `opus`, `lab · opus/work` with several hosts.
+    pub name: String,
+    /// What it comes to: `74% left · resets in 4.2d`, `$12.40`; empty
+    /// when the name says it all.
+    pub value: String,
+    /// An account a host's agents run on now, starred (`★`).
+    pub active: bool,
     /// The Claude account a rate limit row reports, as its series names
     /// it: `host/account` with several hosts attached, as
     /// `switch claude account` takes it. The row the chart switches
     /// Claude to.
     pub claude_account: Option<String>,
+}
+
+impl Legend {
+    /// The entry in one line of words: `★ lab · opus/work  74% left`.
+    pub fn words(&self) -> String {
+        let star = if self.active { "★ " } else { "" };
+        match self.value.is_empty() {
+            true => format!("{star}{}", self.name),
+            false => format!("{star}{}  {}", self.name, self.value),
+        }
+    }
 }
 
 /// The rate-limit chart: headroom per account over the window.
@@ -124,7 +143,7 @@ pub struct AgentCostSummary {
 /// A quota series is one sample per poll — thousands over a week — and the
 /// reduction to `columns` is what keeps that off the frame.
 pub fn quota_summary(
-    series: &[crate::protocol::QuotaSeries],
+    series: &[HostSeries],
     active_accounts: &[ActiveAccount],
     days: u64,
     now: u64,
@@ -137,10 +156,11 @@ pub fn quota_summary(
     let mut legend = Vec::new();
     let mut lines = Vec::new();
     let mut account_colors = 0;
-    for account in series {
+    for on_host in series {
+        let account = &on_host.series;
         let repeated = series
             .iter()
-            .filter(|other| other.model == account.model)
+            .filter(|other| other.series.model == account.model)
             .count()
             > 1;
         let color = match (account.model.as_str(), repeated) {
@@ -153,9 +173,9 @@ pub fn quota_summary(
             }
         };
         let provider = Provider::of(&account.model);
-        let active = active_accounts.iter().find(|active| {
-            active.provider == provider
-                && account.auth_namespace.as_deref() == Some(active.line_name().as_str())
+        let named = on_host.account();
+        let active = active_accounts.iter().any(|active| {
+            active.provider == provider && named.as_deref() == Some(active.line_name().as_str())
         });
         // A sole Claude allowance is recognizable by its model. Show the
         // account name when more than one account reports that allowance.
@@ -165,24 +185,18 @@ pub fn quota_summary(
             }
             _ => account.model.clone(),
         };
-        let mut label = match active {
-            // With more than one host the star names the host, and the
-            // account reads by the name it has on that host.
-            Some(ActiveAccount {
-                host: Some(host),
-                namespace,
-                ..
-            }) => format!("★ {host} · {}/{namespace}", account.model),
-            Some(_) => format!("★ {line}"),
+        // With more than one host every row names its host the same way,
+        // and the account reads by the name it has on that host.
+        let name = match &on_host.host {
+            Some(host) => format!("{host} · {line}"),
             None => line,
         };
-        label.push_str(&quota_latest_suffix(account.points.last(), now));
-        let claude_account = (provider == Provider::Claude)
-            .then(|| account.auth_namespace.clone())
-            .flatten();
+        let claude_account = (provider == Provider::Claude).then_some(named).flatten();
         legend.push(Legend {
             color,
-            label,
+            name,
+            value: quota_latest(account.points.last(), now),
+            active,
             claude_account,
         });
 
@@ -233,9 +247,10 @@ pub fn quota_summary(
     }
 }
 
-fn quota_latest_suffix(latest: Option<&crate::protocol::QuotaPoint>, now: u64) -> String {
+/// What an account's latest report says: `74% left · resets in 4.2d`.
+fn quota_latest(latest: Option<&crate::protocol::QuotaPoint>, now: u64) -> String {
     let Some(latest) = latest else {
-        return "  allowance not reported".to_owned();
+        return "allowance not reported".to_owned();
     };
     let reset = match latest.reset_at_unix {
         Some(reset) if reset > (now / 1_000) as i64 => {
@@ -251,7 +266,7 @@ fn quota_latest_suffix(latest: Option<&crate::protocol::QuotaPoint>, now: u64) -
         Some(_) => "last report before reset".to_owned(),
         None => "reset time not reported".to_owned(),
     };
-    format!("  {}% left · {reset}", latest.remaining_percent)
+    format!("{}% left · {reset}", latest.remaining_percent)
 }
 
 /// Stacking order shared by the model cost and model usage charts.
@@ -314,7 +329,9 @@ pub fn cost_summary(
         .filter(|(_, cost)| *cost > 0.0)
         .map(|((model, color), cost)| Legend {
             color,
-            label: format!("{model} {}", dollars(cost)),
+            name: model.to_owned(),
+            value: dollars(cost),
+            active: false,
             claude_account: None,
         })
         .collect();
@@ -364,7 +381,9 @@ pub fn share_summary(
         .filter(|(_, used)| *used)
         .map(|(((model, color), share), _)| Legend {
             color,
-            label: format!("{model} {:.0}%", share * 100.0),
+            name: model.to_owned(),
+            value: format!("{:.0}%", share * 100.0),
+            active: false,
             claude_account: None,
         })
         .collect();
@@ -428,7 +447,9 @@ pub fn agent_cost_summary(
             .into_iter()
             .map(|(_, color, words)| Legend {
                 color,
-                label: words.to_owned(),
+                name: words.to_owned(),
+                value: String::new(),
+                active: false,
                 claude_account: None,
             })
             .collect(),
@@ -828,6 +849,17 @@ fn pchip_endpoint(width: f64, adjacent_width: f64, secant: f64, adjacent: f64) -
 mod tests {
     use super::*;
 
+    /// `series` as one host's, with one host attached.
+    fn alone(series: &[crate::protocol::QuotaSeries]) -> Vec<HostSeries> {
+        series
+            .iter()
+            .map(|series| HostSeries {
+                host: None,
+                series: series.clone(),
+            })
+            .collect()
+    }
+
     #[test]
     fn model_cost_uses_provider_cache_rates() {
         let usage = crate::protocol::AgentUsageBucket {
@@ -867,13 +899,8 @@ mod tests {
             model("fable", 173, 8, 100_000),
         ];
         let spent = cost_summary(&series, 7, now, 35);
-        let labels = |legend: &[Legend]| {
-            legend
-                .iter()
-                .map(|entry| entry.label.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(&spent.legend), ["gpt $0.002", "luna $0.00006"]);
+        let labels = |legend: &[Legend]| legend.iter().map(Legend::words).collect::<Vec<_>>();
+        assert_eq!(labels(&spent.legend), ["gpt  $0.002", "luna  $0.00006"]);
         assert_eq!(spent.requests, 4);
         assert!((spent.total - 0.00216).abs() < 1e-10);
         let stack = spent.columns.last().unwrap().1;
@@ -940,6 +967,7 @@ mod tests {
             gpt("work", 66, Some(5 * 86_400)),
             gpt("other", 0, None),
         ];
+        let series = alone(&series);
         let summary = quota_summary(
             &series,
             &[ActiveAccount {
@@ -954,7 +982,7 @@ mod tests {
         let labels = summary
             .legend
             .iter()
-            .map(|entry| entry.label.as_str())
+            .map(crate::usage::Legend::words)
             .collect::<Vec<_>>();
         assert_eq!(
             labels,
@@ -1157,7 +1185,7 @@ mod tests {
             points: samples,
         }];
 
-        let summary = quota_summary(&series, &[], 7, now, 832);
+        let summary = quota_summary(&alone(&series), &[], 7, now, 832);
         let drawn = summary
             .lines
             .iter()

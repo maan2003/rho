@@ -84,6 +84,12 @@ impl Quotas {
         self.history.remove(&host);
     }
 
+    /// Whether `host` answered for its quota history, which the rate
+    /// limit chart shows until it is detached.
+    pub fn has_history_of(&self, host: HostId) -> bool {
+        self.history.contains_key(&host)
+    }
+
     /// Whether any host has answered for its quota history yet.
     pub fn has_history(&self) -> bool {
         !self.history.is_empty()
@@ -130,45 +136,47 @@ impl Quotas {
     /// Every host's allowances, kept separate by account. A configured GPT
     /// account that has not reported yet can still be named beside the ones
     /// that have, but don't treat a host's unanswered request as a report.
-    pub fn merged_history(&self, hosts: &impl HostNames) -> Vec<QuotaSeries> {
+    pub fn merged_history(&self, hosts: &impl HostNames) -> Vec<HostSeries> {
         let names = hosts.names();
         let qualify = names.len() > 1;
         let mut merged = Vec::new();
-        for (host, name) in names {
-            let Some(history) = self.history.get(&host) else {
+        for (id, name) in names {
+            let Some(history) = self.history.get(&id) else {
                 continue;
             };
-            let qualified = |namespace: &str| {
-                if qualify {
-                    format!("{name}/{namespace}")
-                } else {
-                    namespace.to_owned()
-                }
-            };
-            merged.extend(history.iter().filter_map(|series| {
-                let mut series = series.clone();
-                series.auth_namespace = match &series.auth_namespace {
-                    Some(namespace) => Some(qualified(namespace)),
-                    None if series.model == "gpt" => return None,
-                    None if qualify => Some(name.clone()),
-                    None => None,
-                };
-                Some(series)
-            }));
-            if let Some(auth) = self.auth.get(&host) {
+            let host = qualify.then_some(name);
+            merged.extend(
+                history
+                    .iter()
+                    .filter(|series| series.model != "gpt" || series.auth_namespace.is_some())
+                    .map(|series| HostSeries {
+                        host: host.clone(),
+                        series: series.clone(),
+                    }),
+            );
+            if let Some(auth) = self.auth.get(&id) {
                 merged.extend(auth.namespaces.iter().filter_map(|namespace| {
                     (!history.iter().any(|series| {
                         series.model == "gpt" && series.auth_namespace.as_ref() == Some(namespace)
                     }))
-                    .then(|| QuotaSeries {
-                        model: "gpt".to_owned(),
-                        auth_namespace: Some(qualified(namespace)),
-                        points: Vec::new(),
+                    .then(|| HostSeries {
+                        host: host.clone(),
+                        series: QuotaSeries {
+                            model: "gpt".to_owned(),
+                            auth_namespace: Some(namespace.clone()),
+                            points: Vec::new(),
+                        },
                     })
                 }));
             }
         }
-        merged.sort_by(|a, b| (&a.model, &a.auth_namespace).cmp(&(&b.model, &b.auth_namespace)));
+        merged.sort_by(|a, b| {
+            (&a.series.model, &a.host, &a.series.auth_namespace).cmp(&(
+                &b.series.model,
+                &b.host,
+                &b.series.auth_namespace,
+            ))
+        });
         merged
     }
 
@@ -220,6 +228,28 @@ impl Provider {
     }
 }
 
+/// One account's allowance history, and the host it is on, named when
+/// several are attached.
+#[derive(Clone, Debug)]
+pub struct HostSeries {
+    pub host: Option<String>,
+    pub series: QuotaSeries,
+}
+
+impl HostSeries {
+    /// The account as `switch claude account` takes it and as an active
+    /// one is named ([`ActiveAccount::line_name`]): `lab/work` with
+    /// several hosts, `work` with one; a host whose account has no name
+    /// is named by the host.
+    pub fn account(&self) -> Option<String> {
+        match (&self.host, &self.series.auth_namespace) {
+            (Some(host), Some(namespace)) => Some(format!("{host}/{namespace}")),
+            (Some(host), None) => Some(host.clone()),
+            (None, namespace) => namespace.clone(),
+        }
+    }
+}
+
 /// The account a host's agents of `provider` run on. `host` is named only
 /// when more than one host is attached, and then the account's line is
 /// named `host/namespace`.
@@ -231,7 +261,7 @@ pub struct ActiveAccount {
 }
 
 impl ActiveAccount {
-    /// The name `merged_history` gives this account's line.
+    /// The account as its line names it ([`HostSeries::account`]).
     pub fn line_name(&self) -> String {
         match &self.host {
             Some(host) => format!("{host}/{}", self.namespace),
@@ -297,14 +327,14 @@ mod tests {
         let labels = summary
             .legend
             .iter()
-            .map(|entry| entry.label.as_str())
+            .map(crate::usage::Legend::words)
             .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
-                "opus/desk/work  52% left · reset time not reported",
-                "opus/lab/home  75% left · reset time not reported",
-                "opus/lab/work  32% left · reset time not reported",
+                "desk · opus/work  52% left · reset time not reported",
+                "lab · opus/home  75% left · reset time not reported",
+                "lab · opus/work  32% left · reset time not reported",
             ]
         );
         assert_eq!(summary.lines.len(), 3);
@@ -340,14 +370,14 @@ mod tests {
         let labels = summary
             .legend
             .iter()
-            .map(|entry| entry.label.as_str())
+            .map(crate::usage::Legend::words)
             .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
-                "gpt/lab/work  50% left · reset time not reported",
-                "opus/desk/work  50% left · reset time not reported",
-                "opus/lab/home  50% left · reset time not reported",
+                "lab · gpt/work  50% left · reset time not reported",
+                "desk · opus/work  50% left · reset time not reported",
+                "lab · opus/home  50% left · reset time not reported",
                 "★ lab · opus/work  50% left · reset time not reported",
             ]
         );
@@ -368,14 +398,14 @@ mod tests {
         let labels = summary
             .legend
             .iter()
-            .map(|entry| entry.label.as_str())
+            .map(crate::usage::Legend::words)
             .collect::<Vec<_>>();
         assert_eq!(
             labels,
             [
-                "gpt/desk/work  50% left · reset time not reported",
-                "gpt/lab/fresh  allowance not reported",
-                "gpt/lab/home  50% left · reset time not reported",
+                "desk · gpt/work  50% left · reset time not reported",
+                "lab · gpt/fresh  allowance not reported",
+                "lab · gpt/home  50% left · reset time not reported",
                 "★ lab · gpt/work  50% left · reset time not reported",
             ]
         );
