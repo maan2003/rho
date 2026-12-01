@@ -16,12 +16,17 @@
 //! - **CPU.** Boa bounds loops per function call ([`LOOP_ITERATION_LIMIT`]) and
 //!   keeps its default recursion depth (512) and VM stack limits. A script past
 //!   a limit stops with an uncatchable `RuntimeLimitError`, reported through
-//!   [`ScriptDocument::take_js_errors`]. Boa has no wall-clock budget: a
+//!   [`ScriptDocument::take_js_errors`]. Those limits count per call: a
 //!   function that loops calling another that loops can still run for (limit
-//!   squared) iterations. What bounds the window is the worker: when one job
+//!   squared) iterations. What bounds the time is the worker: when one job
 //!   (running scripts, an event, a timer) takes longer than
-//!   [`ISLAND_TIME_LIMIT`], the island is dropped. Its thread cannot be killed
-//!   and runs on until the script ends.
+//!   [`ISLAND_TIME_LIMIT`], the island is stopped. Its watchdog sets the
+//!   engine's interrupt flag, the script throws at its next loop iteration or
+//!   call, and the worker's thread ends. Native code that never calls back into
+//!   script, such as one regular expression match, runs to its end first.
+//! - **Memory.** Boa holds a script to [`HEAP_LIMIT`] of garbage collected
+//!   boxes, past which it throws as at the loop limit. Array elements and
+//!   string characters live outside those boxes and are not counted.
 //! - **No shell.** The document gets no shell provider, so file dialogs,
 //!   clipboard reads and writes, cursor and window calls do nothing.
 //!
@@ -34,8 +39,12 @@
 //! decides where its words go, or drops them for an island in a message
 //! no agent of the thread wrote ([`use_island`]). A runaway script is
 //! held to [`TALK_BURST`] events at once and [`TALK_PER_SECOND`] after
-//! that; the worker drops the rest, and anything that is not one JSON
-//! value of at most [`MOCK_PAYLOAD_LIMIT`] bytes.
+//! that: the newest event past the rate waits for it, and the worker drops
+//! the older ones, and anything that is not one JSON value of at most
+//! [`MOCK_PAYLOAD_LIMIT`] bytes. Each event says whether the reader had
+//! acted in the island before it was sent ([`MockCause`]): a script that
+//! sends as it loads sends again each time the island starts, and the host
+//! gives such an event to the agent only once.
 //!
 //! # Lifetime
 //!
@@ -90,11 +99,11 @@ use blitz_traits::events::{DomEvent, EventDispatchSource};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 pub use component::{Island, IslandHandle, IslandProps, Said, use_island};
 use keyboard_types::{Key, Modifiers, NamedKey};
-pub use rho_chat::protocol::{MOCK_PAYLOAD_LIMIT, MockPayload};
+pub use rho_chat::protocol::{MOCK_PAYLOAD_LIMIT, MockCause, MockPayload};
 use url::Url;
 pub use worker::{
-    ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, TALK_BURST, TALK_PER_SECOND,
-    spawn_island,
+    ISLAND_TIME_LIMIT, IslandControl, IslandFrame, IslandUpdate, IslandUpdates, TALK_BURST,
+    TALK_PER_SECOND, spawn_island,
 };
 
 /// One `html` block from a message.
@@ -160,6 +169,13 @@ pub const ISLAND_BASE_URL: &str = "rho-island:///";
 /// build.
 pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 
+/// Boa's heap limit for island scripts, in bytes of garbage collected boxes
+/// on the island's thread. Best effort: Boa counts each box, not storage it
+/// owns, so an array's elements and a string's characters escape it, and
+/// garbage not collected yet counts until it is. A script past it throws,
+/// as at the loop limit.
+pub const HEAP_LIMIT: usize = 64 << 20;
+
 const PREACT: &str = include_str!("../../assets/preact/preact.min.js");
 const PREACT_HOOKS: &str = include_str!("../../assets/preact/hooks.umd.js");
 
@@ -211,9 +227,9 @@ pub fn island_document(
         block.source
     );
     let mut document = ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher);
-    document
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
+    let limits = document.runtime_limits_mut();
+    limits.set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
+    limits.set_heap_size_limit(HEAP_LIMIT);
     document
 }
 

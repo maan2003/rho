@@ -7,9 +7,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use rho_agent_types::{
     Activity, Address, AgentId, ContentPart, Doing, FLASH_LIFETIME, Message, MessageId,
-    ModelTrouble, Revision, Role, Stop, ThreadWork, UnixMs, Voice, WorksetId,
+    MessageVersion, ModelTrouble, Revision, Role, Stop, ThreadWork, UnixMs, Voice, WorksetId,
 };
-use rho_chat::protocol::MockEvent;
+use rho_chat::protocol::{MockCause, MockEvent};
 use tokio::sync::watch;
 
 use super::AgentPool;
@@ -27,9 +27,32 @@ pub(super) struct Mail {
     /// Each retrying agent's alarm at the instant it turns stuck, when no
     /// status comes to say so.
     stuck_alarms: Mutex<HashMap<AgentId, tokio::task::JoinHandle<()>>>,
+    /// How many events each island's script sent before the reader acted,
+    /// in the run that sent the most: a window runs the script afresh on
+    /// every visit, so one that sends as it loads sends those again.
+    /// Forgotten when the host restarts, which lets each through once more.
+    unprompted: Mutex<HashMap<(MessageId, rho_agent_types::ChatSeq), u32>>,
 }
 
 impl Mail {
+    /// Whether the agent should hear an event its island sent for `cause`:
+    /// the reader's always; the script's alone only past what an earlier
+    /// run of `island` sent.
+    fn hears(&self, island: MessageVersion, cause: MockCause) -> bool {
+        let MockCause::Script { nth } = cause else {
+            return true;
+        };
+        let mut unprompted = self.unprompted.lock().expect("poison");
+        let sent = unprompted
+            .entry((island.message, island.version))
+            .or_default();
+        if nth < *sent {
+            return false;
+        }
+        *sent = nth + 1;
+        true
+    }
+
     fn forget_stopped_agent(&self, agent: AgentId) {
         let mut stopped = self.stopped.lock().expect("poison");
         let before = stopped.len();
@@ -261,9 +284,13 @@ impl AgentPool {
     /// What an agent's `chat.Mock` island sent back: input for the agent
     /// that wrote the island, and for no other. Nothing is written to the
     /// chat, so the thread's card stays as it was (`chat.Mock`: an island
-    /// event settles nothing).
+    /// event settles nothing). What its script sent on its own that an
+    /// earlier run of it already sent is dropped ([`Mail::hears`]).
     pub async fn mock_event(self: &Arc<Self>, event: MockEvent) -> anyhow::Result<()> {
         let (author, text) = mock_input(&self.db.read(), &event)?;
+        if !self.mail.hears(event.island, event.cause) {
+            return Ok(());
+        }
         let (_, client, _) = self.load(author).await?;
         client
             .control(Control::Input {
@@ -900,6 +927,7 @@ mod tests {
                 b.encoded()
             ))
             .unwrap(),
+            cause: MockCause::Reader,
         };
 
         let (to, text) = mock_input(&read, &event(from_a)).unwrap();
@@ -950,6 +978,33 @@ mod tests {
         }
         assert_eq!(mock_input(&read, &event(edited)).unwrap().0, a);
         assert_eq!(read.mail_head(), head, "nothing is written to the chat");
+    }
+
+    /// A script that sends as it loads sends the same events on every
+    /// visit: the agent hears each only from the first run that sent it
+    /// that far, and the reader's events every time, from any island.
+    #[test]
+    fn a_mock_s_own_events_reach_the_agent_once_and_the_reader_s_always() {
+        use rho_agent_types::ChatSeq;
+        let mail = Mail::default();
+        let island = |version| MessageVersion {
+            message: MessageId(ChatSeq(4)),
+            version: ChatSeq(version),
+        };
+        let script = |nth| MockCause::Script { nth };
+        // The first visit sends two on load.
+        assert!(mail.hears(island(1), script(0)));
+        assert!(mail.hears(island(1), script(1)));
+        // The second sends them again, and a third the first run did not.
+        assert!(!mail.hears(island(1), script(0)));
+        assert!(!mail.hears(island(1), script(1)));
+        assert!(mail.hears(island(1), script(2)));
+        assert!(!mail.hears(island(1), script(2)));
+        // The reader's click is heard each time.
+        assert!(mail.hears(island(1), MockCause::Reader));
+        assert!(mail.hears(island(1), MockCause::Reader));
+        // The message edited is another island, its script heard afresh.
+        assert!(mail.hears(island(2), script(0)));
     }
 
     #[test]

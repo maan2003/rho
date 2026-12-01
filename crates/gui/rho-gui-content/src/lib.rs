@@ -2,18 +2,18 @@
 //!
 //! A message is Markdown. Its prose becomes HTML with every raw HTML tag
 //! escaped, because message text is untrusted: agents, Slack and model
-//! output all reach this function. A fenced ```` ```html ```` block at
-//! the top level of the message is more than code: it becomes an island,
-//! run in a document of its own on a thread of its own ([`island`]
-//! explains the sandbox and the keys). An `html` block nested in a list or
-//! a quote stays code, since a part of the message cannot sit inside
-//! another.
+//! output all reach this function. In an agent's message, a fenced
+//! ```` ```html ```` block at the top level is more than code: it becomes
+//! an island, run in a document of its own on a thread of its own
+//! ([`island`] explains the sandbox and the keys). An `html` block nested
+//! in a list or a quote stays code, since a part of the message cannot sit
+//! inside another, and so does every `html` block of a message no agent
+//! wrote, such as one the user pasted ([`Fences`]).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use comrak::html::ChildRendering;
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options, create_formatter, parse_document};
 
@@ -28,8 +28,8 @@ pub const CSS: &str = include_str!("message.css");
 
 pub use images::{Attached, Images};
 pub use island::{
-    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockPayload, Said,
-    TargetAction, island_key, use_island,
+    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockCause, MockPayload,
+    Said, TargetAction, island_key, use_island,
 };
 pub use pick::{PICK, PagePick, Picker, ShownLabel, use_picker};
 
@@ -48,12 +48,23 @@ pub enum Part {
     Island(HtmlBlock),
 }
 
+/// What a message's top-level `html` blocks are, by who wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fences {
+    /// An agent's message: each runs as an island (`chat.Mock`).
+    Islands,
+    /// Anyone else's, the user's own included: each shows as code. What
+    /// the user pasted may be anyone's markup, and none of it runs.
+    Code,
+}
+
 /// Where an island splits the formatter's output. The source cannot
 /// produce it: every `<` from the source is escaped.
 const SPLIT: &str = "<!--rho-island-->";
 
-/// Renders one message's source text, with the images it `attached`.
-pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
+/// Renders one message's source text, with the images it `attached`, its
+/// `html` blocks as `fences` says.
+pub fn render_message(source: &str, attached: &[Attached], fences: Fences) -> Rendered {
     let arena = Arena::new();
     let mut options = markdown_options();
     let root = parse_document(&arena, source, &options);
@@ -90,7 +101,7 @@ pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
         })
         .collect();
     for container in containers {
-        join_runs(&arena, container);
+        join_runs(&arena, container, fences);
     }
     // A quote mostly repeats lines the reader has already read: one of
     // more than a line shows folded to its first line and an ellipsis,
@@ -111,7 +122,22 @@ pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
         both_forms(&arena, quote);
     }
     let mut html = String::new();
-    let blocks = MessageFormatter::format_document(root, &options, &mut html, Vec::new())
+    // Each island leaves the split in its place, to cut the HTML at.
+    let islands: Vec<_> = root
+        .descendants()
+        .filter(|node| is_island(node, fences))
+        .collect();
+    let mut blocks = Vec::new();
+    for island in islands {
+        let mut data = island.data_mut();
+        if let NodeValue::CodeBlock(block) = &data.value {
+            blocks.push(HtmlBlock {
+                source: block.literal.clone(),
+            });
+        }
+        data.value = NodeValue::Raw(SPLIT.to_owned());
+    }
+    MessageFormatter::format_document(root, &options, &mut html)
         .expect("formatting into a String cannot fail");
     let mut blocks = blocks.into_iter();
     let mut parts = Vec::new();
@@ -134,13 +160,13 @@ pub fn render_message(source: &str, attached: &[Attached]) -> Rendered {
 /// Wraps each run of `container`'s blocks that follow one another on
 /// consecutive source lines in `div.rho-run`. An island is never in a run:
 /// the HTML splits around it.
-fn join_runs<'a>(arena: &'a Arena<'a>, container: &'a AstNode<'a>) {
+fn join_runs<'a>(arena: &'a Arena<'a>, container: &'a AstNode<'a>, fences: Fences) {
     let raw = |html: &str| arena.alloc(NodeValue::Raw(html.to_owned()).into());
     let blocks: Vec<_> = container.children().collect();
     let joined = |above: &AstNode<'_>, below: &AstNode<'_>| {
         below.data().sourcepos.start.line == above.data().sourcepos.end.line + 1
-            && !is_island(above)
-            && !is_island(below)
+            && !is_island(above, fences)
+            && !is_island(below, fences)
     };
     let mut first = 0;
     while first < blocks.len() {
@@ -157,8 +183,11 @@ fn join_runs<'a>(arena: &'a Arena<'a>, container: &'a AstNode<'a>) {
 }
 
 /// Whether `node` is an `html` fence the message runs as an island: one
-/// at the top level of the message.
-fn is_island(node: &AstNode<'_>) -> bool {
+/// at the top level of a message whose fences run.
+fn is_island(node: &AstNode<'_>, fences: Fences) -> bool {
+    if fences == Fences::Code {
+        return false;
+    }
     let top_level = node
         .parent()
         .is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
@@ -247,15 +276,7 @@ fn block_language(info: &str) -> &str {
     info.split_whitespace().next().unwrap_or("")
 }
 
-create_formatter!(MessageFormatter<Vec<HtmlBlock>>, {
-    NodeValue::CodeBlock(ref block) => |context, node, entering| {
-        if entering && is_island(node) {
-            context.user.push(HtmlBlock { source: block.literal.clone() });
-            context.write_str(SPLIT)?;
-            return Ok(ChildRendering::Skip);
-        }
-        return comrak::html::format_node_default(context, node, entering);
-    },
+create_formatter!(MessageFormatter, {
     // Copied, an attached image is its Markdown again (the reader's
     // `data-copy`), as its alt text was when it showed as a link.
     NodeValue::Image(ref link) => |context, node, entering| {

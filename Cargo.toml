@@ -2,6 +2,7 @@
 exclude = [
   "vendor/anyrender",
   "vendor/blitz",
+  "vendor/boa",
   "vendor/devenv",
   "vendor/libvpx-rs",
   "vendor/moq",
@@ -233,6 +234,14 @@ lto = "off"
 debug-assertions = false
 opt-level = 3
 
+# A mock's script runs in Boa: unoptimized, Preact takes long to start, and
+# the heap limit takes longer to reach than the watchdog's two seconds.
+[profile.dev.package.boa_engine]
+opt-level = 3
+
+[profile.dev.package.boa_gc]
+opt-level = 3
+
 # human.send's STE check loads Harper's tagger, which takes seconds unoptimized.
 [profile.dev.package.harper-core]
 opt-level = 3
@@ -334,6 +343,20 @@ image_filters_types = { path = "vendor/anyrender/crates/image_filters_types" }
 pixels_window_renderer = { path = "vendor/anyrender/crates/pixels_window_renderer" }
 softbuffer_window_renderer = { path = "vendor/anyrender/crates/softbuffer_window_renderer" }
 wgpu_context = { path = "vendor/anyrender/crates/wgpu_context" }
+
+# Boa, the engine island scripts run in, vendored so a script can be
+# stopped from another thread (`Context::set_interrupt_flag`) and held to a
+# heap size. Every crate of it Rho builds is patched, so there is one copy
+# of each.
+boa_ast = { path = "vendor/boa/core/ast" }
+boa_engine = { path = "vendor/boa/core/engine" }
+boa_gc = { path = "vendor/boa/core/gc" }
+boa_interner = { path = "vendor/boa/core/interner" }
+boa_macros = { path = "vendor/boa/core/macros" }
+boa_parser = { path = "vendor/boa/core/parser" }
+boa_runtime = { path = "vendor/boa/core/runtime" }
+boa_string = { path = "vendor/boa/core/string" }
+boa_wintertc = { path = "vendor/boa/core/wintertc" }
 
 # Parley, the text layout Blitz breaks lines with, vendored for optimal line
 # breaking (`text-wrap-style: pretty`) and hyphenation (`hyphens: auto`).

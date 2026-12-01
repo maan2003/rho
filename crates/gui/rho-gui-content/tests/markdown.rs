@@ -1,4 +1,4 @@
-use rho_gui_content::{Attached, HtmlBlock, Part, render_message};
+use rho_gui_content::{Attached, Fences, HtmlBlock, Part, render_message};
 
 /// The message's HTML parts joined, and its islands.
 fn render(source: &str) -> (String, Vec<HtmlBlock>) {
@@ -8,7 +8,7 @@ fn render(source: &str) -> (String, Vec<HtmlBlock>) {
 fn render_with(source: &str, attached: &[Attached]) -> (String, Vec<HtmlBlock>) {
     let mut html = String::new();
     let mut islands = Vec::new();
-    for part in render_message(source, attached).parts {
+    for part in render_message(source, attached, Fences::Islands).parts {
         match part {
             Part::Html(chunk) => html.push_str(&chunk),
             Part::Island(block) => islands.push(block),
@@ -142,7 +142,7 @@ fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
 #[test]
 fn top_level_html_fences_become_island_parts_in_order() {
     let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n```html\n<i>three</i>\n```\n";
-    let parts = render_message(source, &[]).parts;
+    let parts = render_message(source, &[], Fences::Islands).parts;
     let block = |source: &str| {
         Part::Island(HtmlBlock {
             source: source.to_owned(),
@@ -158,6 +158,28 @@ fn top_level_html_fences_become_island_parts_in_order() {
             block("<i>three</i>\n"),
         ]
     );
+}
+
+/// A message no agent wrote, such as the user's own with markup pasted
+/// into it, runs none of its `html` blocks: each is code, as any other
+/// fence, and the message reads as one run as it was written.
+#[test]
+fn a_message_whose_fences_are_code_runs_no_island() {
+    let source = "Pasted:\n```html\n<script>rho.send(1)</script>\n```\nend\n";
+    let parts = render_message(source, &[], Fences::Code).parts;
+    let [Part::Html(html)] = parts.as_slice() else {
+        panic!("one part of HTML expected: {parts:?}");
+    };
+    assert!(
+        html.contains("&lt;script&gt;rho.send(1)&lt;/script&gt;"),
+        "{html}"
+    );
+    assert!(html.contains(r#"<code class="language-html">"#), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.starts_with(r#"<div class="rho-run">"#), "{html}");
+    // The same words from an agent hold an island.
+    let agents = render_message(source, &[], Fences::Islands).parts;
+    assert!(agents.iter().any(|part| matches!(part, Part::Island(_))));
 }
 
 #[test]

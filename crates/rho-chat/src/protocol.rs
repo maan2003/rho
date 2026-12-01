@@ -129,6 +129,22 @@ pub struct MockEvent {
     /// The message the island is in, at the version the window ran.
     pub island: rho_agent_types::MessageVersion,
     pub payload: MockPayload,
+    pub cause: MockCause,
+}
+
+/// What made an island send an event, as the run of its script that sent
+/// it saw. A window runs an island's script afresh each time its thread
+/// comes into view, so a script that sends as it loads sends the same
+/// events on every visit, on every device: the host gives the agent a
+/// [`MockCause::Script`] event only when no earlier run of the same island
+/// sent one that far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
+pub enum MockCause {
+    /// The reader had pressed or typed in the island during this run.
+    Reader,
+    /// The script alone, before the reader acted in this run: the run's
+    /// `nth` such event, counting from 0.
+    Script { nth: u32 },
 }
 
 /// The most a [`MockPayload`] holds, in bytes of its JSON text.
@@ -431,6 +447,7 @@ mod tests {
                     version: ChatSeq(8),
                 },
                 payload: MockPayload::parse(r#"{"pick":"b"}"#).unwrap(),
+                cause: MockCause::Script { nth: 2 },
             }
             .into(),
         ));

@@ -16,7 +16,7 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
-use super::{HtmlBlock, IslandLook, IslandTarget, MockPayload, TargetAction};
+use super::{HtmlBlock, IslandLook, IslandTarget, MockCause, MockPayload, TargetAction};
 use crate::Picker;
 
 /// The width an island is laid out at before its element is first
@@ -51,9 +51,10 @@ pub struct IslandHandle {
     presses: Signal<u64>,
 }
 
-/// Where what an island's script sends goes (`rho.send`): `None` for an
-/// island that may not talk back, whose words are dropped.
-pub type Said = Option<Box<dyn FnMut(MockPayload)>>;
+/// Where what an island's script sends goes (`rho.send`), with what made
+/// it send it: `None` for an island that may not talk back, whose words
+/// are dropped.
+pub type Said = Option<Box<dyn FnMut(MockPayload, MockCause)>>;
 
 /// Starts an island, once, for the component calling it, in the
 /// [`IslandLook`] the app provides as a context, its words going to
@@ -97,9 +98,9 @@ pub fn use_island(block: impl FnOnce() -> HtmlBlock, said: impl FnOnce() -> Said
                             shell.request_redraw();
                         }
                     }
-                    IslandUpdate::Said(payload) => {
+                    IslandUpdate::Said(payload, cause) => {
                         if let Some(said) = &mut said {
-                            said(payload);
+                            said(payload, cause);
                         }
                     }
                     IslandUpdate::Stopped(reason) => {
@@ -331,7 +332,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::island::worker::RUNNING;
+    use crate::island::worker::{ONE_TEST_AT_A_TIME, RUNNING};
 
     #[derive(Clone, Copy)]
     struct Shown(Signal<bool>);
@@ -382,6 +383,9 @@ mod tests {
     /// a hidden island is not kept running.
     #[test]
     fn an_island_ends_when_its_component_leaves_the_page() {
+        let _alone = ONE_TEST_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut dom = VirtualDom::new(App);
         dom.rebuild_in_place();
         assert!(running_within(Duration::from_secs(5), 1), "it runs");

@@ -15,7 +15,9 @@ use std::sync::Arc;
 use blitz_dom::FontContext;
 use dioxus_native::prelude::*;
 use parley::fontique::Blob;
-use rho_gui_content::{Island, IslandLook, PagePick, Part, render_message, use_island, use_picker};
+use rho_gui_content::{
+    Fences, Island, IslandLook, PagePick, Part, render_message, use_island, use_picker,
+};
 
 /// rho-gui-frame's design tokens, read from their one home.
 const TOKENS: &str = concat!(
@@ -64,7 +66,7 @@ fn app() -> Element {
     use_context_provider(|| LOOK.with(|look| look.borrow_mut().take()).unwrap());
     let family =
         use_hook(|| std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned()));
-    let parts = use_hook(|| render_message(&message(), &[]).parts);
+    let parts = use_hook(|| render_message(&message(), &[], Fences::Islands).parts);
     let picker = use_picker();
     let root: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 
@@ -129,9 +131,11 @@ fn Mock(block: rho_gui_content::HtmlBlock) -> Element {
     let island = use_island(
         move || block.clone(),
         || {
-            Some(Box::new(|payload: rho_gui_content::MockPayload| {
-                println!("said {}", payload.as_str())
-            }))
+            Some(Box::new(
+                |payload: rho_gui_content::MockPayload, cause: rho_gui_content::MockCause| {
+                    println!("said {} ({cause:?})", payload.as_str())
+                },
+            ))
         },
     );
     rsx! { Island { island } }

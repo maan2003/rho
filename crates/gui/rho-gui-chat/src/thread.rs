@@ -67,8 +67,8 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::when::until_said;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_content::{
-    Attached, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockPayload, PICK, PagePick,
-    Part, TargetAction, island_key, render_message, use_island, use_picker,
+    Attached, Fences, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockCause, MockPayload,
+    PICK, PagePick, Part, TargetAction, island_key, render_message, use_island, use_picker,
 };
 use rho_gui_editor::{Editor, Height, Ink, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -1428,6 +1428,7 @@ fn MessageView(shown: Rc<Shown>) -> Element {
                     images: shown.images.clone(),
                     region: shown.key.clone(),
                     version: shown.version,
+                    fences: fences(&shown.from),
                     talks: talks_back(&shown),
                 }
             }
@@ -1480,9 +1481,10 @@ fn Words(
     images: Vec<Attached>,
     region: String,
     version: u64,
+    fences: Fences,
     talks: Option<Origin>,
 ) -> Element {
-    let parts = render_message(&text, &images).parts;
+    let parts = render_message(&text, &images, fences).parts;
     let OpenQuotes(open) = use_context::<OpenQuotes>();
     let point = point_at(use_context::<Reader>(), use_here().mode, region.clone());
     // Each part opens its quotes by their place in the whole message.
@@ -1640,24 +1642,44 @@ fn talks_back(shown: &Shown) -> Option<Origin> {
     })
 }
 
+/// Whether a message's `html` blocks run as mocks: only an agent's do. The
+/// user's own, pasted from anywhere, and rho's show as code.
+fn fences(from: &Address) -> Fences {
+    match from {
+        Address::Agent(_) => Fences::Islands,
+        _ => Fences::Code,
+    }
+}
+
 /// What a mock in `origin` sent, as the host takes it: the island names
 /// nothing of where it goes, whatever its payload says.
-fn mock_event(origin: Origin, payload: MockPayload) -> MockEvent {
+fn mock_event(origin: Origin, payload: MockPayload, cause: MockCause) -> MockEvent {
     MockEvent {
         island: origin.island,
         payload,
+        cause,
     }
 }
 
 /// Sends what a mock said to its host, which hands it to the agent that
-/// wrote the mock. Nothing waits for it: while the host is away the event
-/// goes nowhere, and a refusal is echoed.
-fn talk_back(frame: Frame, mailbox: Signal<Mailbox>, origin: Origin, payload: MockPayload) {
-    let Some(answer) = mailbox
-        .peek()
-        .call(origin.host, mock_event(origin, payload))
-    else {
-        return;
+/// wrote the mock. Nothing waits for it: an event that cannot go now is
+/// echoed as not sent, as is a refusal.
+fn talk_back(
+    frame: Frame,
+    mailbox: Signal<Mailbox>,
+    origin: Origin,
+    payload: MockPayload,
+    cause: MockCause,
+) {
+    let answer = {
+        let mailbox = mailbox.peek();
+        mailbox
+            .call(origin.host, mock_event(origin, payload, cause))
+            .ok_or_else(|| mailbox.host_name(origin.host))
+    };
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(host) => return frame.echo(format!("mock: not sent · {host} away")),
     };
     spawn(async move {
         if let Err(error) = answer.await {
@@ -1690,8 +1712,8 @@ fn LiveMock(block: HtmlBlock, talks: Option<Origin>, height: Signal<f32>) -> Ele
     let island = use_island(
         move || block.clone(),
         move || {
-            talks.map(|origin| -> Box<dyn FnMut(MockPayload)> {
-                Box::new(move |payload| talk_back(frame, mailbox, origin, payload))
+            talks.map(|origin| -> Box<dyn FnMut(MockPayload, MockCause)> {
+                Box::new(move |payload, cause| talk_back(frame, mailbox, origin, payload, cause))
             })
         },
     );
@@ -1918,9 +1940,19 @@ mod tests {
         let payload =
             MockPayload::parse(r#"{"thread":3,"message":5,"island":{"message":5,"version":5}}"#)
                 .unwrap();
-        let event = mock_event(origin, payload.clone());
+        let event = mock_event(origin, payload.clone(), MockCause::Script { nth: 0 });
         assert_eq!(event.island, origin.island);
         assert_eq!(event.payload, payload);
+    }
+
+    /// Only an agent's message runs its `html` blocks; the user's own
+    /// shows them as code, whatever was pasted into it.
+    #[test]
+    fn only_an_agents_message_runs_its_mocks() {
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        assert_eq!(fences(&Address::Agent(agent)), Fences::Islands);
+        assert_eq!(fences(&Address::User), Fences::Code);
     }
 
     /// In `MOCK` a mock that is gone takes every key and does nothing, as

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::net::{NetHandler, NetProvider, Request};
-use rho_gui_content::{Attached, Images, Part, render_message};
+use rho_gui_content::{Attached, Fences, Images, Part, render_message};
 
 /// Every URL the page asked for.
 #[derive(Default)]
@@ -61,7 +61,7 @@ fn rendered(source: &str) -> String {
 }
 
 fn rendered_with(source: &str, attached: &[Attached]) -> String {
-    render_message(source, attached)
+    render_message(source, attached, Fences::Islands)
         .parts
         .into_iter()
         .map(|part| match part {

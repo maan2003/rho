@@ -280,6 +280,17 @@ impl ScriptDocument {
         self.runtime.context.runtime_limits_mut()
     }
 
+    /// Stops this document's JavaScript from another thread: once `flag`
+    /// is set, the running script's next loop iteration or call throws an
+    /// error JavaScript cannot catch, and so does every later one until the
+    /// flag is cleared ([`boa_engine::Context::set_interrupt_flag`]).
+    pub fn set_interrupt_flag(
+        &mut self,
+        flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        self.runtime.context.set_interrupt_flag(flag);
+    }
+
     /// The deadline of the soonest pending JS timer (if any).
     ///
     /// Embedders which drive the document manually (rather than through an

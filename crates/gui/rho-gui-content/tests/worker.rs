@@ -6,19 +6,14 @@ use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords, UiEvent,
 };
 use blitz_traits::shell::{ColorScheme, Viewport};
-use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
+use futures::channel::mpsc::TryRecvError;
 use rho_gui_content::island::{
-    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, TALK_BURST, TargetAction, TargetRect,
-    spawn_island,
+    ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, IslandUpdates, TALK_BURST, TargetAction,
+    TargetRect, spawn_island,
 };
-use rho_gui_content::{HtmlBlock, IslandLook};
+use rho_gui_content::{HtmlBlock, IslandLook, MockCause};
 
-fn start(
-    source: &str,
-) -> (
-    rho_gui_content::island::IslandControl,
-    UnboundedReceiver<IslandUpdate>,
-) {
+fn start(source: &str) -> (rho_gui_content::island::IslandControl, IslandUpdates) {
     spawn_island(
         HtmlBlock {
             source: source.to_owned(),
@@ -36,7 +31,7 @@ fn start(
 /// Runs the "window" on this thread in 5 ms ticks until `done` says so or
 /// `limit` passes, and returns what arrived and the longest tick.
 fn window_until(
-    updates: &mut UnboundedReceiver<IslandUpdate>,
+    updates: &mut IslandUpdates,
     limit: Duration,
     mut done: impl FnMut(&IslandUpdate) -> bool,
 ) -> (Option<IslandUpdate>, Duration, Duration) {
@@ -101,6 +96,24 @@ fn an_infinite_loop_inside_a_called_function_ends_at_the_loop_limit() {
     );
 }
 
+/// A script that keeps every object it makes stops at the heap limit, long
+/// before the watchdog would stop the island, and the island lives on.
+#[test]
+fn a_script_that_hoards_objects_stops_at_the_heap_limit() {
+    let (_control, mut updates) = start(
+        "<p id=p>before</p><script>const kept = []; \
+         function more() { for (let i = 0; i < 1000; i++) kept.push({ i }) } \
+         for (;;) { more() }</script>\
+         <script>document.getElementById('p').textContent = 'after'</script>",
+    );
+    let (update, elapsed, _) = window_until(&mut updates, ISLAND_TIME_LIMIT * 3, |_| true);
+    assert!(
+        matches!(update, Some(IslandUpdate::Frame(_))),
+        "stopped instead after {elapsed:?}"
+    );
+    assert!(elapsed < ISLAND_TIME_LIMIT, "{elapsed:?}");
+}
+
 #[test]
 fn a_timer_that_spins_later_drops_the_island_too() {
     let (_control, mut updates) = start(
@@ -111,12 +124,12 @@ fn a_timer_that_spins_later_drops_the_island_too() {
 }
 
 /// The next frame; what the island said meanwhile is passed over.
-fn next_frame(updates: &mut UnboundedReceiver<IslandUpdate>) -> IslandFrame {
-    let not_said = |update: &IslandUpdate| !matches!(update, IslandUpdate::Said(_));
+fn next_frame(updates: &mut IslandUpdates) -> IslandFrame {
+    let not_said = |update: &IslandUpdate| !matches!(update, IslandUpdate::Said(..));
     match window_until(updates, Duration::from_secs(10), not_said).0 {
         Some(IslandUpdate::Frame(frame)) => frame,
         Some(IslandUpdate::Stopped(reason)) => panic!("{reason}"),
-        Some(IslandUpdate::Said(_)) => unreachable!("passed over"),
+        Some(IslandUpdate::Said(..)) => unreachable!("passed over"),
         None => panic!("no frame"),
     }
 }
@@ -371,13 +384,13 @@ fn tab_in_a_field_moves_the_focus_to_the_next_control() {
     assert!(!tabbed.pressed, "a tab is no press");
 }
 
-/// Everything the island said until its next frame, in order, and that
-/// frame.
-fn said_until_frame(updates: &mut UnboundedReceiver<IslandUpdate>) -> (Vec<String>, IslandFrame) {
+/// Everything the island said until its next frame, in order, with what
+/// made it say it, and that frame.
+fn said_until_frame(updates: &mut IslandUpdates) -> (Vec<(String, MockCause)>, IslandFrame) {
     let mut said = Vec::new();
     let (frame, _, _) = window_until(updates, Duration::from_secs(10), |update| match update {
-        IslandUpdate::Said(payload) => {
-            said.push(payload.as_str().to_owned());
+        IslandUpdate::Said(payload, cause) => {
+            said.push((payload.as_str().to_owned(), *cause));
             false
         }
         _ => true,
@@ -389,7 +402,9 @@ fn said_until_frame(updates: &mut UnboundedReceiver<IslandUpdate>) -> (Vec<Strin
 }
 
 /// A click and a timer talk back alike, as JSON; a script that sends in a
-/// loop gets its burst through and no more.
+/// loop gets the newest of its words through, a burst at once and the last
+/// at the rate. What the script sends before the reader acts is its own
+/// doing, counted; after, the reader's.
 #[test]
 fn an_island_talks_back_from_a_click_and_a_timer_alike_within_its_burst() {
     let (control, mut updates) = start(
@@ -400,20 +415,29 @@ fn an_island_talks_back_from_a_click_and_a_timer_alike_within_its_burst() {
           setTimeout(() => rho.send("tick"), 600);
         </script>"#,
     );
+    let flood = |i: u32| (format!(r#"{{"flood":{i}}}"#), MockCause::Script { nth: i });
     let (first, _) = said_until_frame(&mut updates);
-    assert_eq!(first.len(), TALK_BURST as usize, "{first:?}");
-    assert_eq!(first[0], r#"{"flood":0}"#);
-    assert_eq!(
-        first[TALK_BURST as usize - 1],
-        format!(r#"{{"flood":{}}}"#, TALK_BURST - 1)
-    );
-    // The bucket refills meanwhile: the timer's word and the click's get
-    // through, each on the frame of its own job.
+    let burst: Vec<_> = (100 - TALK_BURST - 1..99).map(flood).collect();
+    assert_eq!(first, burst, "the newest burst but one, in order");
+    // The newest waits for the rate, then goes on its own; the timer's
+    // word goes on the frame of its job.
     let (timed, frame) = said_until_frame(&mut updates);
-    assert_eq!(timed, [r#""tick""#]);
+    assert_eq!(
+        timed,
+        [
+            flood(99),
+            (r#""tick""#.to_owned(), MockCause::Script { nth: 100 })
+        ]
+    );
+    // The bucket holds less than a word now: the click's waits for it.
     control.activate(frame.generation, 0);
-    let (clicked, _) = said_until_frame(&mut updates);
-    assert_eq!(clicked, [r#"{"pick":"b"}"#]);
+    let is_said = |update: &IslandUpdate| matches!(update, IslandUpdate::Said(..));
+    let (clicked, _, _) = window_until(&mut updates, Duration::from_secs(1), is_said);
+    let Some(IslandUpdate::Said(payload, cause)) = clicked else {
+        panic!("the click said nothing");
+    };
+    assert_eq!(payload.as_str(), r#"{"pick":"b"}"#);
+    assert_eq!(cause, MockCause::Reader);
 }
 
 /// Letting go of an island ends its worker at once, script engine and
@@ -425,7 +449,8 @@ fn an_island_let_go_of_ends_its_worker_and_its_timers() {
         start(r#"<p>live</p><script>setInterval(() => rho.send("beat"), 20);</script>"#);
     let _ = next_frame(&mut updates);
     let (beats, _) = said_until_frame(&mut updates);
-    assert_eq!(beats, [r#""beat""#], "it runs while held");
+    assert_eq!(beats.len(), 1, "it runs while held: {beats:?}");
+    assert_eq!(beats[0].0, r#""beat""#);
     drop(control);
     let (end, elapsed, _) = window_until(&mut updates, Duration::from_secs(2), |_| false);
     assert!(end.is_none());
