@@ -105,12 +105,14 @@ impl AgentPool {
         let text = |input: String| -> BoxFuture<'_, anyhow::Result<String>> {
             match model {
                 NamingModel::Native(model) => backend.text(model, instructions.clone(), input),
-                NamingModel::Claude(model) => Box::pin(rho_claude::text(
-                    &claude_account,
-                    model,
-                    INSTRUCTIONS,
-                    input,
-                )),
+                NamingModel::Claude(model) => {
+                    let account = &claude_account;
+                    Box::pin(async move {
+                        rho_claude::text(account, model, INSTRUCTIONS, input)
+                            .await
+                            .map_err(claude_failure)
+                    })
+                }
             }
         };
         let name = ask_name(&text, input, &RETRIES).await?;
@@ -219,6 +221,14 @@ async fn ask_name<'a>(
             _ => return Err(error),
         }
     }
+}
+
+/// A failure of Claude Code to name a thread, as worth trying again:
+/// Claude Code says no more than that it failed, after its own retries,
+/// and a refusal no retry mends, a lost login, is ruled out before asking
+/// (`AgentPool::runnable`). The pauses bound how often it is asked.
+fn claude_failure(error: anyhow::Error) -> anyhow::Error {
+    crate::inference::Retryable(format!("Claude Code: {error:#}")).into()
 }
 
 /// The name in a model's answer: its first line, without the quotes and
@@ -433,6 +443,26 @@ mod tests {
                 .is_err()
         );
         assert_eq!(model.asked.lock().unwrap().len(), 1, "a refusal is final");
+    }
+
+    /// Claude Code failing to answer, as when it exits or its API is
+    /// overloaded, is tried again like a native model's transient failure.
+    #[tokio::test(start_paused = true)]
+    async fn a_claude_failure_is_tried_again() {
+        let model = scripted(vec![claude_failure(anyhow::anyhow!(
+            "Claude Code exited with exit status: 1 and no result"
+        ))]);
+        assert_eq!(
+            ask_name(
+                &|input| model.text(input),
+                "fix it".into(),
+                &[Duration::from_secs(2)]
+            )
+            .await
+            .unwrap(),
+            "Flaky clock fix"
+        );
+        assert_eq!(model.asked.lock().unwrap().len(), 2);
     }
 
     /// A model that never answers is a failure worth trying again.
