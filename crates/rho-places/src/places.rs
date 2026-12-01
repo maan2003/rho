@@ -16,6 +16,7 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::{Address, Card, Hand};
 
 use crate::matching::{Folded, Hit, hit_at, merge_marks, ordered_starts};
+use crate::snippet::{snippet, unticked};
 use crate::text_search::{TextQuery, TextScope};
 use crate::{Found, FoundText, FoundThread, Zone};
 
@@ -49,9 +50,9 @@ pub struct Said {
     pub skipped: bool,
     /// Its agents hold a main-push lease that has not ended (`ship-it`).
     pub ship_it: bool,
-    /// `lab away`, when the host it lives on is away: said in place of
-    /// `working`, which the host can no longer vouch for.
-    pub away: Option<String>,
+    /// The host it works on is away, which can no longer vouch for
+    /// `working`: its row does not say it, and `working:` does not find it.
+    pub away: bool,
 }
 
 /// The card that waits in a place, and where the deal ranks it.
@@ -78,7 +79,7 @@ impl Place {
             .as_ref()
             .and_then(|thread| thread.work.as_ref());
         match state {
-            PlaceState::Working => work == Some(&ThreadWork::Working) && self.said.away.is_none(),
+            PlaceState::Working => work == Some(&ThreadWork::Working) && !self.said.away,
             PlaceState::Stopped => {
                 matches!(
                     work,
@@ -235,21 +236,39 @@ impl<'a> Choice<'a> {
     }
 }
 
-/// What a place's row says under its name: the words of the card that
-/// waits in it, that its host is away while it works, or its status.
+/// Whether a row's `detail` already says `line`: the one starts as the
+/// other does, word for word and without backticks, an excerpt's `…` and
+/// a line cut short alike.
+fn says_the_same(detail: &str, line: &str) -> bool {
+    let words = |text: &str| {
+        unticked(text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let detail = words(detail.trim_end_matches('…'));
+    let line = words(line);
+    !detail.is_empty()
+        && !line.is_empty()
+        && (line.starts_with(&detail) || detail.starts_with(&line))
+}
+
+/// What a place's row says beside its name: the words of the card that
+/// waits in it, or its status, unless that is the work of an away host,
+/// which the row's `away` says instead (`window.Places`).
 fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
-    match (&said.waits, &said.away, &found.thread) {
+    match (&said.waits, said.away, &found.thread) {
         (Some(waits), _, _) => waits.label.as_str(),
         (
             None,
-            Some(away),
+            true,
             Some(FoundThread {
                 work: Some(ThreadWork::Working),
                 zone: Zone::Remote,
                 unsent: false,
                 ..
             }),
-        ) => away.as_str(),
+        ) => "",
         (None, _, thread) => thread
             .as_ref()
             .and_then(|thread| thread.status.as_deref())
@@ -259,19 +278,18 @@ fn detail<'a>(found: &'a Found, said: &'a Said) -> &'a str {
 
 impl Place {
     // Blank input lists only places we have been, then places that wait,
-    // in the deal's order. A visited waiting place keeps its card words in
-    // both cases, on the Desk too: the places visited are pure MRU. A
-    // place with a key of its own is reached by it, so it does not crowd
-    // the recent places.
-    fn blank(&self, desk: bool) -> Option<(u8, u64)> {
+    // in the deal's order, on the Desk too. A visited waiting place keeps
+    // its card words: the places visited are pure MRU. A place with a key
+    // of its own is reached by it, so it does not crowd the recent places.
+    fn blank(&self) -> Option<(u8, u64)> {
         let said = &self.said;
         if said.current || said.key.is_some() {
             return None;
         }
         match (said.visit, &said.waits) {
             (Some(visit), _) => Some((0, visit as u64)),
-            (None, Some(waits)) if !desk => Some((1, waits.order)),
-            (None, _) => None,
+            (None, Some(waits)) => Some((1, waits.order)),
+            (None, None) => None,
         }
     }
 
@@ -540,7 +558,6 @@ pub struct Listing {
     /// the rows.
     words: Vec<FoundText>,
     now_ms: u64,
-    pub desk: bool,
     /// The places the last words typed found, every one: words that only
     /// add letters or words to them find no place they did not, so they
     /// are looked for among these.
@@ -985,7 +1002,6 @@ impl Listing {
     pub fn within(&self, keep: impl Fn(&Place) -> bool) -> Self {
         let mut within = Self {
             now_ms: self.now_ms,
-            desk: self.desk,
             ..Self::default()
         };
         let scorable = Arc::make_mut(&mut within.scorable);
@@ -1031,18 +1047,41 @@ impl Listing {
         self.words.clear();
     }
 
+    /// Lists the words found in messages and notes under the places in
+    /// `rows`, each line as a row shows it ([`snippet`]). A line whose
+    /// place's row is among them and already says its words is not listed
+    /// again: a `🔒` thread whose newest entry it is, or a thread whose
+    /// latest words it is.
     pub fn append_text(
         &mut self,
         rows: &mut Vec<Matched>,
         hits: Vec<(FoundText, Vec<Range<usize>>)>,
     ) {
         let at = self.text_position(rows);
+        let said: HashMap<&Address, &str> = rows
+            .iter()
+            .filter_map(|row| match self.choice(row.index)? {
+                Choice::Place(place) => {
+                    Some((&place.found.address, detail(&place.found, &place.said)))
+                }
+                Choice::Words(_) => None,
+            })
+            .collect();
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|(hit, _)| {
+                said.get(&hit.address)
+                    .is_none_or(|detail| !says_the_same(detail, &hit.line))
+            })
+            .collect();
         let shown = (LISTED - at).min(hits.len());
         rows.truncate(LISTED - shown);
         rows.splice(
             at..at,
-            hits.into_iter().take(shown).map(|(hit, marks)| {
+            hits.into_iter().take(shown).map(|(mut hit, marks)| {
                 let index = self.rows.len() + self.words.len();
+                let (line, marks) = snippet(&hit.line, &marks);
+                hit.line = line;
                 self.words.push(hit);
                 Matched {
                     index,
@@ -1105,11 +1144,10 @@ impl Listing {
         }
         if query.terms.is_empty() {
             // Only places something is said of are visited or wait: those
-            // visited, then the first that wait, in the deal's order. On
-            // the desk, which deals them, only those visited are listed.
+            // visited, then the first that wait, in the deal's order.
             let said = self.said.iter().filter_map(|&index| {
                 let place = &self.rows[index].place;
-                Some((place.blank(self.desk)?, place.tie(), index))
+                Some((place.blank()?, place.tie(), index))
             });
             // The others a card waits in, read off what scoring keeps of
             // each row: where its card deals, in a few bytes.
@@ -1117,9 +1155,8 @@ impl Listing {
             told.sort_unstable();
             // The first that deal, of thousands, kept as they come.
             let mut first = std::collections::BinaryHeap::with_capacity(LISTED + 1);
-            let waiting = (self.scorable.iter().enumerate()).filter(|(index, kept)| {
-                !self.desk && kept.ranks.waits && told.binary_search(index).is_err()
-            });
+            let waiting = (self.scorable.iter().enumerate())
+                .filter(|(index, kept)| kept.ranks.waits && told.binary_search(index).is_err());
             for (index, kept) in waiting {
                 let dealt = (kept.ranks.tie, index);
                 if first.len() < LISTED {
@@ -1673,8 +1710,7 @@ mod tests {
     }
 
     /// Nothing typed: the places visited, most recent first, then what
-    /// waits; never the place in view. On Desk, which deals what waits,
-    /// only the places visited, waiting or not.
+    /// waits; never the place in view.
     #[test]
     fn blank_is_recent_places_then_what_waits() {
         let places = vec![
@@ -1684,10 +1720,8 @@ mod tests {
             thread("waiting", "wave@lab", None, false, Some("asks · 1h")),
             thread("recent", "foam@lab", Some(0), false, None),
         ];
-        let mut listing = listed(places);
+        let listing = listed(places);
         assert_eq!(ids(&listing, " "), [4, 0, 3]);
-        listing.desk = true;
-        assert_eq!(ids(&listing, ""), [4, 0]);
         assert_eq!(ids(&listing, "urrent"), [1]);
     }
 
@@ -1802,6 +1836,63 @@ mod tests {
         assert_eq!(rows.iter().map(|row| row.index).collect::<Vec<_>>(), [1, 2]);
         assert!(ids(&listing, "chat:").is_empty());
         assert_eq!(ids(&listing, "brass pin"), [0]);
+    }
+
+    /// A line the row of its own place already says is not listed again
+    /// under it; another line of that place, or the same words in another
+    /// place, are. Lines are shown without backticks.
+    #[test]
+    fn a_line_its_place_s_row_says_is_listed_once() {
+        let mut plan = thread("Clock test plan", "local", None, false, None);
+        Rc::make_mut(&mut plan.found)
+            .thread
+            .as_mut()
+            .unwrap()
+            .status = Some("Per-test ManualClock everywhere a test reads time.…".into());
+        let listing = &mut listed(vec![
+            plan,
+            thread("Flaky clock", "wave@lab", None, false, None),
+        ]);
+        let plan = Address::new("thread", "000");
+        let flaky = Address::new("thread", "001");
+        let found = |address: &Address, line: &str| {
+            let start = line.find("ManualClock").unwrap();
+            (
+                FoundText {
+                    address: address.clone(),
+                    title: "Message".into(),
+                    line: line.into(),
+                    point: SearchPoint::Line(0),
+                },
+                vec![start..start + "ManualClock".len()],
+            )
+        };
+        let mut rows = listing.rank("manualclock");
+        assert_eq!(rows.iter().map(|row| row.index).collect::<Vec<_>>(), [0]);
+        listing.append_text(
+            &mut rows,
+            vec![
+                found(
+                    &plan,
+                    "Per-test `ManualClock` everywhere a test reads time. SystemClock stays",
+                ),
+                found(&plan, "Give each test its own `ManualClock`"),
+                found(&flaky, "Per-test ManualClock everywhere a test reads time."),
+            ],
+        );
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| listing.choice(row.index).unwrap().fields()[1].to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Per-test ManualClock everywhere a test reads time.…",
+                "Give each test its own ManualClock",
+                "Per-test ManualClock everywhere a test reads time.",
+            ]
+        );
+        assert_eq!(rows[1].marks[1], [23..34]);
     }
 
     #[test]
@@ -2185,10 +2276,11 @@ mod tests {
         assert!(titles(&states_listing(), "clock working:").is_empty());
     }
 
-    /// A thread its host last said is at work reads `lab away` while that
-    /// host is away; its card's words, when it waits, still come first.
+    /// A thread its host last said is at work does not say `working`
+    /// while that host is away, nor does `working:` find it; its card's
+    /// words, when it waits, still show, and another status stays.
     #[test]
-    fn work_on_an_away_host_reads_away() {
+    fn work_on_an_away_host_is_not_said() {
         let mut working = stated(
             "Flaky clock test",
             "tide",
@@ -2196,7 +2288,7 @@ mod tests {
             &[],
             1,
         );
-        working.said.away = Some("lab away".into());
+        working.said.away = true;
         let mut idle = stated("Lint the docs", "tide", None, &[], 1);
         Rc::make_mut(&mut idle.found).thread = Some(FoundThread {
             status: Some("Docs pass".into()),
@@ -2204,9 +2296,9 @@ mod tests {
             zone: Zone::Remote,
             unsent: false,
         });
-        idle.said.away = Some("lab away".into());
+        idle.said.away = true;
         let mut waiting = thread("Retry window", "tide", None, false, Some("waits · 2h"));
-        waiting.said.away = Some("lab away".into());
+        waiting.said.away = true;
         Rc::make_mut(&mut waiting.found).thread = Some(FoundThread {
             status: Some("working".into()),
             work: Some(ThreadWork::Working),
@@ -2217,7 +2309,8 @@ mod tests {
         let details: Vec<&str> = (0..3)
             .map(|index| listing.choice(index).unwrap().fields()[1])
             .collect();
-        assert_eq!(details, ["lab away", "Docs pass", "waits · 2h"]);
+        assert_eq!(details, ["", "Docs pass", "waits · 2h"]);
+        assert!(titles(&listing, "working:").is_empty());
     }
 
     #[test]

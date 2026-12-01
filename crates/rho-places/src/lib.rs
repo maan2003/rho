@@ -6,6 +6,7 @@
 
 pub mod matching;
 pub mod places;
+pub mod snippet;
 pub mod text_search;
 
 pub use places::PlaceState;

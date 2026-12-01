@@ -276,34 +276,28 @@ fn choice(
 }
 
 /// `Places`' rows, as rho-gui drew them: each place's name, detail and
-/// word in a column every shown place shares, so they line up; a column
-/// no place in the first rows fills takes no room. Words found in a
-/// message or note take a row of two lines, its place over its line.
-/// A row is a grid row: its background is one cell across it, under its
-/// own cells.
+/// word in a column every place shares, so they line up; a column no
+/// place fills takes no room. The columns are as wide as every row needs,
+/// not only the rows shown, so they stay where they are as the rows
+/// scroll: a row the grid lays out but does not show holds the longest
+/// names, details and words ([`Measure`]). Words found in a message or note
+/// take a row of two lines, its place over its line. A row is a grid row:
+/// its background is one cell across it, under its own cells.
 fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
-    let has = |column: fn(&Answer) -> bool| {
-        answers
-            .iter()
-            .filter(|answer| matches!(answer.shape, Shape::Place { .. }))
-            .take(SHOWN)
-            .any(column)
-    };
-    let detail =
-        has(|answer| matches!(&answer.shape, Shape::Place { detail, .. } if !detail.is_empty()));
-    let word = has(|answer| !answer.word.is_empty());
+    let measure = Measure::of(answers);
     let mut columns = vec!["minmax(0, max-content)"];
-    let detail_column = detail.then(|| {
+    let detail_column = (!measure.details.is_empty()).then(|| {
         columns.push("auto");
         columns.len()
     });
-    let word_column = word.then(|| {
+    let word_column = (!measure.words.is_empty()).then(|| {
         columns.push("auto");
         columns.len()
     });
     columns.push("1fr");
     let keys_column = columns.len();
     let style = format!("grid-template-columns: {};", columns.join(" "));
+    let shown = answers.len().saturating_sub(first).min(SHOWN);
     rsx! {
         div { class: "frame-places", style,
             // Keyed by answer, so a row that only moves keeps its laid-out
@@ -318,6 +312,105 @@ fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
                     word_column,
                     keys_column,
                 }
+            }
+            MeasureRow { measure, row: shown + 1, detail_column, word_column }
+        }
+    }
+}
+
+/// The longest names, details and words of every place row, by
+/// characters up to what a row sets ([`SET_CHARS`]): what the columns are
+/// measured by. Letters are not all as wide, so each column is measured by
+/// every one nearly as long as its longest, a few at most. A name is
+/// measured with the `away` after it.
+#[derive(Clone, PartialEq, Default)]
+struct Measure {
+    names: Vec<(String, bool)>,
+    details: Vec<String>,
+    words: Vec<String>,
+}
+
+impl Measure {
+    fn of(answers: &[Answer]) -> Self {
+        let places = || {
+            answers.iter().filter_map(|answer| match &answer.shape {
+                Shape::Place { detail, away, .. } => Some((answer, detail, *away)),
+                _ => None,
+            })
+        };
+        let names = longest(places().map(|(answer, _, away)| {
+            let tag = if away { AWAY.len() + 1 } else { 0 };
+            (length(&answer.text) + tag, (answer.text.clone(), away))
+        }));
+        let details = longest(places().map(|(_, detail, _)| (length(detail), detail.clone())));
+        let words =
+            longest(places().map(|(answer, ..)| (length(&answer.word), answer.word.clone())));
+        Self {
+            names,
+            details,
+            words,
+        }
+    }
+}
+
+/// How many characters of `text` a row sets.
+fn length(text: &str) -> usize {
+    text.chars().take(SET_CHARS).count()
+}
+
+/// The texts of `lengths` nearly as long as the longest (three quarters
+/// of it, or more), longest first, at most [`MEASURED`]; none when every
+/// one is empty.
+fn longest<T: PartialEq>(lengths: impl Iterator<Item = (usize, T)>) -> Vec<T> {
+    let mut lengths: Vec<_> = lengths.filter(|(length, _)| *length > 0).collect();
+    lengths.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+    let most = lengths.first().map_or(0, |(length, _)| *length);
+    let mut kept: Vec<T> = Vec::new();
+    for (length, text) in lengths {
+        if length * 4 < most * 3 || kept.len() == MEASURED {
+            break;
+        }
+        if !kept.contains(&text) {
+            kept.push(text);
+        }
+    }
+    kept
+}
+
+/// The most texts a column is measured by.
+const MEASURED: usize = 12;
+
+/// The tag after the name of a place whose host is away.
+const AWAY: &str = "away";
+
+/// The row that holds [`Measure`]: each text laid out in its column, on
+/// one another, so the columns are as wide as the widest, but no taller
+/// than nothing.
+#[component]
+fn MeasureRow(
+    measure: Measure,
+    row: usize,
+    detail_column: Option<usize>,
+    word_column: Option<usize>,
+) -> Element {
+    let at = |column: usize| format!("grid-row: {row}; grid-column: {column};");
+    rsx! {
+        for (name, away) in measure.names {
+            div { class: "frame-measure frame-measure-text", style: at(1),
+                {marked(&name, &[])}
+                if away {
+                    span { class: "frame-away", " {AWAY}" }
+                }
+            }
+        }
+        if let Some(column) = detail_column {
+            for detail in measure.details {
+                div { class: "frame-measure frame-measure-detail", style: at(column), {marked(&detail, &[])} }
+            }
+        }
+        if let Some(column) = word_column {
+            for word in measure.words {
+                div { class: "frame-measure frame-measure-word", style: at(column), {marked(&word, &[])} }
             }
         }
     }
@@ -351,9 +444,15 @@ fn PlaceRow(
             detail_marks,
             word_marks,
             waits,
+            away,
         } => rsx! {
             div { class, style: back }
-            div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
+            div { class: "frame-text", style: at(1),
+                {marked(&answer.text, &answer.marks)}
+                if *away {
+                    span { class: "frame-away", " {AWAY}" }
+                }
+            }
             if let Some(column) = detail_column {
                 div { class: if *waits { "frame-detail frame-waits{chosen}" } else { "frame-detail{chosen}" }, style: at(column),
                     {marked(detail, detail_marks)}
@@ -1491,6 +1590,7 @@ mod tests {
                 detail_marks,
                 word_marks: Vec::new(),
                 waits: false,
+                away: false,
             },
             ..Default::default()
         };
@@ -1542,6 +1642,81 @@ mod tests {
         });
         let (names, _, _) = drawn(&mut doc);
         assert_eq!(names[0], beta, "Beta's name is the node it was");
+    }
+
+    /// The columns are as wide as every row needs, not only the rows
+    /// shown: scrolled past the longest name, the grid still lays it out
+    /// in the row that measures the columns, and with no room taken. A
+    /// place whose host is away says so after its name.
+    #[test]
+    fn place_columns_are_measured_by_every_row() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1300, 850, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let place = |key: usize, text: &str, detail: &str, away: bool| crate::Answer {
+            text: text.to_owned(),
+            key: key.to_string(),
+            word: ":tide@lab".to_owned(),
+            shape: crate::Shape::Place {
+                detail: detail.to_owned(),
+                detail_marks: Vec::new(),
+                word_marks: Vec::new(),
+                waits: true,
+                away,
+            },
+            ..Default::default()
+        };
+        const LONGEST: &str = "Run the nightly acceptance checks on main and send me the proof.";
+        let mut rows = vec![place(0, LONGEST, "", false)];
+        rows.extend((1..12).map(|key| place(key, "Flaky clock", "waits · 25m", key == 11)));
+        rows[3].word = ":tide@gpu-box".to_owned();
+        // Nearly as long, in letters that may set wider: measured too.
+        const NEARLY: &str = "Watch the WARM-UP MEMORY on gpu-box when it wakes";
+        rows[2].text = NEARLY.to_owned();
+        doc.vdom.in_runtime(|| {
+            frame.ask(
+                crate::Prompt::new("places:", move |_| rows.clone(), |_, _, _| {}).chooses_row(),
+            )
+        });
+        let drawn = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let all = |selector: &str| inner.query_selector_all(selector).unwrap();
+            let words = |selector: &str| -> Vec<String> {
+                all(selector)
+                    .into_iter()
+                    .map(|id| inner.get_node(id).unwrap().text_content())
+                    .collect()
+            };
+            let measure = all(".frame-places .frame-measure-text")[0];
+            let height = inner.get_client_bounding_rect(measure).unwrap().height;
+            (
+                words(".frame-places .frame-text"),
+                words(".frame-places .frame-measure"),
+                height,
+            )
+        };
+        let (names, _, _) = drawn(&mut doc);
+        assert_eq!(names[0], LONGEST);
+        for _ in 0..11 {
+            doc.vdom
+                .in_runtime(|| assert!(frame.take(&press(Key::Named(NamedKey::ArrowDown)))));
+        }
+        let (names, measured, height) = drawn(&mut doc);
+        assert!(!names.contains(&LONGEST.to_owned()), "scrolled past it");
+        assert_eq!(measured, [LONGEST, NEARLY, "waits · 25m", ":tide@gpu-box"]);
+        assert_eq!(height, 0.0);
+        assert_eq!(names.last().unwrap(), "Flaky clock away");
+        assert_eq!(names[0], "Flaky clock");
     }
 
     /// A long echo is cut short right of the notch mask, in the status
@@ -1685,6 +1860,7 @@ mod tests {
                 detail: format!("{text} detail"),
                 detail_marks: Vec::new(),
                 waits: false,
+                away: false,
                 word_marks: Vec::new(),
             },
             ..Default::default()

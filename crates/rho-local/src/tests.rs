@@ -730,7 +730,8 @@ fn fact(write: Write) -> Fact {
 
 /// `Places` lists every thread with an entry by its title, its newest
 /// entry's words and its last write; an entry is in its thread's row,
-/// and a deleted thread is not there.
+/// and a deleted thread is not there. The words do not say the title
+/// again, nor show backticks.
 #[test]
 fn places_find_every_thread_by_its_title_and_newest_words() {
     let mut world = World::default();
@@ -744,6 +745,7 @@ fn places_find_every_thread_by_its_title_and_newest_words() {
     let gone = world.note("gone");
     world.delete(gone.0);
     world.write(reply.0, "a reply, edited last");
+    let plan = world.note("Clock test plan\nPer-test `ManualClock` everywhere");
     let PlacedThreads::Every(mut found) = placed(&world.marks, None) else {
         panic!("never listed, so every thread");
     };
@@ -755,7 +757,8 @@ fn places_find_every_thread_by_its_title_and_newest_words() {
     assert_eq!(
         seen,
         [
-            (reply, "a reply, edited last", "a reply, edited last"),
+            (plan, "Clock test plan", "Per-test ManualClock everywhere"),
+            (reply, "a reply, edited last", ""),
             (older, "Older", "the newest words of it"),
         ]
     );

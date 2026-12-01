@@ -91,14 +91,19 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 /* `Places`: a grid whose rows each lie on a background cell across it.
    The name takes what the detail (at most 40% of the room) and the word
    (at most 25%) leave; two spaces of air between the columns. */
-.frame-prompt .frame-places { display: grid; column-gap: 0.55em; white-space: nowrap; }
+.frame-prompt .frame-places { display: grid; column-gap: 2ch; white-space: nowrap; }
 .frame-prompt .frame-places .frame-back { border-left: 2px solid transparent; }
 .frame-prompt .frame-places .frame-back.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
 .frame-prompt .frame-places > div:not(.frame-back) { line-height: var(--row); overflow: hidden; text-overflow: ellipsis; }
 .frame-prompt .frame-places .frame-text { min-width: 0; padding-left: 10px; color: var(--title); }
-.frame-prompt .frame-places .frame-detail { max-width: calc(var(--room) * 0.4); color: var(--quiet); }
+.frame-prompt .frame-places .frame-away { color: var(--quiet); }
+.frame-prompt .frame-places .frame-detail, .frame-prompt .frame-places .frame-measure-detail { max-width: calc(var(--room) * 0.4); color: var(--quiet); }
 .frame-prompt .frame-places .frame-detail.frame-waits { color: var(--attention); }
-.frame-prompt .frame-places .frame-word { max-width: calc(var(--room) * 0.25); color: var(--quiet); }
+.frame-prompt .frame-places .frame-word, .frame-prompt .frame-places .frame-measure-word { max-width: calc(var(--room) * 0.25); color: var(--quiet); }
+/* The row that measures the columns (`Measure`): as wide as its words, as
+   tall as nothing. */
+.frame-prompt .frame-places > div.frame-measure { height: 0; visibility: hidden; }
+.frame-prompt .frame-places .frame-measure-text { padding-left: 10px; }
 .frame-prompt .frame-places .frame-keys { justify-self: end; padding-right: 8px; color: var(--quiet); }
 .frame-prompt .frame-places .frame-found-line { padding-left: 18px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
 /* A screen's heading (`Heading`): from the sheet's edge to the band gap

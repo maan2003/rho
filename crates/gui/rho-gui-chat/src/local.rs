@@ -85,7 +85,10 @@ pub(crate) fn about(mailbox: &Mailbox, marks: &Marks, about: &rho_dealer::Addres
         ),
     };
     match text {
-        Some(text) => format!("about · {}", rho_local::excerpt(text.split_whitespace())),
+        Some(text) => format!(
+            "about · {}",
+            rho_local::excerpt(rho_places::snippet::unticked(&text).split_whitespace())
+        ),
         None => gone.to_owned(),
     }
 }

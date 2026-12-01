@@ -74,6 +74,9 @@ pub enum Shape {
         /// It waits as a card: the detail is its card words, in
         /// `attention`.
         waits: bool,
+        /// The host it lives on is away: a quiet `away` follows its name,
+        /// as on the desk.
+        away: bool,
     },
     /// Words found in what a place remembers: the text names the place,
     /// and `line` is the matching line, under it.

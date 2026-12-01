@@ -388,10 +388,17 @@ pub enum PlacedThreads {
 
 fn place(thread: LocalThread) -> Placed {
     let newest = &thread.entries[0];
+    // Its row shows its title already: an entry led by it says what
+    // follows, and words that mark code read without their backticks.
+    let words = match newest.text.trim_start().split_once('\n') {
+        Some((first, rest)) if first.trim() == thread.title => rest,
+        None if newest.text.trim() == thread.title => "",
+        _ => &newest.text,
+    };
     Placed {
         thread: thread.id,
         title: thread.title,
-        status: excerpt(newest.text.split_whitespace()),
+        status: excerpt(rho_places::snippet::unticked(words).split_whitespace()),
         recency: (thread.entries.iter())
             .map(|entry| entry.written.as_millisecond())
             .max()

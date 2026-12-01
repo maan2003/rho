@@ -44,6 +44,7 @@ use rho_chat::cards::ModelCause;
 use rho_chat::draft::Unsent;
 use rho_chat::fold::HostChat;
 use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent, Then};
+use rho_chat::names::LabelNames;
 use rho_chat::stream::MailEvent;
 use rho_chat::{ThreadId, UnsentId, cards};
 use rho_dealer::{Addressed as _, Claim, Marks, Snapshot};
@@ -400,10 +401,24 @@ impl System for Chat {
         Some(Box::new(move |hit| {
             let (host, message) = match &hit.target {
                 TextTarget::Draft(address) => {
-                    ThreadKey::from_address(address)?;
+                    let thread = match ThreadKey::from_address(address)? {
+                        ThreadKey::Remote(thread) => named(&mailbox, &names, &aliases, thread)?,
+                        ThreadKey::Unsent(unsent) => match mailbox.unsent(unsent)? {
+                            unsent if unsent.carried.trim().is_empty() => unsent_title(unsent),
+                            unsent => {
+                                format!("{} · {}", unsent_title(unsent), unsent.carried.trim())
+                            }
+                        },
+                        ThreadKey::Local(thread) => {
+                            let attention = frame.attention();
+                            local::title(
+                                rho_local::thread(&attention.peek().marks, thread).as_ref(),
+                            )
+                        }
+                    };
                     return Some(FoundText {
                         address: address.clone(),
-                        title: "Draft".into(),
+                        title: format!("Draft · {thread}"),
                         line: hit.line().to_owned(),
                         point: SearchPoint::Draft(hit.row),
                     });
@@ -425,17 +440,7 @@ impl System for Chat {
             let (owner, title) = match threads.entry(thread) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    let subject = chat.name(chat.thread_of(thread.message))?;
-                    let host = cards::Host {
-                        endpoint: host,
-                        chat,
-                        name: &aliases[&host],
-                        names: &names,
-                    };
-                    let title = match context(&host, thread.message) {
-                        Some(labels) => format!("Message · {subject} · {labels}"),
-                        None => format!("Message · {subject}"),
-                    };
+                    let title = format!("Message · {}", named(&mailbox, &names, &aliases, thread)?);
                     entry.insert((thread.address(), title))
                 }
             };
@@ -740,6 +745,28 @@ fn row(host: &cards::Host<'_>, thread: MessageId) -> Option<Found> {
         }),
         recency: latest.map_or(0, |at| at.0),
         also,
+    })
+}
+
+/// A thread as a found row names it after what it is: its subject and
+/// its labels, `Flaky clock test · :tide@lab`.
+fn named(
+    mailbox: &Mailbox,
+    names: &LabelNames,
+    aliases: &HashMap<EndpointId, String>,
+    thread: ThreadId,
+) -> Option<String> {
+    let chat = mailbox.chat(thread.host)?;
+    let subject = chat.name(chat.thread_of(thread.message))?;
+    let host = cards::Host {
+        endpoint: thread.host,
+        chat,
+        name: aliases.get(&thread.host)?,
+        names,
+    };
+    Some(match context(&host, thread.message) {
+        Some(labels) => format!("{subject} · {labels}"),
+        None => subject,
     })
 }
 

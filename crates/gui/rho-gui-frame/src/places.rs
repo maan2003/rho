@@ -23,6 +23,7 @@ use dioxus_native::prelude::dioxus_vdom::{ReactiveContext, ScopeId, current_scop
 use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 use jiff::Timestamp;
+use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::Reach;
 use rho_dealer::Hand;
 use rho_places::places::{Choice, Finds, LISTED, Listing, Matched, Said, Scoring};
@@ -31,7 +32,7 @@ use rho_places::{TextHit, TextQuery, TextSearch};
 use crate::prompt::Shape;
 use crate::ranking::Resolved;
 use crate::system::{Found, FoundText, Label};
-use crate::{Address, Answer, DESK, Dealt, Frame, HostView, Prompt, ShipIt};
+use crate::{Address, Answer, DESK, Dealt, Frame, Prompt, ShipIt};
 
 /// What `Places` holds while it is open.
 struct Open {
@@ -49,6 +50,9 @@ struct Open {
     found: Option<(String, Vec<(FoundText, Vec<Range<usize>>)>)>,
     /// Stops the search under way, which a new line makes stale.
     searching: Option<Arc<AtomicBool>>,
+    frame: Frame,
+    /// The hosts away as it opened, whose threads' rows say so.
+    away: Vec<HostId>,
 }
 
 impl Frame {
@@ -81,6 +85,8 @@ impl Frame {
             named: None,
             found: None,
             searching: None,
+            frame: *self,
+            away: away_hosts(*self),
         }));
         let answers = open.clone();
         let typed = open.clone();
@@ -193,7 +199,16 @@ impl Open {
         let listing = self.listing.borrow();
         let answers: Vec<Answer> = rows
             .iter()
-            .filter_map(|row| Some(answer(listing.choice(row.index)?, row)))
+            .filter_map(|row| {
+                let choice = listing.choice(row.index)?;
+                let away = match choice {
+                    Choice::Place(place) if !self.away.is_empty() => {
+                        away_on(self.frame, &self.away, &place.found.address)
+                    }
+                    _ => false,
+                };
+                Some(answer(choice, row, away))
+            })
             .collect();
         drop(listing);
         self.answered = Some((line.to_owned(), answers.clone()));
@@ -504,8 +519,9 @@ fn describe(
         .collect()
 }
 
-/// A row of `Places` as the prompt draws it; its key is its choice.
-fn answer(choice: Choice<'_>, row: &Matched) -> Answer {
+/// A row of `Places` as the prompt draws it, `away` when its host is; its
+/// key is its choice.
+fn answer(choice: Choice<'_>, row: &Matched, away: bool) -> Answer {
     let [name, detail, beside] = choice.fields();
     let [name_marks, detail_marks, beside_marks] = row.marks.clone();
     let shape = match choice {
@@ -514,6 +530,7 @@ fn answer(choice: Choice<'_>, row: &Matched) -> Answer {
             detail_marks,
             word_marks: beside_marks,
             waits: choice.attention(),
+            away,
         },
         Choice::Words(_) => Shape::Found {
             line: detail.to_owned(),
@@ -603,29 +620,39 @@ fn listed(frame: Frame) -> Rc<RefCell<Listing>> {
             }
         }
     }
-    // A host away matters only to a place it says is at work, so it is
-    // asked of those only while a host is away.
-    let away_hosts: Vec<HostView> = frame
-        .hosts()
-        .into_iter()
-        .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
-        .collect();
-    if !away_hosts.is_empty() {
+    // A host away matters to the ranking only for a place it says is at
+    // work, which `working:` no longer finds, so it is asked of those only
+    // while a host is away; a row's `away` is asked of the rows shown.
+    let away = away_hosts(frame);
+    if !away.is_empty() {
         for place in listing.working() {
-            if let Some(host) = frame
-                .system_of(&place.found.address)
-                .and_then(|system| system.host(&place.found.address))
-                .and_then(|host| away_hosts.iter().find(|view| view.id == host))
-            {
-                said.entry(place.found.address.clone()).or_default().away =
-                    Some(format!("{} away", host.name));
+            if away_on(frame, &away, &place.found.address) {
+                said.entry(place.found.address.clone()).or_default().away = true;
             }
         }
     }
-    listing.desk = here.is_some_and(|here| here.kind() == DESK);
     listing.say(said);
     drop(listing);
     kept.listing.clone()
+}
+
+/// The hosts away now, or needing the user: their threads' rows say
+/// `away`, as the desk's do.
+fn away_hosts(frame: Frame) -> Vec<HostId> {
+    frame
+        .hosts()
+        .into_iter()
+        .filter(|host| matches!(Reach::of(&host.status), Reach::Away | Reach::NeedsYou))
+        .map(|host| host.id)
+        .collect()
+}
+
+/// Whether the place at `address` lives on a host in `away`.
+fn away_on(frame: Frame, away: &[HostId], address: &Address) -> bool {
+    frame
+        .system_of(address)
+        .and_then(|system| system.host(address))
+        .is_some_and(|host| away.contains(&host))
 }
 
 /// Hands the listing what a system found, and says whether the system has
