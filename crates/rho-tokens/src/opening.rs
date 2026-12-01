@@ -31,6 +31,34 @@ pub struct Opening {
     /// (`unknown :rhoo · enter again sends as words`), and sent anyway
     /// they are words.
     pub unknown: Vec<String>,
+    /// Known tokens that cannot act together where work starts; nothing
+    /// goes while there is one ([`Conflict::words`]).
+    pub conflict: Option<Conflict>,
+}
+
+/// Two known tokens that cannot both act: a thread works in one
+/// workspace, and a swarm in its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// A second workspace: `:rho :tide`, or `:repo …` beside `:dir …`.
+    Workspaces { first: String, second: String },
+    /// A workspace or a `:model` beside a swarm's label.
+    Swarm { swarm: String, beside: String },
+}
+
+impl Conflict {
+    /// What the echo line says: `pick one workspace: :rho or :tide`,
+    /// `:roboman brings its own workspace and model · drop :rho`.
+    pub fn words(&self) -> String {
+        match self {
+            Self::Workspaces { first, second } => {
+                format!("pick one workspace: {first} or {second}")
+            }
+            Self::Swarm { swarm, beside } => {
+                format!("{swarm} brings its own workspace and model · drop {beside}")
+            }
+        }
+    }
 }
 
 /// What `text` says beside its words, read against what the hosts in
@@ -205,71 +233,70 @@ pub fn carried_labels(labels: &[(LabelName, LabelBinding)]) -> String {
 }
 
 /// The opening `tokens` make, and the class of each that a highlight
-/// shows.
+/// shows: one reading for both, so what highlights is what acts.
 pub(crate) fn read<H: Copy + Eq>(
     tokens: &[Token],
     catalog: &Catalog<H>,
 ) -> (Opening, Vec<(Range<usize>, Class)>) {
     let mut opening = Opening::default();
-    let mut classes = Vec::new();
+    // Each token's class, by where it is in `tokens`; none for words.
+    let mut classes: Vec<Option<Class>> = vec![None; tokens.len()];
     let mut seen = Vec::new();
     let mut model = None;
-    let mut mark = |opening: &mut Opening, token: &Token, class: Class| {
-        if class == Class::Unknown {
-            opening.unknown.push(token.words());
-        }
-        classes.push((token.range.clone(), class));
-    };
-    for token in tokens {
+    for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
             TokenKind::Label { name, host } => {
                 let label = LabelName::parse(name).ok().map(|name| LabelRef {
                     name,
                     host: host.clone(),
                 });
-                match label.filter(|label| !catalog.places(label).is_empty()) {
-                    Some(label) => {
-                        if !opening.labels.contains(&label) {
-                            opening.labels.push(label);
+                classes[at] = Some(
+                    match label.filter(|label| !catalog.places(label).is_empty()) {
+                        Some(label) => {
+                            if !opening.labels.contains(&label) {
+                                opening.labels.push(label);
+                            }
+                            Class::Known
                         }
-                        mark(&mut opening, token, Class::Known);
-                    }
-                    None => mark(&mut opening, token, Class::Unknown),
-                }
+                        None => Class::Unknown,
+                    },
+                );
             }
             // Plain words where directives do not act.
             TokenKind::Directive { .. } if !catalog.directives => {}
             TokenKind::Directive { which, value } => {
-                // A second of one is no telling which the user meant.
-                if seen.contains(which) {
-                    mark(&mut opening, token, Class::Unknown);
-                    continue;
-                }
+                // A second `:model` or `:host` is no telling which the user
+                // meant; a second workspace is a conflict ([`conflicts`]).
+                let workspace = matches!(which, Directive::Repo | Directive::Dir);
+                let again = seen.contains(which);
                 seen.push(*which);
-                let Some((_, value)) = value else {
-                    mark(&mut opening, token, Class::Unknown);
-                    continue;
+                let value = match value {
+                    Some((_, value)) if workspace || !again => value,
+                    _ => {
+                        classes[at] = Some(Class::Unknown);
+                        continue;
+                    }
                 };
                 match which {
-                    Directive::Repo => opening.directives.repo = Some(value.clone()),
-                    Directive::Dir => opening.directives.dir = Some(value.clone()),
+                    Directive::Repo => {
+                        opening.directives.repo.get_or_insert_with(|| value.clone());
+                    }
+                    Directive::Dir => {
+                        opening.directives.dir.get_or_insert_with(|| value.clone());
+                    }
                     Directive::Host => opening.host = Some(value.clone()),
                     // Known once the host is: below.
                     Directive::Model => {
-                        model = Some((token, value.clone()));
+                        model = Some((at, value.clone()));
                         continue;
                     }
                 }
                 let known = *which != Directive::Host || catalog.named(value).is_some();
-                mark(
-                    &mut opening,
-                    token,
-                    if known { Class::Known } else { Class::Unknown },
-                );
+                classes[at] = Some(if known { Class::Known } else { Class::Unknown });
             }
         }
     }
-    if let Some((token, value)) = model {
+    if let Some((at, value)) = model {
         // The host the words go to offers it; while they go to none, any
         // host that offers it will do for now.
         let offered = match resolve_host(&opening, catalog) {
@@ -278,17 +305,129 @@ pub(crate) fn read<H: Copy + Eq>(
                 .and_then(|host| host.runtime(&value)),
             Err(_) => catalog.hosts.iter().find_map(|host| host.runtime(&value)),
         };
-        let class = match offered {
+        classes[at] = Some(match offered {
             Some(runtime) => {
                 opening.directives.model = Some(runtime.clone());
                 Class::Known
             }
             None => Class::Unknown,
-        };
-        mark(&mut opening, token, class);
-        classes.sort_by_key(|(range, _)| range.start);
+        });
     }
-    (opening, classes)
+    if catalog.directives {
+        opening.conflict = conflicts(tokens, catalog, &opening, &mut classes);
+    }
+    let mut shown = Vec::new();
+    for (token, class) in tokens.iter().zip(classes) {
+        let Some(class) = class else {
+            continue;
+        };
+        if class == Class::Unknown {
+            opening.unknown.push(token.words());
+        }
+        shown.push((token.range.clone(), class));
+    }
+    (opening, shown)
+}
+
+/// What a known token decides of a fresh agent's work.
+enum Decides {
+    /// A swarm's label: the swarm works where it works, on its runtime.
+    Swarm,
+    /// A workspace, by what names it: a label's name, or a directive.
+    Workspace(String),
+    /// The runtime.
+    Model,
+}
+
+/// Where the words start work, the known tokens that cannot act together
+/// turn [`Class::Conflict`], and the first such pair is the conflict: a
+/// workspace after another (`:rho :tide`, `:repo` and `:dir`), or, beside
+/// a swarm's label, any workspace or `:model`, as the swarm brings its own.
+/// A plain tag never conflicts.
+fn conflicts<H: Copy + Eq>(
+    tokens: &[Token],
+    catalog: &Catalog<H>,
+    opening: &Opening,
+    classes: &mut [Option<Class>],
+) -> Option<Conflict> {
+    let chosen = resolve_host(opening, catalog)
+        .ok()
+        .map(|resolved| resolved.host);
+    let decides = |token: &Token| -> Option<Decides> {
+        match &token.kind {
+            TokenKind::Label { name, host } => {
+                let label = LabelRef {
+                    name: LabelName::parse(name).ok()?,
+                    host: host.clone(),
+                };
+                let places = catalog.places(&label);
+                let on = chosen
+                    .filter(|chosen| places.contains(chosen))
+                    .or_else(|| places.first().copied())?;
+                match catalog.host(on)?.binding(&label.name)? {
+                    LabelBinding::Swarm(_) => Some(Decides::Swarm),
+                    LabelBinding::Repo(_) | LabelBinding::Dir(_) => {
+                        Some(Decides::Workspace(format!(":{}", label.name)))
+                    }
+                    LabelBinding::Tag => None,
+                }
+            }
+            TokenKind::Directive {
+                which: Directive::Repo | Directive::Dir,
+                ..
+            } => Some(Decides::Workspace(token.words())),
+            TokenKind::Directive {
+                which: Directive::Model,
+                ..
+            } => Some(Decides::Model),
+            TokenKind::Directive {
+                which: Directive::Host,
+                ..
+            } => None,
+        }
+    };
+    let known: Vec<(usize, Decides)> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| classes[*at] == Some(Class::Known))
+        .filter_map(|(at, token)| Some((at, decides(token)?)))
+        .collect();
+    let mut conflict = None;
+    if let Some(swarm) = known
+        .iter()
+        .find(|(_, decides)| matches!(decides, Decides::Swarm))
+    {
+        let swarm = tokens[swarm.0].words();
+        for (at, decides) in &known {
+            if matches!(decides, Decides::Swarm) {
+                continue;
+            }
+            classes[*at] = Some(Class::Conflict);
+            conflict.get_or_insert_with(|| Conflict::Swarm {
+                swarm: swarm.clone(),
+                beside: tokens[*at].words(),
+            });
+        }
+        return conflict;
+    }
+    let mut first: Option<(usize, &String)> = None;
+    for (at, decides) in &known {
+        let Decides::Workspace(workspace) = decides else {
+            continue;
+        };
+        match first {
+            None => first = Some((*at, workspace)),
+            Some((_, had)) if had == workspace => {}
+            Some((was, _)) => {
+                classes[*at] = Some(Class::Conflict);
+                conflict.get_or_insert_with(|| Conflict::Workspaces {
+                    first: tokens[was].words(),
+                    second: tokens[*at].words(),
+                });
+            }
+        }
+    }
+    conflict
 }
 
 impl<H: Copy + Eq> Host<H> {
@@ -452,6 +591,49 @@ mod tests {
         let unknown = resolved(":host mars :rho", &catalog).unwrap_err();
         assert_eq!(unknown, Unresolved::NoSuchHost("mars".into()));
         assert_eq!(unknown.words(&catalog), "no host mars");
+    }
+
+    /// The conflict is the first pair that cannot act together, said in
+    /// the words they were written with; none where no work starts.
+    #[test]
+    fn a_conflict_names_the_tokens_to_pick_between() {
+        let catalog = catalog().from(LAB);
+        let conflict = |text: &str, catalog: &Catalog<u8>| {
+            opening(text, &[], catalog)
+                .conflict
+                .map(|conflict| conflict.words())
+        };
+        assert_eq!(
+            conflict(":rho fix :lab-only and :dir /x", &catalog).as_deref(),
+            Some("pick one workspace: :rho or :lab-only")
+        );
+        assert_eq!(
+            conflict(":repo git@x:o/t.git :rho", &catalog).as_deref(),
+            Some("pick one workspace: :repo git@x:o/t.git or :rho")
+        );
+        assert_eq!(
+            conflict(":model fable-high :roboman go", &catalog).as_deref(),
+            Some(":roboman brings its own workspace and model · drop :model fable-high")
+        );
+        assert_eq!(
+            conflict(":roboman :flaky :rho", &catalog).as_deref(),
+            Some(":roboman brings its own workspace and model · drop :rho")
+        );
+        assert_eq!(conflict(":roboman :flaky go", &catalog), None);
+        assert_eq!(conflict(":rho :flaky :rhoo go", &catalog), None);
+        let mut reply = catalog;
+        reply.directives = false;
+        assert_eq!(conflict(":roboman :rho :tide", &reply), None);
+        // A conflict is no unknown token: it never goes as words.
+        assert!(
+            opening(
+                ":rho :lab-only",
+                &[],
+                &super::super::catalog::tests::catalog()
+            )
+            .unknown
+            .is_empty()
+        );
     }
 
     #[test]

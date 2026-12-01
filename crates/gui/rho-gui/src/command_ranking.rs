@@ -135,10 +135,8 @@ fn every_name_is_its_own_and_plain() {
     );
 }
 
-/// Every command of the gpui window is spelled here too. Most are not
-/// yet: run with `--ignored` for the list.
+/// Every command of the gpui window is spelled here too.
 #[test]
-#[ignore = "rho-gui does not have every command the gpui window had yet"]
 fn every_command_the_gpui_window_had_is_here() {
     let missing: Vec<_> = GPUI_COMMANDS.iter().filter(|name| !here(&[name])).collect();
     assert!(missing.is_empty(), "no command is called {missing:?}");

@@ -194,6 +194,25 @@ impl Outbox {
         Some((host, Kept::Gone(id)))
     }
 
+    /// Takes a message out that is waiting for its host, not on its way:
+    /// `discard thread` on a queued start. A post in flight may be logged
+    /// already, so it stays.
+    pub(crate) fn withdraw_queued(&mut self, id: u64) -> Option<(EndpointId, Kept)> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|(host, client_id, outgoing)| {
+                *client_id == id
+                    && outgoing.state == OutgoingState::Queued
+                    && !self.sending.get(host).is_some_and(|sending| match sending {
+                        Sending::Posting(posting) => *posting == id,
+                        Sending::Logged { client_id, .. } => *client_id == id,
+                    })
+            })?;
+        let (host, id, _) = self.waiting.remove(at);
+        Some((host, Kept::Gone(id)))
+    }
+
     /// The newest reply into `parent` on `endpoint` that its host refused,
     /// for the user to write it again.
     pub(crate) fn refused_reply(

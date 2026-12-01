@@ -9,7 +9,7 @@
 
 use bytes::{Buf, BytesMut};
 use rho_agent_types::{
-    ChatRecord, ChatSeq, ContentPart, Directives, EndpointId, LabelName, MessageId,
+    ChatRecord, ChatSeq, ContentPart, Directives, EndpointId, LabelBinding, LabelName, MessageId,
     RuntimeCatalogue, ThreadWork,
 };
 use senax_encoder::{Decode, Decoder, Encode, Encoder, Pack, Packer, Unpack, Unpacker};
@@ -51,6 +51,9 @@ rho_rpc::calls! {
         TagThread(TagThread) -> ();
         RenameLabel(RenameLabel) -> ();
         RemoveLabel(RemoveLabel) -> ();
+        /// A label the user makes: a plain tag, or one that binds a
+        /// workspace or a swarm. Refused when the name is taken.
+        CreateLabel(CreateLabel) -> ();
     }
 }
 
@@ -213,6 +216,12 @@ pub struct RemoveLabel {
     pub name: LabelName,
 }
 
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct CreateLabel {
+    pub name: LabelName,
+    pub binding: LabelBinding,
+}
+
 /// What a client says on its session.
 #[derive(Clone, Debug, PartialEq, Pack, Unpack)]
 pub enum ClientFrame {
@@ -322,6 +331,13 @@ mod tests {
         round_trips(Open::Request(
             RemoveLabel {
                 name: label("tide"),
+            }
+            .into(),
+        ));
+        round_trips(Open::Request(
+            CreateLabel {
+                name: label("docs"),
+                binding: LabelBinding::Dir("~/docs".into()),
             }
             .into(),
         ));

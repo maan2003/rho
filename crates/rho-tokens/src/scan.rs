@@ -7,7 +7,9 @@
 //! sentence punctuation after it is not part of it (`:rho,` `(:rho)` is
 //! not a token, as its `:` follows `(`), and anything else after it makes
 //! the word no token (`:rho's`). So `Note:`, `12:30`, `a:b`, `https://x`,
-//! `::` and a lone `:` never act, nor does `:Rho`.
+//! `::` and a lone `:` never act, nor does `:Rho`. Nor do the faces and
+//! emoji people type in prose: a name of one letter (`:p`, `:d`, `:3`) is
+//! no token, nor is a name a `:` closes (`:tada:`, `:rho@lab:`).
 //!
 //! Nothing acts in a line that starts with `>` (a quote), in a fenced code
 //! block (from a line of three or more backticks or tildes to the line
@@ -121,11 +123,14 @@ fn name_at(text: &str, start: usize) -> Option<(String, Option<String>, usize)> 
             (name, None, name.len())
         }
     };
-    word[len..]
-        .chars()
-        .all(trailing)
+    // `:tada:` is an emoji's name, not a token.
+    let after = &word[len..];
+    (name.len() >= MIN_NAME && !after.starts_with(':') && after.chars().all(trailing))
         .then(|| (name.to_owned(), host, start + len))
 }
+
+/// The fewest letters a token's name has: `:p` and `:d` are faces.
+pub(crate) const MIN_NAME: usize = 2;
 
 /// `word` up to its last letter that `edge` takes.
 fn trim_to(word: &str, edge: impl Fn(char) -> bool) -> &str {
@@ -297,6 +302,10 @@ mod tests {
             ":",
             ":Rho is capitalised",
             ":-) smiles",
+            ":p and :d and :3 are faces",
+            ":p@lab",
+            "party :tada: :rho:",
+            ":rho@lab: done",
             "(:rho)",
             ":rho's",
             ":rho-",

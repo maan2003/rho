@@ -107,6 +107,7 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
         mailbox.read().stuck()
     })));
     frame.publish(thread::Lefts::default());
+    frame.publish(thread::Writing::default());
     let rows = Rc::new(RefCell::new(Rows::default()));
     let pumped = rows.clone();
     spawn(async move {
@@ -153,7 +154,14 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                         registered,
                         text,
                     } => {
+                        // Writing on in it, the user goes on writing in
+                        // the thread it became.
+                        let writing = frame.in_view() == Some(unsent.address())
+                            && frame.mode() == rho_gui_frame::Mode::Insert;
                         frame.replace(&unsent.address(), thread.address());
+                        if writing && let Some(writing) = frame.published::<thread::Writing>() {
+                            writing.carry(thread);
+                        }
                         frame.echo(match registered {
                             Some(label) => format!(
                                 "started · :{}",
@@ -184,12 +192,27 @@ pub static OPEN_THREADS: Spelling = Spelling {
     argument: None,
 };
 
+pub static RENAME_THREAD: Spelling = Spelling {
+    name: "rename thread",
+    aliases: &[("rename", 9), ("name thread", 8), ("title thread", 6)],
+    argument: Some("name"),
+};
+
+pub static DISCARD_THREAD: Spelling = Spelling {
+    name: "discard thread",
+    aliases: &[("discard", 9), ("cancel start", 7), ("drop thread", 6)],
+    argument: None,
+};
+
 /// Every command the chat system spells, for a test that ranks all systems'
 /// together.
 pub static SPELLINGS: &[&Spelling] = &[
     &OPEN_THREADS,
     &start::NEW_LOCAL_THREAD,
+    &RENAME_THREAD,
+    &DISCARD_THREAD,
     &labels::LIST_LABELS,
+    &labels::CREATE_LABEL,
     &labels::RENAME_LABEL,
     &labels::REMOVE_LABEL,
     &labels::TAG_THREAD,
@@ -318,6 +341,13 @@ impl System for Chat {
         })];
         commands.extend(start::commands(self.mailbox));
         commands.extend(labels::commands(self.mailbox));
+        if let Some(key) = self
+            .frame
+            .here()
+            .and_then(|here| ThreadKey::from_address(&here))
+        {
+            commands.extend(thread_commands(self.mailbox, key));
+        }
         commands
     }
 
@@ -440,6 +470,94 @@ impl System for Chat {
     }
 }
 
+/// `rename thread` on a host's thread or a `🔒` one, and `discard thread`
+/// on one not started yet.
+fn thread_commands(mailbox: Signal<Mailbox>, key: ThreadKey) -> Vec<Command> {
+    let rename = move |frame: Frame, name: String| match key {
+        ThreadKey::Remote(thread) => {
+            let call = {
+                let held = mailbox.peek();
+                let Some(chat) = held.chat(thread.host) else {
+                    return frame.echo("rename thread: its host is not attached");
+                };
+                let root = ThreadId {
+                    host: thread.host,
+                    message: chat.thread_of(thread.message),
+                };
+                held.name_thread(root, name.trim().to_owned())
+            };
+            let Some(call) = call else {
+                return frame.echo("rename thread: its host is not attached");
+            };
+            let answer = frame.runtime().spawn(call);
+            dioxus_native::prelude::dioxus_vdom::spawn_forever(async move {
+                match answer.await {
+                    // The name the host took: its own fold of the rename
+                    // arrives after this answer, so the mailbox still holds
+                    // the old one here.
+                    Ok(Ok(())) => frame.echo(match name.trim() {
+                        "" => "renamed by its first line".to_owned(),
+                        name => format!("renamed: {name}"),
+                    }),
+                    Ok(Err(error)) => frame.echo(format!(
+                        "rename thread: {}",
+                        rho_agent_types::one_line(&error.to_string())
+                    )),
+                    Err(_) => {}
+                }
+            });
+        }
+        ThreadKey::Local(thread) => {
+            frame.say(vec![rho_local::rename(thread, &name)]);
+            frame.echo(match name.trim() {
+                "" => "renamed by its first line".to_owned(),
+                name => format!("renamed: {name}"),
+            });
+        }
+        ThreadKey::Unsent(_) => {}
+    };
+    let mut commands = Vec::new();
+    if !matches!(key, ThreadKey::Unsent(_)) {
+        commands.push(
+            Command::new(&RENAME_THREAD, move |frame, _, typed| {
+                if let Some(typed) = typed.filter(|typed| !typed.trim().is_empty()) {
+                    return rename(frame, typed);
+                }
+                let now = frame.title(&key.address()).unwrap_or_default();
+                frame.ask(
+                    rho_gui_frame::Prompt::new(
+                        "rename thread to:",
+                        |_| Vec::new(),
+                        move |frame, line, _| rename(frame, line),
+                    )
+                    .line(now),
+                );
+            })
+            .here(),
+        );
+    }
+    if let ThreadKey::Unsent(id) = key {
+        commands.push(
+            Command::new(&DISCARD_THREAD, move |frame, _, _| {
+                let on_its_way = match mailbox.peek().unsent(id).map(|unsent| unsent.state) {
+                    Some(rho_chat::draft::UnsentState::Sending(host)) => Some(host),
+                    _ => None,
+                };
+                let mut mailbox = mailbox;
+                if !mailbox.write().discard_unsent(id) {
+                    let host =
+                        on_its_way.map_or_else(String::new, |host| mailbox.peek().host_name(host));
+                    return frame.echo(format!("discard thread: on its way to {host} already"));
+                }
+                frame.close_place(&id.address());
+                frame.echo("discarded");
+            })
+            .here(),
+        );
+    }
+    commands
+}
+
 /// Every thread and label `Places` lists: a host's thread with its status
 /// words and its labels, an unsent thread as it is being written, a `🔒`
 /// thread with its newest words, and a label with what it binds.
@@ -480,7 +598,14 @@ fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Row
             title: unsent_title(unsent),
             description: unsent.carried.trim().to_owned(),
             thread: Some(FoundThread {
-                status: Some("unsent".to_owned()),
+                // Sent, it waits for its host to have it.
+                status: Some(
+                    match unsent.state {
+                        rho_chat::draft::UnsentState::Writing => "unsent",
+                        rho_chat::draft::UnsentState::Sending(_) => "queued",
+                    }
+                    .to_owned(),
+                ),
                 work: None,
                 zone: Zone::Remote,
                 unsent: true,
@@ -794,9 +919,12 @@ async fn pump(
     }
 }
 
-/// Waits for a post's answer and hands it back, then sends the next.
+/// Waits for a post's answer and hands it back, then sends the next. The
+/// wait is the window's, not the screen's that sent it: a screen that
+/// goes, as an unsent thread's does once its host has it, must not take
+/// the answer with it, or the host's outbox waits on it for good.
 pub(crate) fn deliver(mut mailbox: Signal<Mailbox>, delivery: Delivery) {
-    spawn(async move {
+    dioxus_native::prelude::dioxus_vdom::spawn_forever(async move {
         let Delivery { endpoint, answer } = delivery;
         let answer = answer.await;
         let next = mailbox.write().delivered(endpoint, answer);
@@ -1332,5 +1460,171 @@ mod tests {
             start::plan(Sending::Reply, text, &[], &catalog, false),
             Plan::Reply { labels: Vec::new() }
         );
+    }
+
+    /// `ctrl-alt-m` then `enter` starts nothing with only the labels it
+    /// carried: no paid agent on a bare `:rho`. Words beside them start.
+    #[test]
+    fn a_new_thread_holding_only_its_carried_labels_starts_nothing() {
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
+            posted(2, None, From::User, "clock drift"),
+            tagged(3, 2, &["rho"]),
+        ]);
+        let from = ThreadKey::Remote(ThreadId {
+            host: HOST,
+            message: id(2),
+        });
+        let unsent = mailbox.new_unsent(start::opened_from(&mailbox, Some(from)));
+        let key = ThreadKey::Unsent(unsent);
+        let draft = thread::draft_of(&mailbox, key);
+        assert_eq!(draft.text, ":rho ");
+        assert_eq!(
+            start::plan_of(&mailbox, key, &draft, false),
+            Some(Plan::Refuse("nothing written beside :rho".into()))
+        );
+        let written = Draft {
+            text: ":rho fix it".into(),
+            pasted: Vec::new(),
+        };
+        mailbox.set_unsent_draft(unsent, written.clone());
+        assert_eq!(
+            start::plan_of(&mailbox, key, &written, false),
+            Some(Plan::Start {
+                host: HOST,
+                labels: vec![label("rho")],
+                directives: Default::default(),
+            })
+        );
+        // Sent, its Draft is the thread's next words, which wait for it.
+        mailbox.start_thread(
+            unsent,
+            HOST,
+            Vec::new(),
+            Default::default(),
+            "fix it".into(),
+        );
+        let after = Draft {
+            text: "and log".into(),
+            pasted: Vec::new(),
+        };
+        mailbox.set_unsent_draft(unsent, after.clone());
+        assert_eq!(thread::draft_of(&mailbox, key), after);
+        assert!(matches!(
+            start::plan_of(&mailbox, key, &after, true),
+            Some(Plan::Refuse(_))
+        ));
+    }
+
+    /// `ctrl-alt-m` from an unsent fork carries what the fork's thread
+    /// would, its workspace, and never the swarm the fork carried.
+    #[test]
+    fn a_new_thread_from_an_unsent_fork_carries_no_swarm() {
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+            labelled(2, "roboman", LabelBinding::Swarm(agent)),
+            posted(3, None, From::User, "clock drift"),
+            tagged(4, 3, &["roboman", "tide"]),
+            posted(5, Some(3), From::User, "deep in it"),
+        ]);
+        let thread = ThreadId {
+            host: HOST,
+            message: id(3),
+        };
+        let fork = mailbox.new_unsent(Unsent::new(
+            ":roboman :tide ".into(),
+            Some(thread),
+            Some(ThreadId {
+                host: HOST,
+                message: id(5),
+            }),
+        ));
+        let unsent = start::opened_from(&mailbox, Some(ThreadKey::Unsent(fork)));
+        assert_eq!(unsent.carried, ":tide ");
+        assert_eq!((unsent.origin, unsent.under), (Some(thread), None));
+    }
+
+    /// A start refuses at once what can never go, and holds only on what
+    /// sent again goes as words: `:host moon` names no host however often
+    /// `enter` is pressed, and two workspaces or a workspace beside a
+    /// swarm are never words.
+    #[test]
+    fn a_start_refuses_what_never_goes_without_holding_first() {
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+        let (_dir, mut mailbox) = mailbox(vec![
+            labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
+            labelled(2, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+            labelled(3, "roboman", LabelBinding::Swarm(agent)),
+            labelled(4, "urgent", LabelBinding::Tag),
+        ]);
+        let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let key = ThreadKey::Unsent(unsent);
+        let catalog = start::catalog(&mailbox, key).unwrap();
+        let plan = |text: &str, held: bool| start::plan(Sending::Start, text, &[], &catalog, held);
+        for held in [false, true] {
+            assert_eq!(
+                plan(":host moon go", held),
+                Plan::Refuse("no host moon".into())
+            );
+            assert_eq!(
+                plan(":rho :tide go", held),
+                Plan::Refuse("pick one workspace: :rho or :tide".into())
+            );
+            assert_eq!(
+                plan(":roboman :model sol-high go", held),
+                Plan::Refuse(
+                    ":roboman brings its own workspace and model · drop :model sol-high".into()
+                )
+            );
+        }
+        assert_eq!(
+            plan(":roboman :urgent go", false),
+            Plan::Start {
+                host: HOST,
+                labels: vec![label("roboman"), label("urgent")],
+                directives: Default::default(),
+            }
+        );
+    }
+
+    /// Places says an unsent thread is `unsent` while it is written and
+    /// `queued` once sent, until its host has it.
+    #[test]
+    fn a_sent_unsent_thread_is_queued_among_the_places() {
+        let (_dir, mut mailbox) = mailbox(Vec::new());
+        let writing = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        mailbox.set_unsent_draft(
+            writing,
+            Draft {
+                text: "half".into(),
+                pasted: Vec::new(),
+            },
+        );
+        let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        mailbox.set_unsent_draft(
+            sent,
+            Draft {
+                text: "go".into(),
+                pasted: Vec::new(),
+            },
+        );
+        mailbox.start_thread(sent, HOST, Vec::new(), Default::default(), "go".into());
+        let Finds::Moved { listed, .. } = find(
+            &mailbox,
+            &Marks::default(),
+            &local::Locals::default(),
+            &mut Rows::default(),
+        ) else {
+            panic!("the rows are made at once");
+        };
+        let status = |id: UnsentId| {
+            listed
+                .iter()
+                .find(|found| found.address == id.address())
+                .and_then(|found| found.thread.as_ref()?.status.clone())
+        };
+        assert_eq!(status(writing).as_deref(), Some("unsent"));
+        assert_eq!(status(sent).as_deref(), Some("queued"));
     }
 }

@@ -25,7 +25,7 @@ use std::ops::Range;
 
 pub use catalog::{Catalog, Class, Completion, Host, classify, completion};
 pub use opening::{
-    LabelRef, Opening, Resolved, Unresolved, Why, carried_labels, opening, resolve_host,
+    Conflict, LabelRef, Opening, Resolved, Unresolved, Why, carried_labels, opening, resolve_host,
 };
 pub use scan::scan;
 

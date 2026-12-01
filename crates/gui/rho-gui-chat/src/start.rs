@@ -10,12 +10,12 @@
 use std::ops::Range;
 
 use rho_agent_types::{Directives, EndpointId, LabelName, MessageId};
-use rho_chat::draft::{Draft, Unsent};
+use rho_chat::draft::{Draft, Unsent, UnsentState};
 use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Frame, NEW_THREAD, Spelling};
-use rho_tokens::{Catalog, Host, Opening};
+use rho_tokens::{Catalog, Host};
 
 use crate::key::ThreadKey;
 
@@ -152,9 +152,40 @@ pub(crate) enum Plan {
     },
 }
 
-/// What sending `text` does, read against `catalog`. A fresh thread or a
-/// tangent holds once on tokens nothing knows (`held` says it did); a
-/// reply never holds, its unknown tokens being words.
+/// What sending `key`'s Draft, `draft`, does (`held`: the user was told
+/// of its unknown tokens on this very text). An unsent thread holding
+/// only what it was opened with starts nothing, nor does one already on
+/// its way, whose Draft waits to be its thread's.
+pub(crate) fn plan_of(
+    mailbox: &Mailbox,
+    key: ThreadKey,
+    draft: &Draft,
+    held: bool,
+) -> Option<Plan> {
+    let sending = Sending::of(mailbox, key)?;
+    let catalog = catalog(mailbox, key)?;
+    if let ThreadKey::Unsent(id) = key {
+        let unsent = mailbox.unsent(id)?;
+        if unsent.state != UnsentState::Writing {
+            return Some(Plan::Refuse(
+                "not started yet · this waits as the thread's draft".to_owned(),
+            ));
+        }
+        if unsent.is_empty() {
+            return Some(Plan::Refuse(format!(
+                "nothing written beside {}",
+                unsent.carried.trim()
+            )));
+        }
+    }
+    Some(plan(sending, &draft.text, &draft.pasted, &catalog, held))
+}
+
+/// What sending `text` does, read against `catalog`. Tokens that cannot
+/// act together refuse it, as does a start whose words name no one host;
+/// then a fresh thread or a tangent holds once on tokens nothing knows
+/// (`held` says it did); a reply never holds, its unknown tokens being
+/// words.
 pub(crate) fn plan(
     sending: Sending,
     text: &str,
@@ -163,6 +194,16 @@ pub(crate) fn plan(
     held: bool,
 ) -> Plan {
     let opening = rho_tokens::opening(text, pasted, catalog);
+    if let Some(conflict) = &opening.conflict {
+        return Plan::Refuse(conflict.words());
+    }
+    let host = match sending {
+        Sending::Start => match rho_tokens::resolve_host(&opening, catalog) {
+            Ok(resolved) => Some(resolved.host),
+            Err(unresolved) => return Plan::Refuse(unresolved.words(catalog)),
+        },
+        _ => None,
+    };
     let fresh = matches!(sending, Sending::Start | Sending::Tangent);
     if fresh && !held && !opening.unknown.is_empty() {
         return Plan::Unknown(format!(
@@ -170,31 +211,22 @@ pub(crate) fn plan(
             opening.unknown.join(" ")
         ));
     }
-    let labels = |opening: &Opening| -> Vec<LabelName> {
-        opening
-            .labels
-            .iter()
-            .map(|label| label.name.clone())
-            .collect()
-    };
+    let labels = opening
+        .labels
+        .iter()
+        .map(|label| label.name.clone())
+        .collect();
     match sending {
-        Sending::Start => match rho_tokens::resolve_host(&opening, catalog) {
-            Ok(resolved) => Plan::Start {
-                host: resolved.host,
-                labels: labels(&opening),
-                directives: opening.directives,
-            },
-            Err(unresolved) => Plan::Refuse(unresolved.words(catalog)),
+        Sending::Start => Plan::Start {
+            host: host.expect("a start's host is resolved above"),
+            labels,
+            directives: opening.directives,
         },
-        Sending::Tangent => Plan::Tangent {
-            labels: labels(&opening),
-        },
-        Sending::Reply => Plan::Reply {
-            labels: labels(&opening),
-        },
+        Sending::Tangent => Plan::Tangent { labels },
+        Sending::Reply => Plan::Reply { labels },
         Sending::Retry(failed) => Plan::Retry {
             failed,
-            labels: labels(&opening),
+            labels,
             directives: opening.directives,
         },
     }
@@ -228,10 +260,15 @@ pub(crate) fn opened_from(mailbox: &Mailbox, here: Option<ThreadKey>) -> Unsent 
             });
             Unsent::new(carried, Some(thread), None)
         }
-        Some(ThreadKey::Unsent(id)) => match mailbox.unsent(id) {
-            Some(unsent) => Unsent::new(unsent.carried.clone(), unsent.origin, None),
-            None => Unsent::new(String::new(), None, None),
-        },
+        // From an unsent thread, what its own thread carries: a fork's
+        // swarms stay with the fork.
+        Some(ThreadKey::Unsent(id)) => opened_from(
+            mailbox,
+            mailbox
+                .unsent(id)
+                .and_then(|unsent| unsent.origin)
+                .map(ThreadKey::Remote),
+        ),
         Some(ThreadKey::Local(_)) | None => Unsent::new(String::new(), None, None),
     }
 }

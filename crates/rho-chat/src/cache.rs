@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use redb::{TableDefinition, TableHandle as _};
 use rho_agent_types::{
     Address, AgentId, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId, LabelBinding,
-    LabelName, Message, MessageId, Revision, UnixMs, Voice, content_text,
+    LabelName, Message, MessageId, Revision, RuntimeCatalogue, UnixMs, Voice, content_text,
 };
 use rho_db::{RhoDb, Sen, SenValue};
 use rho_dealer::Addressed as _;
@@ -58,9 +58,13 @@ const OUTBOX: TableDefinition<(Host, u64), Sen<Outgoing>> = TableDefinition::new
 const DRAFTS: TableDefinition<&str, Sen<DraftRow>> = TableDefinition::new("chat4_draft");
 /// The threads this device is writing that no host has yet, by their id.
 const UNSENT: TableDefinition<u64, Sen<UnsentRow>> = TableDefinition::new("chat4_unsent");
+/// The runtimes each host said it offers in its last hello, so `:model`
+/// knows them while the host is away.
+const RUNTIMES: TableDefinition<Host, Sen<RuntimeCatalogue>> =
+    TableDefinition::new("chat4_runtimes");
 
 /// A [`Draft`] on disk.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 struct DraftRow {
     text: String,
     pasted: Vec<(usize, usize)>,
@@ -100,6 +104,9 @@ struct UnsentRow {
     under: Option<(EndpointId, MessageId)>,
     /// The host it was sent to, while it waits for a thread.
     sending: Option<EndpointId>,
+    /// What is written after it was sent.
+    #[senax(default)]
+    reply: DraftRow,
 }
 
 impl UnsentRow {
@@ -115,6 +122,7 @@ impl UnsentRow {
                 UnsentState::Writing => None,
                 UnsentState::Sending(host) => Some(host),
             },
+            reply: DraftRow::of(&unsent.reply),
         }
     }
 
@@ -129,6 +137,7 @@ impl UnsentRow {
             state: self
                 .sending
                 .map_or(UnsentState::Writing, UnsentState::Sending),
+            reply: self.reply.draft(),
         }
     }
 }
@@ -366,6 +375,7 @@ mod legacy {
             origin,
             under: None,
             state,
+            reply: Draft::default(),
         }
     }
 
@@ -538,6 +548,8 @@ pub struct Loaded {
     pub drafts: Vec<(ThreadId, Draft)>,
     pub local_drafts: Vec<(LocalThreadId, Draft)>,
     pub unsent: Vec<(UnsentId, Unsent)>,
+    /// What each host offered in its last hello.
+    pub runtimes: Vec<(EndpointId, RuntimeCatalogue)>,
 }
 
 enum Write {
@@ -562,6 +574,8 @@ enum Write {
     Draft(String, Draft),
     /// An unsent thread as it stands; `None` once it is gone.
     Unsent(UnsentId, Option<Unsent>),
+    /// The runtimes a host said it offers.
+    Runtimes(Host, RuntimeCatalogue),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -662,6 +676,7 @@ impl Cache {
             write.open_table(OUTBOX);
             write.open_table(DRAFTS);
             write.open_table(UNSENT);
+            open_or_rebuild(&mut write, RUNTIMES);
             converted.write(&mut write);
             write.commit();
         });
@@ -712,6 +727,11 @@ impl Cache {
                 .open_table(UNSENT)
                 .iter()
                 .map(|(id, row)| (UnsentId(id.value()), row.value().into_owned().unsent()))
+                .collect(),
+            runtimes: read
+                .open_table(RUNTIMES)
+                .iter()
+                .map(|(host, runtimes)| (EndpointId(host.value()), runtimes.value().into_owned()))
                 .collect(),
         }
     }
@@ -771,6 +791,11 @@ impl Cache {
     /// An unsent thread as it stands; `None` once it is sent or gone.
     pub fn write_unsent(&self, id: UnsentId, unsent: Option<Unsent>) {
         self.send(Write::Unsent(id, unsent));
+    }
+
+    /// The runtimes `host` said it offers.
+    pub fn write_runtimes(&self, host: EndpointId, runtimes: RuntimeCatalogue) {
+        self.send(Write::Runtimes(host.0, runtimes));
     }
 
     /// Waits until everything sent so far is committed.
@@ -969,6 +994,11 @@ fn apply(
         }
         Write::Unsent(id, None) => {
             transaction.open_table(UNSENT).remove(id.0);
+        }
+        Write::Runtimes(host, runtimes) => {
+            transaction
+                .open_table(RUNTIMES)
+                .insert(host, SenValue::Owned(runtimes));
         }
         Write::Flush(done) => flushed.push(done),
     }

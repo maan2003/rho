@@ -48,6 +48,7 @@ pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
     &tools::OPEN_TERMINAL,
     &tools::NEW_TERMINAL,
     &tools::OPEN_DESKTOP,
+    &rho_gui_frame::SWITCH_CLAUDE_ACCOUNT,
 ];
 
 /// The address kinds this system opens: a workset's log (an agent's

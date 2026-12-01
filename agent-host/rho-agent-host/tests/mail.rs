@@ -14,8 +14,8 @@ use rho_agents_client::protocol::worksets::{
     AgentLog, CreateWorkset, Eval, EvalResult, LogEvent, RestartWorkset, RewindAgent, StopAgent,
 };
 use rho_chat::protocol::{
-    ClientFrame, Open, Post, RemoveLabel, RenameLabel, RetryStart, ServerFrame, StartThread,
-    Started, TagThread,
+    ClientFrame, CreateLabel, Open, Post, RemoveLabel, RenameLabel, RetryStart, ServerFrame,
+    StartThread, Started, TagThread,
 };
 use rho_chat::{HostChat, cards};
 use rho_rpc::protocol::client::{call, connect};
@@ -339,6 +339,26 @@ async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String>
         },
     )
     .await?;
+    call(
+        paths,
+        CreateLabel {
+            name: names(&["docs"]).remove(0),
+            binding: LabelBinding::Dir("~/docs".into()),
+        },
+    )
+    .await?;
+    assert!(
+        call(
+            paths,
+            CreateLabel {
+                name: names(&["flaky"]).remove(0),
+                binding: LabelBinding::Tag,
+            },
+        )
+        .await
+        .is_err(),
+        "a name another label has is refused"
+    );
 
     // A new device folds the same labels from the log.
     let chat = folded(paths).await?;
@@ -354,6 +374,10 @@ async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String>
     );
     assert_eq!(chat.binding(&names(&["tide"])[0]), None);
     assert_eq!(chat.binding(&names(&["other-org/tide"])[0]), None);
+    assert_eq!(
+        chat.binding(&names(&["docs"])[0]),
+        Some(&LabelBinding::Dir("~/docs".into()))
+    );
 
     let (worksets, agents) = directory(paths).await?;
     let entry = |id| agents.iter().find(|agent| agent.agent == id).unwrap();

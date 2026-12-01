@@ -8,8 +8,8 @@ use rho_agent::host::images;
 use rho_agent::store::{Appended, MailRead as _};
 use rho_agent_types::ChatSeq;
 use rho_chat::protocol::{
-    ClientFrame, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel, Request, RetryStart,
-    ServerFrame, StartThread, TagThread,
+    ClientFrame, CreateLabel, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel, Request,
+    RetryStart, ServerFrame, StartThread, TagThread,
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, write_frame};
@@ -257,6 +257,12 @@ where
         Request::RemoveLabel(call) => {
             respond(writer, call, |RemoveLabel { name }| async move {
                 services.pool.remove_label(name).await
+            })
+            .await
+        }
+        Request::CreateLabel(call) => {
+            respond(writer, call, |CreateLabel { name, binding }| async move {
+                services.pool.create_label(name, binding).await
             })
             .await
         }

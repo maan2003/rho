@@ -6,7 +6,7 @@ use std::ops::Range;
 use rho_agent_types::{LabelBinding, LabelName, RuntimeLabel};
 
 use crate::opening::{LabelRef, read, resolve_host};
-use crate::scan::{host_letter, label_letter, overlaps, starts_word, unplain};
+use crate::scan::{MIN_NAME, host_letter, label_letter, overlaps, starts_word, unplain};
 use crate::{Directive, Token, TokenKind, scan};
 
 /// What the words being written can name, and where they are written.
@@ -80,6 +80,9 @@ pub enum Class {
     Known,
     /// Nothing knows it, or it is not done: `design.attention`.
     Unknown,
+    /// Known, but it cannot act beside another token
+    /// ([`crate::Conflict`]): `design.attention`, and nothing goes.
+    Conflict,
 }
 
 /// The class of each token in `tokens`, by its range: a label is known
@@ -87,8 +90,10 @@ pub enum Class {
 /// `:dir` with a value are known, as the host decides what they are;
 /// `:host x` when `x` is a host's alias; `:model x` when the host the
 /// words go to ([`resolve_host`]) offers `x`, or, while they go to no host,
-/// when any host does. A directive with no value yet, or one written a
-/// second time, is unknown. Where directives do not act
+/// when any host does. A directive with no value yet, or a `:model` or
+/// `:host` written a second time, is unknown. Where work starts, a
+/// workspace after another, or a workspace or `:model` beside a swarm's
+/// label, is a conflict ([`crate::Conflict`]). Where directives do not act
 /// ([`Catalog::directives`]) they have no class: they are words.
 pub fn classify<H: Copy + Eq>(
     tokens: &[Token],
@@ -168,23 +173,28 @@ fn name_completion<H: Copy + Eq>(
     let written = &text[start..caret];
     // Uppercase is a host's alone, after `@`.
     let (name, _) = written.split_once('@').unwrap_or((written, ""));
-    if !name.chars().all(label_letter) {
+    // Under two letters it may be a face, `:p`, and `enter` must send it.
+    if name.len() < MIN_NAME || !name.chars().all(label_letter) {
         return None;
     }
     let mut candidates: Vec<(bool, String)> = Vec::new();
+    // A label several hosts have is offered as written too, which goes
+    // where the rest of the words go, as it does sent mid-sentence.
+    let mut offer = |shown: String| {
+        if shown.starts_with(written) && !candidates.iter().any(|(_, had)| *had == shown) {
+            candidates.push((false, shown));
+        }
+    };
     for host in &catalog.hosts {
         for (label, _) in &host.labels {
+            offer(label.to_string());
             let others = catalog
                 .hosts
                 .iter()
                 .filter(|other| other.binding(label).is_some())
                 .count();
-            let shown = match others {
-                1 => label.to_string(),
-                _ => format!("{label}@{}", host.alias),
-            };
-            if shown.starts_with(written) && !candidates.iter().any(|(_, had)| *had == shown) {
-                candidates.push((false, shown));
+            if others > 1 {
+                offer(format!("{label}@{}", host.alias));
             }
         }
     }
@@ -347,7 +357,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    use Class::{Known, Unknown};
+    use Class::{Conflict, Known, Unknown};
 
     fn class(words: &str, class: Class) -> (String, Class) {
         (words.to_owned(), class)
@@ -357,14 +367,18 @@ pub(crate) mod tests {
     fn a_label_a_host_has_is_known_and_a_typo_is_not() {
         let catalog = catalog();
         assert_eq!(
-            classes(":rho :rhoo :tide@moon :tide@lab :rho@mars", &catalog),
+            classes(":rho :rhoo :tide@lab :rho@mars :flaky", &catalog),
             [
                 class(":rho", Known),
                 class(":rhoo", Unknown),
-                class(":tide@moon", Known),
                 class(":tide@lab", Unknown),
                 class(":rho@mars", Unknown),
+                class(":flaky", Known),
             ]
+        );
+        assert_eq!(
+            classes(":tide@moon", &catalog),
+            [class(":tide@moon", Known)]
         );
     }
 
@@ -408,16 +422,17 @@ pub(crate) mod tests {
             [class(":host mars", Unknown)]
         );
         assert_eq!(
-            classes(":repo git@x:y/z.git :dir /tmp/a", &catalog),
-            [
-                class(":repo git@x:y/z.git", Known),
-                class(":dir /tmp/a", Known)
-            ]
+            classes(":repo git@x:y/z.git", &catalog),
+            [class(":repo git@x:y/z.git", Known)]
+        );
+        assert_eq!(
+            classes(":dir /tmp/a", &catalog),
+            [class(":dir /tmp/a", Known)]
         );
         assert_eq!(classes(":repo", &catalog), [class(":repo", Unknown)]);
         assert_eq!(
-            classes(":dir /a :dir /b", &catalog),
-            [class(":dir /a", Known), class(":dir /b", Unknown)]
+            classes(":host lab :host box", &catalog),
+            [class(":host lab", Known), class(":host box", Unknown)]
         );
     }
 
@@ -428,22 +443,27 @@ pub(crate) mod tests {
     #[test]
     fn a_name_completes_labels_first_then_directives() {
         let catalog = catalog();
-        // `rho` is on two hosts: once for each.
+        // `rho` is on two hosts: as written, which goes where the rest of
+        // the words go, and once for each.
         assert_eq!(
-            offered("fix :r", &catalog).unwrap(),
-            ["rho@box", "rho@lab", "roboman", "repo"]
+            offered("fix :rh", &catalog).unwrap(),
+            ["rho", "rho@box", "rho@lab"]
         );
-        assert_eq!(offered(":rho", &catalog).unwrap(), ["rho@box", "rho@lab"]);
+        assert_eq!(offered("fix :ro", &catalog).unwrap(), ["roboman"]);
+        assert_eq!(offered(":re", &catalog).unwrap(), ["repo"]);
+        assert_eq!(
+            offered(":rho", &catalog).unwrap(),
+            ["rho", "rho@box", "rho@lab"]
+        );
+        // Written in full, it adds nothing: `enter` sends it as a
+        // mid-sentence `:rho` goes, not as `:rho@box`.
+        let rho = completion(":rho", 4, &[], &catalog).unwrap();
+        assert_eq!(rho.ghost(":rho"), None);
         assert_eq!(offered(":rho@l", &catalog).unwrap(), ["rho@lab"]);
-        assert_eq!(offered(":t", &catalog).unwrap(), ["tide"]);
+        assert_eq!(offered(":ti", &catalog).unwrap(), ["tide"]);
         // Shorter first; directives after.
-        assert_eq!(
-            offered(":", &catalog).unwrap(),
-            [
-                "tide", "flaky", "rho@box", "rho@lab", "roboman", "lab-only", "dir", "host",
-                "repo", "model"
-            ]
-        );
+        assert_eq!(offered("x :la", &catalog).unwrap(), ["lab-only"]);
+        assert_eq!(offered(":mo", &catalog).unwrap(), ["model"]);
         // Written in full: first, and then nothing is left to add.
         let mut catalog = catalog;
         catalog.hosts[0]
@@ -459,9 +479,91 @@ pub(crate) mod tests {
         );
         // No directive where directives are words.
         catalog.directives = false;
+        assert_eq!(offered(":r", &catalog), None, "one letter may be a face");
+        assert_eq!(offered(":ro", &catalog).unwrap(), ["roboman"]);
+        assert_eq!(offered(":re", &catalog), None);
+    }
+
+    /// `:p` and `:d` are faces and `:tada:` an emoji: none acts, and none
+    /// completes, so `enter` after one sends it as words.
+    #[test]
+    fn faces_and_emoji_are_words() {
+        let mut catalog = catalog();
+        catalog.hosts[0]
+            .labels
+            .push((name("prod"), LabelBinding::Tag));
+        catalog.hosts[0]
+            .labels
+            .push((name("tada"), LabelBinding::Tag));
+        for text in ["nice :p", "ok :d", "", ":"] {
+            assert_eq!(offered(text, &catalog), None, "{text:?}");
+        }
+        assert_eq!(offered(":pr", &catalog).unwrap(), ["prod"]);
+        assert!(classes("done :tada: :p :d", &catalog).is_empty());
+        assert_eq!(classes("done :tada", &catalog), [class(":tada", Known)]);
+    }
+
+    /// One workspace a thread: a second one, whatever names it, does not
+    /// act, and says so on its own token, while the first and a plain tag
+    /// still do. The same workspace named twice is one.
+    #[test]
+    fn a_second_workspace_conflicts() {
+        let catalog = catalog().from(LAB);
         assert_eq!(
-            offered(":r", &catalog).unwrap(),
-            ["rho@box", "rho@lab", "roboman"]
+            classes(":rho :flaky :lab-only fix", &catalog),
+            [
+                class(":rho", Known),
+                class(":flaky", Known),
+                class(":lab-only", Conflict)
+            ]
+        );
+        assert_eq!(
+            classes(":repo git@x:y/z.git :dir /tmp/a", &catalog),
+            [
+                class(":repo git@x:y/z.git", Known),
+                class(":dir /tmp/a", Conflict)
+            ]
+        );
+        assert_eq!(
+            classes(":dir /a :rho :dir /a", &catalog),
+            [
+                class(":dir /a", Known),
+                class(":rho", Conflict),
+                class(":dir /a", Known)
+            ]
+        );
+        assert_eq!(
+            classes(":rho :rho@lab", &catalog),
+            [class(":rho", Known), class(":rho@lab", Known)]
+        );
+        // A reply that starts no work tags with both.
+        let mut reply = catalog.clone();
+        reply.directives = false;
+        assert_eq!(
+            classes(":rho :lab-only", &reply),
+            [class(":rho", Known), class(":lab-only", Known)]
+        );
+    }
+
+    /// Beside a swarm's label, what the swarm decides itself does not act
+    /// wherever it is written: a workspace, a directive's or a label's,
+    /// and `:model`. A plain tag and `:host` do.
+    #[test]
+    fn a_swarm_brings_its_own_workspace_and_model() {
+        let catalog = catalog();
+        assert_eq!(
+            classes(
+                ":rho :roboman :flaky :host lab :model fable-high :dir /x",
+                &catalog
+            ),
+            [
+                class(":rho", Conflict),
+                class(":roboman", Known),
+                class(":flaky", Known),
+                class(":host lab", Known),
+                class(":model fable-high", Conflict),
+                class(":dir /x", Conflict),
+            ]
         );
     }
 

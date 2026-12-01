@@ -19,6 +19,7 @@ use rho_chat::protocol::{RetryStart, StartThread, Started};
 use super::AgentPool;
 use crate::store::{
     LabelRead as _, LabelWrite as _, MailRead as _, MailWrite as _, NewMessage, StoreRead as _,
+    StoreWrite as _,
 };
 
 /// Where a fresh agent works.
@@ -431,6 +432,28 @@ impl AgentPool {
         let _gate = self.starts.lock().await;
         let mut write = self.db.write().await;
         write.rename_label(UnixMs::now(), &from, &to)?;
+        write.commit();
+        Ok(())
+    }
+
+    /// A label the user makes: a plain tag, or one that binds a workspace
+    /// or a standing agent as a swarm. A name taken is refused, as is a
+    /// swarm whose agent the host does not have.
+    pub async fn create_label(&self, name: LabelName, binding: LabelBinding) -> anyhow::Result<()> {
+        let _gate = self.starts.lock().await;
+        let mut write = self.db.write().await;
+        anyhow::ensure!(
+            write.held_label(&name).is_none(),
+            "the label :{name} exists"
+        );
+        if let LabelBinding::Swarm(agent) = &binding {
+            anyhow::ensure!(
+                write.agent_head(*agent).is_some(),
+                "no agent {}",
+                agent.encoded()
+            );
+        }
+        write.set_label(UnixMs::now(), &name, Some(binding));
         write.commit();
         Ok(())
     }

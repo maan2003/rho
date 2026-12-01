@@ -24,6 +24,28 @@ impl Draft {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
+
+    /// This draft, and `then` on a line after it, its pasted ranges where
+    /// they are now; either alone when the other is empty.
+    pub fn then(mut self, then: Draft) -> Draft {
+        if then.text.trim().is_empty() {
+            return self;
+        }
+        if self.text.trim().is_empty() {
+            return then;
+        }
+        if !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        let shift = self.text.len();
+        self.text.push_str(&then.text);
+        self.pasted.extend(
+            then.pasted
+                .into_iter()
+                .map(|range| range.start + shift..range.end + shift),
+        );
+        self
+    }
 }
 
 /// A thread this device is writing that no host has yet: a fresh thread,
@@ -43,6 +65,10 @@ pub struct Unsent {
     /// The message a forked tangent hangs under; none for a fresh thread.
     pub under: Option<ThreadId>,
     pub state: UnsentState,
+    /// What the user writes once it is sent, before its host has it: the
+    /// thread's draft, which becomes the host thread's draft then, or
+    /// follows the words back should the host refuse them.
+    pub reply: Draft,
 }
 
 /// Where an unsent thread is: being written, or sent and waiting for its
@@ -69,6 +95,16 @@ impl Unsent {
             origin,
             under,
             state: UnsentState::Writing,
+            reply: Draft::default(),
+        }
+    }
+
+    /// What its Draft holds: its words while they are written, then what
+    /// is written after them while they are on their way.
+    pub fn writing(&self) -> &Draft {
+        match self.state {
+            UnsentState::Writing => &self.draft,
+            UnsentState::Sending(_) => &self.reply,
         }
     }
 
@@ -87,6 +123,28 @@ mod tests {
     /// An unsent thread holding only what it was opened with, give or
     /// take spaces around it, is empty; a word more, or the carried label
     /// changed, is not.
+    /// The words a refused start brings back come first, what was
+    /// written after them on the next line, every pasted range still on
+    /// what was pasted.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_draft_then_another_keeps_both_and_their_pastes() {
+        let sent = Draft {
+            text: ":rho fix it".into(),
+            pasted: vec![5..8],
+        };
+        let after = Draft {
+            text: "and log it".into(),
+            pasted: vec![4..7],
+        };
+        let both = sent.clone().then(after.clone());
+        assert_eq!(both.text, ":rho fix it\nand log it");
+        assert_eq!(&both.text[both.pasted[0].clone()], "fix");
+        assert_eq!(&both.text[both.pasted[1].clone()], "log");
+        assert_eq!(sent.clone().then(Draft::default()), sent);
+        assert_eq!(Draft::default().then(after.clone()), after);
+    }
+
     #[test]
     fn an_unsent_thread_holding_only_its_carried_labels_is_empty() {
         let mut unsent = Unsent::new(":rho ".into(), None, None);

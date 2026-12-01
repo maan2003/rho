@@ -107,6 +107,28 @@ impl Default for Lefts {
     }
 }
 
+/// The host threads an unsent thread became while the user was writing in
+/// it: each opens writing, its draft what was written after the send, so
+/// the keys typed on go on into it (`chat.flow Start a thread`).
+#[derive(Clone, Copy)]
+pub(crate) struct Writing(CopyValue<HashSet<ThreadId>>);
+
+impl Default for Writing {
+    fn default() -> Self {
+        Self(CopyValue::new(HashSet::new()))
+    }
+}
+
+impl Writing {
+    pub(crate) fn carry(mut self, thread: ThreadId) {
+        self.0.write().insert(thread);
+    }
+
+    fn take(mut self, thread: ThreadId) -> bool {
+        self.0.write().remove(&thread)
+    }
+}
+
 /// How far a thread read when the user last had it in view, and whether
 /// they still do.
 #[derive(Clone, Copy)]
@@ -121,7 +143,7 @@ pub(crate) fn draft_of(mailbox: &Mailbox, key: ThreadKey) -> Draft {
         ThreadKey::Remote(thread) => mailbox.draft(thread).clone(),
         ThreadKey::Unsent(id) => mailbox
             .unsent(id)
-            .map(|unsent| unsent.draft.clone())
+            .map(|unsent| unsent.writing().clone())
             .unwrap_or_default(),
         ThreadKey::Local(thread) => mailbox.local_draft(thread).clone(),
     }
@@ -405,7 +427,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .map(|(range, class)| {
                 let ink = match class {
                     rho_tokens::Class::Known => Ink::Marked,
-                    rho_tokens::Class::Unknown => Ink::Attention,
+                    rho_tokens::Class::Unknown | rho_tokens::Class::Conflict => Ink::Attention,
                 };
                 (range, ink)
             })
@@ -415,9 +437,31 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .and_then(|completion| completion.ghost(&text).map(str::to_owned));
         editor.set_ghost(ghost);
     });
-    // Once a fresh thread's opening is sent, a tangent's or a start's
-    // unknown tokens no longer hold it.
-    let held = use_signal(|| false);
+    // The words a fresh thread's send held on for their unknown tokens:
+    // sent again as they are, the tokens are words; changed, they hold
+    // again.
+    let held = use_signal(|| None::<String>);
+    // A sent unsent thread's Draft is what is written after it; refused,
+    // its words come back into it: the editor shows whichever it holds.
+    let unsent_state = use_memo(move || match which {
+        ThreadKey::Unsent(id) => mailbox.read().unsent(id).map(|unsent| unsent.state),
+        _ => None,
+    });
+    let mut was_state = use_hook(|| CopyValue::new(*unsent_state.peek()));
+    use_effect(move || {
+        let state = unsent_state();
+        if *was_state.peek() == state {
+            return;
+        }
+        was_state.set(state);
+        let draft = draft_of(&mailbox.peek(), which);
+        if draft.text != editor.text() {
+            let mut editor = editor;
+            editor.set_text(&draft.text);
+            editor.set_pasted(draft.pasted);
+            editor.select(draft.text.len(), draft.text.len());
+        }
+    });
     // `enter` while writing takes what the `:token` at the caret completes
     // to before it sends.
     use_hook(move || {
@@ -468,10 +512,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Writing, the point is not drawn among the messages.
     use_effect(move || reader.show(mode() != Mode::Insert));
     // A thread opened with nothing written in it yet is written in at
-    // once, as `new thread` and `new local thread` open one.
+    // once, as `new thread` and `new local thread` open one, and so is the
+    // thread an unsent one the user was writing in became.
+    let writing = use_hook(move || frame.published::<Writing>());
     use_hook(move || {
         let fresh = match which {
-            ThreadKey::Remote(_) => false,
+            ThreadKey::Remote(thread) => writing.is_some_and(|writing| writing.take(thread)),
             ThreadKey::Unsent(unsent) => {
                 mailbox.peek().unsent(unsent).is_some_and(Unsent::is_empty)
             }
@@ -485,6 +531,23 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             let mut mode = mode;
             mode.set(Mode::Insert);
             editor.focus();
+        }
+    });
+    // Left for another place with nothing written in it, an unsent thread
+    // goes from the places, as closing it would.
+    let mut was_shown = use_hook(|| CopyValue::new(false));
+    use_effect(move || {
+        let shown = here.shown();
+        let left = *was_shown.peek() && !shown;
+        was_shown.set(shown);
+        if left
+            && let ThreadKey::Unsent(id) = which
+            && mailbox
+                .peek()
+                .unsent(id)
+                .is_some_and(|unsent| unsent.state == UnsentState::Writing && unsent.is_empty())
+        {
+            frame.close_place(&id.address());
         }
     });
     // Closed, a thread may leave nothing behind ([`closed`]).
@@ -724,12 +787,8 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             _ if text.is_empty() => return,
             _ => {
                 let plan = {
-                    let mailbox = mailbox.peek();
-                    start::Sending::of(&mailbox, which)
-                        .zip(start::catalog(&mailbox, which))
-                        .map(|(sending, catalog)| {
-                            start::plan(sending, &draft.text, &draft.pasted, &catalog, *held.peek())
-                        })
+                    let held = held.peek().as_deref() == Some(draft.text.as_str());
+                    start::plan_of(&mailbox.peek(), which, &draft, held)
                 };
                 let through = opened.peek().as_ref().map_or(0, |(_, _, through)| *through);
                 let delivery = match (which, plan) {
@@ -737,7 +796,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     (_, Some(Plan::Refuse(why))) => return frame.echo(why),
                     (_, Some(Plan::Unknown(why))) => {
                         let mut held = held;
-                        held.set(true);
+                        held.set(Some(draft.text.clone()));
                         return frame.echo(why);
                     }
                     (
@@ -777,7 +836,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         if sent {
             editor.set_text("");
             reader.leave();
-            mode.set(Mode::Normal);
+            // An unsent thread's Draft is its thread's next words now:
+            // writing on, the keys go on into it, not to `NOR`'s commands.
+            if !matches!(which, ThreadKey::Unsent(_)) {
+                mode.set(Mode::Normal);
+            }
         }
     };
     // `enter` while writing the draft: it is sent, unless a completion the
@@ -989,9 +1052,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     // A message other than the one the thread opens with
                     // can open a tangent of its own.
                     ThreadKey::Remote(thread) => {
-                        if let Some((tangent, _)) =
-                            message.filter(|(message, _)| *message != thread)
-                        {
+                        // On the Draft, a tangent forks under the newest
+                        // message.
+                        let under = message.as_ref().map(|(message, _)| *message).or_else(|| {
+                            let opened = opened.peek();
+                            opened.as_ref()?.1.iter().find_map(|shown| shown.id)
+                        });
+                        if let Some(tangent) = under.filter(|message| *message != thread) {
                             commands.push(
                                 Command::new(&FORK_THREAD, move |frame, _, _| {
                                     start::fork_remote(frame, mailbox, thread, tangent)
