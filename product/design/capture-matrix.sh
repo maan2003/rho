@@ -132,9 +132,10 @@ until_py() {
 
 mkdir -p "$out"
 for name in desk-full-overflow-away thread-long-asking thread-stuck-draft-new \
-    transcript-errors usage-7d notes-list places-mru places-fulltext-match \
-    commands-kill-aliases commands-inline-arg idea-draft idea-live-reply \
-    flow-deal-and-places flow-commands-and-idea manifest; do
+    thread-mock-hints log-errors usage-7d local-thread places-mru \
+    places-fulltext-match commands-kill-aliases commands-ship-it \
+    start-tokens-conflict start-live-reply \
+    flow-deal-and-places flow-commands-and-start manifest; do
     rm -f "$out/$name".{png,webm,json}
 done
 workday_seed
@@ -145,11 +146,11 @@ booted=$(date +%s%N)
 settle
 
 shot desk-full-overflow-away \
-    "Desk: 7 card rows then 'and N more'; gpu-box away with its cards from the device's copy; tide@lab beside tide@gpu-box"
+    "Desk: 7 card rows then 'and N more'; gpu-box away with its cards from the device's copy; :tide on lab and gpu-box"
 
 keys 'key:space' 'key:f' 'wait:300' 'text:flaky clock test' 'wait:400' 'key:enter' 'wait:900'
 shot thread-long-asking \
-    "tide@lab › Flaky clock test waits: draft on top, a fresh flash, code blocks, a quote, PR links, an edited message, a private reply"
+    ":tide · Flaky clock test waits: Message 1 focused, draft above, fresh flash, code blocks, quote, PR links, edited message"
 
 keys 'key:ctrl+d' 'key:ctrl+d' 'key:ctrl+d' 'wait:300'
 "$bins/examples/heavy_workday" say "$rig" lab "$(jq -r '.threads["lab/flaky"].id' "$rig/fixture.json")" \
@@ -160,23 +161,30 @@ sleep 1.5
 shot thread-stuck-draft-new \
     "Scrolled back in the long thread: the draft stays at the edge, and '↑ new' marks a message that came in"
 
+keys 'key:space' 'key:f' 'wait:300' 'text:retry budget' 'wait:400' 'key:enter' 'wait:1100' \
+    'key:f' 'wait:400'
+shot thread-mock-hints \
+    "Retry budget thread with live Preact Mock island and single-key 'f' home-row hint labels over controls"
+keys 'key:escape' 'wait:200'
+
 keys 'key:space' 'key:f' 'wait:300' 'text:nightly acceptance checks' 'wait:400' 'key:enter' 'wait:900' \
-    'text:/' 'text:exited' 'key:enter' 'wait:200' 'text:;' 'key:enter' 'wait:1200'
-shot transcript-errors \
-    "ci's checks agent, opened with enter on its message: brief, three commands, then its model gone and the retries folded"
+    'text::' 'wait:300' 'text:open log' 'wait:400' 'key:enter' 'wait:1200' 'key:j' 'key:enter' 'wait:400'
+shot log-errors \
+    "ci's checks agent raw :log pane: commands, model-outage retries, and expanded payload"
 
 keys 'key:escape' 'text::' 'wait:300' 'text:usage' 'wait:400' 'key:enter' 'wait:1000'
 shot usage-7d \
-    "Usage, rate limit over 7 days: opus/lab/home at 12%, opus/lab/work at 74%, fable on both, gpt per host"
+    "Usage, rate limit over 7 days: opus/lab/home at 12%, opus/lab/work at 74% with ★, fable on both, gpt per host"
 
-keys 'text::' 'wait:300' 'text:list notes' 'wait:400' 'key:enter' 'wait:900'
-shot notes-list "Notes: fifteen notes and the private reply on the flaky thread, newest first"
+keys 'key:space' 'key:f' 'wait:300' 'text:tide-bench' 'wait:400' 'key:enter' 'wait:900'
+shot local-thread \
+    "🔒 local thread with 'about ·' context from Flaky clock test"
 
 keys 'key:space' 'key:f' 'wait:600'
 shot places-mru "Places with no query: the places just visited, most recent first"
 
 keys 'text:ManualClock' 'wait:700'
-shot places-fulltext-match "Places for 'ManualClock': threads, notes and the words of messages across hosts"
+shot places-fulltext-match "Places for 'ManualClock': threads, 🔒 local threads and message bodies across hosts"
 keys 'key:escape' 'key:escape' 'key:tab' 'wait:500'
 
 record flow-deal-and-places \
@@ -186,25 +194,26 @@ keys 'key:ctrl+j' 'wait:1300' 'key:space' 'key:f' 'wait:500' 'text:watermark' 'w
 alive
 recorded
 
-record flow-commands-and-idea \
-    "Places jumps to the long thread; Commands: 'kill' finds stop agent, 'model sol-medium' sets the runtime inline; ctrl-alt-m writes an idea to tide@lab, sends it, and the agent's live question arrives"
+record flow-commands-and-start \
+    "Places jumps to the long thread; Commands: 'kill' finds stop agent, 'ship-it' finds allow main pushes; ctrl-alt-m shows amber workspace conflict on :tide :rho and plain :p, then sends a clean :tide start and receives the agent's live reply"
 keys 'key:space' 'key:f' 'wait:400' 'text:flaky clock test' 'wait:500' 'key:enter' 'wait:900' \
     'text::' 'wait:300' 'text:kill' 'wait:900'
 shot commands-kill-aliases "Commands for 'kill' in the long thread: stop agent and cancel agent request answer the alias"
-keys 'key:ctrl+u' 'text:model sol-medium' 'wait:900'
-shot commands-inline-arg "Commands for 'model sol-medium' in the long thread: set project runtime takes tide@lab and the inline argument"
-keys 'key:escape' 'key:escape' 'wait:300' 'key:ctrl+alt+m' 'wait:600' 'key:ctrl+t' 'wait:400' \
-    'text:tide@lab' 'wait:400' 'key:enter' 'wait:400' \
-    'text:Port the ManualClock fix to tide-sim and run the soak again.' 'wait:900'
-shot idea-draft "An idea to tide@lab on sol-medium (to: and on:), before it is sent"
-tide=$(jq -r '.threads["lab/tide"].id' "$rig/fixture.json")
-keys 'key:ctrl+enter' 'wait:500'
+keys 'key:ctrl+u' 'text:ship-it' 'wait:900'
+shot commands-ship-it "Commands for 'ship-it' in the long thread: allow main pushes"
+keys 'key:escape' 'key:escape' 'wait:300' 'key:ctrl+alt+m' 'wait:600' \
+    'text::rho :p ' 'wait:600'
+shot start-tokens-conflict "New unsent thread from :tide: :tide is teal, second workspace :rho highlights amber, emoticon :p stays plain"
+keys 'key:backspace' 'key:backspace' 'key:backspace' 'key:backspace' 'key:backspace' \
+    'key:backspace' 'key:backspace' 'key:backspace' 'wait:200' \
+    'text:Port the ManualClock fix to tide-sim and run the soak again.' 'wait:500' \
+    'key:enter' 'wait:700'
 until_py lab "from rho import chat
-ideas = [m['id'] for m in chat.read($tide, 400) if m['text'].startswith('Port the ManualClock fix')]
-print('yes' if ideas and any(m['sender'] != 'user' for m in chat.read(ideas[-1], 10)) else 'no')"
+roots = [m['id'] for m in chat.read(None, 400) if 'Port the ManualClock fix' in m['text']]
+print('yes' if roots and any(m['sender'] != 'user' for m in chat.read(roots[-1], 10)) else 'no')"
 pending+=('wait until the agent replies')
-keys 'key:space' 'key:f' 'wait:400' 'text:Port the ManualClock' 'wait:500' 'key:enter' 'wait:1200'
-shot idea-live-reply "The sent idea's thread on tide@lab: the agent's live question waits"
+sleep 0.8
+shot start-live-reply "The started :tide thread: agent's live clarifying question arrived right in view"
 recorded
 
 alive

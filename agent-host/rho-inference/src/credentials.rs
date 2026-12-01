@@ -3,7 +3,7 @@
 //! refresh tokens, and a late resolution cannot replace a newer selection.
 use std::time::Duration;
 
-use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{Config, EventKindMask, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 use rho_agent_types::UnixMs;
 use senax_encoder::{Decode, Encode};
 use tokio::sync::watch;
@@ -110,15 +110,18 @@ fn subscribe_with(
             changes.borrow_and_update();
             // Keep the directory watch installed through resolution and until
             // the next invalidation, including atomic replacement/deletion.
-            let mut watcher = None;
+            let mut watcher: Option<Box<dyn Watcher + Send>> = None;
             let resolution = async {
                 let selected = selected
                     .as_ref()
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
                 let path = selected.auth.path();
-                let callback_path = path.clone();
-                let changed = changed.clone();
-                let mut watch = RecommendedWatcher::new(
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("credential path has no parent"))?;
+                let make_handler = || {
+                    let callback_path = path.clone();
+                    let changed = changed.clone();
                     move |event: Result<notify::Event, notify::Error>| {
                         let relevant = event.as_ref().map_or(true, |event| {
                             event.need_rescan() || event.paths.contains(&callback_path)
@@ -126,14 +129,29 @@ fn subscribe_with(
                         if relevant {
                             changed.send_replace(());
                         }
-                    },
+                    }
+                };
+                let watch: Box<dyn Watcher + Send> = match RecommendedWatcher::new(
+                    make_handler(),
                     Config::default().with_event_kinds(EventKindMask::CORE),
-                )?;
-                watch.watch(
-                    path.parent()
-                        .ok_or_else(|| anyhow::anyhow!("credential path has no parent"))?,
-                    RecursiveMode::NonRecursive,
-                )?;
+                )
+                .and_then(|mut w| {
+                    w.watch(parent, RecursiveMode::NonRecursive)?;
+                    Ok(w)
+                }) {
+                    Ok(w) => Box::new(w),
+                    Err(error) => {
+                        tracing::debug!(%error, "credential watcher falling back to polling");
+                        let mut poll = PollWatcher::new(
+                            make_handler(),
+                            Config::default()
+                                .with_poll_interval(Duration::from_millis(200))
+                                .with_compare_contents(true),
+                        )?;
+                        poll.watch(parent, RecursiveMode::NonRecursive)?;
+                        Box::new(poll)
+                    }
+                };
                 watcher = Some(watch);
                 let auth = selected.auth.clone();
                 let resolve = resolve.clone();

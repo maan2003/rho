@@ -755,7 +755,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
                 (true, "Cap it per peer."),
                 (
                     false,
-                    "A per-peer cap of 8 works in the soak test. Should the cap also apply to the first attempt, or only to retries?",
+                    "A per-peer cap of 8 works in the soak test. Should the cap also apply to the first attempt, or only to retries?\n\n```html\n<div id=\"root\"></div>\n<script src=\"preact.js\"></script>\n<script src=\"preact-hooks.js\"></script>\n<script>\n  const { h, render } = preact;\n  const { useState } = preactHooks;\n  function Budget() {\n    const [scope, setScope] = useState(\"retries\");\n    const [cap, setCap] = useState(\"8\");\n    return h(\"div\", { style: \"display:flex;gap:8px;align-items:center;flex-wrap:wrap\" },\n      h(\"button\", { onClick: () => { setScope(\"retries\"); rho.send({ scope: \"retries\", cap }); } }, \"Retries only\"),\n      h(\"button\", { onClick: () => { setScope(\"all\"); rho.send({ scope: \"all\", cap }); } }, \"All attempts\"),\n      h(\"input\", { value: cap, placeholder: \"cap\", style: \"width:4em\", onInput: e => setCap(e.target.value) }),\n      h(\"span\", null, \"picked: \" + scope + \" · \" + cap)\n    );\n  }\n  render(h(Budget), document.getElementById(\"root\"));\n</script>\n```",
                 ),
             ],
         ),
