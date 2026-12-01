@@ -5,7 +5,10 @@
 //! cursor over them by item (`j`/`k`, `ctrl-d`/`ctrl-u`, `gg`/`G`, `]e`/`[e`),
 //! follows the newest line while it is on it, expands one line's whole payload
 //! (`enter` or `f`, `escape` folds it), narrows them (`s`, `:filter`) and
-//! searches them (`/`, `?`, `n`, `N`).
+//! searches them (`/`, `?`, `n`, `N`). An expanded payload scrolls in a box
+//! of its own: while the cursor is on its line, the keys that move the
+//! cursor scroll it instead (`j`/`k` a row, `ctrl-d`/`ctrl-u` half the box,
+//! `gg`/`G` to its ends).
 //!
 //! As a pane it is out of the strip's `alt-h`/`alt-l` order: `q` goes back
 //! to the thread's column, a verdict given here is the thread's and settles
@@ -16,6 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_types::{AgentId, UnixMs, WorksetId};
@@ -152,7 +156,7 @@ pub(crate) fn drawn(
             text: words(line),
             current: Some(index) == at,
             error: line.kind.is_error(),
-            payload: (expanded == Some(line.id)).then(|| line.payload.clone()),
+            payload: (expanded == Some(line.id)).then(|| line.payload().to_owned()),
         })
         .collect()
 }
@@ -358,17 +362,30 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
     let pending = use_hook(|| CopyValue::new(None::<char>));
     let item_search = use_item_search();
 
-    // The cursor is kept in view; on the tail, the newest line is.
+    // The cursor is kept in view as it moves or its line opens; on the
+    // tail, the newest line is. A line arriving elsewhere leaves the page
+    // where the reader scrolled it.
+    let mut revealed = use_hook(|| CopyValue::new(None::<(LineId, Option<LineId>)>));
     use_effect(move || {
         let lines = lines.read();
         let at = cursor.read().index(&lines.0);
-        let _ = expanded.read();
+        let open = *expanded.read();
         match (*cursor.peek(), at) {
-            (Cursor::Tail, _) => scroller.to_end(),
-            (Cursor::On(_), Some(at)) => scroller.reveal(&key(lines.0[at].id)),
+            (Cursor::Tail, _) => {
+                revealed.set(None);
+                scroller.to_end();
+            }
+            (Cursor::On(_), Some(at)) => {
+                let shown = (lines.0[at].id, open);
+                if *revealed.peek() != Some(shown) {
+                    revealed.set(Some(shown));
+                    scroller.reveal(&key(shown.0));
+                }
+            }
             _ => {}
         }
     });
+    let payload = Payload::use_new();
 
     let go = move |to: Cursor| set(cursor, to);
     // What `/`, `?`, `n` and `N` find among: each line's words.
@@ -415,9 +432,14 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                     _ => None,
                 };
                 // The second key of `gg`, `]e` or `[e`.
+                // In the cursor's line's payload, the cursor's moves scroll it.
+                let in_payload = cursor.peek().index(lines).map(|at| lines[at].id)
+                    == *expanded.peek()
+                    && expanded.peek().is_some();
                 if let Some(first) = pending.take() {
                     let now = *cursor.peek();
                     match (first, typed.as_deref()) {
+                        ('g', Some("g")) if in_payload => payload.scroll(Move::First),
                         ('g', Some("g")) => go(now.moved(Move::First, lines)),
                         (']' | '[', Some("e")) => {
                             let at = now.index(lines).unwrap_or(0);
@@ -436,7 +458,10 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                         return Keyed::Handled;
                     }
                     Some("G") => {
-                        go(Cursor::Tail);
+                        match in_payload {
+                            true => payload.scroll(Move::Last),
+                            false => go(Cursor::Tail),
+                        }
                         return Keyed::Handled;
                     }
                     Some("s") => {
@@ -466,6 +491,10 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                         return Keyed::Handled;
                     }
                     _ => {}
+                }
+                if in_payload && let Some(step) = Move::of(key, PAGE) {
+                    payload.scroll(step);
+                    return Keyed::Handled;
                 }
                 // The cursor is read before `go` writes it: a read still
                 // held while it writes would panic.
@@ -523,9 +552,19 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                                 let key = line.key.clone();
                                 move |event: MountedEvent| scroller.item(key.clone(), event.data())
                             },
-                            div { class: "text", "{line.text}" }
-                            if let Some(payload) = &line.payload {
-                                div { class: "log-payload", "{payload}" }
+                            div {
+                                class: "text",
+                                // Every line's words are one row: any measures
+                                // a payload's.
+                                onmounted: move |event: MountedEvent| payload.row(event.data()),
+                                "{line.text}"
+                            }
+                            if let Some(words) = &line.payload {
+                                div {
+                                    class: "log-payload",
+                                    onmounted: move |event: MountedEvent| payload.mounted(event.data()),
+                                    "{words}"
+                                }
                             }
                         }
                     }
@@ -533,6 +572,73 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// The expanded payload's box, which the keys scroll, and a line's words,
+/// one row tall, which measure one step of it.
+#[derive(Clone, Copy)]
+struct Payload {
+    view: CopyValue<Option<Rc<MountedData>>>,
+    row: CopyValue<Option<Rc<MountedData>>>,
+}
+
+impl Payload {
+    fn use_new() -> Self {
+        use_hook(|| Self {
+            view: CopyValue::new(None),
+            row: CopyValue::new(None),
+        })
+    }
+
+    fn mounted(self, view: Rc<MountedData>) {
+        let mut slot = self.view;
+        slot.set(Some(view));
+    }
+
+    fn row(self, row: Rc<MountedData>) {
+        let mut slot = self.row;
+        slot.set(Some(row));
+    }
+
+    /// Scrolls the box as `step` would move the cursor: a row for one,
+    /// half the box for a page, or to an end.
+    fn scroll(self, step: Move) {
+        let (Some(view), Some(row)) = (self.view.peek().clone(), self.row.peek().clone()) else {
+            return;
+        };
+        spawn(async move {
+            let (Ok(frame), Ok(offset), Ok(size), Ok(row)) = (
+                view.get_client_rect().await,
+                view.get_scroll_offset().await,
+                view.get_scroll_size().await,
+                row.get_client_rect().await,
+            ) else {
+                return;
+            };
+            let bottom = (size.height - frame.height()).max(0.0);
+            let y = payload_scroll(step, offset.y, row.height(), frame.height(), bottom);
+            let _ = view
+                .scroll(PixelsVector2D::new(offset.x, y), ScrollBehavior::Instant)
+                .await;
+        });
+    }
+}
+
+/// Where `step` scrolls a payload box `height` tall, now at `at` and at
+/// most `bottom`, whose rows are `row` tall: a row for a step of one, half
+/// the box in whole rows for a page.
+fn payload_scroll(step: Move, at: f64, row: f64, height: f64, bottom: f64) -> f64 {
+    let y = match step {
+        Move::First => 0.0,
+        Move::Last => bottom,
+        Move::By(1) => at + row,
+        Move::By(-1) => at - row,
+        Move::By(page) => {
+            let half = ((height / 2.0) / row).floor().max(1.0) * row;
+            at + half * page.signum() as f64
+        }
+    };
+    y.clamp(0.0, bottom)
 }
 
 fn set<T: 'static>(mut signal: Signal<T>, value: T) {
@@ -600,17 +706,17 @@ mod tests {
     use super::*;
 
     fn line(at: u64, kind: Kind, summary: &str, payload: &str) -> Arc<Line> {
-        Arc::new(Line {
-            id: LineId {
+        Arc::new(Line::new(
+            LineId {
                 at: Wpos(at),
                 part: 0,
             },
-            agent: AgentId::from_counter(1, &AgentIdDomain(7)).unwrap(),
-            time: UnixMs(0),
+            AgentId::from_counter(1, &AgentIdDomain(7)).unwrap(),
+            UnixMs(0),
             kind,
-            summary: summary.into(),
-            payload: payload.into(),
-        })
+            summary.into(),
+            payload.into(),
+        ))
     }
 
     fn log(kinds: &[Kind]) -> Vec<Arc<Line>> {
@@ -699,6 +805,21 @@ mod tests {
                 .iter()
                 .all(|line| line.payload.is_none())
         );
+    }
+
+    /// In an expanded payload `j`/`k` scroll a row, `ctrl-d`/`ctrl-u` half
+    /// the box in whole rows, and `gg`/`G` to its ends, never past them.
+    #[test]
+    fn the_keys_scroll_an_expanded_payload_within_its_box() {
+        // Rows of 24 px in a box 300 px tall, 1000 px of it out of view.
+        let scroll = |step, at| payload_scroll(step, at, 24.0, 300.0, 1000.0);
+        assert_eq!(scroll(Move::By(1), 0.0), 24.0);
+        assert_eq!(scroll(Move::By(-1), 0.0), 0.0, "not above the top");
+        assert_eq!(scroll(Move::By(PAGE), 48.0), 48.0 + 144.0, "six whole rows");
+        assert_eq!(scroll(Move::By(-PAGE), 100.0), 0.0);
+        assert_eq!(scroll(Move::By(PAGE), 990.0), 1000.0, "not past the end");
+        assert_eq!(scroll(Move::Last, 10.0), 1000.0);
+        assert_eq!(scroll(Move::First, 500.0), 0.0);
     }
 
     /// The page holds the cursor's line, and the newest on the tail.

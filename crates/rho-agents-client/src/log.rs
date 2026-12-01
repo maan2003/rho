@@ -11,7 +11,7 @@
 //! draws: the screen is `rho-gui-agents`'s.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rho_agent_types::{AgentId, Role, UnixMs, Wpos};
 
@@ -79,7 +79,7 @@ impl Kind {
 }
 
 /// One event of the log.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Line {
     pub id: LineId,
     pub agent: AgentId,
@@ -88,8 +88,74 @@ pub struct Line {
     /// The first line of what it says, cut short.
     pub summary: String,
     /// Everything it says, nothing cut.
-    pub payload: String,
+    payload: String,
+    /// The summary and payload in lower case, as a filter's words match
+    /// them: made the first time a filter reads the line, not on every
+    /// filter of every line, and made again once its payload grows.
+    lowered: OnceLock<String>,
 }
+
+impl Line {
+    pub fn new(
+        id: LineId,
+        agent: AgentId,
+        time: UnixMs,
+        kind: Kind,
+        summary: String,
+        payload: String,
+    ) -> Self {
+        Self {
+            id,
+            agent,
+            time,
+            kind,
+            summary,
+            payload,
+            lowered: OnceLock::new(),
+        }
+    }
+
+    /// Everything it says, nothing cut.
+    pub fn payload(&self) -> &str {
+        &self.payload
+    }
+
+    /// Whether the line's words hold `word`, which is in lower case.
+    fn holds(&self, word: &str) -> bool {
+        self.lowered
+            .get_or_init(|| format!("{}\n{}", self.summary, self.payload).to_lowercase())
+            .contains(word)
+    }
+
+    /// Adds `more` to the payload.
+    fn add(&mut self, more: &str) {
+        self.payload.push_str(more);
+        self.lowered = OnceLock::new();
+    }
+}
+
+/// The same line, whether or not a filter has read it yet.
+impl PartialEq for Line {
+    fn eq(&self, other: &Self) -> bool {
+        (
+            self.id,
+            self.agent,
+            self.time,
+            self.kind,
+            &self.summary,
+            &self.payload,
+        ) == (
+            other.id,
+            other.agent,
+            other.time,
+            other.kind,
+            &other.summary,
+            &other.payload,
+        )
+    }
+}
+
+impl Eq for Line {}
 
 /// How many characters a summary keeps.
 const SUMMARY: usize = 160;
@@ -130,14 +196,14 @@ impl AgentLines {
         let mut part = 0;
         let mut push =
             |lines: &mut Vec<Arc<Line>>, kind: Kind, summary: String, payload: String| {
-                lines.push(Arc::new(Line {
-                    id: LineId { at, part },
+                lines.push(Arc::new(Line::new(
+                    LineId { at, part },
                     agent,
                     time,
                     kind,
                     summary,
                     payload,
-                }));
+                )));
                 part += 1;
                 lines.len() - 1
             };
@@ -280,8 +346,8 @@ impl AgentLines {
     fn end(&mut self, index: usize, output: Option<&str>, failed: Option<bool>) {
         let line = Arc::make_mut(&mut self.lines[index]);
         if let Some(output) = output.filter(|output| !output.is_empty()) {
-            line.payload.push_str("\n\n── output ──\n");
-            line.payload.push_str(output);
+            line.add("\n\n── output ──\n");
+            line.add(output);
         }
         line.kind = match (line.kind, failed) {
             (_, Some(true)) => Kind::Tool(Call::Failed),
@@ -504,17 +570,8 @@ impl Filter {
     pub fn admits(&self, line: &Line) -> bool {
         (self.kinds.is_empty() || self.kinds.iter().any(|class| class.admits(line.kind)))
             && (self.agents.is_empty() || self.agents.contains(&line.agent))
-            && self.words.iter().all(|word| holds(line, word, false))
+            && self.words.iter().all(|word| line.holds(word))
     }
-}
-
-/// Whether the line's words hold `query`, ignoring case unless `cased`.
-pub fn holds(line: &Line, query: &str, cased: bool) -> bool {
-    let has = |text: &str| match cased {
-        true => text.contains(query),
-        false => text.to_lowercase().contains(query),
-    };
-    has(&line.summary) || has(&line.payload)
 }
 
 #[cfg(test)]
@@ -618,8 +675,8 @@ mod tests {
             panic!("one line: {lines:?}");
         };
         assert_eq!(line.summary, "Task review");
-        assert!(line.payload.contains(prompt), "{}", line.payload);
-        assert!(line.payload.contains("all three retries pass"));
+        assert!(line.payload().contains(prompt), "{}", line.payload());
+        assert!(line.payload().contains("all three retries pass"));
         assert!(!line.summary.contains("Report back"));
         assert_eq!(line.kind, Kind::Tool(Call::Done));
 
@@ -628,7 +685,46 @@ mod tests {
         open(&mut logs, lead, vec![replied(lead, vec![text(&long)])]);
         let line = &logs.lines(&[lead])[0];
         assert_eq!(line.summary.chars().count(), SUMMARY + 1);
-        assert_eq!(line.payload, long);
+        assert_eq!(line.payload(), long);
+    }
+
+    /// A filter that read a call's line before its output came matches
+    /// words of the output once it has: the line's words are read again
+    /// when they grow, and in any case.
+    #[test]
+    fn a_filter_finds_words_a_call_s_output_added_later() {
+        let lead = agent(1);
+        let mut logs = Logs::default();
+        open(
+            &mut logs,
+            lead,
+            vec![replied(
+                lead,
+                vec![tool("c1", "exec", r#"{"code":"run()"}"#)],
+            )],
+        );
+        let names = [(lead, vec!["eng-0001".to_owned()])];
+        let traceback = Filter::parse("TraceBack", &names);
+        let running = logs.lines(&[lead]);
+        assert!(!traceback.admits(&running[0]));
+        assert!(Filter::parse("RUN()", &names).admits(&running[0]));
+        logs.told(
+            lead,
+            &[(
+                Wpos(1),
+                LogEvent::CallsEnded {
+                    agent: lead,
+                    calls: vec![CallView {
+                        id: "c1".into(),
+                        output: "Traceback: boom".into(),
+                        failed: Some(true),
+                    }],
+                    at: UnixMs(0),
+                },
+            )],
+        );
+        let ended = logs.lines(&[lead]);
+        assert!(traceback.admits(&ended[0]), "{}", ended[0].payload());
     }
 
     /// A request's output is the open call's, whichever runtime ran it,
@@ -662,7 +758,7 @@ mod tests {
         let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
         assert_eq!(kinds, [Kind::Prompt, Kind::Reply, Kind::Tool(Call::Failed)]);
         assert_eq!(lines[0].summary, "user: fix the clock test");
-        assert!(lines[2].payload.ends_with("Traceback: boom"));
+        assert!(lines[2].payload().ends_with("Traceback: boom"));
         assert!(lines[2].kind.is_error());
     }
 
@@ -698,17 +794,17 @@ mod tests {
     }
 
     fn line(agent: AgentId, kind: Kind, summary: &str) -> Line {
-        Line {
-            id: LineId {
+        Line::new(
+            LineId {
                 at: Wpos(0),
                 part: 0,
             },
             agent,
-            time: UnixMs(0),
+            UnixMs(0),
             kind,
-            summary: summary.into(),
-            payload: summary.into(),
-        }
+            summary.into(),
+            summary.into(),
+        )
     }
 
     /// `prompt` names the kind, never the word: a reply that says

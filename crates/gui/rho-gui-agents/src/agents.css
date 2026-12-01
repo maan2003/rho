@@ -10,7 +10,8 @@
 }
 .agents-quiet { color: var(--quiet); }
 /* The raw log: one monospace line per event, the cursor's marked as a
-   list's current row is, an expanded payload whole under its line. */
+   list's current row is, an expanded payload whole under its line, in a
+   box that scrolls once it would not fit the view with its line. */
 .agents-log .log-lines {
   margin-left: var(--sheet-left); margin-right: 24px; padding-bottom: 48px;
   font-family: Lilex, monospace;
@@ -22,5 +23,6 @@
 .agents-log .log-payload {
   white-space: pre-wrap; overflow-wrap: break-word; color: var(--reading-text);
   margin: 0 0 var(--row) 2ch; padding-left: 14px; border-left: 2px solid var(--seam);
+  max-height: calc(100vh - var(--top-row) - 14px - 3 * var(--row)); overflow-y: auto;
 }
 .agents-log .log-filter { color: var(--quiet); margin-bottom: var(--row); }
