@@ -9,15 +9,19 @@
 //! and the physical `escape` reaches the app as its `escape`.
 //!
 //! The picture comes over the host's media transport, so only a host
-//! reached over the network shows one. The screen dials when it mounts
-//! and drops the view when the frame lets the pane go.
+//! reached over the network shows one. The screen holds a view only while
+//! it is in view: a hidden view would present no picture, and the host,
+//! paced by its slowest viewer, would hold every other viewer's still.
+//! A view that drops while in view, as when the device sleeps, is dialed
+//! again.
 
 mod draw;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use blitz_traits::shell::ShellProvider;
 use dioxus_native::CustomWidgetAttr;
@@ -86,13 +90,24 @@ impl Picture {
     }
 }
 
-/// A desktop being viewed: what it shows and the way back to the app.
-/// The screen component and its view widget share it.
-pub(crate) struct Live {
+/// How long a view that dropped waits before it is dialed again: the
+/// first time, and at most as drops repeat.
+const REDIAL_FIRST: Duration = Duration::from_millis(500);
+const REDIAL_MOST: Duration = Duration::from_secs(10);
+
+/// The way back to the app while a view is open.
+struct Viewing {
     input: mpsc::Sender<Input>,
     motion: watch::Sender<Option<(u32, u32)>>,
-    /// Ends the view, when the app can no longer be reached.
+    /// Ends the view.
     cut: Option<oneshot::Sender<()>>,
+}
+
+/// A desktop as this screen shows it: the views it opens one after
+/// another, as it is shown and hidden or a view drops, share it. The
+/// screen component and its view widget share it.
+pub(crate) struct Live {
+    viewing: Option<Viewing>,
     pub(crate) picture: Option<Picture>,
     /// What went wrong with the view, over the picture.
     pub(crate) error: Option<String>,
@@ -103,23 +118,38 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// A view whose input goes to `input`, and the pointer to `motion`;
-    /// the receiver hears when the view should end.
-    pub(crate) fn new(
-        input: mpsc::Sender<Input>,
-        motion: watch::Sender<Option<(u32, u32)>>,
-    ) -> (Self, oneshot::Receiver<()>) {
-        let (cut, ended) = oneshot::channel();
-        let live = Self {
-            input,
-            motion,
-            cut: Some(cut),
+    pub(crate) fn new() -> Self {
+        Self {
+            viewing: None,
             picture: None,
             error: None,
             held: keys::Held::default(),
             drawing: None,
-        };
-        (live, ended)
+        }
+    }
+
+    /// A view opened, whose input goes to `input` and the pointer to
+    /// `motion`; the receiver hears when the view should end.
+    fn open(
+        &mut self,
+        input: mpsc::Sender<Input>,
+        motion: watch::Sender<Option<(u32, u32)>>,
+    ) -> oneshot::Receiver<()> {
+        let (cut, ended) = oneshot::channel();
+        self.viewing = Some(Viewing {
+            input,
+            motion,
+            cut: Some(cut),
+        });
+        self.error = None;
+        ended
+    }
+
+    /// Ends the view open, if one is.
+    fn cut(&mut self) {
+        if let Some(cut) = self.viewing.as_mut().and_then(|viewing| viewing.cut.take()) {
+            let _ = cut.send(());
+        }
     }
 
     pub(crate) fn show(&mut self, picture: Picture) {
@@ -127,17 +157,20 @@ impl Live {
     }
 
     pub(crate) fn send(&mut self, input: Input) {
-        if self.input.try_send(input).is_err() {
-            if let Some(cut) = self.cut.take() {
-                let _ = cut.send(());
-            }
+        let Some(viewing) = &self.viewing else {
+            return;
+        };
+        if viewing.input.try_send(input).is_err() {
+            self.cut();
             self.error = Some("Viewer disconnected because input could not be delivered".into());
         }
     }
 
     /// The pointer is at `position` on the app, in its pixels.
     pub(crate) fn hover(&self, position: Option<(u32, u32)>) {
-        self.motion.send_replace(position);
+        if let Some(viewing) = &self.viewing {
+            viewing.motion.send_replace(position);
+        }
     }
 
     /// Holds the picture in view still to draw on; false when there is
@@ -164,7 +197,7 @@ impl Live {
 
 #[derive(Clone)]
 enum State {
-    /// Waiting for the host to be known and the view to open.
+    /// Waiting for the host to be known and the first view to open.
     Dialing,
     Open {
         live: Rc<RefCell<Live>>,
@@ -208,10 +241,15 @@ pub enum Feed {
     Made(Rc<RefCell<Option<futures::channel::mpsc::Receiver<Picture>>>>),
 }
 
-/// Compared by nothing, as [`LinkHandle`]: the feed is taken once.
+/// Compared by whether the host is known, as [`LinkHandle`] is: the
+/// view dials once it is, and pictures made here are taken once.
 impl PartialEq for Feed {
-    fn eq(&self, _: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Host(link), Self::Host(other)) => link == other,
+            (Self::Made(_), Self::Made(_)) => true,
+            (Self::Host(_), Self::Made(_)) | (Self::Made(_), Self::Host(_)) => false,
+        }
     }
 }
 
@@ -264,11 +302,16 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                             let character = |c: &str| key == Key::Character(c.into());
                             let drawing = live.borrow().drawing.is_some();
                             let escape = key == Key::Named(NamedKey::Escape);
-                            if (plain && character("i"))
-                                || (drawing && ((ctrl && character("g")) || escape))
-                            {
+                            if plain && character("i") {
                                 let mut mode = mode;
                                 mode.set(Mode::Insert);
+                                return Keyed::Handled;
+                            }
+                            // Drawing, `escape` lets the picture go live
+                            // again, and the keys stay the window's.
+                            if drawing && ((ctrl && character("g")) || escape) {
+                                live.borrow_mut().drawing = None;
+                                repaint(generation);
                                 return Keyed::Handled;
                             }
                             if !drawing || !plain {
@@ -326,25 +369,73 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         }
     });
 
-    // Dial once, when the host is known; unmounting drops the view.
-    let dialed = use_hook(|| Rc::new(std::cell::Cell::new(false)));
-    match &feed {
-        Feed::Host(Some(LinkHandle(link))) if !dialed.replace(true) => {
-            let dial = viewer::open(link, agent.clone(), name.clone());
-            let runtime = frame.runtime();
-            spawn(async move {
-                match dial.await {
-                    Ok(viewer) => attached(viewer, state, generation, mode, runtime).await,
-                    Err(error) => state.set(State::Failed(format!("{error:#}"))),
+    // A view is open only while the desktop is in view: dialed when it
+    // is shown and the host is known, again whenever the host comes back
+    // and after a drop it waited out, and cut when it is hidden.
+    // Unmounting drops it.
+    let dialing = use_hook(|| Rc::new(Cell::new(false)));
+    let mut redial = use_signal(|| 0u64);
+    let wait = use_hook(|| Rc::new(Cell::new(REDIAL_FIRST)));
+    let (to, desktop) = (agent.clone(), name.clone());
+    use_effect(use_reactive!(|feed| {
+        let shown = here.shown();
+        redial();
+        let link = match feed {
+            Feed::Host(link) => link,
+            Feed::Made(pictures) => {
+                if let Some(pictures) = pictures.borrow_mut().take() {
+                    spawn(made(pictures, state, generation, mode));
                 }
-            });
+                return;
+            }
+        };
+        if !shown {
+            if let State::Open { live, .. } = &*state.peek() {
+                live.borrow_mut().cut();
+            }
+            return;
         }
-        Feed::Made(pictures) if !dialed.replace(true) => {
-            let pictures = pictures.borrow_mut().take().expect("a feed is taken once");
-            spawn(made(pictures, state, generation, mode));
+        let Some(LinkHandle(link)) = link else {
+            return;
+        };
+        if dialing.replace(true) {
+            return;
         }
-        Feed::Host(_) | Feed::Made(_) => {}
-    }
+        let dial = viewer::open(&link, to.clone(), desktop.clone());
+        let runtime = frame.runtime();
+        let (dialing, wait) = (dialing.clone(), wait.clone());
+        spawn(async move {
+            let ended = match dial.await {
+                Ok(viewer) => attached(viewer, state, generation, mode, runtime.clone()).await,
+                Err(error) => {
+                    let open = match &*state.peek() {
+                        State::Open { live, .. } => Some(live.clone()),
+                        State::Dialing | State::Failed(_) => None,
+                    };
+                    match open {
+                        Some(live) => {
+                            live.borrow_mut().error = Some(format!("{error:#}"));
+                            repaint(generation);
+                        }
+                        None => state.set(State::Failed(format!("{error:#}"))),
+                    }
+                    Ended::Dropped { shown: false }
+                }
+            };
+            dialing.set(false);
+            // Cut, it is looked at again at once: the desktop may have
+            // been shown again while the view closed.
+            if let Ended::Dropped { shown } = ended {
+                if shown {
+                    wait.set(REDIAL_FIRST);
+                }
+                let waited = wait.get();
+                wait.set((waited * 2).min(REDIAL_MOST));
+                let _ = runtime.spawn(tokio::time::sleep(waited)).await;
+            }
+            redial += 1;
+        });
+    }));
 
     // Live again, a drawing is dropped.
     use_effect(move || {
@@ -380,10 +471,10 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
 
     let body = match &*state.read() {
         State::Dialing => rsx! {
-            div { class: "raw-note", "connecting to desktop {name} of {agent}…" }
+            div { class: "raw-note", "connecting to {heading}…" }
         },
         State::Failed(error) => rsx! {
-            div { class: "raw-note", "desktop {name} of {agent}: {error}" }
+            div { class: "raw-note", "{heading}: {error}" }
         },
         State::Open { live, view } => {
             let error = live.borrow().error.clone();
@@ -404,7 +495,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                         span { class: "raw-drawing-mode", "DRAW" }
                         span { "u undo" }
                         span { "y copy" }
-                        span { "esc live" }
+                        span { "esc stop drawing" }
                         if copied {
                             span { "Annotation copied" }
                         }
@@ -421,26 +512,48 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     }
 }
 
+/// How a view ended.
+enum Ended {
+    /// The screen cut it, hidden: it opens again when shown.
+    Cut,
+    /// It dropped, or never opened; `shown` once it showed a picture.
+    Dropped { shown: bool },
+}
+
 /// Shows an opened desktop and takes in each picture the viewer decodes,
-/// newest first, until the view ends.
+/// newest first, until the view ends. Opened again, it shows on the
+/// screen and widget it had.
 async fn attached(
     viewer: Viewer,
     mut state: Signal<State>,
     generation: Signal<u64>,
     mode: Signal<Mode>,
     runtime: tokio::runtime::Handle,
-) {
+) -> Ended {
     let mut images = viewer.images.clone();
     let mut errors = viewer.errors.clone();
-    let (live, mut ended) = Live::new(viewer.input.clone(), viewer.motion.clone());
-    let live = Rc::new(RefCell::new(live));
-    let view = CustomWidgetAttr::new(view::View::new(live.clone(), generation, mode));
-    state.set(State::Open {
-        live: live.clone(),
-        view,
-    });
+    let open = match &*state.peek() {
+        State::Open { live, .. } => Some(live.clone()),
+        State::Dialing | State::Failed(_) => None,
+    };
+    let live = match open {
+        Some(live) => live,
+        None => {
+            let live = Rc::new(RefCell::new(Live::new()));
+            let view = CustomWidgetAttr::new(view::View::new(live.clone(), generation, mode));
+            state.set(State::Open {
+                live: live.clone(),
+                view,
+            });
+            live
+        }
+    };
+    let mut ended = live
+        .borrow_mut()
+        .open(viewer.input.clone(), viewer.motion.clone());
+    repaint(generation);
     let mut shown: Option<FrameId> = None;
-    loop {
+    let cut = loop {
         let changed = {
             let image = std::pin::pin!(images.changed());
             let error = std::pin::pin!(errors.changed());
@@ -452,11 +565,11 @@ async fn attached(
                     _,
                 )) => changed.is_ok(),
                 // Cut: dropping the viewer ends its task.
-                futures::future::Either::Right(_) => false,
+                futures::future::Either::Right(_) => break true,
             }
         };
         if !changed {
-            break;
+            break false;
         }
         let image = images.borrow_and_update().clone();
         let error = errors.borrow_and_update().clone();
@@ -474,13 +587,26 @@ async fn attached(
             match converted {
                 Ok(Ok(picture)) => live.borrow_mut().show(picture),
                 Ok(Err(error)) => live.borrow_mut().error = Some(format!("{error:#}")),
-                Err(_) => break,
+                Err(_) => break false,
             }
         }
         repaint(generation);
-    }
+    };
     drop(viewer);
+    {
+        let mut live = live.borrow_mut();
+        live.viewing = None;
+        if !cut && live.error.is_none() {
+            live.error = Some("desktop disconnected".to_owned());
+        }
+    }
     repaint(generation);
+    match cut {
+        true => Ended::Cut,
+        false => Ended::Dropped {
+            shown: shown.is_some(),
+        },
+    }
 }
 
 /// Puts the picture with its lines on the clipboard, as a PNG; the
@@ -535,8 +661,8 @@ async fn made(
 ) {
     let (input, mut heard) = mpsc::channel(256);
     let (motion, _) = watch::channel(None);
-    let (live, _ended) = Live::new(input, motion);
-    let live = Rc::new(RefCell::new(live));
+    let live = Rc::new(RefCell::new(Live::new()));
+    let _ended = live.borrow_mut().open(input, motion);
     let view = CustomWidgetAttr::new(view::View::new(live.clone(), generation, mode));
     state.set(State::Open {
         live: live.clone(),

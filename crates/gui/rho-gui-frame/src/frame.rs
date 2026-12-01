@@ -173,6 +173,10 @@ pub struct Frame {
 pub(crate) struct Place {
     pub(crate) address: Address,
     pane: Option<Address>,
+    /// The panes shown on the strip and not closed since: each stays
+    /// mounted with the place while it is attached, so sliding away from
+    /// a terminal and back keeps its scrollback and its attachment.
+    shown: Vec<Address>,
 }
 
 impl Place {
@@ -180,6 +184,7 @@ impl Place {
         Self {
             address,
             pane: None,
+            shown: Vec::new(),
         }
     }
 
@@ -489,6 +494,11 @@ impl Frame {
         let mut recent = self.recent;
         recent.with_mut(|recent| {
             if let Some(front) = recent.first_mut() {
+                if let Some(pane) = &pane
+                    && !front.shown.contains(pane)
+                {
+                    front.shown.push(pane.clone());
+                }
                 front.pane = pane.clone();
             }
         });
@@ -520,13 +530,7 @@ impl Frame {
             // Brought back, a place comes back on the pane it was left on.
             let kept = recent.iter().find(|held| held.address == address).cloned();
             recent.retain(|held| held.address != address);
-            recent.insert(
-                0,
-                Place {
-                    address: address.clone(),
-                    pane: kept.and_then(|held| held.pane),
-                },
-            );
+            recent.insert(0, kept.unwrap_or_else(|| Place::new(address.clone())));
         });
         self.keep_heres();
         if let Some(here) = self.here_of(&address) {
@@ -547,8 +551,8 @@ impl Frame {
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
-    /// A pane closes to its place's column; its terminal or desktop runs
-    /// on (`window.Screen.close`).
+    /// A pane closes to its place's column and lets its screen go; its
+    /// terminal or desktop runs on (`window.Screen.close`).
     pub fn close(&self) {
         if self
             .recent
@@ -556,6 +560,14 @@ impl Frame {
             .first()
             .is_some_and(|front| front.pane.is_some())
         {
+            let mut recent = self.recent;
+            recent.with_mut(|recent| {
+                if let Some(front) = recent.first_mut() {
+                    front
+                        .shown
+                        .retain(|shown| Some(shown) != front.pane.as_ref());
+                }
+            });
             return self.show_pane(None);
         }
         let mut recent = self.recent;
@@ -1138,13 +1150,30 @@ impl Frame {
 
     /// The recent places a screen is kept for, and the place ahead.
     fn kept_addresses(&self) -> Vec<Address> {
-        // A pane left in view on a kept place stays mounted with it.
+        // A pane in view on a kept place stays mounted with it, and so
+        // does each pane shown on its strip that is still attached.
         let mut kept: Vec<Address> = self
             .recent
             .read()
             .iter()
             .take(KEPT)
-            .flat_map(|place| std::iter::once(place.address.clone()).chain(place.pane.clone()))
+            .flat_map(|place| {
+                let attached = match place.shown.is_empty() {
+                    true => Vec::new(),
+                    false => self.attached(&place.address),
+                };
+                let shown = place
+                    .shown
+                    .iter()
+                    .filter(move |shown| {
+                        Some(*shown) != place.pane.as_ref() && attached.contains(shown)
+                    })
+                    .cloned();
+                std::iter::once(place.address.clone())
+                    .chain(place.pane.clone())
+                    .chain(shown)
+                    .collect::<Vec<_>>()
+            })
             .collect();
         if let Some(ahead) = self.ahead.read().clone()
             && !kept.contains(&ahead)

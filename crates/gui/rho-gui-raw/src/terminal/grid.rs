@@ -127,6 +127,22 @@ fn cell_at((x, y): (f32, f32), cell_width: f32, (cols, rows): (u16, usize)) -> (
     (col as u16, row as u16)
 }
 
+/// The cells that fill `size`, two each way at the least, of cells
+/// `cell` in the same pixels.
+fn cells((width, height): (f32, f32), (cell_width, row): (f32, f32)) -> (u16, u16) {
+    let cols = (width / cell_width).floor().max(2.0) as u16;
+    let rows = (height / row).floor().max(2.0) as u16;
+    (cols, rows)
+}
+
+/// The grid a place of `width` by `height` logical pixels holds, before
+/// the grid paints there: what a terminal is dialed at. `None` while the
+/// place has no room for a cell, as before it is laid out.
+pub(crate) fn fitting(width: f32, height: f32) -> Option<(u16, u16)> {
+    let cell_width = SHAPER.with(|shaper| shaper.borrow_mut().measure(FONT_SIZE).0);
+    (width >= cell_width && height >= ROW).then(|| cells((width, height), (cell_width, ROW)))
+}
+
 impl Widget for Grid {
     /// Clipboard text `ctrl-shift-v` asked for; the host brackets it.
     fn handle_event(&mut self, event: &UiEvent) {
@@ -180,8 +196,10 @@ impl Widget for Grid {
             self.cell_width = Some(metrics.cell_width / scale as f32);
             // The pty takes the size of the terminal in view: only a
             // painted grid has one.
-            let cols = (width as f32 / metrics.cell_width).floor().max(2.0) as u16;
-            let rows = (height as f32 / metrics.row).floor().max(2.0) as u16;
+            let (cols, rows) = cells(
+                (width as f32, height as f32),
+                (metrics.cell_width, metrics.row),
+            );
             live.resize(cols, rows);
             let typing = live.typing;
             let lines = live.viewport.lines(&live.screen);
@@ -292,23 +310,7 @@ impl Shaper {
         }
         self.cells.clear();
         self.faces.clear();
-        let (cell_width, ascent, descent) = {
-            let mut builder = self.layout.ranged_builder(&mut self.fonts, "0", 1.0, true);
-            builder.push_default(StyleProperty::FontFamily(FontFamily::from(FAMILY)));
-            builder.push_default(StyleProperty::FontSize(font_size));
-            let mut layout = builder.build("0");
-            layout.break_all_lines(None);
-            let line = layout.lines().next().expect("a line of one character");
-            let run = line
-                .items()
-                .find_map(|item| match item {
-                    parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
-                    _ => None,
-                })
-                .expect("the terminal font has a 0");
-            let font = run.run().font_metrics();
-            (run.advance(), font.ascent, font.descent)
-        };
+        let (cell_width, ascent, descent) = self.measure(font_size);
         let row = (ROW * scale).round();
         let metrics = Metrics {
             font_size,
@@ -318,6 +320,25 @@ impl Shaper {
         };
         self.metrics = Some(metrics);
         metrics
+    }
+
+    /// A cell's width, and the face's ascent and descent, at `font_size`.
+    fn measure(&mut self, font_size: f32) -> (f32, f32, f32) {
+        let mut builder = self.layout.ranged_builder(&mut self.fonts, "0", 1.0, true);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(FAMILY)));
+        builder.push_default(StyleProperty::FontSize(font_size));
+        let mut layout = builder.build("0");
+        layout.break_all_lines(None);
+        let line = layout.lines().next().expect("a line of one character");
+        let run = line
+            .items()
+            .find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .expect("the terminal font has a 0");
+        let font = run.run().font_metrics();
+        (run.advance(), font.ascent, font.descent)
     }
 
     /// A cell's glyphs, shaped once.
@@ -723,5 +744,16 @@ mod tests {
         // Past the edges, the last cell; above and left, the first.
         assert_eq!(cell_at((5000.0, 5000.0), 10.0, (80, 24)), (79, 23));
         assert_eq!(cell_at((-3.0, -1.0), 10.0, (80, 24)), (0, 0));
+    }
+
+    /// Lilex's cells are 600 units of its 1000 a side: 9.3 px at 15.5 px.
+    /// A place 100 cells and a little wide by ten rows is dialed so; one
+    /// not laid out yet has no size, never the smallest grid.
+    #[test]
+    fn a_place_fits_the_grid_its_room_holds_and_none_before_layout() {
+        assert_eq!(fitting(930.5, 24.0 * 10.0 + 5.0), Some((100, 10)));
+        assert_eq!(fitting(929.0, 240.0), Some((99, 10)));
+        assert_eq!(fitting(0.0, 0.0), None);
+        assert_eq!(fitting(800.0, 0.0), None);
     }
 }

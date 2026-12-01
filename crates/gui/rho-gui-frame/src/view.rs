@@ -1881,6 +1881,49 @@ mod tests {
         });
     }
 
+    /// A pane slid away from stays mounted, the same screen, so a
+    /// terminal keeps its scrollback and its attachment: `alt-h` to the
+    /// column, the desk and back, and `alt-l` lands on it as it was. `q`
+    /// on it lets its screen go.
+    #[test]
+    fn a_pane_slid_away_from_stays_mounted_until_closed() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (a, strip, pane) = (
+            Address::new("blank", "a"),
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-1"),
+        );
+        dom.in_runtime(|| {
+            frame.take(&alt("l"));
+        });
+        dom.render_immediate_to_vec();
+        let first = dom.in_runtime(|| frame.here_of(&pane).expect("in view").serial);
+        dom.in_runtime(|| {
+            frame.take(&alt("h"));
+            assert_eq!(frame.in_view(), Some(strip.clone()));
+            frame.open(a.clone());
+            assert!(
+                frame.kept().iter().any(|(kept, _)| *kept == pane),
+                "kept with its place"
+            );
+            frame.open(strip.clone());
+            frame.take(&alt("l"));
+            assert_eq!(frame.in_view(), Some(pane.clone()));
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(
+                frame.here_of(&pane).map(|here| here.serial),
+                Some(first),
+                "the same screen, never made again"
+            );
+            assert!(frame.take(&press(Key::Character("q".into()))));
+            assert_eq!(frame.in_view(), Some(strip.clone()));
+            assert!(frame.here_of(&pane).is_none(), "closed, it is let go");
+        });
+    }
+
     /// `q` on a pane shows its thread's column, never the place before
     /// the thread; the pane is no place of its own, so `Places` and the
     /// places kept for the next start never hold it, and a place left on

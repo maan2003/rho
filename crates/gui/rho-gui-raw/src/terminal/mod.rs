@@ -12,16 +12,20 @@
 //! `n` and `N`, `y`; `i` or `a` types again, back on the live screen.
 //!
 //! The screen holds no stream to the host while it is not mounted: it
-//! dials the terminal when it mounts and drops the attachment when the
-//! frame lets the pane go; the terminal keeps running on the host.
+//! dials the terminal once it is laid out, at the size it fits, and drops
+//! the attachment when the frame lets the pane go; the terminal keeps
+//! running on the host. An attachment that drops without the terminal
+//! exiting, as when the device sleeps, is dialed again, on the same
+//! screen.
 
 pub mod grid;
 pub mod keys;
 mod reader;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use blitz_traits::shell::{ClipboardRequest, ShellProvider};
 use dioxus_native::CustomWidgetAttr;
@@ -32,7 +36,7 @@ use rho_gui_editor::{
     Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
 };
 use rho_gui_frame::{
-    Behaviour, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
+    Behaviour, Frame, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
@@ -44,15 +48,19 @@ use crate::theme::TerminalColors;
 /// Client-side scrollback retention; the host replays up to its own cap.
 const SCROLLBACK_LIMIT: usize = 8192;
 
-/// The size a terminal is dialed at; the first paint sends the real one.
-const DIAL_SIZE: (u16, u16) = (80, 24);
+/// How long a dropped attachment waits before it is dialed again: the
+/// first time, and at most as drops repeat.
+const REDIAL_FIRST: Duration = Duration::from_millis(500);
+const REDIAL_MOST: Duration = Duration::from_secs(10);
 
 /// A terminal the host has attached: what it shows and the way to it.
-/// The screen component and its grid widget share it.
+/// The screen component and its grid widget share it, across the
+/// attachments a drop makes.
 pub struct Live {
     pub(crate) screen: WireScreen,
     pub(crate) viewport: Viewport,
-    input: mpsc::Sender<TermClientFrame>,
+    /// The way to the host while attached.
+    input: Option<mpsc::Sender<TermClientFrame>>,
     /// The size last sent to the host.
     sent: (u16, u16),
     /// The keys are typed into it (`INS`): the cursor is drawn as typing.
@@ -61,20 +69,32 @@ pub struct Live {
     /// sent to the program.
     pub(crate) paste: Option<ClipboardRequest>,
     pub(crate) paint_times: PaintTimes,
+    /// Where a key that cannot be sent is said.
+    frame: Frame,
 }
 
 impl Live {
-    fn new(input: mpsc::Sender<TermClientFrame>) -> Self {
+    fn new(frame: Frame) -> Self {
         let screen = WireScreen::new(SCROLLBACK_LIMIT);
         Self {
             viewport: Viewport::new(&screen),
             screen,
-            input,
-            sent: DIAL_SIZE,
+            input: None,
+            sent: (0, 0),
             typing: false,
             paste: None,
             paint_times: PaintTimes::new("terminal grid scene"),
+            frame,
         }
+    }
+
+    /// Attached again, dialed at `size`: the host sends the screen and
+    /// its history afresh, so what an earlier attachment showed goes.
+    fn attach(&mut self, input: mpsc::Sender<TermClientFrame>, size: (u16, u16)) {
+        self.screen = WireScreen::new(SCROLLBACK_LIMIT);
+        self.viewport = Viewport::new(&self.screen);
+        self.input = Some(input);
+        self.sent = size;
     }
 
     fn apply(&mut self, frame: TermServerFrame) {
@@ -82,25 +102,43 @@ impl Live {
         self.viewport.follow(&self.screen);
     }
 
+    /// Sends what the user did; the bottom line says when it cannot go.
     pub(crate) fn send(&mut self, frame: TermClientFrame) {
-        let _ = self.input.try_send(frame);
+        let sent = match &mut self.input {
+            Some(input) => input.try_send(frame),
+            None => {
+                self.frame.echo("terminal disconnected: input dropped");
+                return;
+            }
+        };
+        match sent {
+            Ok(()) => {}
+            Err(error) if error.is_disconnected() => {
+                self.frame.echo("terminal disconnected: input dropped")
+            }
+            Err(_) => self.frame.echo("terminal busy: input dropped"),
+        }
     }
 
     /// Tells the host the grid in view is `cols` by `rows` when that
     /// changed (last writer wins on the host).
     pub(crate) fn resize(&mut self, cols: u16, rows: u16) {
-        if self.sent != (cols, rows) {
+        if self.sent != (cols, rows)
+            && let Some(input) = &mut self.input
+            && input
+                .try_send(TermClientFrame::Resize { cols, rows })
+                .is_ok()
+        {
             self.sent = (cols, rows);
-            self.send(TermClientFrame::Resize { cols, rows });
         }
     }
 
     /// What the bottom line says once the terminal is gone.
-    fn ended(&self, disconnected: bool) -> Option<String> {
+    fn ended(&self) -> Option<String> {
         match self.screen.exited {
             Some(Some(code)) => Some(format!("terminal exited ({code})")),
             Some(None) => Some("terminal exited".to_owned()),
-            None if disconnected => Some("terminal disconnected".to_owned()),
+            None if self.input.is_none() => Some("terminal disconnected".to_owned()),
             None => None,
         }
     }
@@ -109,16 +147,24 @@ impl Live {
 /// Where the screen stands with its terminal.
 #[derive(Clone)]
 enum State {
-    /// Waiting for the host to be known and the terminal attached.
+    /// Waiting for the host to be known, the place laid out and the
+    /// terminal attached.
     Dialing,
     Open {
         live: Rc<RefCell<Live>>,
         /// The widget painting it, made once.
         grid: CustomWidgetAttr,
-        /// The stream ended without the terminal exiting.
-        disconnected: bool,
     },
     Failed(String),
+}
+
+/// How an attachment ended.
+enum Ended {
+    /// The terminal exited: there is nothing to dial again.
+    Exited,
+    /// The stream ended, or never opened; `heard` once the host said
+    /// something on it.
+    Dropped { heard: bool },
 }
 
 /// The screen for `agent:<id>/term/<n>`; the agents system returns it for
@@ -233,23 +279,64 @@ pub fn TerminalPlace(
                 })
         }
     });
-    // Dial once, when the host is known; unmounting cancels the dial and
-    // the attachment both.
-    let dialed = use_hook(|| Rc::new(std::cell::Cell::new(false)));
-    if let Some(LinkHandle(link)) = &link
-        && !dialed.replace(true)
-    {
-        let dial = channel::open(link, agent.clone(), terminal, DIAL_SIZE.0, DIAL_SIZE.1);
+    let name = title.unwrap_or_else(|| format!("{agent} · term {terminal}"));
+    // The size the place fits, once it is laid out (hidden or not): what
+    // the terminal is dialed at, so attaching never shrinks it to a guess.
+    let mut fits = use_signal(|| None::<(u16, u16)>);
+    // Bumped as each attachment's first screen arrives: the copy is made
+    // again from it.
+    let screened = use_signal(|| 0u64);
+    // An attempt is under way, from the dial to the attachment's end.
+    let dialing = use_hook(|| Rc::new(Cell::new(false)));
+    // Bumped when a dropped attachment has waited to be dialed again.
+    let mut redial = use_signal(|| 0u64);
+    let wait = use_hook(|| Rc::new(Cell::new(REDIAL_FIRST)));
+    // Dialed when the host is known, again whenever it comes back, and
+    // after a drop it waited out; unmounting cancels the dial and the
+    // attachment both.
+    let to = agent.clone();
+    use_effect(use_reactive!(|link| {
+        let size = fits();
+        redial();
+        let (Some(LinkHandle(link)), Some(size)) = (link, size) else {
+            return;
+        };
+        let exited = match &*state.peek() {
+            State::Open { live, .. } => live.borrow().screen.exited.is_some(),
+            State::Dialing | State::Failed(_) => false,
+        };
+        if exited || dialing.replace(true) {
+            return;
+        }
+        let dial = channel::open(&link, to.clone(), terminal, size.0, size.1);
         let colors = TerminalColors::of(frame.theme());
+        let (dialing, wait) = (dialing.clone(), wait.clone());
         spawn(async move {
-            match dial.await {
-                Ok(channel) => attached(channel, colors, state, generation).await,
-                Err(error) => state.set(State::Failed(format!("{error:#}"))),
+            let ended = match dial.await {
+                Ok(channel) => {
+                    attached(channel, size, frame, colors, state, generation, screened).await
+                }
+                Err(error) => {
+                    tracing::debug!(%error, terminal, "terminal dial failed");
+                    if !matches!(*state.peek(), State::Open { .. }) {
+                        state.set(State::Failed(format!("{error:#}")));
+                    }
+                    Ended::Dropped { heard: false }
+                }
+            };
+            dialing.set(false);
+            if let Ended::Dropped { heard } = ended {
+                if heard {
+                    wait.set(REDIAL_FIRST);
+                }
+                let waited = wait.get();
+                wait.set((waited * 2).min(REDIAL_MOST));
+                let _ = frame.runtime().spawn(tokio::time::sleep(waited)).await;
+                redial += 1;
             }
         });
-    }
+    }));
 
-    let attached = use_memo(move || matches!(*state.read(), State::Open { .. }));
     // Typing, the keys come from the grid: the frame's root hears them as
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
@@ -263,15 +350,13 @@ pub fn TerminalPlace(
             });
         }
     });
-    // The host has sent a screen since the terminal attached.
-    let screened = use_memo(move || attached() && generation() > 0);
     // Escaped, the copy is made from where the user was looking; restored
     // in `NOR`, from the first screen the host sends. It is the whole
     // scrollback, so it is made off the window's thread from a copy of the
     // screen that shares its lines; a copy asked for after it wins.
     let copies = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
     use_effect(move || {
-        if mode() != Mode::Normal || !screened() {
+        if mode() != Mode::Normal || screened() == 0 {
             return;
         }
         let State::Open { live, .. } = &*state.peek() else {
@@ -308,17 +393,13 @@ pub fn TerminalPlace(
 
     let body = match &*state.read() {
         State::Dialing => rsx! {
-            div { class: "raw-note", "connecting to term {terminal} of {agent}…" }
+            div { class: "raw-note", "connecting to {name}…" }
         },
         State::Failed(error) => rsx! {
-            div { class: "raw-note", "term {terminal} of {agent}: {error}" }
+            div { class: "raw-note", "{name}: {error}" }
         },
-        State::Open {
-            live,
-            grid,
-            disconnected,
-        } => {
-            let ended = live.borrow().ended(*disconnected);
+        State::Open { live, grid } => {
+            let ended = live.borrow().ended();
             let colors = TerminalColors::of(frame.theme());
             rsx! {
                 // The grid stays mounted under the copy: Blitz takes its
@@ -359,14 +440,25 @@ pub fn TerminalPlace(
         State::Open { live, .. } => live.borrow().screen.title.clone(),
         _ => String::new(),
     };
-    let mut heading = title.unwrap_or_else(|| format!("{agent} · term {terminal}"));
-    if !osc.is_empty() {
-        heading = format!("{heading} · {osc}");
-    }
+    let heading = match osc.is_empty() {
+        true => name,
+        false => format!("{name} · {osc}"),
+    };
     rsx! {
         div { class: if typing { "raw raw-typing" } else { "raw" },
             Heading { title: heading }
-            div { class: "raw-surface", {body} }
+            div {
+                class: "raw-surface",
+                onresize: move |event: Event<ResizeData>| {
+                    if let Ok(size) = event.get_content_box_size()
+                        && let Some(size) = grid::fitting(size.width as f32, size.height as f32)
+                        && *fits.peek() != Some(size)
+                    {
+                        fits.set(Some(size));
+                    }
+                },
+                {body}
+            }
         }
     }
 }
@@ -404,13 +496,17 @@ fn css(color: peniko::Color) -> String {
 }
 
 /// Shows an attached terminal and folds in what its host says, until the
-/// terminal exits or the stream ends.
+/// terminal exits or the stream ends. Attached again after a drop, it
+/// shows on the screen and grid it had.
 async fn attached(
     channel: TerminalChannel,
+    size: (u16, u16),
+    frame: Frame,
     colors: &'static TerminalColors,
     mut state: Signal<State>,
     generation: Signal<u64>,
-) {
+    mut screened: Signal<u64>,
+) -> Ended {
     let TerminalChannel {
         mut frames,
         input,
@@ -418,22 +514,38 @@ async fn attached(
         ..
     } = channel;
     let _transport = transport;
-    let live = Rc::new(RefCell::new(Live::new(input)));
-    let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), colors, generation));
-    state.set(State::Open {
-        live: live.clone(),
-        grid,
-        disconnected: false,
-    });
+    let open = match &*state.peek() {
+        State::Open { live, .. } => Some(live.clone()),
+        State::Dialing | State::Failed(_) => None,
+    };
+    let live = match open {
+        Some(live) => live,
+        None => {
+            let live = Rc::new(RefCell::new(Live::new(frame)));
+            let grid = CustomWidgetAttr::new(grid::Grid::new(live.clone(), colors, generation));
+            state.set(State::Open {
+                live: live.clone(),
+                grid,
+            });
+            live
+        }
+    };
+    live.borrow_mut().attach(input, size);
+    repaint(generation);
+    let mut heard = false;
     while let Some(Ok(frame)) = frames.next().await {
         let exited = matches!(frame, TermServerFrame::Exited { .. });
         live.borrow_mut().apply(frame);
         repaint(generation);
+        if !heard {
+            heard = true;
+            screened += 1;
+        }
         if exited {
-            return;
+            return Ended::Exited;
         }
     }
-    if let State::Open { disconnected, .. } = &mut *state.write() {
-        *disconnected = true;
-    }
+    live.borrow_mut().input = None;
+    repaint(generation);
+    Ended::Dropped { heard }
 }
