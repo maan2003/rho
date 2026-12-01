@@ -463,10 +463,14 @@ impl System for Chat {
         }))
     }
 
-    fn claims(&self, marks: &Marks) -> Vec<Arc<Claim>> {
-        let mut claims = self.mailbox.read().claims(marks);
+    fn claims(&self, marks: &Marks) -> Option<Vec<Arc<Claim>>> {
+        let mailbox = self.mailbox.read();
+        if !mailbox.is_read() {
+            return None;
+        }
+        let mut claims = mailbox.claims(marks);
         claims.extend(self.locals.claims(marks));
-        claims
+        Some(claims)
     }
 }
 

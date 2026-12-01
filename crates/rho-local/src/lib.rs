@@ -272,10 +272,10 @@ fn moved_thread(marks: &Marks, node: &Address) -> Option<LocalThreadId> {
 }
 
 /// The card `thread` claims once the reminder on it is due: an ordinary
-/// wait from then, pressing as mail addressed to the user does, whose
-/// user spoke as it came due, so it is live for the hour after and chimes
-/// as it comes. The dealer holds it back until then, as it holds any
-/// snoozed card, and done takes the snooze back.
+/// wait from then, pressing as mail addressed to the user does. The
+/// dealer holds it back until then, as it holds any snoozed card, and
+/// makes it live for the hour after, so it chimes as it comes; done takes
+/// the snooze back, and an unsnooze clears it.
 fn claim(marks: &Marks, id: LocalThreadId) -> Option<Claim> {
     let thread = thread(marks, id)?;
     let snooze = marks.get(&id.address()).facts().snooze()?;
@@ -291,7 +291,6 @@ fn claim(marks: &Marks, id: LocalThreadId) -> Option<Claim> {
     );
     claim.title = format!("{SEALED} {}", thread.title);
     claim.labels = thread.tags.iter().map(ToString::to_string).collect();
-    claim.spoke = Some(snooze.until);
     Some(claim)
 }
 

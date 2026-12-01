@@ -297,8 +297,8 @@ impl World {
             claims.push(Arc::new(claim));
         }
         // A note the user snoozed is a `🔒` local thread's reminder: a
-        // plain wait from when it is due, the user's own word then, as
-        // `rho-local` claims it.
+        // plain wait from when it is due, as `rho-local` claims it; the
+        // snooze's end makes it live.
         for (address, held) in self.marks.notes() {
             if let Some(snooze) = held.facts().snooze() {
                 let mut claim = Claim::new(
@@ -311,7 +311,6 @@ impl World {
                     snooze.set.timestamp().to_string(),
                 );
                 claim.title = held.title().to_owned();
-                claim.spoke = Some(snooze.until);
                 claims.push(Arc::new(claim));
             }
         }
@@ -556,7 +555,28 @@ fn z4_a_snooze_holds_through_the_users_own_words_and_the_answer() {
     w.pass(hours(4) - mins(31));
     let hand = w.deal();
     assert_eq!(w.hand(), "a · waits · now");
-    assert!(!hand.cards[0].live, "the user wrote over an hour ago");
+    assert!(
+        hand.cards[0].live,
+        "the user wrote over an hour ago, but asked for it back now"
+    );
+}
+
+/// Unsnoozed, a card is as it was before its snooze: its wait counts from
+/// the mail, and it is not live, as a snooze that ran its course is.
+#[test]
+fn z8_an_unsnooze_is_no_snooze() {
+    let mut w = world();
+    let d = w.agent("D1");
+    w.asks(&d);
+    w.pass(hours(2));
+    w.snooze(&d, hours(3));
+    w.pass(mins(30));
+    assert_eq!(w.hand(), "");
+    w.snooze(&d, SignedDuration::ZERO);
+    let hand = w.deal();
+    assert_eq!(w.hand(), "D1 · waits · 2.5h");
+    assert!(!hand.cards[0].live, "the user asked for nothing new");
+    assert_eq!(hand.next_change, None);
 }
 
 #[test]
@@ -880,7 +900,11 @@ fn x3_the_hand_says_when_it_next_changes() {
     let card = w.deal().cards[0].clone();
     assert_eq!(card.label(), "waits · now");
     assert_eq!(card.label_at(back + mins(1)), "waits · 1m");
-    assert_eq!(w.deal().next_change, None);
+    assert_eq!(
+        w.deal().next_change,
+        Some(back + hours(1)),
+        "live for the hour after its snooze"
+    );
     w.pass(hours(2));
     assert_eq!(w.deal().cards[0].label(), "waits · 2.0h");
     assert_eq!(w.deal().next_change, None);

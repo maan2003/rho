@@ -83,11 +83,9 @@ impl Place {
                 matches!(
                     work,
                     Some(ThreadWork::StoppedByYou | ThreadWork::AllowanceEmpty { .. })
-                ) || self
-                    .said
-                    .waits
-                    .as_ref()
-                    .is_some_and(|waits| matches!(waits.card.kind(), CardKind::Stop(_)))
+                ) || self.said.waits.as_ref().is_some_and(|waits| {
+                    matches!(waits.card.kind(), CardKind::Stop(_) | CardKind::NeedsYou)
+                })
             }
             PlaceState::Stuck => matches!(work, Some(ThreadWork::Stuck { .. })),
             PlaceState::Muted => self.said.muted,

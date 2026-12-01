@@ -395,22 +395,30 @@ impl<'a> Facts<'a> {
 
     /// The last snooze or reminder, unless done or a mute since took it
     /// back. It may be over already: a snooze that ended still says when
-    /// the node came back.
+    /// the node came back. One that ends as it is said (`unsnooze
+    /// thread`) is none, and takes back the one before it.
     pub fn snooze(self) -> Option<Snooze> {
         self.last_snooze().map(|(snooze, _)| snooze)
     }
 
     /// The last reminder, unless a snooze said since replaced it, or done
     /// or a mute took it back: when it was said, and when the node deals.
-    /// One that ends as it is said schedules nothing.
     pub fn reminder(self) -> Option<Snooze> {
         self.last_snooze()
-            .filter(|(snooze, remind)| *remind && snooze.until > snooze.set.timestamp())
+            .filter(|(_, remind)| *remind)
             .map(|(snooze, _)| snooze)
     }
 
-    /// The last snooze or reminder since cleared, and whether it reminds.
+    /// The last snooze or reminder since cleared, unless it ended as it
+    /// was said, and whether it reminds.
     fn last_snooze(self) -> Option<(Snooze, bool)> {
+        self.said_snooze()
+            .filter(|(snooze, _)| snooze.until > snooze.set.timestamp())
+    }
+
+    /// The last snooze or reminder said since cleared, and whether it
+    /// reminds.
+    fn said_snooze(self) -> Option<(Snooze, bool)> {
         self.since_cleared().iter().rev().find_map(|entry| {
             let (until, remind) = match &entry.fact {
                 Fact::Snooze { until, .. } => (until, false),
@@ -717,7 +725,8 @@ mod tests {
 
     /// A reminder holds the node out as a snooze does and deals it when it
     /// ends; a snooze said after it, done or a mute takes it back, and one
-    /// that ends as it is said schedules nothing.
+    /// that ends as it is said is no snooze at all, and takes back the one
+    /// before it.
     #[test]
     fn a_reminder_is_a_snooze_that_deals_when_it_ends() {
         let remind = |minute, hours| {
@@ -754,7 +763,10 @@ mod tests {
         );
         let cleared = [remind(1, 0)];
         assert_eq!(Facts(&cleared).reminder(), None);
-        assert!(Facts(&cleared).snooze().is_some(), "it is still a snooze");
+        assert_eq!(Facts(&cleared).snooze(), None);
+        let unsnoozed = [remind(1, 3), remind(2, 0)];
+        assert_eq!(Facts(&unsnoozed).reminder(), None);
+        assert_eq!(Facts(&unsnoozed).snooze(), None, "the reminder is cleared");
     }
 
     #[test]

@@ -56,7 +56,7 @@ impl Desk {
 
     /// Whether the dealer focus lets `card` deal and signal.
     pub(crate) fn admits(&self, card: &rho_dealer::Card, now: Timestamp) -> bool {
-        self.focus.peek().admits(card.address(), card.labels(), now)
+        self.focus.peek().admits(card, now)
     }
 
     /// `focus :rho` or `quiet 45m`, while a focus holds.
@@ -88,13 +88,17 @@ impl Desk {
         self.frame.echo(said);
     }
 
-    /// The focus the words typed ask for, or the reason they name none.
+    /// The focus the words typed ask for; when they name none, the line
+    /// comes back as it was, for the user to fix, and the echo says why.
     fn set_focus_typed(self, typed: &str) {
         match parse(typed, &self.focusable(), Timestamp::now()) {
             Ok(focus) => self.set_focus(focus),
-            Err(reason) => self
-                .frame
-                .echo(format!("{}: {reason}", SET_DEALER_FOCUS.name)),
+            Err(reason) => {
+                self.frame
+                    .commands_prompt(&format!("{} {}", SET_DEALER_FOCUS.name, typed.trim()));
+                self.frame
+                    .echo(format!("{}: {reason}", SET_DEALER_FOCUS.name));
+            }
         }
     }
 
@@ -150,12 +154,11 @@ impl Desk {
             .focus_note(Timestamp::now())
             .unwrap_or_else(|| "all".to_owned());
         vec![
+            // With nothing typed (`:quiet`, `:dnd`), the prompt asks: the
+            // label in view first, then a quiet and off.
             Command::new(&SET_DEALER_FOCUS, move |_, _, typed| match typed {
                 Some(typed) if !typed.trim().is_empty() => self.set_focus_typed(&typed),
-                _ => match self.context_label() {
-                    Some(label) => self.set_focus(DealerFocus::Label(label.name)),
-                    None => self.ask_focus(),
-                },
+                _ => self.ask_focus(),
             })
             .target(Target::Shown(format!("now {current}"))),
             Command::new(&CLEAR_DEALER_FOCUS, move |_, _, _| {
@@ -168,16 +171,27 @@ impl Desk {
         ]
     }
 
-    /// `set dealer focus` with nothing typed and no label in view: every
-    /// label, then quiet and all.
+    /// `set dealer focus` with nothing typed: the label in view first,
+    /// then every other label, then quiet and all.
     fn ask_focus(self) {
         let answers = move |line: &str| {
             let needle = line.trim().to_lowercase();
-            self.focusable()
+            let here = self.context_label().map(|label| label.name);
+            let mut labels = self.focusable();
+            if let Some(here) = &here {
+                labels.sort_by_key(|focusable| focusable.name != *here);
+            }
+            labels
                 .into_iter()
-                .map(|focusable| (format!(":{}", focusable.name), "label"))
+                .map(|focusable| {
+                    let word = match Some(&focusable.name) == here.as_ref() {
+                        true => "label here",
+                        false => "label",
+                    };
+                    (format!(":{}", focusable.name), word)
+                })
                 .chain([
-                    ("quiet 1h".to_owned(), "no lamp or chime"),
+                    ("quiet 1h".to_owned(), "holds every card"),
                     ("off".to_owned(), "every card"),
                 ])
                 .filter(|(text, _)| text.to_lowercase().contains(&needle))

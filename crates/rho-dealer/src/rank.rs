@@ -28,7 +28,10 @@ use crate::marks::{Marks, MarksRevision, Moved, NodeMarks};
 pub enum CardKind {
     Waits,
     Stop(&'static str),
-    Other,
+    /// Something outside every thread holds the user's work up until they
+    /// act, such as an empty allowance or a host that refuses them: it
+    /// passes through a label focus, as nothing else can bring it.
+    NeedsYou,
 }
 
 impl CardKind {
@@ -36,7 +39,7 @@ impl CardKind {
         match self {
             Self::Waits => "waits · {age}".to_owned(),
             Self::Stop(word) => format!("{word} · {{age}}"),
-            Self::Other => String::new(), // Deadlines supply their own words.
+            Self::NeedsYou => "needs you · {age}".to_owned(),
         }
     }
 }
@@ -63,8 +66,8 @@ pub struct Claim {
     /// ahead of those that came before it, and chimes as it comes.
     pub latest: Timestamp,
     /// When the user last wrote to it: for [`curve::LIVE_WINDOW`] after,
-    /// the card is live. A `🔒` local thread's reminder speaks for the
-    /// user as it comes due: they asked to be brought it then.
+    /// the card is live. A snooze that ends speaks for the user as it
+    /// does: they asked to be brought it then.
     pub spoke: Option<Timestamp>,
 }
 
@@ -73,7 +76,6 @@ impl Claim {
     pub fn new(address: Address, curve: Curve, kind: CardKind, cursor: impl Into<String>) -> Self {
         let latest = match curve {
             Curve::Waiting { since, .. } => since,
-            Curve::Deadline { by, .. } => by,
         };
         Self {
             address,
@@ -87,13 +89,6 @@ impl Claim {
             latest,
             spoke: None,
         }
-    }
-
-    /// Until when the claim is live at `now`: while the user spoke in it
-    /// within [`curve::LIVE_WINDOW`].
-    fn live_until(&self, now: Timestamp) -> Option<Timestamp> {
-        let until = self.spoke?.checked_add(curve::LIVE_WINDOW).ok()?;
-        (now < until).then_some(until)
     }
 }
 
@@ -241,7 +236,7 @@ impl Card {
 
 /// Every card, in deal order, the cards held out by a skip, and when the
 /// hand next changes with nobody touching anything: a skip or a snooze
-/// runs out, a card stops being live, a deadline comes into view.
+/// runs out, a card stops being live.
 /// The ages its cards say move on by themselves, and a view says them as
 /// of its own clock ([`Card::label_at`]).
 #[derive(Clone, Debug, Default)]
@@ -353,6 +348,8 @@ struct Part<'a> {
     curve: Curve,
     /// The claim's newest, counted from a snooze's end.
     latest: Timestamp,
+    /// When the user last spoke to it: a snooze's end speaks for them.
+    spoke: Option<Timestamp>,
 }
 
 impl<'a> Part<'a> {
@@ -361,7 +358,15 @@ impl<'a> Part<'a> {
             claim,
             curve: claim.curve,
             latest: claim.latest,
+            spoke: claim.spoke,
         }
+    }
+
+    /// Until when the part is live at `now`: while the user spoke to it
+    /// within [`curve::LIVE_WINDOW`].
+    fn live_until(&self, now: Timestamp) -> Option<Timestamp> {
+        let until = self.spoke?.checked_add(curve::LIVE_WINDOW).ok()?;
+        (now < until).then_some(until)
     }
 }
 
@@ -696,7 +701,7 @@ impl Ranker {
                             part.claim.cursor,
                             part.claim.seen,
                             part.latest,
-                            part.claim.spoke,
+                            part.spoke,
                         )
                     })
                     .collect();
@@ -728,10 +733,13 @@ impl Ranker {
                 }
                 continue;
             }
-            // Z2: an address back from a snooze counts from the snooze's end.
+            // Z2: an address back from a snooze counts from the snooze's
+            // end, and is live from it, as if the user spoke then: they
+            // asked to be brought it, so it deals first and chimes once.
             if let Some(snooze) = snooze.as_ref() {
                 for part in &mut address_parts {
                     part.latest = part.latest.max(snooze.until);
+                    part.spoke = part.spoke.max(Some(snooze.until));
                     match &mut part.curve {
                         Curve::Waiting { since, .. } if *since < snooze.until => {
                             *since = snooze.until;
@@ -740,19 +748,11 @@ impl Ranker {
                     }
                 }
             }
-            for part in &address_parts {
-                steps.extend(part.curve.steps());
-            }
             let Some((part, priority)) = address_parts
                 .iter()
                 .map(|part| (part, part.curve.priority(at)))
-                // A deadline not yet in view has no pressure at all.
-                .filter(|(_, priority)| *priority > f64::NEG_INFINITY)
                 .max_by(|a, b| a.1.total_cmp(&b.1))
             else {
-                if let Some(trace) = trace.as_deref_mut() {
-                    trace.outcome(address, "no card: a deadline not yet in view".to_owned());
-                }
                 continue;
             };
             // S1: a skip holds the card out while it still shows what was
@@ -768,7 +768,7 @@ impl Ranker {
                 }
                 continue;
             }
-            let live = part.claim.live_until(at);
+            let live = part.live_until(at);
             steps.extend(live);
             if let Some(trace) = trace.as_deref_mut() {
                 let snooze = snooze.as_ref().map_or_else(

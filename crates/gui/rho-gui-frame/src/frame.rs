@@ -1504,7 +1504,7 @@ impl Frame {
             Route::NewThread => self.run_named(NEW_THREAD.name, None),
             Route::SlideLeft => self.slide(true),
             Route::SlideRight => self.slide(false),
-            Route::CloseAndDeal => self.close_and_deal(),
+            Route::CloseAndDeal => self.run_named(CLOSE_AND_DEAL.name, None),
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);
                 let before = self.recent.read().get(1).map(|place| place.address.clone());
@@ -1899,6 +1899,8 @@ pub static NEW_THREAD: Spelling = Spelling {
     argument: None,
 };
 
+/// Spelled here so `space shift-j` finds it; the system that deals lists
+/// it.
 pub static CLOSE_AND_DEAL: Spelling = Spelling {
     name: "close and deal",
     aliases: &[("close deal", 8), ("close next", 6)],
@@ -1962,7 +1964,6 @@ fn own_commands(frame: Frame) -> Vec<Command> {
         Command::new(&OPEN_PLACES, |frame, _, _| frame.places()).keys("space f"),
         Command::new(&CLOSE_SCREEN, |frame, _, _| frame.close()).keys("q"),
         Command::new(&OPEN_DESK, |frame, _, _| frame.open(Address::new(DESK, ""))).keys("tab"),
-        Command::new(&CLOSE_AND_DEAL, |frame, _, _| frame.close_and_deal()).keys("space shift-j"),
         Command::new(&TOGGLE_NOTCH_MASK, |frame, _, _| frame.toggle_notch_mask()).target(
             Target::Shown(
                 if *frame.notch_mask.peek() {
@@ -1984,12 +1985,6 @@ fn own_commands(frame: Frame) -> Vec<Command> {
 }
 
 impl Frame {
-    /// `space shift-j`: closes the screen in view and deals the next card.
-    fn close_and_deal(&self) {
-        self.close();
-        self.run_named(DEAL_NEXT.name, None);
-    }
-
     /// `toggle notch mask`: the black over the notch, or the screen under
     /// it.
     fn toggle_notch_mask(&self) {

@@ -3,21 +3,23 @@
 //! reminder came due ([`crate::curve::LIVE_WINDOW`]); live cards deal
 //! first, the newest first, so the chime rings once for each new arrival
 //! and `space-j` then deals what chimed. Waiting that is not live never
-//! rings: a backlog grows quietly behind the deal.
+//! rings: a backlog grows quietly behind the deal. A card that leaves the
+//! hand and comes back with nothing new, as a skip runs out or a done is
+//! taken back, rings nothing.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use jiff::Timestamp;
 
 use crate::Address;
 use crate::rank::{Card, Hand};
 
-/// The live arrivals as last heard, so each rings once.
+/// The live arrivals heard, so each rings once.
 #[derive(Debug, Default)]
 pub struct Signals {
-    /// Each live card by its address and its newest arrival; `None`
+    /// The newest arrival heard in each card that was ever live; `None`
     /// before the first hearing, which rings for nothing.
-    live: Option<HashSet<(Address, Timestamp)>>,
+    heard: Option<HashMap<Address, Timestamp>>,
 }
 
 impl Signals {
@@ -34,13 +36,22 @@ impl Signals {
         // Live cards deal first: the rest of a hand of thousands is not
         // read.
         let live = hand.cards.iter().take_while(|card| card.live);
-        let now: HashSet<(Address, Timestamp)> = live
-            .clone()
-            .map(|card| (card.address().clone(), card.latest()))
-            .collect();
-        let before = self.live.replace(now)?;
-        live.filter(|card| !before.contains(&(card.address().clone(), card.latest())))
-            .find(|card| signals(card))
+        let first = self.heard.is_none();
+        let heard = self.heard.get_or_insert_with(HashMap::new);
+        let mut rings = None;
+        for card in live {
+            let newer = heard
+                .get(card.address())
+                .is_none_or(|heard| *heard < card.latest());
+            if !newer {
+                continue;
+            }
+            heard.insert(card.address().clone(), card.latest());
+            if !first && rings.is_none() && signals(card) {
+                rings = Some(card);
+            }
+        }
+        rings
     }
 }
 
@@ -157,15 +168,25 @@ mod tests {
         );
     }
 
-    /// A card that stopped being live, or left the hand, rings again when
-    /// it next arrives live.
+    /// A card that left the hand and comes back saying nothing newer, as
+    /// a skip runs out, rings nothing; something newer in it rings.
     #[test]
-    fn a_card_that_comes_back_live_rings_again() {
+    fn a_card_that_comes_back_with_nothing_new_rings_nothing() {
         let mut signals = Signals::default();
-        rings(&mut signals, vec![card("a", 1, true)]);
-        assert_eq!(rings(&mut signals, vec![]), None);
+        rings(&mut signals, vec![]);
         assert_eq!(
             rings(&mut signals, vec![card("a", 1, true)]).as_deref(),
+            Some("a")
+        );
+        assert_eq!(rings(&mut signals, vec![]), None, "skipped");
+        assert_eq!(rings(&mut signals, vec![card("a", 1, false)]), None);
+        assert_eq!(
+            rings(&mut signals, vec![card("a", 1, true)]),
+            None,
+            "the skip ran out"
+        );
+        assert_eq!(
+            rings(&mut signals, vec![card("a", 2, true)]).as_deref(),
             Some("a")
         );
     }

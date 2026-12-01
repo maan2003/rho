@@ -565,6 +565,23 @@ fn a_due_reminder_deals_a_waiting_live_card_until_done() {
     }
 }
 
+/// `unsnooze thread` on a reminder not yet due clears it: no card then
+/// or later, where a snooze that ends as it is said used to deal the
+/// thread at once, live.
+#[test]
+fn an_unsnoozed_reminder_is_cleared() {
+    let mut world = World::default();
+    let dentist = world.note("Call the dentist");
+    world.snooze(dentist, Until::In(SignedDuration::from_hours(2)));
+    let set = world.minute;
+    world.minute = set + 10;
+    world.snooze(dentist, Until::In(SignedDuration::ZERO));
+    assert!(LocalThreads::default().claims(&world.marks).is_empty());
+    for later in [set + 11, set + 120, set + 60 * 24] {
+        assert_eq!(hand(&world.marks, &minute(later)), [] as [&str; 0]);
+    }
+}
+
 /// Claims kept as the marks move are the ones read afresh after each
 /// mark: threads snoozed, an entry added, renamed, a root deleted with an
 /// entry left, every entry deleted, another node marked. A claim whose

@@ -36,6 +36,8 @@ struct Held {
     /// Set when anything the claims read moves; they are asked again.
     moved: Arc<AtomicBool>,
     claims: Vec<Arc<Claim>>,
+    /// Whether the system is still reading what it claims from.
+    reading: bool,
 }
 
 impl Claimed {
@@ -50,7 +52,8 @@ impl Claimed {
     }
 
     /// Asks again the systems whose reads moved since they last said their
-    /// claims, and says whether any claims differently. The marks are read
+    /// claims, and says whether any claims differently, or began or
+    /// finished reading. The marks are read
     /// in each system's watch: every claim follows them. A claim said
     /// again as it was is kept as it was, so the ranker knows it.
     pub(crate) fn refresh(&mut self, frame: Frame) -> bool {
@@ -71,6 +74,10 @@ impl Claimed {
             let fresh = held
                 .watch
                 .reset_and_run_in(|| held.system.claims(&attention.read().marks));
+            // Done reading, a system may claim nothing, which is news.
+            differs |= held.reading != fresh.is_none();
+            held.reading = fresh.is_none();
+            let fresh = fresh.unwrap_or_default();
             let kept = std::mem::take(&mut held.claims);
             held.claims = if fresh.len() == kept.len()
                 && fresh
@@ -104,6 +111,13 @@ impl Claimed {
         differs
     }
 
+    /// Whether a system is still reading what it claims from, as of its
+    /// last claims: until then, what waits is not all there is. Before
+    /// the first rank asks, every system is.
+    pub(crate) fn reading(&self) -> bool {
+        self.held.is_empty() || self.held.iter().any(|held| held.reading)
+    }
+
     /// Every system's claims as they last said them.
     pub(crate) fn claims(&self) -> Arc<[Arc<Claim>]> {
         self.claims.clone()
@@ -135,6 +149,7 @@ impl Claimed {
             watch: ReactiveContext::new_with_callback(callback, self.scope, Location::caller()),
             moved,
             claims: Vec::new(),
+            reading: true,
         }
     }
 }
@@ -185,10 +200,10 @@ mod tests {
             None
         }
 
-        fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Arc<Claim>> {
+        fn claims(&self, _marks: &rho_dealer::Marks) -> Option<Vec<Arc<Claim>>> {
             ASKED.with(|asked| asked[self.index].set(asked[self.index].get() + 1));
             let count = self.count.map_or(1, |count| *count.read());
-            (0..count)
+            let claims = (0..count)
                 .map(|n| {
                     Arc::new(Claim::new(
                         Address::new("stand-in", format!("{}-{n}", self.index)),
@@ -200,7 +215,8 @@ mod tests {
                         "",
                     ))
                 })
-                .collect()
+                .collect();
+            Some(claims)
         }
     }
 

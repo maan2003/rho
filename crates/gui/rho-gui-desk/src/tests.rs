@@ -15,8 +15,8 @@ use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_dealer::{Address, Claim, Hand, Marks};
 use rho_gui_frame::{
-    Behaviour, CardHere, DEAL_NEXT, DESK, Dealt, Font, Frame, FrameView, Line, ScreenProps, Start,
-    System, Theme, use_frame_root, use_here, use_screen,
+    Behaviour, CLOSE_AND_DEAL, CardHere, DEAL_NEXT, DESK, Dealt, Font, Frame, FrameView, Line,
+    ScreenProps, Start, System, Theme, use_frame_root, use_here, use_screen,
 };
 
 use crate::spell::{DONE, UNDO};
@@ -39,11 +39,31 @@ fn chimes() -> u32 {
 #[derive(Clone, Copy)]
 struct Claims(Signal<Vec<Claim>>, Signal<Vec<(Address, String)>>);
 
+/// Whether a card's column is held where it is, as a thread's is while
+/// its draft is stuck and new messages land below it (`↑ new`).
+#[derive(Clone, Copy)]
+struct Stuck(Signal<bool>);
+
+thread_local! {
+    /// How often a screen kept what was written in it before a snooze.
+    static KEEPS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn keeps() -> u32 {
+    KEEPS.with(Cell::get)
+}
+
 /// Claims what [`Claims`] holds; each place is its own card.
 struct StandIn {
     claims: Signal<Vec<Claim>>,
     drafts: Signal<Vec<(Address, String)>>,
+    /// Whether it is still reading what it claims from.
+    reading: Signal<bool>,
 }
+
+/// Whether the stand-in system is still reading, for the test to change.
+#[derive(Clone, Copy)]
+struct Reading(Signal<bool>);
 
 impl System for StandIn {
     fn kinds(&self) -> &'static [&'static str] {
@@ -57,8 +77,9 @@ impl System for StandIn {
         }
     }
 
-    fn claims(&self, _marks: &Marks) -> Vec<Arc<Claim>> {
-        self.claims.read().iter().cloned().map(Arc::new).collect()
+    fn claims(&self, _marks: &Marks) -> Option<Vec<Arc<Claim>>> {
+        let reading = *self.reading.read();
+        (!reading).then(|| self.claims.read().iter().cloned().map(Arc::new).collect())
     }
 
     fn draft(&self, address: &Address) -> Option<String> {
@@ -93,6 +114,7 @@ fn pane_of(key: &str) -> Address {
 #[allow(non_snake_case)]
 fn CardScreen(props: ScreenProps) -> Element {
     let Claims(claims, _) = use_context();
+    let Stuck(stuck) = use_context();
     let here = use_here();
     let mut shown = use_signal(|| None::<Seen>);
     let address = props.address.clone();
@@ -102,7 +124,7 @@ fn CardScreen(props: ScreenProps) -> Element {
             .iter()
             .find(|claim| claim.address == address)
             .map(|claim| claim.seen);
-        if here.shown() && says.is_some() && *shown.peek() != says {
+        if here.shown() && !stuck() && says.is_some() && *shown.peek() != says {
             shown.set(says);
         }
     });
@@ -110,6 +132,10 @@ fn CardScreen(props: ScreenProps) -> Element {
         Behaviour::new()
             .card(|| CardHere::Itself)
             .seen(move || shown())
+            .keep(|| {
+                KEEPS.with(|keeps| keeps.set(keeps.get() + 1));
+                true
+            })
     });
     rsx! { "{props.address.rest()}" }
 }
@@ -150,7 +176,14 @@ fn window() -> Element {
                 |_| {
                     let (claims, drafts) = (Signal::new(Vec::new()), Signal::new(Vec::new()));
                     provide_context(Claims(claims, drafts));
-                    Rc::new(StandIn { claims, drafts })
+                    provide_context(Stuck(Signal::new(false)));
+                    let reading = Signal::new(false);
+                    provide_context(Reading(reading));
+                    Rc::new(StandIn {
+                        claims,
+                        drafts,
+                        reading,
+                    })
                 },
                 |frame| crate::make(frame, chime, |_| {}, Arc::new(Marks::default().snapshot())),
             ],
@@ -207,6 +240,7 @@ struct Window {
     frame: Frame,
     claims: Signal<Vec<Claim>>,
     drafts: Signal<Vec<(Address, String)>>,
+    stuck: Signal<bool>,
 }
 
 impl Window {
@@ -224,12 +258,14 @@ impl Window {
         dom.render_immediate_to_vec();
         let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
         let Claims(claims, drafts) = dom.in_scope(ScopeId::APP, consume_context);
+        let Stuck(stuck) = dom.in_scope(ScopeId::APP, consume_context);
         Self {
             runtime,
             dom,
             frame,
             claims,
             drafts,
+            stuck,
         }
     }
 
@@ -346,6 +382,16 @@ impl Window {
 
     fn deal_next(&mut self) {
         self.act(|frame| frame.run_named(DEAL_NEXT.name, None));
+    }
+
+    fn close_and_deal(&mut self) {
+        self.act(|frame| frame.run_named(CLOSE_AND_DEAL.name, None));
+    }
+
+    /// Holds the columns where they are, as a stuck draft does.
+    fn stick(&mut self, stuck: bool) {
+        let mut held = self.stuck;
+        self.act(|_| held.set(stuck));
     }
 
     fn undo(&mut self) {
@@ -709,4 +755,165 @@ fn a_dealt_card_lands_on_its_column() {
         "dealt, on the column"
     );
     assert_eq!(window.act(|frame| frame.here()), Some(stand_in("ask")));
+}
+
+/// `space shift-j` deals from the screen it closes: the card closed is
+/// skipped and not dealt again at once, and the card it uncovers is
+/// neither skipped nor in the way.
+#[test]
+fn close_and_deal_deals_from_the_card_it_closes() {
+    let mut window = Window::open();
+    window.claim(vec![
+        waits("a", 3.0, 5, 10),
+        waits("b", 2.0, 2, 10),
+        waits("c", 1.0, 2, 10),
+    ]);
+    window.until("three cards", |hand| cards(hand) == ["a", "b", "c"]);
+    window.act(|frame| frame.open(stand_in("c")));
+    window.act(|frame| frame.open(stand_in("a")));
+
+    window.close_and_deal();
+    assert_eq!(window.in_view(), Some(stand_in("b")), "the next after a");
+    assert!(near(window.skip_left("a"), 5), "the card closed is skipped");
+    assert_eq!(window.skip_left("c"), None, "the card uncovered is not");
+    let recent = window.act(|frame| frame.recent());
+    assert!(!recent.contains(&stand_in("a")), "a is closed: {recent:?}");
+}
+
+/// A verdict on the card in view deals the next card the focus lets deal,
+/// as `space-j` does, not the top of the whole hand; in a quiet the desk
+/// opens and says how long it holds.
+#[test]
+fn a_verdict_deals_only_what_the_focus_lets_deal() {
+    use rho_dealer::focus::DealerFocus;
+    let labelled = |mut claim: Claim, label: &str| {
+        claim.labels = vec![label.to_owned()];
+        claim
+    };
+    let mut window = Window::open();
+    window.claim(vec![
+        labelled(waits("tide", 3.0, 5, 10), "tide"),
+        labelled(waits("rho", 2.0, 2, 10), "rho"),
+        labelled(waits("rho too", 1.0, 2, 10), "rho"),
+    ]);
+    window.until("three cards", |hand| hand.cards.len() == 3);
+    let focus = |window: &mut Window, focus: DealerFocus| {
+        window.act(|_| {
+            let desk: crate::system::Desk = consume_context();
+            let mut held = desk.focus;
+            held.set(focus);
+        });
+    };
+    focus(&mut window, DealerFocus::Label("rho".to_owned()));
+    window.act(|frame| frame.open(stand_in("rho")));
+    window.done();
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("rho too")),
+        "the next in focus, not the top of the hand"
+    );
+
+    let until = Timestamp::now() + SignedDuration::from_mins(45);
+    focus(&mut window, DealerFocus::QuietUntil(until));
+    window.done();
+    assert_eq!(window.in_view(), Some(Address::new(DESK, "")));
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("done: rho too · quiet 45m")
+    );
+}
+
+/// While the user is at the window, a live answer they can already read
+/// rings nothing: in the thread in view, at its newest message. One that
+/// lands below a stuck draft (`↑ new`) rings, as does any answer while
+/// the window is without the keyboard or the user is idle, on the desk
+/// too.
+#[test]
+fn a_live_answer_rings_unless_the_user_reads_it_where_it_lands() {
+    let mut window = Window::open();
+    window.claim(vec![live("answer", 1, 20)]);
+    window.until("the first hand", |hand| hand.cards.len() == 1);
+    window.act(|frame| frame.open(stand_in("answer")));
+    window.column_shows("answer", 1);
+    let rings = |window: &mut Window, seq: u64| {
+        let before = chimes();
+        // Each message newer than the last.
+        window.claim(vec![live("answer", seq, -(seq as i64))]);
+        window.until(&format!("message {seq}"), |hand| {
+            hand.cards
+                .iter()
+                .any(|card| card.seen() == Seen::Topic(seq))
+        });
+        chimes() > before
+    };
+    assert!(!rings(&mut window, 2), "read where it lands");
+
+    window.stick(true);
+    assert!(rings(&mut window, 3), "below a stuck draft");
+    window.stick(false);
+    window.column_shows("answer", 3);
+    assert!(!rings(&mut window, 4));
+
+    window.act(|frame| frame.focused(false));
+    assert!(rings(&mut window, 5), "the window is without the keyboard");
+    window.act(|frame| frame.focused(true));
+    window.column_shows("answer", 5);
+    assert!(!rings(&mut window, 6));
+
+    window.act(|frame| frame.idled(std::time::SystemTime::now()));
+    assert!(rings(&mut window, 7), "the user is idle");
+    window.act(|frame| frame.resumed());
+
+    window.act(|frame| frame.open(Address::new(DESK, "")));
+    assert!(!rings(&mut window, 8), "the desk shows the whole hand");
+    window.act(|frame| frame.focused(false));
+    assert!(rings(&mut window, 9), "but no one is looking at it");
+}
+
+/// `space s` keeps what the screen holds, as a `🔒` thread saves its
+/// Draft as an entry, only once the time is known: not as the prompt
+/// asks, nor for words that name no time.
+#[test]
+fn a_snooze_keeps_the_draft_only_once_its_time_is_known() {
+    use crate::spell::SNOOZE_THREAD;
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 7, 10)]);
+    window.until("the card", |hand| hand.cards.len() == 1);
+    window.act(|frame| frame.open(stand_in("ask")));
+
+    window.run(SNOOZE_THREAD.name, None);
+    assert_eq!(keeps(), 0, "the prompt asks how long first");
+    window.run(SNOOZE_THREAD.name, Some("soon-ish"));
+    assert_eq!(keeps(), 0, "no time, nothing kept");
+    assert!(window.facts("ask", |facts| facts.snooze().is_none()));
+    window.run(SNOOZE_THREAD.name, Some("1h"));
+    assert_eq!(keeps(), 1);
+    assert!(window.facts("ask", |facts| facts.snooze().is_some()));
+}
+
+/// While a system is still reading what it claims from, the desk says it
+/// is reading, not that nothing waits; once it has read, the hand is all
+/// that waits.
+#[test]
+fn the_desk_says_it_is_reading_until_every_system_has_read() {
+    let mut window = Window::open();
+    let Reading(mut reading) = window.act(|_| consume_context());
+    window.act(|_| reading.set(true));
+    window.claim(vec![waits("ask", 3.0, 7, 10)]);
+    let desk_reads = |window: &mut Window| {
+        window.act(|_| {
+            let desk: crate::system::Desk = consume_context();
+            let reading = *desk.reading.peek();
+            reading
+        })
+    };
+    window.until_frame("the desk reading", |_| {
+        let desk: crate::system::Desk = consume_context();
+        let reading = *desk.reading.peek();
+        reading
+    });
+    assert!(window.hand().cards.is_empty());
+    window.act(|_| reading.set(false));
+    window.until("the card", |hand| cards(hand) == ["ask"]);
+    assert!(!desk_reads(&mut window));
 }

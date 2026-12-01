@@ -24,7 +24,6 @@ pub struct DeskRow {
     pub label: Option<String>,
     /// `3.0h`, as the card's words say it.
     pub age: String,
-    pub flash: Option<String>,
     pub card: Address,
 }
 
@@ -70,38 +69,22 @@ pub struct WaitingOverflow {
     pub words: String,
 }
 
-impl DeskRows {
-    /// Puts `rows` in the order `previous` showed them, new rows after:
-    /// on a phone a row keeps its place under the thumb.
-    pub fn keep_order(rows: &mut [DeskRow], previous: &[DeskRow]) {
-        rows.sort_by_key(|row| {
-            previous
-                .iter()
-                .position(|old| old.card == row.card)
-                .unwrap_or(usize::MAX)
-        });
-    }
-}
-
 /// How long `card` has waited at `now`, as its words end: `3.0h` of
 /// `waits · 3.0h`.
 fn age_of(card: &Card, now: Timestamp) -> String {
-    match card.kind() {
-        CardKind::Other => String::new(),
-        _ => card
-            .label_at(now)
-            .rsplit_once(" · ")
-            .map_or_else(String::new, |(_, age)| age.to_owned()),
-    }
+    card.label_at(now)
+        .rsplit_once(" · ")
+        .map_or_else(String::new, |(_, age)| age.to_owned())
 }
 
-/// Why a card is an exception rather than a plain wait: a stop. A card
-/// cached from a host that is away says `away`.
+/// Why a card is an exception rather than a plain wait: a stop, or what
+/// needs the user. A card cached from a host that is away says `away`.
 fn tag_of(card: &Card, away: bool) -> Option<Tag> {
     let (words, tone) = match card.kind() {
         CardKind::Stop(word) => (word.to_owned(), Tone::Stop),
-        CardKind::Waits | CardKind::Other if away => ("away".to_owned(), Tone::Away),
-        CardKind::Waits | CardKind::Other => return None,
+        CardKind::NeedsYou => ("needs you".to_owned(), Tone::Stop),
+        CardKind::Waits if away => ("away".to_owned(), Tone::Away),
+        CardKind::Waits => return None,
     };
     Some(Tag { words, tone })
 }
@@ -113,12 +96,7 @@ fn label_of(card: &Card) -> Option<String> {
 
 /// The Desk's rows for `hand`, each card its own row, with ages said as
 /// of `now`.
-pub fn desk_rows(
-    hand: &Hand,
-    now: Timestamp,
-    flash_at: impl Fn(&Address) -> Option<String>,
-    away: impl Fn(&Address) -> bool,
-) -> DeskRows {
+pub fn desk_rows(hand: &Hand, now: Timestamp, away: impl Fn(&Address) -> bool) -> DeskRows {
     let overflow = hand.cards.get(WAITING_LIMIT..).and_then(|hidden| {
         let first = hidden.first()?;
         let mut words = format!("and {} more", hidden.len());
@@ -143,7 +121,6 @@ pub fn desk_rows(
             tag: tag_of(card, away(card.address())),
             label: label_of(card),
             age: age_of(card, now),
-            flash: flash_at(card.address()),
             card: card.address().clone(),
         })
         .collect();
@@ -220,13 +197,10 @@ mod tests {
         let waits = card_as(4, CardKind::Waits, 180);
         assert_eq!(waits.label(), "waits · 3.0h");
         let stop = card_at(5, CardKind::Stop("failed"), 12, &["tide@lab"]);
-        let other = card_at(6, CardKind::Other, 9, &[]);
-        let rows = desk_rows(
-            &hand([card(7), waits, stop, other]),
-            ranked_at(),
-            |_| None,
-            |at| *at == address(7),
-        );
+        let needs = card_at(6, CardKind::NeedsYou, 9, &[]);
+        let rows = desk_rows(&hand([card(7), waits, stop, needs]), ranked_at(), |at| {
+            *at == address(7)
+        });
         let cells = rows
             .waiting
             .iter()
@@ -247,9 +221,9 @@ mod tests {
                 // A wait is no exception.
                 ("idea 4", None, Some(":rho"), "3.0h"),
                 ("idea 5", Some("failed"), Some(":tide@lab"), "12m"),
-                // A card that is no wait says no age, and one with no
+                // What needs the user is said as such; a card with no
                 // label says none.
-                ("idea 6", None, None, ""),
+                ("idea 6", Some("needs you"), None, "9m"),
             ]
         );
         // Each exception is in the colour of what it asks.
@@ -258,25 +232,10 @@ mod tests {
             .iter()
             .map(|row| row.tag.as_ref().map(|tag| tag.tone))
             .collect::<Vec<_>>();
-        assert_eq!(tones, [Some(Tone::Away), None, Some(Tone::Stop), None]);
-    }
-
-    #[test]
-    fn current_words_are_kept_for_the_phone_on_the_existing_card_only() {
-        let hand = hand([7, 2].map(card));
-        let with_flash = desk_rows(
-            &hand,
-            ranked_at(),
-            |id| (*id == address(7)).then(|| "Running clock checks".into()),
-            nowhere,
+        assert_eq!(
+            tones,
+            [Some(Tone::Away), None, Some(Tone::Stop), Some(Tone::Stop)]
         );
-        let without_flash = desk_rows(&hand, ranked_at(), |_| None, nowhere);
-        assert_eq!(with_flash.wait_count, without_flash.wait_count);
-        assert_eq!(with_flash.waiting[1], without_flash.waiting[1]);
-        let row = &with_flash.waiting[0];
-        assert_eq!(row.subject, without_flash.waiting[0].subject);
-        assert_eq!(row.flash.as_deref(), Some("Running clock checks"));
-        assert_eq!(row.tag, None, "current words are no exception");
     }
 
     /// Every card is its own row in the hand's order, stops of one label
@@ -301,7 +260,7 @@ mod tests {
             };
             card_at(n, kind, i64::from(n), labels(n))
         });
-        let rows = desk_rows(&hand(cards), ranked_at(), |_| None, nowhere);
+        let rows = desk_rows(&hand(cards), ranked_at(), nowhere);
         assert_eq!(rows.wait_count, 11);
         assert_eq!(
             rows.waiting
@@ -321,30 +280,8 @@ mod tests {
         let overflow = rows.overflow.unwrap();
         assert_eq!(overflow.first, address(44));
         assert_eq!(overflow.words, "and 4 more · :reef · :tide@lab");
-        let rows = desk_rows(&hand([card(1), card(2)]), ranked_at(), |_| None, nowhere);
+        let rows = desk_rows(&hand([card(1), card(2)]), ranked_at(), nowhere);
         assert!(rows.overflow.is_none());
-    }
-
-    fn row(n: u32) -> DeskRow {
-        DeskRow {
-            subject: format!("row {n}"),
-            tag: None,
-            label: None,
-            age: String::new(),
-            flash: None,
-            card: address(n),
-        }
-    }
-
-    #[test]
-    fn an_arrival_does_not_reorder_visible_rows() {
-        let before = [row(5), row(9)];
-        let mut fresh = [row(3), row(9), row(5), row(2)];
-        DeskRows::keep_order(&mut fresh, &before);
-        assert_eq!(
-            fresh.map(|row| row.subject),
-            ["row 5", "row 9", "row 3", "row 2"]
-        );
     }
 
     /// A row says its card's age as of the desk's clock, not the rank's:
@@ -352,10 +289,10 @@ mod tests {
     #[test]
     fn a_row_says_its_age_as_of_now() {
         let hand = hand([card(7)]);
-        let rows = desk_rows(&hand, ranked_at(), |_| None, nowhere);
+        let rows = desk_rows(&hand, ranked_at(), nowhere);
         assert_eq!(rows.waiting[0].age, "7m");
         let later = ranked_at() + jiff::SignedDuration::from_mins(60);
-        let rows = desk_rows(&hand, later, |_| None, nowhere);
+        let rows = desk_rows(&hand, later, nowhere);
         assert_eq!(rows.waiting[0].age, "1.1h");
     }
 }

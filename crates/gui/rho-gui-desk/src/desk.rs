@@ -34,15 +34,10 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
     if here.shown() || kept.borrow().is_none() {
         let hand = desk.hand.read();
         let away = desk.away_hosts();
-        let rows = desk_rows(
-            &hand,
-            minute.read().timestamp(),
-            |_| None,
-            |address| {
-                desk.host_of(address)
-                    .is_some_and(|host| away.contains(&host))
-            },
-        );
+        let rows = desk_rows(&hand, minute.read().timestamp(), |address| {
+            desk.host_of(address)
+                .is_some_and(|host| away.contains(&host))
+        });
         *kept.borrow_mut() = Some(rows);
     }
     let DeskRows {
@@ -51,10 +46,12 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
         waiting,
         overflow,
     } = kept.borrow().clone().unwrap_or_default();
-    // What a skip holds out of the rows, said quietly beside them.
-    let count = match skipped {
-        0 => format!("{wait_count} wait"),
-        skipped => format!("{wait_count} wait · {skipped} skipped"),
+    // What a skip holds out of the rows, said quietly beside them; while
+    // the mail is still being read, how many wait is not known yet.
+    let count = match (*desk.reading.read(), skipped) {
+        (true, _) => "reading…".to_owned(),
+        (false, 0) => format!("{wait_count} wait"),
+        (false, skipped) => format!("{wait_count} wait · {skipped} skipped"),
     };
     let frame = desk.frame;
     rsx! {

@@ -11,7 +11,7 @@
 use jiff::{SignedDuration, Timestamp};
 use senax_encoder::{Decode, Encode};
 
-use crate::Address;
+use crate::rank::{Card, CardKind};
 
 /// What the deal and the chime answer to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -35,16 +35,19 @@ impl DealerFocus {
         }
     }
 
-    /// Whether the card at `card`, whose thread carries `labels` as the
-    /// window shows them, deals on `space-j` and may ring the chime. A
-    /// label focus lets the user's own due `🔒` local threads through,
-    /// which carry no label; a quiet holds everything until it ends.
-    pub fn admits(&self, card: &Address, labels: &[String], now: Timestamp) -> bool {
+    /// Whether `card` deals on `space-j` and may ring the chime. A label
+    /// focus lets through the cards of threads carrying the label, the
+    /// user's own due `🔒` local threads, and what needs the user outside
+    /// every thread ([`CardKind::NeedsYou`]), which no label names; a quiet
+    /// holds everything until it ends.
+    pub fn admits(&self, card: &Card, now: Timestamp) -> bool {
         match self.at(now) {
             Self::All => true,
             Self::QuietUntil(_) => false,
             Self::Label(focus) => {
-                card.as_note().is_some() || labels.iter().any(|label| same_label(focus, label))
+                card.address().as_note().is_some()
+                    || card.kind() == CardKind::NeedsYou
+                    || card.labels().iter().any(|label| same_label(focus, label))
             }
         }
     }
@@ -133,19 +136,30 @@ pub fn parse(text: &str, labels: &[Focusable], now: Timestamp) -> Result<DealerF
     let name = rest.strip_prefix(':').unwrap_or(rest).trim();
     label_named(name, labels).map(DealerFocus::Label)
 }
-/// `45m`, `2h`, `1 day`: a count and a unit of minutes, hours or days.
+/// `45m`, `2h`, `1 day`, `1h30m`, `1 hour 30 minutes`: one or more counts,
+/// each with its unit of minutes, hours or days, added up.
 pub fn duration(text: &str) -> Option<SignedDuration> {
-    let digits = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    let count: i64 = text[..digits].parse().ok().filter(|count| *count > 0)?;
-    let unit = match text[digits..].trim() {
-        "m" | "min" | "mins" | "minute" | "minutes" => SignedDuration::from_mins(1),
-        "h" | "hr" | "hrs" | "hour" | "hours" => SignedDuration::from_hours(1),
-        "d" | "day" | "days" => SignedDuration::from_hours(24),
-        _ => return None,
-    };
-    unit.checked_mul(i32::try_from(count).ok()?)
+    let mut rest = text.trim();
+    let mut total = SignedDuration::ZERO;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let count: i64 = rest[..digits].parse().ok()?;
+        let after = rest[digits..].trim_start();
+        let letters = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        let unit = match &after[..letters] {
+            "m" | "min" | "mins" | "minute" | "minutes" => SignedDuration::from_mins(1),
+            "h" | "hr" | "hrs" | "hour" | "hours" => SignedDuration::from_hours(1),
+            "d" | "day" | "days" => SignedDuration::from_hours(24),
+            _ => return None,
+        };
+        total = total.checked_add(unit.checked_mul(i32::try_from(count).ok()?)?)?;
+        rest = after[letters..].trim_start();
+    }
+    (total > SignedDuration::ZERO).then_some(total)
 }
 
 /// The label `name` means, as a focus holds it: the one called that, or
@@ -196,6 +210,7 @@ fn label_named(name: &str, labels: &[Focusable]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Address;
 
     fn noon() -> Timestamp {
         "2026-11-26T12:00:00Z".parse().unwrap()
@@ -240,6 +255,10 @@ mod tests {
             ("quiet 45m", quiet(45)),
             ("quiet 2h", quiet(120)),
             ("1 day", quiet(24 * 60)),
+            ("1h30m", quiet(90)),
+            ("quiet 1h 30m", quiet(90)),
+            ("1 hour 30 minutes", quiet(90)),
+            ("2d1h", quiet(49 * 60)),
             ("off", Ok(DealerFocus::All)),
             (" ALL ", Ok(DealerFocus::All)),
         ] {
@@ -254,6 +273,9 @@ mod tests {
             ("quiet soon", HOW_LONG.to_owned()),
             ("0m", HOW_LONG.to_owned()),
             ("45x", HOW_LONG.to_owned()),
+            ("1h30", HOW_LONG.to_owned()),
+            ("1h x", HOW_LONG.to_owned()),
+            ("0h0m", HOW_LONG.to_owned()),
             ("kelp", "no label called kelp".to_owned()),
             ("ti", "ti is more than one label: tide, tidepool".to_owned()),
             (":", "name a label, quiet 45m, or off".to_owned()),
@@ -268,43 +290,67 @@ mod tests {
         );
     }
 
-    /// A label focus admits only the cards of threads carrying it and the
-    /// user's due notes, which carry none; a quiet admits nothing, notes
-    /// included, until it ends, then is all again.
+    /// A card at `address` of `kind`, on a thread carrying `labels`.
+    fn card(address: &Address, kind: CardKind, labels: &[&str]) -> Card {
+        let mut claim = crate::Claim::new(
+            address.clone(),
+            crate::curve::Curve::Waiting {
+                head_start: 1.0,
+                since: noon(),
+            },
+            kind,
+            "",
+        );
+        claim.labels = labels.iter().map(|label| (*label).to_owned()).collect();
+        Card::new(std::sync::Arc::new(claim), 1.0, noon())
+    }
+
+    /// A label focus admits only the cards of threads carrying it, the
+    /// user's due notes, which carry none, and what needs the user outside
+    /// any thread, which no label names; a quiet admits nothing, notes and
+    /// needs-you included, until it ends, then is all again.
     #[test]
     fn focus_decides_what_deals_and_signals() {
         let clock = Address::new("thread", "lab/2");
         let note = Address::note(uuid::Uuid::new_v4());
-        let shown = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let allowance = Address::new("allowance", "claude/max");
         let rho = DealerFocus::Label("rho".to_owned());
         let lab = DealerFocus::Label("rho@lab".to_owned());
-        for (focus, card, labels, admits) in [
-            (&rho, &clock, shown(&["flaky", "rho"]), true),
-            (&rho, &clock, shown(&["rho@box"]), true),
-            (&rho, &clock, shown(&["tide"]), false),
-            (&rho, &clock, shown(&["rhombus"]), false),
-            (&rho, &clock, shown(&[]), false),
-            (&rho, &note, shown(&[]), true),
-            (&lab, &clock, shown(&["rho@lab"]), true),
-            (&lab, &clock, shown(&["rho@LAB"]), true),
-            (&lab, &clock, shown(&["rho@box"]), false),
-            (&lab, &clock, shown(&["rho"]), true),
+        let waits = CardKind::Waits;
+        let failed = CardKind::Stop("failed");
+        let needs = CardKind::NeedsYou;
+        for (focus, at, kind, labels, admits) in [
+            (&rho, &clock, waits, &["flaky", "rho"][..], true),
+            (&rho, &clock, waits, &["rho@box"], true),
+            (&rho, &clock, waits, &["tide"], false),
+            (&rho, &clock, waits, &["rhombus"], false),
+            (&rho, &clock, waits, &[], false),
+            (&rho, &clock, failed, &["tide"], false),
+            (&rho, &note, waits, &[], true),
+            (&rho, &allowance, needs, &[], true),
+            (&rho, &clock, needs, &["tide"], true),
+            (&rho, &allowance, waits, &[], false),
+            (&lab, &clock, waits, &["rho@lab"], true),
+            (&lab, &clock, waits, &["rho@LAB"], true),
+            (&lab, &clock, waits, &["rho@box"], false),
+            (&lab, &clock, waits, &["rho"], true),
         ] {
             assert_eq!(
-                focus.admits(card, &labels, noon()),
+                focus.admits(&card(at, kind, labels), noon()),
                 admits,
-                "{focus:?} {labels:?}"
+                "{focus:?} {at} {kind:?} {labels:?}"
             );
         }
         let until = noon() + SignedDuration::from_mins(45);
         let quiet = DealerFocus::QuietUntil(until);
-        for (card, labels) in [(&clock, shown(&["rho"])), (&note, shown(&[]))] {
-            assert!(!quiet.admits(card, &labels, noon()), "{card:?}");
-            assert!(
-                quiet.admits(card, &labels, until),
-                "a quiet that ended is all"
-            );
-            assert!(DealerFocus::All.admits(card, &labels, noon()));
+        for card in [
+            card(&clock, waits, &["rho"]),
+            card(&note, waits, &[]),
+            card(&allowance, needs, &[]),
+        ] {
+            assert!(!quiet.admits(&card, noon()), "{card:?}");
+            assert!(quiet.admits(&card, until), "a quiet that ended is all");
+            assert!(DealerFocus::All.admits(&card, noon()));
         }
         assert_eq!(quiet.at(until), &DealerFocus::All);
         assert_eq!(quiet.quiet_left(noon()).as_deref(), Some("quiet 45m"));

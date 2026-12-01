@@ -37,8 +37,8 @@ use rho_dealer::when::{
 };
 use rho_dealer::{Address, Addressed as _, Card, Claim, Saids, Snapshot, Until};
 use rho_gui_frame::{
-    CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame, ScreenProps, System,
-    Target, Via,
+    CLOSE_AND_DEAL, CardHere, Command, DEAL_NEXT, DESK, Dealt, Finds, FocusNote, Found, Frame,
+    ScreenProps, System, Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Verdict, Write};
 
@@ -64,6 +64,9 @@ pub(crate) struct Desk {
     pub(crate) frame: Frame,
     /// The ranking as of the last rank ([`Desk::rank`]).
     pub(crate) hand: Signal<Hand>,
+    /// Whether a system was still reading what it claims from at the last
+    /// rank: the hand is not yet all that waits.
+    pub(crate) reading: Signal<bool>,
     /// What the hosts answered for the charts.
     pub(crate) answers: Signal<Answers>,
     /// Sounds the chime, once for each live card that arrives
@@ -129,6 +132,7 @@ pub fn make(frame: Frame, chime: fn(), ranked: fn(Ranked), marks: Arc<Snapshot>)
     let desk = Desk {
         frame,
         hand: Signal::new(Hand::default()),
+        reading: Signal::new(true),
         answers: Signal::new(Answers::default()),
         chime,
         ranked,
@@ -199,10 +203,11 @@ impl Desk {
         // When the last wake came, the clock's included, or was let rank.
         let mut woke_at = None;
         loop {
-            let (ask, at, claimed) = watch.reset_and_run_in(|| {
+            let (ask, at, claimed, reading) = watch.reset_and_run_in(|| {
                 let at = Instant::now();
                 let claims = self.claims();
                 let claimed = at.elapsed();
+                let reading = self.claimed.peek().reading();
                 let attention = self.frame.attention();
                 let attention = attention.read();
                 let saids = Saids::moved(&attention.marks, followed);
@@ -212,7 +217,7 @@ impl Desk {
                     saids,
                     now: Zoned::now(),
                 };
-                (ask, at, claimed)
+                (ask, at, claimed, reading)
             });
             let now = ask.now.clone();
             let mut asked = self.asked;
@@ -254,6 +259,10 @@ impl Desk {
                 .min();
             if *hand.peek() != ranked {
                 hand.set(ranked);
+            }
+            let mut held = self.reading;
+            if *held.peek() != reading {
+                held.set(reading);
             }
             self.frame.ready(ahead);
             let by_itself = next_change
@@ -332,29 +341,44 @@ impl Desk {
     }
 
     /// Hears `hand` for the chime, and says whether it rings: for a live
-    /// card that arrived where it cannot already be read. Never on the
-    /// desk, which shows the whole hand, nor for the card in view on its
-    /// column (a pane beside it does not show it), nor in
-    /// a quiet or for a card the focus leaves out, nor for one an away
-    /// host's cache holds, which is only what the host last said.
+    /// card that arrived where the user is not already reading it. While
+    /// they are at the window (it has the keyboard and they are not
+    /// idle), nothing rings on the desk, which shows the whole hand, nor
+    /// for the card in view on its column while its column shows its
+    /// newest message; one that landed below a stuck draft (`↑ new`), or
+    /// beside it on a pane, rings. Nothing rings in a quiet or for a card
+    /// the focus leaves out, nor for one an away host's cache holds, which
+    /// is only what the host last said.
     fn hear(self, signals: &mut Signals, hand: &Hand, now: Timestamp) -> bool {
-        let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
+        let attended = self.frame.attended();
+        let on_desk = attended && self.frame.here().is_some_and(|here| here.kind() == DESK);
         // Beside its thread on a pane, the column does not show what came.
         let in_view = match self.frame.card_here() {
             CardHere::Attached => None,
-            _ => self.in_view(),
+            _ => self.in_view().filter(|_| attended),
         };
         let away = self.away_hosts();
         signals
             .hear(hand, |card| {
                 !on_desk
-                    && Some(card.address()) != in_view.as_ref()
+                    && !(Some(card.address()) == in_view.as_ref() && self.shows(card))
                     && self.admits(card, now)
                     && !self
                         .host_of(card.address())
                         .is_some_and(|host| away.contains(&host))
             })
             .is_some()
+    }
+
+    /// Whether the column of `card`'s thread shows what the card says
+    /// ([`Frame::seen_through`]): not while its newest message waits below
+    /// a stuck draft.
+    fn shows(&self, card: &Card) -> bool {
+        match (card.seen(), self.frame.seen_through(card.address())) {
+            (Seen::Topic(says), Some(Seen::Topic(shown))) => shown >= says,
+            (Seen::Topic(_), _) => false,
+            _ => true,
+        }
     }
 
     /// Waits `wait` on the runtime's clock: the window's thread is outside
@@ -561,11 +585,16 @@ impl Desk {
     /// `space-j`: pass over the card in view, and open the top of the
     /// rest, as the cards deal now ([`deal::dealing`]). With nothing to deal,
     /// the desk opens and the echo line says so. The card in view that is
-    /// all that waits stays.
-    pub(crate) fn pull(self) {
+    /// all that waits stays. `space shift-j` (`close`) closes the screen
+    /// in view first, and deals from it all the same: the place it
+    /// uncovers is neither skipped nor in the way.
+    pub(crate) fn pull(self, close: bool) {
         // A quiet holds every card until it ends: the desk shows, the echo
         // says how long is left, and nothing is skipped.
         if let Some(quiet) = self.focus.peek().quiet_left(Timestamp::now()) {
+            if close {
+                self.frame.close();
+            }
             self.open_desk();
             return self.frame.echo(quiet);
         }
@@ -582,12 +611,20 @@ impl Desk {
             deal::pull(admitted, in_view.as_ref(), drafted)
         };
         match pulled {
-            Pull::Only(card) => self.frame.echo(format!(
-                "only waiting card: {}",
-                self.called(card.address())
-            )),
+            Pull::Only(card) => {
+                if close {
+                    self.frame.close();
+                }
+                self.frame.echo(format!(
+                    "only waiting card: {}",
+                    self.called(card.address())
+                ));
+            }
             Pull::Deal { next, skip } => {
                 let skipped = skip.map(|card| self.skip(&card));
+                if close {
+                    self.frame.close();
+                }
                 match next {
                     Some(card) => {
                         self.frame.open_on_column(card.address().clone());
@@ -652,14 +689,21 @@ impl Desk {
     }
 
     /// Says `said`, and when the screen in view is the card at `address`,
-    /// deals the next; the last card put away says the deal is empty too.
+    /// deals the next the focus lets deal, as `space-j` would; in a quiet,
+    /// or with the last card put away, the desk opens and says so.
     fn put_away(self, address: &Address, said: String) {
         if self.own_card().as_ref() != Some(address) {
             return self.frame.echo(said);
         }
+        let now = Timestamp::now();
+        if let Some(quiet) = self.focus.peek().quiet_left(now) {
+            self.open_desk();
+            return self.frame.echo(format!("{said} · {quiet}"));
+        }
         let next = {
             let (hand, aside) = (self.hand.peek(), self.aside.peek());
             deal::dealing(&hand, &aside)
+                .filter(|card| self.admits(card, now))
                 .map(Card::address)
                 .find(|next| *next != address)
                 .cloned()
@@ -694,12 +738,6 @@ impl Desk {
     }
 
     fn mute(self) {
-        if self
-            .own_card()
-            .is_some_and(|here| here.kind() == Address::NOTE)
-        {
-            return self.frame.echo("mute: a local thread is never muted");
-        }
         let Some(thread) = self.thread_here() else {
             return self.frame.echo("mute: no thread here");
         };
@@ -737,11 +775,6 @@ impl Desk {
     /// `snooze thread` for as long as `typed` says, or `clear`; with
     /// nothing typed, `Commands` asks how long.
     fn snooze(self, typed: Option<String>) {
-        // A `🔒` thread keeps its Draft as an entry first: what it reminds
-        // of.
-        if !self.frame.keep() {
-            return self.frame.echo("nothing to remind");
-        }
         let Some(thread) = self.snoozable() else {
             return self.frame.echo("snooze thread: nothing to snooze here");
         };
@@ -763,6 +796,11 @@ impl Desk {
         };
         match read {
             Ok(until) => {
+                // A `🔒` thread keeps its Draft as an entry once the time
+                // is known, not before: what it reminds of.
+                if !self.frame.keep() {
+                    return self.frame.echo("nothing to remind");
+                }
                 let at = until.resolve(&now).to_zoned(now.time_zone().clone());
                 // What waits, or a notice, is held back; a quiet thread is
                 // dealt when the snooze ends.
@@ -843,7 +881,8 @@ impl Desk {
             .target(snooze_target)
             .keys("space s");
         [
-            Command::new(&DEAL_NEXT, move |_, _, _| self.pull()).keys("space j"),
+            Command::new(&DEAL_NEXT, move |_, _, _| self.pull(false)).keys("space j"),
+            Command::new(&CLOSE_AND_DEAL, move |_, _, _| self.pull(true)).keys("space shift-j"),
             here(
                 Command::new(&DONE, move |_, _, _| self.done())
                     .keys("space d")

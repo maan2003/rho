@@ -17,9 +17,6 @@ pub const AGENT_BLOCKED_HEAD_START: f64 = 1.0;
 /// A `🔒` local thread's reminder come due: the user asked to be brought
 /// it then, so it presses as mail addressed to them does.
 pub const REMINDER_HEAD_START: f64 = 1.0;
-/// How many days before a deadline it starts to press, when the user did
-/// not say.
-pub const DEADLINE_LEAD_DAYS: u32 = 3;
 /// How long a card stays live: a thread the user wrote in this recently,
 /// or a reminder this soon after it came due. A live card deals ahead of
 /// every card that is not, newest first, and it chimes as it arrives, so
@@ -51,9 +48,6 @@ pub enum Curve {
     /// Someone waits on the user: rises from a head start by
     /// [`WAITING_SLOPE_PER_DAY`] for every day since `since`.
     Waiting { head_start: f64, since: Timestamp },
-    /// Due at `by`: shows `lead_days` before, rises to it, and jumps over
-    /// everything once it has passed.
-    Deadline { by: Timestamp, lead_days: u32 },
 }
 
 impl Curve {
@@ -62,27 +56,14 @@ impl Curve {
             Self::Waiting { head_start, since } => {
                 head_start + WAITING_SLOPE_PER_DAY * days(since, now).max(0.0)
             }
-            Self::Deadline { by, lead_days } => {
-                let late = days(by, now);
-                let lead = f64::from(lead_days.max(1));
-                match late {
-                    late if late < -lead => f64::NEG_INFINITY,
-                    late if late <= 0.0 => late / lead,
-                    late => 1_000_000.0 + late,
-                }
-            }
         }
     }
 
     /// The words for where the curve stands: `reason` with its `{age}`
-    /// filled in, or the curve's own words for a deadline.
+    /// filled in.
     pub fn label(&self, reason: &str, now: Timestamp) -> String {
         match *self {
             Self::Waiting { since, .. } => reason.replace("{age}", &age(since, now)),
-            Self::Deadline { by, .. } => match days(by, now) {
-                late if late > 0.0 => format!("deadline · {}d late", late.floor() as u64),
-                late => format!("deadline · {}d", (-late).ceil() as u64),
-            },
         }
     }
 
@@ -102,27 +83,6 @@ impl Curve {
                 };
                 after(SignedDuration::from_millis(next.min(unit.until())), since)
             }
-            Self::Deadline { by, .. } => {
-                let day = |days: f64| SignedDuration::from_secs(days as i64 * 86_400);
-                match days(by, now) {
-                    late if late > 0.0 => after(day(late.floor() + 1.0), by),
-                    // Due today only for the moment it is due.
-                    0.0 => after(SignedDuration::from_nanos(1), by),
-                    late => after(-day((-late).ceil() - 1.0), by),
-                }
-            }
-        }
-    }
-
-    /// The moments at which this curve jumps rather than slides: a
-    /// deadline coming into view or passing.
-    pub(crate) fn steps(&self) -> Vec<Timestamp> {
-        match *self {
-            Self::Waiting { .. } => Vec::new(),
-            Self::Deadline { by, lead_days } => vec![
-                by - SignedDuration::from_hours(24 * i64::from(lead_days.max(1))),
-                by,
-            ],
         }
     }
 }
@@ -200,57 +160,32 @@ mod tests {
 
     /// A curve's words stay what they say until the time it says they
     /// hold until, and say something new from then: across each change of
-    /// unit, a day less to go, a deadline passing and a day late.
+    /// unit.
     #[test]
     fn the_words_hold_until_they_say_something_new() {
         let hours = |hours: i64| hours * 3_600;
-        let waiting = Curve::Waiting {
+        let curve = Curve::Waiting {
             head_start: 1.0,
             since: noon(),
         };
-        let by = noon() + SignedDuration::from_hours(26);
-        let deadline = Curve::Deadline { by, lead_days: 3 };
-        let curves = [
-            (
-                waiting,
-                [
-                    (-60, hours(3)),
-                    (hours(23), hours(25)),
-                    (hours(34), hours(62)),
-                ],
-            ),
-            (
-                deadline,
-                [
-                    (0, hours(3)),
-                    (hours(25), hours(27)),
-                    (hours(49), hours(51)),
-                ],
-            ),
-        ];
-        let words = |curve: Curve, at: Timestamp| curve.label("waits · {age}", at);
-        let mut checked = vec![by, by - SignedDuration::from_secs(1)];
-        for (curve, spans) in curves {
-            for (from, to) in spans {
-                checked.clear();
-                checked.extend(
-                    (from..to)
-                        .step_by(7)
-                        .map(|secs| noon() + SignedDuration::from_secs(secs)),
-                );
-                if curve == deadline {
-                    checked.extend([by, by - SignedDuration::from_secs(1)]);
-                }
-                for &at in &checked {
-                    let until = curve.label_until(at);
-                    let said = words(curve, at);
-                    assert!(until > at, "{curve:?} at {at}");
-                    let last = until - SignedDuration::from_nanos(1);
-                    assert_eq!(words(curve, last), said, "{curve:?} from {at} to {last}");
-                    let between = at + last.duration_since(at) / 2;
-                    assert_eq!(words(curve, between), said, "{curve:?} at {between}");
-                    assert_ne!(words(curve, until), said, "{curve:?} at {until}, from {at}");
-                }
+        let words = |at: Timestamp| curve.label("waits · {age}", at);
+        for (from, to) in [
+            (-60, hours(3)),
+            (hours(23), hours(25)),
+            (hours(34), hours(62)),
+        ] {
+            for at in (from..to)
+                .step_by(7)
+                .map(|secs| noon() + SignedDuration::from_secs(secs))
+            {
+                let until = curve.label_until(at);
+                let said = words(at);
+                assert!(until > at, "at {at}");
+                let last = until - SignedDuration::from_nanos(1);
+                assert_eq!(words(last), said, "from {at} to {last}");
+                let between = at + last.duration_since(at) / 2;
+                assert_eq!(words(between), said, "at {between}");
+                assert_ne!(words(until), said, "at {until}, from {at}");
             }
         }
     }
@@ -274,19 +209,6 @@ mod tests {
             since: ago(1.0 / 24.0),
         };
         assert!((hour_ago.priority(noon()) - (AGENT_BLOCKED_HEAD_START + 0.5)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_deadline_shows_its_lead_ahead_and_jumps_once_late() {
-        let deadline = |days: f64, lead_days| Curve::Deadline {
-            by: ago(-days),
-            lead_days,
-        };
-        assert_eq!(deadline(5.0, 3).priority(noon()), f64::NEG_INFINITY);
-        assert_eq!(deadline(2.0, 4).priority(noon()), -0.5);
-        assert_eq!(deadline(-1.0, 4).priority(noon()), 1_000_001.0);
-        assert_eq!(deadline(2.0, 4).label("", noon()), "deadline · 2d");
-        assert_eq!(deadline(-1.0, 4).label("", noon()), "deadline · 1d late");
     }
 
     #[test]

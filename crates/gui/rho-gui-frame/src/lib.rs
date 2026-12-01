@@ -67,8 +67,8 @@ mod view;
 pub use clock::use_minute;
 pub use command::{Command, Spelling, Target, Via};
 pub use frame::{
-    DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS, SWITCH_CLAUDE_ACCOUNT, Start,
-    use_frame, use_frame_root,
+    CLOSE_AND_DEAL, DEAL_NEXT, DESK, Font, Frame, HostView, NEW_THREAD, SPELLINGS,
+    SWITCH_CLAUDE_ACCOUNT, Start, use_frame, use_frame_root,
 };
 pub use heading::Heading;
 pub use keys::{Keyed, Mode, Next, NextKey};

@@ -120,9 +120,11 @@ pub trait System: 'static {
     /// until a signal read here moves, so read what they follow (not
     /// `peek`), and leave the time to the ranking: a claim says since
     /// when, not how much it weighs now. A claim that did not change is
-    /// best handed out as the same `Arc` again.
-    fn claims(&self, _marks: &rho_dealer::Marks) -> Vec<Arc<rho_dealer::Claim>> {
-        Vec::new()
+    /// best handed out as the same `Arc` again. `None` while the system
+    /// is still reading what it claims from, such as the mail copy at a
+    /// start: the desk says it is reading rather than that nothing waits.
+    fn claims(&self, _marks: &rho_dealer::Marks) -> Option<Vec<Arc<rho_dealer::Claim>>> {
+        Some(Vec::new())
     }
 
     /// The words the user has half written at `address`, such as a

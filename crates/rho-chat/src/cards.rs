@@ -190,13 +190,14 @@ impl ModelCause {
 /// allowance reset. A model's trouble ([`ModelCause`]) opens the threads
 /// it holds; a model that may answer any moment is no card, only `stuck`
 /// where its threads are. While a cause holds up a thread the user wrote
-/// in within the hour it is live, as that thread would be.
+/// in within the hour it is live, as that thread would be. It arrives
+/// once, as the cause first held a thread: another thread held up by it
+/// is no new arrival, so it chimes once for the cause, not once a thread.
 pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str)>) -> Vec<Claim> {
     /// What waits on one cause.
     struct Held<'a> {
         threads: usize,
         since: UnixMs,
-        latest: UnixMs,
         spoke: Option<UnixMs>,
         hosts: Vec<&'a str>,
     }
@@ -209,13 +210,11 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
             let held = causes.entry(cause).or_insert(Held {
                 threads: 0,
                 since,
-                latest: since,
                 spoke: None,
                 hosts: Vec::new(),
             });
             held.threads += 1;
             held.since = held.since.min(since);
-            held.latest = held.latest.max(since);
             let spoke = ThreadMail::of(chat, thread)
                 .user_wrote()
                 .map(|wrote| wrote.at);
@@ -236,7 +235,7 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
             let mut claim = Claim::new(
                 address.clone(),
                 curve,
-                CardKind::Stop("needs you"),
+                CardKind::NeedsYou,
                 format!("{address}/{}", held.threads),
             );
             let wait = match held.threads {
@@ -245,7 +244,6 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
             };
             claim.title = format!("{} · {wait}", cause.title());
             claim.context = held.hosts.join(", ");
-            claim.latest = unix(held.latest.0);
             claim.spoke = held.spoke.map(|spoke| unix(spoke.0));
             claim
         })
@@ -1318,6 +1316,39 @@ mod tests {
         assert_eq!(w.chat.message(stop).unwrap().text(), "Work carried on.");
     }
 
+    /// Another thread held up by an empty allowance is no new arrival: the
+    /// card says the cause came when it first held a thread, so it chimes
+    /// once for the account, not once a thread.
+    #[test]
+    fn an_empty_allowance_arrives_once_for_its_account() {
+        let mut w = world();
+        let first = w.agent("first");
+        let second = w.agent("second");
+        let waits = |since| ThreadWork::AllowanceEmpty {
+            account: "work".into(),
+            since,
+        };
+        let began = UnixMs(w.ms());
+        w.chat
+            .set_work([(first, waits(began))].into_iter().collect());
+        let [claim] = &outside_claims([(&w.chat, "lab")])[..] else {
+            panic!("one cause")
+        };
+        let arrived = claim.latest;
+        w.pass(mins(5));
+        let later = UnixMs(w.ms());
+        w.chat.set_work(
+            [(first, waits(began)), (second, waits(later))]
+                .into_iter()
+                .collect(),
+        );
+        let [claim] = &outside_claims([(&w.chat, "lab")])[..] else {
+            panic!("one cause")
+        };
+        assert_eq!(claim.title, "claude/work allowance empty · 2 threads wait");
+        assert_eq!(claim.latest, arrived, "the second thread is no arrival");
+    }
+
     /// An empty Claude allowance holding up fourteen threads is one card:
     /// it opens the account's notice and names the account and how many
     /// threads wait, while a failure of the work's own in another thread
@@ -1352,7 +1383,7 @@ mod tests {
         else {
             panic!("{}", w.hand())
         };
-        assert_eq!(allowance.kind(), CardKind::Stop("needs you"));
+        assert_eq!(allowance.kind(), CardKind::NeedsYou);
         assert_eq!(
             allowance.heading(),
             "lab › claude/work allowance empty · 14 threads wait"
@@ -1519,9 +1550,9 @@ mod tests {
                 "stuck:gpt/key".to_owned(),
                 "gpt key refused · 5 threads wait".to_owned(),
                 "lab, home".to_owned(),
-                unix(at + 9),
+                unix(at),
             )],
-            "one card, its newest thread its latest; a transient trouble none"
+            "one card, arrived as its first thread was held; a transient trouble none"
         );
         let cause = ModelCause::from_address(&rho_dealer::Address::parse("stuck:gpt/key").unwrap());
         assert_eq!(
@@ -1654,7 +1685,11 @@ mod tests {
         w.pass(mins(90));
         assert_eq!(w.hand(), "c · waits · 1.0h", "c is due, a not yet");
         w.pass(hours(1) + mins(5));
-        assert_eq!(w.hand(), "c · waits · 2.1h\na · waits · 5m");
+        assert_eq!(
+            w.hand(),
+            "a · waits · 5m\nc · waits · 2.1h",
+            "a, just due, is live and deals first"
+        );
         w.done(a);
         w.writes_to(c);
         assert_eq!(w.hand(), "", "done or the user's words take it back");

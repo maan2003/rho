@@ -116,6 +116,11 @@ impl Default for Marks {
     }
 }
 
+/// The most a device's clock may run ahead for this one's entries to
+/// follow it ([`Marks::next_at`]): a clock this far off is wrong, and an
+/// entry it stamped sorts ahead of what is said here until the time comes.
+const CLOCK_LEAD: SignedDuration = SignedDuration::from_mins(5);
+
 /// Whether `node` is a note with text that is not deleted.
 fn is_note(node: &Address, marks: &NodeMarks) -> bool {
     node.as_note().is_some()
@@ -242,10 +247,14 @@ impl Marks {
     }
 
     /// When something said `now` is said: never at or before anything
-    /// already here, so it sorts after everything this device has seen.
+    /// already here, so it sorts after everything this device has seen;
+    /// but never past [`CLOCK_LEAD`] ahead of `now`. A device whose clock
+    /// runs fast would otherwise carry every later entry with it, and a
+    /// snooze or skip said for an hour, which counts from when it is
+    /// said, would hold the hour and the lead.
     pub fn next_at(&self, now: &Zoned) -> Zoned {
         match self.newest {
-            Some(newest) if newest >= now.timestamp() => {
+            Some(newest) if newest >= now.timestamp() && newest <= now.timestamp() + CLOCK_LEAD => {
                 (newest + SignedDuration::from_nanos(1)).to_zoned(now.time_zone().clone())
             }
             _ => now.clone(),
@@ -777,6 +786,22 @@ mod tests {
         let next = marks.next_at(&at(5));
         assert!(next.timestamp() > at(10).timestamp());
         assert_eq!(marks.next_at(&at(20)), at(20));
+    }
+
+    /// A clock far ahead is not followed: what this device says next is
+    /// said now, so a snooze for an hour said here holds an hour, not the
+    /// hour and the day the phone's clock is ahead.
+    #[test]
+    fn a_clock_far_ahead_is_not_followed() {
+        let mut marks = Marks::default();
+        marks.apply([said(PHONE, 4, Fact::Mute { node: agent() })]);
+        assert!(marks.next_at(&at(0)).timestamp() > at(4).timestamp());
+        marks.apply([said(PHONE, 24 * 60, Fact::Mute { node: agent() })]);
+        assert_eq!(marks.next_at(&at(0)), at(0));
+        assert_eq!(
+            marks.next_at(&at(24 * 60 - 4)).timestamp(),
+            at(24 * 60).timestamp() + SignedDuration::from_nanos(1)
+        );
     }
 
     /// A bookmark is what was said last about it from any device: a

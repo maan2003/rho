@@ -8,8 +8,8 @@ from are in `src/curve.rs`.
 The deal ranks every card by priority, highest first. Pinging mail and
 stops wait until answered, rising half a unit an hour from a head start,
 so the longest wait comes to the top and none starves. A live card, in a
-thread the user wrote in within the hour or a reminder within the hour
-it came due, deals ahead of every other, the newest first, and only a
+thread the user wrote in within the hour or within the hour a snooze on
+it ended, deals ahead of every other, the newest first, and only a
 live card chimes as it arrives: `space-j` after a chime deals what
 chimed. A skip is a done that lasts a while. The user answers waiting
 mail with a reply or verdict; either reads the whole thread through the
@@ -51,10 +51,11 @@ A card is titled by the thread's subject and carries the thread's labels.
 | # | History and facts | Card |
 |---|---|---|
 | Z1 | Snoozed | nothing until it ends |
-| Z2 | Snooze ends, the node still wants the user | its own card, its wait counting from the snooze's end |
+| Z2 | Snooze ends, the node still wants the user | its own card, its wait counting from the snooze's end, live for the hour after: it deals first and chimes once |
 | Z3 | Snooze ends, the node wants nothing | nothing |
 | Z4 | Snoozed, then the user wrote in the thread and an answer came | the snooze holds until it ends: an explicit snooze is firm |
 | Z6 | Snoozed again and again | every snooze is kept; not ranked on yet |
+| Z8 | Unsnoozed: a snooze that ends as it is said | no snooze at all: the card is as it was before the snooze, not live, and a reminder is cleared |
 | Z7 | Snoozed while it wanted nothing: a reminder | its own card, waiting from when the snooze ends, until done or the user writes in it |
 | T6 | Done or muted | takes back the snooze |
 
