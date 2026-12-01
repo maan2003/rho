@@ -22,15 +22,6 @@ pub fn open(
     link.run(move |dialer| dial_terminal(dialer, agent, terminal_id, cols, rows))
 }
 
-/// The running terminals on the host `link` reaches, of one agent when it
-/// names one.
-pub fn list(
-    link: &rho_agent_hosts::Link,
-    agent: Option<String>,
-) -> impl Future<Output = anyhow::Result<Vec<TerminalInfo>>> + Send + 'static {
-    link.run(move |dialer| dial_terminal_list(dialer, agent))
-}
-
 /// The id a fresh terminal of an agent takes: one past the highest of
 /// those running, so it never collides with one.
 pub fn next_terminal_id(running: &[TerminalInfo]) -> u64 {

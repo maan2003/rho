@@ -1,12 +1,11 @@
 //! The agents, as the client holds them.
 //!
-//! An agent is its directory entry; a transcript is the fold of an agent's
-//! workset rows, with the host's live tail on its end. This crate owns
-//! every step of that: the host frames that carry it, the fold on its own
-//! thread ([`model`]) and the disk copy ([`cache`]). What crosses out is
-//! agents as they now stand; nothing above needs to know there is a fold
-//! underneath. Mail is not here: it is `rho-chat`'s, and a transcript names
-//! the messages it was handed by id. Nothing here draws: the screens are
+//! An agent is its directory entry; its workset's raw log is the lines of
+//! its workset rows ([`log`]). This crate owns every step of that: the
+//! host frames that carry it, the directory on its own thread ([`model`])
+//! and the disk copy ([`cache`]). What crosses out is agents as they now
+//! stand. Mail is not here: it is `rho-chat`'s, and a log names the
+//! messages an agent wrote by id. Nothing here draws: the screens are
 //! `rho-gui-agents`'s.
 //!
 //! [`protocol`] is what a client and a host say about agents; the host uses
@@ -23,7 +22,9 @@ pub mod charts;
 #[cfg(feature = "client")]
 pub mod find;
 #[cfg(feature = "client")]
-pub mod fold;
+pub mod identity;
+#[cfg(feature = "client")]
+pub mod log;
 #[cfg(feature = "client")]
 pub mod map;
 #[cfg(feature = "client")]
@@ -35,21 +36,11 @@ pub mod remote;
 #[cfg(feature = "client")]
 pub mod runtimes;
 #[cfg(feature = "client")]
-pub mod session;
-#[cfg(feature = "client")]
 pub use protocol::snippets;
-#[cfg(feature = "client")]
-pub mod state;
 #[cfg(feature = "client")]
 pub mod steering;
 #[cfg(feature = "client")]
-pub mod steps;
-#[cfg(feature = "client")]
-pub mod store;
-#[cfg(feature = "client")]
 pub mod stream;
-#[cfg(feature = "client")]
-pub mod transcripts;
 #[cfg(feature = "client")]
 pub mod usage;
 #[cfg(feature = "client")]
@@ -58,7 +49,7 @@ pub mod work_name;
 #[cfg(feature = "client")]
 pub use find::AgentHit;
 #[cfg(feature = "client")]
-pub use fold::{AgentIdentity, MirroredAgent, TranscriptFold, transcript};
+pub use identity::{AgentIdentity, MirroredAgent};
 #[cfg(feature = "client")]
 pub use map::{AgentFiling, AgentLife, AgentMap, Participant};
 #[cfg(feature = "client")]

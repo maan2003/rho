@@ -54,14 +54,10 @@ pub fn rewound(label: &str, back: Rewind, taken_back: &[String]) -> String {
     let turns = match back {
         Rewind::Turns(1) => "one turn".to_owned(),
         Rewind::Turns(turns) => format!("{turns} turns"),
-        Rewind::After(_) => "to the step".to_owned(),
     };
     let mut echo = format!("rewound {turns}: {label}");
     if let Some(words) = taken_back.first() {
-        echo.push_str(&format!(
-            " · took back \"{}\"",
-            crate::steps::preview(words)
-        ));
+        echo.push_str(&format!(" · took back \"{}\"", crate::log::summary(words)));
         if taken_back.len() > 1 {
             echo.push_str(&format!(" and {} more", taken_back.len() - 1));
         }

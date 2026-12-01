@@ -22,7 +22,6 @@ use std::time::Duration;
 use anyhow::Context as _;
 use rho_agent_types::transcript::ExecId;
 use rho_agent_types::{AgentId, CellEnd, ContentPart, MessageId, Rewind, Role, UnixMs, Wpos};
-use rho_agents_client::protocol::transcript::{ArgumentsFormat, Item};
 use rho_notebook::{CellHandle, Notebook};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -40,7 +39,7 @@ use crate::worker::shared::outbox::{Outbound, Outbox};
 use crate::worker::shared::waiting::{Taken, Waiting};
 use crate::worker::shared::wake::{Decision, Facts};
 use crate::worker::shared::{Progress, tools, wake};
-use crate::{AgentStatus, InferenceState, RuntimeState, StreamingResponse};
+use crate::{AgentStatus, InferenceState, RuntimeState};
 
 /// Retries are volatile: restarting never resumes work without fresh input.
 struct Backoff {
@@ -209,7 +208,7 @@ enum Control {
         back: Rewind,
         reply: oneshot::Sender<anyhow::Result<()>>,
     },
-    /// Tell the live tail whole, for a client that just started looking.
+    /// Publish the status again, for a host that just adopted this agent.
     TellTail,
 }
 
@@ -217,7 +216,6 @@ enum Control {
 struct Latest {
     cell: CellHandle,
     call: Call,
-    published: bool,
     /// Whether the transcript has been told how the cell ended.
     end_told: bool,
 }
@@ -296,8 +294,6 @@ pub(crate) struct Agent {
     /// The next wake says the notebook is new.
     fresh: bool,
     responding: bool,
-    writing: Option<Call>,
-    response_id: String,
     /// The latest cell and its call. Older ones live on in the notebook's
     /// sources.
     cell: Option<Latest>,
@@ -368,8 +364,6 @@ impl Agent {
             archived: cursor.archived,
             fresh: false,
             responding: false,
-            writing: None,
-            response_id: String::new(),
             cell: None,
             interrupted: false,
             waiting: Waiting::default(),
@@ -628,10 +622,7 @@ impl Agent {
         self.drain_outbox().await?;
         self.flush().await?;
         let rows = self.host.history().await?;
-        let to = rewind_point(&rows, back).context(match back {
-            Rewind::Turns(_) => "the agent has not made a model request",
-            Rewind::After(_) => "no turn started after this step",
-        })?;
+        let to = rewind_point(&rows, back).context("the agent has not made a model request")?;
         self.host
             .append(Event::Rewound {
                 agent: self.agent_id,
@@ -972,23 +963,11 @@ impl Agent {
 
     async fn respond(&mut self, mut turn: PreparedTurn) -> anyhow::Result<()> {
         self.responding = true;
-        self.response_id = uuid::Uuid::new_v4().to_string();
-        self.writing = None;
         self.publish().await?;
         let step = {
             // The socket actor emits ordered owned events; the agent alone
             // admits Python.
             let mut streaming = None;
-            // Full replaceable snapshots copy the accumulated code. Coalesce
-            // provider fragments into 50 ms display frames rather than copying
-            // on every fragment (the last fragment is published before commit).
-            // Each frame still copies/serializes O(current response bytes),
-            // including once per focused listener; long streams can remain
-            // quadratic in bytes over time, bounded by frame count, not chunks.
-            let mut stream_frame = tokio::time::interval(Duration::from_millis(50));
-            stream_frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut pending_stream = false;
-            let mut stream_needs_runtime = false;
             let session = self.session.clone();
             let result = 'exchange: loop {
                 let host = self.host.clone();
@@ -1012,12 +991,11 @@ impl Agent {
                             match event {
                                 Some(Streamed::Call { carry }) => {
                                     self.stream(&mut streaming, (Some(carry), String::new()));
-                                    pending_stream = true;
-                                    stream_needs_runtime = true;
+                                    // A call opens a cell: its occupancy changes.
+                                    self.publish_occupancy();
                                 }
                                 Some(Streamed::Code(code)) => {
                                     self.stream(&mut streaming, (None, code));
-                                    pending_stream = true;
                                 }
                                 Some(Streamed::Completed(step)) => break 'exchange Ok(step),
                                 Some(Streamed::NeedsContext) => {
@@ -1026,11 +1004,6 @@ impl Agent {
                                 Some(Streamed::Failed(error)) => break 'exchange Err(error),
                                 None => break 'exchange Err(anyhow::anyhow!("model session stopped")),
                             }
-                        },
-                        _ = stream_frame.tick(), if pending_stream => {
-                            self.publish_stream(streaming.as_ref(), stream_needs_runtime);
-                            pending_stream = false;
-                            stream_needs_runtime = false;
                         },
                         control = self.control_rx.recv() => match control {
                             Some(Control::Cancel) => {
@@ -1055,9 +1028,6 @@ impl Agent {
                     }
                 }
             };
-            if pending_stream {
-                self.publish_stream(streaming.as_ref(), stream_needs_runtime);
-            }
             match result {
                 Ok(step) => {
                     self.backoff = None;
@@ -1085,7 +1055,6 @@ impl Agent {
                         ))
                     } else {
                         self.responding = false;
-                        self.writing = None;
                         if self.archived {
                             return self.revive_if_written().await;
                         }
@@ -1157,7 +1126,6 @@ impl Agent {
                 self.cell = Some(Latest {
                     cell,
                     call,
-                    published: false,
                     end_told: false,
                 });
                 self.progress.told_returned = false;
@@ -1249,7 +1217,6 @@ impl Agent {
             self.cell = Some(Latest {
                 cell: notebook.stream(),
                 call: carry.with_code(String::new()),
-                published: false,
                 end_told: false,
             });
             self.progress.told_returned = false;
@@ -1267,52 +1234,11 @@ impl Agent {
         }
     }
 
-    fn publish_stream(&mut self, streaming: Option<&Streaming>, refresh_runtime: bool) {
-        self.writing = streaming.map(|stream| stream.carry.with_code(stream.code.clone()));
-        if refresh_runtime {
-            // Starting a cell changes occupancy; subsequent fragments do not.
-            *self.status.write().expect("poison") = self.status();
-        } else {
-            // Notebook and chat events publish runtime independently. A code
-            // frame changes the response and its derived draft, not runtime.
-            let response = self.response();
-            let draft = self.draft();
-            let mut status = self.status.write().expect("poison");
-            status.response = response;
-            status.draft = draft;
-        }
+    /// Publishes occupancy alone, between the publications that commit
+    /// history first.
+    fn publish_occupancy(&mut self) {
+        *self.status.write().expect("poison") = self.status();
         self.host.published();
-    }
-
-    fn response(&self) -> Option<StreamingResponse> {
-        self.responding.then(|| StreamingResponse {
-            id: self.response_id.clone(),
-            items: self
-                .writing
-                .iter()
-                .map(|call| Item::ToolCall {
-                    id: call.display_id().to_owned(),
-                    name: "exec".to_owned(),
-                    arguments: call.code.clone(),
-                    format: ArgumentsFormat::Text,
-                })
-                .collect(),
-        })
-    }
-
-    fn draft(&self) -> Option<rho_agents_client::protocol::transcript::Draft> {
-        self.cell
-            .as_ref()
-            .filter(|latest| {
-                !latest.published && (self.responding || latest.cell.facts().finished.is_none())
-            })
-            .and_then(|latest| {
-                super::shared::python_preview::tool_preview(
-                    "exec",
-                    &latest.call.code,
-                    ArgumentsFormat::Text,
-                )
-            })
     }
 
     /// What a reader sees, built from the loop's own state.
@@ -1358,8 +1284,6 @@ impl Agent {
                 stale: false,
                 may_change_runtime_kind: false,
             },
-            response: self.response(),
-            draft: self.draft(),
             queued: self.waiting.news(),
         }
     }

@@ -1,6 +1,6 @@
-# rho-gui-agents: the agents' work in rho-gui. The workset transcript,
-# the workset's shell, the list of worksets, and the pushes and fetches
-# that wait for the user at the top of a thread. One System of the frame.
+# rho-gui-agents: the agents' work in rho-gui. A workset's raw log, the
+# tools it runs, and the pushes and fetches that wait for the user at the
+# top of a thread. One System of the frame.
 [package]
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -11,29 +11,18 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The versions Blitz paints with (vendor/blitz/Cargo.toml): a
-# visualization is a widget that paints its SVG.
-anyrender = "0.15.1"
-anyrender_svg = "0.16.0"
-blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false, features = [
-  "custom-widget",
-] }
 dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default-features = false, features = [
   "prelude",
 ] }
 futures.workspace = true
 jiff.workspace = true
-kurbo = "0.13.1"
 rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agent-types.workspace = true
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-chat = { workspace = true, features = ["client"] }
 rho-dealer.workspace = true
 rho-desktop-client = { workspace = true, features = ["client"] }
-rho-gui-content = { path = "../rho-gui-content" }
-rho-gui-editor = { path = "../rho-gui-editor" }
 rho-gui-frame.workspace = true
-rho-gui-reading.workspace = true
 rho-terminal = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true

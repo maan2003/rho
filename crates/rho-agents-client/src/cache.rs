@@ -17,7 +17,7 @@ use redb::{TableDefinition, TableHandle};
 use rho_agent_types::{AgentId, Wpos};
 use rho_db::{RhoDb, Sen, SenValue};
 
-use crate::fold::AgentIdentity;
+use crate::identity::AgentIdentity;
 use crate::protocol::worksets::LogEvent;
 
 /// The database each host's copy counts in, by the host's name. The name

@@ -1,6 +1,6 @@
 //! What a GUI and an agent host say about agents. The protocol itself is
 //! [`worksets`]; this module holds the types its calls share with the host's
-//! other tables (usage, quota, accounts, visualizations) and
+//! other tables (usage, quota, accounts) and
 //! [`transcript`], the vocabulary of a transcript row.
 
 use rho_agent_types::AgentId;
@@ -8,25 +8,6 @@ use senax_encoder::{Decode, Encode, Pack, Unpack};
 
 pub mod transcript;
 pub mod worksets;
-
-/// A recorded visualization.
-#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct Visualization {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct VisualizationContent {
-    pub mime_type: String,
-    pub content: Vec<u8>,
-}
-
-/// Stores an immutable visualization snapshot.
-#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
-pub struct RecordVisualization {
-    pub mime_type: String,
-    pub content: Vec<u8>,
-}
 
 /// Every provider's quota as it stands.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]

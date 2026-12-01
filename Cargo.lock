@@ -6734,13 +6734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "json-stream"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "keccak"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10508,7 +10501,6 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "image",
- "json-stream",
  "libc",
  "prefix-id",
  "pyo3",
@@ -10543,8 +10535,6 @@ dependencies = [
  "tempfile",
  "tikv-jemalloc-ctl",
  "tokio",
- "tree-sitter",
- "tree-sitter-python",
  "url",
  "uuid",
 ]
@@ -10566,7 +10556,6 @@ dependencies = [
  "image",
  "iroh",
  "jiff",
- "json-stream",
  "libc",
  "moq-net",
  "notion-server",
@@ -10597,7 +10586,6 @@ dependencies = [
  "rho-rpc",
  "rho-rtc",
  "rho-terminal",
- "rho-visualizations",
  "rustix 1.1.5",
  "rustix-openpty",
  "senax-encoder",
@@ -10662,7 +10650,6 @@ dependencies = [
  "bytes",
  "camino",
  "futures",
- "json-stream",
  "prefix-id",
  "redb",
  "rho-agent-hosts",
@@ -10822,7 +10809,6 @@ dependencies = [
  "rho-rpc",
  "rho-rtc",
  "rho-terminal",
- "rho-visualizations",
  "serde",
  "serde_json",
  "tempfile",
@@ -11059,23 +11045,16 @@ name = "rho-gui-agents"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "anyrender",
- "anyrender_svg",
- "blitz-dom",
  "dioxus-native",
  "futures",
  "jiff",
- "kurbo",
  "rho-agent-hosts",
  "rho-agent-types",
  "rho-agents-client",
  "rho-chat",
  "rho-dealer",
  "rho-desktop-client",
- "rho-gui-content",
- "rho-gui-editor",
  "rho-gui-frame",
- "rho-gui-reading",
  "rho-rpc",
  "rho-terminal",
  "tokio",
@@ -11535,21 +11514,6 @@ dependencies = [
  "rho-watch",
  "rustix 1.1.5",
  "senax-encoder",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rho-visualizations"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytes",
- "redb",
- "rho-agent-types",
- "rho-db",
- "senax-encoder",
- "sha2 0.11.0",
  "tempfile",
  "tokio",
 ]
@@ -12736,12 +12700,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "streaming-iterator"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 
 [[package]]
 name = "strict-num"
@@ -13954,33 +13912,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "tree-sitter"
-version = "0.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2038684e0058edba0d17302619f62eabce4a8e11c6ac59506996a8d79848851d"
-dependencies = [
- "cc",
- "regex",
- "serde_json",
- "streaming-iterator",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-language"
-version = "0.1.8"
-
-[[package]]
-name = "tree-sitter-python"
-version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
-dependencies = [
- "cc",
- "tree-sitter-language",
 ]
 
 [[package]]

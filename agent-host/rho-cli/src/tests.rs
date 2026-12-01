@@ -78,15 +78,6 @@ fn bare_rho_is_share() {
 }
 
 #[test]
-fn record_visualization_parses() {
-    let args = Args::try_parse(["record-visualization".to_owned()].into_iter()).unwrap();
-    assert!(matches!(
-        args.command,
-        super::Command::RecordVisualization(_)
-    ));
-}
-
-#[test]
 fn evaluation_accepts_sol_role() {
     let args = Args::try_parse(
         ["eval", "task", "--role", "med-eng"]

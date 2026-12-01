@@ -3,7 +3,7 @@
 //! worksets and the agent directory. Mail is its own protocol (`rho-chat`).
 //!
 //! The session ([`Open::Session`]) carries the directory, the rows of the
-//! worksets a client follows, and the live tails of the agents it looks at.
+//! worksets a client follows, and every loaded agent's status.
 //! Everything else is one call ([`Open::Request`]).
 
 use rho_agent_types::{
@@ -11,7 +11,7 @@ use rho_agent_types::{
 };
 use senax_encoder::{Decode, Encode, Pack, Unpack};
 
-use super::transcript::{Item, Live, RuntimeKind, RuntimeState, Speaker, Usage};
+use super::transcript::{Item, RuntimeKind, RuntimeState, Speaker, Usage};
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub enum Open {
@@ -50,10 +50,6 @@ rho_rpc::calls! {
         DeleteWorksets(DeleteWorksets) -> ();
         /// Bulk: one agent's rows from `from`, a page at a time.
         AgentLog(AgentLog) -> AgentLogPage, priority None;
-        // Bulk: an answer that waits behind interactive traffic.
-        Visualization(super::Visualization) -> super::VisualizationContent, priority None;
-        /// Answered with the recorded visualization's id.
-        RecordVisualization(super::RecordVisualization) -> String;
         QuotaUsage(super::QuotaUsage) -> Vec<super::QuotaSummary>;
         QuotaHistory(super::QuotaHistory) -> Vec<super::QuotaSeries>;
         GlobalUsage(super::GlobalUsage) -> Vec<super::AgentUsageSeries>;
@@ -191,8 +187,6 @@ pub enum ClientFrame {
     /// this stream already follows goes on from the rows it sent, so none
     /// is sent twice.
     FollowWorksets { from: Vec<(WorksetId, Wpos)> },
-    /// The agents whose live frames this client wants. Replaces the set.
-    Focus { agent_ids: Vec<AgentId> },
 }
 
 /// What a host says on its session.
@@ -229,12 +223,8 @@ pub enum ServerFrame {
         workset: WorksetId,
         rows: Vec<(Wpos, LogEvent)>,
     },
-    Live {
-        agent_id: AgentId,
-        live: Live,
-    },
-    /// What a loaded agent's runtime is doing, for every agent and not only
-    /// the focused ones: after `Hello`, and on change. The list and the
+    /// What a loaded agent's runtime is doing: after `Hello`, and on
+    /// change. The list and the
     /// dealer read it (a stopped agent is a card).
     Status {
         agent_id: AgentId,
@@ -459,9 +449,6 @@ mod tests {
         let agent = AgentId::from_counter(3, &AgentIdDomain(7)).unwrap();
         round_trips(ClientFrame::FollowWorksets {
             from: vec![(WorksetId([1; 6]), Wpos(4))],
-        });
-        round_trips(ClientFrame::Focus {
-            agent_ids: vec![agent],
         });
         round_trips(ServerFrame::Hello {
             machine_seed: 9,

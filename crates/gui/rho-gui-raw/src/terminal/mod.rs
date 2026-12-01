@@ -1,9 +1,10 @@
 //! A workset's terminal as a raw place (`agents.Terminal`): the
-//! host-owned terminal, filling the window below the top row, painted by
-//! [`grid::Grid`] from the screen the host sends.
+//! host-owned terminal, a pane on its thread's strip, filling the window
+//! below the top row, painted by [`grid::Grid`] from the screen the host
+//! sends.
 //!
-//! Opened by the user it is typing (`INS`); restored at start it is not
-//! ([`crate::place::use_live_when_opened`]). Typing, every key the frame passes
+//! It comes into view in `NOR`, so a slide onto it types into no shell;
+//! `i` or a click types (`INS`). Typing, every key the frame passes
 //! goes to the pty, and the physical `escape` reaches the program as its
 //! `escape`; the wheel moves through the scrollback, or reaches a program that
 //! asks for it. In `NOR` the window's keys work over a read-only copy of the
@@ -12,7 +13,7 @@
 //!
 //! The screen holds no stream to the host while it is not mounted: it
 //! dials the terminal when it mounts and drops the attachment when the
-//! frame lets the place go; the terminal keeps running on the host.
+//! frame lets the pane go; the terminal keeps running on the host.
 
 pub mod grid;
 pub mod keys;
@@ -31,7 +32,7 @@ use rho_gui_editor::{
     Command, Editor, Height, Movement, NormalKey, Options, TextEditor, use_editor,
 };
 use rho_gui_frame::{
-    Behaviour, CardHere, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
+    Behaviour, Heading, Keyed, Mode, Prompt, ScreenProps, use_frame, use_here, use_screen,
 };
 use rho_terminal::channel::{self, TerminalChannel};
 use rho_terminal::protocol::{TermClientFrame, TermServerFrame, WireScreen};
@@ -174,7 +175,6 @@ pub fn TerminalPlace(
         move || {
             Behaviour::new()
                 .live()
-                .card(|| CardHere::Inspected)
                 .selecting(move || editor.extending())
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {
@@ -250,7 +250,6 @@ pub fn TerminalPlace(
     }
 
     let attached = use_memo(move || matches!(*state.read(), State::Open { .. }));
-    crate::place::use_live_when_opened(here, attached);
     // Typing, the keys come from the grid: the frame's root hears them as
     // they bubble, and a paste lands on it.
     let mut guest = use_signal(|| None::<Rc<MountedData>>);
@@ -337,6 +336,16 @@ pub fn TerminalPlace(
                     div {
                         class: "raw-reader",
                         style: "background: {css(colors.background)}; color: {css(colors.foreground)};",
+                        // A click types again, on the live screen, as `i` does.
+                        onclick: {
+                            let live = live.clone();
+                            move |_| {
+                                live.borrow_mut().viewport.show_live();
+                                let mut mode = mode;
+                                mode.set(Mode::Insert);
+                                repaint(generation);
+                            }
+                        },
                         Editor { editor, caret: true, class: "raw-guest raw-copy" }
                     }
                 }

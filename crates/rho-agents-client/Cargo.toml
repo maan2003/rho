@@ -13,7 +13,6 @@ version.workspace = true
 client = [
   "dep:anyhow",
   "dep:futures",
-  "dep:json-stream",
   "dep:prefix-id",
   "dep:redb",
   "dep:rho-agent-hosts",
@@ -33,7 +32,6 @@ senax-encoder.workspace = true
 
 anyhow = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
-json-stream = { workspace = true, optional = true }
 prefix-id = { workspace = true, default-features = false, features = [
   "redb",
 ], optional = true }

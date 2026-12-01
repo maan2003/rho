@@ -1,14 +1,13 @@
-//! One host's agents session: the host's directory, rows and live tails to
-//! the model, and the model's follows and the window's focus back
-//! to the host. The agent log pages a follow needs are read here too, on
-//! streams of their own, so everything the model hears of a host comes in
-//! one order.
+//! One host's agents session: the host's directory and rows to the model,
+//! and the model's follows back to the host. The agent log pages a follow
+//! needs are read here too, on streams of their own, so everything the
+//! model hears of a host comes in one order.
 //!
 //! The host opens it on every connection
 //! ([`rho_agent_hosts::HostStream`]); what is said on it and where its frames
 //! go are this crate's.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc as futures_mpsc;
@@ -70,12 +69,10 @@ pub(crate) enum Command {
 
 /// What this client says down one host's agents stream. Whatever is
 /// queued while the stream is down is dropped when it opens again: the
-/// model says its follows again to each new stream. The focus is state,
-/// so each new stream is told it whole.
+/// model says its follows again to each new stream.
 #[derive(Clone)]
 pub struct AgentCommands {
     commands: futures_mpsc::UnboundedSender<Command>,
-    focus: Arc<Mutex<Option<Vec<AgentId>>>>,
 }
 
 impl AgentCommands {
@@ -90,19 +87,6 @@ impl AgentCommands {
             .commands
             .unbounded_send(Command::ReadLog { agent, read, from });
     }
-
-    /// The agents whose live frames this host should stream: every open
-    /// pane, replaced wholesale. The set the host already has is not sent
-    /// again.
-    pub fn focus(&self, agent_ids: Vec<AgentId>) {
-        let mut focus = self.focus.lock().unwrap();
-        if focus.as_ref() == Some(&agent_ids) {
-            return;
-        }
-        *focus = Some(agent_ids.clone());
-        drop(focus);
-        self.send(ClientFrame::Focus { agent_ids });
-    }
 }
 
 /// One host's agents stream, as the host keeps it across reconnects.
@@ -110,7 +94,6 @@ pub(crate) struct AgentStream {
     host: HostId,
     model: futures_mpsc::UnboundedSender<ToModel>,
     pub(crate) commands: Arc<tokio::sync::Mutex<futures_mpsc::UnboundedReceiver<Command>>>,
-    focus: Arc<Mutex<Option<Vec<AgentId>>>>,
 }
 
 impl AgentStream {
@@ -119,14 +102,12 @@ impl AgentStream {
         model: futures_mpsc::UnboundedSender<ToModel>,
     ) -> (Self, AgentCommands) {
         let (commands, commands_rx) = futures_mpsc::unbounded();
-        let focus = Arc::new(Mutex::new(None));
         let stream = Self {
             host,
             model,
             commands: Arc::new(tokio::sync::Mutex::new(commands_rx)),
-            focus: focus.clone(),
         };
-        (stream, AgentCommands { commands, focus })
+        (stream, AgentCommands { commands })
     }
 }
 
@@ -187,7 +168,6 @@ impl HostStream for AgentStream {
         let host = self.host;
         let model = self.model.clone();
         let commands = self.commands.clone();
-        let focus = self.focus.clone();
         Box::pin(async move {
             let session = async {
                 // Bulk priority: a catch-up must not hold up anything
@@ -197,10 +177,6 @@ impl HostStream for AgentStream {
                 let (mut reader, mut writer) = tokio::io::split(socket);
                 let mut commands = commands.lock().await;
                 while commands.try_recv().is_ok() {}
-                let focus = focus.lock().unwrap().clone();
-                if let Some(agent_ids) = focus {
-                    write_frame(&mut writer, &ClientFrame::Focus { agent_ids }).await?;
-                }
                 let read = async {
                     loop {
                         let frame = read_frame::<_, ServerFrame>(&mut reader).await?;

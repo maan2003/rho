@@ -38,6 +38,11 @@ pub enum Open {
     /// One call, answered with one [`rho_rpc::protocol::Answer`]; then the
     /// stream closes.
     Request(Request),
+    /// Every terminal the host's worksets run, as a senax frame of
+    /// `Vec<TerminalInfo>` once at first and again whenever they change,
+    /// until the client closes the stream; the client says nothing. A
+    /// window shows each beside the thread its workset started from.
+    Running,
 }
 
 rho_rpc::calls! {
@@ -53,7 +58,7 @@ impl rho_rpc::protocol::ProtocolOpen for Open {
     fn debug_reply(&self, frame: &[u8]) -> Option<String> {
         match self {
             Self::Request(request) => Some(request.debug_answer(frame)),
-            Self::Terminal { .. } => None,
+            Self::Terminal { .. } | Self::Running => None,
         }
     }
 }
@@ -232,7 +237,8 @@ impl TermColor {
     pub const DEFAULT_BG: Self = Self::Background;
 }
 
-/// One running terminal in a [`TerminalList`] answer.
+/// One running terminal in a [`TerminalList`] answer or an
+/// [`Open::Running`] frame.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub struct TerminalInfo {
     /// Encoded agent id ("eng-ht08").

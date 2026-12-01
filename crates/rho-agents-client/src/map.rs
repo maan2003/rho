@@ -43,7 +43,7 @@ use camino::Utf8PathBuf;
 use rho_agent_hosts::HostId;
 use rho_agent_types::{AgentId, EndpointId};
 
-use crate::fold::{AgentIdentity, MirroredAgent};
+use crate::identity::{AgentIdentity, MirroredAgent};
 use crate::now_ms;
 use crate::protocol::worksets::SpecView;
 
@@ -625,33 +625,6 @@ impl AgentMap {
             .map(|(_, agent)| *agent)
     }
 
-    /// The agent a scope's transcript is headed by, and every agent it
-    /// shows, the lead first; `None` while none is known.
-    pub fn scope_agents(
-        &self,
-        scope: crate::transcripts::Scope,
-    ) -> Option<(AgentId, Vec<AgentId>)> {
-        let agents = match scope {
-            crate::transcripts::Scope::Workset(workset) => self.workset_agents(workset),
-            crate::transcripts::Scope::Agent(agent) => self
-                .mirrored(agent)
-                .map(|_| vec![agent])
-                .unwrap_or_default(),
-        };
-        Some((*agents.first()?, agents))
-    }
-
-    /// The workset a scope is the work of.
-    pub fn scope_workset(
-        &self,
-        scope: crate::transcripts::Scope,
-    ) -> Option<rho_agent_types::WorksetId> {
-        match scope {
-            crate::transcripts::Scope::Workset(workset) => Some(workset),
-            crate::transcripts::Scope::Agent(agent) => self.agent_workset(agent),
-        }
-    }
-
     /// The workset the agent is in.
     pub fn agent_workset(&self, agent_id: AgentId) -> Option<rho_agent_types::WorksetId> {
         self.agent_identity(agent_id)
@@ -1029,7 +1002,7 @@ mod tests {
             .entry
             .spec
             .props
-            .insert(crate::fold::PRESET.into(), "advisor".into());
+            .insert(crate::identity::PRESET.into(), "advisor".into());
         map.told(vec![named(1, None, 1), advisor]);
         let engineer = map.agent_id_label(agent(1));
         let advisor = map.agent_id_label(agent(2));

@@ -149,7 +149,7 @@ impl Frame {
     /// Opens the place a remembered line is in, and its screen lands on
     /// that line: the message in its thread, the line in a note.
     fn open_found(&self, found: FoundText) {
-        self.open(found.address.clone());
+        self.open_on_column(found.address.clone());
         if let Some(here) = self.here().and_then(|here| self.here_of(&here)) {
             let mut at = here.at;
             at.set(Some(found.point));

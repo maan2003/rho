@@ -16,10 +16,10 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::{Address, Claim, Hand, Marks};
 use rho_gui_frame::{
     Behaviour, CardHere, DEAL_NEXT, DESK, Dealt, Font, Frame, FrameView, Line, ScreenProps, Start,
-    System, Theme, use_frame_root, use_screen,
+    System, Theme, use_frame_root, use_here, use_screen,
 };
 
-use crate::spell::UNDO;
+use crate::spell::{DONE, UNDO};
 
 thread_local! {
     /// How often the desk chimed, on this test's thread.
@@ -50,8 +50,11 @@ impl System for StandIn {
         &["stand-in"]
     }
 
-    fn screen(&self, _address: &Address) -> Option<Component<ScreenProps>> {
-        Some(CardScreen)
+    fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
+        match self.is_pane(address) {
+            true => Some(PaneScreen),
+            false => Some(CardScreen),
+        }
     }
 
     fn claims(&self, _marks: &Marks) -> Vec<Arc<Claim>> {
@@ -65,11 +68,56 @@ impl System for StandIn {
             .find(|(at, _)| at == address)
             .map(|(_, draft)| draft.clone())
     }
+
+    /// Every card has a terminal beside it, `<card>/pane`.
+    fn attached(&self, place: &Address) -> Vec<Address> {
+        match self.is_pane(place) {
+            true => Vec::new(),
+            false => vec![pane_of(place.rest())],
+        }
+    }
+
+    fn is_pane(&self, address: &Address) -> bool {
+        address.rest().ends_with("/pane")
+    }
 }
 
+/// The pane beside the card `key`.
+fn pane_of(key: &str) -> Address {
+    stand_in(&format!("{key}/pane"))
+}
+
+/// A card's screen, which shows what its claim says while it is in view,
+/// as a thread's column does: how far it showed is how far a verdict
+/// reads.
 #[allow(non_snake_case)]
 fn CardScreen(props: ScreenProps) -> Element {
-    use_screen(|| Behaviour::new().card(|| CardHere::Itself));
+    let Claims(claims, _) = use_context();
+    let here = use_here();
+    let mut shown = use_signal(|| None::<Seen>);
+    let address = props.address.clone();
+    use_effect(move || {
+        let says = claims
+            .read()
+            .iter()
+            .find(|claim| claim.address == address)
+            .map(|claim| claim.seen);
+        if here.shown() && says.is_some() && *shown.peek() != says {
+            shown.set(says);
+        }
+    });
+    use_screen(move || {
+        Behaviour::new()
+            .card(|| CardHere::Itself)
+            .seen(move || shown())
+    });
+    rsx! { "{props.address.rest()}" }
+}
+
+/// A terminal beside a card, which says nothing of a card itself.
+#[allow(non_snake_case)]
+fn PaneScreen(props: ScreenProps) -> Element {
+    use_screen(Behaviour::new);
     rsx! { "{props.address.rest()}" }
 }
 
@@ -247,6 +295,55 @@ impl Window {
         })
     }
 
+    /// Runs the window until `done` holds of its frame.
+    fn until_frame(&mut self, what: &str, done: impl Fn(Frame) -> bool) {
+        for _ in 0..400 {
+            {
+                let _entered = self.runtime.enter();
+                let dom = &mut self.dom;
+                self.runtime.block_on(async {
+                    let wait = dom.wait_for_work();
+                    let _ = tokio::time::timeout(Duration::from_millis(10), wait).await;
+                });
+                self.dom.render_immediate_to_vec();
+            }
+            if self.act(&done) {
+                return;
+            }
+        }
+        panic!("the window never came to {what}");
+    }
+
+    /// `key`'s column has shown through `seq`.
+    fn column_shows(&mut self, key: &str, seq: u64) {
+        let address = stand_in(key);
+        self.until_frame(&format!("{key} shown through {seq}"), |frame| {
+            frame.seen_through(&address) == Some(Seen::Topic(seq))
+        });
+    }
+
+    fn done(&mut self) {
+        self.act(|frame| frame.run_named(DONE.name, None));
+    }
+
+    /// How far a verdict said `key` was read.
+    fn read_through(&mut self, key: &str) -> Option<u64> {
+        self.act(|frame| {
+            let attention = frame.attention();
+            let read = attention
+                .peek()
+                .marks
+                .get(&stand_in(key))
+                .facts()
+                .seen_topic();
+            read
+        })
+    }
+
+    fn echoed(&mut self) -> Option<String> {
+        self.act(|frame| frame.echo_line())
+    }
+
     fn deal_next(&mut self) {
         self.act(|frame| frame.run_named(DEAL_NEXT.name, None));
     }
@@ -255,8 +352,9 @@ impl Window {
         self.act(|frame| frame.run_named(UNDO.name, None));
     }
 
-    fn here(&mut self) -> Option<Address> {
-        self.act(|frame| frame.here())
+    /// The screen in view: a pane, when one is.
+    fn in_view(&mut self) -> Option<Address> {
+        self.act(|frame| frame.in_view())
     }
 
     /// The skip that holds `key` out, and how long it has left.
@@ -309,11 +407,15 @@ fn space_j_skips_the_card_in_view_and_space_u_takes_it_back() {
     window.until("both cards", |hand| cards(hand) == ["ask", "later"]);
 
     window.deal_next();
-    assert_eq!(window.here(), Some(stand_in("ask")), "the top card opens");
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "the top card opens"
+    );
     assert_eq!(window.skip_left("ask"), None, "the desk is no card to skip");
 
     window.deal_next();
-    assert_eq!(window.here(), Some(stand_in("later")));
+    assert_eq!(window.in_view(), Some(stand_in("later")));
     assert!(
         near(window.skip_left("ask"), 5),
         "a glance holds five minutes: {:?}",
@@ -324,14 +426,18 @@ fn space_j_skips_the_card_in_view_and_space_u_takes_it_back() {
 
     window.undo();
     assert_eq!(window.skip_left("ask"), None, "the skip is taken back");
-    assert_eq!(window.here(), Some(stand_in("ask")), "and its card is back");
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "and its card is back"
+    );
     window.until("no skip", |hand| {
         hand.skipped.is_empty() && cards(hand) == ["ask", "later"]
     });
 
     window.wait(Duration::from_secs(4));
     window.deal_next();
-    assert_eq!(window.here(), Some(stand_in("later")));
+    assert_eq!(window.in_view(), Some(stand_in("later")));
     assert!(
         near(window.skip_left("ask"), 20),
         "a card read is skipped for 20 minutes: {:?}",
@@ -382,7 +488,7 @@ fn a_live_answer_chimes_once_and_space_j_opens_it() {
 
     window.deal_next();
     assert_eq!(
-        window.here(),
+        window.in_view(),
         Some(stand_in("answer")),
         "space-j opens what chimed"
     );
@@ -439,10 +545,10 @@ fn space_j_never_skips_a_half_written_thread() {
     window.draft("empty", "  \n ");
 
     window.deal_next();
-    assert_eq!(window.here(), Some(stand_in("drafted")));
+    assert_eq!(window.in_view(), Some(stand_in("drafted")));
     window.deal_next();
     assert_eq!(
-        window.here(),
+        window.in_view(),
         Some(stand_in("empty")),
         "the next card opens"
     );
@@ -453,7 +559,7 @@ fn space_j_never_skips_a_half_written_thread() {
     );
     window.deal_next();
     assert_eq!(
-        window.here(),
+        window.in_view(),
         Some(stand_in("drafted")),
         "it still deals first"
     );
@@ -483,18 +589,124 @@ fn a_quiet_thread_takes_mute_and_snooze_but_not_done() {
     );
 
     window.run(SNOOZE_THREAD.name, Some("3h"));
-    assert_eq!(window.here(), Some(stand_in("quiet")), "the user stays");
+    assert_eq!(window.in_view(), Some(stand_in("quiet")), "the user stays");
     let reminder = window.facts("quiet", |facts| facts.reminder());
     let left = reminder.map(|reminder| Timestamp::now().duration_until(reminder.until));
     assert!(near(left, 180), "a reminder three hours on: {left:?}");
 
     window.run(MUTE.name, None);
     assert!(window.facts("quiet", |facts| facts.muted()));
-    assert_eq!(window.here(), Some(stand_in("quiet")));
+    assert_eq!(window.in_view(), Some(stand_in("quiet")));
 
     // Over a card that waits, a snooze holds it back, and is no reminder.
     window.act(|frame| frame.open(stand_in("ask")));
     window.run(SNOOZE_THREAD.name, Some("1h"));
     assert!(window.facts("ask", |facts| facts.snooze().is_some()
         && facts.reminder().is_none()));
+}
+
+/// A message that came while the user was on a pane beside its thread is
+/// not settled by `space d` there: the column comes back to show it, and
+/// says so, and the card still waits with it. Seen in the column, `space
+/// d` settles it.
+#[test]
+fn done_on_a_pane_settles_nothing_the_column_has_not_shown() {
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 5, 10), waits("later", 1.0, 2, 10)]);
+    window.until("both cards", |hand| cards(hand) == ["ask", "later"]);
+    window.deal_next();
+    window.column_shows("ask", 5);
+    window.act(|frame| frame.open_pane(stand_in("ask"), pane_of("ask")));
+    assert_eq!(window.in_view(), Some(pane_of("ask")));
+    window.claim(vec![waits("ask", 3.0, 7, 10), waits("later", 1.0, 2, 10)]);
+    window.until("the new message", |hand| {
+        hand.cards.iter().any(|card| card.seen() == Seen::Topic(7))
+    });
+    assert_eq!(
+        window.act(|frame| frame.seen_through(&stand_in("ask"))),
+        Some(Seen::Topic(5)),
+        "the hidden column showed nothing new"
+    );
+    assert!(window.act(|frame| frame.unseen(&stand_in("ask"))), "↑ new");
+
+    window.done();
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "back on the column"
+    );
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("done: a newer message waits in ask")
+    );
+    assert_eq!(window.read_through("ask"), None, "nothing settled");
+
+    window.column_shows("ask", 7);
+    assert!(!window.act(|frame| frame.unseen(&stand_in("ask"))));
+    window.done();
+    assert_eq!(window.in_view(), Some(stand_in("later")), "the next card");
+    assert_eq!(window.read_through("ask"), Some(7));
+}
+
+/// What the column showed before the user slid onto its pane is what
+/// `space d` there settles, and the thread is put away as if from its
+/// column: the next card opens.
+#[test]
+fn done_on_a_pane_settles_what_the_column_showed() {
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 5, 10), waits("later", 1.0, 2, 10)]);
+    window.until("both cards", |hand| cards(hand) == ["ask", "later"]);
+    window.deal_next();
+    window.column_shows("ask", 5);
+    window.act(|frame| frame.open_pane(stand_in("ask"), pane_of("ask")));
+    assert!(!window.act(|frame| frame.unseen(&stand_in("ask"))));
+    window.done();
+    assert_eq!(window.in_view(), Some(stand_in("later")));
+    assert_eq!(window.read_through("ask"), Some(5));
+}
+
+/// A pane's thread is the card `space-j` passes over: skipped through what
+/// its column showed, not the message that came while on the pane, which
+/// breaks through at once.
+#[test]
+fn a_skip_from_a_pane_reads_only_what_the_column_showed() {
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 5, 10), waits("later", 1.0, 2, 10)]);
+    window.until("both cards", |hand| cards(hand) == ["ask", "later"]);
+    window.deal_next();
+    window.column_shows("ask", 5);
+    window.act(|frame| frame.open_pane(stand_in("ask"), pane_of("ask")));
+    window.claim(vec![waits("ask", 3.0, 7, 10), waits("later", 1.0, 2, 10)]);
+    window.until("the new message", |hand| {
+        hand.cards.iter().any(|card| card.seen() == Seen::Topic(7))
+    });
+    window.deal_next();
+    assert_eq!(window.in_view(), Some(stand_in("later")));
+    let skipped_through = window.act(|frame| {
+        let attention = frame.attention();
+        let skip = attention.peek().marks.get(&stand_in("ask")).facts().skip();
+        skip.map(|skip| skip.seen)
+    });
+    assert_eq!(skipped_through, Some(Seen::Topic(5)));
+}
+
+/// A card dealt opens on its column, though its thread was last left on
+/// a pane; opened by name it comes back on the pane.
+#[test]
+fn a_dealt_card_lands_on_its_column() {
+    let mut window = Window::open();
+    window.claim(vec![waits("ask", 3.0, 5, 10)]);
+    window.until("the card", |hand| cards(hand) == ["ask"]);
+    window.act(|frame| frame.open_pane(stand_in("ask"), pane_of("ask")));
+    window.act(|frame| frame.open(Address::new(DESK, "")));
+    window.act(|frame| frame.open(stand_in("ask")));
+    assert_eq!(window.in_view(), Some(pane_of("ask")), "as it was left");
+    window.act(|frame| frame.open(Address::new(DESK, "")));
+    window.deal_next();
+    assert_eq!(
+        window.in_view(),
+        Some(stand_in("ask")),
+        "dealt, on the column"
+    );
+    assert_eq!(window.act(|frame| frame.here()), Some(stand_in("ask")));
 }

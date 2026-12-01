@@ -3,16 +3,14 @@
 //! worksets a client follows, the live tails and the quota; requests and
 //! terminals are streams of their own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use anyhow::Context as _;
 use rho_agent::db::{AgentReadTxnExt as _, AgentWriteTxnExt as _};
 use rho_agent::record::Event;
 use rho_agent::store::{AgentHead, Appended, StoreRead as _, WorksetHead};
 use rho_agent_types::{AgentId, WorksetId, WorksetKind, Wpos};
-use rho_agents_client::protocol::transcript::Live;
 use rho_agents_client::protocol::worksets::{
     AgentEntry, AgentLog, AgentLogPage, Cancel, ClientFrame, CreateWorkset, CreatedWorkset,
     DeleteWorksets, Eval, EvalResult, LogNext, Open, Request, RestartWorkset, RewindAgent,
@@ -20,14 +18,14 @@ use rho_agents_client::protocol::worksets::{
 };
 use rho_agents_client::protocol::{
     AgentCostDistribution, ClaudeAccountList, ClaudeAccounts, GlobalUsage, QuotaHistory,
-    QuotaUsage, RecordVisualization, SetClaudeAccount, Visualization, VisualizationContent,
+    QuotaUsage, SetClaudeAccount,
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, Opened, write_frame};
 use rho_terminal::protocol as term;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::{NEXT_CONNECTION_ID, Services, usage};
+use crate::{Services, usage};
 
 /// Serves one agents stream, whichever kind its opening frame asked for.
 pub(crate) async fn serve<R, W>(
@@ -87,6 +85,43 @@ where
             )
             .await
         }
+        term::Open::Running => serve_running(services, reader, writer).await,
+    }
+}
+
+/// The terminals in every workset, told whole whenever they change, as
+/// the desktops are: a window shows each beside its thread.
+async fn serve_running<R, W>(
+    services: Arc<Services>,
+    mut reader: R,
+    mut writer: W,
+) -> anyhow::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut previous = None;
+    let mut timer = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            // The client says nothing; its end of the stream is the end.
+            closed = rho_rpc::protocol::read_frame_optional::<_, ()>(&mut reader) => {
+                return closed.map(|_| ());
+            }
+            _ = timer.tick() => {}
+        }
+        let mut running = match terminal_list(&services, None).await {
+            Ok(running) => running,
+            Err(error) => {
+                tracing::debug!(%error, "terminal discovery unavailable");
+                continue;
+            }
+        };
+        running.sort_by(|a, b| (&a.agent, a.terminal_id).cmp(&(&b.agent, b.terminal_id)));
+        if previous.as_ref() != Some(&running) {
+            write_frame(&mut writer, &running).await?;
+            previous = Some(running);
+        }
     }
 }
 
@@ -114,15 +149,9 @@ const LOG_PAGE: usize = 512;
 /// How often a session hears the quota when nothing has moved it.
 const QUOTA_REFRESH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// What a client asks the session's follower for.
-enum Follow {
-    Worksets(Vec<(WorksetId, Wpos)>),
-    Focus(HashSet<AgentId>),
-}
-
 /// A client's session: `Hello`, the directory, then whatever the client
-/// follows (some worksets' rows, the live tails of the agents it looks
-/// at) as it lands, beside the auth state and the quota. A stream of
+/// follows (some worksets' rows) as it lands, and every loaded agent's
+/// status, beside the auth state and the quota. A stream of
 /// its own, so a catch-up queues behind nothing and holds nothing up.
 async fn serve_session<R, W>(
     services: Arc<Services>,
@@ -208,9 +237,6 @@ where
         statuses,
         follow_rx,
     ));
-    // Names this stream's focus in the pool's live set, so it leaves with
-    // the stream.
-    let stream_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
     let result = loop {
         let frame =
             match rho_rpc::protocol::read_frame_optional::<_, ClientFrame>(&mut reader).await {
@@ -218,43 +244,14 @@ where
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             };
-        match frame {
-            ClientFrame::FollowWorksets { from } => {
-                let _ = follow_tx.send(Follow::Worksets(from));
-            }
-            ClientFrame::Focus { agent_ids } => {
-                let agent_ids = on_host(&services.db, agent_ids);
-                // Focus is what this client is looking at, nothing more: it
-                // never loads an agent. The pool unions it across streams
-                // into the live set; a loaded agent in it shows its response.
-                services
-                    .pool
-                    .set_live_wants(stream_id, agent_ids.clone())
-                    .await;
-                let _ = follow_tx.send(Follow::Focus(agent_ids));
-            }
-        }
+        let ClientFrame::FollowWorksets { from } = frame;
+        let _ = follow_tx.send(from);
     };
     follower.abort();
     auth_task.abort();
     quota_task.abort();
-    services
-        .pool
-        .set_live_wants(stream_id, HashSet::new())
-        .await;
     writer_task.abort();
     result
-}
-
-/// The agents of `agent_ids` this host holds. A focus is bounded by the
-/// host's own agents, however many a workset has, and an agent it does not
-/// hold is never live here.
-fn on_host(db: &RhoDb, agent_ids: Vec<AgentId>) -> HashSet<AgentId> {
-    let read = db.read();
-    agent_ids
-        .into_iter()
-        .filter(|agent| read.agent(*agent).is_some())
-        .collect()
 }
 
 /// Every workset and agent on the host.
@@ -325,10 +322,9 @@ async fn follow(
     outgoing_tx: mpsc::UnboundedSender<ServerFrame>,
     mut feed: broadcast::Receiver<Appended>,
     statuses: Arc<rho_agent::host::pool::Statuses>,
-    mut asks: mpsc::UnboundedReceiver<Follow>,
+    mut asks: mpsc::UnboundedReceiver<Vec<(WorksetId, Wpos)>>,
 ) {
     let mut worksets: HashMap<WorksetId, Wpos> = HashMap::new();
-    let mut focus: HashSet<AgentId> = HashSet::new();
     loop {
         // Taken before the rows are read: an agent's status arrives after
         // the rows it reflects commit, so they go out first.
@@ -338,29 +334,16 @@ async fn follow(
                 return;
             }
         }
-        for (agent_id, rho_agent::host::pool::Shown { status, since }) in changed {
+        for (agent_id, rho_agent::host::pool::Shown { runtime, since }) in changed {
             if outgoing_tx
                 .send(ServerFrame::Status {
                     agent_id,
-                    state: status.runtime.clone(),
+                    state: runtime,
                     since,
                 })
                 .is_err()
             {
                 return;
-            }
-            if focus.contains(&agent_id) {
-                let live = Live::Snapshot {
-                    state: status.runtime.clone(),
-                    response: status.response.clone(),
-                    draft: status.draft.clone(),
-                };
-                if outgoing_tx
-                    .send(ServerFrame::Live { agent_id, live })
-                    .is_err()
-                {
-                    return;
-                }
             }
         }
         tokio::select! {
@@ -392,7 +375,7 @@ async fn follow(
             () = statuses.changed() => {}
             ask = asks.recv() => match ask {
                 None => return,
-                Some(Follow::Worksets(from)) => {
+                Some(from) => {
                     // A workset already followed goes on from what this
                     // stream sent: rows past the client's position are on
                     // their way to it, and are never sent twice.
@@ -402,16 +385,6 @@ async fn follow(
                             (workset, worksets.get(&workset).map_or(from, |sent| from.max(*sent)))
                         })
                         .collect();
-                }
-                Some(Follow::Focus(agents)) => {
-                    // The pool made them live before this ask was sent, but
-                    // a status it told then may have been taken while they
-                    // were not yet in focus, and one live through another
-                    // connection is not told again. Each newly focused agent
-                    // goes out now, on the next turn of this loop.
-                    let added = agents.difference(&focus).copied().collect::<Vec<_>>();
-                    services.pool.resend_statuses(&statuses, added).await;
-                    focus = agents;
                 }
             },
         }
@@ -611,29 +584,6 @@ where
                 services.pool.claude_account_switched().await;
                 claude_accounts(&services.db, &services.claude)
             })
-            .await
-        }
-        Request::Visualization(call) => {
-            respond(writer, call, |Visualization { id }| async move {
-                let visualization = services
-                    .visualizations
-                    .get(&id)
-                    .with_context(|| format!("visualization {id} does not exist"))?;
-                Ok(VisualizationContent {
-                    mime_type: visualization.mime_type,
-                    content: visualization.content,
-                })
-            })
-            .await
-        }
-        Request::RecordVisualization(call) => {
-            respond(
-                writer,
-                call,
-                |RecordVisualization { mime_type, content }| {
-                    services.visualizations.record(mime_type, content)
-                },
-            )
             .await
         }
         Request::QuotaUsage(call) => {
@@ -1157,28 +1107,6 @@ mod tests {
             write.commit();
         }
         (workset, ids)
-    }
-
-    /// A focus keeps every agent of a workset larger than any old cap,
-    /// and only the agents this host holds.
-    #[tokio::test]
-    async fn a_focus_keeps_every_agent_the_host_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = rho_db::RhoDb::open(dir.path().join("rho.redb"));
-        let (_, agents) = crowded_workset(&db, 66, 132).await;
-        // Allocated, never created: no agent of this host.
-        let stranger = {
-            let mut write = db.write().await;
-            let id = write.alloc_agent_id();
-            write.commit();
-            id
-        };
-        let mut asked = agents.clone();
-        asked.push(stranger);
-        let focus = super::on_host(&db, asked);
-        assert_eq!(focus.len(), 66);
-        assert!(agents.iter().all(|agent| focus.contains(agent)));
-        assert!(!focus.contains(&stranger));
     }
 
     /// An agent's log is its own rows, page by page, then where its

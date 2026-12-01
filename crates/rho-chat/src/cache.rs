@@ -178,9 +178,21 @@ impl WrittenMail {
         };
         Self {
             audience,
-            words: rho_agents_client::steps::preview(&content_text(content)),
+            words: preview(&content_text(content)),
         }
     }
+}
+
+/// The first line of `text`, cut to a hundred characters, with `…` when
+/// anything was left out: what a card says of a message.
+fn preview(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let line = lines.next().unwrap_or_default();
+    let mut result = line.chars().take(100).collect::<String>();
+    if result.len() < line.len() || lines.next().is_some() {
+        result.push('…');
+    }
+    result
 }
 
 impl Cache {

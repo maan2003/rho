@@ -95,6 +95,15 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   display: flex; gap: 12px; white-space: nowrap; overflow: hidden;
 }
 .frame-heading > * { flex: none; }
+/* A newer message waits in the thread a pane is beside. */
+.frame-heading > .frame-news { color: var(--attention); }
+/* The right edge of a place with panes attached beside its column: one
+   quiet tick a pane, `alt-l` away. */
+.frame-strip-edge {
+  position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.frame-strip-edge > div { width: 3px; height: 18px; background: var(--quiet); opacity: 0.6; }
 .frame-heading > .frame-heading-title {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title);
 }

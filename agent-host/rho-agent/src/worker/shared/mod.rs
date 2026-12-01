@@ -2,7 +2,6 @@
 //! Transport correlation and conversation ownership stay in the drivers.
 
 pub(crate) mod outbox;
-pub(crate) mod python_preview;
 pub(crate) mod tools;
 pub(crate) mod waiting;
 pub(crate) mod wake;

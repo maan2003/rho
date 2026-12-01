@@ -154,6 +154,23 @@ async fn terminal_survives_detach_and_echoes(state_dir: &std::path::Path) -> any
     assert_eq!(terminals.len(), 1, "one terminal should be running");
     assert_eq!(terminals[0].terminal_id, 7);
     assert_eq!(terminals[0].clients, 1);
+
+    // The running terminals stream tells of it unasked, as a window hears
+    // which terminals to show beside a thread.
+    let mut running = rho_rpc::protocol::client::connect(&paths).await?;
+    write_open(&mut running, &term::Open::Running).await?;
+    let told = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let told: Vec<term::TerminalInfo> = read_frame(&mut running).await?;
+            if !told.is_empty() {
+                return anyhow::Ok(told);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].agent, agent_id.encoded());
+    assert_eq!(told[0].terminal_id, 7);
     drop(stream);
 
     // Second attach after detach: the shell kept running, and the snapshot

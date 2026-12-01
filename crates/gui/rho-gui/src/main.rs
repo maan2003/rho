@@ -371,7 +371,7 @@ fn app() -> Element {
             .with(|start| start.borrow_mut().take())
             .expect("main sets the start before the window opens")
     });
-    use_effect(move || telemetry::shown(frame.here()));
+    use_effect(move || telemetry::shown(frame.in_view()));
     let window = dioxus_native::use_window();
     // A termination signal closes the window as the user would, so what
     // follows it in `run` settles the database.

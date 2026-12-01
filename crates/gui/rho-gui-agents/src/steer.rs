@@ -10,15 +10,16 @@ use std::rc::Rc;
 
 use dioxus_native::prelude::*;
 use rho_agent_types::{AgentId, Rewind};
-use rho_agents_client::address::{Scope, ScopeAddress as _};
 use rho_agents_client::protocol::worksets::{Cancel, CancelResult, Eval, RewindAgent, StopAgent};
 use rho_agents_client::snippets;
 use rho_agents_client::steering::{self, NOT_ATTACHED};
 use rho_agents_client::work_name::distinct;
+use rho_chat::ThreadId;
 use rho_chat::work::Target;
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Answer, Command, Frame, Prompt, Spelling};
 
+use crate::log::LogAddress;
 use crate::model::Model;
 use crate::naming::Names;
 
@@ -32,16 +33,6 @@ pub static REWIND_AGENT: Spelling = Spelling {
         ("go back", 4),
     ],
     argument: Some("turns"),
-};
-
-pub static REWIND_AGENT_TO_HERE: Spelling = Spelling {
-    name: "rewind agent to here",
-    aliases: &[
-        ("rewind to here", 9),
-        ("rewind here", 8),
-        ("rewind to step", 7),
-    ],
-    argument: None,
 };
 
 pub static COMPACT_AGENT: Spelling = Spelling {
@@ -101,27 +92,10 @@ pub static OPEN_THREAD: Spelling = Spelling {
     argument: None,
 };
 
-pub static OPEN_TRANSCRIPT: Spelling = Spelling {
-    name: "open transcript",
-    aliases: &[
-        ("look into the work", 9),
-        ("transcript", 9),
-        ("inspect work", 8),
-        ("what did it do", 6),
-        ("log", 5),
-    ],
+pub static OPEN_LOG: Spelling = Spelling {
+    name: "open log",
+    aliases: &[("log", 9), ("raw log", 8), ("what did it do", 6)],
     argument: None,
-};
-
-pub static FILTER_TRANSCRIPT: Spelling = Spelling {
-    name: "filter transcript",
-    aliases: &[
-        ("filter by agent", 9),
-        ("narrow transcript", 7),
-        ("whole workset", 6),
-        ("filter", 6),
-    ],
-    argument: Some("agent or whole workset"),
 };
 
 /// What runs once the agent is known.
@@ -163,6 +137,14 @@ pub(crate) fn here(frame: Frame, model: Model) -> rho_chat::work::Here {
     with_names(frame, model, |names| {
         names.work().here(&shown, point.as_ref())
     })
+}
+
+/// The thread in view (a pane on its strip too), or the one the point is
+/// on, as on the desk: the thread `open log` opens the log beside.
+fn thread_here(frame: Frame) -> Option<ThreadId> {
+    let shown = frame.here()?;
+    ThreadId::from_address(&shown)
+        .or_else(|| frame.point().as_ref().and_then(ThreadId::from_address))
 }
 
 /// What a steering command's row shows: the agent with what it does and
@@ -351,7 +333,7 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         })
         .target(work_row.clone())
     };
-    let mut commands = vec![
+    let commands = vec![
         {
             let here = here.clone();
             Command::new(&REWIND_AGENT, move |frame, _, typed| {
@@ -417,54 +399,30 @@ pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
         ),
         {
             let here = here.clone();
-            Command::new(&FILTER_TRANSCRIPT, move |frame, _, typed| {
+            Command::new(&OPEN_LOG, move |frame, _, _| {
+                let Some(thread) = thread_here(frame) else {
+                    frame.echo("open log: open a thread first");
+                    return;
+                };
+                if matches!(here.work, Target::Anything) {
+                    frame.echo("open log: no agent works in this thread");
+                    return;
+                }
                 let act: Then =
-                    Rc::new(move |frame, agent| filter(frame, model, agent, typed.clone()));
+                    Rc::new(
+                        move |frame, agent| match model.map.peek().agent_workset(agent) {
+                            Some(workset) => {
+                                frame.open_pane(thread.address(), LogAddress { workset }.address())
+                            }
+                            None => frame.echo("the agent is unavailable"),
+                        },
+                    );
                 choose(frame, model, &here.work, Ask::Workset, act);
             })
             .target(work_row.clone())
         },
     ];
-    commands.push(match here.written.clone() {
-        // The step that wrote the message in view.
-        Some(written) => {
-            let row = label(frame, model, written.agent);
-            Command::new(&OPEN_TRANSCRIPT, move |frame, _, _| {
-                open_at(frame, model, written.agent, written.mail.id);
-            })
-            .target(rho_gui_frame::Target::Here(row))
-        }
-        None => working(
-            &OPEN_TRANSCRIPT,
-            Rc::new(
-                move |frame, agent| match model.map.peek().agent_workset(agent) {
-                    Some(workset) => frame.open(Scope::Workset(workset).address()),
-                    None => frame.echo("the agent is unavailable"),
-                },
-            ),
-        ),
-    });
     commands
-}
-
-/// Opens the workset transcript of the agent that wrote `mail`, landing on
-/// the step that wrote it once the agent's log holds it.
-pub(crate) fn open_at(
-    frame: Frame,
-    model: Model,
-    agent: AgentId,
-    mail: rho_agent_types::MessageId,
-) {
-    let (workset, endpoint) = with_names(frame, model, |names| {
-        (names.map.agent_workset(agent), names.endpoint(agent))
-    });
-    let (Some(workset), Some(endpoint)) = (workset, endpoint) else {
-        frame.echo("the agent is unavailable");
-        return;
-    };
-    let scope = Scope::Workset(workset);
-    model.land(scope, endpoint, mail);
-    frame.open(scope.address());
 }
 
 /// The agent as the echo line names it.
@@ -472,8 +430,7 @@ pub(crate) fn label(frame: Frame, model: Model, agent: AgentId) -> String {
     with_names(frame, model, |names| names.work_name(agent).agent())
 }
 
-/// Takes the agent `back`: its last turns, or every turn after a step of
-/// its transcript; it waits for the user.
+/// Takes the agent `back` its last turns; it waits for the user.
 pub(crate) fn rewind(frame: Frame, model: Model, agent: AgentId, back: Rewind) {
     let Some(link) = model.link_of(agent) else {
         frame.echo(NOT_ATTACHED);
@@ -490,7 +447,7 @@ pub(crate) fn rewind(frame: Frame, model: Model, agent: AgentId, back: Rewind) {
     );
 }
 
-/// Ends the agent's work; its transcript stays.
+/// Ends the agent's work; its log stays.
 fn stop(frame: Frame, model: Model, agent: AgentId) {
     let Some(link) = model.link_of(agent) else {
         frame.echo(NOT_ATTACHED);
@@ -638,91 +595,6 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
         move |frame, line, answer| {
             let input = answer.map_or(line, |answer| answer.key);
             change(frame, &input)
-        },
-    ));
-}
-
-/// Narrows the workset's transcript to one of its agents, or widens it to
-/// the whole workset again, in place of the transcript of it in view.
-/// `typed`, words after the command's name, names the choice at once.
-fn filter(frame: Frame, model: Model, lead: AgentId, typed: Option<String>) {
-    const WHOLE: &str = "whole workset";
-    let Some(workset) = model.map.peek().agent_workset(lead) else {
-        frame.echo("the agent is unavailable");
-        return;
-    };
-    let choices: Rc<Vec<(Scope, Answer)>> = Rc::new(with_names(frame, model, |names| {
-        let agents = names.map.workset_agents(workset);
-        let mut choices = vec![(
-            Scope::Workset(workset),
-            Answer {
-                keys: String::new(),
-                text: WHOLE.to_owned(),
-                word: match agents.len() {
-                    1 => "1 agent".to_owned(),
-                    count => format!("{count} agents"),
-                },
-                key: WHOLE.to_owned(),
-                ..Default::default()
-            },
-        )];
-        choices.extend(agents.into_iter().map(|agent| {
-            let choice = agent_choice(names, model, agent);
-            (
-                Scope::Agent(agent),
-                Answer {
-                    keys: String::new(),
-                    text: choice.label,
-                    word: choice.about,
-                    key: agent.encoded(),
-                    ..Default::default()
-                },
-            )
-        }));
-        choices
-    }));
-    let offered = choices.clone();
-    let shown = frame
-        .here()
-        .and_then(|here| Scope::from_address(&here))
-        .and_then(|scope| choices.iter().find(|(held, _)| *held == scope))
-        .map_or(WHOLE.to_owned(), |(_, answer)| answer.text.clone());
-    let pick = move |frame: Frame, input: &str| {
-        let input = input.trim();
-        let Some((scope, _)) = choices
-            .iter()
-            .find(|(_, choice)| choice.key == input || choice.text.eq_ignore_ascii_case(input))
-        else {
-            frame.echo(format!("{}: none called {input:?}", FILTER_TRANSCRIPT.name));
-            return;
-        };
-        // The filtered transcript takes the place of the one in view.
-        let in_view = frame
-            .here()
-            .and_then(|here| Scope::from_address(&here))
-            .is_some_and(|scope| model.map.peek().scope_workset(scope) == Some(workset));
-        if in_view {
-            frame.close();
-        }
-        frame.open(scope.address());
-    };
-    if let Some(typed) = typed {
-        return pick(frame, &typed);
-    }
-    frame.ask(Prompt::new(
-        format!("filter ({shown}):"),
-        move |line| {
-            let needle = line.trim().to_lowercase();
-            offered
-                .iter()
-                .map(|(_, answer)| answer)
-                .filter(|answer| answer.text.to_lowercase().contains(&needle))
-                .cloned()
-                .collect()
-        },
-        move |frame, line, answer| {
-            let input = answer.map_or(line, |answer| answer.key);
-            pick(frame, &input)
         },
     ));
 }

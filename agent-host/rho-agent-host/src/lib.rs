@@ -5,7 +5,6 @@ use std::ffi::OsString;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use anyhow::Context as _;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -1035,7 +1034,6 @@ struct Services {
     db: RhoDb,
     /// Every device's sealed ledger, kept and passed between them.
     ledger: rho_ledger_server::LedgerServer,
-    visualizations: rho_visualizations::VisualizationStore,
     inference: Accounts,
     /// The database's machine seed, announced in `Ready` so clients can
     /// encode agent IDs.
@@ -1074,14 +1072,12 @@ impl Services {
     ) -> anyhow::Result<Self> {
         let machine_seed = db.read().machine_seed();
         let endpoint = rho_agent_types::EndpointId(rho_rpc::server_endpoint_id(&db).await?);
-        let visualizations = rho_visualizations::VisualizationStore::new(db.clone()).await;
         let ledger = rho_ledger_server::LedgerServer::open(db.clone()).await;
         let registry = Self {
             pool,
             db,
             claude,
             ledger,
-            visualizations,
             inference,
             machine_seed,
             endpoint,
@@ -1183,8 +1179,6 @@ where
 }
 
 const VOICE_OFF: &str = "voice is off: this host does not serve voice sessions";
-
-static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// An inference state change moves the quota every session shows.
 fn spawn_inference_projection(services: Arc<Services>) {

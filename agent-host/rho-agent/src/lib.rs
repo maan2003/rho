@@ -24,21 +24,14 @@ pub mod worker;
 pub use host::{Process as WorksetProcess, WorksetClient};
 pub use ipc::workset::{Action as WorksetAction, Attach as WorksetAttach, Reply as WorksetReply};
 pub use log::TranscriptCall;
-pub use rho_agents_client::protocol::transcript::{
-    InferenceState, RuntimeState, StreamingResponse,
-};
+pub use rho_agents_client::protocol::transcript::{InferenceState, RuntimeState};
 pub use worker::worker_main;
 
-/// Replaceable live state. Neither runtime occupancy nor partial responses
-/// belong in durable history.
+/// Replaceable live state: runtime occupancy does not belong in durable
+/// history.
 #[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
 pub struct AgentStatus {
     pub runtime: RuntimeState,
-    pub response: Option<StreamingResponse>,
-    /// Tentative outgoing text, retained across provider completion until
-    /// its originating cell sends or the cell is replaced.
-    #[senax(default)]
-    pub draft: Option<rho_agents_client::protocol::transcript::Draft>,
     /// Inputs waiting to enter model context.
     pub queued: usize,
 }

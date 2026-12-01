@@ -8,48 +8,22 @@
   position: absolute; top: calc(var(--top-row) + 14px); bottom: 0; left: 0; right: 0;
   overflow-y: auto;
 }
-.agents-column {
-  width: min(128ch, calc(100% - var(--sheet-left) - 24px));
-  margin-left: var(--sheet-left); padding-bottom: 48px;
-}
 .agents-quiet { color: var(--quiet); }
-.agents-place { color: var(--quiet); }
-.agents-failed { color: var(--failed); }
-.agents-brief { margin: 0 0 var(--row) 0; }
-.agents-brief .label { color: var(--quiet); }
-.agents-brief .text { max-width: 80ch; white-space: pre-wrap; }
-/* rho-gui's transcript: one column of text, the steps packed, a blank
-   line before each turn; gutter bars hang in the margin left of it. */
-/* A word longer than the line breaks where the line ends, as an
-   editor's soft wrap breaks it (a row of `x` from a tool). */
-.agents-step .head, .agents-step .body { white-space: pre-wrap; overflow-wrap: break-word; }
-.agents-step .body > .line { min-height: var(--row); }
-.agents-step.turn { margin-top: var(--row); }
-.agents-step.you, .agents-step.mail, .agents-step.doing { margin-bottom: var(--row); }
-.agents-step.you .body {
-  color: var(--marked); margin-left: -16px; padding-left: 14px;
-  border-left: 2px solid var(--marked-bar);
+/* The raw log: one monospace line per event, the cursor's marked as a
+   list's current row is, an expanded payload whole under its line. */
+.agents-log .log-lines {
+  margin-left: var(--sheet-left); margin-right: 24px; padding-bottom: 48px;
+  font-family: Lilex, monospace;
 }
-.agents-step.mail .who { color: var(--marked); font-weight: 700; }
-.agents-step.mail .when { color: var(--quiet); }
-.agents-step.call .ran { color: var(--title); }
-.agents-step.call .took, .agents-step .state.quiet { color: var(--quiet); }
-.agents-step .state.ok { color: oklch(74.0% 0.130 145); }
-.agents-step .state.running { color: var(--answer); }
-.agents-step .state.error { color: var(--failed); }
-.agents-step .state.cancelled { color: var(--attention, oklch(79.5% 0.145 78)); }
-.agents-step.call .body {
-  margin-left: -16px; padding-left: 14px; border-left: 2px solid var(--seam);
+.agents-log .log-line .text { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.agents-log .log-line { padding-left: 12px; border-left: 2px solid transparent; }
+.agents-log .log-line.current { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
+.agents-log .log-line.error .text { color: var(--failed); }
+.agents-log .log-payload {
+  white-space: pre-wrap; overflow-wrap: break-word; color: var(--reading-text);
+  margin: 0 0 var(--row) 2ch; padding-left: 14px; border-left: 2px solid var(--seam);
 }
-.agents-step.writing .head, .agents-step.agent .head { color: var(--quiet); }
-.agents-step.notice .body, .agents-step.doing .body, .agents-step.wrote .body { color: var(--quiet); }
-.agents-step.failure .body { color: var(--failed); }
-.agents-step .words + .visualization, .agents-step .visualization + .words { margin-top: var(--row); }
-.agents-step .visualization { display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.agents-step .visualization .picture { width: 100%; height: 100%; }
-.agents-step .visualization .note { color: var(--quiet); }
-.agents-step .point { background: var(--quiet); color: var(--reading-surface); }
-.agents-step .match { background: oklch(35.0% 0.085 85); }
+.agents-log .log-filter { color: var(--quiet); margin-bottom: var(--row); }
 .agents-ask { padding-bottom: var(--row); }
 .agents-ask .line { white-space: pre-wrap; min-height: var(--row); }
 .agents-ask .hint { color: var(--quiet); }

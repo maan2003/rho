@@ -373,6 +373,22 @@ impl BaseDocument {
         Some(has_changed)
     }
 
+    /// Whether a wheel over `node` scrolls something that keeps the scroll to itself, on the x
+    /// and y axes: a scroll container on the way up from `node` that `overscroll-behavior` stops
+    /// chaining out of, and that can scroll on the axis. Nothing that holds `node` scrolls on
+    /// such an axis, so an app can take a wheel as a gesture of its own only on another.
+    pub fn wheel_contained(&self, node: NodeId) -> Point<bool> {
+        let mut contained = Point { x: false, y: false };
+        let mut current = Some(node);
+        while let Some(id) = current {
+            let contains = self.contains_scroll(ScrollTarget::Node(id));
+            contained.x |= contains.x;
+            contained.y |= contains.y;
+            current = self.nodes.get(id).and_then(|node| node.parent);
+        }
+        contained
+    }
+
     /// Whether `overscroll-behavior` stops scroll chaining out of `target` on the x and y axes.
     /// The property applies to scroll containers only, and only on an axis the user can scroll
     /// them on: one with nothing to scroll there leaves the scroll to what holds it, as browsers

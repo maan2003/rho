@@ -3,7 +3,9 @@
 //!
 //! One screen is in view at a time and fills the window. The frame owns
 //! everything around the screens: the places the user has been, most
-//! recent first, which `space f` lists and `q` closes back through; the
+//! recent first, which `space f` lists and `q` closes back through, and
+//! the strip of panes a place has beside it (a thread's terminals and
+//! desktops), which `alt-h` and `alt-l` slide along; the
 //! `Prompt` that `Places`, `Commands` and every question use; the echo
 //! and the top-right status bar; the global keys; the attached hosts; and
 //! the user's ledger ([`Frame::attention`]), which every host carries.
@@ -56,6 +58,7 @@ mod prompt;
 mod ranking;
 mod screen;
 pub mod search;
+mod strip;
 mod system;
 mod theme;
 mod view;

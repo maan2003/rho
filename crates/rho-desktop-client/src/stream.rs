@@ -25,6 +25,13 @@ impl Desktops {
         self.0.remove(&host);
     }
 
+    /// Every desktop of every host, with its host.
+    pub fn all(&self) -> impl Iterator<Item = (HostId, &DesktopSession)> {
+        self.0
+            .iter()
+            .flat_map(|(host, sessions)| sessions.iter().map(move |session| (*host, session)))
+    }
+
     /// The desktops `host` runs; `None` until it has said.
     pub fn of_host(&self, host: HostId) -> Option<&[DesktopSession]> {
         self.0.get(&host).map(Vec::as_slice)

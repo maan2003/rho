@@ -1,64 +1,14 @@
-//! Where under an agent or a workset an address points
+//! Where under an agent an address points
 //! ([SPEC-agent-address](../specs/SPEC-agent-address.md)).
 
 use std::fmt;
 
-use rho_agent_types::{AgentId, WorksetId};
-use rho_dealer::{Address, Addressed};
-
-pub use crate::transcripts::Scope;
-
-/// A transcript's scope as the frame addresses it: `workset:<id>` for a
-/// workset's work, `agent:<id>` narrowed to one agent.
-pub trait ScopeAddress: Sized {
-    fn address(self) -> Address;
-    fn from_address(address: &Address) -> Option<Self>;
-}
-
-impl ScopeAddress for Scope {
-    fn address(self) -> Address {
-        match self {
-            Self::Workset(workset) => WorksetAddress(workset).address(),
-            Self::Agent(agent) => AgentAddress::transcript(agent).address(),
-        }
-    }
-
-    fn from_address(address: &Address) -> Option<Self> {
-        if let Some(WorksetAddress(workset)) = WorksetAddress::from_address(address) {
-            return Some(Self::Workset(workset));
-        }
-        match AgentAddress::from_address(address)? {
-            AgentAddress {
-                agent,
-                part: Part::Transcript,
-            } => Some(Self::Agent(agent)),
-            _ => None,
-        }
-    }
-}
-
-/// `workset:<id>`: a workset's transcript. A workset id is six random
-/// bytes, so like an agent's it names one workset across hosts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WorksetAddress(pub WorksetId);
-
-impl Addressed for WorksetAddress {
-    const KIND: &'static str = "workset";
-
-    fn rest(&self) -> String {
-        self.0.to_string()
-    }
-
-    fn from_rest(rest: &str) -> Option<Self> {
-        rest.parse().ok().map(Self)
-    }
-}
+use rho_agent_types::AgentId;
+use rho_dealer::Addressed;
 
 /// What of an agent an `agent:` address opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    /// `agent:<id>`: its workset's transcript, narrowed to the agent.
-    Transcript,
     /// `agent:<id>/term/<n>`: terminal `n` of the agent's workset.
     Terminal(u64),
     /// `agent:<id>/desktop/<name>`: a desktop the agent's workset runs.
@@ -74,13 +24,6 @@ pub struct AgentAddress {
 }
 
 impl AgentAddress {
-    pub fn transcript(agent: AgentId) -> Self {
-        Self {
-            agent,
-            part: Part::Transcript,
-        }
-    }
-
     pub fn terminal(agent: AgentId, terminal: u64) -> Self {
         Self {
             agent,
@@ -104,23 +47,18 @@ impl Addressed for AgentAddress {
     fn rest(&self) -> String {
         let id = self.agent.encoded();
         match &self.part {
-            Part::Transcript => id,
             Part::Terminal(terminal) => format!("{id}/term/{terminal}"),
             Part::Desktop(name) => format!("{id}/desktop/{name}"),
         }
     }
 
     fn from_rest(rest: &str) -> Option<Self> {
-        let (id, part) = match rest.split_once('/') {
-            Some((id, part)) => (id, Some(part)),
-            None => (rest, None),
-        };
+        let (id, part) = rest.split_once('/')?;
         let agent = AgentId::from_encoded(id).ok()?;
-        let part = match part.map(|part| part.split_once('/').unwrap_or((part, ""))) {
-            None => Part::Transcript,
-            Some(("term", n)) => Part::Terminal(n.parse().ok()?),
-            Some(("desktop", name)) => return Self::desktop(agent, name.to_owned()),
-            Some(_) => return None,
+        let part = match part.split_once('/').unwrap_or((part, "")) {
+            ("term", n) => Part::Terminal(n.parse().ok()?),
+            ("desktop", name) => return Self::desktop(agent, name.to_owned()),
+            _ => return None,
         };
         Some(Self { agent, part })
     }
@@ -129,7 +67,6 @@ impl Addressed for AgentAddress {
 impl fmt::Display for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Part::Transcript => f.write_str("transcript"),
             Part::Terminal(terminal) => write!(f, "term {terminal}"),
             Part::Desktop(name) => write!(f, "desktop {name}"),
         }
@@ -138,6 +75,8 @@ impl fmt::Display for Part {
 
 #[cfg(test)]
 mod tests {
+    use rho_dealer::Address;
+
     use super::*;
 
     fn agent() -> AgentId {
@@ -145,30 +84,9 @@ mod tests {
     }
 
     #[test]
-    fn a_workset_and_its_narrowing_read_back_as_scopes() {
-        let workset: WorksetId = "0123456789ab".parse().unwrap();
-        let address = Scope::Workset(workset).address();
-        assert_eq!(address.key(), "workset:0123456789ab");
-        assert_eq!(Scope::from_address(&address), Some(Scope::Workset(workset)));
-        let narrowed = Scope::Agent(agent()).address();
-        assert_eq!(narrowed, AgentAddress::transcript(agent()).address());
-        assert_eq!(Scope::from_address(&narrowed), Some(Scope::Agent(agent())));
-        // A tool under an agent is no transcript.
-        assert_eq!(
-            Scope::from_address(&AgentAddress::terminal(agent(), 1).address()),
-            None
-        );
-        for bad in ["workset:0123456789", "workset:0123456789AB", "workset:"] {
-            let read = Address::parse(bad).and_then(|address| Scope::from_address(&address));
-            assert_eq!(read, None, "{bad}");
-        }
-    }
-
-    #[test]
     fn every_part_reads_back() {
         let id = agent().encoded();
         for (address, rest) in [
-            (AgentAddress::transcript(agent()), id.clone()),
             (AgentAddress::terminal(agent(), 3), format!("{id}/term/3")),
             (
                 AgentAddress::desktop(agent(), "browser".into()).unwrap(),
@@ -197,6 +115,8 @@ mod tests {
             format!("{id}/desktop/a/b"),
             format!("{id}/window/1"),
             "nobody/term/1".to_owned(),
+            // The plain form names a thread's participant, and opens nothing.
+            id.clone(),
             "eng-ht08".to_owned(),
         ] {
             assert_eq!(AgentAddress::from_rest(&rest), None, "{rest}");

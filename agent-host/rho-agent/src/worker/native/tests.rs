@@ -413,7 +413,6 @@ async fn a_cell_return_and_its_checkin_wait_for_the_earlier_end_turn_signal() {
     agent.cell = Some(Latest {
         cell,
         call: Call::new("call_1", code),
-        published: true,
         end_told: true,
     });
     let now = UnixMs::now();
@@ -951,103 +950,6 @@ async fn a_cut_after_admission_reports_the_executed_prefix_instead_of_retrying()
             .any(|item| matches!(item, Item::Step {carry,..} if carry.has_call())),
         "the next request must record admitted code, not replay the failed request"
     );
-}
-
-#[tokio::test]
-async fn code_fragments_wait_for_a_publication_frame() {
-    let harness = Harness::new().await;
-    let (_, mut agent) = harness.load().await;
-    agent.notebook().await.unwrap();
-    agent.responding = true;
-    agent.response_id = "response-id".into();
-    let mut streaming = None;
-    agent.stream(
-        &mut streaming,
-        (
-            Some(scripted::carry(Call::new("call-id", String::new()))),
-            String::new(),
-        ),
-    );
-    for _ in 0..100 {
-        agent.stream(&mut streaming, (None, "# fragment\n".into()));
-    }
-    assert!(
-        agent.status.read().unwrap().response.is_none(),
-        "fragments must not copy accumulated code into status"
-    );
-    agent.publish_stream(streaming.as_ref(), true);
-    let published = agent.status.read().unwrap().response.clone().unwrap();
-    assert_eq!(published.id, "response-id");
-    assert_eq!(
-        published.items,
-        vec![rho_agents_client::protocol::transcript::Item::ToolCall {
-            id: "call-id".into(),
-            name: "exec".into(),
-            arguments: "# fragment\n".repeat(100),
-            format: ArgumentsFormat::Text,
-        }]
-    );
-    agent.stream(&mut streaming, (None, "# final\n".into()));
-    assert_eq!(
-        agent.status.read().unwrap().response.as_ref(),
-        Some(&published)
-    );
-    agent.publish_stream(streaming.as_ref(), false);
-    assert!(
-        matches!(&agent.status.read().unwrap().response.as_ref().unwrap().items[0],
-        rho_agents_client::protocol::transcript::Item::ToolCall { arguments, .. }
-        if arguments.ends_with("# final\n"))
-    );
-    agent.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn live_response_is_replaced_only_after_its_step_is_durable() {
-    let harness = Harness::new().await;
-    let script = Arc::new(Scripted::new());
-    // Enough separate streamed lines to observe several distinct snapshots.
-    let code = format!("value = 17\n{}end_turn()", "# still writing\n".repeat(40));
-    script.then(&code);
-    let (handle, task) = harness.start(&script).await;
-    say(&handle, "run").await;
-    let mut response_id = None;
-    let mut previous = String::new();
-    let mut grew = false;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let status = handle.status();
-            if let Some(response) = status.response {
-                assert_eq!(status.runtime.inference, InferenceState::Responding);
-                let first = response_id.get_or_insert_with(|| response.id.clone());
-                assert_eq!(*first, response.id);
-                if let Some(rho_agents_client::protocol::transcript::Item::ToolCall {
-                    arguments,
-                    ..
-                }) = response.items.first()
-                {
-                    assert!(arguments.starts_with(&previous));
-                    grew |= !previous.is_empty() && arguments.len() > previous.len();
-                    previous = arguments.clone();
-                }
-            } else if response_id.is_some() {
-                assert!(
-                    harness.entries().iter().any(|entry| matches!(
-                        entry, Event::Step { exec, .. } if exec.as_deref() == Some(code.as_str())
-                    )),
-                    "clearing the live response must follow the durable step"
-                );
-                assert_eq!(status.runtime.inference, InferenceState::Idle);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(grew, "must exercise multiple streamed replacements");
-    handle.cancel();
-    drop(handle);
-    task.await.unwrap();
 }
 
 /// Exercise the agent-owned boundary through the same injected session API used

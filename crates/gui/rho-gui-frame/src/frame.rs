@@ -158,16 +158,36 @@ pub struct Frame {
     /// The place a command typed with a place after its name runs at
     /// (`stop agent clock`), while it runs: it is here, with no screen.
     acting: CopyValue<Option<Address>>,
+    /// The sideways gesture under way, which slides along a strip once.
+    swipe: CopyValue<crate::strip::Swipe>,
     shared: CopyValue<RefCell<Shared>>,
 }
 
-/// A recent place, and the card in view when it was opened, if one was:
-/// a screen that looks into a card's work, such as its transcript, is
-/// about that card (`CardHere::Inspected`) while it stays open.
+/// A recent place.
+///
+/// A place may have a strip: its own screen, the column, then the panes
+/// attached to it ([`System::attached`]), such as a thread's terminals.
+/// `pane` is the one in view, `None` on the column. A pane is never a
+/// place of its own: it is in no `Places` and closing it shows its column.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Place {
     pub(crate) address: Address,
-    from: Option<Address>,
+    pane: Option<Address>,
+}
+
+impl Place {
+    fn new(address: Address) -> Self {
+        Self {
+            address,
+            pane: None,
+        }
+    }
+
+    /// The screen of the place in view while it is in front: its pane, or
+    /// its column.
+    pub(crate) fn in_view(&self) -> &Address {
+        self.pane.as_ref().unwrap_or(&self.address)
+    }
 }
 
 /// Makes the frame at the window's root component, from what `start`
@@ -205,6 +225,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             shown: CopyValue::new_in_scope(None, window),
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
+            swipe: CopyValue::new_in_scope(Default::default(), window),
             shared: CopyValue::new_in_scope(
                 RefCell::new(Shared {
                     systems: Vec::new(),
@@ -230,19 +251,13 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
         frame.shared.read().borrow_mut().systems = systems;
         crate::places::follow_the_deal(frame);
+        // A pane is never a place of its own: a terminal an older window
+        // kept among the places is left out.
         let places = place::load(&frame.db(), start.first, Timestamp::now(), |address| {
-            frame.system_of(address).is_some()
+            frame.system_of(address).is_some() && !frame.is_pane(address)
         });
         let mut recent = frame.recent;
-        recent.set(
-            places
-                .into_iter()
-                .map(|address| Place {
-                    address,
-                    from: None,
-                })
-                .collect(),
-        );
+        recent.set(places.into_iter().map(Place::new).collect());
         frame.keep_heres();
         crate::pairing::ask_first(frame);
         for spec in start.hosts {
@@ -276,7 +291,8 @@ pub fn use_frame() -> Frame {
 
 impl Frame {
     /// The place in view, or the place a command runs at
-    /// (`Self::run_at`).
+    /// (`Self::run_at`): what commands act on. From a pane that is its
+    /// thread, whose commands act on it from its strip.
     pub fn here(&self) -> Option<Address> {
         if let Some(acting) = self.acting.peek().clone() {
             return Some(acting);
@@ -285,6 +301,74 @@ impl Frame {
             .read()
             .first()
             .map(|place| place.address.clone())
+    }
+
+    /// The screen in view: a pane on the strip of the place in view, when
+    /// one is, else the place ([`Self::here`]).
+    pub fn in_view(&self) -> Option<Address> {
+        if let Some(acting) = self.acting.peek().clone() {
+            return Some(acting);
+        }
+        self.recent
+            .read()
+            .first()
+            .map(|place| place.in_view().clone())
+    }
+
+    /// The panes on `place`'s strip, as the systems attach them
+    /// ([`System::attached`]); reading it follows them.
+    pub fn attached(&self, place: &Address) -> Vec<Address> {
+        self.systems()
+            .iter()
+            .flat_map(|system| system.attached(place))
+            .collect()
+    }
+
+    /// Whether some system's `address` is only ever a pane.
+    fn is_pane(&self, address: &Address) -> bool {
+        self.system_of(address)
+            .is_some_and(|system| system.is_pane(address))
+    }
+
+    /// Whether the place in view has a strip: panes beside its column, or
+    /// one in view.
+    fn on_strip(&self) -> bool {
+        let Some(front) = self.recent.peek().first().cloned() else {
+            return false;
+        };
+        front.pane.is_some() || !self.attached(&front.address).is_empty()
+    }
+
+    /// How far `place`'s screen showed its card ([`Behaviour::seen`]),
+    /// kept while a pane beside it is in view.
+    pub fn seen_through(&self, place: &Address) -> Option<rho_dealer::facts::Seen> {
+        let here = self.here_of(place)?;
+        let seen = here.behaviour.peek().seen.clone()?;
+        seen()
+    }
+
+    /// Whether `place`'s card says more than its column showed: a newer
+    /// message waits that the user has not seen (`↑ new` on a pane). Only
+    /// a card read by position ([`Seen::Topic`]) can say so. Reading it
+    /// follows the hand.
+    ///
+    /// [`Seen::Topic`]: rho_dealer::facts::Seen::Topic
+    pub fn unseen(&self, place: &Address) -> bool {
+        use rho_dealer::facts::Seen;
+        let Some(crate::Dealt(hand)) = self.published::<crate::Dealt>() else {
+            return false;
+        };
+        let says = hand
+            .read()
+            .cards
+            .iter()
+            .find(|card| card.address() == place)
+            .map(rho_dealer::Card::seen);
+        match (says, self.seen_through(place)) {
+            (Some(Seen::Topic(newest)), Some(Seen::Topic(shown))) => newest > shown,
+            (Some(Seen::Topic(_)), None) => true,
+            _ => false,
+        }
     }
 
     /// The places most recent first, the one in view first.
@@ -296,14 +380,126 @@ impl Frame {
             .collect()
     }
 
-    /// The card the screen in view looks into: the card that was in view
-    /// when it opened, while the screen says it looks into one
-    /// ([`CardHere::Inspected`]).
-    pub fn inspected(&self) -> Option<Address> {
-        if self.card_here() != CardHere::Inspected {
-            return None;
+    /// Brings `place` into view with `pane` on its strip in view, in `NOR`:
+    /// keys typed as it slides in reach no shell (`agents.Terminal`). The
+    /// pane need not be listed yet, as a terminal just asked for is not.
+    pub fn open_pane(&self, place: Address, pane: Address) {
+        self.bring(place);
+        self.show_pane(Some(pane));
+    }
+
+    /// Brings `address` into view on its own column, never a pane: a dealt
+    /// card is read there (`chat.Thread.open`).
+    pub fn open_on_column(&self, address: Address) {
+        self.open(address);
+        if self
+            .recent
+            .peek()
+            .first()
+            .is_some_and(|front| front.pane.is_some())
+        {
+            self.show_pane(None);
         }
-        self.recent.read().first()?.from.clone()
+    }
+
+    /// `alt-h` (`left`) or `alt-l`: the next screen along the strip of the
+    /// place in view, stopping at either end. A pane the strip does not
+    /// list, such as a workset's log or a terminal still starting, sits
+    /// just beside the column: `alt-h` goes to the column, `alt-l` to the
+    /// first pane listed.
+    fn slide(&self, left: bool) {
+        let Some(front) = self.recent.peek().first().cloned() else {
+            return;
+        };
+        let panes = self.attached(&front.address);
+        // The column is 0, the panes after it.
+        let at = match &front.pane {
+            None => 0,
+            Some(pane) => match panes.iter().position(|listed| listed == pane) {
+                Some(at) => at + 1,
+                None if left => return self.show_pane(None),
+                None => match panes.first() {
+                    Some(first) => return self.show_pane(Some(first.clone())),
+                    None => return,
+                },
+            },
+        };
+        let to = match left {
+            true => at.saturating_sub(1),
+            false if at < panes.len() => at + 1,
+            false => return,
+        };
+        if to == at {
+            return;
+        }
+        self.show_pane(to.checked_sub(1).map(|at| panes[at].clone()));
+    }
+
+    /// How many panes are attached beside the column in view, for the
+    /// mark at its right edge; none while a pane is in view or a prompt
+    /// is open. Reading it follows them.
+    pub(crate) fn beside(&self) -> usize {
+        let front = self.recent.read().first().cloned();
+        match front {
+            Some(front) if front.pane.is_none() => self.attached(&front.address).len(),
+            _ => 0,
+        }
+    }
+
+    /// A wheel event no strip of columns under the pointer took: a
+    /// sideways swipe slides along the strip of the place in view, as
+    /// `alt-h` and `alt-l` do. A live guest takes its own wheel.
+    pub(crate) fn wheel(&self, event: &Event<WheelData>) {
+        use dioxus_native::prelude::dioxus_html::geometry::WheelDelta;
+        let data = event.data();
+        let Some(native) = data.downcast::<dioxus_native::NativeWheelData>() else {
+            return;
+        };
+        let (x, y) = match data.delta() {
+            WheelDelta::Pixels(delta) => (delta.x, delta.y),
+            WheelDelta::Lines(delta) => (
+                delta.x * crate::strip::Swipe::LINE,
+                delta.y * crate::strip::Swipe::LINE,
+            ),
+            WheelDelta::Pages(delta) => (delta.x * 800.0, delta.y * 800.0),
+        };
+        let mut swipe = self.swipe;
+        let toward = swipe.write().heard(
+            (x, y),
+            native.phase(),
+            native.source(),
+            std::time::Instant::now(),
+        );
+        let guest = self.mode() == Mode::Insert && self.behaviour().live;
+        // A strip of columns under the pointer keeps its sideways wheel
+        // (`overscroll-behavior-x: contain`).
+        if self.asking.peek().is_some() || guest || native.contained_x() || !self.on_strip() {
+            return;
+        }
+        match toward {
+            Some(crate::strip::Toward::Left) => self.slide(true),
+            Some(crate::strip::Toward::Right) => self.slide(false),
+            None => {}
+        }
+    }
+
+    /// Shows `pane` on the strip of the place in front, or its column; a
+    /// pane comes into view in `NOR`.
+    fn show_pane(&self, pane: Option<Address>) {
+        let mut recent = self.recent;
+        recent.with_mut(|recent| {
+            if let Some(front) = recent.first_mut() {
+                front.pane = pane.clone();
+            }
+        });
+        self.keep_heres();
+        if let Some(pane) = &pane
+            && let Some(here) = self.here_of(pane)
+        {
+            let mut mode = here.mode;
+            mode.set(Mode::Normal);
+        }
+        self.refocus();
     }
 
     /// Brings `address` into view: the screen kept for it as it was left,
@@ -335,27 +531,16 @@ impl Frame {
     }
 
     fn bring(&self, address: Address) {
-        let from = match self.card_here() {
-            CardHere::Itself | CardHere::Reminder => self.here(),
-            // A screen opened from one that looks into a card looks into
-            // the same card.
-            CardHere::Inspected => self.inspected(),
-            CardHere::Notice | CardHere::None => None,
-        };
         let mut recent = self.recent;
         recent.with_mut(|recent| {
-            // Brought back from somewhere that names no card, a place keeps
-            // the card it was opened from.
-            let kept = recent
-                .iter()
-                .find(|held| held.address == address)
-                .and_then(|held| held.from.clone());
+            // Brought back, a place comes back on the pane it was left on.
+            let kept = recent.iter().find(|held| held.address == address).cloned();
             recent.retain(|held| held.address != address);
             recent.insert(
                 0,
                 Place {
                     address: address.clone(),
-                    from: from.or(kept),
+                    pane: kept.and_then(|held| held.pane),
                 },
             );
         });
@@ -378,17 +563,24 @@ impl Frame {
     }
 
     /// Closes the screen in view, back to the place before it, or the desk.
+    /// A pane closes to its place's column; its terminal or desktop runs
+    /// on (`window.Screen.close`).
     pub fn close(&self) {
+        if self
+            .recent
+            .peek()
+            .first()
+            .is_some_and(|front| front.pane.is_some())
+        {
+            return self.show_pane(None);
+        }
         let mut recent = self.recent;
         recent.with_mut(|recent| {
             if !recent.is_empty() {
                 recent.remove(0);
             }
             if recent.is_empty() {
-                recent.push(Place {
-                    address: Address::new(DESK, ""),
-                    from: None,
-                });
+                recent.push(Place::new(Address::new(DESK, "")));
             }
         });
         self.keep_heres();
@@ -407,10 +599,7 @@ impl Frame {
         recent.with_mut(|recent| {
             recent.retain(|held| held.address != *address);
             if recent.is_empty() {
-                recent.push(Place {
-                    address: Address::new(DESK, ""),
-                    from: None,
-                });
+                recent.push(Place::new(Address::new(DESK, "")));
             }
         });
         self.keep_heres();
@@ -431,13 +620,7 @@ impl Frame {
             }
             recent.retain(|held| held.address != address);
             let at = recent.len().min(1);
-            recent.insert(
-                at,
-                Place {
-                    address,
-                    from: None,
-                },
-            );
+            recent.insert(at, Place::new(address));
         });
         self.keep_heres();
         self.keep_place();
@@ -498,7 +681,7 @@ impl Frame {
             .recent
             .peek()
             .first()
-            .map(|place| place.address.clone());
+            .map(|place| place.in_view().clone());
         let mut shown = self.shown;
         if shown.peek().as_ref().map(|(address, _)| address) != here.as_ref() {
             shown.set(here.map(|address| (address, tokio::time::Instant::now())));
@@ -707,6 +890,14 @@ impl Frame {
         if self.acting.peek().is_some() {
             return CardHere::Itself;
         }
+        if self
+            .recent
+            .peek()
+            .first()
+            .is_some_and(|front| front.pane.is_some())
+        {
+            return CardHere::Attached;
+        }
         self.behaviour().card.map_or(CardHere::None, |card| card())
     }
 
@@ -836,7 +1027,7 @@ impl Frame {
 
     /// The host the screen in view lives on, by the system that holds it.
     pub(crate) fn host_here(&self) -> Option<HostId> {
-        let here = self.here()?;
+        let here = self.in_view()?;
         self.system_of(&here)?.host(&here)
     }
 
@@ -943,7 +1134,7 @@ impl Frame {
         if self.acting.peek().is_some() {
             return None;
         }
-        let here = self.here()?;
+        let here = self.in_view()?;
         self.heres.read().get(&here).copied()
     }
 
@@ -956,7 +1147,7 @@ impl Frame {
     /// The font family the place in view is set in, when it is not the
     /// window's ([`System::face`]).
     pub(crate) fn face(&self) -> Option<&'static str> {
-        let here = self.here()?;
+        let here = self.in_view()?;
         self.system_of(&here)?.face(&here, self.mode())
     }
 
@@ -972,12 +1163,13 @@ impl Frame {
 
     /// The recent places a screen is kept for, and the place ahead.
     fn kept_addresses(&self) -> Vec<Address> {
+        // A pane left in view on a kept place stays mounted with it.
         let mut kept: Vec<Address> = self
             .recent
             .read()
             .iter()
             .take(KEPT)
-            .map(|place| place.address.clone())
+            .flat_map(|place| std::iter::once(place.address.clone()).chain(place.pane.clone()))
             .collect();
         if let Some(ahead) = self.ahead.read().clone()
             && !kept.contains(&ahead)
@@ -1208,7 +1400,16 @@ impl Frame {
         };
         let route = match screens {
             true => Route::Screen,
-            false => keys::route(mode, live, armed(), &key.key(), key.modifiers()),
+            false => keys::route(
+                keys::Where {
+                    mode,
+                    live,
+                    armed: armed(),
+                    strip: self.on_strip(),
+                },
+                &key.key(),
+                key.modifiers(),
+            ),
         };
         if route != Route::Arm && route != Route::Pending && armed() {
             armed.set(false);
@@ -1251,6 +1452,8 @@ impl Frame {
             Route::Close => self.close(),
             Route::Deal => self.run_named(DEAL_NEXT.name, None),
             Route::NewThread => self.run_named(WRITE_IDEA.name, None),
+            Route::SlideLeft => self.slide(true),
+            Route::SlideRight => self.slide(false),
             Route::CloseAndDeal => self.close_and_deal(),
             Route::Desk => {
                 let on_desk = self.here().is_some_and(|here| here.kind() == DESK);

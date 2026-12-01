@@ -33,14 +33,12 @@ impl Wpos {
     }
 }
 
-/// How far `rewind agent` takes an agent back: its last turns, or every
-/// turn that started after a step of its log (`rewind agent to here`).
-/// Which requests start a turn is its runtime's to say; each lists their
+/// How far `rewind agent` takes an agent back: its last turns. Which
+/// requests start a turn is its runtime's to say; each lists their
 /// starts, oldest first, and this picks the first taken back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub enum Rewind {
     Turns(u32),
-    After(Wpos),
 }
 
 impl Rewind {
@@ -52,7 +50,6 @@ impl Rewind {
             Self::Turns(turns) => {
                 (!starts.is_empty()).then(|| starts.len().saturating_sub(turns as usize))
             }
-            Self::After(step) => starts.iter().position(|start| *start > step),
         }
     }
 }

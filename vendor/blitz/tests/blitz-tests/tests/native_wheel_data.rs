@@ -39,6 +39,45 @@ fn an_onwheel_handler_reads_the_phase_and_source() {
     assert_eq!(harness.text_content("#seen"), "Started Finger");
 }
 
+fn contained_app() -> Element {
+    let mut seen = use_signal(String::new);
+    rsx! {
+        div {
+            style: "width: 300px; height: 300px",
+            onwheel: move |event| {
+                let data = event.data();
+                let native = data.downcast::<NativeWheelData>().unwrap();
+                seen.set(format!("{}", native.contained_x()));
+            },
+            div {
+                style: "width: 100px; height: 100px; overflow: auto; overscroll-behavior-x: contain",
+                div { style: "width: 1000px; height: 10px" }
+            }
+            div {
+                style: "width: 100px; height: 100px; overflow: auto; overscroll-behavior-x: contain",
+                div { style: "width: 100px; height: 10px" }
+            }
+            div {
+                style: "width: 100px; height: 100px; overflow: auto",
+                div { style: "width: 1000px; height: 10px" }
+            }
+        }
+        div { id: "seen", "{seen}" }
+    }
+}
+
+/// What holds a strip that keeps its sideways scroll (`overscroll-behavior-x: contain`) hears
+/// its wheel as contained; a contained box with nothing to scroll sideways, or a strip that
+/// chains its scroll on, leaves the wheel to what holds it.
+#[test]
+fn a_wheel_over_a_strip_that_keeps_its_sideways_scroll_is_contained() {
+    let mut harness = Harness::from_component(contained_app);
+    for (y, contained) in [(50.0, "true"), (150.0, "false"), (250.0, "false")] {
+        harness.wheel_at(50.0, y, -10.0, 0.0);
+        assert_eq!(harness.text_content("#seen"), contained, "at {y}");
+    }
+}
+
 #[test]
 fn native_event_data_can_be_constructed_outside_the_crate() {
     let harness = Harness::from_html(r#"<div id="target"></div>"#);
@@ -58,10 +97,11 @@ fn native_event_data_can_be_constructed_outside_the_crate() {
         buttons: Default::default(),
         mods: Default::default(),
         element: Default::default(),
-    }));
+    }, true));
     let native_wheel = wheel.downcast::<NativeWheelData>().unwrap();
     assert_eq!(native_wheel.phase(), BlitzWheelPhase::Started);
     assert_eq!(native_wheel.source(), BlitzWheelSource::Finger);
+    assert!(native_wheel.contained_x());
 
     let scroll = ScrollData::new(NativeScrollData::new(BlitzScrollEvent {
         scroll_top: 30.0,

@@ -51,7 +51,6 @@ const GPUI_COMMANDS: &[&str] = &[
     "set agent runtime",
     "cancel agent request",
     "stop agent",
-    "rewind agent to here",
     "rename thread",
     "fork thread",
     "rename project",
@@ -68,8 +67,8 @@ const GPUI_COMMANDS: &[&str] = &[
     "open desktop",
     "draw on desktop",
     "back to live",
-    "open transcript",
-    "filter transcript",
+    "open log",
+    "filter log",
     "open thread",
     "open page",
     "bookmark page",
@@ -135,8 +134,12 @@ fn every_name_is_its_own_and_plain() {
         );
     }
     // Rejected in `product/agents.md`: workset lifecycle waits for its own
-    // design.
+    // design, and a step of the log is no place to rewind to.
     assert!(!seen.contains("finish work"), "finish work is rejected");
+    assert!(
+        !seen.contains("rewind agent to here"),
+        "rewind agent to here is rejected"
+    );
 }
 
 /// Every command of the gpui window is spelled here too. Most are not
@@ -212,7 +215,7 @@ fn inline_arguments_reach_their_command() {
         ("rewind agent 3", "rewind agent", "3"),
         ("attach lab=local", "attach host", "lab=local"),
         ("detach lab", "detach host", "lab"),
-        ("filter whole workset", "filter transcript", "whole workset"),
+        ("filter prompt eng-q9tz", "filter log", "prompt eng-q9tz"),
         ("rename project apart", "rename project", "apart"),
         ("retire project tide", "retire project", "tide"),
         (
@@ -273,8 +276,7 @@ fn everyday_words_find_what_they_mean() {
         ("go", "open page"),
         ("clear cache", "reset agent cache"),
         ("compact", "compact agent"),
-        ("transcript", "open transcript"),
-        ("log", "open transcript"),
+        ("log", "open log"),
         ("stop request", "cancel agent request"),
         ("effort", "set agent runtime"),
         ("desktop", "open desktop"),
@@ -284,9 +286,6 @@ fn everyday_words_find_what_they_mean() {
         ("slow", "upload performance report"),
         ("account", "switch claude account"),
         ("tangent", "fork thread"),
-        ("rewind agent to here", "rewind agent to here"),
-        ("rewind to here", "rewind agent to here"),
-        ("rewind here", "rewind agent to here"),
     ] {
         if here(&[command]) {
             assert_eq!(first(word).0, command, "{word}");
@@ -294,14 +293,9 @@ fn everyday_words_find_what_they_mean() {
         }
     }
     assert!(ran > 0, "no case ran");
-    if here(&["rewind agent to here", "rewind agent"]) {
-        assert_eq!(
-            names("rewind agent to here")[..2],
-            ["rewind agent to here", "rewind agent"]
-        );
+    if here(&["rewind agent"]) {
         // `undo turn` is the agent's rewind only when said outright.
         assert_eq!(first("undo turn").0, "rewind agent");
-        // `rewind` alone takes back the last turn, not to a step.
         assert_eq!(first("rewind").0, "rewind agent");
     }
 }

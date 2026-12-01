@@ -1,5 +1,5 @@
 //! The `rho` command, run on an agent host: tools agents call from their
-//! shell (visualizations, the Wayland session, evaluations) and the
+//! shell (the Wayland session, evaluations) and the
 //! plumbing around the host (auth, Claude accounts, iroh trust, debug and
 //! protocol logs). The host itself is the `rho-agent-host` binary.
 
@@ -22,7 +22,6 @@ mod google;
 mod notion;
 mod share;
 mod slack;
-mod visualization;
 mod wayland;
 
 #[cfg(test)]
@@ -74,7 +73,6 @@ async fn run(command: Command) -> Result<()> {
         Command::Slack(args) => slack::run(args).await,
         Command::Notion(args) => notion::run(args).await,
         Command::Google(args) => google::run(args).await,
-        Command::RecordVisualization(args) => visualization::run(args).await,
         Command::Wayland(_) => unreachable!("wayland runs before the shared async runtime"),
         Command::ProtocolLog(args) => {
             let mut stdout = io::stdout().lock();
@@ -269,7 +267,6 @@ enum Command {
     Slack(SlackArgs),
     Notion(NotionArgs),
     Google(GoogleArgs),
-    RecordVisualization(RecordVisualizationArgs),
     ProtocolLog(ProtocolLogArgs),
     Wayland(wayland::WaylandArgs),
 }
@@ -312,8 +309,6 @@ enum CliCommand {
     Slack(SlackArgs),
     Notion(NotionArgs),
     Google(GoogleArgs),
-    /// Register an immutable SVG visualization read from stdin.
-    RecordVisualization(RecordVisualizationArgs),
     ProtocolLog(ProtocolLogArgs),
     /// Run and control applications in an isolated headless Wayland session.
     Wayland(wayland::WaylandArgs),
@@ -548,12 +543,6 @@ pub(crate) enum NotionCommand {
     Init,
 }
 
-#[derive(Clone, clap::Args)]
-pub(crate) struct RecordVisualizationArgs {
-    #[arg(long = "runtime-dir")]
-    runtime_dir: Option<PathBuf>,
-}
-
 #[derive(Clone, Subcommand)]
 pub(crate) enum GithubCommand {
     /// Install the host-held GitHub token used by Octo.
@@ -591,7 +580,6 @@ impl Args {
             CliCommand::Slack(args) => Command::Slack(args),
             CliCommand::Notion(args) => Command::Notion(args),
             CliCommand::Google(args) => Command::Google(args),
-            CliCommand::RecordVisualization(args) => Command::RecordVisualization(args),
             CliCommand::ProtocolLog(args) => Command::ProtocolLog(args),
             CliCommand::Wayland(args) => Command::Wayland(args),
         };

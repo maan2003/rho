@@ -5,9 +5,9 @@
 //! which agent or workset a command about agents means on the screen in
 //! view ([`Here`]), and how a prompt offers each.
 
-use rho_agent_types::{Address as Party, AgentId, EndpointId, Message};
+use rho_agent_types::{Address as Party, AgentId, EndpointId};
 use rho_agents_client::AgentMap;
-use rho_agents_client::address::{AgentAddress, Scope, ScopeAddress as _};
+use rho_agents_client::address::AgentAddress;
 use rho_agents_client::work_name::WorkName;
 use rho_dealer::{Address, Addressed as _};
 
@@ -51,16 +51,6 @@ impl Target {
     }
 }
 
-/// The step that wrote a message the screen shows: what `open transcript`
-/// opens.
-#[derive(Clone)]
-pub struct Written {
-    pub agent: AgentId,
-    pub mail: Message,
-    /// The message is the one under the point, where `enter` opens it too.
-    pub under_point: bool,
-}
-
 /// What the screen in view is about, for the commands.
 #[derive(Clone)]
 pub struct Here {
@@ -69,40 +59,26 @@ pub struct Here {
     /// The worksets a command about the work means, each by the agent its
     /// new tools start under.
     pub work: Target,
-    pub written: Option<Written>,
 }
 
 /// What the screen in view is about, read from the agents the screen
-/// names: a transcript's, the owner of a tool, or, in a thread, the
-/// draft's worker, the writer of the message under the point, or the
-/// thread's members. `leads` maps an agent to its workset's lead.
+/// names: the owner of a tool, or, in a thread, the draft's worker, the
+/// writer of the message under the point, or the thread's members.
+/// `leads` maps an agent to its workset's lead.
 pub fn read_here(
-    scope: Option<(Scope, Vec<AgentId>)>,
     tool_owner: Option<AgentId>,
     draft: Option<Draft>,
-    written: Option<Written>,
+    writer: Option<AgentId>,
     members: Vec<AgentId>,
     lead: impl Fn(AgentId) -> AgentId,
 ) -> Here {
-    if let Some((scope, agents)) = scope {
-        let work = match scope {
-            Scope::Agent(agent) => Target::One(agent),
-            Scope::Workset(_) => Target::of(agents.first().copied().into_iter().collect()),
-        };
-        return Here {
-            steer: Target::of(agents),
-            work,
-            written: None,
-        };
-    }
     if let Some(agent) = tool_owner {
         return Here {
             steer: Target::One(agent),
             work: Target::One(agent),
-            written: None,
         };
     }
-    let steer = match (draft, &written) {
+    let steer = match (draft, writer) {
         (
             Some(Draft {
                 worker: Some(agent),
@@ -110,7 +86,7 @@ pub fn read_here(
             _,
         ) => Target::One(agent),
         (Some(Draft { worker: None }), _) => Target::of(members),
-        (_, Some(written)) if written.under_point => Target::One(written.agent),
+        (_, Some(writer)) => Target::One(writer),
         _ => Target::of(members),
     };
     let work = match &steer {
@@ -127,11 +103,7 @@ pub fn read_here(
         }
         Target::Anything => Target::Anything,
     };
-    Here {
-        steer,
-        work,
-        written,
-    }
+    Here { steer, work }
 }
 
 /// An agent or a workset as a prompt offers it: what it is called, and
@@ -167,6 +139,14 @@ impl<M: Mail + ?Sized> Work<'_, M> {
                 .map(|origin| chat.thread_of(origin))
         })?;
         Some(ThreadId { host, message })
+    }
+
+    /// The thread the agent's workset started from: its lead's, or the
+    /// agent's own while the directory does not know the lead. The
+    /// workset's live tools are attached there (`agents.Workset`).
+    pub fn workset_thread(&self, agent: AgentId) -> Option<ThreadId> {
+        let lead = self.agents.workset_lead(agent).unwrap_or(agent);
+        self.agent_thread(lead)
     }
 
     /// Another agent works in the agent's workset.
@@ -233,26 +213,12 @@ impl<M: Mail + ?Sized> Work<'_, M> {
         }
     }
 
-    /// The agent's brief: the message it was made from.
-    pub fn brief(&self, agent: AgentId) -> Option<String> {
-        let origin = self.agents.mirrored(agent)?.identity.origin()?;
-        let brief = self
-            .mail
-            .chat(self.endpoint(agent)?)?
-            .message(origin)?
-            .text();
-        (!brief.trim().is_empty()).then_some(brief)
-    }
-
     /// What the screen in view (`shown`) is about, with the point on
-    /// `point`: a transcript's agents, a tool's owner, or in a thread, the
-    /// writer of the message under the point or the thread's members. On
-    /// another screen, such as the desk, the point's thread says who, and
-    /// its newest message an agent wrote is what `open transcript` opens.
+    /// `point`: a tool's owner, or in a thread, the writer of the message
+    /// under the point or the thread's members. On another screen, such as
+    /// the desk, the point's thread says who.
     pub fn here(&self, shown: &Address, point: Option<&Address>) -> Here {
         let known = |agent: &AgentId| self.agents.mirrored(*agent).is_some();
-        let scope = Scope::from_address(shown)
-            .and_then(|scope| Some((scope, self.agents.scope_agents(scope)?.1)));
         let tool_owner = AgentAddress::from_address(shown)
             .map(|at| at.agent)
             .filter(known);
@@ -271,38 +237,23 @@ impl<M: Mail + ?Sized> Work<'_, M> {
             .into_iter()
             .filter(known)
             .collect();
-        let written = match (in_view, pointed) {
-            (Some(_), Some(message)) => self.written(message, true),
-            (None, Some(card)) => self.written(card, false),
-            _ => None,
-        };
-        read_here(scope, tool_owner, None, written, members, |agent| {
+        // In a thread, the point is on one of its messages.
+        let writer = in_view
+            .and(pointed)
+            .and_then(|message| self.writer(message));
+        read_here(tool_owner, None, writer, members, |agent| {
             self.agents.workset_lead(agent).unwrap_or(agent)
         })
     }
 
-    /// The agent that wrote the message `at` (`under_point`), or else the
-    /// newest message an agent wrote in the thread `at`.
-    fn written(&self, at: ThreadId, under_point: bool) -> Option<Written> {
-        let chat = self.mail.chat(at.host)?;
-        let author = |mail: &Message| match mail.from {
-            Party::Agent(agent) | Party::System { agent, .. } => Some(agent),
-            _ => None,
+    /// The agent that wrote the message `at`, or that rho spoke for.
+    fn writer(&self, at: ThreadId) -> Option<AgentId> {
+        let mail = self.mail.chat(at.host)?.message(at.message)?;
+        let agent = match mail.from {
+            Party::Agent(agent) | Party::System { agent, .. } => agent,
+            _ => return None,
         };
-        let mail = match under_point {
-            true => chat.message(at.message)?,
-            false => std::iter::once(at.message)
-                .chain(chat.children(Some(at.message)).iter().copied())
-                .filter_map(|id| chat.message(id))
-                .filter(|mail| author(mail).is_some() && !chat.agent_only(mail.id))
-                .max_by_key(|mail| mail.version().0)?,
-        };
-        let agent = author(mail).filter(|agent| self.agents.mirrored(*agent).is_some())?;
-        Some(Written {
-            agent,
-            mail: mail.clone(),
-            under_point,
-        })
+        self.agents.mirrored(agent).is_some().then_some(agent)
     }
 
     /// Every agent, the most recently active first.
@@ -375,61 +326,12 @@ impl<M: Mail + ?Sized> Work<'_, M> {
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::{AgentIdDomain, ChatSeq, MessageId, Revision, UnixMs};
+    use rho_agent_types::AgentIdDomain;
 
     use super::*;
 
     fn agent(n: u64) -> AgentId {
         AgentId::from_counter(n, &AgentIdDomain(3)).unwrap()
-    }
-
-    fn written(agent: AgentId, under_point: bool) -> Written {
-        Written {
-            agent,
-            mail: Message {
-                id: MessageId(ChatSeq(4)),
-                at: UnixMs(1),
-                parent: None,
-                retry_of: None,
-                thread_reply: None,
-                from: Party::Agent(agent),
-                voice: rho_agent_types::Voice::Message,
-                content: Vec::new(),
-                revision: Revision::Original,
-            },
-            under_point,
-        }
-    }
-
-    /// A transcript of a whole workset steers one of its agents only when
-    /// there is one; its tools are the workset's, by its lead.
-    #[test]
-    fn a_workset_transcript_steers_its_one_agent_or_asks() {
-        let (lead, helper) = (agent(1), agent(2));
-        let workset = "0123456789ab".parse().unwrap();
-        let here = |scope, agents| {
-            read_here(
-                Some((scope, agents)),
-                None,
-                None,
-                None,
-                Vec::new(),
-                |agent| agent,
-            )
-        };
-        let alone = here(Scope::Workset(workset), vec![lead]);
-        assert_eq!(alone.steer, Target::One(lead));
-        assert_eq!(alone.work, Target::One(lead));
-        let shared = here(Scope::Workset(workset), vec![lead, helper]);
-        assert_eq!(shared.steer, Target::Among(vec![lead, helper]));
-        assert_eq!(
-            shared.work,
-            Target::One(lead),
-            "one workset, however many agents"
-        );
-        let narrowed = here(Scope::Agent(helper), vec![helper]);
-        assert_eq!(narrowed.steer, Target::One(helper));
-        assert_eq!(narrowed.work, Target::One(helper));
     }
 
     /// In a thread, the message under the point names its writer; a draft
@@ -439,10 +341,9 @@ mod tests {
     fn a_thread_names_the_agent_from_the_point_outwards() {
         let (lead, helper, other) = (agent(1), agent(2), agent(3));
         let leads = move |agent| if agent == helper { lead } else { agent };
-        let thread = |draft: Option<Draft>, written, members| {
-            read_here(None, None, draft, written, members, leads)
-        };
-        let point_on_helper = thread(None, Some(written(helper, true)), vec![lead, helper]);
+        let thread =
+            |draft: Option<Draft>, writer, members| read_here(None, draft, writer, members, leads);
+        let point_on_helper = thread(None, Some(helper), vec![lead, helper]);
         assert_eq!(point_on_helper.steer, Target::One(helper));
         assert_eq!(
             point_on_helper.work,
@@ -466,21 +367,16 @@ mod tests {
             Some(Draft {
                 worker: Some(other),
             }),
-            Some(written(helper, false)),
+            Some(helper),
             vec![lead, other],
         );
         assert_eq!(worker.steer, Target::One(other));
 
-        // The desk names a card's newest writer for `open transcript`
-        // without pinning a steering target on it.
-        let desk = thread(None, Some(written(helper, false)), vec![lead, other]);
-        assert_eq!(desk.steer, Target::Among(vec![lead, other]));
-
-        let nowhere = read_here(None, None, None, None, Vec::new(), leads);
+        let nowhere = read_here(None, None, None, Vec::new(), leads);
         assert_eq!(nowhere.steer, Target::Anything);
         assert_eq!(nowhere.work, Target::Anything);
 
-        let tool = read_here(None, Some(helper), None, None, Vec::new(), leads);
+        let tool = read_here(Some(helper), None, None, Vec::new(), leads);
         assert_eq!(tool.steer, Target::One(helper));
         assert_eq!(
             tool.work,

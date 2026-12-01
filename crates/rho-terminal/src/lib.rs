@@ -10,8 +10,8 @@
 //! [`reading`] is a terminal as text to read, as a window shows it in
 //! `NOR`.
 //! `client` adds what any window needs: dialing a terminal
-//! ([`channel`]), where a viewer looks ([`viewport`]) and the colours a
-//! terminal names ([`palette`]).
+//! ([`channel`]), hearing which run ([`stream`]), where a viewer looks
+//! ([`viewport`]) and the colours a terminal names ([`palette`]).
 
 pub mod protocol;
 pub mod reading;
@@ -20,5 +20,7 @@ pub mod reading;
 pub mod channel;
 #[cfg(feature = "client")]
 pub mod palette;
+#[cfg(feature = "client")]
+pub mod stream;
 #[cfg(feature = "client")]
 pub mod viewport;

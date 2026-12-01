@@ -131,9 +131,11 @@ pub fn FrameView() -> Element {
             tabindex: 0,
             onmounted: move |event| frame.rooted(event.data()),
             onkeydown: move |event| frame.keydown(&event),
+            onwheel: move |event| frame.wheel(&event),
             for (address, here) in kept {
                 ScreenSlot { key: "{address}/{here.serial}", address, serial: here.serial }
             }
+            StripEdge {}
             if frame.notch_masked() {
                 div { class: "frame-notch" }
             }
@@ -149,6 +151,27 @@ pub fn FrameView() -> Element {
         }
     }
 }
+
+/// The right edge of a column with panes attached beside it (`chat.Thread`
+/// sees): a quiet tick for each, at most a few. A component of its own, so
+/// a terminal coming or going draws only it.
+#[component]
+fn StripEdge() -> Element {
+    let frame = use_frame();
+    let beside = frame.beside().min(STRIP_TICKS);
+    rsx! {
+        if beside > 0 {
+            div { class: "frame-strip-edge",
+                for tick in 0..beside {
+                    div { key: "{tick}" }
+                }
+            }
+        }
+    }
+}
+
+/// The most ticks the strip's edge shows.
+const STRIP_TICKS: usize = 4;
 
 /// The open prompt: its question, the line typed, and the rows that
 /// answer it, drawn again on each key.
@@ -538,10 +561,29 @@ mod tests {
             if *address == Address::new("blank", "counted") {
                 return Some(CountedScreen);
             }
-            match *address == Address::new("blank", "busy") {
+            if self.is_pane(address) {
+                return Some(GuestScreen);
+            }
+            let busy = ["busy", "strip"].map(|key| Address::new("blank", key));
+            match busy.contains(address) {
                 true => Some(BusyScreen),
                 false => Some(BlankScreen),
             }
+        }
+
+        /// `blank:strip` has two panes beside it.
+        fn attached(&self, place: &Address) -> Vec<Address> {
+            match *place == Address::new("blank", "strip") {
+                true => vec![
+                    Address::new("blank", "pane-1"),
+                    Address::new("blank", "pane-2"),
+                ],
+                false => Vec::new(),
+            }
+        }
+
+        fn is_pane(&self, address: &Address) -> bool {
+            address.rest().starts_with("pane-")
         }
 
         /// `blank:clock` and `blank:bare`; and while `PIECES` are left,
@@ -660,6 +702,27 @@ mod tests {
                     crate::Keyed::Handled
                 })
                 .busy(move || busy())
+        });
+        rsx! { div {} }
+    }
+
+    /// A raw guest: `i` types into it, and typing it takes every key the
+    /// frame passes, as a terminal does.
+    #[allow(non_snake_case)]
+    fn GuestScreen(_: ScreenProps) -> Element {
+        let here = crate::use_here();
+        crate::use_screen(move || {
+            crate::Behaviour::new()
+                .live()
+                .keys(move |key, mode| match mode {
+                    crate::Mode::Insert => crate::Keyed::Handled,
+                    crate::Mode::Normal if key.key() == Key::Character("i".into()) => {
+                        let mut mode = here.mode;
+                        mode.set(crate::Mode::Insert);
+                        crate::Keyed::Handled
+                    }
+                    crate::Mode::Normal | crate::Mode::Mock => crate::Keyed::Passed,
+                })
         });
         rsx! { div {} }
     }
@@ -1740,6 +1803,222 @@ mod tests {
         assert_eq!(*told.borrow(), ["ab", "abc", "abc pasted"]);
         take(&dom, press(Key::Named(NamedKey::Enter)));
         assert_eq!(answered.borrow().as_deref(), Some("abc pasted x"));
+    }
+
+    /// The window on `blank:strip` in front of `blank:a`, its screens
+    /// drawn and the first start's pairing prompt gone.
+    fn on_strip() -> (tokio::runtime::Runtime, VirtualDom, Frame) {
+        let runtime = runtime();
+        let (mut dom, frame) = {
+            let _entered = runtime.enter();
+            open()
+        };
+        {
+            let _entered = runtime.enter();
+            dom.in_runtime(|| frame.open(Address::new("blank", "strip")));
+            dom.render_immediate_to_vec();
+            dom.render_immediate_to_vec();
+            dom.in_runtime(|| frame.take(&press(Key::Named(NamedKey::Escape))));
+        }
+        (runtime, dom, frame)
+    }
+
+    fn alt(letter: &str) -> Rc<KeyboardData> {
+        chord(Key::Character(letter.to_owned()), Modifiers::ALT)
+    }
+
+    /// `alt-l` from the thread's draft in `INS` lands on its first pane in
+    /// `NOR`, which is the screen in view and its thread's: the mode word,
+    /// the verdicts and the place are the pane's and the thread's.
+    #[test]
+    fn alt_l_from_typing_on_the_column_lands_on_the_pane_in_nor() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (strip, pane) = (
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-1"),
+        );
+        dom.in_runtime(|| {
+            assert!(frame.take(&press(Key::Character("i".into()))));
+            assert_eq!(frame.mode(), crate::Mode::Insert, "writing in the column");
+            assert!(frame.take(&alt("l")));
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            assert_eq!(frame.in_view(), Some(pane.clone()));
+            assert_eq!(
+                frame.here(),
+                Some(strip.clone()),
+                "commands act on the thread"
+            );
+            assert_eq!(frame.mode(), crate::Mode::Normal, "arrived in NOR");
+            assert_eq!(frame.card_here(), crate::CardHere::Attached);
+            let here = frame.here_of(&pane).expect("the pane's screen is kept");
+            assert!(here.shown());
+            assert!(
+                !frame.here_of(&strip).unwrap().shown(),
+                "the column is hidden"
+            );
+            // On to the second, and no further: the strip ends there.
+            frame.take(&alt("l"));
+            frame.take(&alt("l"));
+            assert_eq!(frame.in_view(), Some(Address::new("blank", "pane-2")));
+        });
+    }
+
+    /// Typing live into a pane, `alt-h` is the window's and slides back
+    /// along the strip to the column, which is as it was left; the guest
+    /// never hears it. At the column it goes no further.
+    #[test]
+    fn alt_h_from_a_live_guest_returns_to_the_column() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let strip = Address::new("blank", "strip");
+        dom.in_runtime(|| {
+            frame.take(&alt("l"));
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            frame.take(&press(Key::Character("i".into())));
+            assert_eq!(frame.mode(), crate::Mode::Insert, "typing into the guest");
+            assert!(frame.take(&alt("h")));
+            assert_eq!(frame.in_view(), Some(strip.clone()));
+            assert_eq!(frame.card_here(), crate::CardHere::None);
+            assert!(frame.take(&alt("h")));
+            assert_eq!(
+                frame.in_view(),
+                Some(strip.clone()),
+                "the column is the left end"
+            );
+        });
+    }
+
+    /// `q` on a pane shows its thread's column, never the place before
+    /// the thread; the pane is no place of its own, so `Places` and the
+    /// places kept for the next start never hold it, and a place left on
+    /// a pane comes back on it, unless it is dealt.
+    #[test]
+    fn q_on_a_pane_returns_to_the_column_and_panes_are_no_places() {
+        let (runtime, dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (a, strip, pane) = (
+            Address::new("blank", "a"),
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-2"),
+        );
+        dom.in_runtime(|| {
+            frame.open_pane(strip.clone(), pane.clone());
+            assert_eq!(frame.in_view(), Some(pane.clone()));
+            assert_eq!(frame.recent(), [strip.clone(), a.clone()]);
+            assert!(frame.take(&press(Key::Character("q".into()))));
+            assert_eq!(frame.in_view(), Some(strip.clone()));
+            assert_eq!(frame.recent(), [strip.clone(), a.clone()], "nothing closed");
+            frame.open_pane(strip.clone(), pane.clone());
+            frame.open(a.clone());
+            assert_eq!(frame.recent(), [a.clone(), strip.clone()]);
+            frame.open(strip.clone());
+            assert_eq!(frame.in_view(), Some(pane.clone()), "back as it was left");
+            frame.open(a.clone());
+            frame.open_on_column(strip.clone());
+            assert_eq!(
+                frame.in_view(),
+                Some(strip.clone()),
+                "a deal lands on the column"
+            );
+        });
+    }
+
+    /// A pane its thread never lists, as a workset's log is (`open log`),
+    /// opens on the thread's strip all the same, is the thread's for the
+    /// verdicts, and `q` shows the column; the strip's `alt-l` order from
+    /// the column never reaches it. It sits just beside the column:
+    /// `alt-h` from it goes to the column, `alt-l` to the first pane
+    /// listed, or nowhere when none is.
+    #[test]
+    fn an_unlisted_pane_is_out_of_the_strip_order() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (strip, log) = (
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-log"),
+        );
+        let (a, bare_log) = (Address::new("blank", "a"), Address::new("blank", "pane-x"));
+        dom.in_runtime(|| {
+            frame.open_pane(strip.clone(), log.clone());
+            assert_eq!(frame.in_view(), Some(log.clone()));
+            assert_eq!(frame.here(), Some(strip.clone()));
+            assert_eq!(frame.card_here(), crate::CardHere::Attached);
+            assert!(!frame.recent().contains(&log), "no place of its own");
+            assert!(frame.take(&press(Key::Character("q".into()))));
+            assert_eq!(frame.in_view(), Some(strip.clone()), "back to the column");
+        });
+        dom.render_immediate_to_vec();
+        dom.in_runtime(|| {
+            for _ in 0..4 {
+                frame.take(&alt("l"));
+                assert_ne!(frame.in_view(), Some(log.clone()), "out of the order");
+            }
+            assert_eq!(frame.in_view(), Some(Address::new("blank", "pane-2")));
+            // From the log, `alt-h` is the column, not the last pane.
+            frame.open_pane(strip.clone(), log.clone());
+            assert!(frame.take(&alt("h")));
+            assert_eq!(frame.in_view(), Some(strip.clone()));
+            // And `alt-l` is the first pane listed.
+            frame.open_pane(strip.clone(), log.clone());
+            assert!(frame.take(&alt("l")));
+            assert_eq!(frame.in_view(), Some(Address::new("blank", "pane-1")));
+            // On a place that lists none, `alt-l` stays on the log.
+            frame.open_pane(a.clone(), bare_log.clone());
+            assert!(frame.take(&alt("l")));
+            assert_eq!(frame.in_view(), Some(bare_log.clone()));
+            assert!(frame.take(&alt("h")));
+            assert_eq!(frame.in_view(), Some(a.clone()));
+        });
+    }
+
+    /// From a pane, commands act on its thread, which is unambiguous
+    /// there (`window.commands are global`): `stop blank` names and stops
+    /// the column's place, not the pane in view.
+    #[test]
+    fn commands_on_a_pane_act_on_its_thread() {
+        let (runtime, dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (strip, pane) = (
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-1"),
+        );
+        dom.in_runtime(|| {
+            frame.take(&alt("l"));
+            assert_eq!(frame.in_view(), Some(pane.clone()));
+            let stop = frame
+                .commands()
+                .into_iter()
+                .find(|command| command.spelling.name == STOP_BLANK.name)
+                .expect("stop blank lists");
+            assert_eq!(stop.target, Some(crate::Target::Here(strip.to_string())));
+            frame.run_named(STOP_BLANK.name, None);
+        });
+        assert_eq!(
+            STOPPED.take(),
+            [(Some(strip.clone()), crate::CardHere::Attached)]
+        );
+        dom.in_runtime(|| assert_eq!(frame.in_view(), Some(pane), "the user stays"));
+    }
+
+    /// The strip's edge says how many panes are beside the column in view,
+    /// and nothing on a pane or a place with none.
+    #[test]
+    fn the_column_s_edge_counts_its_panes() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        dom.in_runtime(|| assert_eq!(frame.beside(), 2));
+        dom.in_runtime(|| {
+            frame.take(&alt("l"));
+            assert_eq!(frame.beside(), 0);
+            frame.open(Address::new("blank", "a"));
+            assert_eq!(frame.beside(), 0);
+        });
+        dom.render_immediate_to_vec();
     }
 
     /// Keys typed in `NOR` while the screen still acts on the ones before

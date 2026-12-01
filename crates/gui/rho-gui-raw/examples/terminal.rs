@@ -226,6 +226,8 @@ mod synthetic {
                         write_frame(&mut stream, &Answer::from(Ok(Vec::<TerminalInfo>::new())))
                             .await?;
                     }
+                    // The window here lists no terminals beside a thread.
+                    Open::Running => {}
                     Open::Terminal { cols, rows, .. } => {
                         write_frame(&mut stream, &Opened::Ready).await?;
                         let channel = stream.into_channel::<TermServerFrame, TermClientFrame>(

@@ -36,7 +36,7 @@ pub(crate) mod projection;
 pub(crate) mod python_host;
 
 use projection::{
-    ClaudeStreamItem, Projection, compacted_row, live_response, reply_row, results_row, said_so_far,
+    ClaudeStreamItem, Projection, compacted_row, reply_row, results_row, said_so_far,
 };
 
 #[derive(Clone)]
@@ -226,7 +226,6 @@ pub(crate) struct ClaudeLoop {
     waiting: Waiting,
     /// When the boundary said to ask it again, if it can change by itself.
     python_recheck: Option<UnixMs>,
-    response_id: Option<String>,
     stream_items: BTreeMap<usize, ClaudeStreamItem>,
     /// The exec calls of the response in flight, and how far each has got.
     /// The request that answers one carries its timing.
@@ -266,14 +265,10 @@ fn claude_status(
     python: Option<&python_host::PythonHost>,
     awaiting_human: bool,
     archived: bool,
-    response_id: Option<&str>,
-    stream_items: &BTreeMap<usize, ClaudeStreamItem>,
     queued: usize,
 ) -> AgentStatus {
     AgentStatus {
         runtime: claude_runtime(inference, python, awaiting_human, archived),
-        response: live_response(response_id, stream_items),
-        draft: None,
         queued,
     }
 }
@@ -451,7 +446,6 @@ impl ClaudeLoop {
             archived,
             waiting: Waiting::default(),
             python_recheck: None,
-            response_id: None,
             stream_items: BTreeMap::new(),
             response_execs: BTreeMap::new(),
             following: None,
@@ -476,10 +470,8 @@ impl ClaudeLoop {
     pub(crate) async fn run(&mut self) -> anyhow::Result<()> {
         self.published();
         // Only body deltas are frame-limited; lifecycle and notebook changes
-        // continue to publish immediately. Each frame still serializes the
-        // complete current payload for focused listeners; this bounds its
-        // frequency, not its total cumulative bytes. The complete last body
-        // is flushed on the next non-delta event, including block completion.
+        // continue to publish immediately. A delta only grows stream_items,
+        // so the outbox drain and Python tick it skips run once a frame.
         let mut stream_frame = tokio::time::interval(Duration::from_millis(50));
         stream_frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut stream_dirty = false;
@@ -758,7 +750,6 @@ impl ClaudeLoop {
                 }
                 self.cancelling = false;
                 self.stream_items.clear();
-                self.response_id = None;
                 self.set_kind(InferenceState::Idle);
                 if busy || cell_ran {
                     self.notice(Notice::Cancelled).await?;
@@ -1106,7 +1097,6 @@ impl ClaudeLoop {
                 self.ended = false;
                 self.python_recheck = None;
                 self.compact_wanted = false;
-                self.response_id = None;
                 self.stream_items.clear();
                 self.set_kind(InferenceState::Idle);
                 self.turn_ended(TurnEnd::Archived, None);
@@ -1275,10 +1265,8 @@ impl ClaudeLoop {
             ":rewind is only available while idle or errored; use :cancel first"
         );
         let rows = self.host.history().await?;
-        let (to, sent) = rewind_point(&rows, back).context(match back {
-            Rewind::Turns(_) => "no recorded model turn can be rewound",
-            Rewind::After(_) => "no turn started after this step",
-        })?;
+        let (to, sent) =
+            rewind_point(&rows, back).context("no recorded model turn can be rewound")?;
         let root = self.root.clone();
         let (source_session_id, messages) = if self.pending_rewind {
             match self.start_mode {
@@ -1352,7 +1340,6 @@ impl ClaudeLoop {
         self.archived = self.host.head().await?.native.archived;
 
         self.inference_state = InferenceState::Idle;
-        self.response_id = None;
         self.stream_items.clear();
         self.turn_usage = None;
         self.published();
@@ -1678,7 +1665,6 @@ impl ClaudeLoop {
                 }
                 if self.cancelling {
                     self.stream_items.clear();
-                    self.response_id = None;
                     self.set_kind(InferenceState::Idle);
                 } else if message.is_error && authentication_failed {
                     let account = match &self.launched {
@@ -1706,7 +1692,6 @@ impl ClaudeLoop {
                     // human. What follows goes next: staying in the streaming
                     // state avoids a false turn end between them.
                     self.stream_items.clear();
-                    self.response_id = None;
                     if self.turn_follows() {
                         self.set_streaming_kind();
                     } else {
@@ -1740,7 +1725,6 @@ impl ClaudeLoop {
                     // streaming. Finished assistant rows release their own
                     // blocks after they are committed.
                     self.stream_items.clear();
-                    self.response_id = None;
                     self.set_streaming_kind();
                 }
                 if message_stopped && let Some(usage) = self.turn_usage.take() {
@@ -2087,8 +2071,6 @@ impl ClaudeLoop {
             self.python.as_ref(),
             self.awaiting,
             self.archived,
-            self.response_id.as_deref(),
-            &self.stream_items,
             self.waiting.news() + usize::from(self.following.is_some()),
         )
     }
@@ -2173,7 +2155,6 @@ impl ClaudeLoop {
             .await?;
         self.ended = false;
         self.turn_ended(TurnEnd::Failed, Some(error.to_string()));
-        self.response_id = None;
         self.stream_items.clear();
         self.set_kind(InferenceState::Failed {
             error: error.to_string(),
@@ -2221,7 +2202,6 @@ impl ClaudeLoop {
         match event {
             rho_claude::protocol::MessageStreamEvent::MessageStart { message } => {
                 self.stream_items.clear();
-                self.response_id = Some(Uuid::new_v4().to_string());
                 self.turn_usage = message.usage;
                 self.set_streaming_kind();
             }
@@ -3241,16 +3221,6 @@ mod tests {
             "more turns than there are go back to the first"
         );
         assert_eq!(rewind_point(&rows[2..3], turns(1)), None);
-        // To a step: the turn it is in stays, every later one goes. A step
-        // that starts a turn keeps that turn.
-        let after = |at| rewind_point(&rows, Rewind::After(Wpos(at)));
-        assert_eq!(after(4), Some((Wpos(6), vec![second, third])));
-        assert_eq!(after(6), Some((Wpos(8), vec![third])));
-        assert_eq!(
-            after(0),
-            Some((Wpos(1), vec![first, message, second, third]))
-        );
-        assert_eq!(after(8), None, "nothing started after the last turn");
     }
 
     #[test]
@@ -3278,7 +3248,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notebook_wait_keeps_partial_response_but_is_not_model_inference() {
+    async fn notebook_wait_is_not_model_inference() {
         let temp = tempfile::tempdir().unwrap();
         let notify = Arc::new(tokio::sync::Notify::new());
         let notebook = rho_notebook::Notebook::new(
@@ -3293,26 +3263,8 @@ mod tests {
         .await
         .unwrap();
         let mut python = python_host::PythonHost::new(notebook, notify);
-        let mut blocks = BTreeMap::new();
-        blocks.insert(
-            4,
-            ClaudeStreamItem::ToolUse {
-                id: "call-1".into(),
-                name: "exec".into(),
-                arguments: "{\"code\":\"print(1)\"}".into(),
-            },
-        );
-        let before = claude_status(
-            &InferenceState::Responding,
-            Some(&python),
-            false,
-            false,
-            Some("response-1"),
-            &blocks,
-            0,
-        );
+        let before = claude_status(&InferenceState::Responding, Some(&python), false, false, 0);
         assert_eq!(before.runtime.inference, InferenceState::Responding);
-        assert_eq!(before.response.as_ref().unwrap().id, "response-1");
         assert!(
             python
                 .exec(
@@ -3324,18 +3276,9 @@ mod tests {
                 )
                 .is_none()
         );
-        let waiting = claude_status(
-            &InferenceState::Responding,
-            Some(&python),
-            true,
-            false,
-            Some("response-1"),
-            &blocks,
-            0,
-        );
+        let waiting = claude_status(&InferenceState::Responding, Some(&python), true, false, 0);
         assert_eq!(waiting.runtime.inference, InferenceState::Idle);
         assert!(waiting.runtime.awaiting_human);
-        assert_eq!(waiting.response, before.response);
         python.shutdown().await.unwrap();
     }
 

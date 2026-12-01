@@ -1414,7 +1414,7 @@ fn apply_worksets_frame(
         worksets::ServerFrame::Agent(entry) => {
             agents.insert(entry.agent, entry);
         }
-        worksets::ServerFrame::Rows { .. } | worksets::ServerFrame::Live { .. } => {}
+        worksets::ServerFrame::Rows { .. } => {}
     }
 }
 

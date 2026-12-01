@@ -35,7 +35,6 @@ members = [
   "agent-host/rho-notebook",
   "agent-host/rho-openai-realtime",
   "agent-host/rho-tool-shell",
-  "agent-host/rho-visualizations",
   "agent-host/rho-watch",
   "agent-host/rho-web-search",
   "agent-host/slack-server",
@@ -50,7 +49,6 @@ members = [
   "crates/gui/rho-gui-notes",
   "crates/gui/rho-gui-raw",
   "crates/gui/rho-gui-reading",
-  "crates/json-stream",
   "crates/octo-types",
   "crates/prefix-id",
   "crates/rho-agent-hosts",
@@ -108,7 +106,6 @@ google-server = { path = "agent-host/google-server" }
 iroh = { version = "1.3.0", default-features = false }
 iroh-ipc-transport = { path = "vendor/iroh-ipc-transport" }
 jiff = "0.2"
-json-stream = { path = "crates/json-stream" }
 libc = "0.2"
 libwebrtc = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "d0e27be0cdad89eadab3e36207cda0a2b6e359ee" }
 moq-net = { path = "vendor/moq/rs/moq-net" }
@@ -178,7 +175,6 @@ rho-rpc = { path = "crates/rho-rpc", default-features = false }
 rho-rtc = { path = "crates/rho-rtc" }
 rho-terminal = { path = "crates/rho-terminal" }
 rho-tool-shell = { path = "agent-host/rho-tool-shell" }
-rho-visualizations = { path = "agent-host/rho-visualizations" }
 rho-watch = { path = "agent-host/rho-watch" }
 rho-web-search = { path = "agent-host/rho-web-search" }
 rustix-openpty = "0.2"
@@ -324,7 +320,6 @@ redb = { path = "vendor/redb" }
 # `as_ref` on a single field's bytes, exposed by the GUI crates' `AsRef` impls.
 # Later revisions change the TypeName of structs with user-defined fields.
 redb-derive = { git = "https://github.com/cberner/redb", rev = "f551b96f43d36314db076ad38a49c8eb6e8ee311" }
-tree-sitter-language = { path = "vendor/tree-sitter-language" }
 
 # AnyRender, the renderers Blitz paints through, vendored so a frame can be
 # changed where it is drawn. Every crate of it Rho builds is patched, so there

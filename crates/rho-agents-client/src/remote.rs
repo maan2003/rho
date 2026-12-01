@@ -1,13 +1,10 @@
-//! One host's agents, as the client reaches them: calls and
-//! visualizations, each on a stream of its own. The session beside them is
-//! [`crate::stream`].
+//! One host's agents, as the client reaches them: calls, each on a stream
+//! of its own. The session beside them is [`crate::stream`].
 
 use std::future::Future;
 
 use rho_agent_hosts::{Dialer, Link};
 use rho_rpc::protocol::Call;
-
-use crate::protocol::{self, VisualizationContent};
 
 /// One host's agents, as a client reaches them. Cheap to clone; valid
 /// across reconnects, since each use dials whatever connection is up.
@@ -22,8 +19,8 @@ impl AgentsLink {
     }
 
     /// Agents with no host behind them, for an agent whose host has been
-    /// detached: its retained transcript still renders, and asking for
-    /// anything reports the same "not connected" as a dropped connection.
+    /// detached: asking it for anything reports the same "not connected"
+    /// as a dropped connection.
     pub fn detached() -> Self {
         Self::new(Link::detached())
     }
@@ -35,14 +32,6 @@ impl AgentsLink {
         call: C,
     ) -> impl Future<Output = anyhow::Result<C::Reply>> + Send + 'static {
         self.link.run(|dialer| dial_call(dialer, call))
-    }
-
-    /// A recorded visualization.
-    pub fn visualization(
-        &self,
-        id: String,
-    ) -> impl Future<Output = anyhow::Result<VisualizationContent>> + Send + 'static {
-        self.call(protocol::Visualization { id })
     }
 }
 

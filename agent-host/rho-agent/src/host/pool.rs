@@ -10,7 +10,7 @@ mod mail;
 mod naming;
 mod projects;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -74,11 +74,6 @@ pub struct AgentPool {
     agents: Mutex<HashMap<AgentId, AgentClient>>,
     /// Loaded agents, least recently used first. Touched by every load.
     recent: std::sync::Mutex<std::collections::VecDeque<AgentId>>,
-    /// Which agents each connection is looking at; the union is the live
-    /// set. A connection that goes away takes its wants with it.
-    live_wants: std::sync::Mutex<HashMap<u64, HashSet<AgentId>>>,
-    /// The live set: agents whose statuses carry their response body.
-    live: std::sync::Mutex<HashSet<AgentId>>,
     /// Every GUI connection's statuses still to send.
     statuses: std::sync::Mutex<Vec<std::sync::Weak<Statuses>>>,
     /// What each agent is doing as its status last said, and since when:
@@ -113,7 +108,7 @@ pub struct Statuses {
 /// agent has been doing what the status says.
 #[derive(Clone, Debug)]
 pub struct Shown {
-    pub status: Arc<AgentStatus>,
+    pub runtime: RuntimeState,
     pub since: UnixMs,
 }
 
@@ -250,8 +245,6 @@ impl AgentPool {
             gccp_transport: std::sync::Mutex::default(),
             agents: Mutex::new(HashMap::new()),
             recent: std::sync::Mutex::new(std::collections::VecDeque::new()),
-            live_wants: std::sync::Mutex::new(HashMap::new()),
-            live: std::sync::Mutex::new(HashSet::new()),
             statuses: std::sync::Mutex::new(Vec::new()),
             doing: std::sync::Mutex::new(HashMap::new()),
             mail: mail::Mail::default(),
@@ -725,73 +718,6 @@ impl AgentPool {
             .collect()
     }
 
-    /// Whether any client is looking at this agent right now. Read by the
-    /// loops on every publish, so it is a plain lock and no await.
-    pub fn is_live(&self, agent_id: AgentId) -> bool {
-        self.live.lock().expect("poison").contains(&agent_id)
-    }
-
-    /// One connection's whole focus set, replacing what it wanted before.
-    /// The live set is the union over connections; a loaded agent entering
-    /// it is told again with its response body, and one leaving it is told
-    /// without from its next status on.
-    pub async fn set_live_wants(self: &Arc<Self>, connection: u64, wants: HashSet<AgentId>) {
-        let union = {
-            let mut live_wants = self.live_wants.lock().expect("poison");
-            if wants.is_empty() {
-                live_wants.remove(&connection);
-            } else {
-                live_wants.insert(connection, wants);
-            }
-            live_wants
-                .values()
-                .flatten()
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        let joined = {
-            let mut live = self.live.lock().expect("poison");
-            let joined = union
-                .iter()
-                .copied()
-                .filter(|agent_id| !live.contains(agent_id))
-                .collect::<Vec<_>>();
-            *live = union;
-            joined
-        };
-        let agents = self.agents.lock().await;
-        for agent_id in joined {
-            if let Some(agent) = agents.get(&agent_id) {
-                self.tell_status(agent_id, agent);
-            }
-        }
-    }
-
-    /// Tells every connection a loaded agent's status: once it is loaded,
-    /// and again with its response body once it is live.
-    fn tell_status(self: &Arc<Self>, agent_id: AgentId, agent: &AgentClient) {
-        self.status_changed(agent_id, agent.status_cell());
-    }
-
-    /// Puts the current status of each loaded agent named into one
-    /// connection's statuses again, so an agent it newly focuses shows its
-    /// response and draft at once rather than at its next change.
-    pub async fn resend_statuses(
-        &self,
-        statuses: &Statuses,
-        agent_ids: impl IntoIterator<Item = AgentId>,
-    ) {
-        let agents = self.agents.lock().await;
-        for agent_id in agent_ids {
-            if let Some(agent) = agents.get(&agent_id) {
-                statuses.put(
-                    agent_id,
-                    self.shown(agent_id, &agent.status_cell().borrow()),
-                );
-            }
-        }
-    }
-
     /// Every loaded agent's status now, and each status that changes from
     /// now on, for one GUI connection. Its statuses go when it drops them.
     pub async fn watch_statuses(&self) -> Arc<Statuses> {
@@ -839,8 +765,8 @@ impl AgentPool {
         });
     }
 
-    /// Only an agent someone is looking at shows its response body; its
-    /// runtime occupancy is useful everywhere.
+    /// A status as a connection is told it: its runtime occupancy. Its
+    /// response in flight and its draft stay on the host.
     fn shown(&self, agent_id: AgentId, status: &AgentStatus) -> Shown {
         let since = self
             .doing
@@ -848,22 +774,10 @@ impl AgentPool {
             .expect("poison")
             .get(&agent_id)
             .map_or_else(UnixMs::now, |doing| doing.since);
-        let mut status = if self.is_live(agent_id) {
-            status.clone()
-        } else {
-            AgentStatus {
-                runtime: status.runtime.clone(),
-                response: None,
-                draft: None,
-                queued: status.queued,
-            }
-        };
-        status.runtime.may_change_runtime_kind =
-            self.may_change_runtime_kind(agent_id, status.runtime.activity());
-        Shown {
-            status: Arc::new(status),
-            since,
-        }
+        let mut runtime = status.runtime.clone();
+        runtime.may_change_runtime_kind =
+            self.may_change_runtime_kind(agent_id, runtime.activity());
+        Shown { runtime, since }
     }
 
     fn may_change_runtime_kind(&self, agent: AgentId, activity: rho_agent_types::Activity) -> bool {
@@ -884,8 +798,8 @@ impl AgentPool {
     }
 
     /// Drop the least recently used loaded agents past [`MAX_LOADED`],
-    /// skipping any that is mid-turn, has input waiting, or is being
-    /// looked at. Dropping the last handle ends its loop.
+    /// skipping any that is mid-turn or has input waiting. Dropping the last
+    /// handle ends its loop.
     async fn trim(self: &Arc<Self>, limit: usize) {
         let candidates = self
             .recent
@@ -913,7 +827,6 @@ impl AgentPool {
                 let agent = {
                     let agents = pool.agents.lock().await;
                     if agents.len() <= limit
-                        || pool.is_live(agent_id)
                         || !agents
                             .get(&agent_id)
                             .is_some_and(|agent| agent.settled() && agent.pool_only())
@@ -1713,7 +1626,7 @@ impl AgentPool {
                     let mut agents = pool.agents.lock().await;
                     agents.insert(agent_id, agent.clone());
                     pool.touch(agent_id);
-                    pool.tell_status(agent_id, &agent);
+                    pool.status_changed(agent_id, agent.status_cell());
                 }
                 drop(loading);
                 drop(admission);

@@ -34,7 +34,6 @@ rho-ledger.workspace = true
 rho-rpc = { workspace = true, features = ["native-client"] }
 rho-rtc.workspace = true
 rho-terminal.workspace = true
-rho-visualizations.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

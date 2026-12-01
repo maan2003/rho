@@ -27,32 +27,6 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
-/// What a runtime has that the log does not yet, told as it changes:
-/// the response in flight and the phase. Everything else a reader wants
-/// is a row: the queue is `Message` rows no `Sent` has carried, a call
-/// runs until a `Sent` answers it, a turn ends with a `Turn` row.
-///
-/// Each snapshot replaces the runtime state, streaming response and tentative
-/// draft. Durable transcript rows remain the source of committed history.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub enum Live {
-    Snapshot {
-        state: RuntimeState,
-        response: Option<StreamingResponse>,
-        /// Host-computed draft retained while the originating cell runs.
-        #[senax(default)]
-        draft: Option<Draft>,
-    },
-}
-
-/// A message an agent is still writing, as far as its code shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct Draft {
-    /// The thread its post names, when the code names it as a number.
-    pub thread: Option<rho_agent_types::MessageId>,
-    pub text: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub struct RuntimeState {
     pub inference: InferenceState,
@@ -124,13 +98,7 @@ pub enum InferenceState {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
-pub struct StreamingResponse {
-    pub id: String,
-    pub items: Vec<Item>,
-}
-
-/// One response item, shared by the live tail and committed mirror.
+/// One response item of a committed row.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Pack, Unpack)]
 pub enum Item {
     Text {

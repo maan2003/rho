@@ -84,9 +84,9 @@ pub trait System: 'static {
         false
     }
 
-    /// Its commands, given the screen in view (`frame.here()`), which
-    /// list whether or not the screen is its own (`window.commands are
-    /// global`).
+    /// Its commands, given the place in view (`frame.here()`, a thread
+    /// while a pane on its strip is in view), which list whether or not
+    /// the screen is its own (`window.commands are global`).
     fn commands(&self, _frame: Frame) -> Vec<Command> {
         Vec::new()
     }
@@ -154,6 +154,21 @@ pub trait System: 'static {
     /// itself.
     fn project(&self, _address: &Address) -> Option<Project> {
         None
+    }
+
+    /// The panes on `place`'s strip, left to right after its own column:
+    /// the live terminals and desktops attached to a thread (`chat.Thread`,
+    /// `agents.Work beside an agent`). Read what they follow (not `peek`):
+    /// the strip's edge mark is drawn again as they come and go.
+    fn attached(&self, _place: &Address) -> Vec<Address> {
+        Vec::new()
+    }
+
+    /// Whether `address`, one of its own, is only ever a pane on a place's
+    /// strip ([`Self::attached`]) and never a place of its own: `Places`
+    /// never lists it and the places a window keeps never hold it.
+    fn is_pane(&self, _address: &Address) -> bool {
+        false
     }
 
     /// The host `address` lives on, when it lives on one.

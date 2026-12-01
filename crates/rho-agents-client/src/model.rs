@@ -1,10 +1,10 @@
-//! The model: the fold, the cursors and the disk copy, on their own
+//! The model: the directory, the cursors and the disk copy, on their own
 //! thread, and [`AgentsClient`], the window's handle on it.
 //!
 //! The main thread draws. Everything between a host's agents session and
 //! what is drawn happens here: the directory is folded into what each
-//! agent is, the rows of the open transcripts' agents are read and handed
-//! up, and all of it is written to the copy. Chat is not here: it has a
+//! agent is, the rows of the open logs' agents are read and handed up,
+//! and all of it is written to the copy. Chat is not here: it has a
 //! session and a store of its own.
 //!
 //! The connection itself stays where it is, on the shared tokio runtime:
@@ -16,15 +16,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use futures::StreamExt as _;
 use futures::channel::mpsc as futures_mpsc;
 use rho_agent_hosts::HostStream;
-use rho_agent_types::{AgentId, EndpointId, MessageId, WorksetId, WorksetKind, Wpos};
+use rho_agent_types::{AgentId, EndpointId, WorksetId, WorksetKind, Wpos};
 
-use crate::fold::{AgentIdentity, MirroredAgent};
-use crate::protocol::transcript::{Live, RuntimeState};
+use crate::HostId;
+use crate::identity::{AgentIdentity, MirroredAgent};
+use crate::protocol::transcript::RuntimeState;
 use crate::protocol::worksets::{
     AgentEntry, AgentLogPage, ClientFrame, LogEvent, LogNext, ServerFrame, WorksetEntry,
 };
 use crate::stream::{AgentCommands, AgentEvent, AgentFrame, AgentStream, ReadId};
-use crate::{HostId, TranscriptFold};
 
 /// What the main thread hears from the model.
 pub enum ModelMsg {
@@ -44,31 +44,26 @@ pub enum ModelMsg {
     /// The host's directory came whole: every agent it has is told, so an
     /// agent this client does not hold is not on the host.
     Listed,
-    /// An agent the main thread now follows, its transcript folded from
-    /// what the disk copy holds, before its log is read: it opens at once
-    /// and offline.
+    /// An agent the main thread now follows, with the rows the disk copy
+    /// holds of it, before its log is read: it opens at once and offline.
     Opened {
         agent_id: AgentId,
-        fold: TranscriptFold,
+        rows: Vec<(Wpos, LogEvent)>,
         /// Its log is being read: a [`ModelMsg::Read`] comes when it ends.
         reading: bool,
     },
-    /// Rows of an agent the main thread follows, for the fold behind its
-    /// transcript, once its workset's log is read: what came before is
-    /// [`ModelMsg::Read`].
+    /// Rows of an agent the main thread follows, pushed once its workset's
+    /// log is read: what came before is [`ModelMsg::Read`].
     Rows {
         agent_id: AgentId,
         rows: Vec<(Wpos, LogEvent)>,
     },
-    /// A followed agent's workset log is read to its end and on disk. The
-    /// transcript is the disk copy now, folded here; the read's pages are
-    /// not handed up one by one.
+    /// A followed agent's log is read to its end and on disk. Its log is
+    /// the disk copy now, handed whole; the read's pages are not handed up
+    /// one by one.
     Read {
         agent_id: AgentId,
-        /// The mail whose inspection requested a new read, if any.
-        inspection: Option<MessageId>,
-        /// The disk copy's fold; none for an agent not followed.
-        fold: Option<TranscriptFold>,
+        rows: Vec<(Wpos, LogEvent)>,
     },
     /// What an agent's runtime is doing, for every agent.
     Runtime {
@@ -77,8 +72,6 @@ pub enum ModelMsg {
         /// When it started doing what `state` says, on its host's clock.
         since: rho_agent_types::UnixMs,
     },
-    /// The live tail of an agent the window focuses.
-    Live { agent_id: AgentId, live: Live },
     /// Whose agents these are: the host's database seed, which agent ids
     /// are encoded with, and the last agent-id counter it handed out. Once
     /// each time the host's agents stream opens, after anything it resets.
@@ -117,11 +110,6 @@ pub enum ModelCommand {
     DetachHost(HostId),
     /// The agents whose rows the main thread wants, replaced wholesale.
     Follow(BTreeSet<AgentId>),
-    InspectMail {
-        host: HostId,
-        agent: AgentId,
-        mail: MessageId,
-    },
 }
 
 /// What reaches the model, in the order the main thread and the
@@ -142,14 +130,13 @@ enum AgentRows {
     /// workset's follow pushes meanwhile wait for the read's end.
     Reading {
         read: ReadId,
-        inspection: Option<MessageId>,
         heard: Vec<(Wpos, LogEvent)>,
     },
     /// Read: its rows come as its workset's follow pushes them, from
     /// `next` on.
     Live { next: Wpos },
     /// Not read, as the stream is not open, or the read stopped short:
-    /// the transcript is what the copy holds and what is pushed after it,
+    /// the log is what the copy holds and what is pushed after it,
     /// until the stream opens again and reads it.
     Unread,
 }
@@ -218,7 +205,7 @@ impl HostModel {
 
     /// Reads an agent's log from where the copy stands to its end; the
     /// stream's opening reads an agent followed before it.
-    fn read(&mut self, agent: AgentId, inspection: Option<MessageId>) -> bool {
+    fn read(&mut self, agent: AgentId) -> bool {
         let (Some(commands), true) = (self.commands.as_ref(), self.open) else {
             self.agents.insert(agent, AgentRows::Unread);
             return false;
@@ -230,7 +217,6 @@ impl HostModel {
             agent,
             AgentRows::Reading {
                 read,
-                inspection,
                 heard: Vec::new(),
             },
         );
@@ -239,35 +225,25 @@ impl HostModel {
 }
 
 /// A followed agent's log read to its end, or as far as it could be: its
-/// transcript is its disk copy now.
-fn read_ended(
-    host: HostId,
-    agent_id: AgentId,
-    inspection: Option<MessageId>,
-    followed: bool,
-) -> Vec<ModelEvent> {
+/// log is its disk copy now.
+fn read_ended(host: HostId, agent_id: AgentId) -> Vec<ModelEvent> {
     vec![ModelEvent {
         host,
         msg: ModelMsg::Read {
             agent_id,
-            inspection,
-            fold: followed.then(|| fold_copy(agent_id)),
+            rows: copy(agent_id),
         },
     }]
 }
 
-/// An agent's transcript folded from everything the disk copy holds of
-/// it, here rather than on the main thread, which draws. The copy may
-/// trail what was just heard by a queued write; this waits for it.
-fn fold_copy(agent_id: AgentId) -> TranscriptFold {
+/// Every row the disk copy holds of an agent. The copy may trail what was
+/// just heard by a queued write; this waits for it.
+fn copy(agent_id: AgentId) -> Vec<(Wpos, LogEvent)> {
     crate::cache::flush();
-    let mut fold = TranscriptFold::new(agent_id, &crate::cache::read_rows(agent_id));
-    // Handed whole; the rows told after this append to it.
-    fold.delta();
-    fold
+    crate::cache::read_rows(agent_id)
 }
 
-/// The fold of every agent, the cursors, and who is followed.
+/// The directory, the cursors, and who is followed.
 pub struct Model {
     hosts: HashMap<HostId, HostModel>,
     /// The directory.
@@ -322,15 +298,6 @@ impl Model {
                     .into_iter()
                     .flat_map(|host| self.refollow(host))
                     .collect()
-            }
-            ModelCommand::InspectMail { host, agent, mail } => {
-                if self.hosts.get_mut(&host).is_some_and(|slot| {
-                    slot.agents.contains_key(&agent) && slot.read(agent, Some(mail))
-                }) {
-                    Vec::new()
-                } else {
-                    read_ended(host, agent, Some(mail), false)
-                }
             }
         }
     }
@@ -413,12 +380,6 @@ impl Model {
                 }
                 // Rows are told by agent: the workset is only how they came.
                 ServerFrame::Rows { workset: _, rows } => self.rows(host, rows),
-                ServerFrame::Live { agent_id, live } => {
-                    if !self.agents.contains_key(&agent_id) {
-                        return Vec::new();
-                    }
-                    event(ModelMsg::Live { agent_id, live })
-                }
                 ServerFrame::Status {
                     agent_id,
                     state,
@@ -431,31 +392,28 @@ impl Model {
                         since,
                     },
                 }],
-                // Nothing here asks for a detail body: the transcript
-                // draws a call's line and never its output.
             },
             AgentFrame::Log { agent, read, page } => self.log_page(host, agent, read, page),
-            // What was read is on disk; the transcript is that much.
+            // What was read is on disk; the log is that much.
             AgentFrame::LogFailed { agent, read } => {
                 let slot = self.hosts.get_mut(&host).expect("the host is here");
                 if !slot.reads(agent, read) {
                     return Vec::new();
                 }
-                let Some(AgentRows::Reading {
-                    heard, inspection, ..
-                }) = slot.agents.insert(agent, AgentRows::Unread)
+                let Some(AgentRows::Reading { heard, .. }) =
+                    slot.agents.insert(agent, AgentRows::Unread)
                 else {
                     unreachable!("the agent is being read");
                 };
                 crate::cache::write_rows(agent, heard);
-                read_ended(host, agent, inspection, true)
+                read_ended(host, agent)
             }
             AgentFrame::Closed => self.closed(host),
         }
     }
 
     /// A host's stream ended: each read on it ends where it stood, so its
-    /// transcript is what the copy holds, and is read again when the
+    /// log is what the copy holds, and is read again when the
     /// stream opens again.
     fn closed(&mut self, host: HostId) -> Vec<ModelEvent> {
         let slot = self.hosts.get_mut(&host).expect("the host is here");
@@ -468,14 +426,13 @@ impl Model {
             .collect::<Vec<_>>();
         let mut out = Vec::new();
         for agent in reading {
-            let Some(AgentRows::Reading {
-                heard, inspection, ..
-            }) = slot.agents.insert(agent, AgentRows::Unread)
+            let Some(AgentRows::Reading { heard, .. }) =
+                slot.agents.insert(agent, AgentRows::Unread)
             else {
                 unreachable!("the agent is being read");
             };
             crate::cache::write_rows(agent, heard);
-            out.extend(read_ended(host, agent, inspection, true));
+            out.extend(read_ended(host, agent));
         }
         out
     }
@@ -519,10 +476,7 @@ impl Model {
                 slot.follow_worksets();
             }
         }
-        let Some(AgentRows::Reading {
-            heard, inspection, ..
-        }) = slot.agents.remove(&agent)
-        else {
+        let Some(AgentRows::Reading { heard, .. }) = slot.agents.remove(&agent) else {
             unreachable!("the agent is being read");
         };
         let heard = heard
@@ -532,7 +486,7 @@ impl Model {
         let next = heard.last().map_or(end, |(pos, _)| pos.next());
         crate::cache::write_rows(agent, heard);
         slot.agents.insert(agent, AgentRows::Live { next });
-        read_ended(host, agent, inspection, true)
+        read_ended(host, agent)
     }
 
     /// An agents stream that has opened, and whether it is the database
@@ -552,7 +506,7 @@ impl Model {
             // the reset is written.
             crate::cache::flush();
             self.agents.retain(|_, agent| agent.host != host);
-            // The window lets go of their transcripts: once the directory
+            // The window lets go of their logs: once the directory
             // names them again, those still followed are opened anew.
             slot.agents.clear();
             out.push(ModelEvent {
@@ -586,11 +540,7 @@ impl Model {
         slot.worksets.clear();
         let agents = slot.agents.keys().copied().collect::<Vec<_>>();
         for agent in agents {
-            let inspection = match slot.agents.get(&agent) {
-                Some(AgentRows::Reading { inspection, .. }) => *inspection,
-                _ => None,
-            };
-            slot.read(agent, inspection);
+            slot.read(agent);
         }
         slot.follow_worksets();
     }
@@ -618,13 +568,13 @@ impl Model {
             .retain(|workset, _| worksets.contains(workset));
         let mut opened = Vec::new();
         for agent in needed.keys().filter(|agent| !held.contains(agent)) {
-            let fold = fold_copy(*agent);
-            let reading = slot.read(*agent, None);
+            let rows = copy(*agent);
+            let reading = slot.read(*agent);
             opened.push(ModelEvent {
                 host,
                 msg: ModelMsg::Opened {
                     agent_id: *agent,
-                    fold,
+                    rows,
                     reading,
                 },
             });
@@ -823,8 +773,6 @@ impl Model {
 /// and the disk copy behind it.
 pub struct AgentsClient {
     incoming: futures_mpsc::UnboundedSender<ToModel>,
-    /// Each attached host's agents stream, for the focus the window says.
-    streams: std::sync::Mutex<HashMap<HostId, AgentCommands>>,
 }
 
 impl AgentsClient {
@@ -838,13 +786,7 @@ impl AgentsClient {
             .name("rho-model".to_owned())
             .spawn(move || futures::executor::block_on(run(incoming_rx, changes_tx)))
             .expect("spawn the model thread");
-        (
-            Self {
-                incoming,
-                streams: Default::default(),
-            },
-            changes,
-        )
+        (Self { incoming }, changes)
     }
 
     /// A client with no model behind it, for a test that drives the model
@@ -853,13 +795,7 @@ impl AgentsClient {
     pub fn detached() -> (Self, futures_mpsc::UnboundedReceiver<ModelEvent>) {
         let (incoming, _incoming_rx) = futures_mpsc::unbounded();
         let (_changes_tx, changes) = futures_mpsc::unbounded();
-        (
-            Self {
-                incoming,
-                streams: Default::default(),
-            },
-            changes,
-        )
+        (Self { incoming }, changes)
     }
 
     /// A host the window attached, named before it is dialled: the name is
@@ -869,37 +805,21 @@ impl AgentsClient {
     }
 
     /// The agents stream for a host just attached, for the host to open on
-    /// every connection. Its frames go to the model, and the model and
-    /// [`Self::focus`] speak on it.
+    /// every connection. Its frames go to the model, and the model speaks
+    /// on it.
     pub fn stream(&self, host: HostId) -> std::sync::Arc<dyn HostStream> {
         let (stream, commands) = AgentStream::new(host, self.incoming.clone());
-        self.streams.lock().unwrap().insert(host, commands.clone());
         self.command(ModelCommand::HostCommands { host, commands });
         std::sync::Arc::new(stream)
     }
 
     pub fn detach_host(&self, host: HostId) {
-        self.streams.lock().unwrap().remove(&host);
         self.command(ModelCommand::DetachHost(host));
-    }
-
-    /// The agents whose live frames a host should stream: every open pane
-    /// on it, replaced wholesale.
-    pub fn focus(&self, host: HostId, agent_ids: Vec<AgentId>) {
-        if let Some(commands) = self.streams.lock().unwrap().get(&host) {
-            commands.focus(agent_ids);
-        }
     }
 
     /// The agents whose rows the window wants, replaced wholesale.
     pub fn follow(&self, agents: BTreeSet<AgentId>) {
         self.command(ModelCommand::Follow(agents));
-    }
-
-    /// Read after hearing about this mail. The chat and agent streams can
-    /// arrive in either order, but a fresh read sees the host's atomic write.
-    pub fn inspect_mail(&self, host: HostId, agent: AgentId, mail: MessageId) {
-        self.command(ModelCommand::InspectMail { host, agent, mail });
     }
 
     fn command(&self, command: ModelCommand) {
@@ -1021,7 +941,7 @@ mod tests {
     }
 
     /// The directory is whole: an agent it no longer names is gone, and so
-    /// is its workset's, and nothing live of it is heard after.
+    /// is its workset's.
     #[test]
     fn the_directory_names_every_agent_there_is() {
         let mut model = model();
@@ -1036,15 +956,6 @@ mod tests {
                 ModelEvent { msg: ModelMsg::Deleted { agents }, .. },
                 ModelEvent { msg: ModelMsg::Listed, .. },
             ] if agents == &BTreeSet::from([agent(1)])));
-        let live = ServerFrame::Live {
-            agent_id: agent(1),
-            live: Live::Snapshot {
-                state: RuntimeState::default(),
-                response: None,
-                draft: None,
-            },
-        };
-        assert!(model.ingest(HOST, live.into()).is_empty());
         let out = model.ingest(
             HOST,
             ServerFrame::WorksetDeleted {
@@ -1110,12 +1021,11 @@ mod tests {
         .into()
     }
 
-    /// A newly followed agent's transcript is opened from the copy, folded
-    /// here; it is opened again only after the host's database started
-    /// over. A read's end hands the fold for an agent followed and none
-    /// for one that is not.
+    /// A newly followed agent's log is opened from the copy; it is opened
+    /// again only after the host's database started over. A read's end
+    /// hands the copy again.
     #[test]
-    fn a_followed_agent_opens_from_the_copy_folded_here() {
+    fn a_followed_agent_opens_from_the_copy() {
         let opened = |out: &[ModelEvent]| {
             out.iter()
                 .filter_map(|event| match &event.msg {
@@ -1155,23 +1065,10 @@ mod tests {
         assert!(matches!(
             out.as_slice(),
             [ModelEvent {
-                msg: ModelMsg::Read { fold: Some(_), .. },
+                msg: ModelMsg::Read { .. },
                 ..
             }]
         ));
-        let out = model.command(ModelCommand::InspectMail {
-            host: HOST,
-            agent: agent(3),
-            mail: MessageId(rho_agent_types::ChatSeq(1)),
-        });
-        assert!(matches!(
-            out.as_slice(),
-            [ModelEvent {
-                msg: ModelMsg::Read { fold: None, .. },
-                ..
-            }]
-        ));
-
         model.ingest(
             HOST,
             ServerFrame::Hello {
@@ -1189,8 +1086,8 @@ mod tests {
         );
     }
 
-    /// A host that drops in the middle of a read ends it: the transcript
-    /// is read through as far as the copy goes, so its screen lands, and
+    /// A host that drops in the middle of a read ends it: the log is read
+    /// through as far as the copy goes, so its screen stops loading, and
     /// the agent is read again when the host is back.
     #[test]
     fn a_dropped_host_ends_its_reads_so_the_view_lands() {
@@ -1202,40 +1099,27 @@ mod tests {
         });
         model.ingest(HOST, hello());
         model.ingest(HOST, directory(&[(agent(1), workset(1))]));
-        let mut transcripts = crate::transcripts::Transcripts::default();
-        let scope = crate::transcripts::Scope::Agent(agent(1));
-        transcripts.show(scope, agent(1), vec![agent(1)]);
-        let hand_up = |transcripts: &mut crate::transcripts::Transcripts, out: Vec<ModelEvent>| {
+        let mut logs = crate::log::Logs::default();
+        let hand_up = |logs: &mut crate::log::Logs, out: Vec<ModelEvent>| {
             for event in out {
                 match event.msg {
                     ModelMsg::Opened {
                         agent_id,
-                        fold,
+                        rows,
                         reading,
-                    } => {
-                        transcripts.seed(agent_id, fold, reading);
-                    }
-                    ModelMsg::Read {
-                        agent_id,
-                        fold: Some(fold),
-                        ..
-                    } => {
-                        transcripts.reread(agent_id, fold);
-                    }
+                    } => logs.open(agent_id, &rows, reading),
+                    ModelMsg::Read { agent_id, rows } => logs.read(agent_id, &rows),
                     _ => {}
                 }
             }
         };
         let out = model.command(ModelCommand::Follow(BTreeSet::from([agent(1)])));
-        hand_up(&mut transcripts, out);
-        assert!(!transcripts.read_through(&scope), "its log is being read");
+        hand_up(&mut logs, out);
+        assert!(logs.loading(&[agent(1)]), "its log is being read");
 
         let out = model.ingest(HOST, AgentFrame::Closed);
-        hand_up(&mut transcripts, out);
-        assert!(
-            transcripts.read_through(&scope),
-            "the read ended with the stream"
-        );
+        hand_up(&mut logs, out);
+        assert!(!logs.loading(&[agent(1)]), "the read ended with the stream");
 
         said(&stream);
         model.ingest(HOST, hello());
@@ -1245,54 +1129,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mail_inspection_waits_for_a_read_that_started_after_it_was_requested() {
-        let mut model = model();
-        let (stream, commands) = AgentStream::new(HOST, futures_mpsc::unbounded().0);
-        model.command(ModelCommand::HostCommands {
-            host: HOST,
-            commands,
-        });
-        model.ingest(HOST, hello());
-        model.ingest(HOST, directory(&[(agent(1), workset(1))]));
-        model.command(ModelCommand::Follow(BTreeSet::from([agent(1)])));
-        said(&stream);
-
-        let mail = MessageId(rho_agent_types::ChatSeq(29));
-        let out = model.command(ModelCommand::InspectMail {
-            host: HOST,
-            agent: agent(1),
-            mail,
-        });
-        assert!(out.is_empty());
-        assert_eq!(
-            said(&stream),
-            [format!("ReadLog {} 0 #1", agent(1).encoded())]
-        );
-
-        // A result from the in-flight original follow cannot settle the newer
-        // request, even when the destination transcript's agent is the same.
-        let obsolete = model.ingest(
-            HOST,
-            page(agent(1), 0, Vec::new(), LogNext::Follow(Wpos(3))),
-        );
-        assert!(obsolete.is_empty());
-        let partial = model.ingest(HOST, page(agent(1), 1, Vec::new(), LogNext::Page(Wpos(3))));
-        assert!(partial.is_empty());
-        let current = model.ingest(
-            HOST,
-            page(agent(1), 1, Vec::new(), LogNext::Follow(Wpos(8))),
-        );
-        assert!(matches!(
-            current.as_slice(),
-            [ModelEvent { msg: ModelMsg::Read { agent_id, inspection: Some(found), .. }, .. }]
-                if *agent_id == agent(1) && *found == mail
-        ));
-    }
-
     /// Following an agent reads its own log to the end, then asks the host
     /// to push its workset from where the read ended; the read's end hands
-    /// the transcript, and rows go up after it for the followed agent only.
+    /// the log, and rows go up after it for the followed agent only.
     #[test]
     fn a_followed_agent_is_read_then_followed() {
         let mut model = model();

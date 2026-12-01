@@ -21,7 +21,6 @@ dirs.workspace = true
 futures.workspace = true
 google-server.workspace = true
 iroh.workspace = true
-json-stream.workspace = true
 libc.workspace = true
 notion-server.workspace = true
 octo-server.workspace = true
@@ -47,7 +46,6 @@ rho-profiling.workspace = true
 rho-rpc = { workspace = true, features = ["server"] }
 rho-rtc.workspace = true
 rho-terminal.workspace = true
-rho-visualizations.workspace = true
 rustix = { version = "1", features = ["process"] }
 rustix-openpty.workspace = true
 senax-encoder.workspace = true

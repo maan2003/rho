@@ -38,7 +38,7 @@ which model, how messages reach them, and workset setup.
   `mcp__py__exec` there, because the server-side review skips a bare name
   that is not built in.
 - **GUI.** A chat client of several hosts, with the dealer, and a viewer of
-  workset logs; an agent's transcript opens from a thread it is in, never
+  workset logs; a workset's raw log opens from a thread it works for, never
   from a list. It runs no Python: it sends code the user wrote, to create a
   workset or to evaluate in one. It never builds that code from content it
   displays.
@@ -248,5 +248,6 @@ agent it opens, from the newest it holds, through that agent's index; the read
 ends with where the workset's log ends. It then names the worksets it follows,
 each from where a read ended, and the host pushes their later rows in order,
 never repeated or skipped. It pages older rows on demand and fetches
-row bodies (tool output, whole responses) only when shown. Live streaming
-frames come only for the agents it focuses.
+row bodies (tool output, whole responses) only when shown. Beside the rows,
+it hears each loaded agent's runtime status; a response still streaming
+reaches it only as rows once written.

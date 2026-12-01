@@ -508,6 +508,18 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             news.set(false);
         }
     });
+    // How far the column showed the thread while it was in view: not
+    // while a pane beside it is, nor past mail that landed below a stuck
+    // draft (`agents.attached tools on a thread take its verdicts`).
+    let mut seen_through = use_signal(|| None::<u64>);
+    use_effect(move || {
+        let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
+            return;
+        };
+        if here.shown() && !news() && *seen_through.peek() != Some(through) {
+            seen_through.set(Some(through));
+        }
+    });
     // `chat.Thread.open`: brought back into view after news, the thread
     // opens at the draft; otherwise as the reader left it, even when its
     // screen went in between.
@@ -804,6 +816,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .keys(keys)
             .busy(move || reader.busy())
             .card(|| CardHere::Itself)
+            .seen(move || seen_through().map(Seen::Topic))
             .commands(move || {
                 let message = under();
                 let target = match &message {

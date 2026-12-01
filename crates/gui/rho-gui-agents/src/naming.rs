@@ -55,9 +55,4 @@ impl Names<'_> {
     pub fn work_name(&self, agent: AgentId) -> WorkName {
         self.work().name(agent)
     }
-
-    /// The lead's brief: the message it was made from.
-    pub fn brief(&self, lead: AgentId) -> Option<String> {
-        self.work().brief(lead)
-    }
 }

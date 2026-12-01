@@ -338,12 +338,17 @@ impl Desk {
 
     /// Hears `hand` for the chime, and says whether it rings: for a live
     /// card that arrived where it cannot already be read. Never on the
-    /// desk, which shows the whole hand, nor for the card in view, nor in
+    /// desk, which shows the whole hand, nor for the card in view on its
+    /// column (a pane beside it does not show it), nor in
     /// a quiet or for a card the focus leaves out, nor for one an away
     /// host's cache holds, which is only what the host last said.
     fn hear(self, signals: &mut Signals, hand: &Hand, now: Timestamp) -> bool {
         let on_desk = self.frame.here().is_some_and(|here| here.kind() == DESK);
-        let in_view = self.in_view();
+        // Beside its thread on a pane, the column does not show what came.
+        let in_view = match self.frame.card_here() {
+            CardHere::Attached => None,
+            _ => self.in_view(),
+        };
         let away = self.away_hosts();
         signals
             .hear(hand, |card| {
@@ -371,34 +376,26 @@ impl Desk {
     /// at a chart's point. A verdict on it puts the screen away.
     fn own_card(&self) -> Option<Address> {
         match self.frame.card_here() {
-            CardHere::Itself | CardHere::Reminder => self.frame.here(),
             CardHere::Notice => self.frame.point(),
-            CardHere::Inspected | CardHere::None => None,
+            // A pane is its thread's: put away, the thread is.
+            CardHere::Itself | CardHere::Reminder | CardHere::Attached => self.frame.here(),
+            CardHere::None => None,
         }
     }
 
-    /// The card the reader is on: the screen in view's own, or the waiting
-    /// card a screen that looks into one (a transcript, its terminal) was
-    /// opened from. A pull passes over it, and nothing chimes for it.
+    /// The card the reader is on: the screen in view's own, or the thread
+    /// a pane in view is beside. A verdict lands on it, a pull passes over
+    /// it, and nothing chimes for it on its column.
     fn in_view(&self) -> Option<Address> {
-        match self.frame.card_here() {
-            CardHere::Inspected => self
-                .frame
-                .inspected()
-                .filter(|address| self.card(address).is_some()),
-            CardHere::Itself | CardHere::Reminder | CardHere::Notice | CardHere::None => {
-                self.own_card()
-            }
-        }
+        self.own_card()
     }
 
     /// The thread the reader is on, waiting or not: the screen in view, or
-    /// the thread a screen that looks into one was opened from. `space m`
-    /// and `space s` land on it whatever it waits for; never a note.
+    /// the thread a pane in view is beside. `space m` and `space s` land on
+    /// it whatever it waits for; never a note.
     fn thread_here(&self) -> Option<Address> {
         match self.frame.card_here() {
-            CardHere::Itself => self.frame.here(),
-            CardHere::Inspected => self.frame.inspected(),
+            CardHere::Itself | CardHere::Attached => self.frame.here(),
             CardHere::Reminder | CardHere::Notice | CardHere::None => None,
         }
     }
@@ -474,6 +471,17 @@ impl Desk {
         let attention = self.frame.attention();
         let skip = attention.peek().marks.get(address).facts().skip();
         skip.map(|skip| skip.seen)
+    }
+
+    /// What a verdict on `address` reads through: what its card says, but
+    /// no further than its thread's column showed while in view
+    /// ([`Frame::seen_through`]), so a message that came while the user was
+    /// on a pane beside it, or below a stuck draft, still waits.
+    fn read_through(&self, address: &Address, says: Seen) -> Seen {
+        match (says, self.frame.seen_through(address)) {
+            (Seen::Topic(says), Some(Seen::Topic(shown))) => Seen::Topic(says.min(shown)),
+            (says, _) => says,
+        }
     }
 
     /// The thread or note in view, while it waits or a skip holds it out:
@@ -600,7 +608,7 @@ impl Desk {
                 let skipped = skip.map(|card| self.skip(&card));
                 match next {
                     Some(card) => {
-                        self.frame.open(card.address().clone());
+                        self.frame.open_on_column(card.address().clone());
                         if let Some(skipped) = skipped {
                             self.frame.echo(skipped);
                         }
@@ -621,7 +629,8 @@ impl Desk {
     fn skip(self, card: &Card) -> String {
         let address = card.address();
         let dwell = Dwell::of(self.frame.in_view_for());
-        let fact = Attention::fact(address, &Verdict::Skip(dwell), card.seen());
+        let seen = self.read_through(address, card.seen());
+        let fact = Attention::fact(address, &Verdict::Skip(dwell), seen);
         let takeback = self.frame.say(vec![Write::Fact(fact)]);
         let called = self.called(address);
         let until = {
@@ -644,7 +653,8 @@ impl Desk {
     fn verdict(self, address: &Address, verdict: Verdict, verb: String) {
         let waited = self.waiting(address);
         let called = self.called(address);
-        let fact = Attention::fact(address, &verdict, waited.unwrap_or(Seen::Whole));
+        let seen = self.read_through(address, waited.unwrap_or(Seen::Whole));
+        let fact = Attention::fact(address, &verdict, seen);
         let takeback = self.frame.say(vec![Write::Fact(fact)]);
         let mut attention = self.frame.attention();
         attention
@@ -674,7 +684,7 @@ impl Desk {
         };
         match next {
             Some(next) => {
-                self.frame.open(next);
+                self.frame.open_on_column(next);
                 self.frame.echo(said);
             }
             None => {
@@ -694,6 +704,15 @@ impl Desk {
             .is_some_and(|card| matches!(card.kind(), CardKind::Approve(_)))
         {
             return self.frame.echo(format!("done: {PUSH_WAITS}"));
+        }
+        // From a pane, done reads only what the column showed: with more
+        // waiting, the column comes back to show it instead.
+        if self.frame.card_here() == CardHere::Attached && self.frame.unseen(&address) {
+            self.frame.open_on_column(address.clone());
+            return self.frame.echo(format!(
+                "done: a newer message waits in {}",
+                self.called(&address)
+            ));
         }
         self.verdict(&address, Verdict::Done, "done".to_owned());
     }
@@ -815,7 +834,7 @@ impl Desk {
         let called = self.called(&address);
         self.frame.echo(format!("undid {verb}: {called}"));
         if self.frame.here().as_ref() != Some(&address) {
-            self.frame.open(address);
+            self.frame.open_on_column(address);
         }
     }
 

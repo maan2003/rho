@@ -711,11 +711,21 @@ impl HasResizeData for NativeResizeData {
 /// from an `onwheel` handler with `let data = event.data();` then
 /// `data.downcast::<NativeWheelData>()`.
 #[derive(Clone)]
-pub struct NativeWheelData(pub(crate) BlitzWheelEvent);
+pub struct NativeWheelData(pub(crate) BlitzWheelEvent, bool);
 
 impl NativeWheelData {
-    pub fn new(event: BlitzWheelEvent) -> Self {
-        Self(event)
+    /// `contained_x`: whether a scroll container under the pointer keeps the event's sideways
+    /// scroll to itself ([`NativeWheelData::contained_x`]).
+    pub fn new(event: BlitzWheelEvent, contained_x: bool) -> Self {
+        Self(event, contained_x)
+    }
+
+    /// Whether a scroll container under the pointer keeps the event's sideways scroll to
+    /// itself (`overscroll-behavior-x: contain` on one that can scroll sideways), so nothing
+    /// that holds it scrolls sideways: such a wheel is not the app's to take as a sideways
+    /// gesture.
+    pub fn contained_x(&self) -> bool {
+        self.1
     }
 
     /// Where the event falls in its gesture, as when the fingers land on or lift from

@@ -1,6 +1,6 @@
-//! The agents' work in rho-gui (`product/agents.md`): a workset's
-//! transcript, the tools it runs, and the pushes and fetches that wait
-//! for the user at the top of their thread. One [`System`] of
+//! The agents' work in rho-gui (`product/agents.md`): a workset's raw
+//! log, the tools it runs, and the pushes and fetches that wait for the
+//! user at the top of their thread. One [`System`] of
 //! the frame; [`make`] is what the binary lists.
 //!
 //! The model is [`rho_agents_client`]'s, fed by every host's agents
@@ -14,23 +14,21 @@
 
 mod accounts;
 mod asks;
-mod captions;
-mod lines;
+mod log;
 mod model;
 mod naming;
+mod screen;
 mod steer;
 mod tools;
-mod transcript;
-mod visualization;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dioxus_native::prelude::*;
+pub use log::LogAddress;
 pub use model::Model;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::UnixMs;
-use rho_agents_client::address::{AgentAddress, Scope, ScopeAddress as _, WorksetAddress};
 use rho_chat::mailbox::Mailbox;
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Address, Command, Frame, ScreenProps, System};
@@ -40,23 +38,22 @@ pub static SPELLINGS: &[&rho_gui_frame::Spelling] = &[
     &asks::APPROVE_PUSH,
     &asks::DENY_PUSH,
     &steer::REWIND_AGENT,
-    &steer::REWIND_AGENT_TO_HERE,
     &steer::COMPACT_AGENT,
     &steer::RESET_AGENT_CACHE,
     &steer::SET_AGENT_RUNTIME,
     &steer::STOP_AGENT,
     &steer::CANCEL_AGENT_REQUEST,
     &steer::OPEN_THREAD,
-    &steer::OPEN_TRANSCRIPT,
-    &steer::FILTER_TRANSCRIPT,
+    &steer::OPEN_LOG,
+    &log::FILTER_LOG,
     &tools::OPEN_TERMINAL,
     &tools::NEW_TERMINAL,
     &tools::OPEN_DESKTOP,
 ];
 
-/// The address kinds this system opens: an agent's transcript (its
-/// terminals and desktops are rho-gui-raw's), and a workset's transcript.
-const KINDS: &[&str] = &[AgentAddress::KIND, WorksetAddress::KIND];
+/// The address kinds this system opens: a workset's log (an agent's
+/// terminals and desktops are rho-gui-raw's).
+const KINDS: &[&str] = &[LogAddress::KIND];
 
 /// The agents system, made once at the window's root.
 pub fn make(frame: Frame) -> Rc<dyn System> {
@@ -79,12 +76,12 @@ impl System for Agents {
     }
 
     fn owns(&self, address: &Address) -> bool {
-        Scope::from_address(address).is_some()
+        LogAddress::from_address(address).is_some()
     }
 
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
-        Scope::from_address(address)?;
-        Some(transcript::TranscriptScreen)
+        LogAddress::from_address(address)?;
+        Some(log::LogScreen)
     }
 
     fn css(&self) -> &'static str {
@@ -99,16 +96,30 @@ impl System for Agents {
             map: &map,
             mail: mail.as_deref(),
         };
-        let scope = Scope::from_address(address)?;
-        let (lead, _) = map.scope_agents(scope)?;
-        Some(match scope {
-            Scope::Workset(_) => names.work_name(lead).work(),
-            Scope::Agent(agent) => names.work_name(agent).agent(),
-        })
+        let log = LogAddress::from_address(address)?;
+        let lead = *map.workset_agents(log.workset).first()?;
+        Some(rho_agents_client::work_name::log_title(
+            &names.work_name(lead).work(),
+        ))
+    }
+
+    /// A log is a pane on its thread's strip, opened by `open log` and
+    /// never among the places: `q` goes back to the thread's column, and a
+    /// verdict given on it is the thread's.
+    fn is_pane(&self, address: &Address) -> bool {
+        self.owns(address)
     }
 
     fn agent_name(&self, agent: rho_agent_types::AgentId) -> Option<String> {
-        self.title(&Scope::Agent(agent).address())
+        let map = self.model.map.peek();
+        map.mirrored(agent)?;
+        let mail = mailbox(self.frame);
+        let mail = mail.as_ref().map(|mail| mail.peek());
+        let names = naming::Names {
+            map: &map,
+            mail: mail.as_deref(),
+        };
+        Some(names.work_name(agent).agent())
     }
 
     fn streams(
@@ -147,8 +158,8 @@ impl System for Agents {
 
     fn host(&self, address: &Address) -> Option<HostId> {
         let map = self.model.map.peek();
-        let (agent, _) = map.scope_agents(Scope::from_address(address)?)?;
-        map.host_of_agent(agent)
+        let log = LogAddress::from_address(address)?;
+        map.host_of_agent(*map.workset_agents(log.workset).first()?)
     }
 }
 
@@ -174,12 +185,12 @@ pub(crate) fn clock(at: UnixMs) -> String {
 }
 
 /// How long the user's time zone is taken as read: asking the system
-/// costs a microsecond, and a transcript asks once a step. A zone the user
+/// costs a microsecond, and a log asks once a line. A zone the user
 /// changes shows within it.
 const ZONE_READ_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The user's time zone, read from the system at most once a minute.
-fn zone() -> jiff::tz::TimeZone {
+pub(crate) fn zone() -> jiff::tz::TimeZone {
     thread_local! {
         static ZONE: std::cell::RefCell<Option<(std::time::Instant, jiff::tz::TimeZone)>> =
             const { std::cell::RefCell::new(None) };
@@ -196,23 +207,3 @@ fn zone() -> jiff::tz::TimeZone {
 
 /// The screens' look, on the frame's design tokens.
 pub(crate) const CSS: &str = include_str!("agents.css");
-
-#[cfg(test)]
-mod tests {
-    use rho_chat::AgentRef;
-    use rho_dealer::Addressed as _;
-
-    use super::AgentAddress;
-
-    /// An agent's plain address is the one a thread names its
-    /// participants by, so a participant opens on its transcript.
-    #[test]
-    fn the_plain_form_is_the_participants_one() {
-        let agent =
-            rho_agent_types::AgentId::from_counter(7, &rho_agent_types::AgentIdDomain(7)).unwrap();
-        assert_eq!(
-            AgentAddress::transcript(agent).address(),
-            AgentRef(agent).address()
-        );
-    }
-}

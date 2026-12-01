@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus_native::prelude::*;
+use rho_dealer::facts::Seen;
 
 use crate::frame::Place;
 use crate::{Address, Command, Keyed, Mode, SearchPoint};
@@ -23,9 +24,12 @@ pub struct ScreenProps {
 pub enum CardHere {
     /// The screen is a thread.
     Itself,
-    /// The screen looks into the work of the thread the user stepped down
-    /// from: a transcript, its terminal.
-    Inspected,
+    /// The screen is a pane on the strip of the place in view, a terminal
+    /// or desktop beside its thread (`agents.attached tools on a thread
+    /// take its verdicts`): verdicts land on that thread, and `done` reads
+    /// only through what its column showed ([`Behaviour::seen`]). The
+    /// frame says it of every pane; a screen never does.
+    Attached,
     /// A note, which deals when its reminder comes due.
     Reminder,
     /// The screen reads a runtime notice at its point, such as the usage
@@ -33,7 +37,7 @@ pub enum CardHere {
     /// the notice is a card, a pull passes over it and `space s` snoozes
     /// it; it is never done or muted.
     Notice,
-    /// No card: the desk, a page, a chart, a terminal.
+    /// No card: the desk, a page, a chart.
     #[default]
     None,
 }
@@ -52,6 +56,7 @@ pub struct Behaviour {
     pub(crate) point: Option<Rc<dyn Fn() -> Option<Address>>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) seen: Option<Rc<dyn Fn() -> Option<Seen>>>,
     pub(crate) live: bool,
 }
 
@@ -103,6 +108,16 @@ impl Behaviour {
         self
     }
 
+    /// How far the screen showed its card while it was in view: a thread,
+    /// the newest message its column showed (`deal.Verdict.done`), kept
+    /// while a pane beside it is in view. `None` until it has shown any.
+    /// A verdict reads no further than this, and from a pane `done` slides
+    /// back to the column while the card says more.
+    pub fn seen(mut self, seen: impl Fn() -> Option<Seen> + 'static) -> Self {
+        self.seen = Some(Rc::new(seen));
+        self
+    }
+
     /// The screen is a raw place (a page, a terminal, a desktop): in `INS`
     /// its guest takes `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace`
     /// too, which elsewhere deal and close (see [`crate::keys`]).
@@ -124,6 +139,7 @@ impl Behaviour {
             point,
             selecting,
             busy,
+            seen,
             live,
         } = self;
         Self {
@@ -142,6 +158,9 @@ impl Behaviour {
             }),
             busy: busy
                 .map(|busy| -> Rc<dyn Fn() -> bool> { Rc::new(move || run(scope, || busy())) }),
+            seen: seen.map(|seen| -> Rc<dyn Fn() -> Option<Seen>> {
+                Rc::new(move || run(scope, || seen()))
+            }),
             live,
         }
     }
@@ -177,7 +196,8 @@ pub struct Here {
     /// ([`Frame::open`](crate::Frame::open)). A place restored at start,
     /// or shown because the one in front of it closed, has not been
     /// opened: a screen that takes the keys when opened leaves those in
-    /// `NOR`, so keys typed after a restart reach no shell.
+    /// `NOR`, so keys typed after a restart reach no page. A pane is never
+    /// opened so: it always comes into view in `NOR`.
     pub opened: Signal<u64>,
 }
 
@@ -201,10 +221,11 @@ impl Here {
         self.address.read().clone()
     }
 
-    /// Whether the screen is the one in view; reading it in a component
-    /// or effect follows it.
+    /// Whether the screen is the one in view: the place in front, or the
+    /// pane on its strip in view, never both. Reading it in a component or
+    /// effect follows it.
     pub fn shown(&self) -> bool {
-        self.recent.read().first().map(|place| &place.address) == Some(&*self.address.read())
+        self.recent.read().first().map(Place::in_view) == Some(&*self.address.read())
     }
 
     /// Gives back what the window held for the screen, once its component

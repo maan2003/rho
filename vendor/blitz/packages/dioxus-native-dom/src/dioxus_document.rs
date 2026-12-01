@@ -341,7 +341,13 @@ impl EventHandler for DioxusEventHandler<'_> {
             }
 
             DomEventData::Scroll(sevent) => Some(wrap_event_data(NativeScrollData(sevent.clone()))),
-            DomEventData::Wheel(wevent) => Some(wrap_event_data(NativeWheelData(wevent.clone()))),
+            DomEventData::Wheel(wevent) => {
+                let contained_x = doc.inner().wheel_contained(event.target).x;
+                Some(wrap_event_data(NativeWheelData::new(
+                    wevent.clone(),
+                    contained_x,
+                )))
+            }
             DomEventData::Resize(revent) => Some(wrap_event_data(NativeResizeData(*revent))),
 
             DomEventData::Focus(_) => Some(wrap_event_data(NativeFocusData)),

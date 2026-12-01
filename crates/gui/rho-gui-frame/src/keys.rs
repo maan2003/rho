@@ -1,6 +1,11 @@
 //! Which keys are the frame's (`window.Screen`, `window.raw places share
 //! one dual-escape model`).
 //!
+//! On a place with a strip of attached panes (a thread with its
+//! terminals and desktops), `alt-h` and `alt-l` slide between its column
+//! and its panes in every mode, a live guest's `INS` too (`window.raw
+//! places share one dual-escape model`).
+//!
 //! In `NOR` the frame takes `space` (the silent prefix), `:`, `q`, `tab`,
 //! `ctrl-j` and `ctrl-shift-j`; after `space` it takes `f` (`Places`),
 //! `j` and `J` (deal, close and deal), and any other letter a command is
@@ -153,17 +158,46 @@ pub(crate) enum Route {
     Normal,
     /// `ctrl-alt-m`, anywhere: a blank new-thread draft.
     NewThread,
+    /// `alt-h` on a strip: one pane to the left, the column at the end.
+    SlideLeft,
+    /// `alt-l` on a strip: one pane to the right.
+    SlideRight,
     /// Not the frame's: the screen in view gets it.
     Screen,
 }
 
-/// Where `key` goes. `live` is a raw place's live input: the screen in
-/// view is one ([`crate::Behaviour::live`]) and in `INS`.
-pub(crate) fn route(mode: Mode, live: bool, armed: bool, key: &Key, modifiers: Modifiers) -> Route {
+/// What the frame knows of the screen in view when it routes a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Where {
+    pub(crate) mode: Mode,
+    /// A raw place's live input: the screen in view is one
+    /// ([`crate::Behaviour::live`]) and in `INS`.
+    pub(crate) live: bool,
+    /// `space` came before this key in `NOR`.
+    pub(crate) armed: bool,
+    /// The place in view has panes attached beside it, so `alt-h` and
+    /// `alt-l` slide; elsewhere they are the screen's.
+    pub(crate) strip: bool,
+}
+
+/// Where `key` goes.
+pub(crate) fn route(at: Where, key: &Key, modifiers: Modifiers) -> Route {
+    let Where {
+        mode,
+        live,
+        armed,
+        strip,
+    } = at;
     let ctrl = modifiers.contains(Modifiers::CONTROL);
     let shift = modifiers.contains(Modifiers::SHIFT);
     let alt = modifiers.contains(Modifiers::ALT);
     match key {
+        Key::Character(c) if alt && !ctrl && strip && c.eq_ignore_ascii_case("h") => {
+            return Route::SlideLeft;
+        }
+        Key::Character(c) if alt && !ctrl && strip && c.eq_ignore_ascii_case("l") => {
+            return Route::SlideRight;
+        }
         Key::Named(named) if *named == os::SPACE_J => return Route::Deal,
         Key::Named(named) if *named == os::SPACE_SHIFT_J => return Route::CloseAndDeal,
         Key::Character(c) if ctrl && shift && (c == ";" || c == ":") => return Route::Commands,
@@ -217,20 +251,77 @@ mod tests {
         Key::Character(c.to_owned())
     }
 
+    /// A screen with no strip beside it.
+    fn at(mode: Mode, live: bool, armed: bool) -> Where {
+        Where {
+            mode,
+            live,
+            armed,
+            strip: false,
+        }
+    }
+
+    /// `alt-h` and `alt-l` slide along a strip from every mode, a live
+    /// guest's typing and a pending `space` too; where nothing is
+    /// attached they are the screen's, and `ctrl-alt-h` is never a slide.
+    #[test]
+    fn alt_h_and_alt_l_slide_along_a_strip_in_every_mode() {
+        let alt = Modifiers::ALT;
+        for (mode, live, armed) in [
+            (Mode::Normal, false, false),
+            (Mode::Normal, false, true),
+            (Mode::Insert, false, false),
+            (Mode::Insert, true, false),
+            (Mode::Mock, false, false),
+        ] {
+            let on_strip = Where {
+                mode,
+                live,
+                armed,
+                strip: true,
+            };
+            assert_eq!(
+                route(on_strip, &ch("h"), alt),
+                Route::SlideLeft,
+                "{on_strip:?}"
+            );
+            assert_eq!(
+                route(on_strip, &ch("l"), alt),
+                Route::SlideRight,
+                "{on_strip:?}"
+            );
+            let bare = Where {
+                strip: false,
+                ..on_strip
+            };
+            assert_ne!(route(bare, &ch("l"), alt), Route::SlideRight, "{bare:?}");
+            assert_ne!(
+                route(on_strip, &ch("h"), alt | Modifiers::CONTROL),
+                Route::SlideLeft
+            );
+        }
+        // Without `alt` the letters are what they always were.
+        let typing = Where {
+            mode: Mode::Insert,
+            live: true,
+            armed: false,
+            strip: true,
+        };
+        assert_eq!(route(typing, &ch("l"), Modifiers::empty()), Route::Screen);
+    }
+
     #[test]
     fn typing_keeps_the_letters_the_window_binds_in_nor() {
         for c in [" ", ":", "q", "f", "j"] {
             assert_eq!(
-                route(Mode::Insert, false, false, &ch(c), Modifiers::empty()),
+                route(at(Mode::Insert, false, false), &ch(c), Modifiers::empty()),
                 Route::Screen,
                 "{c:?}"
             );
         }
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::Tab),
                 Modifiers::empty()
             ),
@@ -238,9 +329,7 @@ mod tests {
         );
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
             ),
@@ -266,24 +355,25 @@ mod tests {
             (Key::Named(NamedKey::Enter), plain),
         ] {
             assert_eq!(
-                route(Mode::Mock, false, false, &key, modifiers),
+                route(at(Mode::Mock, false, false), &key, modifiers),
                 Route::Screen,
                 "{key:?} {modifiers:?}"
             );
         }
         assert_eq!(
             route(
-                Mode::Mock,
-                false,
-                false,
+                at(Mode::Mock, false, false),
                 &Key::Named(NamedKey::Escape),
                 plain
             ),
             Route::Normal
         );
-        assert_eq!(route(Mode::Normal, false, false, &tab, plain), Route::Desk);
         assert_eq!(
-            route(Mode::Mock, false, false, &ch("j"), Modifiers::CONTROL),
+            route(at(Mode::Normal, false, false), &tab, plain),
+            Route::Desk
+        );
+        assert_eq!(
+            route(at(Mode::Mock, false, false), &ch("j"), Modifiers::CONTROL),
             Route::Deal
         );
         assert_eq!(Mode::Mock.word(), "MOCK");
@@ -294,9 +384,7 @@ mod tests {
         let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::F20),
                 Modifiers::empty()
             ),
@@ -304,23 +392,19 @@ mod tests {
         );
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::F16),
                 Modifiers::empty()
             ),
             Route::CloseAndDeal
         );
         assert_eq!(
-            route(Mode::Insert, false, false, &ch(":"), ctrl_shift),
+            route(at(Mode::Insert, false, false), &ch(":"), ctrl_shift),
             Route::Commands
         );
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::Backspace),
                 ctrl_shift
             ),
@@ -328,9 +412,7 @@ mod tests {
         );
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &ch("m"),
                 Modifiers::CONTROL | Modifiers::ALT
             ),
@@ -339,9 +421,7 @@ mod tests {
         // The physical escape is the guest's, never the window's.
         assert_eq!(
             route(
-                Mode::Insert,
-                false,
-                false,
+                at(Mode::Insert, false, false),
                 &Key::Named(NamedKey::F9),
                 Modifiers::empty()
             ),
@@ -352,40 +432,36 @@ mod tests {
     #[test]
     fn space_is_a_prefix_whose_letters_are_commands() {
         assert_eq!(
-            route(Mode::Normal, false, false, &ch(" "), Modifiers::empty()),
+            route(at(Mode::Normal, false, false), &ch(" "), Modifiers::empty()),
             Route::Arm
         );
         assert_eq!(
-            route(Mode::Normal, false, true, &ch("f"), Modifiers::empty()),
+            route(at(Mode::Normal, false, true), &ch("f"), Modifiers::empty()),
             Route::Places
         );
         assert_eq!(
-            route(Mode::Normal, false, true, &ch("j"), Modifiers::empty()),
+            route(at(Mode::Normal, false, true), &ch("j"), Modifiers::empty()),
             Route::Deal
         );
         assert_eq!(
             route(
-                Mode::Normal,
-                false,
-                true,
+                at(Mode::Normal, false, true),
                 &Key::Named(NamedKey::Shift),
                 Modifiers::SHIFT
             ),
             Route::Pending
         );
         assert_eq!(
-            route(Mode::Normal, false, true, &ch("J"), Modifiers::SHIFT),
+            route(at(Mode::Normal, false, true), &ch("J"), Modifiers::SHIFT),
             Route::CloseAndDeal
         );
         assert_eq!(
-            route(Mode::Normal, false, true, &ch("d"), Modifiers::empty()),
+            route(at(Mode::Normal, false, true), &ch("d"), Modifiers::empty()),
             Route::Chord("d".into())
         );
         assert_eq!(
             route(
-                Mode::Normal,
-                false,
-                true,
+                at(Mode::Normal, false, true),
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
             ),
@@ -393,11 +469,11 @@ mod tests {
         );
         // Unarmed, the same letters are the screen's.
         assert_eq!(
-            route(Mode::Normal, false, false, &ch("d"), Modifiers::empty()),
+            route(at(Mode::Normal, false, false), &ch("d"), Modifiers::empty()),
             Route::Screen
         );
         assert_eq!(
-            route(Mode::Normal, false, false, &ch("j"), Modifiers::empty()),
+            route(at(Mode::Normal, false, false), &ch("j"), Modifiers::empty()),
             Route::Screen
         );
     }
@@ -405,32 +481,28 @@ mod tests {
     #[test]
     fn the_window_keys_in_nor() {
         assert_eq!(
-            route(Mode::Normal, false, false, &ch(":"), Modifiers::SHIFT),
+            route(at(Mode::Normal, false, false), &ch(":"), Modifiers::SHIFT),
             Route::Commands
         );
         assert_eq!(
-            route(Mode::Normal, false, false, &ch("q"), Modifiers::empty()),
+            route(at(Mode::Normal, false, false), &ch("q"), Modifiers::empty()),
             Route::Close
         );
         assert_eq!(
             route(
-                Mode::Normal,
-                false,
-                false,
+                at(Mode::Normal, false, false),
                 &Key::Named(NamedKey::Tab),
                 Modifiers::empty()
             ),
             Route::Desk
         );
         assert_eq!(
-            route(Mode::Normal, false, false, &ch("j"), Modifiers::CONTROL),
+            route(at(Mode::Normal, false, false), &ch("j"), Modifiers::CONTROL),
             Route::Deal
         );
         assert_eq!(
             route(
-                Mode::Normal,
-                false,
-                false,
+                at(Mode::Normal, false, false),
                 &ch("J"),
                 Modifiers::CONTROL | Modifiers::SHIFT
             ),
@@ -438,9 +510,7 @@ mod tests {
         );
         assert_eq!(
             route(
-                Mode::Normal,
-                false,
-                false,
+                at(Mode::Normal, false, false),
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
             ),
@@ -455,15 +525,15 @@ mod tests {
         let backspace = Key::Named(NamedKey::Backspace);
         // Writing in an editor, as rho-gui's `!RhoLive` bindings had it.
         assert_eq!(
-            route(Mode::Insert, false, false, &ch("j"), ctrl),
+            route(at(Mode::Insert, false, false), &ch("j"), ctrl),
             Route::Deal
         );
         assert_eq!(
-            route(Mode::Insert, false, false, &ch("J"), ctrl_shift),
+            route(at(Mode::Insert, false, false), &ch("J"), ctrl_shift),
             Route::CloseAndDeal
         );
         assert_eq!(
-            route(Mode::Insert, false, false, &backspace, ctrl_shift),
+            route(at(Mode::Insert, false, false), &backspace, ctrl_shift),
             Route::Close
         );
         // A raw place's live input: the guest's.
@@ -473,36 +543,32 @@ mod tests {
             (backspace.clone(), ctrl_shift),
         ] {
             assert_eq!(
-                route(Mode::Insert, true, false, &key, modifiers),
+                route(at(Mode::Insert, true, false), &key, modifiers),
                 Route::Screen,
                 "{key:?}"
             );
         }
         // Plain `backspace` and `ctrl-backspace` delete, live or not.
         assert_eq!(
-            route(Mode::Insert, false, false, &backspace, ctrl),
+            route(at(Mode::Insert, false, false), &backspace, ctrl),
             Route::Screen
         );
         // The gestures and `Commands` reach the window from a live place.
         assert_eq!(
             route(
-                Mode::Insert,
-                true,
-                false,
+                at(Mode::Insert, true, false),
                 &Key::Named(NamedKey::F20),
                 Modifiers::empty()
             ),
             Route::Deal
         );
         assert_eq!(
-            route(Mode::Insert, true, false, &ch(":"), ctrl_shift),
+            route(at(Mode::Insert, true, false), &ch(":"), ctrl_shift),
             Route::Commands
         );
         assert_eq!(
             route(
-                Mode::Insert,
-                true,
-                false,
+                at(Mode::Insert, true, false),
                 &Key::Named(NamedKey::Escape),
                 Modifiers::empty()
             ),

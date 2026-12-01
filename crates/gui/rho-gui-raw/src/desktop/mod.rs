@@ -2,16 +2,15 @@
 //! picture of a Wayland desktop the host runs, fitted into the window
 //! below the top row, with the user's keys, clicks and wheel sent back.
 //!
-//! Opened by the user it is live (`INS`); restored at start it is not
-//! (`crate::place::use_live_when_opened`). Live, every key the frame passes
-//! goes to the app by its physical position (`keys`), and the physical
-//! `escape` reaches the app as its `escape`. In `NOR` the window's keys work,
-//! the app goes on live but hears no keys, and `i` gives it the keys again; a
-//! click on the app does too.
+//! A pane on its thread's strip, it comes into view in `NOR`: the
+//! window's keys work, and the app goes on live but hears no keys. `i`
+//! gives it the keys (`INS`), and a click on the app does too. Live, every
+//! key the frame passes goes to the app by its physical position (`keys`),
+//! and the physical `escape` reaches the app as its `escape`.
 //!
 //! The picture comes over the host's media transport, so only a host
 //! reached over the network shows one. The screen dials when it mounts
-//! and drops the view when the frame lets the place go.
+//! and drops the view when the frame lets the pane go.
 
 mod draw;
 mod view;
@@ -29,8 +28,8 @@ use rho_desktop_client::viewer::{self, Viewer};
 use rho_desktop_media::codec::RetainedFrame;
 use rho_desktop_proto::{FrameId, Input};
 use rho_gui_frame::{
-    Behaviour, CardHere, Command, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame,
-    use_here, use_screen,
+    Behaviour, Command, Heading, Keyed, Mode, ScreenProps, Spelling, Target, use_frame, use_here,
+    use_screen,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -235,7 +234,6 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         move || {
             Behaviour::new()
                 .live()
-                .card(|| CardHere::Inspected)
                 .keys(move |event, keys_mode| {
                     let State::Open { live, .. } = &*state.peek() else {
                         return Keyed::Passed;
@@ -348,8 +346,6 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         Feed::Host(_) | Feed::Made(_) => {}
     }
 
-    let attached = use_memo(move || matches!(*state.read(), State::Open { .. }));
-    crate::place::use_live_when_opened(here, attached);
     // Live again, a drawing is dropped.
     use_effect(move || {
         if mode() == Mode::Insert
