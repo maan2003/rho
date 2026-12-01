@@ -72,4 +72,4 @@ cases: nothing waits; more than seven cards; skipped cards held back; a cold ret
 
 ## rule a cold return opens the desk
 decided: 2026-11-28 · kept at 10m so returning after a chime lands on Desk where `space-j` always opens the chimed card instead of skipping the thread left on screen
-when the user returns within ten minutes away, then their `window.Screen` is where they left it; after more than ten minutes away, the `Desk` is on screen. Away begins when the window loses the keyboard or the device goes idle.
+when the user returns within ten minutes away, then their `window.Screen` is where they left it; after more than ten minutes away, the `Desk` is on screen. Away begins when the window loses the keyboard, the device goes idle, or the laptop sleeps; time asleep counts as time away.

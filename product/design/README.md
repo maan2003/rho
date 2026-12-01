@@ -83,7 +83,7 @@ It boots the same rig and window, prints the session, the rig, the host and mode
 | --- | --- |
 | `way ARG...` | `rho wayland` on the window, from this build, so `record` works |
 | `host kill lab` / `host start lab` | Drops a host as a crash does, or starts it again on the same store. `ci` works too. |
-| `say lab/flaky TEXT [flash]` | A new agent posts in a seeded thread. `fixture.json` names the threads. Agent text must pass the host's Simplified Technical English check. |
+| `say lab/flaky TEXT [flash]` | A new agent posts in a seeded thread. `fixture.json` names the threads. |
 | `inside COMMAND...` | Runs anything in the rig's network, for example `heavy_workday py "$rig" lab CODE` to read the host's chat in Python |
 
 Ages, clock times, ids and the `reconnecting` timer change from run to run. The captures are not pixel goldens.

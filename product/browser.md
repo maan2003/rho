@@ -1,7 +1,5 @@
 # browser
 
-status: browser ergonomics are on backlog (low priority; the user rarely uses the built-in browser right now).
-
 The browser is inside the window. A page is a place like any other: it fills the window, and the window's own keys stay reachable. The browser runs on the user's device, because it holds their logins; remote host agents have no part in it (future on-device local LLM agents that may help drive the local browser are parked under `todo:` in `index.md`).
 
 ## concept Page
@@ -11,13 +9,14 @@ sees: the page, filling the window below its top-left title row (`web ›` and t
 does:
 - open `f` (hint label) or click on a link in a `chat.Message`: open the link as a page; a link that is not a web address echoes that nothing opens it
 - open page, from `window.Commands` (supports inline URL like `:open github.com/…`, or asks `page:` listing open pages by title, most recently visited first): open that page or web address (`https://` assumed); open pages are also searchable in `window.Places`
-- live input (`Guest` `INS`): type, click, and scroll go to the site; `escape` enters rho `NOR`; `physical-escape` sends literal `escape` to the page; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly; `ctrl-alt-m` opens a fresh unsent `chat.Thread`
+- live input (`Guest` `INS`): type, click, and scroll go to the site as they are — rho adds no key layer of its own inside the page — and copy and paste and composed text from the input method work as in any browser; `escape` enters rho `NOR`; `physical-escape` sends literal `escape` to the page; `ctrl-shift-;` opens `window.Commands`; `space-j` / `space-shift-j` deal directly; `ctrl-alt-m` opens a fresh unsent `chat.Thread`
 - normal (`NOR`): standard `window.Screen` keys (`space` leader for `f` places / `u` undo, `space-j` / `ctrl-j`, `tab` desk, `q` close page, `:` commands); `i` or clicking the page returns to `INS`
 
 A page is never a dealable `deal.Card`; `space` never offers `done`, `mute`, or `snooze` for a page.
 
-A link in a message is drawn underlined, in the accent colour. A page the window restores at start shows in `NOR`, so keys typed after a restart reach no site. Closing a page closes its tab. A tab no screen shows, such as one the browser restored on its own, is closed after ten minutes. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
+A link in a message is drawn underlined, in the accent colour. A page the window restores at start shows in `NOR`, so keys typed after a restart reach no site. Closing a page closes its tab. A page the window restores at start keeps its tab. A tab no page in `window.Places` shows, such as one the browser reopened on its own, is closed after ten minutes. A typed address with no scheme opens as `https://`, except a loopback address or a name with no dot, which open as `http://`. With no browser installed, the echo line reads `page: no browser found`.
 rejected:
+- a bundled Vim key layer injected into every page (hint links, scrolling, tab keys) · 2026-12-01 · it took the site's own keys in `INS`; `f` on a thread, `window.Places`, and `window.Commands` already reach pages
 - dedicated `ctrl-shift-f9` / `ctrl-shift-f10` / `ctrl-shift-f11` bindings for back, forward, and close · 2026-11-26 · replaced by `window.raw places share one dual-escape model`
 
 ## flow Read and reply on a page

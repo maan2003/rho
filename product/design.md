@@ -180,9 +180,9 @@ means: the last action has an answer; the Echo line shows in the Top-Right Globa
 lasts: `echo life`; a new answer replaces the old one and a prompt takes it away.
 
 ## motion A live chime sounds
-decided: 2026-11-28 · no `●` waiting lamp; single gentle chime only for live `< 1h` threads and due reminders
-means: a thread the user was active in within the last hour just answered, or a scheduled reminder is due, and `space-j` will hand it to the user next.
-lasts: one chime per arrival; silent on `desk.Desk`, during `quiet`, on the card already in view, and for `away`-host cards.
+decided: 2026-12-01 · no `●` waiting lamp; single gentle chime only for live `< 1h` threads, due snoozed threads, and an allowance card blocking a live thread; an answer on the open thread chimes unless the user is looking at it
+means: a thread the user was active in within the last hour just answered, or a snoozed thread or reminder is due, and `space-j` will hand it to the user next.
+lasts: one chime per arrival; silent on `desk.Desk`, during `quiet`, for `away`-host cards, and while the user is looking at the answer (the window has the keyboard, a key or the pointer moved within the last minute, and the thread's newest message shows). An answer on the open thread still chimes under a stuck draft's `↑ new`, with the window in the background, or after a minute without input.
 
 ## motion The ages catch up
 means: relative ages change in place as the work waits, without moving the user's point.
