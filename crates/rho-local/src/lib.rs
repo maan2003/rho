@@ -519,6 +519,13 @@ pub fn index(marks: &Marks, indexed: Option<MarksRevision>, index: &mut TextInde
     }
 }
 
+/// What the echo line calls `entry`: the first words of its newest
+/// revision, deleted or not, as `delete entry` and its undo name it.
+pub fn entry_words(marks: &Marks, entry: EntryId) -> Option<String> {
+    let body = marks.get(&entry.address()).body.as_deref()?;
+    Some(excerpt(body.split_whitespace()))
+}
+
 /// Keep just a few words of context, with a bound even for a pasted URL.
 pub fn excerpt<'a>(words: impl Iterator<Item = &'a str>) -> String {
     let mut result = String::new();

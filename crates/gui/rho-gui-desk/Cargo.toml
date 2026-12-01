@@ -31,6 +31,8 @@ rho-dealer.workspace = true
 rho-gui-content.workspace = true
 rho-gui-frame.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
+# `undo` names a `🔒` entry that comes back by its words.
+rho-local.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 

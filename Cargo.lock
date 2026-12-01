@@ -9462,6 +9462,7 @@ dependencies = [
  "rho-gui-content",
  "rho-gui-frame",
  "rho-ledger",
+ "rho-local",
  "senax-encoder",
  "tokio",
  "tracing",

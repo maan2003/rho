@@ -93,9 +93,16 @@ pub struct Attention {
 pub struct Said {
     /// The verdict as the echo line names it: `done`, `snooze thread`.
     pub verb: String,
+    /// The place it was said in, which `undo` brings back into view.
     pub address: Address,
+    /// The `🔒` entry it deleted, which the echo names by its own words
+    /// rather than by the place.
+    pub entry: Option<Address>,
     pub taken: Vec<Takeback>,
 }
+
+/// What the echo line calls deleting a `🔒` entry.
+pub const DELETE_ENTRY: &str = "delete entry";
 
 impl Said {
     /// What `Attention::say` wrote for `verb` on `address`.
@@ -103,6 +110,17 @@ impl Said {
         Self {
             verb: verb.into(),
             address,
+            entry: None,
+            taken,
+        }
+    }
+
+    /// The deletion of `entry`, an entry of the `🔒` thread `thread`.
+    pub fn deleted(thread: Address, entry: Address, taken: Vec<Takeback>) -> Self {
+        Self {
+            verb: DELETE_ENTRY.to_owned(),
+            address: thread,
+            entry: Some(entry),
             taken,
         }
     }
@@ -358,9 +376,9 @@ fn said_before(device: Device, entries: &[Entry], marks: &Marks) -> Vec<Said> {
                 Fact::Remind { node, .. } => ("remind", node),
                 Fact::Deleted { note } => {
                     let entry_at = Address::note(*note);
-                    let thread = marks.get(&entry_at).about.clone().unwrap_or(entry_at);
+                    let thread = (marks.get(&entry_at).about.clone()).unwrap_or(entry_at.clone());
                     let taken = vec![Takeback(entry.id())];
-                    return Some(Said::facts("delete entry", thread, taken));
+                    return Some(Said::deleted(thread, entry_at, taken));
                 }
                 _ => return None,
             };
@@ -421,6 +439,7 @@ mod tests {
         );
         let ten = Until::In(SignedDuration::from_mins(10));
         let thread = Address::note(uuid::Uuid::new_v4());
+        let entry = uuid::Uuid::new_v4();
         {
             let (mut attention, _events) = Attention::open(db.clone());
             let said = |attention: &mut Attention, node: &Address, verdict: Verdict| {
@@ -433,7 +452,6 @@ mod tests {
             // `undo` took the skip back.
             attention.say(skip.into_iter().map(Takeback::write).collect());
             // An entry of a `🔒` thread, written and then deleted.
-            let entry = uuid::Uuid::new_v4();
             attention.say(vec![
                 Write::Fact(Fact::About {
                     node: Address::note(entry),
@@ -457,14 +475,14 @@ mod tests {
         let said: Vec<_> = attention
             .said
             .iter()
-            .map(|said| (said.verb.as_str(), said.address.clone()))
+            .map(|said| (said.verb.as_str(), said.address.clone(), said.entry.clone()))
             .collect();
         assert_eq!(
             said,
             [
-                ("done", a.clone()),
-                ("snooze", b.clone()),
-                ("delete entry", thread.clone())
+                ("done", a.clone(), None),
+                ("snooze", b.clone(), None),
+                ("delete entry", thread.clone(), Some(Address::note(entry)))
             ]
         );
 

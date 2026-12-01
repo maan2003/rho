@@ -102,9 +102,6 @@ use commands::{
     CANCEL_EDIT, DROP_IMAGES, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
 };
 
-/// What `space u` names the deletion of a `🔒` entry as it takes it back.
-const DELETE_ENTRY: &str = "delete entry";
-
 /// How long the reader rests in a thread before where it is is kept
 /// across a restart ([`lefts`]).
 const SETTLE: Duration = Duration::from_secs(1);
@@ -934,20 +931,24 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     return;
                 }
                 let mut attention = frame.attention();
-                let deletes = text.is_empty();
+                let deleted = pulled.filter(|_| text.is_empty());
                 let writes = rho_local::send(&attention.peek().marks, thread, pulled, text);
                 let taken = frame.say(writes);
                 mailbox
                     .write()
                     .set_local_draft(thread, LocalDraft::default());
                 // Deleted, the entry comes back with `space u`, as a
-                // verdict does.
-                if deletes && !taken.is_empty() {
-                    attention
-                        .write()
-                        .said
-                        .push(Said::facts(DELETE_ENTRY, which.address(), taken));
-                    frame.echo("deleted entry");
+                // verdict does; the echo names it by its words.
+                if let Some(entry) = deleted
+                    && !taken.is_empty()
+                {
+                    let words = rho_local::entry_words(&attention.peek().marks, entry);
+                    let said = Said::deleted(which.address(), entry.address(), taken);
+                    attention.write().said.push(said);
+                    frame.echo(match words {
+                        Some(words) => format!("deleted entry: {words}"),
+                        None => "deleted entry".to_owned(),
+                    });
                 }
                 true
             }

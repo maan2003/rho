@@ -42,6 +42,7 @@ use rho_gui_frame::{
     ScreenProps, System, Target, Via,
 };
 use rho_ledger::attention::{Attention, Said, Takeback, Verdict, Write};
+use rho_local::EntryId;
 
 use crate::chart::{self, Answers};
 use crate::claimed::Claimed;
@@ -886,6 +887,7 @@ impl Desk {
         let Some(Said {
             verb,
             address,
+            entry,
             taken,
         }) = said
         else {
@@ -895,7 +897,13 @@ impl Desk {
             .say(taken.into_iter().map(Takeback::write).collect());
         let mut aside = self.aside;
         aside.write().retain(|put| put.address != address);
-        let called = self.called(&address);
+        // A `🔒` entry that comes back is named by its own words.
+        let words = entry.and_then(|entry| {
+            let attention = self.frame.attention();
+            let marks = &attention.peek().marks;
+            rho_local::entry_words(marks, EntryId::from_address(&entry)?)
+        });
+        let called = words.unwrap_or_else(|| self.called(&address));
         self.frame.echo(format!("undid {verb}: {called}"));
         if self.frame.here().as_ref() != Some(&address) {
             self.frame.open(address);

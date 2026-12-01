@@ -781,6 +781,43 @@ fn a_verdict_and_its_undo_name_the_place_as_its_system_does() {
     );
 }
 
+/// `space u` after a `🔒` entry was deleted names the entry it brings
+/// back by its own words, never its thread's name or first line.
+#[test]
+fn undoing_a_deleted_entry_names_its_words() {
+    let mut window = Window::open();
+    let thread = Address::new(Address::NOTE, "0123456789abcdef0123456789abcdef");
+    let entry = Address::new(Address::NOTE, "fedcba9876543210fedcba9876543210");
+    let note = |address: &Address| address.as_note().expect("a note's address");
+    let write = |address: &Address, body: Option<&str>| rho_ledger::attention::Write::Note {
+        note: note(address),
+        body: body.map(str::to_owned),
+        deleted: body.is_none().then_some(true),
+    };
+    window.act(|frame| {
+        frame.say(vec![
+            write(&thread, Some("stale first line")),
+            rho_ledger::attention::Write::Fact(rho_dealer::facts::Fact::About {
+                node: entry.clone(),
+                about: Some(thread.clone()),
+            }),
+            write(&entry, Some("pack the big bag\nand the charger")),
+        ]);
+        frame.open(thread.clone());
+        let taken = frame.say(vec![write(&entry, None)]);
+        let mut attention = frame.attention();
+        let said = rho_ledger::attention::Said::deleted(thread.clone(), entry.clone(), taken);
+        attention.write().said.push(said);
+    });
+    window.undo();
+    assert_eq!(
+        window.echoed().as_deref(),
+        Some("undid delete entry: pack the big bag and the charger")
+    );
+    let back = window.act(|frame| frame.attention().peek().marks.note(&entry).is_some());
+    assert!(back, "the entry is back");
+}
+
 /// `space d` on a column held below a stuck draft reads what it showed,
 /// and says a newer message (`↑ new`) still waits.
 #[test]
