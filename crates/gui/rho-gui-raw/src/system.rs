@@ -26,7 +26,7 @@ use rho_chat::mailbox::Mailbox;
 use rho_chat::work::Work;
 use rho_dealer::Addressed as _;
 use rho_desktop_client::stream::{DesktopStreams, Desktops};
-use rho_gui_frame::{Address, Frame, Mode, ScreenProps, System};
+use rho_gui_frame::{Address, Frame, ScreenProps, System};
 use rho_terminal::stream::{TerminalStreams, Terminals};
 
 use crate::page::{Browsing, PageScreen, heading};
@@ -168,11 +168,11 @@ impl System for Raw {
         crate::CSS
     }
 
-    /// A terminal read in `NOR` is set in its grid's face; typed into, the
-    /// grid alone is, and the window keeps its own.
-    fn face(&self, address: &Address, mode: Mode) -> Option<&'static str> {
-        match (place(address)?, mode) {
-            ((_, Part::Terminal(_)), Mode::Normal) => Some(crate::terminal::grid::FAMILY),
+    /// A terminal sets the window in its grid's face, read in `NOR` or
+    /// typed into (`window.Status line`).
+    fn face(&self, address: &Address) -> Option<&'static str> {
+        match place(address)? {
+            (_, Part::Terminal(_)) => Some(crate::terminal::grid::FAMILY),
             _ => None,
         }
     }

@@ -124,7 +124,7 @@ pub fn FrameView() -> Element {
     // in it while it is in view: the status bar and the prompt here, the
     // screen in its slot. Not the root: the kept screens are laid out
     // while hidden, and a face there would restyle and relay every one of
-    // them each time the mode changes it.
+    // them each time the screen in view changes it.
     let face = frame
         .face()
         .map(|face| format!("font-family: {face};"))
@@ -625,10 +625,9 @@ mod tests {
             )
         }
 
-        /// `blank:faced` is set in its own face while read in `NOR`.
-        fn face(&self, address: &Address, mode: crate::Mode) -> Option<&'static str> {
-            (*address == Address::new("blank", "faced") && mode == crate::Mode::Normal)
-                .then_some("Faced Mono")
+        /// `blank:faced` is set in its own face.
+        fn face(&self, address: &Address) -> Option<&'static str> {
+            (*address == Address::new("blank", "faced")).then_some("Faced Mono")
         }
 
         /// `stop blank` acts on any blank but `blank:bare`.
@@ -1384,8 +1383,7 @@ mod tests {
     }
 
     /// A screen's face sets the screen in view and the status bar in it,
-    /// and never a kept screen behind it, so the mode changing the face
-    /// restyles none of those.
+    /// in `NOR` and `INS` alike, and never a kept screen behind it.
     #[test]
     fn a_face_sets_the_screen_in_view_and_not_the_kept_ones() {
         let runtime = runtime();
@@ -1424,7 +1422,7 @@ mod tests {
             let mut mode = frame.here_of(&faced).expect("the place is kept").mode;
             mode.set(crate::Mode::Insert);
         });
-        assert_eq!(families(&mut doc), [false, false, false], "typed into");
+        assert_eq!(families(&mut doc), [true, false, true], "typed into");
     }
 
     /// `Places`' rows as a document draws them, keyed by answer: a row
@@ -2126,6 +2124,35 @@ mod tests {
             assert!(frame.take(&alt("h")));
             assert_eq!(frame.in_view(), Some(a.clone()));
         });
+    }
+
+    /// A pane its strip no longer lists, as a terminal that exited is
+    /// not, is made afresh when it is opened again, even while in view:
+    /// `open terminal` after `exit` starts a live terminal rather than
+    /// showing the ended one (`agents.Terminal`). A listed pane opened
+    /// again is the same screen.
+    #[test]
+    fn an_unlisted_pane_opened_again_is_made_afresh() {
+        let (runtime, mut dom, frame) = on_strip();
+        let _entered = runtime.enter();
+        let (strip, ended, listed) = (
+            Address::new("blank", "strip"),
+            Address::new("blank", "pane-ended"),
+            Address::new("blank", "pane-1"),
+        );
+        let mut serial = |pane: &Address| {
+            let serial = dom.in_runtime(|| {
+                frame.open_pane(strip.clone(), pane.clone());
+                assert_eq!(frame.in_view().as_ref(), Some(pane));
+                frame.here_of(pane).map(|here| here.serial)
+            });
+            dom.render_immediate_to_vec();
+            serial.expect("the pane in view is kept")
+        };
+        let first = serial(&ended);
+        assert_ne!(serial(&ended), first, "made again");
+        let first = serial(&listed);
+        assert_eq!(serial(&listed), first, "the same screen");
     }
 
     /// From a pane, commands act on its thread, which is unambiguous

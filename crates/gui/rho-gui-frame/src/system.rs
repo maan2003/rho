@@ -10,7 +10,7 @@ pub use rho_places::places::Finds;
 pub use rho_places::{Found, FoundText, FoundThread, SearchPoint};
 use rho_places::{TextHit, TextSearch};
 
-use crate::{Address, Command, Frame, Mode, ScreenProps};
+use crate::{Address, Command, Frame, ScreenProps};
 
 /// Says what a remembered line a search found is, when it is the
 /// system's: the place it is in and its words ([`System::text_presenter`]).
@@ -174,10 +174,10 @@ pub trait System: 'static {
     }
 
     /// The font family `address` is set in when it is not the window's, as
-    /// CSS names it, such as a terminal's monospace while it is read in
-    /// `mode`: while it is in view the whole window is, its heading, the
-    /// status bar and the prompt too, as rho-gui's were.
-    fn face(&self, _address: &Address, _mode: Mode) -> Option<&'static str> {
+    /// CSS names it, such as a terminal's monospace: while it is in view
+    /// the whole window is, in every mode, its heading, the status bar and
+    /// the prompt too.
+    fn face(&self, _address: &Address) -> Option<&'static str> {
         None
     }
 }

@@ -2,7 +2,8 @@
 //! screen and scrollback in the window's editor, in the terminal's
 //! colours, where the Helix moves, `/` search and `y` work as on any
 //! editor screen. It is made as the user escapes, from where they were
-//! looking, and holds still while the terminal goes on.
+//! looking, and made again as the terminal goes on, the selections on the
+//! lines they were on ([`Layout::carry`]).
 
 use rho_gui_editor::{Rope, SpanStyle, StyledSpan};
 use rho_terminal::protocol::{TermCellFlags, WireScreen};
@@ -18,6 +19,7 @@ pub(crate) struct ReaderCopy {
     pub at: usize,
     /// The terminal's colours over the copy, line by line.
     pub lines: Vec<Vec<StyledSpan>>,
+    pub layout: Layout,
 }
 
 impl ReaderCopy {
@@ -27,9 +29,56 @@ impl ReaderCopy {
         let lines = painted_lines(&reading, colors);
         Self {
             at: line_start(&reading.text, reading.row),
-            text: Rope::from(reading.text),
+            text: Rope::from(reading.text.as_str()),
             lines,
+            layout: Layout {
+                screen: reading.screen,
+                gone: screen.appended - screen.scrollback.len() as u64,
+                text: reading.text,
+            },
         }
+    }
+}
+
+/// Which lines of a copy are history and which the live screen, kept
+/// with the copy in view so that the next copy shows the same lines
+/// selected.
+pub(crate) struct Layout {
+    text: String,
+    /// The first line of the live screen.
+    screen: usize,
+    /// The lines of history the terminal had let go of before the copy's
+    /// first, as the host trims it.
+    gone: u64,
+}
+
+impl Layout {
+    /// Where byte `at` of this copy is in the `newer` copy, at the same
+    /// column. On a line of history, it is the same line, history arriving
+    /// after it or its oldest lines let go; on the live screen, it is as
+    /// many lines up from the end, where the program's output goes on.
+    pub(crate) fn carry(&self, at: usize, newer: &Layout) -> usize {
+        let at = at.min(self.text.len());
+        let line_at = self.text[..at].rfind('\n').map_or(0, |at| at + 1);
+        let line = self.text[..line_at].matches('\n').count();
+        let column = self.text[line_at..at].chars().count();
+        let last = self.text.matches('\n').count();
+        let newer_last = newer.text.matches('\n').count();
+        let line = match line >= self.screen {
+            true => newer_last.saturating_sub(last - line),
+            false => {
+                let let_go = newer.gone.saturating_sub(self.gone);
+                line.saturating_sub(usize::try_from(let_go).unwrap_or(usize::MAX))
+            }
+        };
+        let start = line_start(&newer.text, line.min(newer_last));
+        let end = newer.text[start..]
+            .find('\n')
+            .map_or(newer.text.len(), |end| start + end);
+        newer.text[start..end]
+            .char_indices()
+            .nth(column)
+            .map_or(end, |(at, _)| start + at)
     }
 }
 
@@ -124,6 +173,7 @@ mod tests {
         let reading = Reading {
             text: "ab\ncdef\ng".into(),
             row: 1,
+            screen: 2,
             runs: HashMap::from([
                 (red, vec![1..2, 5..7]),
                 (bold, std::iter::once(8..9).collect()),
@@ -179,6 +229,50 @@ mod tests {
         let strike = style(TermCellFlags::STRIKEOUT);
         assert!(strike.strikethrough && !strike.underline);
         assert_eq!(strike.foreground, None);
+    }
+
+    fn layout(text: &str, screen: usize, gone: u64) -> Layout {
+        Layout {
+            text: text.to_owned(),
+            screen,
+            gone,
+        }
+    }
+
+    /// History arriving above the live screen, as the host replays it on
+    /// attaching, leaves a place on the screen on its line.
+    #[test]
+    fn a_place_on_the_screen_stays_as_history_arrives_above_it() {
+        let old = layout("$ ls\nREADME", 0, 0);
+        let newer = layout("one\ntwo\n$ ls\nREADME", 2, 0);
+        let at = "$ ls\nRE".len();
+        assert_eq!(newer.text[old.carry(at, &newer)..].to_owned(), "ADME");
+    }
+
+    /// A place in history stays on its line while newer lines arrive below
+    /// it and the oldest are let go; counted from the end it would slip a
+    /// line.
+    #[test]
+    fn a_place_in_history_stays_on_its_line_as_the_oldest_go() {
+        let old = layout("a\nbee\nc\n$", 3, 4);
+        let newer = layout("bee\nc\nd\n$", 3, 5);
+        assert_eq!(
+            newer.text[old.carry("a\nb".len(), &newer)..].to_owned(),
+            "ee\nc\nd\n$"
+        );
+        // Let go of, it is the oldest line.
+        assert_eq!(old.carry(0, &newer), 0);
+    }
+
+    /// The column is counted in characters, and held to a shorter line.
+    #[test]
+    fn a_place_keeps_its_column_in_characters() {
+        let old = layout("猫猫x\n$", 1, 0);
+        let newer = layout("猫猫x\nmore\n$", 2, 0);
+        let at = "猫猫".len();
+        assert_eq!(&newer.text[old.carry(at, &newer)..], "x\nmore\n$");
+        let shorter = layout("猫\n$", 1, 0);
+        assert_eq!(old.carry(at, &shorter), "猫".len());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use clap::{Parser, ValueEnum};
 use dioxus_native::prelude::*;
 use dioxus_native::{Config, LogicalSize, WindowAttributes};
 use rho_agent_hosts::{HostId, HostSpec, Link};
-use rho_gui_frame::{Address, Frame, FrameView, Mode, ScreenProps, Start, System, use_frame_root};
+use rho_gui_frame::{Address, Frame, FrameView, ScreenProps, Start, System, use_frame_root};
 use rho_gui_raw::{TerminalPlace, TerminalScreen};
 
 #[derive(Parser)]
@@ -73,8 +73,8 @@ impl System for Harness {
         rho_gui_raw::CSS
     }
 
-    fn face(&self, _: &Address, mode: Mode) -> Option<&'static str> {
-        (mode == Mode::Normal).then_some(rho_gui_raw::TERMINAL_FACE)
+    fn face(&self, _: &Address) -> Option<&'static str> {
+        Some(rho_gui_raw::TERMINAL_FACE)
     }
 
     fn title(&self, address: &Address) -> Option<String> {

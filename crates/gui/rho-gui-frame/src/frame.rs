@@ -1338,7 +1338,7 @@ impl Frame {
     /// window's ([`System::face`]).
     pub(crate) fn face(&self) -> Option<&'static str> {
         let here = self.in_view()?;
-        self.system_of(&here)?.face(&here, self.mode())
+        self.system_of(&here)?.face(&here)
     }
 
     /// The kept places and their holds, which the window mounts a screen

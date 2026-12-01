@@ -8,7 +8,8 @@
 //! goes to the pty, and the physical `escape` reaches the program as its
 //! `escape`; the wheel moves through the scrollback, or reaches a program that
 //! asks for it. In `NOR` the window's keys work over a read-only copy of the
-//! screen and its scrollback ([`reader`]): the Helix moves, `/` and `?` search,
+//! screen and its scrollback ([`reader`]), made again as the terminal goes
+//! on: the Helix moves, `/` and `?` search,
 //! `n` and `N`, `y`; `i` or `a` types again, back on the live screen.
 //!
 //! The screen holds no stream to the host while it is not mounted: it
@@ -158,6 +159,19 @@ enum State {
     Failed(String),
 }
 
+/// `NOR`'s copy as it is made, one at a time.
+#[derive(Default)]
+struct Copying {
+    /// Bumped as the screen leaves `NOR`: a copy begun before it is not
+    /// shown.
+    stint: u64,
+    making: bool,
+    /// The host said more while a copy was made: another is made after it.
+    again: bool,
+    /// Which lines are which in the copy in view.
+    shown: Option<reader::Layout>,
+}
+
 /// How an attachment ended.
 enum Ended {
     /// The terminal exited: there is nothing to dial again.
@@ -283,9 +297,9 @@ pub fn TerminalPlace(
     // The size the place fits, once it is laid out (hidden or not): what
     // the terminal is dialed at, so attaching never shrinks it to a guess.
     let mut fits = use_signal(|| None::<(u16, u16)>);
-    // Bumped as each attachment's first screen arrives: the copy is made
-    // again from it.
-    let screened = use_signal(|| 0u64);
+    // Bumped as each thing the host says is taken in: in `NOR` the copy is
+    // made again.
+    let heard = use_signal(|| 0u64);
     // An attempt is under way, from the dial to the attachment's end.
     let dialing = use_hook(|| Rc::new(Cell::new(false)));
     // Bumped when a dropped attachment has waited to be dialed again.
@@ -314,7 +328,7 @@ pub fn TerminalPlace(
         spawn(async move {
             let ended = match dial.await {
                 Ok(channel) => {
-                    attached(channel, size, frame, colors, state, generation, screened).await
+                    attached(channel, size, frame, colors, state, generation, heard).await
                 }
                 Err(error) => {
                     tracing::debug!(%error, terminal, "terminal dial failed");
@@ -350,40 +364,80 @@ pub fn TerminalPlace(
             });
         }
     });
-    // Escaped, the copy is made from where the user was looking; restored
-    // in `NOR`, from the first screen the host sends. It is the whole
-    // scrollback, so it is made off the window's thread from a copy of the
-    // screen that shares its lines; a copy asked for after it wins.
-    let copies = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
+    // Escaped, the copy is made from where the user was looking, and made
+    // again as each thing the host says is taken in, live output or history
+    // arriving after the first screen, every selection carried to its line
+    // ([`reader::Layout::carry`]). It is the whole scrollback, so it is made
+    // off the window's thread from a copy of the screen that shares its
+    // lines, one at a time: what arrives while one is made is in the next.
+    let copying = use_hook(|| Rc::new(RefCell::new(Copying::default())));
     use_effect(move || {
-        if mode() != Mode::Normal || screened() == 0 {
+        let reading = mode() == Mode::Normal;
+        heard();
+        let mut held = copying.borrow_mut();
+        if !reading {
+            held.stint += 1;
+            held.shown = None;
             return;
         }
-        let State::Open { live, .. } = &*state.peek() else {
+        if held.making {
+            held.again = true;
             return;
-        };
-        let (screen, offset) = {
-            let live = live.borrow();
-            (live.screen.clone(), live.viewport.offset())
-        };
+        }
+        held.making = true;
+        drop(held);
+        let copying = copying.clone();
         let colors = TerminalColors::of(frame.theme());
-        let made = frame
-            .runtime()
-            .spawn_blocking(move || reader::ReaderCopy::of(&screen, offset, colors));
-        let copy = copies.get() + 1;
-        copies.set(copy);
-        let copies = copies.clone();
         spawn(async move {
-            let Ok(made) = made.await else {
-                return;
-            };
-            if copies.get() != copy {
-                return;
+            loop {
+                let open = match &*state.peek() {
+                    State::Open { live, .. } => Some(live.clone()),
+                    State::Dialing | State::Failed(_) => None,
+                };
+                let Some(live) = open else {
+                    copying.borrow_mut().making = false;
+                    return;
+                };
+                let (screen, offset) = {
+                    let live = live.borrow();
+                    (live.screen.clone(), live.viewport.offset())
+                };
+                let stint = copying.borrow().stint;
+                let made = frame
+                    .runtime()
+                    .spawn_blocking(move || reader::ReaderCopy::of(&screen, offset, colors))
+                    .await;
+                let mut held = copying.borrow_mut();
+                if let Ok(made) = made
+                    && held.stint == stint
+                {
+                    let mut editor = editor;
+                    let selections = match held.shown.take() {
+                        Some(shown) => {
+                            let (selections, primary) = editor.held();
+                            let carried = selections
+                                .into_iter()
+                                .map(|(anchor, caret)| {
+                                    (
+                                        shown.carry(anchor, &made.layout),
+                                        shown.carry(caret, &made.layout),
+                                    )
+                                })
+                                .collect();
+                            (carried, primary)
+                        }
+                        None => (vec![(made.at, made.at)], 0),
+                    };
+                    editor.set_rope(made.text);
+                    editor.set_line_spans(made.lines);
+                    editor.hold(&selections);
+                    held.shown = Some(made.layout);
+                }
+                if !std::mem::take(&mut held.again) || *mode.peek() != Mode::Normal {
+                    held.making = false;
+                    return;
+                }
             }
-            let mut editor = editor;
-            editor.set_rope(made.text);
-            editor.set_line_spans(made.lines);
-            editor.select(made.at, made.at);
         });
     });
     let typing = mode() == Mode::Insert;
@@ -445,7 +499,7 @@ pub fn TerminalPlace(
         false => format!("{name} · {osc}"),
     };
     rsx! {
-        div { class: if typing { "raw raw-typing" } else { "raw" },
+        div { class: "raw",
             Heading { title: heading }
             div {
                 class: "raw-surface",
@@ -505,7 +559,7 @@ async fn attached(
     colors: &'static TerminalColors,
     mut state: Signal<State>,
     generation: Signal<u64>,
-    mut screened: Signal<u64>,
+    mut heard: Signal<u64>,
 ) -> Ended {
     let TerminalChannel {
         mut frames,
@@ -532,20 +586,18 @@ async fn attached(
     };
     live.borrow_mut().attach(input, size);
     repaint(generation);
-    let mut heard = false;
+    let mut said = false;
     while let Some(Ok(frame)) = frames.next().await {
         let exited = matches!(frame, TermServerFrame::Exited { .. });
         live.borrow_mut().apply(frame);
         repaint(generation);
-        if !heard {
-            heard = true;
-            screened += 1;
-        }
+        said = true;
+        heard += 1;
         if exited {
             return Ended::Exited;
         }
     }
     live.borrow_mut().input = None;
     repaint(generation);
-    Ended::Dropped { heard }
+    Ended::Dropped { heard: said }
 }

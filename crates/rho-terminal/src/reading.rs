@@ -35,10 +35,13 @@ impl CellPaint {
 }
 
 /// The text, the line a viewer `offset` lines up into history has at
-/// the bottom of its view, and where each paint runs, by byte range.
+/// the bottom of its view, the line the live screen starts on, and where
+/// each paint runs, by byte range.
 pub struct Reading {
     pub text: String,
     pub row: usize,
+    /// The first line of the live screen: those above it are history.
+    pub screen: usize,
     pub runs: HashMap<CellPaint, Vec<Range<usize>>>,
 }
 
@@ -55,8 +58,7 @@ pub fn reading(screen: &WireScreen, offset: usize) -> Reading {
         })
         .chain(screen.rows.iter().map(reading_row))
         .collect::<Vec<_>>();
-    let (text, row, runs) = join_reading_rows(physical, offset);
-    Reading { text, row, runs }
+    join_reading_rows(physical, offset, screen.scrollback.len())
 }
 
 struct ReadingRow {
@@ -126,18 +128,25 @@ fn reading_row(row: &TermRow) -> ReadingRow {
 
 type PaintRuns = HashMap<CellPaint, Vec<Range<usize>>>;
 
+/// `physical` rows as a [`Reading`], the live screen's from index
+/// `screen_from` on.
 fn join_reading_rows(
     physical: Vec<ReadingRow>,
     scroll_offset: usize,
-) -> (String, usize, PaintRuns) {
+    screen_from: usize,
+) -> Reading {
     let target = physical.len().saturating_sub(1 + scroll_offset);
     let mut text = String::new();
     let mut runs: PaintRuns = Default::default();
     let mut row = 0;
+    let mut screen = None;
     let mut line = 0;
     for (index, part) in physical.into_iter().enumerate() {
         if index == target {
             row = line;
+        }
+        if index >= screen_from && screen.is_none() {
+            screen = Some(line);
         }
         let base = text.len();
         for (range, paint) in part.painted {
@@ -152,8 +161,13 @@ fn join_reading_rows(
         }
     }
     text.truncate(text.trim_end_matches('\n').len());
-    let lines = text.lines().count();
-    (text, row.min(lines.saturating_sub(1)), runs)
+    let last = text.lines().count().saturating_sub(1);
+    Reading {
+        row: row.min(last),
+        screen: screen.unwrap_or(line).min(last),
+        text,
+        runs,
+    }
 }
 
 #[cfg(test)]
@@ -189,8 +203,14 @@ mod tests {
             reading_row(&second),
             ReadingRow::plain("".into()),
         ];
-        let (text, row, _) = join_reading_rows(physical, 2);
-        assert_eq!((text, row), ("older\n猫\u{20dd} a b".into(), 1));
+        let reading = join_reading_rows(physical, 2, 2);
+        assert_eq!(
+            (reading.text, reading.row),
+            ("older\n猫\u{20dd} a b".into(), 1)
+        );
+        // The screen starts on the second row, which the first row's soft
+        // wrap joins to it: the line they make is the screen's.
+        assert_eq!(reading.screen, 1);
     }
 
     #[test]
@@ -218,12 +238,18 @@ mod tests {
         let second = TermRow {
             cells: vec![cell(' ', red, blue, 0), TermCell::default()],
         };
-        let (text, point, runs) = join_reading_rows(
+        let Reading {
+            text,
+            row: point,
+            runs,
+            ..
+        } = join_reading_rows(
             vec![
                 ReadingRow::plain("old".into()),
                 reading_row(&first),
                 reading_row(&second),
             ],
+            1,
             1,
         );
         assert_eq!((text.as_str(), point), ("old\n猫 ", 1));

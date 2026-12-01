@@ -656,14 +656,14 @@ impl TextEditor {
     }
 
     /// The selections, as `(anchor, caret)`, and which is the primary.
-    fn held(&self) -> (Vec<(usize, usize)>, usize) {
+    pub fn held(&self) -> (Vec<(usize, usize)>, usize) {
         let core = self.core.read().clone();
         let core = core.borrow();
         (core.editor.selections(), core.editor.primary())
     }
 
     /// Selects what [`TextEditor::held`] gave.
-    fn hold(&mut self, (selections, primary): &(Vec<(usize, usize)>, usize)) {
+    pub fn hold(&mut self, (selections, primary): &(Vec<(usize, usize)>, usize)) {
         let core = self.core.read().clone();
         {
             let Core { editor, cx, .. } = &mut *core.borrow_mut();
