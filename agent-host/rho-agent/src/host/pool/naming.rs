@@ -339,7 +339,7 @@ mod tests {
     fn the_model_reads_the_start_of_the_opening_after_its_tokens() {
         let user = |parent, text: &str| message(Address::User, parent, Voice::Message, text);
         assert_eq!(
-            opening_input(&user(None, ":rho :repo tide fix the :flaky clock")).as_deref(),
+            opening_input(&user(None, ":rho :repo org/tide fix the :flaky clock")).as_deref(),
             Some("fix the :flaky clock")
         );
         let long = format!(":rho {}", "é".repeat(INPUT_CHARS + 10));

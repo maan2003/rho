@@ -62,6 +62,16 @@ impl<H: Copy + Eq> Catalog<H> {
             .map(|host| host.id)
             .collect()
     }
+
+    /// Whether every host that has `label` has it as a plain tag, which
+    /// says what a thread is about and not where it runs.
+    pub(crate) fn tag_everywhere(&self, label: &LabelRef) -> bool {
+        self.places(label).into_iter().all(|id| {
+            self.host(id)
+                .and_then(|host| host.binding(&label.name))
+                .is_some_and(|binding| *binding == LabelBinding::Tag)
+        })
+    }
 }
 
 impl<H> Host<H> {

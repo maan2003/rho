@@ -102,9 +102,9 @@ impl Token {
 }
 
 /// What an opening is about: its words after the `:tokens` it starts
-/// with, which act and say nothing of it. `:rho :repo tide fix the clock`
-/// is about `fix the clock`. Words that are tokens alone are about nothing
-/// (`""`). A token later in the words stays, as the words say it.
+/// with, which act and say nothing of it. `:rho :repo org/tide fix the
+/// clock` is about `fix the clock`. Words that are tokens alone are about
+/// nothing (`""`). A token later in the words stays, as the words say it.
 ///
 /// The host has no record of what was pasted, so a pasted token at the
 /// start counts as typed here: it reads as one all the same.
@@ -145,6 +145,8 @@ mod tests {
         // An incomplete directive is a token; its would-be value is not.
         assert_eq!(subject(":repo"), "");
         assert_eq!(subject(":rho :dir"), "");
+        // A plain word after `:repo` is no place: the subject's.
+        assert_eq!(subject(":repo why it clones"), "why it clones");
         assert_eq!(subject(":Rho fix"), ":Rho fix");
     }
 

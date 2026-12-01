@@ -23,13 +23,13 @@ pub struct Opening {
     /// `:repo` and `:dir` as written, and `:model` when the host the words
     /// go to offers it.
     pub directives: Directives,
-    /// What `:host` names, known or not: a name no host has is no host to
-    /// send to ([`Unresolved::NoSuchHost`]).
+    /// The attached host `:host` names, as written; a name no host has is
+    /// an unknown token, not a host.
     pub host: Option<String>,
     /// Each token nothing knows, as written (`:rhoo`, `:model fable-hgh`,
-    /// `:repo` with no value): a fresh thread's first send holds on them
-    /// (`unknown :rhoo · enter again sends as words`), and sent anyway
-    /// they are words.
+    /// `:host behave`, `:repo` with no place after it): a fresh thread's
+    /// first send holds on them (`unknown :rhoo · enter again sends as
+    /// words`), and sent anyway they are words.
     pub unknown: Vec<String>,
     /// Known tokens that cannot act together where work starts; nothing
     /// goes while there is one ([`Conflict::words`]).
@@ -84,9 +84,6 @@ pub enum Why {
     Swarm(LabelName),
     /// A repository's or directory's label is there, and only there.
     Workspace(LabelName),
-    /// A plain tag is there, and only there: a label lives on its host,
-    /// so the words mean that host as surely.
-    Tag(LabelName),
     /// The thread the user started from is there.
     OpenedFrom,
     /// It is the first host attached.
@@ -99,11 +96,10 @@ pub enum Why {
 pub enum Unresolved<H> {
     /// No host is attached.
     NoHost,
-    /// `:host` names no attached host.
-    NoSuchHost(String),
-    /// A label the words name is not on the host the rest chose: two
-    /// labels on different hosts, a label `:host` does not have, or a
-    /// label several hosts have, none of them the one chosen.
+    /// A label the words name that binds a workspace or a swarm somewhere
+    /// is not on the host the rest chose: two labels on different hosts,
+    /// a label `:host` does not have, or a label several hosts have, none
+    /// of them the one chosen.
     Elsewhere {
         label: LabelRef,
         /// The hosts that have it.
@@ -113,20 +109,19 @@ pub enum Unresolved<H> {
 }
 
 impl<H: Copy + Eq> Unresolved<H> {
-    /// What the echo line says: `no host moon`, `:tide is on box, :roboman
-    /// on lab`, `:rho is not on lab`, `:rho is on box and moon, not lab`.
+    /// What the echo line says: `:tide is on box, :roboman on lab`, `:rho
+    /// is not on lab`, `:rho is on box and moon, not lab`.
     pub fn words(&self, catalog: &Catalog<H>) -> String {
         let alias = |host: H| catalog.host(host).map_or("?", |host| host.alias.as_str());
         match self {
             Self::NoHost => "no host attached".to_owned(),
-            Self::NoSuchHost(name) => format!("no host {name}"),
             Self::Elsewhere { label, on, chosen } => {
                 let on = on.iter().map(|&host| alias(host)).collect::<Vec<_>>();
                 let on = on.join(" and ");
                 let name = &label.name;
                 let chosen_alias = alias(chosen.host);
                 match &chosen.why {
-                    Why::Swarm(other) | Why::Workspace(other) | Why::Tag(other) => {
+                    Why::Swarm(other) | Why::Workspace(other) => {
                         format!(":{name} is on {on}, :{other} on {chosen_alias}")
                     }
                     Why::Named => format!(":{name} is not on {chosen_alias}"),
@@ -141,18 +136,22 @@ impl<H: Copy + Eq> Unresolved<H> {
 
 /// Which host `opening` goes to, by the one order (`concept Label`):
 /// `:host`, else the host a swarm's label is on, else a workspace's, else
-/// a tag's, else the host of the thread it was opened from, else the first
-/// attached. A label pins its host when it is qualified (`:rho@lab`) or
-/// only one host has it; one several hosts have pins none, and goes where
-/// the rest go. Then every label must be on the host chosen, or nothing is
-/// sent ([`Unresolved::Elsewhere`]). A host that is away is chosen all the
-/// same: the window queues the start to it.
+/// the host of the thread it was opened from, else the first attached. A
+/// label pins its host when it is qualified (`:rho@lab`) or only one host
+/// has it; one several hosts have pins none, and goes where the rest go.
+/// A plain tag never pins: it tags the thread wherever it starts, and a
+/// host that has no such label makes it. Every other label must be on
+/// the host chosen, or nothing is sent ([`Unresolved::Elsewhere`]). A host
+/// that is away is chosen all the same: the window queues the start to it.
 pub fn resolve_host<H: Copy + Eq>(
     opening: &Opening,
     catalog: &Catalog<H>,
 ) -> Result<Resolved<H>, Unresolved<H>> {
     let chosen = choose(opening, catalog)?;
     for label in &opening.labels {
+        if catalog.tag_everywhere(label) {
+            continue;
+        }
         if !catalog.places(label).contains(&chosen.host) {
             return Err(Unresolved::Elsewhere {
                 label: label.clone(),
@@ -168,17 +167,14 @@ fn choose<H: Copy + Eq>(
     opening: &Opening,
     catalog: &Catalog<H>,
 ) -> Result<Resolved<H>, Unresolved<H>> {
-    if let Some(name) = &opening.host {
-        return match catalog.named(name) {
-            Some(host) => Ok(Resolved {
-                host: host.id,
-                why: Why::Named,
-            }),
-            None => Err(Unresolved::NoSuchHost(name.clone())),
-        };
+    if let Some(host) = opening.host.as_deref().and_then(|name| catalog.named(name)) {
+        return Ok(Resolved {
+            host: host.id,
+            why: Why::Named,
+        });
     }
     // The label that pins its host at the first level: a swarm's, then a
-    // workspace's, then a tag's; the first written among equals.
+    // workspace's; the first written among equals. A tag pins none.
     let pinned = opening
         .labels
         .iter()
@@ -191,7 +187,7 @@ fn choose<H: Copy + Eq>(
             let (level, why) = match catalog.host(host)?.binding(&label.name)? {
                 LabelBinding::Swarm(_) => (0, Why::Swarm(name)),
                 LabelBinding::Repo(_) | LabelBinding::Dir(_) => (1, Why::Workspace(name)),
-                LabelBinding::Tag => (2, Why::Tag(name)),
+                LabelBinding::Tag => return None,
             };
             Some(((level, written), Resolved { host, why }))
         })
@@ -268,6 +264,14 @@ pub(crate) fn read<H: Copy + Eq>(
                 // A second `:model` or `:host` is no telling which the user
                 // meant; a second workspace is a conflict ([`conflicts`]).
                 let workspace = matches!(which, Directive::Repo | Directive::Dir);
+                // A name no host has is words, `how should :host behave`,
+                // and no host to send to.
+                if let (Directive::Host, Some((_, value))) = (which, value)
+                    && catalog.named(value).is_none()
+                {
+                    classes[at] = Some(Class::Unknown);
+                    continue;
+                }
                 let again = seen.contains(which);
                 seen.push(*which);
                 let value = match value {
@@ -291,8 +295,7 @@ pub(crate) fn read<H: Copy + Eq>(
                         continue;
                     }
                 }
-                let known = *which != Directive::Host || catalog.named(value).is_some();
-                classes[at] = Some(if known { Class::Known } else { Class::Unknown });
+                classes[at] = Some(Class::Known);
             }
         }
     }
@@ -545,12 +548,27 @@ mod tests {
                 why: Why::Workspace(name("rho"))
             })
         );
-        // A tag only one host has pins it before the thread's host.
+        // A tag pins no host, even one only lab has: it tags the thread
+        // where the rest send it, which makes the tag if it has none.
         assert_eq!(
-            resolved(":flaky", &catalog.clone().from(BOX)),
+            resolved(":flaky go", &catalog.clone().from(BOX)),
             Ok(Resolved {
-                host: LAB,
-                why: Why::Tag(name("flaky"))
+                host: BOX,
+                why: Why::OpenedFrom
+            })
+        );
+        assert_eq!(
+            resolved(":flaky :tide go", &catalog),
+            Ok(Resolved {
+                host: MOON,
+                why: Why::Workspace(name("tide"))
+            })
+        );
+        assert_eq!(
+            resolved(":host box :flaky@lab", &catalog),
+            Ok(Resolved {
+                host: BOX,
+                why: Why::Named
             })
         );
         let none = Catalog::<u8> {
@@ -588,9 +606,40 @@ mod tests {
         // rho is on lab and box; opened from moon, neither is chosen.
         let neither = resolved(":rho", &catalog.clone().from(MOON)).unwrap_err();
         assert_eq!(neither.words(&catalog), ":rho is on lab and box, not moon");
-        let unknown = resolved(":host mars :rho", &catalog).unwrap_err();
-        assert_eq!(unknown, Unresolved::NoSuchHost("mars".into()));
-        assert_eq!(unknown.words(&catalog), "no host mars");
+    }
+
+    /// `:host` naming no attached host, or `:repo` and `:dir` before a
+    /// plain word, are prose: unknown tokens, which choose nothing, so a
+    /// second send goes as words where the rest of the words go.
+    #[test]
+    fn a_directive_in_prose_is_an_unknown_token_that_chooses_nothing() {
+        let catalog = catalog().from(BOX);
+        let how = opening("how should :host behave on :rho", &[], &catalog);
+        assert_eq!(how.host, None);
+        assert_eq!(how.unknown, [":host behave"]);
+        assert_eq!(
+            resolve_host(&how, &catalog),
+            Ok(Resolved {
+                host: BOX,
+                why: Why::OpenedFrom
+            })
+        );
+        // An unknown `:host` is no first one: a known one after it acts.
+        let then = opening(":host mars :host moon go", &[], &catalog);
+        assert_eq!(then.host.as_deref(), Some("moon"));
+        assert_eq!(then.unknown, [":host mars"]);
+        for text in ["why does :repo register a label", "so :dir works"] {
+            let why = opening(text, &[], &catalog);
+            assert_eq!(why.directives, Directives::default(), "{text}");
+            assert_eq!(why.unknown.len(), 1, "{text}");
+            assert!(why.unknown[0] == ":repo" || why.unknown[0] == ":dir");
+            assert_eq!(why.conflict, None);
+        }
+        // Not prose: a place, which conflicts with a workspace label.
+        let place = opening(":rho :repo ~/src/tide go", &[], &catalog);
+        assert_eq!(place.directives.repo.as_deref(), Some("~/src/tide"));
+        assert!(place.unknown.is_empty());
+        assert!(place.conflict.is_some());
     }
 
     /// The conflict is the first pair that cannot act together, said in

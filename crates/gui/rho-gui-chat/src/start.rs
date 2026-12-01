@@ -15,7 +15,7 @@ use rho_chat::mailbox::Mailbox;
 use rho_chat::{LocalThreadId, ThreadId};
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Frame, NEW_THREAD, Spelling};
-use rho_tokens::{Catalog, Host};
+use rho_tokens::{Catalog, Host, Why};
 
 use crate::key::ThreadKey;
 
@@ -68,16 +68,23 @@ fn attached(mailbox: &Mailbox) -> Vec<Host<EndpointId>> {
 }
 
 /// What the tokens in `key`'s Draft are read against: every attached host
-/// for a fresh thread, the thread's own for a reply or a tangent. The
-/// value directives act in a fresh thread, and in a reply to a start the
-/// host refused. A `🔒` thread has none.
+/// for a fresh thread or a reply to a start the host refused, which reads
+/// as a start does so words that would choose another host are seen to
+/// (and refused, [`plan`]); the thread's own for a reply or a tangent. The
+/// value directives act in a fresh thread and in a retry. A `🔒` thread
+/// has none.
 pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey) -> Option<Catalog<EndpointId>> {
     match key {
         ThreadKey::Local(_) => None,
+        ThreadKey::Remote(thread) if mailbox.failed_start(thread).is_some() => Some(Catalog {
+            hosts: attached(mailbox),
+            opened_from: Some(thread.host),
+            directives: true,
+        }),
         ThreadKey::Remote(thread) => Some(Catalog {
             hosts: host(mailbox, thread.host).into_iter().collect(),
             opened_from: Some(thread.host),
-            directives: mailbox.failed_start(thread).is_some(),
+            directives: false,
         }),
         ThreadKey::Unsent(id) => {
             let unsent = mailbox.unsent(id)?;
@@ -198,22 +205,29 @@ pub(crate) fn plan(
         return Plan::Refuse(conflict.words());
     }
     let host = match sending {
-        Sending::Start => match rho_tokens::resolve_host(&opening, catalog) {
-            Ok(resolved) => Some(resolved.host),
+        Sending::Start | Sending::Retry(_) => match rho_tokens::resolve_host(&opening, catalog) {
+            Ok(resolved) => Some(resolved),
             Err(unresolved) => return Plan::Refuse(unresolved.words(catalog)),
         },
         _ => None,
     };
-    // A retry starts the thread again where it is: `:host` may name only
-    // the thread's own host, the one its catalog holds.
-    if let (Sending::Retry(_), Some(named)) = (sending, &opening.host) {
-        let own = catalog.hosts.first().map(|own| own.alias.as_str());
-        if !own.is_some_and(|own| own.eq_ignore_ascii_case(named)) {
-            return Plan::Refuse(format!(
-                "a retry stays on {} · start a new thread with :host {named}",
-                own.unwrap_or("its host")
-            ));
-        }
+    // A retry starts the thread again where it is, its catalog's
+    // `opened_from`: words that choose another host refuse it.
+    if let (Sending::Retry(_), Some(resolved)) = (sending, &host)
+        && Some(resolved.host) != catalog.opened_from
+    {
+        let alias = |id: Option<EndpointId>| {
+            let host = catalog.hosts.iter().find(|host| Some(host.id) == id);
+            host.map_or("its host", |host| host.alias.as_str())
+        };
+        let chose = match &resolved.why {
+            Why::Swarm(label) | Why::Workspace(label) => format!(":{label}"),
+            _ => format!(":host {}", alias(Some(resolved.host))),
+        };
+        return Plan::Refuse(format!(
+            "a retry stays on {} · start a new thread with {chose}",
+            alias(catalog.opened_from)
+        ));
     }
     let fresh = matches!(sending, Sending::Start | Sending::Tangent);
     if fresh && !held && !opening.unknown.is_empty() {
@@ -229,7 +243,7 @@ pub(crate) fn plan(
         .collect();
     match sending {
         Sending::Start => Plan::Start {
-            host: host.expect("a start's host is resolved above"),
+            host: host.expect("a start's host is resolved above").host,
             labels,
             directives: opening.directives,
         },
@@ -291,26 +305,18 @@ pub(crate) fn new_local_thread(frame: Frame) {
 }
 
 /// `fork thread` from a host's thread, on `under`, a message other than
-/// the one it opens with: an unsent tangent under it, carrying every label
-/// of the thread.
+/// the one it opens with: an unsent tangent under it. It has every label
+/// of the thread by being in it (a tangent's labels are its root's), so
+/// none is written into its words.
 pub(crate) fn fork_remote(
     frame: Frame,
     mut mailbox: Signal<Mailbox>,
     thread: ThreadId,
     under: ThreadId,
 ) {
-    let carried = {
-        let mailbox = mailbox.peek();
-        mailbox.chat(thread.host).map_or_else(String::new, |chat| {
-            chat.labels_of(chat.thread_of(thread.message))
-                .iter()
-                .map(|name| format!(":{name} "))
-                .collect()
-        })
-    };
     let id = mailbox
         .write()
-        .new_unsent(Unsent::new(carried, Some(thread), Some(under)));
+        .new_unsent(Unsent::new(String::new(), Some(thread), Some(under)));
     frame.open(id.address());
 }
 

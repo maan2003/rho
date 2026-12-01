@@ -21,7 +21,10 @@
 //!
 //! A directive takes the next word on its line as its value, less
 //! trailing sentence punctuation, unless that word is another `:token` or
-//! starts in a code span; it is incomplete without one.
+//! starts in a code span; it is incomplete without one. `:repo` and `:dir`
+//! take only a word that reads as a place, with a `/`, `~`, `.` or `:` in
+//! it: in prose (`why does :repo register a label`) the plain word after
+//! them is the sentence's, and they are incomplete.
 
 use std::ops::Range;
 
@@ -49,7 +52,7 @@ pub fn scan(text: &str, pasted: &[Range<usize>]) -> Vec<Token> {
         }
         let kind = match (Directive::named(&name), host) {
             (Some(which), None) => {
-                let value = value_after(text, end, &unplain);
+                let value = value_after(text, end, which, &unplain);
                 if let Some((range, _)) = &value {
                     from = range.end;
                 }
@@ -143,8 +146,14 @@ fn edged(word: &str, edge: impl Fn(char) -> bool) -> bool {
     word.chars().next().is_some_and(&edge) && word.chars().next_back().is_some_and(&edge)
 }
 
-/// A directive's value: the next word on its line after `end`.
-fn value_after(text: &str, end: usize, unplain: &[Range<usize>]) -> Option<(Range<usize>, String)> {
+/// The value of the directive `which` that ends at `end`: the next word
+/// on its line, which for `:repo` and `:dir` must read as a place.
+fn value_after(
+    text: &str,
+    end: usize,
+    which: Directive,
+    unplain: &[Range<usize>],
+) -> Option<(Range<usize>, String)> {
     let rest = &text[end..];
     // The directive's own word ends at `end`: punctuation after it leaves
     // it without a value.
@@ -157,6 +166,10 @@ fn value_after(text: &str, end: usize, unplain: &[Range<usize>]) -> Option<(Rang
     let word = &word[..word.find(char::is_whitespace).unwrap_or(word.len())];
     let value = word.trim_end_matches(trailing);
     if value.is_empty() || value.starts_with(':') || inside(unplain, start) {
+        return None;
+    }
+    let place = matches!(which, Directive::Repo | Directive::Dir);
+    if place && !value.contains(['/', '~', '.', ':']) {
         return None;
     }
     Some((start..start + value.len(), value.to_owned()))
@@ -394,6 +407,21 @@ mod tests {
         assert_eq!(value(":repo :rho"), [(Repo, None)]);
         assert_eq!(value(":repo, then"), [(Repo, None)]);
         assert_eq!(value(":host `lab`"), [(Host, None)], "a code span");
+        // In prose, the plain word after `:repo` or `:dir` is the
+        // sentence's; a place has a `/`, `~`, `.` or `:`. Any word is a
+        // host's or a runtime's name.
+        assert_eq!(value("why does :repo register"), [(Repo, None)]);
+        assert_eq!(value("so :dir works."), [(Dir, None)]);
+        assert_eq!(value(":repo tide."), [(Repo, None)], "less its stop");
+        for place in ["org/tide", "~", "tide.git", "git@x:y", "./x"] {
+            assert_eq!(
+                value(&format!(":repo {place} go")),
+                [(Repo, Some(place.into()))]
+            );
+            assert_eq!(value(&format!(":dir {place}")), [(Dir, Some(place.into()))]);
+        }
+        assert_eq!(value(":host behave"), [(Host, Some("behave".into()))]);
+        assert_eq!(value(":model behave"), [(Model, Some("behave".into()))]);
         // The value is no token of its own, and the scan goes on after it.
         assert_eq!(acting(":host lab :rho@lab", &[]), [":host lab", ":rho@lab"]);
         assert_eq!(acting(":dir /tmp/:x :rho", &[]), [":dir /tmp/:x", ":rho"]);

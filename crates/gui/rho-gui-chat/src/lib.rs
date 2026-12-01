@@ -1463,14 +1463,32 @@ mod tests {
     }
 
     /// A retry starts the thread again on its own host: `:host` naming
-    /// that host, in any case, retries; naming another refuses, never
-    /// dropped and never sent elsewhere.
+    /// that host, in any case, retries; naming another attached host, or
+    /// a workspace only another has, refuses, never dropped and never sent
+    /// elsewhere. A plain tag only another host has goes with it. `:host`
+    /// naming no attached host is words.
     #[test]
     fn a_retry_goes_to_its_own_host_or_refuses() {
-        let (_dir, mailbox) = mailbox(vec![
+        let (_dir, mut mailbox) = mailbox(vec![
             posted(2, None, From::User, "fix the clock"),
             posted(3, Some(2), From::StartFailed, "no such repo"),
         ]);
+        const MOON: EndpointId = EndpointId([9; 32]);
+        mailbox.streams(HostId(1), "moon", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(1),
+            endpoint: MOON,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        mailbox.heard(MailEvent::Records {
+            host: HostId(1),
+            records: vec![
+                labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
+                labelled(2, "urgent", LabelBinding::Tag),
+            ],
+        });
         let thread = ThreadKey::Remote(ThreadId {
             host: HOST,
             message: id(2),
@@ -1501,6 +1519,32 @@ mod tests {
                 false
             ),
             Plan::Refuse("a retry stays on lab · start a new thread with :host moon".into())
+        );
+        assert_eq!(
+            start::plan(sending, ":tide again", &[], &catalog, false),
+            Plan::Refuse("a retry stays on lab · start a new thread with :tide".into())
+        );
+        assert_eq!(
+            start::plan(sending, ":urgent again", &[], &catalog, false),
+            Plan::Retry {
+                failed: id(3),
+                labels: vec![label("urgent")],
+                directives: Default::default(),
+            }
+        );
+        assert_eq!(
+            start::plan(
+                sending,
+                "how should :host mars behave",
+                &[],
+                &catalog,
+                false
+            ),
+            Plan::Retry {
+                failed: id(3),
+                labels: Vec::new(),
+                directives: Default::default(),
+            }
         );
     }
 
@@ -1590,9 +1634,9 @@ mod tests {
     }
 
     /// A start refuses at once what can never go, and holds only on what
-    /// sent again goes as words: `:host moon` names no host however often
-    /// `enter` is pressed, and two workspaces or a workspace beside a
-    /// swarm are never words.
+    /// sent again goes as words: two workspaces or a workspace beside a
+    /// swarm are never words, while `:host` naming no host and `:repo`
+    /// or `:dir` before a plain word are prose, held once.
     #[test]
     fn a_start_refuses_what_never_goes_without_holding_first() {
         let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
@@ -1606,11 +1650,25 @@ mod tests {
         let key = ThreadKey::Unsent(unsent);
         let catalog = start::catalog(&mailbox, key).unwrap();
         let plan = |text: &str, held: bool| start::plan(Sending::Start, text, &[], &catalog, held);
-        for held in [false, true] {
+        for (text, unknown) in [
+            ("how should :host behave", ":host behave"),
+            ("why does :repo register a label", ":repo"),
+            ("so :dir works", ":dir"),
+        ] {
             assert_eq!(
-                plan(":host moon go", held),
-                Plan::Refuse("no host moon".into())
+                plan(text, false),
+                Plan::Unknown(format!("unknown {unknown} · enter again sends as words"))
             );
+            assert_eq!(
+                plan(text, true),
+                Plan::Start {
+                    host: HOST,
+                    labels: Vec::new(),
+                    directives: Default::default(),
+                }
+            );
+        }
+        for held in [false, true] {
             assert_eq!(
                 plan(":rho :tide go", held),
                 Plan::Refuse("pick one workspace: :rho or :tide".into())
