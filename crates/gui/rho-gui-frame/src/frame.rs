@@ -315,6 +315,12 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
         spawn(async move {
             let mut attention = frame.attention;
             while let Some(event) = ledger_events.next().await {
+                // A phrase the first host's ledger did not open is asked
+                // for again, with why.
+                if let rho_ledger::stream::LedgerEvent::PhraseRefused(secret) = event {
+                    crate::pairing::refused(frame, secret);
+                    continue;
+                }
                 let (_, lines) = attention.write().ledger_event(event);
                 for line in lines {
                     frame.echo(line);

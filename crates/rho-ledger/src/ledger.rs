@@ -40,6 +40,11 @@ struct SelfRecord {
     clock: (u64, u32),
     seq: u64,
     since_base: u32,
+    /// This device's own logs from before it paired again with another
+    /// phrase ([`Ledger::pair_again`]): what they hold is in its logs now,
+    /// and their copies on the hosts are never fetched again.
+    #[senax(default)]
+    retired: Vec<LogId>,
 }
 /// What this device holds of the user's phrase, and whether it asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -142,15 +147,82 @@ fn take_unsent(write: &mut rho_db::WriteTxn) -> Vec<Envelope> {
 
 /// The first record of `log`, once all of it is held.
 fn first_record(write: &mut rho_db::WriteTxn, log: LogId) -> Option<Vec<u8>> {
-    let head = store::read_in(write, log, 0, 4);
+    whole_first_record(|from, max| store::read_in(write, log, from, max))
+}
+
+/// The first record of a log `read` reads, once all of it is held.
+fn whole_first_record(mut read: impl FnMut(u64, usize) -> Vec<u8>) -> Option<Vec<u8>> {
+    let head = read(0, 4);
     let len = u32::from_le_bytes(<[u8; 4]>::try_from(head.as_slice()).ok()?) as usize;
     let size = len.saturating_add(4);
-    let record = store::read_in(write, log, 0, size);
+    let record = read(0, size);
     (record.len() == size).then_some(record)
 }
 
 fn opens_first_record(write: &mut rho_db::WriteTxn, key: &[u8; 32], log: LogId) -> bool {
     first_record(write, log).is_some_and(|record| seal::open(key, log, 0, &record).is_some())
+}
+
+/// The most a record may hold, sealed: far more than any batch of facts
+/// or a note's text, and under what a host frame carries. A length
+/// beyond it is no record, and nothing after it could be.
+const MAX_RECORD: usize = 64 * 1024 * 1024;
+
+/// The envelope sealed in the record at `at` of `log`, with the record's
+/// size, when it opens with `key` and is the log's own.
+fn open_envelope(key: &[u8; 32], log: LogId, at: u64, bytes: &[u8]) -> Option<(usize, Envelope)> {
+    let (size, plain) = seal::open(key, log, at, bytes)?;
+    let envelope = senax_encoder::decode::<Envelope>(&mut plain.as_slice()).ok()?;
+    (log_id(envelope.device, envelope.channel) == log).then_some((size, envelope))
+}
+
+/// Reads `log` on from where this device last read it, record by record,
+/// as far as each opens with `key`. The first record that does not is cut
+/// off with everything after it, so one bad record from a host is never
+/// kept and the log can still grow from a host that holds it right. A
+/// log's first record that is whole but sealed with another key is kept
+/// alone: it is what a phrase is checked against. A record not yet whole
+/// waits for the rest.
+fn read_on(write: &mut rho_db::WriteTxn, key: &[u8; 32], log: LogId) -> Received {
+    let mut received = Received::default();
+    let from = write
+        .open_table(READ)
+        .get(log.0)
+        .map_or(0, |offset| offset.value());
+    let bytes = store::read_in(write, log, from, usize::MAX);
+    let mut at = 0;
+    while let Some(head) = bytes[at..].get(..4) {
+        let len = u32::from_le_bytes(head.try_into().unwrap()) as usize;
+        let framed = len <= MAX_RECORD;
+        if framed && len + 4 > bytes.len() - at {
+            break;
+        }
+        let offset = from + at as u64;
+        let Some((size, envelope)) = framed
+            .then(|| open_envelope(key, log, offset, &bytes[at..]))
+            .flatten()
+        else {
+            received.unreadable = true;
+            let keep = match offset {
+                0 if framed => (len + 4) as u64,
+                offset => offset,
+            };
+            store::truncate(write, log, keep);
+            break;
+        };
+        received.device = Some(envelope.device);
+        received
+            .items
+            .extend(envelope.payloads.into_iter().map(|bytes| Item {
+                log,
+                device: envelope.device,
+                channel: envelope.channel,
+                bytes,
+            }));
+        at += size;
+    }
+    write.open_table(READ).insert(log.0, from + at as u64);
+    received
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +263,7 @@ impl Ledger {
                     clock: (0, 0),
                     seq: 0,
                     since_base: 0,
+                    retired: Vec::new(),
                 }),
             );
         }
@@ -474,71 +547,158 @@ impl Ledger {
     pub fn bytes_after(&self, log: LogId, at: u64, max: usize) -> Vec<u8> {
         store::read(&self.db.read(), log, at, max)
     }
+    /// What this device holds of each log, for a host to send it the
+    /// rest: a retired log is held whole, so no host sends it.
+    pub fn have(&self) -> BTreeMap<LogId, u64> {
+        let mut have = self.lengths();
+        have.extend(self.me().retired.into_iter().map(|log| (log, u64::MAX)));
+        have
+    }
     /// Appends only at the held length. A divergent or retried append changes
-    /// nothing.
+    /// nothing. With a phrase, what is appended is opened before it is
+    /// kept, in the same write ([`read_on`]): a record that does not open
+    /// is never stored. Without one nothing can be opened, and it is kept
+    /// to be read, or cut, once the device pairs.
     pub async fn receive(&self, log: LogId, at: u64, bytes: Vec<u8>) -> Received {
         if bytes.is_empty() {
             return Received::default();
         }
         let mut write = self.db.write().await;
-        if !store::append(&mut write, log, at, &bytes) {
+        let me = write
+            .open_table(SELF)
+            .get(())
+            .expect("ledger identity")
+            .value()
+            .into_owned();
+        if me.retired.contains(&log) || !store::append(&mut write, log, at, &bytes) {
             return Received::default();
         }
-        write.commit();
-        self.read_new(log).await
-    }
-    async fn read_new(&self, log: LogId) -> Received {
-        let mut received = Received::default();
-        let Some(secret) = self.secret() else {
-            received.needs_key = true;
-            return received;
+        let received = match me.phrase {
+            Phrase::Held(secret) => read_on(&mut write, &Secret(secret).derive(KEY_CONTEXT), log),
+            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) => Received {
+                needs_key: true,
+                ..Received::default()
+            },
         };
-        let key = secret.derive(KEY_CONTEXT);
-        let mut write = self.db.write().await;
-        let from = write
-            .open_table(READ)
-            .get(log.0)
-            .map_or(0, |offset| offset.value());
-        let bytes = store::read_in(&mut write, log, from, usize::MAX);
-        let mut at = 0;
-        while at < bytes.len() {
-            let Some(length_bytes) = bytes[at..].get(..4) else {
-                break;
-            };
-            let len = u32::from_le_bytes(length_bytes.try_into().unwrap()) as usize;
-            if len
-                .checked_add(4)
-                .is_none_or(|size| size > bytes.len() - at)
-            {
-                break;
-            }
-            let Some((size, plain)) = seal::open(&key, log, from + at as u64, &bytes[at..]) else {
-                received.unreadable = true;
-                break;
-            };
-            let Ok(envelope) = senax_encoder::decode::<Envelope>(&mut plain.as_slice()) else {
-                received.unreadable = true;
-                break;
-            };
-            if log_id(envelope.device, envelope.channel) != log {
-                received.unreadable = true;
-                break;
-            }
-            received.device = Some(envelope.device);
-            received
-                .items
-                .extend(envelope.payloads.into_iter().map(|bytes| Item {
-                    log,
-                    device: envelope.device,
-                    channel: envelope.channel,
-                    bytes,
-                }));
-            at += size;
-        }
-        write.open_table(READ).insert(log.0, from + at as u64);
         write.commit();
         received
     }
+    async fn read_new(&self, log: LogId) -> Received {
+        let Some(secret) = self.secret() else {
+            return Received {
+                needs_key: true,
+                ..Received::default()
+            };
+        };
+        let mut write = self.db.write().await;
+        let received = read_on(&mut write, &secret.derive(KEY_CONTEXT), log);
+        write.commit();
+        received
+    }
+    /// Whether anything another device wrote opens with this device's
+    /// phrase: until it does, the device has read nothing of theirs, and
+    /// may pair again with another phrase ([`Ledger::pair_again`]).
+    pub fn reads_others(&self) -> bool {
+        let Some(secret) = self.secret() else {
+            return false;
+        };
+        let key = secret.derive(KEY_CONTEXT);
+        let own = own_logs(self.device());
+        let read = self.db.read();
+        store::lengths(&read).keys().any(|log| {
+            !own.contains(log)
+                && whole_first_record(|from, max| store::read(&read, *log, from, max))
+                    .is_some_and(|record| seal::open(&key, *log, 0, &record).is_some())
+        })
+    }
+    /// Pairs a device that holds a phrase none of the other devices' logs
+    /// open, such as one made on a first launch before the hosts answered,
+    /// with the phrase that does. What it said goes on in logs of a new
+    /// identity, sealed with that phrase; its old logs are retired, and
+    /// what the other devices wrote is read anew.
+    pub async fn pair_again(&self, secret: Secret) -> anyhow::Result<Received> {
+        let mut write = self.db.write().await;
+        let mut me = write
+            .open_table(SELF)
+            .get(())
+            .expect("ledger identity")
+            .value()
+            .into_owned();
+        let Phrase::Held(held) = me.phrase else {
+            anyhow::bail!("this device holds no phrase to replace");
+        };
+        if held == secret.0 {
+            return Ok(Received::default());
+        }
+        let (old, new) = (Secret(held).derive(KEY_CONTEXT), secret.derive(KEY_CONTEXT));
+        let own = own_logs(me.device);
+        let others: Vec<LogId> = store::lengths_in(&mut write)
+            .into_keys()
+            .filter(|log| !own.contains(log))
+            .collect();
+        anyhow::ensure!(
+            !others
+                .iter()
+                .any(|log| opens_first_record(&mut write, &old, *log)),
+            "this device reads what your other devices wrote already: its phrase is theirs"
+        );
+        anyhow::ensure!(
+            !others.is_empty(),
+            "nothing your other devices wrote has arrived yet · pair again once a host answers"
+        );
+        anyhow::ensure!(
+            others
+                .iter()
+                .any(|log| opens_first_record(&mut write, &new, *log)),
+            "this phrase does not open what your other devices wrote"
+        );
+        // What this device said, as it said it, from its own logs.
+        let mut said = Vec::new();
+        for log in own {
+            let bytes = store::read_in(&mut write, log, 0, usize::MAX);
+            let mut at = 0;
+            while let Some((size, envelope)) = open_envelope(&old, log, at as u64, &bytes[at..]) {
+                said.push(envelope);
+                at += size;
+            }
+            store::truncate(&mut write, log, 0);
+            write.open_table(READ).remove(log.0);
+            if !me.retired.contains(&log) {
+                me.retired.push(log);
+            }
+        }
+        for log in &others {
+            write.open_table(READ).remove(log.0);
+        }
+        let mut id = [0; 16];
+        rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut id).expect("system entropy");
+        me.device = DeviceId(id);
+        me.phrase = Phrase::Held(secret.0);
+        write.open_table(SELF).insert((), SenValue::borrowed(&me));
+        for mut envelope in said
+            .into_iter()
+            .filter(|envelope| !envelope.payloads.is_empty())
+        {
+            envelope.device = me.device;
+            append_sealed(&mut write, secret, &envelope);
+        }
+        let mut received = Received::default();
+        for log in others {
+            let read = read_on(&mut write, &new, log);
+            received.items.extend(read.items);
+            received.unreadable |= read.unreadable;
+        }
+        write.commit();
+        Ok(received)
+    }
+}
+
+/// This device's own logs, one a channel.
+fn own_logs(device: DeviceId) -> [LogId; 2] {
+    [
+        log_id(device, Channel::Facts),
+        log_id(device, Channel::Notes),
+    ]
 }
 
 #[cfg(test)]
@@ -636,8 +796,11 @@ mod tests {
         );
     }
 
+    /// A record that does not open is never kept: it and everything after
+    /// it are cut, what came before is read, and the log grows on from the
+    /// cut when a host that holds it right sends the rest.
     #[tokio::test]
-    async fn malformed_record_stops_its_log_without_losing_held_bytes() {
+    async fn a_bad_record_is_cut_and_the_log_grows_on_from_a_good_copy() {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(RhoDb::open(dir.path().join("ledger.redb"))).await;
         let secret = Secret::generate();
@@ -645,24 +808,151 @@ mod tests {
         let other = DeviceId([7; 16]);
         let log = log_id(other, Channel::Facts);
         let key = secret.derive(KEY_CONTEXT);
+        let sealed = |at: usize, words: &[u8]| {
+            let plain = senax_encoder::encode(&Envelope {
+                device: other,
+                channel: Channel::Facts,
+                payloads: vec![words.to_vec()],
+            })
+            .unwrap();
+            seal::seal(&key, log, at as u64, &plain)
+        };
+        let first = sealed(0, b"first");
+        let mut bad = sealed(first.len(), b"second");
+        *bad.last_mut().unwrap() ^= 1;
+        let trailing = sealed(first.len() + bad.len(), b"third");
+        let mut poisoned = first.clone();
+        poisoned.extend(&bad);
+        poisoned.extend(&trailing);
+
+        let received = ledger.receive(log, 0, poisoned).await;
+        assert!(received.unreadable);
+        assert_eq!(received.items.len(), 1);
+        assert_eq!(
+            ledger.lengths()[&log],
+            first.len() as u64,
+            "only what opens is held"
+        );
+
+        // Another host's copy, right where the bad one went wrong.
+        let second = sealed(first.len(), b"second");
+        let third = sealed(first.len() + second.len(), b"third");
+        let mut rest = second.clone();
+        rest.extend(&third);
+        let received = ledger.receive(log, first.len() as u64, rest).await;
+        assert!(!received.unreadable);
+        let words: Vec<_> = ledger
+            .items(Channel::Facts)
+            .into_iter()
+            .filter(|item| item.log == log)
+            .map(|item| item.bytes)
+            .collect();
+        assert_eq!(
+            words,
+            [b"first".to_vec(), b"second".to_vec(), b"third".to_vec()]
+        );
+    }
+
+    /// Half a record waits for the rest; a length no record has is cut at
+    /// once rather than waited on.
+    #[tokio::test]
+    async fn half_a_record_waits_and_a_record_too_long_to_be_one_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(RhoDb::open(dir.path().join("ledger.redb"))).await;
+        let secret = Secret::generate();
+        ledger.set_secret(secret).await.unwrap();
+        let other = DeviceId([8; 16]);
+        let log = log_id(other, Channel::Facts);
         let plain = senax_encoder::encode(&Envelope {
             device: other,
             channel: Channel::Facts,
-            payloads: vec![b"first".to_vec()],
+            payloads: vec![b"whole".to_vec()],
         })
         .unwrap();
-        let valid = seal::seal(&key, log, 0, &plain);
-        let mut bad = seal::seal(&key, log, valid.len() as u64, &plain);
-        *bad.last_mut().unwrap() ^= 1;
-        let trailing = seal::seal(&key, log, (valid.len() + bad.len()) as u64, &plain);
-        let mut bytes = valid.clone();
-        bytes.extend(bad);
-        bytes.extend(trailing);
-        let received = ledger.receive(log, 0, bytes.clone()).await;
-        assert!(received.unreadable);
+        let record = seal::seal(&secret.derive(KEY_CONTEXT), log, 0, &plain);
+        let (head, tail) = record.split_at(100);
+        let received = ledger.receive(log, 0, head.to_vec()).await;
+        assert!(!received.unreadable && received.items.is_empty());
+        assert_eq!(ledger.lengths()[&log], 100, "half a record is held");
+        let received = ledger.receive(log, 100, tail.to_vec()).await;
         assert_eq!(received.items.len(), 1);
-        assert_eq!(ledger.items(Channel::Facts).len(), 1);
-        assert_eq!(ledger.lengths()[&log], bytes.len() as u64);
-        assert!(ledger.receive(log, 0, bytes).await.items.is_empty());
+
+        let at = record.len() as u64;
+        let mut huge = u32::MAX.to_le_bytes().to_vec();
+        huge.extend([0; 60]);
+        let received = ledger.receive(log, at, huge).await;
+        assert!(received.unreadable);
+        assert_eq!(ledger.lengths()[&log], at);
+    }
+
+    /// A device that made its own phrase before the hosts answered, and
+    /// has read nothing another device wrote, pairs again with theirs:
+    /// what it said goes on under a new identity sealed with that phrase,
+    /// its old logs are never fetched again, and what the others wrote
+    /// opens.
+    #[tokio::test]
+    async fn a_device_that_read_nothing_of_the_others_pairs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(RhoDb::open(dir.path().join("ledger.redb"))).await;
+        let (mine, _) = ledger.make_secret().await.unwrap();
+        ledger
+            .append(Channel::Facts, vec![b"said alone".to_vec()])
+            .await;
+        let theirs = Secret::generate();
+        let phone = DeviceId([5; 16]);
+        let phone_log = log_id(phone, Channel::Facts);
+        let plain = senax_encoder::encode(&Envelope {
+            device: phone,
+            channel: Channel::Facts,
+            payloads: vec![b"said on the phone".to_vec()],
+        })
+        .unwrap();
+        let record = seal::seal(&theirs.derive(KEY_CONTEXT), phone_log, 0, &plain);
+        // Sealed with another phrase: unreadable, but its first record is
+        // kept to check a phrase against.
+        assert!(
+            ledger
+                .receive(phone_log, 0, record.clone())
+                .await
+                .unreadable
+        );
+        assert!(!ledger.reads_others());
+        let old = ledger.device();
+        let old_logs = own_logs(old);
+
+        let typo = Secret::generate();
+        assert!(
+            ledger.pair_again(typo).await.is_err(),
+            "another phrase opens nothing"
+        );
+        assert!(ledger.secret() == Some(mine), "and changes nothing");
+
+        let received = ledger.pair_again(theirs).await.unwrap();
+        assert_eq!(received.items.len(), 1);
+        assert!(ledger.secret() == Some(theirs));
+        assert!(ledger.reads_others());
+        assert_ne!(ledger.device(), old);
+        let lengths = ledger.lengths();
+        assert!(old_logs.iter().all(|log| !lengths.contains_key(log)));
+        assert!(old_logs.iter().all(|log| ledger.have()[log] == u64::MAX));
+        let mut words: Vec<_> = ledger
+            .items(Channel::Facts)
+            .into_iter()
+            .map(|item| item.bytes)
+            .collect();
+        words.sort();
+        assert_eq!(
+            words,
+            [b"said alone".to_vec(), b"said on the phone".to_vec()]
+        );
+        // What its old identity left on a host comes back as nothing.
+        let stale = seal::seal(&mine.derive(KEY_CONTEXT), old_logs[0], 0, &plain);
+        assert!(ledger.receive(old_logs[0], 0, stale).await.items.is_empty());
+        assert!(!ledger.lengths().contains_key(&old_logs[0]));
+
+        assert!(
+            ledger.pair_again(Secret::generate()).await.is_err(),
+            "a device that reads the others keeps their phrase"
+        );
     }
 }

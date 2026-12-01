@@ -36,12 +36,17 @@ pub(crate) fn commands(frame: Frame) -> Vec<Command> {
     let paired = frame.attention().peek().secret().is_some();
     vec![
         Command::new(&PAIR_DEVICE, |frame, _, _| {
-            if frame.attention().peek().secret().is_some() {
-                frame.echo(
+            let attention = frame.attention();
+            let attention = attention.peek();
+            match (attention.secret(), attention.reads_others()) {
+                (None, _) => ask(frame, String::new(), None),
+                // A phrase that has opened nothing another device wrote,
+                // such as one made before the hosts answered, may still
+                // give way to theirs.
+                (Some(_), false) => ask_again(frame, String::new(), None),
+                (Some(_), true) => frame.echo(
                     "pair device: this device is paired · show secret phrase shows its words",
-                );
-            } else {
-                ask(frame, String::new(), None);
+                ),
             }
         })
         .target(Target::Shown(
@@ -63,14 +68,30 @@ pub(crate) fn ask_first(frame: Frame) {
     }
 }
 
+/// A phrase typed before the hosts answered, which the first host's
+/// ledger did not open: asked again with its words, and why.
+pub(crate) fn refused(frame: Frame, secret: Secret) {
+    ask(
+        frame,
+        secret.to_words(),
+        Some("it does not open what your other devices wrote".to_owned()),
+    );
+}
+
+/// What a new user types for a phrase of their own. Never enter alone: a
+/// stray enter must not start a second ledger beside the one the user's
+/// other devices hold.
+const NEW: &str = "new";
+
 /// The phrase another device made, word by word with completion, or
-/// nothing for a new user, who is given one to write down. A phrase that
-/// is wrong asks again with what was typed, and says what is wrong with
-/// it. Escape keeps the device to itself.
+/// `new` for a new user, who is given one to write down once a host has
+/// answered and holds nothing. A phrase that is wrong asks again with
+/// what was typed, and says what is wrong with it. Escape keeps the
+/// device to itself.
 fn ask(frame: Frame, typed: String, problem: Option<String>) {
     let question = match problem {
         Some(problem) => format!("secret phrase ({problem}):"),
-        None => "secret phrase · enter alone makes a new one:".to_owned(),
+        None => format!("secret phrase · or {NEW} if this is your first device:"),
     };
     frame.ask(
         Prompt::new(question, words, |frame, line, _| answer(frame, line))
@@ -97,8 +118,42 @@ fn words(line: &str) -> Vec<Answer> {
         .collect()
 }
 
+/// `pair device` on a device whose phrase opens nothing the other devices
+/// wrote: their phrase replaces it. Escape keeps it as it is.
+fn ask_again(frame: Frame, typed: String, problem: Option<String>) {
+    let question = match problem {
+        Some(problem) => format!("your other devices' phrase ({problem}):"),
+        None => "your other devices' phrase · this device's own gives way:".to_owned(),
+    };
+    frame.ask(
+        Prompt::new(question, words, |frame, line, _| {
+            let paired = Secret::from_words(&line).and_then(|secret| {
+                frame
+                    .attention()
+                    .peek()
+                    .pair_again(secret)
+                    .map_err(|error| error.to_string())
+            });
+            match paired {
+                Ok(()) => frame.echo(PAIRED),
+                Err(problem) => ask_again(frame, line, Some(problem)),
+            }
+            reread(frame);
+        })
+        .line(typed)
+        .completes_last_word(),
+    );
+}
+
 fn answer(frame: Frame, line: String) {
     if line.trim().is_empty() {
+        return ask(
+            frame,
+            line,
+            Some(format!("type it, or {NEW} if this is your first device")),
+        );
+    }
+    if line.trim().eq_ignore_ascii_case(NEW) {
         match frame.attention().peek().make_secret() {
             Ok(secret) => show(
                 frame,

@@ -153,6 +153,17 @@ impl Attention {
         futures::executor::block_on(self.streams.set_secret(secret))
     }
 
+    /// Pairs again, with the phrase the user's other devices hold, a device
+    /// that has read nothing of theirs ([`Ledger::pair_again`]).
+    pub fn pair_again(&self, secret: Secret) -> anyhow::Result<()> {
+        futures::executor::block_on(self.streams.pair_again(secret))
+    }
+
+    /// Whether this device reads what the user's other devices wrote.
+    pub fn reads_others(&self) -> bool {
+        self.streams.ledger().reads_others()
+    }
+
     /// A phrase for a user who has none yet.
     pub fn make_secret(&self) -> anyhow::Result<Secret> {
         futures::executor::block_on(self.streams.make_secret())

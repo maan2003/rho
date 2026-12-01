@@ -36,6 +36,12 @@ pub struct LedgerStreams {
     changed: broadcast::Sender<()>,
     /// Whether a host's ledger has answered since this device started.
     answered: AtomicBool,
+    /// Whether a host's ledger has listed a log with something in it: the
+    /// user's other devices, or this one before, wrote with a phrase.
+    listed: AtomicBool,
+    /// The logs this run has said are unreadable: a host sends them again
+    /// on every connection, and once is enough to hear it.
+    unreadable: std::sync::Mutex<std::collections::BTreeSet<LogId>>,
 }
 impl LedgerStreams {
     pub fn new(ledger: Ledger) -> (Arc<Self>, futures_mpsc::UnboundedReceiver<LedgerEvent>) {
@@ -47,6 +53,8 @@ impl LedgerStreams {
                 events,
                 changed,
                 answered: AtomicBool::new(false),
+                listed: AtomicBool::new(false),
+                unreadable: Default::default(),
             }),
             receiver,
         )
@@ -105,19 +113,39 @@ impl LedgerStreams {
         Ok(())
     }
     /// Makes a phrase for a new user, and sends what this device said
-    /// sealed with it.
+    /// sealed with it. Only once a host's ledger has answered and holds
+    /// nothing: before, a user whose other devices hold a phrase could
+    /// start a second ledger none of them reads.
     pub async fn make_secret(&self) -> anyhow::Result<Secret> {
+        anyhow::ensure!(
+            self.answered.load(Ordering::SeqCst),
+            "no host has answered yet · type new again once one does"
+        );
+        anyhow::ensure!(
+            !self.listed.load(Ordering::SeqCst),
+            "your other devices hold a phrase already: type it"
+        );
         let (secret, received) = self.ledger.make_secret().await?;
         self.report(received, None);
         let _ = self.changed.send(());
         Ok(secret)
+    }
+    /// Pairs again, with the phrase the user's other devices hold, a device
+    /// that has read nothing of theirs ([`Ledger::pair_again`]).
+    pub async fn pair_again(&self, secret: Secret) -> anyhow::Result<()> {
+        let received = self.ledger.pair_again(secret).await?;
+        self.report(received, None);
+        let _ = self.changed.send(());
+        Ok(())
     }
     fn report(&self, result: Received, log: Option<LogId>) {
         // A phrase held unverified reads them once it is kept.
         if result.needs_key && self.ledger.pairing() != Pairing::Unverified {
             let _ = self.events.unbounded_send(LedgerEvent::NeedsKey);
         }
-        if result.unreadable {
+        let again = result.unreadable
+            && log.is_some_and(|log| !self.unreadable.lock().unwrap().insert(log));
+        if result.unreadable && !again {
             // A first unreadable record has no authenticated device identity.
             let device = result.device.or_else(|| {
                 log.and_then(|log| {
@@ -151,7 +179,7 @@ impl LedgerStreams {
         write_frame(
             &mut writer,
             &ClientFrame::Hello {
-                have: self.ledger.lengths(),
+                have: self.ledger.have(),
             },
         )
         .await?;
@@ -159,7 +187,13 @@ impl LedgerStreams {
             anyhow::bail!("host did not answer hello with lengths")
         };
         let mut host_lengths = logs;
+        if host_lengths.values().any(|length| *length > 0) {
+            self.listed.store(true, Ordering::SeqCst);
+        }
         self.answered.store(true, Ordering::SeqCst);
+        // The logs whose copy on this host this connection reads no more:
+        // one went wrong, and whatever follows it is no better.
+        let mut refused = std::collections::BTreeSet::new();
         self.verify(&host_lengths).await?;
         self.send_missing(&mut writer, &mut host_lengths).await?;
         // A frame read half-way must not be dropped when a change wakes the
@@ -183,7 +217,7 @@ impl LedgerStreams {
                         match frame {
                             ServerFrame::Lengths { .. } => anyhow::bail!("host said lengths twice"),
                             ServerFrame::Bytes { log, at, bytes } => {
-                                self.receive_bytes(log, at, bytes, &mut host_lengths).await?;
+                                self.receive_bytes(log, at, bytes, &mut host_lengths, &mut refused).await?;
                             }
                         }
                     }
@@ -224,13 +258,26 @@ impl LedgerStreams {
     }
 }
 impl LedgerStreams {
+    /// Takes in what the host sent of `log` from `at`. Bytes that differ
+    /// from what this device holds, or records that do not open, are the
+    /// host's copy gone wrong: that log is read from this host no more on
+    /// this connection, and nothing else stops. Only a gap, which a
+    /// catch-up and a live append can open between them, ends it.
     async fn receive_bytes(
         &self,
         log: LogId,
         at: u64,
         bytes: Vec<u8>,
         host: &mut BTreeMap<LogId, u64>,
+        refused: &mut std::collections::BTreeSet<LogId>,
     ) -> anyhow::Result<()> {
+        let end = at + bytes.len() as u64;
+        host.entry(log)
+            .and_modify(|length| *length = (*length).max(end))
+            .or_insert(end);
+        if refused.contains(&log) {
+            return Ok(());
+        }
         // Catch-up and a subscribed live append may overlap. Only matching
         // bytes may overlap.
         let held = self.ledger.lengths().get(&log).copied().unwrap_or(0);
@@ -240,21 +287,18 @@ impl LedgerStreams {
         let overlap = usize::try_from(held - at)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
-        if overlap > 0 {
-            let local = self.ledger.bytes_after(log, at, overlap);
-            if local[..] != bytes[..overlap] {
-                anyhow::bail!("divergent ledger bytes");
-            }
+        if overlap > 0 && self.ledger.bytes_after(log, at, overlap)[..] != bytes[..overlap] {
+            refused.insert(log);
+            return Ok(());
         }
-        let end = at + bytes.len() as u64;
-        host.entry(log)
-            .and_modify(|length| *length = (*length).max(end))
-            .or_insert(end);
         if overlap < bytes.len() {
             let result = self
                 .ledger
                 .receive(log, held, bytes[overlap..].to_vec())
                 .await;
+            if result.unreadable {
+                refused.insert(log);
+            }
             self.report(result, Some(log));
             let _ = self.changed.send(());
         }

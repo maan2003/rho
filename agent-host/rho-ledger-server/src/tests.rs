@@ -226,9 +226,23 @@ async fn an_empty_first_host_makes_no_phrase() {
 async fn a_device_paired_later_brings_what_it_said_before() {
     let (server, _dir) = host().await;
     let first = device(None).await;
-    let secret = first.streams.make_secret().await.unwrap();
-    assert_eq!(first.streams.ledger().pairing(), Pairing::Paired);
+    // Before a host's ledger answers, nothing says the user has no phrase.
+    assert_eq!(
+        first.streams.make_secret().await.unwrap_err().to_string(),
+        "no host has answered yet · type new again once one does"
+    );
     let a = connect(&server, &first);
+    let secret = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(secret) = first.streams.make_secret().await {
+                break secret;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("made once the host answered");
+    assert_eq!(first.streams.ledger().pairing(), Pairing::Paired);
     // It has said nothing yet, and the host holds its log all the same.
     tokio::time::timeout(Duration::from_secs(5), async {
         while server.lengths().is_empty() {
@@ -375,4 +389,73 @@ async fn a_phrase_typed_before_any_host_answers_waits_for_its_ledger() {
     wait_for(&first, Channel::Facts, 2).await;
     a.abort();
     c.abort();
+}
+
+/// A host whose copy of a log went bad cannot poison it: the device keeps
+/// none of the bad record, says so once, and goes on syncing everything
+/// else with that host; another host's good copy then fills the log in.
+#[tokio::test]
+async fn a_bad_record_on_one_host_is_mended_from_another() {
+    let secret = Secret::generate();
+    let (good, _one) = host().await;
+    let (bad, _two) = host().await;
+    let writer = device(Some(secret)).await;
+    writer
+        .streams
+        .append(Channel::Facts, vec![b"first".to_vec()])
+        .await;
+    writer
+        .streams
+        .append(Channel::Facts, vec![b"second".to_vec()])
+        .await;
+    let log = *writer.streams.ledger().lengths().keys().next().unwrap();
+    let held = writer.streams.ledger().bytes_after(log, 0, usize::MAX);
+    let w = connect(&good, &writer);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while good.lengths().get(&log) != Some(&(held.len() as u64)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the good host holds it");
+    w.abort();
+    // The bad host holds the same log with its last byte flipped.
+    let mut flipped = held.clone();
+    *flipped.last_mut().unwrap() ^= 1;
+    bad.append(log, 0, flipped).await;
+
+    let mut reader = device(Some(secret)).await;
+    let r = connect(&bad, &reader);
+    let heard = [next(&mut reader).await, next(&mut reader).await];
+    assert!(
+        heard
+            .iter()
+            .any(|event| matches!(event, LedgerEvent::Unreadable { .. })),
+        "{heard:?}"
+    );
+    assert!(
+        heard
+            .iter()
+            .any(|event| matches!(event, LedgerEvent::Appended(items) if items.len() == 1)),
+        "the first record opens: {heard:?}"
+    );
+    let first_len = reader.streams.ledger().lengths()[&log];
+    assert!(first_len < held.len() as u64, "the bad record is not kept");
+    // The connection to the bad host goes on: what another device writes
+    // there still arrives.
+    let other = device(Some(secret)).await;
+    other
+        .streams
+        .append(Channel::Notes, vec![b"note".to_vec()])
+        .await;
+    let o = connect(&bad, &other);
+    wait_for(&reader, Channel::Notes, 1).await;
+    assert!(!r.is_finished(), "the bad host's stream is still up");
+
+    let g = connect(&good, &reader);
+    wait_for(&reader, Channel::Facts, 2).await;
+    assert_eq!(reader.streams.ledger().lengths()[&log], held.len() as u64);
+    for task in [r, o, g] {
+        task.abort();
+    }
 }

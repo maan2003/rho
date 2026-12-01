@@ -56,6 +56,34 @@ pub fn append(write: &mut WriteTxn, log: LogId, at: u64, bytes: &[u8]) -> bool {
     true
 }
 
+/// Cuts `log` back to its first `length` bytes; a log cut to nothing is
+/// held no more.
+pub fn truncate(write: &mut WriteTxn, log: LogId, length: u64) {
+    let held = length_in(write, log);
+    if length >= held {
+        return;
+    }
+    let mut rows = write.open_table(ROWS);
+    let cut: Vec<(u64, Vec<u8>)> = rows
+        .range((log.0, 0)..=(log.0, u64::MAX))
+        .map(|(key, bytes)| (key.value().1, bytes.value().to_vec()))
+        .filter(|(at, bytes)| at + bytes.len() as u64 > length)
+        .collect();
+    for (at, bytes) in cut {
+        rows.remove((log.0, at));
+        if at < length {
+            let kept = usize::try_from(length - at).expect("a row's length fits");
+            rows.insert((log.0, at), &bytes[..kept]);
+        }
+    }
+    drop(rows);
+    let mut lengths = write.open_table(LENGTHS);
+    match length {
+        0 => lengths.remove(log.0),
+        length => lengths.insert(log.0, length),
+    };
+}
+
 /// Up to `max` bytes of `log` from offset `from`.
 pub fn read(read: &ReadTxn, log: LogId, from: u64, max: usize) -> Vec<u8> {
     let rows = read.open_table(ROWS);
@@ -123,5 +151,43 @@ mod tests {
         assert_eq!(read(&txn, log, 2, 3), b"cde");
         assert_eq!(read(&txn, log, 7, usize::MAX), b"");
         assert_eq!(read(&txn, LogId([2; 16]), 0, usize::MAX), b"");
+    }
+
+    /// A cut inside a row keeps the row's head, one on a seam drops whole
+    /// rows, and appends go on from the cut.
+    #[tokio::test]
+    async fn a_cut_log_reads_and_appends_from_where_it_was_cut() {
+        let db = RhoDb::in_memory();
+        let (log, other) = (LogId([1; 16]), LogId([2; 16]));
+        let mut write = db.write().await;
+        open(&mut write);
+        assert!(append(&mut write, log, 0, b"abc"));
+        assert!(append(&mut write, log, 3, b"defg"));
+        assert!(append(&mut write, log, 7, b"hi"));
+        assert!(append(&mut write, other, 0, b"xyz"));
+        truncate(&mut write, log, 5);
+        assert_eq!(length_in(&mut write, log), 5);
+        assert_eq!(read_in(&mut write, log, 0, usize::MAX), b"abcde");
+        assert_eq!(read_in(&mut write, log, 4, usize::MAX), b"e");
+        assert!(!append(&mut write, log, 7, b"zz"), "the old end is gone");
+        assert!(append(&mut write, log, 5, b"FG"));
+        assert_eq!(read_in(&mut write, log, 0, usize::MAX), b"abcdeFG");
+        truncate(&mut write, log, 3);
+        assert_eq!(read_in(&mut write, log, 0, usize::MAX), b"abc");
+        truncate(&mut write, log, 9);
+        assert_eq!(
+            length_in(&mut write, log),
+            3,
+            "a cut past the end changes nothing"
+        );
+        truncate(&mut write, log, 0);
+        write.commit();
+        let txn = db.read();
+        assert_eq!(
+            lengths(&txn),
+            BTreeMap::from([(other, 3)]),
+            "a log cut to nothing is not held; the others stay"
+        );
+        assert_eq!(read(&txn, log, 0, usize::MAX), b"");
     }
 }
