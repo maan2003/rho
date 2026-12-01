@@ -53,23 +53,23 @@
 //! first.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
-use dioxus_native::prelude::*;
+use dioxus_native::prelude::{dioxus_vdom, *};
 use jiff::Zoned;
 use lefts::Lefts;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
-use rho_chat::ThreadId;
 use rho_chat::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
 use rho_chat::mailbox::{Mailbox, Written};
 use rho_chat::main_pushes::{MainPushes, Mark};
 use rho_chat::outbox::{Outgoing, OutgoingId};
 use rho_chat::protocol::MockEvent;
+use rho_chat::{ThreadId, UnsentId};
 use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
 use rho_dealer::when::day_said;
@@ -110,25 +110,80 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// does not have it yet (`design.slow send`).
 const SLOW_SEND: Duration = Duration::from_secs(2);
 
-/// The host threads an unsent thread became while the user was writing in
-/// it: each opens writing, its draft what was written after the send, so
-/// the keys typed on go on into it (`chat.flow Start a thread`).
+/// The unsent threads open on a screen, each with the editor its words are
+/// written in, and the host threads an unsent thread became while the user
+/// was writing in it: each opens writing, its draft what was written after
+/// the send, so the keys typed on go on into it (`chat.flow Start a
+/// thread`).
+///
+/// A key reaches the mailbox a frame after the editor ([`write_back`]),
+/// and the host may take a start in between, its screen going with the
+/// words typed after the send: the mail writes every open one back before
+/// it acts on what it hears ([`Writing::write_back`]).
 #[derive(Clone, Copy)]
-pub(crate) struct Writing(CopyValue<HashSet<ThreadId>>);
+pub(crate) struct Writing {
+    carried: CopyValue<HashSet<ThreadId>>,
+    /// Each with the screen's scope, which its editor belongs to.
+    open: CopyValue<HashMap<UnsentId, (ScopeId, TextEditor)>>,
+}
 
 impl Default for Writing {
     fn default() -> Self {
-        Self(CopyValue::new(HashSet::new()))
+        // The window's: the mail's tasks read it, outside any screen.
+        Self {
+            carried: CopyValue::new_in_scope(HashSet::new(), ScopeId::ROOT),
+            open: CopyValue::new_in_scope(HashMap::new(), ScopeId::ROOT),
+        }
     }
 }
 
 impl Writing {
+    /// The chat system's, which it publishes as it is made.
+    pub(crate) fn of(frame: Frame) -> Self {
+        frame
+            .published()
+            .expect("the chat system publishes the writing when it is made")
+    }
+
     pub(crate) fn carry(mut self, thread: ThreadId) {
-        self.0.write().insert(thread);
+        self.carried.write().insert(thread);
     }
 
     fn take(mut self, thread: ThreadId) -> bool {
-        self.0.write().remove(&thread)
+        self.carried.write().remove(&thread)
+    }
+
+    /// `unsent` is open on the screen this is called from, written in
+    /// `editor`, until [`Self::closed`].
+    pub(crate) fn opened(self, unsent: UnsentId, editor: TextEditor) {
+        let mut open = self.open;
+        let scope = dioxus_vdom::current_scope_id();
+        open.write().insert(unsent, (scope, editor));
+    }
+
+    pub(crate) fn closed(self, unsent: UnsentId) {
+        let mut open = self.open;
+        open.write().remove(&unsent);
+    }
+
+    /// Writes back what was typed after the send in every sent unsent
+    /// thread open on a screen: before the mail acts on a host's answer,
+    /// which may make it a host's thread, or bring the words sent back
+    /// into its Draft. One still being written waits on no answer.
+    pub(crate) fn write_back(self, mailbox: Signal<Mailbox>) {
+        let sent: Vec<_> = (self.open.peek().iter())
+            .filter(|(unsent, _)| {
+                (mailbox.peek().unsent(**unsent))
+                    .is_some_and(|unsent| matches!(unsent.state, UnsentState::Sending(_)))
+            })
+            .map(|(unsent, open)| (*unsent, *open))
+            .collect();
+        let runtime = dioxus_vdom::Runtime::current();
+        for (unsent, (scope, editor)) in sent {
+            runtime.in_scope(scope, || {
+                write_back(editor, mailbox, ThreadKey::Unsent(unsent))
+            });
+        }
     }
 }
 
@@ -162,6 +217,26 @@ fn set_draft_of(mailbox: &mut Mailbox, key: ThreadKey, draft: Draft) {
             mailbox.set_local_draft(thread, LocalDraft { draft, editing });
         }
     }
+}
+
+/// Writes the Draft as the editor holds it back to the mailbox, with the
+/// images pasted beside its words, and returns it. A key lands in the
+/// editor at once and reaches the mailbox only once the effect that
+/// follows the editor has run, a frame later: whatever acts on the Draft
+/// as a key lands, such as `enter` straight after the words, writes it
+/// back first rather than reading the mailbox's copy.
+fn write_back(editor: TextEditor, mut mailbox: Signal<Mailbox>, which: ThreadKey) -> Draft {
+    let (text, pasted) = (editor.text(), editor.pasted());
+    let kept = draft_of(&mailbox.peek(), which);
+    let draft = Draft {
+        text,
+        pasted,
+        images: kept.images.clone(),
+    };
+    if kept != draft {
+        set_draft_of(&mut mailbox.write(), which, draft.clone());
+    }
+    draft
 }
 
 /// What closing `key`'s screen leaves: an unsent thread with nothing
@@ -436,17 +511,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // The editor holds the words; the images pasted with them are the
     // draft's alone.
     use_effect(move || {
-        let (text, pasted) = (editor.text(), editor.pasted());
-        let kept = draft_of(&mailbox.peek(), which);
-        let draft = Draft {
-            text,
-            pasted,
-            images: kept.images.clone(),
-        };
-        if kept != draft {
-            let mut mailbox = mailbox;
-            set_draft_of(&mut mailbox.write(), which, draft);
-        }
+        write_back(editor, mailbox, which);
     });
     // An image pasted where the words are goes with them; a `🔒` thread
     // keeps words alone.
@@ -457,7 +522,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 return frame.echo("a 🔒 thread keeps words, not images");
             }
             let mut mailbox = mailbox;
-            let mut draft = draft_of(&mailbox.peek(), which);
+            let mut draft = write_back(editor, mailbox, which);
             if let Some(refused) = refuses_image(draft.images.len(), image.bytes.len()) {
                 return frame.echo(refused);
             }
@@ -471,7 +536,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // `drop images`: the draft's words stay, its images go.
     let drop_images = move || {
         let mut mailbox = mailbox;
-        let mut draft = draft_of(&mailbox.peek(), which);
+        let mut draft = write_back(editor, mailbox, which);
         let count = std::mem::take(&mut draft.images).len();
         set_draft_of(&mut mailbox.write(), which, draft);
         frame.echo(match count {
@@ -525,10 +590,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let mut was_state = use_hook(|| CopyValue::new(*unsent_state.peek()));
     use_effect(move || {
         let state = unsent_state();
-        if *was_state.peek() == state {
+        let was = std::mem::replace(&mut *was_state.write(), state);
+        // Only a refusal puts words in the Draft: sent, the editor emptied
+        // itself as it sent, and what is typed on after it, maybe before
+        // this runs, is already the Draft's.
+        if !(matches!(was, Some(UnsentState::Sending(_))) && state == Some(UnsentState::Writing)) {
             return;
         }
-        was_state.set(state);
         let draft = draft_of(&mailbox.peek(), which);
         if draft.text != editor.text() {
             let mut editor = editor;
@@ -597,10 +665,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // A thread opened with nothing written in it yet is written in at
     // once, as `new thread` and `new local thread` open one, and so is the
     // thread an unsent one the user was writing in became.
-    let writing = use_hook(move || frame.published::<Writing>());
+    let writing = use_hook(move || Writing::of(frame));
+    use_hook(move || {
+        if let ThreadKey::Unsent(unsent) = which {
+            writing.opened(unsent, editor);
+        }
+    });
+    use_drop(move || {
+        if let ThreadKey::Unsent(unsent) = which {
+            writing.closed(unsent);
+        }
+    });
     use_hook(move || {
         let fresh = match which {
-            ThreadKey::Remote(thread) => writing.is_some_and(|writing| writing.take(thread)),
+            ThreadKey::Remote(thread) => writing.take(thread),
             ThreadKey::Unsent(unsent) => {
                 mailbox.peek().unsent(unsent).is_some_and(Unsent::is_empty)
             }
@@ -922,7 +1000,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // else; sent empty, the entry pulled into the Draft is deleted.
     let send = move || {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
-        let draft = draft_of(&mailbox.peek(), which);
+        let draft = write_back(editor, mailbox, which);
         let text = draft.text.trim().to_owned();
         let sent = match which {
             ThreadKey::Local(thread) => {

@@ -154,8 +154,8 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
                         let writing = frame.in_view() == Some(unsent.address())
                             && frame.mode() == rho_gui_frame::Mode::Insert;
                         frame.replace(&unsent.address(), thread.address());
-                        if writing && let Some(writing) = frame.published::<thread::Writing>() {
-                            writing.carry(thread);
+                        if writing {
+                            thread::Writing::of(frame).carry(thread);
                         }
                         frame.echo(format!(
                             "started: {}",
@@ -972,6 +972,7 @@ async fn pump(
 ) {
     frame.places_moved();
     while let Some(event) = events.next().await {
+        thread::Writing::of(frame).write_back(mailbox);
         let delivery = mailbox.write().heard(event);
         if let Some(delivery) = delivery {
             deliver(frame, mailbox, delivery);
@@ -992,6 +993,7 @@ pub(crate) fn deliver(frame: Frame, mut mailbox: Signal<Mailbox>, delivery: Deli
     dioxus_native::prelude::dioxus_vdom::spawn_forever(async move {
         let Delivery { endpoint, answer } = delivery;
         let answer = answer.await;
+        thread::Writing::of(frame).write_back(mailbox);
         let then = mailbox.write().delivered(endpoint, answer);
         let next = match then {
             Then::Deliver(next) => Some(next),
@@ -1767,6 +1769,7 @@ mod tests {
             dom
         };
         let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        dom.in_scope(ScopeId::APP, || frame.publish(thread::Writing::default()));
         let (_dir, mut held) = mailbox(vec![posted(2, None, From::User, "clock drift")]);
         let thread = ThreadId {
             host: HOST,
@@ -1810,6 +1813,91 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert_eq!(queued, ["still there?"], "queued all along");
+    }
+
+    /// Two Drafts, each with an editor, as two unsent threads' screens.
+    fn drafting() -> Element {
+        let options =
+            || rho_gui_editor::Options::new(String::new(), rho_gui_editor::Height::Content);
+        let editors = (
+            rho_gui_editor::use_editor(options),
+            rho_gui_editor::use_editor(options),
+        );
+        use_context_provider(|| editors);
+        rsx! {}
+    }
+
+    /// Words typed after a start is sent, which the editor has a frame
+    /// before the mailbox does, are written back before the host's answer
+    /// is taken in: refused, the start's words come back ahead of them.
+    /// Written back again, a Draft being written again is not the mail's
+    /// to touch, though the editor has yet to show what came back.
+    #[test]
+    fn words_typed_after_a_start_are_kept_through_its_answer() {
+        type Editors = (rho_gui_editor::TextEditor, rho_gui_editor::TextEditor);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dom = {
+            let _entered = runtime.enter();
+            let mut dom = VirtualDom::new(drafting);
+            dom.rebuild_in_place();
+            dom
+        };
+        let (mut after, mut other): Editors = dom.in_scope(ScopeId::APP, consume_context);
+        let (_dir, mut held) = mailbox(Vec::new());
+        let sent = held.new_unsent(Unsent::new(String::new(), None, None));
+        held.set_unsent_draft(
+            sent,
+            Draft {
+                text: "go".into(),
+                ..Draft::default()
+            },
+        );
+        let _delivery = held
+            .start_thread(sent, HOST, Vec::new(), Default::default(), "go".into())
+            .expect("sent at once");
+        let unsent = held.new_unsent(Unsent::new(String::new(), None, None));
+        dom.in_scope(ScopeId::APP, || {
+            let mailbox = Signal::new_in_scope(held, ScopeId::ROOT);
+            let writing = thread::Writing::default();
+            writing.opened(sent, after);
+            writing.opened(unsent, other);
+            // Keys land in the editors before their screens write them back.
+            after.set_text("and then");
+            other.set_text("half");
+            writing.write_back(mailbox);
+            let drafted = |id| {
+                (mailbox.peek().unsent(id))
+                    .map(|unsent| (unsent.draft.text.clone(), unsent.reply.text.clone()))
+            };
+            assert_eq!(
+                drafted(sent),
+                Some(("go".to_owned(), "and then".to_owned())),
+                "typed after the send"
+            );
+            assert_eq!(
+                drafted(unsent),
+                Some((String::new(), String::new())),
+                "still written: its screen writes it back"
+            );
+            let mut answered = mailbox;
+            let _ = answered
+                .write()
+                .delivered(HOST, Ok(Err("no label tide".to_owned())));
+            assert_eq!(
+                drafted(sent),
+                Some(("go\nand then".to_owned(), String::new())),
+                "the start's words come back ahead of what followed"
+            );
+            writing.write_back(mailbox);
+            assert_eq!(
+                drafted(sent).map(|(draft, _)| draft),
+                Some("go\nand then".to_owned()),
+                "what came back stays"
+            );
+        });
     }
 
     /// A refused reply's echo names its thread, as the user may be in
