@@ -62,7 +62,6 @@ members = [
   "crates/rho-desktop-media",
   "crates/rho-desktop-proto",
   "crates/rho-iroh-auth",
-  "crates/rho-journal",
   "crates/rho-ledger",
   "crates/rho-local",
   "crates/rho-places",
@@ -162,7 +161,6 @@ rho-gui-reading = { path = "crates/gui/rho-gui-reading" }
 rho-image = { path = "agent-host/rho-image" }
 rho-inference = { path = "agent-host/rho-inference" }
 rho-iroh-auth = { path = "crates/rho-iroh-auth" }
-rho-journal = { path = "crates/rho-journal" }
 rho-ledger = { path = "crates/rho-ledger" }
 rho-ledger-server = { path = "agent-host/rho-ledger-server" }
 rho-local = { path = "crates/rho-local" }

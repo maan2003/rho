@@ -1,7 +1,7 @@
 //! The client's one database.
 //!
 //! A rho client keeps several kinds of state: the agent mirror, the desk
-//! mirror, the action journal, the inbox, the hosts it attaches. Each was its
+//! mirror, the inbox, the hosts it attaches. Each was its
 //! own redb file, which is one file lock, one page cache and one allocator
 //! rebuild per kind, and five chances for a session to be half open. They are
 //! one file now, the way the agent host's store is one file. Every crate keeps

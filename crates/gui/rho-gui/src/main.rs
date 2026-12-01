@@ -16,13 +16,11 @@ mod telemetry;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use blitz_traits::shell::ShellProvider;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use dioxus_native::prelude::*;
 use dioxus_native::winit::event::WindowEvent;
 use dioxus_native::winit::platform::wayland::WindowAttributesWayland;
@@ -74,27 +72,6 @@ struct Args {
     /// timeline, and the frames as JSON beside it.
     #[arg(long, value_name = "FILE")]
     cpu_profile: Option<PathBuf>,
-
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Read the client-only action journal.
-    Journal {
-        #[command(subcommand)]
-        command: JournalCommand,
-    },
-}
-
-#[derive(Subcommand)]
-enum JournalCommand {
-    /// Print faithful JSONL records after the GUI has exited.
-    Dump {
-        #[arg(long)]
-        kind: Option<String>,
-    },
 }
 
 /// The window's Wayland app_id, which names its desktop entry.
@@ -114,9 +91,9 @@ thread_local! {
     static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Says which termination signal came; set and taken as [`START`] is.
     static QUIT: RefCell<Option<oneshot::Receiver<&'static str>>> = const { RefCell::new(None) };
-    /// How long the user was away, each time they come back to the device
+    /// When the user goes idle and comes back to the device
     /// ([`idle::watch`]); set and taken as [`START`] is.
-    static RETURNED: RefCell<Option<mpsc::UnboundedReceiver<std::time::Duration>>> =
+    static IDLE: RefCell<Option<mpsc::UnboundedReceiver<idle::Idle>>> =
         const { RefCell::new(None) };
     /// The window's fonts, for the text editors; set and taken as
     /// [`START`] is.
@@ -181,12 +158,6 @@ fn state_dir() -> Result<PathBuf> {
 fn run() -> Result<()> {
     let args = Args::parse();
     let state_dir = state_dir()?;
-    if let Some(Command::Journal {
-        command: JournalCommand::Dump { kind },
-    }) = &args.command
-    {
-        return rho_journal::dump(&state_dir, kind.as_deref(), std::io::stdout().lock());
-    }
     // The name before the database: a second rho-gui hands its link (or, with
     // none, asks to be brought forward) to the one that runs, and one that is
     // starting already gets what is asked of it meanwhile.
@@ -225,12 +196,19 @@ fn run() -> Result<()> {
         .context("start the thread to read the ledger on")?;
     let mail = rho_gui_chat::read(db.clone(), copied);
     MAIL.with(|slot| *slot.borrow_mut() = Some(mail));
-    if let Err(error) = rho_journal::init(db.clone()) {
-        tracing::warn!(%error, "the action journal is unavailable; this session records nothing");
+    // Temporary, until it has run once on each device: the action journal
+    // is gone, and its table with it.
+    if db.read().has_table("gui_action_journal_v3") {
+        let db = db.clone();
+        futures::executor::block_on(async move {
+            let mut write = db.write().await;
+            write.delete_table("gui_action_journal_v3");
+            write.commit();
+        });
     }
-    let (returned, returns) = mpsc::unbounded();
-    idle::watch(returned);
-    RETURNED.with(|slot| *slot.borrow_mut() = Some(returns));
+    let (told, idle) = mpsc::unbounded();
+    idle::watch(told);
+    IDLE.with(|slot| *slot.borrow_mut() = Some(idle));
     rho_agent_hosts::fido::init(db.clone());
     if let Err(error) = rho_agents_client::cache::init(db.clone()) {
         tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");
@@ -336,7 +314,6 @@ fn run() -> Result<()> {
     // would otherwise be polled into the runtime's shutdown.
     writes.flush();
     rho_agent_hosts::connection::close();
-    rho_journal::flush();
     rho_agents_client::cache::close();
     if let Err(error) = telemetry.finish() {
         eprintln!("rho-gui: {error:#}");
@@ -391,28 +368,23 @@ fn app() -> Element {
             spawn(links::open(frame, clicks));
         }
     });
-    // Back after a cold return, the desk is on screen: back to the
-    // device, or back to the window.
-    let away = use_hook(|| Rc::new(RefCell::new(idle::Away::default())));
-    use_hook({
-        let away = away.clone();
-        move || {
-            if let Some(mut returns) = RETURNED.with(|slot| slot.borrow_mut().take()) {
-                spawn(async move {
-                    while let Some(idle) = returns.next().await {
-                        if let Some(idle) = away.borrow().resumed(idle) {
-                            frame.returned(idle);
-                        }
+    // Whether the user is at the window: idle or back to the device, and
+    // with the keyboard or without.
+    use_hook(move || {
+        if let Some(mut told) = IDLE.with(|slot| slot.borrow_mut().take()) {
+            spawn(async move {
+                while let Some(idle) = told.next().await {
+                    match idle {
+                        idle::Idle::Idled(since) => frame.idled(since),
+                        idle::Idle::Resumed => frame.resumed(),
                     }
-                });
-            }
+                }
+            });
         }
     });
     dioxus_native::use_window_event(move |event, _| {
-        if let WindowEvent::Focused(focused) = event
-            && let Some(gone) = away.borrow_mut().focused(*focused, Instant::now())
-        {
-            frame.returned(gone);
+        if let WindowEvent::Focused(focused) = event {
+            frame.focused(*focused);
         }
     });
     use_hook(

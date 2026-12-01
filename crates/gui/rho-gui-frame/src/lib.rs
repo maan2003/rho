@@ -54,6 +54,7 @@ mod macros;
 mod pairing;
 mod place;
 mod places;
+mod presence;
 mod prompt;
 mod ranking;
 mod screen;

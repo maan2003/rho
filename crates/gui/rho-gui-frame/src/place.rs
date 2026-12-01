@@ -7,10 +7,12 @@
 //! The rows are the ones every rho-gui on this device kept, in their
 //! format: `Saved` and `SavedPlace` are known on disk by these type names.
 //! They are rewritten whole after every move, on a thread of their own, so
-//! a move never waits on a commit.
+//! a move never waits on a commit; the time of the last input is written
+//! at most every few seconds, not on every key.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use redb::{TableDefinition, TableHandle as _};
@@ -133,6 +135,130 @@ pub(crate) enum Write {
     Commands(Vec<String>),
 }
 
+/// The most input waits before it is written down: a cold return is ten
+/// minutes, so the time on disk may be this much behind the last key.
+/// Each commit is a sync to disk, which a key per commit made one of
+/// every keypress.
+const INPUT_EVERY: Duration = Duration::from_secs(10);
+
+/// What waits to be written, and what was written: places and commands
+/// are written at once, input at most every [`INPUT_EVERY`], or with
+/// them.
+struct Saver {
+    db: RhoDb,
+    /// When each place kept was last brought into view.
+    visited: HashMap<String, Option<u64>>,
+    in_view: Option<String>,
+    places: Option<Saved>,
+    input: Option<Timestamp>,
+    ran: Option<SavedCommands>,
+    /// When input was last written down.
+    input_saved: Option<Instant>,
+}
+
+impl Saver {
+    fn new(db: RhoDb) -> Self {
+        let visited = saved(&db)
+            .map(|saved| saved.places)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|place| (place.address, place.visited_ms))
+            .collect();
+        Self {
+            db,
+            visited,
+            in_view: None,
+            places: None,
+            input: None,
+            ran: None,
+            input_saved: None,
+        }
+    }
+
+    fn take(&mut self, write: Write) {
+        match write {
+            Write::Places(places) => self.places = Some(self.places(&places)),
+            Write::Input(at) => self.input = Some(at),
+            Write::Commands(names) => self.ran = Some(SavedCommands { names }),
+        }
+    }
+
+    /// The places as written down: the one in front gets the time it came
+    /// into view, the rest keep theirs.
+    fn places(&mut self, places: &[Address]) -> Saved {
+        let places: Vec<String> = places.iter().map(ToString::to_string).collect();
+        if let Some(front) = places.first()
+            && self.in_view.as_ref() != Some(front)
+        {
+            let now = u64::try_from(Timestamp::now().as_millisecond()).ok();
+            self.visited.insert(front.clone(), now);
+            self.in_view = Some(front.clone());
+        }
+        self.visited.retain(|address, _| places.contains(address));
+        Saved {
+            places: places
+                .into_iter()
+                .map(|address| SavedPlace {
+                    visited_ms: self.visited.get(&address).copied().flatten(),
+                    address,
+                })
+                .collect(),
+        }
+    }
+
+    /// When what waits is due to be written: at once for places and
+    /// commands, and for input once [`INPUT_EVERY`] has passed since it
+    /// was last written; nothing waiting, never.
+    fn due(&self, now: Instant) -> Option<Instant> {
+        if self.places.is_some() || self.ran.is_some() {
+            return Some(now);
+        }
+        self.input?;
+        Some(self.input_saved.map_or(now, |saved| saved + INPUT_EVERY))
+    }
+
+    /// Writes what is due at `now` in one commit, and what waits with it;
+    /// whether it committed.
+    fn save(&mut self, now: Instant) -> bool {
+        if self.due(now).is_none_or(|due| due > now) {
+            return false;
+        }
+        self.commit(now);
+        true
+    }
+
+    /// Writes everything that waits, due or not: as the window closes.
+    fn flush(&mut self, now: Instant) {
+        if self.due(now).is_some() {
+            self.commit(now);
+        }
+    }
+
+    fn commit(&mut self, now: Instant) {
+        let (places, input, ran) = (self.places.take(), self.input.take(), self.ran.take());
+        if input.is_some() {
+            self.input_saved = Some(now);
+        }
+        futures::executor::block_on(async {
+            let mut write = self.db.write().await;
+            if let Some(saved) = &places {
+                write
+                    .open_table(RECENT)
+                    .insert((), SenValue::borrowed(saved));
+            }
+            if let Some(input) = input {
+                write
+                    .open_table(LAST_INPUT)
+                    .insert((), input.as_millisecond());
+            }
+            if let Some(ran) = &ran {
+                write.open_table(RAN).insert((), SenValue::borrowed(ran));
+            }
+            write.commit();
+        });
+    }
+}
+
 /// Saves the latest of each kind without a key handler waiting for disk.
 pub(crate) struct Writer {
     sender: mpsc::Sender<Write>,
@@ -146,61 +272,29 @@ impl Writer {
         std::thread::Builder::new()
             .name("rho-gui-frame-place".to_owned())
             .spawn(move || {
-                let mut visited: HashMap<String, Option<u64>> = saved(&db)
-                    .map(|saved| saved.places)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|place| (place.address, place.visited_ms))
-                    .collect();
-                let mut in_view: Option<String> = None;
-                while let Ok(first) = receiver.recv() {
-                    let mut places = None;
-                    let mut input = None;
-                    let mut ran = None;
-                    for write in std::iter::once(first).chain(receiver.try_iter()) {
-                        match write {
-                            Write::Places(value) => places = Some(value),
-                            Write::Input(value) => input = Some(value),
-                            Write::Commands(names) => ran = Some(SavedCommands { names }),
+                let mut saver = Saver::new(db);
+                loop {
+                    let write = match saver.due(Instant::now()) {
+                        None => match receiver.recv() {
+                            Ok(write) => Some(write),
+                            Err(mpsc::RecvError) => break,
+                        },
+                        Some(due) => {
+                            match receiver
+                                .recv_timeout(due.saturating_duration_since(Instant::now()))
+                            {
+                                Ok(write) => Some(write),
+                                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
                         }
+                    };
+                    for write in write.into_iter().chain(receiver.try_iter()) {
+                        saver.take(write);
                     }
-                    let saved = places.map(|places| {
-                        let places: Vec<String> = places.iter().map(ToString::to_string).collect();
-                        if let Some(front) = places.first()
-                            && in_view.as_ref() != Some(front)
-                        {
-                            let now = u64::try_from(Timestamp::now().as_millisecond()).ok();
-                            visited.insert(front.clone(), now);
-                            in_view = Some(front.clone());
-                        }
-                        Saved {
-                            places: places
-                                .into_iter()
-                                .map(|address| SavedPlace {
-                                    visited_ms: visited.get(&address).copied().flatten(),
-                                    address,
-                                })
-                                .collect(),
-                        }
-                    });
-                    futures::executor::block_on(async {
-                        let mut write = db.write().await;
-                        if let Some(saved) = &saved {
-                            write
-                                .open_table(RECENT)
-                                .insert((), SenValue::borrowed(saved));
-                        }
-                        if let Some(input) = input {
-                            write
-                                .open_table(LAST_INPUT)
-                                .insert((), input.as_millisecond());
-                        }
-                        if let Some(ran) = &ran {
-                            write.open_table(RAN).insert((), SenValue::borrowed(ran));
-                        }
-                        write.commit();
-                    });
+                    saver.save(Instant::now());
                 }
+                saver.flush(Instant::now());
             })
             .expect("the place writer starts");
         Self { sender }
@@ -334,6 +428,52 @@ mod tests {
         assert_eq!(input, at);
         assert_eq!(commands, ["stop agent", "quit"]);
         assert!(saved(&db).is_none(), "typing did not move the order");
+    }
+
+    /// A key is a sync to disk no more than every [`INPUT_EVERY`]: a
+    /// minute of typing at ten keys a second commits seven times, not six
+    /// hundred, and the last key is the one on disk once it is due. A move
+    /// commits at once and takes the input waiting with it.
+    #[test]
+    fn typing_commits_at_most_every_few_seconds() {
+        let db = RhoDb::in_memory();
+        let mut saver = Saver::new(db.clone());
+        let start = Instant::now();
+        let typed_at: Timestamp = "2026-11-20T12:00:00Z".parse().unwrap();
+        let mut commits = 0;
+        let mut last = typed_at;
+        for key in 0..600u64 {
+            let now = start + Duration::from_millis(100 * key);
+            last = typed_at + SignedDuration::from_millis(100 * key as i64);
+            saver.take(Write::Input(last));
+            commits += usize::from(saver.save(now));
+        }
+        assert_eq!(commits, 6, "keys at 0s, 10s, … 50s are written");
+        assert_ne!(last_input(&db), Some(last), "the last key waits");
+        let due = saver.due(start + Duration::from_secs(60)).unwrap();
+        assert_eq!(due, start + Duration::from_secs(60));
+        assert!(!saver.save(due - Duration::from_millis(1)));
+        assert!(saver.save(due));
+        assert_eq!(last_input(&db), Some(last));
+        assert_eq!(saver.due(due), None, "nothing waits");
+
+        // A key and then a move: the move does not wait, and the key goes
+        // with it.
+        let later = due + Duration::from_secs(1);
+        let key = last + SignedDuration::from_secs(2);
+        saver.take(Write::Input(key));
+        assert!(!saver.save(later), "the key alone waits");
+        saver.take(Write::Places(vec![address("thread:a/1")]));
+        assert!(saver.save(later), "a move is written at once");
+        assert_eq!(last_input(&db), Some(key));
+        assert!(saved(&db).is_some());
+
+        // Closing writes what waits, due or not.
+        let closing = later + Duration::from_secs(1);
+        let key = key + SignedDuration::from_secs(1);
+        saver.take(Write::Input(key));
+        saver.flush(closing);
+        assert_eq!(last_input(&db), Some(key));
     }
 
     /// A device with nothing kept opens on `first`.

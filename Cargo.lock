@@ -9350,7 +9350,6 @@ dependencies = [
  "rho-gui-frame",
  "rho-gui-raw",
  "rho-iroh-auth",
- "rho-journal",
  "rho-ledger",
  "rho-profiling",
  "rodio",
@@ -9636,27 +9635,6 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "rho-journal"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytes",
- "chrono",
- "futures",
- "redb",
- "rho-agent-types",
- "rho-db",
- "rho-dealer",
- "senax-encoder",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]

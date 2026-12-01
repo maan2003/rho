@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::*;
@@ -21,6 +21,7 @@ use rho_ledger::stream::LedgerEvent;
 use crate::command::{Command, Spelling, Target, Via};
 use crate::keys::{self, Next, Route};
 use crate::macros::{self, Macros, Named};
+use crate::presence::Presence;
 use crate::prompt::{Answer, Line, Prompt, Shape, Takes};
 use crate::screen::{Behaviour, CardHere, Here};
 use crate::system::{Make, System};
@@ -32,6 +33,10 @@ pub const DESK: &str = "desk";
 /// How many recent places stay mounted, keeping their state; older ones
 /// are still listed by `Places` and open afresh.
 const KEPT: usize = 24;
+/// How many recent places the window remembers, in `Places`' visit order
+/// and across a restart; the oldest are forgotten, and every place a
+/// system lists is still found by name.
+const REMEMBERED: usize = 100;
 
 /// How long an echo stays before the status comes back.
 const ECHO: Duration = Duration::from_secs(4);
@@ -160,6 +165,8 @@ pub struct Frame {
     acting: CopyValue<Option<Address>>,
     /// The sideways gesture under way, which slides along a strip once.
     swipe: CopyValue<crate::strip::Swipe>,
+    /// Whether the user is at the window ([`Frame::attended`]).
+    presence: CopyValue<Presence>,
     shared: CopyValue<RefCell<Shared>>,
 }
 
@@ -231,6 +238,7 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             attention: Signal::new_in_scope(attention, window),
             acting: CopyValue::new_in_scope(None, window),
             swipe: CopyValue::new_in_scope(Default::default(), window),
+            presence: CopyValue::new_in_scope(Presence::default(), window),
             shared: CopyValue::new_in_scope(
                 RefCell::new(Shared {
                     systems: Vec::new(),
@@ -540,10 +548,43 @@ impl Frame {
         self.keep_place();
     }
 
+    /// The window got (`true`) or lost the keyboard. Back after a cold
+    /// return, the desk is on screen ([`Frame::returned`]).
+    pub fn focused(&self, focused: bool) {
+        let mut presence = self.presence;
+        let back = presence.write().focused(focused, SystemTime::now());
+        if let Some(away) = back {
+            self.returned(away);
+        }
+    }
+
+    /// The device has had no input since `since`.
+    pub fn idled(&self, since: SystemTime) {
+        let mut presence = self.presence;
+        presence.write().idled(since);
+    }
+
+    /// Input came back to the device. Back after a cold return while the
+    /// window has the keyboard, the desk is on screen.
+    pub fn resumed(&self) {
+        let mut presence = self.presence;
+        let back = presence.write().resumed(SystemTime::now());
+        if let Some(away) = back {
+            self.returned(away);
+        }
+    }
+
+    /// Whether the user is at the window: it has the keyboard and the
+    /// device is not idle. What comes to the screen in view while they are
+    /// not is news to them, and chimes (`window.Status line`).
+    pub fn attended(&self) -> bool {
+        self.presence.peek().attended()
+    }
+
     /// The user is back after `away` without input anywhere on the device:
     /// after a cold return the desk is on screen (`desk.a cold return
     /// opens the desk`), as after a cold start.
-    pub fn returned(&self, away: std::time::Duration) {
+    fn returned(&self, away: std::time::Duration) {
         let away = SignedDuration::try_from(away).unwrap_or(SignedDuration::MAX);
         if place::is_cold(away) && self.here().is_none_or(|here| here.kind() != DESK) {
             self.open(Address::new(DESK, ""));
@@ -648,8 +689,13 @@ impl Frame {
         }
     }
 
-    /// Writes the places down, for the next start.
+    /// Forgets the places past [`REMEMBERED`], and writes the rest down
+    /// for the next start.
     fn keep_place(&self) {
+        if self.recent.peek().len() > REMEMBERED {
+            let mut recent = self.recent;
+            recent.write().truncate(REMEMBERED);
+        }
         let places = self
             .recent
             .peek()
