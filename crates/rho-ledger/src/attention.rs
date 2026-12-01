@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, mpsc};
 
 use futures::channel::mpsc::UnboundedReceiver;
+use jiff::SignedDuration;
 use rho_dealer::facts::{Device, Dwell, Entry, EntryId, Fact, Seen};
 use rho_dealer::{Address, Marks, Until};
 
@@ -79,9 +80,10 @@ pub struct Attention {
     /// This device, as its entries name it.
     device: Device,
     pub marks: Marks,
-    /// What the user said this session that `undo` takes back, the last
-    /// last. Whoever says a verdict pushes it here, so one `undo` takes
-    /// back the last of them, whichever screen said it.
+    /// What the user said on this device that `undo` takes back, the last
+    /// last: read from the ledger as it opens ([`said_before`]), so `undo`
+    /// works after a restart too. Whoever says a verdict pushes it here,
+    /// so one `undo` takes back the last of them, whichever screen said it.
     pub said: Vec<Said>,
 }
 
@@ -112,14 +114,16 @@ impl Attention {
         let ledger = futures::executor::block_on(Ledger::open(db));
         let device = Device(ledger.device().0);
         let mut marks = Marks::default();
-        marks.apply(read_entries(&ledger.items(Channel::Facts)));
+        let entries = read_entries(&ledger.items(Channel::Facts));
+        marks.apply(entries.iter().cloned());
+        let said = said_before(device, &entries, &marks);
         let (streams, events) = LedgerStreams::new(ledger);
         let attention = Self {
             writes: Writes::start(streams.clone()),
             streams,
             device,
             marks,
-            said: Vec::new(),
+            said,
         };
         (attention, events)
     }
@@ -322,6 +326,49 @@ impl Writes {
     }
 }
 
+/// The verdicts `device` said before this run, and the `🔒` entries it
+/// deleted, that nothing took back since, the last last, each in the words
+/// its echo names it by: what `undo` takes back after a restart. A deleted
+/// entry is said of its thread, which `undo` opens.
+fn said_before(device: Device, entries: &[Entry], marks: &Marks) -> Vec<Said> {
+    let taken: BTreeSet<EntryId> = entries
+        .iter()
+        .filter_map(|entry| match entry.fact {
+            Fact::Retract { of } => Some(of),
+            _ => None,
+        })
+        .collect();
+    let mut own: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.device == device && !taken.contains(&entry.id()))
+        .collect();
+    own.sort_by_key(|entry| entry.at.timestamp());
+    own.into_iter()
+        .filter_map(|entry| {
+            let (verb, node) = match &entry.fact {
+                Fact::Settled { node, .. } => ("done", node),
+                Fact::Skip { node, .. } => ("skip", node),
+                Fact::Mute { node } => ("mute", node),
+                Fact::Unmute { node } => ("unmuted", node),
+                Fact::Snooze {
+                    node,
+                    until: Until::In(SignedDuration::ZERO),
+                } => ("unsnoozed", node),
+                Fact::Snooze { node, .. } => ("snooze", node),
+                Fact::Remind { node, .. } => ("remind", node),
+                Fact::Deleted { note } => {
+                    let entry_at = Address::note(*note);
+                    let thread = marks.get(&entry_at).about.clone().unwrap_or(entry_at);
+                    let taken = vec![Takeback(entry.id())];
+                    return Some(Said::facts("delete entry", thread, taken));
+                }
+                _ => return None,
+            };
+            Some(Said::facts(verb, node.clone(), vec![Takeback(entry.id())]))
+        })
+        .collect()
+}
+
 fn read_entries(items: &[Item]) -> Vec<Entry> {
     items
         .iter()
@@ -358,6 +405,77 @@ mod tests {
                 if matches!(skip.fact, Fact::Skip { dwell: Dwell::Read, .. })
                     && retract.fact == Fact::Retract { of: skip.id() }
         ));
+    }
+
+    /// After a restart, `undo` takes back what this device said last
+    /// before it: its verdicts, the last last, without what an `undo`
+    /// took back already.
+    #[test]
+    fn undo_reaches_back_past_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("ledger.redb"));
+        let (a, b, c) = (
+            Address::new("thread", "a"),
+            Address::new("thread", "b"),
+            Address::new("thread", "c"),
+        );
+        let ten = Until::In(SignedDuration::from_mins(10));
+        let thread = Address::note(uuid::Uuid::new_v4());
+        {
+            let (mut attention, _events) = Attention::open(db.clone());
+            let said = |attention: &mut Attention, node: &Address, verdict: Verdict| {
+                let fact = Attention::fact(node, &verdict, Seen::Topic(3));
+                attention.say(vec![Write::Fact(fact)]).0
+            };
+            said(&mut attention, &a, Verdict::Done);
+            said(&mut attention, &b, Verdict::Snooze(ten.clone()));
+            let skip = said(&mut attention, &c, Verdict::Skip(Dwell::Glanced));
+            // `undo` took the skip back.
+            attention.say(skip.into_iter().map(Takeback::write).collect());
+            // An entry of a `🔒` thread, written and then deleted.
+            let entry = uuid::Uuid::new_v4();
+            attention.say(vec![
+                Write::Fact(Fact::About {
+                    node: Address::note(entry),
+                    about: Some(thread.clone()),
+                }),
+                Write::Note {
+                    note: entry,
+                    body: Some("call the dentist".to_owned()),
+                    deleted: None,
+                },
+            ]);
+            attention.say(vec![Write::Note {
+                note: entry,
+                body: None,
+                deleted: Some(true),
+            }]);
+            attention.writes().flush();
+        }
+        // The window opens the ledger again, as after a restart.
+        let (mut attention, _events) = Attention::open(db);
+        let said: Vec<_> = attention
+            .said
+            .iter()
+            .map(|said| (said.verb.as_str(), said.address.clone()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("done", a.clone()),
+                ("snooze", b.clone()),
+                ("delete entry", thread.clone())
+            ]
+        );
+
+        attention.said.pop();
+        let last = attention.said.pop().unwrap();
+        attention.say(last.taken.into_iter().map(Takeback::write).collect());
+        assert!(
+            attention.marks.get(&b).facts().snooze().is_none(),
+            "unsnoozed"
+        );
+        assert!(attention.marks.get(&a).facts().seen_topic().is_some());
     }
 
     /// A verdict is in the marks when `say` returns, even while the disk
