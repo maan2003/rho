@@ -85,7 +85,7 @@ sees: a name such as `sol-medium`, `opus-high`, or `fable-high`.
 decided: 2026-11-30 · replace heavy `Transcript` UI with a minimal raw monospace `:log` view (1-line-per-event live tail + lightweight filter & `/` search, `enter` expands a raw payload line; opened via `:log` only — never `enter` on a message, no steering chrome, no `rewind agent to here`, not listed in `Places`)
 purpose: give the user a fast, low-UI raw event log of a thread's workset for occasional live peeking or inspecting subagent prompts and tool calls.
 principle: an agent has been working for a few minutes, or the user is curious what prompt a subagent received; they run `:log`, filter by `prompt` or the subagent name, scan the plain 1-line entries, and hit `enter` on one line to see its full raw payload.
-sees: a plain monospace stream (`Read` surface, zero heavy boxes or chrome), one line per event (`time · agent · kind · summary`), live-tailing at the bottom when already at the end, plus a lightweight filter line (by subagent/agent, `prompt`, `tool`, `error`, or free text).
+sees: a plain monospace stream (`Read` surface, zero heavy boxes or chrome), one line per event (`time · agent · kind · summary`), opening at the bottom with the newest line focused and in view, live-tailing there while at the end, plus a lightweight filter line (by subagent/agent, `prompt`, `tool`, `error`, or free text).
 does:
 - open log (`open log` / `:log` from `window.Commands` on a thread): open the workset's raw log stream
 - filter: narrow visible lines by agent/subagent, kind (`prompt`, `tool`, `error`), or text; `/` searches visible lines
@@ -98,7 +98,7 @@ decided: 2026-11-30 · raw monospace 1-line-per-event live tail + Prompt filter,
 answers: what raw events, tool calls, or subagent prompts ran in this thread's workset?
 shows:
 - top-left title row: `<workset label> · log` and runtime/activity marker (plus `↑ new` when a newer message arrived in the thread)
-- an active filter indicator (if filtered) and the raw monospace event stream (1 line per event, live-tailing at bottom, `enter` expands one raw line's payload)
+- an active filter indicator (if filtered) and the raw monospace event stream (1 line per event, opening on the newest line at the bottom and live-tailing there, `enter` expands one raw line's payload)
 states:
 - empty: `no events yet`
 - loading: `loading log…`
@@ -116,10 +116,10 @@ keys:
 starts: `Inspect the raw log`
 
 ## concept Terminal
-decided: 2026-11-30 · host/workset terminals attach at the thread level on the thread's horizontal strip (`alt-h`/`alt-l` and non-chaining sideways swipe, landing safely in `NOR`); no laptop-owned terminals; `space` verdicts stay active in `NOR`
+decided: 2026-12-01 · host/workset terminals attach at the thread level on the thread's horizontal strip (`alt-h`/`alt-l` and non-chaining sideways swipe, landing safely in `NOR`); no laptop-owned terminals; `space` verdicts stay active in `NOR`; a terminal whose program exits drops to `NOR` by itself, so the next key is rho's
 purpose: let the user type in a full host terminal beside a thread's workset.
 principle: an agent attaches a terminal to the thread (or the user runs `open terminal`); the user presses `alt-l` (or swipes right outside a column strip) to slide onto the terminal in `NOR` (safe from stray keys), presses `i` or clicks for live `Guest` `INS`, presses `escape` to return to `NOR` (or `alt-h` from any mode to peek back at the thread), and presses `physical-escape` to forward literal `escape` to the program inside.
-sees: the terminal filling the window on the thread's horizontal strip, at the size of the window; at the top, `<workset label> · term <n>`, the program's title, and `↑ new` if a newer message arrived in the thread; `INS` while typing and `NOR` while escaped; `connecting to <thread subject>…` while it connects; `terminal exited (0)` or `terminal disconnected` along the bottom when it ends; `· · · 120 lines lost · · ·` where old lines were trimmed.
+sees: the terminal filling the window on the thread's horizontal strip, at the size of the window; at the top, `<workset label> · term <n>`, the program's title, and `↑ new` if a newer message arrived in the thread; `INS` while typing and `NOR` while escaped; `connecting to <thread subject>…` while it connects; `terminal exited (0)` or `terminal disconnected` along the bottom when it ends (once the program exits, the pane drops to `NOR` by itself, so `q`, `alt-h`, `space f`, and every other key act on the next press); `· · · 120 lines lost · · ·` where old lines were trimmed.
 does:
 - attach / open: agents can attach a running terminal to their `chat.Thread`'s horizontal strip, or the user can open/add one with `open terminal` / `new terminal` in `window.Commands` (never cluttering global `window.Places`)
 - live input (`Guest` `INS`): keys go to the terminal, except `escape` (enters rho `NOR`), `physical-escape` (forwards literal `escape`), `alt-h` / `alt-l` (slides between thread panes), `ctrl-shift-v` (paste), `ctrl-shift-;` (`window.Commands`), `ctrl-alt-m` (new unsent thread), and `space-j` / `space-shift-j` (deal)
