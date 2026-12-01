@@ -16,6 +16,9 @@
   --seam: #20211e;
   --soft-divider: #171815;
   --command-strip: #000000;
+  --prompt-panel: #0b0c0a;
+  --prompt-edge: #20211e;
+  --prompt-edge-top: #2a2b27;
   /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
   --terminal-foreground: #c2bdad;
   --terminal-background: #000000;

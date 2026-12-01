@@ -10,6 +10,9 @@ use crate::layout::{TextLayout, caret_point, line_range, range_rects};
 use crate::{CaretShape, CodeEditor, StyledSpan, TextContext};
 
 const CARET_WIDTH: f64 = 2.0;
+/// The air between a bar caret and the letter before it, so that the bar
+/// never touches the letter's last stroke (`kill|`).
+const BAR_GAP: f64 = 2.0;
 
 /// How an embedder adjusts glyph outlines before filling them, to imitate a
 /// platform's text rendering, so that the editor's text weighs as the text
@@ -175,9 +178,12 @@ impl CodeEditor {
                         col = preedit_col + p.cursor.map_or(p.text.len(), |c| c.1);
                         composing = true;
                     }
-                    let origin = caret_point(layout, col);
+                    let mut origin = caret_point(layout, col);
                     let width = match self.caret_shape {
-                        CaretShape::Bar => CARET_WIDTH,
+                        CaretShape::Bar => {
+                            origin.x += BAR_GAP;
+                            CARET_WIDTH
+                        }
                         CaretShape::Block if composing => self.metrics.em_width,
                         CaretShape::Block => {
                             let next = self.buffer.next_grapheme_offset(at, 1, range.end);

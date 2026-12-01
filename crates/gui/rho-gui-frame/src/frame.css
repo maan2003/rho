@@ -33,12 +33,13 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-status .frame-lost { color: var(--lost); }
 .frame-status .frame-echo {
   color: var(--answer); margin-right: auto;
-  /* One line, cut short, as rho-gui's: a long echo never wraps over the screen. */
-  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* One line, cut short, as rho-gui's: a long echo never wraps over the
+     screen, nor runs left out of the bar over the notch mask. */
+  min-width: 0; flex-shrink: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .frame-status .frame-mode.frame-ins { color: var(--keys-in-motion); font-weight: 700; }
 .frame-status .frame-mode.frame-mock { color: var(--attention); font-weight: 700; }
-.frame-dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); }
+.frame-dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.35); }
 /* The prompt as rho-gui draws it: a strip near the top, the line with
    its count, then the answers a row each. It is 104 characters of the
    window's font wide, and 24 px in from the window's edges when the
@@ -50,7 +51,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
      columns take their share of. */
   --room: calc(min(104ch, 100vw - 48px) - 18px);
   transform: translateX(-50%);
-  padding-bottom: 2px; background: var(--command-strip); border: 1px solid var(--seam);
+  /* Lifted over whatever the screen paints at its height, a stuck
+     draft's canopy in `command strip` too: its own surface and edge, a
+     step lighter on top (`design.prompt panel`). */
+  padding-bottom: 2px; background: var(--prompt-panel);
+  border: 1px solid var(--prompt-edge); border-top-color: var(--prompt-edge-top);
 }
 /* The line over a soft divider, then the rows with 2 px of air above
    and below them, as rho-gui's panel. */
@@ -67,10 +72,21 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-prompt .frame-missing { height: var(--row); line-height: var(--row); padding: 0 8px; color: var(--quiet); }
 .frame-prompt .frame-answer { display: flex; height: var(--row); line-height: var(--row); padding: 0 8px; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; }
 .frame-prompt .frame-answer.frame-chosen { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
-.frame-prompt .frame-answer .frame-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title); }
-.frame-prompt .frame-answer .frame-given { color: var(--terminal-green); margin-left: 1ch; max-width: 320px; overflow: hidden; flex: none; }
-.frame-prompt .frame-answer .frame-word { color: var(--quiet); margin-left: 1ch; }
-.frame-prompt .frame-answer .frame-keys { color: var(--quiet); margin-left: auto; }
+/* A row short of room gives up its word first, then the words typed
+   after a command, and its text, a command's name, only when the text
+   alone is wider than the row: never `sno…`. */
+.frame-prompt .frame-answer .frame-text { flex: none; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--title); }
+.frame-prompt .frame-answer .frame-given { color: var(--terminal-green); margin-left: 1ch; max-width: 320px; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.frame-prompt .frame-answer .frame-word { color: var(--quiet); margin-left: 1ch; min-width: 0; flex: 0 1000 auto; overflow: hidden; text-overflow: ellipsis; }
+.frame-prompt .frame-answer .frame-keys { color: var(--quiet); margin-left: auto; padding-left: 1ch; flex: none; }
+/* On the row `enter` takes, the quiet words read at 4.5:1 or more. */
+.frame-prompt .frame-answer.frame-chosen .frame-word,
+.frame-prompt .frame-answer.frame-chosen .frame-keys,
+.frame-prompt .frame-places .frame-chosen.frame-detail:not(.frame-waits),
+.frame-prompt .frame-places .frame-chosen.frame-word,
+.frame-prompt .frame-places .frame-chosen.frame-keys,
+.frame-prompt .frame-places .frame-chosen .frame-found-line { color: var(--reading-text); }
+.frame-prompt .frame-answer.frame-chosen .frame-given { color: var(--terminal-bright-green); }
 .frame-prompt .frame-mark { color: var(--marked); }
 /* `Places`: a grid whose rows each lie on a background cell across it.
    The name takes what the detail (at most 40% of the room) and the word

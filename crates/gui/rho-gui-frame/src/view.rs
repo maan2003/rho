@@ -334,15 +334,14 @@ fn PlaceRow(
 ) -> Element {
     let at = |column: usize| format!("grid-row: {row}; grid-column: {column};");
     let back = format!("grid-row: {row}; grid-column: 1 / -1;");
-    let class = if chosen {
-        "frame-back frame-chosen"
-    } else {
-        "frame-back"
-    };
+    // The chosen row's cells say so too, for its quiet words to read
+    // brighter on its fill.
+    let chosen = if chosen { " frame-chosen" } else { "" };
+    let class = format!("frame-back{chosen}");
     match &answer.shape {
         Shape::Found { line, line_marks } => rsx! {
             div { class, style: back }
-            div { class: "frame-found", style: "grid-row: {row}; grid-column: 1 / -1;",
+            div { class: "frame-found{chosen}", style: "grid-row: {row}; grid-column: 1 / -1;",
                 div { class: "frame-text", {marked(&answer.text, &answer.marks)} }
                 div { class: "frame-found-line", {marked(line, line_marks)} }
             }
@@ -356,19 +355,19 @@ fn PlaceRow(
             div { class, style: back }
             div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
             if let Some(column) = detail_column {
-                div { class: if *waits { "frame-detail frame-waits" } else { "frame-detail" }, style: at(column),
+                div { class: if *waits { "frame-detail frame-waits{chosen}" } else { "frame-detail{chosen}" }, style: at(column),
                     {marked(detail, detail_marks)}
                 }
             }
             if let Some(column) = word_column {
-                div { class: "frame-word", style: at(column), {marked(&answer.word, word_marks)} }
+                div { class: "frame-word{chosen}", style: at(column), {marked(&answer.word, word_marks)} }
             }
-            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+            div { class: "frame-keys{chosen}", style: at(keys_column), "{answer.keys}" }
         },
         Shape::Row | Shape::Given(_) | Shape::Led(_) => rsx! {
             div { class, style: back }
             div { class: "frame-text", style: at(1), {marked(&answer.text, &answer.marks)} }
-            div { class: "frame-keys", style: at(keys_column), "{answer.keys}" }
+            div { class: "frame-keys{chosen}", style: at(keys_column), "{answer.keys}" }
         },
     }
 }
@@ -1543,6 +1542,122 @@ mod tests {
         });
         let (names, _, _) = drawn(&mut doc);
         assert_eq!(names[0], beta, "Beta's name is the node it was");
+    }
+
+    /// A long echo is cut short right of the notch mask, in the status
+    /// bar's room, never painted over the mask.
+    #[test]
+    fn a_long_echo_stays_right_of_the_notch() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1300, 850, 1.0, ColorScheme::Dark)),
+                font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                    "../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf"
+                ))),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        doc.vdom.in_scope(ScopeId::APP, || {
+            frame.echo("started: Port the ManualClock fix to tide-sim and every other place a test reads the clock")
+        });
+        doc.poll(None);
+        let mut inner = doc.inner_mut();
+        inner.resolve(0.0);
+        let one = |selector: &str| {
+            let id = inner.query_selector(selector).unwrap().expect(selector);
+            let layout = inner.get_node(id).unwrap().final_layout();
+            (layout.location.x, layout.size.width)
+        };
+        let (status_x, status_width) = one(".frame-status");
+        let (notch_x, notch_width) = one(".frame-notch");
+        assert_eq!(
+            status_x,
+            notch_x + notch_width,
+            "the bar starts at the mask"
+        );
+        let (echo_x, echo_width) = one(".frame-echo");
+        assert!(echo_x >= 0.0, "the echo starts inside the bar: {echo_x}");
+        assert!(
+            echo_x + echo_width <= status_width,
+            "{echo_x} + {echo_width}"
+        );
+    }
+
+    /// A row short of room, as on a phone, gives up its word and the
+    /// words typed after the command before any of the command's name:
+    /// never `sno…`.
+    #[test]
+    fn a_narrow_row_keeps_the_command_name_whole() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(390, 844, 1.0, ColorScheme::Dark)),
+                // Words with widths: the window's own font.
+                font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                    "../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf"
+                ))),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let row = |key: &str, given: &str, word: &str| crate::Answer {
+            text: "snooze thread".to_owned(),
+            key: key.to_owned(),
+            word: word.to_owned(),
+            shape: match given {
+                "" => crate::Shape::Row,
+                given => crate::Shape::Given(given.to_owned()),
+            },
+            keys: "space s".to_owned(),
+            ..Default::default()
+        };
+        let rows = vec![
+            row(
+                "long",
+                "tomorrow · 09:00",
+                "→ tomorrow 09:00 · Fix the flaky retry clock test in tide",
+            ),
+            row("bare", "", ""),
+        ];
+        doc.vdom.in_runtime(|| {
+            frame.ask(crate::Prompt::new(":", move |_| rows.clone(), |_, _, _| {}).chooses_row())
+        });
+        doc.poll(None);
+        let mut inner = doc.inner_mut();
+        inner.resolve(0.0);
+        let widths = |selector: &str| -> Vec<f32> {
+            inner
+                .query_selector_all(selector)
+                .unwrap()
+                .into_iter()
+                .map(|id| inner.get_node(id).unwrap().final_layout().size.width)
+                .collect()
+        };
+        let names = widths(".frame-answer .frame-text");
+        assert!(
+            names[1] > 0.0,
+            "{names:?} {:?} {:?}",
+            widths(".frame-prompt"),
+            widths(".frame-answer")
+        );
+        assert_eq!(
+            names[0], names[1],
+            "the name is as wide as with room to spare"
+        );
+        let rows = widths(".frame-answer");
+        let words = widths(".frame-answer .frame-word");
+        assert!(
+            words[0] < rows[0],
+            "the word gives way: {words:?} in {rows:?}"
+        );
     }
 
     /// A key builds again the words of only the cells whose words or marks
