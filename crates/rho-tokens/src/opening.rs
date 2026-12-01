@@ -214,17 +214,19 @@ fn choose<H: Copy + Eq>(
 }
 
 /// What `ctrl-alt-m` writes into the new thread from a remote one whose
-/// labels are `labels`, as its host binds them: the labels that bind a
-/// repository or a directory, `:rho :tide `, so a new thread works where
-/// this one did. Never a swarm's, which would pull the swarm in, nor a
-/// plain tag, which says what this thread is about and not where work
-/// runs (`flow Start a thread`: "repo labels only"). From a local thread
-/// the window carries nothing and does not call this.
-pub fn carried_labels(labels: &[(LabelName, LabelBinding)]) -> String {
+/// labels are `labels`, each as the window shows it (`tide`, or
+/// `tide@lab` while another host has a `tide` too) with what its host
+/// binds: the labels that bind a repository or a directory, `:rho
+/// :tide@lab `, so a new thread works where this one did. Never a swarm's,
+/// which would pull the swarm in, nor a plain tag, which says what this
+/// thread is about and not where work runs (`flow Start a thread`: "repo
+/// labels only"). From a local thread the window carries nothing and does
+/// not call this.
+pub fn carried_labels(labels: &[(String, LabelBinding)]) -> String {
     labels
         .iter()
         .filter(|(_, binding)| matches!(binding, LabelBinding::Repo(_) | LabelBinding::Dir(_)))
-        .map(|(name, _)| format!(":{name} "))
+        .map(|(shown, _)| format!(":{shown} "))
         .collect()
 }
 
@@ -333,18 +335,32 @@ pub(crate) fn read<H: Copy + Eq>(
 }
 
 /// What a known token decides of a fresh agent's work.
-enum Decides {
+enum Decides<H> {
     /// A swarm's label: the swarm works where it works, on its runtime.
     Swarm,
-    /// A workspace, by what names it: a label's name, or a directive.
-    Workspace(String),
+    /// A workspace, by what names it.
+    Workspace(Workspace<H>),
     /// The runtime.
     Model,
 }
 
+/// What names a workspace: two tokens that name the same one are one
+/// workspace, written twice.
+#[derive(PartialEq, Eq)]
+enum Workspace<H> {
+    /// A label, on the one host that has it or that it names (`:tide@lab`),
+    /// or, while several have it and it names none, on no host in
+    /// particular: a bare `:tide` that `lab` and `box` both have is not
+    /// `:tide@box`.
+    Label(LabelName, Option<H>),
+    /// `:repo` or `:dir` with its value, as written.
+    Directive(String),
+}
+
 /// Where the words start work, the known tokens that cannot act together
 /// turn [`Class::Conflict`], and the first such pair is the conflict: a
-/// workspace after another (`:rho :tide`, `:repo` and `:dir`), or, beside
+/// workspace after another (`:rho :tide`, `:repo` and `:dir`, or a bare
+/// `:tide` several hosts have beside `:tide@box`), or, beside
 /// a swarm's label, any workspace or `:model`, as the swarm brings its own.
 /// A plain tag never conflicts.
 fn conflicts<H: Copy + Eq>(
@@ -356,7 +372,7 @@ fn conflicts<H: Copy + Eq>(
     let chosen = resolve_host(opening, catalog)
         .ok()
         .map(|resolved| resolved.host);
-    let decides = |token: &Token| -> Option<Decides> {
+    let decides = |token: &Token| -> Option<Decides<H>> {
         match &token.kind {
             TokenKind::Label { name, host } => {
                 let label = LabelRef {
@@ -370,7 +386,11 @@ fn conflicts<H: Copy + Eq>(
                 match catalog.host(on)?.binding(&label.name)? {
                     LabelBinding::Swarm(_) => Some(Decides::Swarm),
                     LabelBinding::Repo(_) | LabelBinding::Dir(_) => {
-                        Some(Decides::Workspace(format!(":{}", label.name)))
+                        let pinned = match places[..] {
+                            [host] => Some(host),
+                            _ => None,
+                        };
+                        Some(Decides::Workspace(Workspace::Label(label.name, pinned)))
                     }
                     LabelBinding::Tag => None,
                 }
@@ -378,7 +398,7 @@ fn conflicts<H: Copy + Eq>(
             TokenKind::Directive {
                 which: Directive::Repo | Directive::Dir,
                 ..
-            } => Some(Decides::Workspace(token.words())),
+            } => Some(Decides::Workspace(Workspace::Directive(token.words()))),
             TokenKind::Directive {
                 which: Directive::Model,
                 ..
@@ -389,7 +409,7 @@ fn conflicts<H: Copy + Eq>(
             } => None,
         }
     };
-    let known: Vec<(usize, Decides)> = tokens
+    let known: Vec<(usize, Decides<H>)> = tokens
         .iter()
         .enumerate()
         .filter(|(at, _)| classes[*at] == Some(Class::Known))
@@ -413,7 +433,7 @@ fn conflicts<H: Copy + Eq>(
         }
         return conflict;
     }
-    let mut first: Option<(usize, &String)> = None;
+    let mut first: Option<(usize, &Workspace<H>)> = None;
     for (at, decides) in &known {
         let Decides::Workspace(workspace) = decides else {
             continue;
@@ -689,14 +709,18 @@ mod tests {
     fn a_new_thread_carries_only_where_work_ran() {
         let labels = [
             (
-                name("roboman"),
+                "roboman".to_owned(),
                 LabelBinding::Swarm(AgentId::from_counter(7, &AgentIdDomain(3)).unwrap()),
             ),
-            (name("rho"), LabelBinding::Repo("git@x:org/rho.git".into())),
-            (name("flaky"), LabelBinding::Tag),
-            (name("scratch"), LabelBinding::Dir("/tmp/s".into())),
+            (
+                "rho@lab".to_owned(),
+                LabelBinding::Repo("git@x:org/rho.git".into()),
+            ),
+            ("flaky".to_owned(), LabelBinding::Tag),
+            ("scratch".to_owned(), LabelBinding::Dir("/tmp/s".into())),
         ];
-        assert_eq!(carried_labels(&labels), ":rho :scratch ");
+        // A label another host has too is carried as shown, with its host.
+        assert_eq!(carried_labels(&labels), ":rho@lab :scratch ");
         assert_eq!(carried_labels(&labels[..1]), "");
     }
 }

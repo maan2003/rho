@@ -119,8 +119,11 @@ pub fn subject(text: &str) -> &str {
     if at == 0 {
         return text;
     }
-    // What may follow a token in its word: `:rho, fix it`.
-    text[at..].trim_start_matches(|c: char| c.is_whitespace() || ",.;:".contains(c))
+    // What may follow a token in its word: `:rho, fix it`; a colon that
+    // starts the next word is that word's, `:rho :p`.
+    text[at..]
+        .trim_start_matches(|c: char| ",.;:".contains(c))
+        .trim_start()
 }
 
 #[cfg(test)]
@@ -137,6 +140,9 @@ mod tests {
             "audit"
         );
         assert_eq!(subject(":rho, look at :tide too"), "look at :tide too");
+        // A face after the tokens is a word, its colon its own.
+        assert_eq!(subject(":tide :rho :p"), ":p");
+        assert_eq!(subject(":rho  :) ok"), ":) ok");
         assert_eq!(subject(":rho\n\nfix it\nmore"), "fix it\nmore");
         // No token leads: the words are as written.
         assert_eq!(subject("fix :rho now"), "fix :rho now");

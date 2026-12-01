@@ -121,7 +121,7 @@ pub struct Completion {
     /// Best first: one already written in full, then labels before
     /// directives, then the shorter; a runtime or host in its host's
     /// order. A label several hosts have is offered once for each,
-    /// `rho@box`, `rho@lab`.
+    /// `rho@box`, `rho@lab`, and bare only when written bare in full.
     pub candidates: Vec<String>,
 }
 
@@ -188,8 +188,6 @@ fn name_completion<H: Copy + Eq>(
         return None;
     }
     let mut candidates: Vec<(bool, String)> = Vec::new();
-    // A label several hosts have is offered as written too, which goes
-    // where the rest of the words go, as it does sent mid-sentence.
     let mut offer = |shown: String| {
         if shown.starts_with(written) && !candidates.iter().any(|(_, had)| *had == shown) {
             candidates.push((false, shown));
@@ -197,13 +195,22 @@ fn name_completion<H: Copy + Eq>(
     };
     for host in &catalog.hosts {
         for (label, _) in &host.labels {
-            offer(label.to_string());
-            let others = catalog
+            let shared = catalog
                 .hosts
                 .iter()
                 .filter(|other| other.binding(label).is_some())
-                .count();
-            if others > 1 {
+                .count()
+                > 1;
+            // A label several hosts have completes with the host it is
+            // on, as the window shows it (`concept Label`: `:rho@lab` on
+            // collision); bare, it names none of them. Written bare in
+            // full it stays as written, so `enter` sends it.
+            match shared {
+                true if label.as_str() == written => offer(label.to_string()),
+                true => {}
+                false => offer(label.to_string()),
+            }
+            if shared {
                 offer(format!("{label}@{}", host.alias));
             }
         }
@@ -453,12 +460,14 @@ pub(crate) mod tests {
     #[test]
     fn a_name_completes_labels_first_then_directives() {
         let catalog = catalog();
-        // `rho` is on two hosts: as written, which goes where the rest of
-        // the words go, and once for each.
+        // `rho` is on two hosts: once for each, never bare, so `tab`
+        // writes which one.
         assert_eq!(
             offered("fix :rh", &catalog).unwrap(),
-            ["rho", "rho@box", "rho@lab"]
+            ["rho@box", "rho@lab"]
         );
+        let rh = completion(":rh", 3, &[], &catalog).unwrap();
+        assert_eq!(rh.ghost(":rh"), Some("o@box"));
         assert_eq!(offered("fix :ro", &catalog).unwrap(), ["roboman"]);
         assert_eq!(offered(":re", &catalog).unwrap(), ["repo"]);
         assert_eq!(
@@ -542,9 +551,31 @@ pub(crate) mod tests {
                 class(":dir /a", Known)
             ]
         );
+        // `:tide` is on moon alone: bare or with its host, one workspace.
         assert_eq!(
-            classes(":rho :rho@lab", &catalog),
-            [class(":rho", Known), class(":rho@lab", Known)]
+            classes(":tide :tide@moon", &catalog),
+            [class(":tide", Known), class(":tide@moon", Known)]
+        );
+        // `:rho` is on lab and box: bare it names neither, so beside a
+        // host's it is a second workspace, as are lab's and box's.
+        assert_eq!(
+            classes(":rho :rho@box", &catalog),
+            [class(":rho", Known), class(":rho@box", Conflict)]
+        );
+        assert_eq!(
+            classes(":rho@lab :rho@box", &catalog),
+            [class(":rho@lab", Known), class(":rho@box", Conflict)]
+        );
+        assert_eq!(
+            crate::opening(":rho@lab :rho@box", &[], &catalog).conflict,
+            Some(crate::Conflict::Workspaces {
+                first: ":rho@lab".into(),
+                second: ":rho@box".into()
+            })
+        );
+        assert_eq!(
+            classes(":rho@lab fix :rho@lab", &catalog),
+            [class(":rho@lab", Known), class(":rho@lab", Known)]
         );
         // A reply that starts no work tags with both.
         let mut reply = catalog.clone();

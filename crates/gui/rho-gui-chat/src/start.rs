@@ -268,8 +268,9 @@ pub(crate) fn plan(
 }
 
 /// `new thread` (`ctrl-alt-m`): an unsent thread opens, carrying the
-/// repository and directory labels of the thread in view so it starts
-/// where that one works; from a `🔒` thread it carries nothing, and
+/// repository and directory labels of the thread in view, as the window
+/// shows them (`:tide@lab` while another host has a `:tide`), so it
+/// starts where that one works; from a `🔒` thread it carries nothing, and
 /// nothing of that thread goes with it.
 pub(crate) fn new_thread(frame: Frame, mut mailbox: Signal<Mailbox>) {
     let here = frame.here().and_then(|here| ThreadKey::from_address(&here));
@@ -289,7 +290,10 @@ pub(crate) fn opened_from(mailbox: &Mailbox, here: Option<ThreadKey>) -> Unsent 
                 let labels: Vec<_> = chat
                     .labels_of(chat.thread_of(thread.message))
                     .iter()
-                    .filter_map(|name| Some((name.clone(), chat.binding(name)?.clone())))
+                    .filter_map(|name| {
+                        let binding = chat.binding(name)?.clone();
+                        Some((mailbox.label_shown(thread.host, name), binding))
+                    })
                     .collect();
                 rho_tokens::carried_labels(&labels)
             });
