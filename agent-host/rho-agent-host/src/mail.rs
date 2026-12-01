@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rho_agent::host::images;
 use rho_agent::store::{Appended, MailRead as _};
-use rho_agent_types::ChatSeq;
+use rho_agent_types::{ChatRecord, ChatSeq};
 use rho_chat::protocol::{
     ClientFrame, CreateLabel, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel, Request,
     RetryStart, ServerFrame, StartThread, TagThread,
@@ -20,6 +20,11 @@ use crate::Services;
 /// How many events travel in one frame while a client is catching up, so
 /// a cold copy goes in pages the connection can interleave.
 const LOG_PAGE: usize = 512;
+/// The most a page of events weighs, packed: a frame carries 64 MiB at
+/// most, and a page of messages that each hold an image must still go as
+/// one. One event alone is never more than a frame
+/// (`rho_agent::host::images`), so a page always holds at least one.
+const PAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Serves one chat stream, whichever kind its opening frame asked for.
 pub(crate) async fn serve<R, W>(
@@ -155,7 +160,7 @@ async fn send_from(
     sent: &mut ChatSeq,
 ) -> bool {
     loop {
-        let records = db.read().mail_since(*sent, LOG_PAGE);
+        let records = page(db.read().mail_since(*sent, LOG_PAGE), PAGE_BYTES);
         let Some(last) = records.last() else {
             return true;
         };
@@ -166,6 +171,21 @@ async fn send_from(
         // Catching up must never starve the connection's own traffic.
         tokio::task::yield_now().await;
     }
+}
+
+/// The first of `records` that weigh no more than `limit` packed, and at
+/// least the first: the rest go in the next page.
+fn page(mut records: Vec<ChatRecord>, limit: usize) -> Vec<ChatRecord> {
+    let mut weight = 0;
+    let fits = records
+        .iter()
+        .position(|record| {
+            weight += senax_encoder::pack(record).map_or(usize::MAX, |packed| packed.len());
+            weight > limit
+        })
+        .unwrap_or(records.len());
+    records.truncate(fits.max(1));
+    records
 }
 
 async fn respond<C, W, F>(
@@ -266,5 +286,47 @@ where
             })
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use rho_agent_types::{ChatEvent, MessageId, UnixMs};
+
+    use super::*;
+
+    /// A thread renamed with `size` bytes of name, as the log's `seq`th
+    /// event.
+    fn named(seq: u64, size: usize) -> ChatRecord {
+        ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(0),
+            event: ChatEvent::Named {
+                thread: MessageId(ChatSeq(1)),
+                name: "x".repeat(size),
+            },
+        }
+    }
+
+    fn seqs(records: &[ChatRecord]) -> Vec<u64> {
+        records.iter().map(|record| record.seq.0).collect()
+    }
+
+    /// A page stops before the event that would take it over its weight,
+    /// and holds the first event even when that alone is over it.
+    #[test]
+    fn a_page_stops_before_it_outweighs_its_limit() {
+        let packed = |record: &ChatRecord| senax_encoder::pack(record).unwrap().len();
+        let one = packed(&named(1, 1000));
+        let records = || (1..=5).map(|seq| named(seq, 1000)).collect::<Vec<_>>();
+        assert_eq!(
+            seqs(&page(records(), 3 * one)),
+            [1, 2, 3],
+            "exactly three fit"
+        );
+        assert_eq!(seqs(&page(records(), 3 * one - 1)), [1, 2]);
+        assert_eq!(seqs(&page(records(), 100 * one)), [1, 2, 3, 4, 5]);
+        assert_eq!(seqs(&page(records(), 10)), [1], "one goes however heavy");
+        assert!(page(Vec::new(), 10).is_empty());
     }
 }
