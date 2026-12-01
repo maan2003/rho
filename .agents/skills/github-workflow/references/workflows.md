@@ -34,11 +34,13 @@ issue/PR metadata. Reviewers use `pulls.request_reviewers` and
 `pulls.remove_requested_reviewers`. Re-check existing posts before retrying
 an uncertain write; Octo does not deduplicate them.
 
-## Merge an approved PR
+## Merge a PR
 
-Get the user's approval for this merge and wait for the project's required
-review approvals and checks. Read the current PR and its review/CI status.
-If its head changed after review or approval, resolve that before proceeding.
+Wait for the project's required review approvals and checks. Read the current
+PR and its review/CI status. If its head changed after review, resolve that
+before proceeding. Without a `ship-it` lease, Octo refuses the merge with
+`main push needs allow main pushes`; then ask the user to run `:ship-it` (see
+the skill's Approval).
 Pin the reviewed head to prevent a different revision from merging:
 ```python
 result = await api.pulls.merge(number, sha=reviewed_head_sha, merge_method="squash")
