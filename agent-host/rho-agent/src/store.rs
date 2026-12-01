@@ -607,6 +607,7 @@ pub mod mail;
 mod migration;
 pub use gccp::{GccpContact, GccpRead, GccpWrite};
 pub use labels::{LabelRead, LabelWrite, RunningStart};
+pub(crate) use mail::index_stops;
 pub use mail::{MailHit, MailRead, MailWrite, NewMessage, ThreadHead};
 pub(crate) use migration::labels_from_projects;
 

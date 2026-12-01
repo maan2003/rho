@@ -39,6 +39,10 @@ const INBOX: TableDefinition<(AgentId, u64), ()> = TableDefinition::new("chat_in
 const CLIENT_IDS: TableDefinition<u64, u64> = TableDefinition::new("chat_client_ids");
 /// The first Joined names where an agent's work began.
 const FIRST_THREAD: TableDefinition<AgentId, u64> = TableDefinition::new("chat_first_thread");
+/// Each stop the system bot posted, by its sender `(agent, since, stop)`:
+/// the stop mail is its own deduplication record (`post_stop`), found
+/// here rather than by reading the log.
+const STOPS: TableDefinition<(AgentId, u64, u8), u64> = TableDefinition::new("chat_stops");
 /// A thread's given name, when it has one.
 const NAMES: TableDefinition<u64, String> = TableDefinition::new("chat_names");
 
@@ -977,6 +981,7 @@ impl MailWrite for WriteTxn {
         self.open_table(NAMES);
         self.open_table(REVISIONS);
         self.open_table(FIRST_THREAD);
+        self.open_table(STOPS);
     }
 
     fn post(
@@ -1212,11 +1217,7 @@ impl MailWrite for WriteTxn {
         }
         // The durable stop mail itself is the deduplication record, including
         // across host re-exec, and if its message or thread is later moved.
-        if self.open_table(MAIL_LOG).iter().rev().any(|(_, row)| {
-            matches!(
-                row.value().into_owned().event, ChatEvent::Posted { from, .. } if from == sender
-            )
-        }) {
+        if stop_key(sender).is_some_and(|key| self.open_table(STOPS).get(key).is_some()) {
             return Ok(None);
         }
         self.post(
@@ -1411,6 +1412,9 @@ impl MailWrite for WriteTxn {
                 ..
             } => {
                 let receivers = recipients(*from, *voice, || members_under_write(self, *parent));
+                if let Some(key) = stop_key(*from) {
+                    self.open_table(STOPS).insert(key, seq.0);
+                }
                 self.open_table(PARENT).insert(seq.0, seq_of(*parent));
                 self.open_table(CHILDREN)
                     .insert((seq_of(*parent), seq.0), ());
@@ -1458,6 +1462,31 @@ impl MailWrite for WriteTxn {
                     names.insert(thread.0.0, name.clone());
                 }
             }
+        }
+    }
+}
+
+/// A stop's key in [`STOPS`]; none for a sender that is no stop.
+fn stop_key(sender: Address) -> Option<(AgentId, u64, u8)> {
+    let Address::System { agent, stop, since } = sender else {
+        return None;
+    };
+    let stop = match stop {
+        rho_agent_types::Stop::Failed => 0,
+        rho_agent_types::Stop::Stuck => 1,
+        rho_agent_types::Stop::Lost => 2,
+    };
+    Some((agent, since.0, stop))
+}
+
+/// Indexes every stop the log holds ([`STOPS`]), once, for a store from
+/// before the index. Remove it with its format hop.
+pub(crate) fn index_stops(write: &mut WriteTxn) {
+    for record in log_in(write) {
+        if let ChatEvent::Posted { from, .. } = record.event
+            && let Some(key) = stop_key(from)
+        {
+            write.open_table(STOPS).insert(key, record.seq.0);
         }
     }
 }

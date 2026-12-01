@@ -51,7 +51,7 @@ const GLOBAL_AGENT_USAGE: TableDefinition<GlobalAgentUsageKey, Sen<AgentUsageBuc
 const CLAUDE_ACCOUNT: TableDefinition<(), String> = TableDefinition::new("claude_account");
 /// The stamp of the workset store
 /// ([ARCH-agent-host](../../specs/ARCH-agent-host.md)).
-const CURRENT_AGENT_DB_FORMAT: &str = "b4e71c09";
+const CURRENT_AGENT_DB_FORMAT: &str = "fc3085db";
 /// One hop: from a format, to the next, by this rewrite.
 type Migration = (&'static str, &'static str, fn(&mut WriteTxn));
 /// The hops a store takes to the current format, one build at a time,
@@ -60,13 +60,20 @@ type Migration = (&'static str, &'static str, fn(&mut WriteTxn));
 const MIGRATIONS: &[Migration] = &[
     // Each project becomes a label and its threads roots that carry it. An
     // older host cannot fold the labels.
-    ("5d0e8a13", CURRENT_AGENT_DB_FORMAT, |write| {
+    ("5d0e8a13", "b4e71c09", |write| {
         let agents = crate::store::agent_heads_in(write)
             .into_iter()
             .map(|(agent, _)| agent)
             .collect();
         crate::store::labels_from_projects(write, &agents);
     }),
+    // Stops are found by their sender in an index, not by reading the
+    // log; the index starts from every stop the log holds.
+    (
+        "b4e71c09",
+        CURRENT_AGENT_DB_FORMAT,
+        crate::store::index_stops,
+    ),
 ];
 
 const QUOTA_RESET_JITTER_SECONDS: u64 = 60;
@@ -638,7 +645,83 @@ mod tests {
             .into_iter()
             .map(|(_, hop)| hop.unwrap())
             .collect();
-        assert_eq!(hops, [format!("5d0e8a13->{CURRENT_AGENT_DB_FORMAT}")]);
+        assert_eq!(
+            hops,
+            [
+                "5d0e8a13->b4e71c09".to_owned(),
+                format!("b4e71c09->{CURRENT_AGENT_DB_FORMAT}")
+            ]
+        );
+    }
+
+    /// A store from before the stop index finds the stops its log holds
+    /// after the hop: one is not posted twice.
+    #[tokio::test]
+    async fn the_stop_hop_indexes_the_stops_the_log_holds() {
+        use rho_agent_types::{Address, AgentIdDomain, ContentPart, Stop, Voice};
+
+        use crate::store::{MailWrite as _, StoreWrite as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::RhoDb::open(dir.path().join("db"));
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(7)).unwrap();
+        let stop = |since| Address::System {
+            agent,
+            stop: Stop::Failed,
+            since: UnixMs(since),
+        };
+        let mut write = db.write().await;
+        write.init_agent_tables();
+        write.init_store_tables();
+        let thread = write
+            .post(
+                UnixMs(1),
+                None,
+                crate::store::NewMessage {
+                    from: Address::User,
+                    voice: Voice::Message,
+                    content: vec![ContentPart::Text { text: "go".into() }],
+                },
+                None,
+            )
+            .unwrap();
+        for since in [5, 6] {
+            write
+                .post_stop(UnixMs(9), thread, stop(since), "failed · x".into())
+                .unwrap()
+                .unwrap();
+        }
+        // As a store before the index kept it: the stops in the log alone.
+        let index: redb::TableDefinition<(rho_agent_types::AgentId, u64, u8), u64> =
+            redb::TableDefinition::new("chat_stops");
+        let keys: Vec<_> = write
+            .open_table(index)
+            .iter()
+            .map(|(key, _)| key.value())
+            .collect();
+        assert_eq!(keys.len(), 2);
+        for key in keys {
+            write.open_table(index).remove(key);
+        }
+        write.open_table(FORMAT).insert((), "b4e71c09".to_owned());
+        write.commit();
+
+        prepare(&db).await;
+        let mut write = db.write().await;
+        for since in [5, 6] {
+            assert_eq!(
+                write
+                    .post_stop(UnixMs(10), thread, stop(since), "again".into())
+                    .unwrap(),
+                None
+            );
+        }
+        assert!(
+            write
+                .post_stop(UnixMs(10), thread, stop(7), "a new stop".into())
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A savepoint recorded for a hop this build does not know goes when
