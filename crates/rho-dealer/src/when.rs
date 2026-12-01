@@ -210,6 +210,12 @@ pub fn snooze_preview(until: &Until, now: &Zoned) -> String {
     if at.timestamp() <= now.timestamp() {
         return "→ now".to_owned();
     }
+    format!("→ {}", day_said(&at, now))
+}
+
+/// A time to come on the user's clock, by its day: `today 19:56`,
+/// `tomorrow 09:00`, `Sat 09:00` within the week, and the date beyond it.
+pub fn day_said(at: &Zoned, now: &Zoned) -> String {
     let days = (at.date() - now.date()).get_days();
     let day = match days {
         0 => "today".to_owned(),
@@ -217,7 +223,7 @@ pub fn snooze_preview(until: &Until, now: &Zoned) -> String {
         2..=6 => at.strftime("%a").to_string(),
         _ => at.strftime("%a %-d %b").to_string(),
     };
-    format!("→ {day} {}", at.strftime("%H:%M"))
+    format!("{day} {}", at.strftime("%H:%M"))
 }
 
 /// The bar's words for a snooze: `snooze until 05:17`, or `back now` for

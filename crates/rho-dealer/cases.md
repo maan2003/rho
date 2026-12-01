@@ -59,7 +59,8 @@ A card is titled by the thread's subject and carries the thread's labels.
 | Z6 | Snoozed again and again | every snooze is kept; not ranked on yet |
 | Z8 | Unsnoozed: a snooze that ends as it is said | no snooze at all: the card is as it was before the snooze, not live, and a reminder is cleared |
 | Z7 | Snoozed while it wanted nothing: a reminder | its own card, waiting from when the snooze ends, until done or the user writes in it |
-| T6 | Done or muted | takes back the snooze |
+| T6 | Done or muted | takes back the snooze; the mute undone, the snooze holds again |
+| Z9 | Snoozed while muted | the snooze replaces the mute: one verdict holds at a time, the last said; undone, the mute holds again |
 
 ## Skips
 

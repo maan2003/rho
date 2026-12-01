@@ -390,13 +390,18 @@ impl<'a> Facts<'a> {
         })
     }
 
+    /// Whether a mute holds: the last mute, unless an unmute, or a snooze
+    /// or reminder, was said since. A node holds one verdict at a time,
+    /// the last said: a mute takes back the snooze before it
+    /// ([`Facts::snooze`]), and a snooze the mute before it; taking the
+    /// later back brings the earlier back.
     pub fn muted(self) -> bool {
         self.0
             .iter()
             .rev()
             .find_map(|entry| match entry.fact {
                 Fact::Mute { .. } => Some(true),
-                Fact::Unmute { .. } => Some(false),
+                Fact::Unmute { .. } | Fact::Snooze { .. } | Fact::Remind { .. } => Some(false),
                 _ => None,
             })
             .unwrap_or(false)

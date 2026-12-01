@@ -70,9 +70,9 @@ use rho_chat::mailbox::{Mailbox, Written};
 use rho_chat::main_pushes::{MainPushes, Mark};
 use rho_chat::outbox::{Outgoing, OutgoingId};
 use rho_chat::protocol::MockEvent;
-use rho_dealer::facts::{Seen, Snooze};
+use rho_dealer::facts::Seen;
 use rho_dealer::rank::CardKind;
-use rho_dealer::when::until_said;
+use rho_dealer::when::day_said;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_content::{
     Attached, Fences, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockCause, MockPayload,
@@ -1818,8 +1818,8 @@ fn search_draft_first(frame: Frame, editor: TextEditor, reader: Reader, backward
     );
 }
 
-/// The thread's page markers, each once and in rho-gui's order: `muted`;
-/// `snoozed until …` while a snooze holds it back, or `skipped · 14m`,
+/// The thread's page markers, each once and in rho-gui's order: its one
+/// active verdict ([`verdict`]), or `skipped · 14m`,
 /// what is left of a skip that holds it out (`skipped`); what its card is an
 /// exception for, a stop, in the attention colour; what its workset may do
 /// on `main`: `ship-it · 28m` quietly while a lease holds, `main push
@@ -1835,11 +1835,8 @@ fn markers(
     now: &Zoned,
 ) -> Vec<(String, &'static str)> {
     let mut markers = Vec::new();
-    if facts.muted() {
-        markers.push(("muted".to_owned(), "quiet"));
-    }
-    if let Some(snoozed) = snoozed(facts.snooze(), now) {
-        markers.push((snoozed, "quiet"));
+    if let Some(verdict) = verdict(facts, now) {
+        markers.push((verdict, "quiet"));
     }
     if let Some(skip) = facts.skip().filter(|_| skipped) {
         let left = rho_dealer::focus::left(now.timestamp(), skip.until);
@@ -1876,12 +1873,28 @@ fn markers(
     markers
 }
 
-/// `snoozed until …` while a snooze holds the thread back
-/// (`deal.Verdict.snooze`), on the user's clock; nothing once it is over.
-fn snoozed(snooze: Option<Snooze>, now: &Zoned) -> Option<String> {
-    let snooze = snooze.filter(|snooze| snooze.until > now.timestamp())?;
-    let until = snooze.until.to_zoned(now.time_zone().clone());
-    Some(format!("snoozed {}", until_said(&until, now)))
+/// The verdict that holds the thread, as its title row says it quietly:
+/// `muted`; `snoozed · 2h`, what is left of a snooze of what waited; or
+/// `reminder · tomorrow 09:00`, when a snooze of a quiet thread deals it,
+/// on the user's clock. A thread holds one verdict at a time, the last
+/// said; nothing once a snooze is over.
+fn verdict(facts: rho_dealer::facts::Facts<'_>, now: &Zoned) -> Option<String> {
+    if facts.muted() {
+        return Some("muted".to_owned());
+    }
+    let snooze = facts
+        .snooze()
+        .filter(|snooze| snooze.until > now.timestamp())?;
+    Some(match facts.reminder() {
+        Some(_) => {
+            let at = snooze.until.to_zoned(now.time_zone().clone());
+            format!("reminder · {}", day_said(&at, now))
+        }
+        None => format!(
+            "snoozed · {}",
+            rho_dealer::focus::left(now.timestamp(), snooze.until)
+        ),
+    })
 }
 
 #[component]
@@ -2821,38 +2834,62 @@ mod tests {
         assert!(said(false).is_empty());
     }
 
+    /// The title row says the one verdict that holds the thread, the last
+    /// said: `snoozed · 2h` for what is left of a snooze, `reminder ·
+    /// tomorrow 09:00` for when a reminder deals, `muted` for a mute,
+    /// which replaces the snooze until it is taken back. Nothing once a
+    /// snooze is over.
     #[test]
-    fn a_snooze_is_a_marker_until_it_ends() {
+    fn the_title_row_says_the_verdict_that_holds() {
         use jiff::tz::TimeZone;
+        use rho_dealer::facts::{Device, Entry, Fact};
+        use rho_dealer::until::Until;
         let tz = TimeZone::fixed(jiff::tz::offset(2));
-        let now = jiff::civil::date(2026, 11, 29)
-            .at(10, 0, 0, 0)
-            .to_zoned(tz.clone())
-            .unwrap();
         let at = |day: i8, hour: i8, minute: i8| {
             jiff::civil::date(2026, 11, day)
                 .at(hour, minute, 0, 0)
                 .to_zoned(tz.clone())
                 .unwrap()
         };
-        let snooze = |until: &Zoned| {
-            Some(Snooze {
-                set: at(29, 9, 0),
-                until: until.timestamp(),
-            })
+        let now = at(29, 10, 0);
+        let node = rho_dealer::Address::new("thread", "clock");
+        let entry = |minute: i8, fact| Entry {
+            device: Device([1; 16]),
+            at: at(29, 9, minute),
+            fact,
         };
-        assert_eq!(
-            snoozed(snooze(&at(29, 15, 30)), &now).as_deref(),
-            Some("snoozed until 15:30")
+        let snooze = entry(
+            0,
+            Fact::Snooze {
+                node: node.clone(),
+                until: Until::At(at(29, 12, 0).datetime()),
+            },
         );
+        let mute = entry(1, Fact::Mute { node: node.clone() });
+        let mut marks = Marks::default();
+        let said = |marks: &Marks| verdict(marks.get(&node).facts(), &now);
+        assert_eq!(said(&marks), None);
+        marks.apply([snooze.clone()]);
+        assert_eq!(said(&marks).as_deref(), Some("snoozed · 2h"));
+        marks.apply([mute.clone()]);
+        assert_eq!(said(&marks).as_deref(), Some("muted"), "not both");
+        marks.apply([entry(2, Fact::Retract { of: mute.id() })]);
         assert_eq!(
-            snoozed(snooze(&at(30, 9, 0)), &now).as_deref(),
-            Some("snoozed until Mon 30 Nov 09:00")
+            said(&marks).as_deref(),
+            Some("snoozed · 2h"),
+            "the mute undone, the snooze holds again"
         );
-        // Over, or ending this minute: the thread is back.
-        assert_eq!(snoozed(snooze(&at(29, 9, 59)), &now), None);
-        assert_eq!(snoozed(snooze(&now), &now), None);
-        assert_eq!(snoozed(None, &now), None);
+        marks.apply([entry(
+            3,
+            Fact::Remind {
+                node: node.clone(),
+                until: Until::At(at(30, 9, 0).datetime()),
+            },
+        )]);
+        assert_eq!(said(&marks).as_deref(), Some("reminder · tomorrow 09:00"));
+        // Over: the thread is back, and nothing holds it.
+        let later = at(30, 9, 0);
+        assert_eq!(verdict(marks.get(&node).facts(), &later), None);
     }
 
     /// The 21st image, or one whose base64 is over 10 MiB, is refused as

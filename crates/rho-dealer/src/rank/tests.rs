@@ -740,6 +740,48 @@ fn t6_done_or_mute_takes_back_the_snooze() {
     }
 }
 
+/// One verdict holds at a time, the last said: a mute replaces the
+/// snooze before it, and undone, the snooze holds again as it was.
+#[test]
+fn t6_a_mute_undone_brings_the_snooze_back() {
+    let mut w = world();
+    let d = w.agent("D1");
+    w.asks(&d);
+    w.snooze(&d, hours(2));
+    w.say(&d, Said::Mute);
+    let mute = w.told.last().unwrap().id();
+    let facts = w.marks.get(&d).facts();
+    assert!(facts.muted());
+    assert_eq!(facts.snooze(), None, "the mute replaced the snooze");
+    w.tell(Fact::Retract { of: mute });
+    let facts = w.marks.get(&d).facts();
+    assert!(!facts.muted());
+    assert!(facts.snooze().is_some(), "the snooze is back");
+    w.pass(hours(1));
+    assert_eq!(w.hand(), "", "and still holds");
+    w.pass(hours(1));
+    assert_eq!(w.hand(), "D1 · waits · now");
+}
+
+/// A snooze said on a muted thread replaces the mute: the thread deals
+/// when the snooze ends. Undone, the mute holds again.
+#[test]
+fn z9_a_snooze_replaces_a_mute() {
+    let mut w = world();
+    let d = w.agent("D1");
+    w.asks(&d);
+    w.say(&d, Said::Mute);
+    w.snooze(&d, hours(1));
+    let snooze = w.told.last().unwrap().id();
+    assert!(!w.marks.get(&d).facts().muted());
+    assert_eq!(w.hand(), "");
+    w.pass(hours(1));
+    assert_eq!(w.hand(), "D1 · waits · now", "back as the snooze ends");
+    w.tell(Fact::Retract { of: snooze });
+    assert!(w.marks.get(&d).facts().muted());
+    assert_eq!(w.hand(), "", "muted again");
+}
+
 // Notes
 
 #[test]
