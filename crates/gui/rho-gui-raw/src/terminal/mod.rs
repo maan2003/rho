@@ -349,7 +349,12 @@ pub fn TerminalPlace(
                 }
                 let waited = wait.get();
                 wait.set((waited * 2).min(REDIAL_MOST));
-                let _ = frame.runtime().spawn(tokio::time::sleep(waited)).await;
+                // Made inside the runtime's task: the window's thread has no
+                // tokio runtime to make a timer on.
+                let _ = frame
+                    .runtime()
+                    .spawn(async move { tokio::time::sleep(waited).await })
+                    .await;
                 redial += 1;
             }
         });

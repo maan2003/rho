@@ -95,7 +95,9 @@ pub fn read(db: rho_db::RhoDb, marks: std::sync::mpsc::Receiver<Arc<Snapshot>>) 
 /// Makes the chat system from the mail [`read`] began; a
 /// [`rho_gui_frame::Make`] once the binary hands it that.
 pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> {
-    let mailbox = Signal::new(mailbox);
+    // The window's, as the frame's own state is: the deliveries that
+    // write it run in the window's topmost scope, outliving any screen.
+    let mailbox = Signal::new_in_scope(mailbox, ScopeId::ROOT);
     frame.publish(mailbox);
     frame.publish(rho_gui_frame::ModelStuck(Memo::new(move || {
         mailbox.read().stuck()
@@ -994,10 +996,11 @@ pub(crate) fn deliver(frame: Frame, mut mailbox: Signal<Mailbox>, delivery: Deli
         let next = match then {
             Then::Deliver(next) => Some(next),
             Then::Retry(endpoint) => {
-                // Made on the runtime: a tokio timer needs one to exist.
+                // Made on the runtime, inside the task: a tokio timer needs
+                // a runtime as it is made, and the window's thread has none.
                 let wait = frame
                     .runtime()
-                    .spawn(tokio::time::sleep(rho_chat::mailbox::RETRY_AFTER));
+                    .spawn(async { tokio::time::sleep(rho_chat::mailbox::RETRY_AFTER).await });
                 let _ = wait.await;
                 mailbox.write().redeliver(endpoint)
             }
@@ -1705,6 +1708,108 @@ mod tests {
                 directives: Default::default(),
             }
         );
+    }
+
+    struct NoLine;
+
+    impl rho_gui_frame::Line for NoLine {
+        fn text(&self) -> String {
+            String::new()
+        }
+
+        fn start(&self, _text: &str) {}
+
+        fn key(&self, _key: &KeyboardData) -> bool {
+            false
+        }
+
+        fn view(&self) -> Element {
+            rsx! {}
+        }
+    }
+
+    /// A window with the frame alone, its runtime `current`'s.
+    fn window() -> Element {
+        rho_gui_frame::use_frame_root(NoLine, || {
+            let db = rho_db::RhoDb::in_memory();
+            rho_gui_frame::Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: Vec::new(),
+                hosts: Vec::new(),
+                first: Address::new(rho_gui_frame::DESK, ""),
+                font: rho_gui_frame::Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: rho_gui_frame::Theme::OkSolarP3,
+            }
+        });
+        rsx! {}
+    }
+
+    /// A reply to a host that cannot be reached waits to go again, and
+    /// goes again after the wait, while the window's own thread has no
+    /// tokio runtime, as the window's event loop has none: the wait is made
+    /// on the runtime the frame hands work to.
+    #[test]
+    fn a_reply_to_an_away_host_goes_again_after_a_wait() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let mut dom = {
+            let _entered = runtime.enter();
+            let mut dom = VirtualDom::new(window);
+            dom.rebuild_in_place();
+            dom
+        };
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        let (_dir, mut held) = mailbox(vec![posted(2, None, From::User, "clock drift")]);
+        let thread = ThreadId {
+            host: HOST,
+            message: id(2),
+        };
+        // The host is away: its link reaches no host.
+        let delivery = held
+            .reply(
+                thread,
+                Vec::new(),
+                "still there?".into(),
+                None,
+                rho_chat::mailbox::Written::Draft,
+            )
+            .expect("sent at once");
+        let mailbox = dom.in_runtime(|| Signal::new_in_scope(held, ScopeId::ROOT));
+        // The window steps its tasks with no runtime entered.
+        let step = |dom: &mut VirtualDom| {
+            for _ in 0..8 {
+                let _ = futures::FutureExt::now_or_never(dom.wait_for_work());
+            }
+        };
+        let tasks = |runtime: &tokio::runtime::Runtime| runtime.metrics().num_alive_tasks();
+        step(&mut dom);
+        let idle = tasks(&runtime);
+        dom.in_runtime(|| deliver(frame, mailbox, delivery));
+        step(&mut dom);
+        assert_eq!(tasks(&runtime), idle + 1, "it waits on the runtime");
+        let wait = |by: Duration| runtime.block_on(async { tokio::time::sleep(by).await });
+        wait(rho_chat::mailbox::RETRY_AFTER - Duration::from_millis(100));
+        step(&mut dom);
+        assert_eq!(tasks(&runtime), idle + 1, "still waiting");
+        wait(Duration::from_millis(200));
+        step(&mut dom);
+        // It went again, was not answered again, and waits once more: had
+        // it not gone again, nothing would wait.
+        assert_eq!(tasks(&runtime), idle + 1, "it went again and waits again");
+        let queued = dom.in_runtime(|| {
+            (mailbox.peek().local_in(thread).into_iter())
+                .map(|(_, outgoing)| rho_agent_types::content_text(&outgoing.content))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(queued, ["still there?"], "queued all along");
     }
 
     /// A refused reply's echo names its thread, as the user may be in
