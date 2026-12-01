@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use crate::quota::ActiveAccount;
+use crate::quota::{ActiveAccount, Provider};
 
 const HOUR_MS: u64 = 60 * 60 * 1_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
@@ -35,7 +35,7 @@ pub struct DayMark {
 
 /// Which colour a line or a band is drawn in, named by what it means. The
 /// theme is the screen's business — this says `Opus`, not a hue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SeriesColor {
     Fable,
     Gpt,
@@ -56,8 +56,9 @@ pub struct Legend {
     pub color: SeriesColor,
     pub label: String,
     /// The Claude account a rate limit row reports, as its series names
-    /// it ([`crate::quota::Quotas::account_of`] reads the account back):
-    /// the row the chart switches Claude to.
+    /// it: `host/account` with several hosts attached, as
+    /// `switch claude account` takes it. The row the chart switches
+    /// Claude to.
     pub claude_account: Option<String>,
 }
 
@@ -151,13 +152,11 @@ pub fn quota_summary(
                 color
             }
         };
-        let active = (account.model == "gpt")
-            .then(|| {
-                active_accounts.iter().find(|active| {
-                    account.auth_namespace.as_deref() == Some(active.line_name().as_str())
-                })
-            })
-            .flatten();
+        let provider = Provider::of(&account.model);
+        let active = active_accounts.iter().find(|active| {
+            active.provider == provider
+                && account.auth_namespace.as_deref() == Some(active.line_name().as_str())
+        });
         // A sole Claude allowance is recognizable by its model. Show the
         // account name when more than one account reports that allowance.
         let line = match &account.auth_namespace {
@@ -172,12 +171,13 @@ pub fn quota_summary(
             Some(ActiveAccount {
                 host: Some(host),
                 namespace,
+                ..
             }) => format!("★ {host} · {}/{namespace}", account.model),
             Some(_) => format!("★ {line}"),
             None => line,
         };
         label.push_str(&quota_latest_suffix(account.points.last(), now));
-        let claude_account = (account.model != "gpt")
+        let claude_account = (provider == Provider::Claude)
             .then(|| account.auth_namespace.clone())
             .flatten();
         legend.push(Legend {
@@ -943,6 +943,7 @@ mod tests {
         let summary = quota_summary(
             &series,
             &[ActiveAccount {
+                provider: Provider::Gpt,
                 host: None,
                 namespace: "work".to_owned(),
             }],

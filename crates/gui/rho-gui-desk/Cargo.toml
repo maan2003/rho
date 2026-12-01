@@ -27,6 +27,8 @@ rho-agent-hosts = { workspace = true, features = ["client"] }
 rho-agents-client = { workspace = true, features = ["client"] }
 rho-db.workspace = true
 rho-dealer.workspace = true
+# The usage chart labels its account rows to pick by keys (`f`).
+rho-gui-content.workspace = true
 rho-gui-frame.workspace = true
 rho-ledger = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["time"] }

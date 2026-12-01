@@ -42,6 +42,8 @@ fn label_of(names: &[(HostId, String)], host: HostId) -> &str {
 #[derive(Default)]
 pub struct Quotas {
     auth: HashMap<HostId, AuthState>,
+    /// The Claude account each host's agents run on, as it last said.
+    claude: HashMap<HostId, String>,
     summaries: HashMap<HostId, Vec<QuotaSummary>>,
     history: HashMap<HostId, Vec<QuotaSeries>>,
 }
@@ -53,6 +55,11 @@ impl Quotas {
 
     pub fn auth(&self, host: HostId) -> Option<&AuthState> {
         self.auth.get(&host)
+    }
+
+    /// Notes that `host`'s Claude agents run on `account`.
+    pub fn set_claude_account(&mut self, host: HostId, account: String) {
+        self.claude.insert(host, account);
     }
 
     pub fn set_summaries(&mut self, host: HostId, summaries: Vec<QuotaSummary>) {
@@ -72,6 +79,7 @@ impl Quotas {
     /// Drops what a detached host said.
     pub fn forget(&mut self, host: HostId) {
         self.auth.remove(&host);
+        self.claude.remove(&host);
         self.summaries.remove(&host);
         self.history.remove(&host);
     }
@@ -164,47 +172,60 @@ impl Quotas {
         merged
     }
 
-    /// The account a rate limit line names as `namespace`
-    /// ([`Self::merged_history`]): with several hosts attached, the line
-    /// names its host before it, which the account is without.
-    pub fn account_of(namespace: &str, hosts: &impl HostNames) -> String {
-        let names = hosts.names();
-        if names.len() > 1 {
-            for (_, name) in &names {
-                if let Some(account) = namespace
-                    .strip_prefix(name.as_str())
-                    .and_then(|rest| rest.strip_prefix('/'))
-                {
-                    return account.to_owned();
-                }
-            }
-        }
-        namespace.to_owned()
-    }
-
-    /// The account each host's agents run on, with the host named when the
-    /// lines carry host names.
+    /// The accounts each host's agents run on, GPT's and Claude's, with
+    /// the host named when the lines carry host names.
     pub fn active_accounts(&self, hosts: &impl HostNames) -> Vec<ActiveAccount> {
         let names = hosts.names();
         let qualify = names.len() > 1;
         names
             .iter()
-            .filter_map(|(host, name)| {
-                let namespace = self.auth.get(host)?.active_namespace.as_ref()?;
-                Some(ActiveAccount {
-                    host: qualify.then(|| name.clone()),
-                    namespace: namespace.clone(),
-                })
+            .flat_map(|(host, name)| {
+                let gpt = self
+                    .auth
+                    .get(host)
+                    .and_then(|auth| auth.active_namespace.as_ref())
+                    .map(|namespace| (Provider::Gpt, namespace));
+                let claude = self
+                    .claude
+                    .get(host)
+                    .map(|account| (Provider::Claude, account));
+                gpt.into_iter()
+                    .chain(claude)
+                    .map(|(provider, namespace)| ActiveAccount {
+                        provider,
+                        host: qualify.then(|| name.clone()),
+                        namespace: namespace.clone(),
+                    })
             })
             .collect()
     }
 }
 
-/// The GPT account a host's agents run on. `host` is named only when more
-/// than one host is attached, and then the account's line is named
-/// `host/namespace`.
+/// Whose accounts an allowance is: GPT's, which a host rotates itself, or
+/// Claude's, which the user switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Gpt,
+    Claude,
+}
+
+impl Provider {
+    /// The provider of a rate limit series of `model`: every allowance
+    /// but GPT's is a Claude account's.
+    pub fn of(model: &str) -> Self {
+        match model {
+            "gpt" => Provider::Gpt,
+            _ => Provider::Claude,
+        }
+    }
+}
+
+/// The account a host's agents of `provider` run on. `host` is named only
+/// when more than one host is attached, and then the account's line is
+/// named `host/namespace`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveAccount {
+    pub provider: Provider,
     pub host: Option<String>,
     pub namespace: String,
 }
@@ -288,16 +309,48 @@ mod tests {
         );
         assert_eq!(summary.lines.len(), 3);
         assert_ne!(summary.lines[0].color, summary.lines[1].color);
-        // Each row reads back the account the chart switches Claude to,
-        // as the host calls it.
-        let accounts: Vec<String> = summary
+        // Each row names the account the chart switches Claude to with
+        // the host it is on.
+        let accounts: Vec<&str> = summary
             .legend
             .iter()
-            .map(|entry| Quotas::account_of(entry.claude_account.as_deref().unwrap(), &hosts))
+            .map(|entry| entry.claude_account.as_deref().unwrap())
             .collect();
-        assert_eq!(accounts, ["work", "home", "work"]);
-        let alone = Named(vec![(LAB, "lab".to_owned())]);
-        assert_eq!(Quotas::account_of("lab/work", &alone), "lab/work");
+        assert_eq!(accounts, ["desk/work", "lab/home", "lab/work"]);
+    }
+
+    /// The Claude account a host's agents run on is starred as its GPT
+    /// one is, and a GPT account of the same name is not starred for it.
+    #[test]
+    fn each_hosts_claude_account_is_starred_with_its_host() {
+        let hosts = Named(vec![(LAB, "lab".to_owned()), (DESK, "desk".to_owned())]);
+        let mut quotas = Quotas::default();
+        let opus = |name: &str| QuotaSeries {
+            model: "opus".to_owned(),
+            ..gpt(name)
+        };
+        quotas.set_history(LAB, vec![opus("home"), opus("work"), gpt("work")]);
+        quotas.set_history(DESK, vec![opus("work")]);
+        quotas.set_claude_account(LAB, "work".to_owned());
+        quotas.set_claude_account(DESK, "home".to_owned());
+
+        let series = quotas.merged_history(&hosts);
+        let active = quotas.active_accounts(&hosts);
+        let summary = crate::usage::quota_summary(&series, &active, 7, 2, 100);
+        let labels = summary
+            .legend
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "gpt/lab/work  50% left · reset time not reported",
+                "opus/desk/work  50% left · reset time not reported",
+                "opus/lab/home  50% left · reset time not reported",
+                "★ lab · opus/work  50% left · reset time not reported",
+            ]
+        );
     }
 
     #[test]

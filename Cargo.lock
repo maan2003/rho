@@ -9452,6 +9452,7 @@ dependencies = [
  "rho-agents-client",
  "rho-db",
  "rho-dealer",
+ "rho-gui-content",
  "rho-gui-frame",
  "rho-ledger",
  "senax-encoder",

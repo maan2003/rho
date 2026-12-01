@@ -914,3 +914,32 @@ fn the_desk_says_it_is_reading_until_every_system_has_read() {
     window.until("the card", |hand| cards(hand) == ["ask"]);
     assert!(!desk_reads(&mut window));
 }
+
+/// `until reset` ends as the account's empty allowance first resets: the
+/// earliest reset reported for an allowance of it with nothing left, not
+/// one with room nor another account's.
+#[test]
+fn until_reset_is_the_first_reset_of_what_is_empty() {
+    use rho_agents_client::protocol::QuotaSummary;
+    let summary = |account: &str, remaining_percent: u8, reset: i64| QuotaSummary {
+        model: "opus".to_owned(),
+        auth_namespace: Some(account.to_owned()),
+        remaining_percent,
+        burn_10m: 0,
+        burn_2h: 0,
+        burn_1d: 0,
+        burn_3d: 0,
+        reset_at_unix: Some(reset),
+    };
+    let reported = [
+        summary("work", 0, 9_000),
+        summary("work", 0, 5_000),
+        summary("work", 40, 1_000),
+        summary("home", 0, 2_000),
+        summary("work", 0, 7_000),
+    ];
+    assert_eq!(
+        crate::system::first_reset(&reported, "work"),
+        Some(Timestamp::from_second(5_000).unwrap())
+    );
+}

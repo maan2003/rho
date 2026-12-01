@@ -27,6 +27,8 @@ const ALLOWANCES: [&str; 3] = ["session", "opus", "fable"];
 /// row names the host it acts on: while agents wait on an empty
 /// allowance, every host they wait on, each switched to the account typed
 /// without asking which; otherwise the one host, or the one the user picks.
+/// An account typed as `host/account`, as the usage chart names a row
+/// with several hosts attached, is switched to on that host alone.
 pub fn command(frame: Frame, model: Model) -> Command {
     let empty = empty_hosts(frame);
     let on = match (empty.as_slice(), frame.hosts().as_slice()) {
@@ -40,6 +42,12 @@ pub fn command(frame: Frame, model: Model) -> Command {
         ([], _) => "pick host…".to_owned(),
     };
     Command::new(&SWITCH_CLAUDE_ACCOUNT, move |frame, _, typed| {
+        if let Some((host, account)) = typed
+            .as_deref()
+            .and_then(|typed| on_host(frame.hosts(), typed))
+        {
+            return accounts(frame, model, host, Some(account));
+        }
         let empty = empty_hosts(frame);
         match (typed, empty.is_empty()) {
             (Some(typed), false) => {
@@ -53,6 +61,14 @@ pub fn command(frame: Frame, model: Model) -> Command {
         }
     })
     .target(Target::Shown(on))
+}
+
+/// The host and account of `typed` written `host/account`, when `host` is
+/// an attached host's name.
+fn on_host(hosts: Vec<HostView>, typed: &str) -> Option<(HostView, String)> {
+    let (name, account) = typed.trim().split_once('/')?;
+    let host = hosts.into_iter().find(|host| host.name == name)?;
+    Some((host, account.to_owned()))
 }
 
 /// The attached hosts with agents that wait on an empty Claude allowance.
@@ -115,10 +131,20 @@ fn accounts(frame: Frame, model: Model, host: HostView, typed: Option<String>) {
             Ok(list) => list,
             Err(error) => return frame.echo(format!("{COMMAND}: {name}: {error:#}")),
         };
+        // What the host says its agents run on is the usage chart's `★`.
+        let mut quotas = model.quotas;
+        quotas
+            .write()
+            .set_claude_account(host.id, list.current.clone());
         let decide = {
             let (link, name, list) = (link.clone(), name.clone(), list.clone());
             move |frame: Frame, input: &str| match switch(&link, &name, &list, input) {
-                Ok(answer) => crate::steer::answered(frame, answer, move |said| frame.echo(said)),
+                Ok(answer) => crate::steer::answered(frame, answer, move |(said, current)| {
+                    if let Some(current) = current {
+                        quotas.write().set_claude_account(host.id, current);
+                    }
+                    frame.echo(said)
+                }),
                 Err(refused) => frame.echo(refused),
             }
         };
@@ -183,7 +209,8 @@ fn account_rows(list: &ClaudeAccountList, summaries: &[QuotaSummary]) -> Vec<(St
 }
 
 /// Puts `host`'s agents on the account typed or chosen, and answers with
-/// what the echo line says once the host has. Only an account the host
+/// what the echo line says once the host has, and the account its agents
+/// then run on. Only an account the host
 /// listed: a new name would make an account nobody logged in to, and
 /// every agent would fail at its next turn.
 fn switch(
@@ -191,7 +218,7 @@ fn switch(
     host: &str,
     list: &ClaudeAccountList,
     input: &str,
-) -> Result<impl Future<Output = String> + Send + 'static, String> {
+) -> Result<impl Future<Output = (String, Option<String>)> + Send + 'static, String> {
     let name = input.trim();
     if !list.accounts.iter().any(|account| account == name) {
         return Err(format!(
@@ -205,11 +232,14 @@ fn switch(
     let host = host.to_owned();
     Ok(async move {
         match answer.await {
-            Ok(list) => format!(
-                "{host}: agents run on {} from their next turn",
-                list.current
+            Ok(list) => (
+                format!(
+                    "{host}: agents run on {} from their next turn",
+                    list.current
+                ),
+                Some(list.current),
             ),
-            Err(error) => format!("{COMMAND}: {host}: {error:#}"),
+            Err(error) => (format!("{COMMAND}: {host}: {error:#}"), None),
         }
     })
 }
@@ -221,7 +251,8 @@ mod tests {
     use rho_rpc::protocol::{Answer, read_frame, write_frame};
 
     use super::{
-        AgentsLink, ClaudeAccountList, QuotaSummary, SetClaudeAccount, account_rows, switch,
+        AgentsLink, ClaudeAccountList, QuotaSummary, SetClaudeAccount, account_rows, on_host,
+        switch,
     };
 
     fn accounts(current: &str) -> ClaudeAccountList {
@@ -302,7 +333,13 @@ mod tests {
                 name: "spare".to_owned()
             })
         );
-        assert_eq!(said, "lab: agents run on spare from their next turn");
+        assert_eq!(
+            said,
+            (
+                "lab: agents run on spare from their next turn".to_owned(),
+                Some("spare".to_owned())
+            )
+        );
     }
 
     /// A name the host did not list is refused here, before the host is
@@ -323,6 +360,30 @@ mod tests {
         assert!(streams.try_recv().is_err(), "the host was not dialed");
     }
 
+    /// `host/account` names the host to switch on when `host` is attached;
+    /// any other words are an account alone.
+    #[test]
+    fn an_account_named_with_its_host_is_on_that_host() {
+        use rho_agent_hosts::HostId;
+        use rho_agent_hosts::hosts::HostStatus;
+        use rho_gui_frame::HostView;
+        let hosts = || {
+            ["lab", "desk"]
+                .into_iter()
+                .enumerate()
+                .map(|(id, name)| HostView {
+                    id: HostId(id as u32),
+                    name: name.to_owned(),
+                    status: HostStatus::Online,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (host, account) = on_host(hosts(), " desk/work ").expect("on desk");
+        assert_eq!((host.name.as_str(), account.as_str()), ("desk", "work"));
+        assert!(on_host(hosts(), "work").is_none());
+        assert!(on_host(hosts(), "home/work").is_none(), "no host is home");
+    }
+
     /// A host that is not there is named with why on the echo line.
     #[test]
     fn a_lost_host_says_why() {
@@ -330,7 +391,10 @@ mod tests {
             .unwrap_or_else(|refused| panic!("{refused}"));
         assert_eq!(
             futures::executor::block_on(answer),
-            "switch claude account: lab: not connected to an agent host"
+            (
+                "switch claude account: lab: not connected to an agent host".to_owned(),
+                None
+            )
         );
     }
 }

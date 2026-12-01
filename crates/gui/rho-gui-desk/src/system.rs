@@ -27,6 +27,7 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::hosts::{HostsAway, Reach};
 use rho_agents_client::charts::{EmptyAllowance, UsageChart};
+use rho_agents_client::protocol::QuotaSummary;
 use rho_agents_client::quota::Quotas;
 use rho_dealer::facts::{Dwell, Seen};
 use rho_dealer::focus::{self as dealer_focus, DealerFocus};
@@ -451,21 +452,18 @@ impl Desk {
     }
 
     /// When the snooze `until reset` ends for `address`: as the empty
-    /// allowance there resets, by the latest reset any host reported for
-    /// an allowance of the account that has nothing left.
+    /// allowance there first resets, by the earliest reset any host
+    /// reported for an allowance of the account that has nothing left. The
+    /// card is back then, when the account may have room.
     fn resets(&self, address: &Address) -> Option<Timestamp> {
         let account = EmptyAllowance::from_address(address)?.account;
         let quotas = self.frame.published::<Signal<Quotas>>()?;
         let quotas = quotas.peek();
-        self.frame
-            .hosts()
-            .iter()
-            .flat_map(|host| quotas.summaries(host.id))
-            .filter(|summary| summary.auth_namespace.as_deref() == Some(account.as_str()))
-            .filter(|summary| summary.remaining_percent == 0)
-            .filter_map(|summary| summary.reset_at_unix)
-            .max()
-            .and_then(|at| Timestamp::from_second(at).ok())
+        let hosts = self.frame.hosts();
+        first_reset(
+            hosts.iter().flat_map(|host| quotas.summaries(host.id)),
+            &account,
+        )
     }
 
     fn card(&self, address: &Address) -> Option<Card> {
@@ -1022,4 +1020,19 @@ mod tests {
             "a run, ranked long ago"
         );
     }
+}
+
+/// The earliest reset of an allowance of `account` that has nothing left,
+/// among what the hosts reported.
+pub(crate) fn first_reset<'a>(
+    reported: impl IntoIterator<Item = &'a QuotaSummary>,
+    account: &str,
+) -> Option<Timestamp> {
+    reported
+        .into_iter()
+        .filter(|summary| summary.auth_namespace.as_deref() == Some(account))
+        .filter(|summary| summary.remaining_percent == 0)
+        .filter_map(|summary| summary.reset_at_unix)
+        .min()
+        .and_then(|at| Timestamp::from_second(at).ok())
 }
