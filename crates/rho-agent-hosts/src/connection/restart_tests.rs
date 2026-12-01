@@ -89,6 +89,16 @@ impl Host {
         panic!("the test host ended before it listened");
     }
 
+    /// Sends `signal` (`STOP`, `CONT`) to the host process.
+    fn signal(&self, signal: &str) {
+        let sent = std::process::Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(self.0.id().to_string())
+            .status()
+            .unwrap();
+        assert!(sent.success(), "kill -{signal}");
+    }
+
     /// `SIGKILL`: no close reaches the client.
     fn kill(mut self) {
         self.0.kill().unwrap();
@@ -239,8 +249,8 @@ fn a_host_killed_and_started_again_at_once_is_reconnected_within_seconds() {
     assert!(took < Duration::from_secs(10), "took {took:?}");
 }
 
-/// Killed and left down: the client says so within seconds, rather than
-/// waiting out the recovery window a roaming host gets, and connects
+/// Killed and left down: the client says so within seconds, before the
+/// connection gives up on a silent host, and connects
 /// when the host is back.
 #[test]
 fn a_host_killed_and_left_down_is_reported_within_seconds() {
@@ -269,6 +279,42 @@ fn a_host_killed_and_left_down_is_reported_within_seconds() {
     let took = restarted.elapsed();
     eprintln!("reconnected {took:?} after the restart");
     assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// Frozen, as a host is whose machine slept or whose network went: no
+/// close reaches the client, and its process is still there. The client
+/// says it is not answering once, gives the connection up within seconds
+/// rather than wait on it, and connects again when the host thaws.
+#[test]
+fn a_host_gone_silent_is_given_up_and_dialled_again() {
+    let (directory, runtime) = rig();
+    let host = Host::start(directory.path());
+    let mut heard = connect(directory.path(), runtime);
+    runtime
+        .block_on(heard.until(Duration::from_secs(20), is_ready))
+        .expect("the first connection");
+
+    host.signal("STOP");
+    let frozen = std::time::Instant::now();
+    let before = runtime
+        .block_on(heard.until(
+            Duration::from_secs(40),
+            |event| matches!(event, ConnEvent::Disconnected(reason) if reason == "not answering"),
+        ))
+        .unwrap_or_else(|heard| panic!("no drop within 40s; heard {heard:?}"));
+    let took = frozen.elapsed();
+    eprintln!("dropped {took:?} after the freeze; heard {before:?}");
+    assert_eq!(before, ["recovering"], "said quiet once, then dropped");
+    assert!(took < Duration::from_secs(15), "took {took:?}");
+
+    host.signal("CONT");
+    let thawed = std::time::Instant::now();
+    let before = runtime
+        .block_on(heard.until(Duration::from_secs(30), is_ready))
+        .unwrap_or_else(|heard| panic!("no reconnect within 30s; heard {heard:?}"));
+    let took = thawed.elapsed();
+    eprintln!("reconnected {took:?} after the thaw; heard {before:?}");
+    assert!(took < Duration::from_secs(12), "took {took:?}");
 }
 
 /// `test-support` is what every other crate's tests turn on, and a build

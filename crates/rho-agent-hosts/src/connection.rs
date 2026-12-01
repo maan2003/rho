@@ -336,7 +336,7 @@ async fn supervise(
         // failed is the log's.
         tracing::warn!(host = %target.describe(), detail = %format!("{error:#}"), "agent host connection ended");
         let refused = refusal(&error);
-        if let Some(event) = said.hear(refused.as_ref(), connected)
+        if let Some(event) = said.hear(refused.as_ref(), Ended::of(&error, connected))
             && events.unbounded_send(event).is_err()
         {
             break;
@@ -374,10 +374,10 @@ enum Said {
 }
 
 impl Said {
-    /// What the window hears of a dial that ended, refused or not, after
-    /// the host answered on it or not; nothing when that is what it heard.
-    fn hear(&mut self, refused: Option<&Refusal>, connected: bool) -> Option<ConnEvent> {
-        if connected {
+    /// What the window hears of a dial that ended, refused or not, and how;
+    /// nothing when that is what it heard.
+    fn hear(&mut self, refused: Option<&Refusal>, ended: Ended) -> Option<ConnEvent> {
+        if ended != Ended::Unreached {
             *self = Self::Nothing;
         }
         match refused {
@@ -390,12 +390,41 @@ impl Said {
             None if matches!(self, Self::Away | Self::Refused(Refusal::Wire(_))) => None,
             None => {
                 *self = Self::Away;
-                let reason = match connected {
-                    true => "connection lost",
-                    false => "cannot reach the host",
+                let reason = match ended {
+                    Ended::Unreached => "cannot reach the host",
+                    Ended::Lost => "connection lost",
+                    Ended::Silent => "not answering",
                 };
                 Some(ConnEvent::Disconnected(reason.to_owned()))
             }
+        }
+    }
+}
+
+/// How a dial ended, as far as the window tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// The host never answered on it.
+    Unreached,
+    /// The host answered, and then the connection ended.
+    Lost,
+    /// The host answered, then said nothing until the connection gave up
+    /// on it ([`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`]).
+    Silent,
+}
+
+impl Ended {
+    fn of(error: &anyhow::Error, connected: bool) -> Self {
+        let timed_out = error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<iroh::endpoint::ConnectionError>(),
+                Some(iroh::endpoint::ConnectionError::TimedOut)
+            )
+        });
+        match (connected, timed_out) {
+            (false, _) => Self::Unreached,
+            (true, false) => Self::Lost,
+            (true, true) => Self::Silent,
         }
     }
 }
@@ -507,9 +536,6 @@ async fn run(
         return Ok(());
     }
     *connected = true;
-    if events.unbounded_send(ConnEvent::Recovered).is_err() {
-        return Ok(());
-    }
 
     let streams_dialer = dialer
         .lock()
@@ -521,29 +547,18 @@ async fn run(
         let events = events.clone();
         let connection = connection.clone();
         tokio::spawn(async move {
-            const RECOVERY_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-            let mut received = connection.stats().authenticated_packets;
-            let mut last_received = tokio::time::Instant::now();
-            let mut recovering = false;
+            let mut quiet = Quiet::new(
+                connection.stats().authenticated_packets,
+                tokio::time::Instant::now(),
+            );
             loop {
                 interval.tick().await;
-                let current = connection.stats().authenticated_packets;
-                if current != received {
-                    received = current;
-                    last_received = tokio::time::Instant::now();
-                }
-                let elapsed = last_received.elapsed();
-                if elapsed >= RECOVERY_NOTICE_AFTER {
-                    recovering = true;
-                    if events.unbounded_send(ConnEvent::Recovering).is_err() {
-                        break;
-                    }
-                } else if recovering {
-                    recovering = false;
-                    if events.unbounded_send(ConnEvent::Recovered).is_err() {
-                        break;
-                    }
+                let heard = connection.stats().authenticated_packets;
+                if let Some(event) = quiet.observe(heard, tokio::time::Instant::now())
+                    && events.unbounded_send(event).is_err()
+                {
+                    break;
                 }
             }
         })
@@ -568,6 +583,49 @@ async fn run(
     health_task.abort();
     let _ = health_task.await;
     Err(ended)
+}
+
+/// How long a connected host may say nothing before the window shows it
+/// as not answering. Iroh's heartbeat reaches us from a live host at least
+/// every five seconds, so this is one missed. The connection itself is given
+/// up, and the host dialled again, once it has been silent for
+/// [`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`].
+const QUIET_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// Whether a connected host has gone quiet, from how many packets it has
+/// sent so far. It says only when that changes.
+struct Quiet {
+    heard: u64,
+    heard_at: tokio::time::Instant,
+    quiet: bool,
+}
+
+impl Quiet {
+    fn new(heard: u64, now: tokio::time::Instant) -> Self {
+        Self {
+            heard,
+            heard_at: now,
+            quiet: false,
+        }
+    }
+
+    /// `heard` packets so far, at `now`: `Recovering` when the host has
+    /// just gone quiet, `Recovered` when a quiet host speaks again.
+    fn observe(&mut self, heard: u64, now: tokio::time::Instant) -> Option<ConnEvent> {
+        if heard != self.heard {
+            self.heard = heard;
+            self.heard_at = now;
+        }
+        let quiet = now.duration_since(self.heard_at) >= QUIET_NOTICE_AFTER;
+        if quiet == self.quiet {
+            return None;
+        }
+        self.quiet = quiet;
+        Some(match quiet {
+            true => ConnEvent::Recovering,
+            false => ConnEvent::Recovered,
+        })
+    }
 }
 
 /// Runs every stream on the connection for as long as it is up: one that
@@ -662,7 +720,8 @@ const HOST_PROCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(1
 /// connection is the only word on it, so then it never ends. A killed
 /// host sends no close over the IPC socket, and one started again at the
 /// same identity ignores what was meant for the old one: without this the
-/// connection would wait out the recovery window a roaming host gets.
+/// connection would end only once it gave up on a silent host
+/// ([`rho_iroh_auth::AUTHENTICATED_IDLE_TIMEOUT`]).
 async fn exited(process: Option<rho_rpc::OwnerWatch>) -> anyhow::Error {
     let Some(process) = process else {
         return futures::future::pending().await;
@@ -1008,9 +1067,59 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        ConnEvent, INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, Refusal, Said, abort_tasks,
-        next_reconnect_delay, refusal, ssh_failure,
+        ConnEvent, Ended, INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, Quiet, Refusal, Said,
+        abort_tasks, next_reconnect_delay, refusal, ssh_failure,
     };
+
+    /// A host that goes quiet is said to once, however long it stays
+    /// quiet, and once more when it speaks again; a host heard from just
+    /// inside the notice is never quiet.
+    #[test]
+    fn a_quiet_host_is_said_once_until_it_speaks() {
+        let start = tokio::time::Instant::now();
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        let name = |event: Option<ConnEvent>| match event {
+            None => "",
+            Some(ConnEvent::Recovering) => "recovering",
+            Some(ConnEvent::Recovered) => "recovered",
+            Some(_) => "other",
+        };
+        let mut quiet = Quiet::new(10, start);
+        // Heard at 6s, so 12s is still within the notice of it.
+        let heard: Vec<&str> = [(1, 10), (6, 11), (12, 11)]
+            .into_iter()
+            .map(|(second, packets)| name(quiet.observe(packets, at(second))))
+            .collect();
+        assert_eq!(heard, ["", "", ""]);
+        let heard: Vec<&str> = (13..40)
+            .map(|second| name(quiet.observe(11, at(second))))
+            .filter(|said| !said.is_empty())
+            .collect();
+        assert_eq!(heard, ["recovering"], "said once through 27 silent seconds");
+        assert_eq!(name(quiet.observe(12, at(40))), "recovered");
+        assert_eq!(name(quiet.observe(12, at(41))), "");
+    }
+
+    /// A connection that gave up on a silent host reads `not answering`;
+    /// one that ended any other way after the host answered reads
+    /// `connection lost`; a dial that timed out before it is unreached.
+    #[test]
+    fn a_connection_given_up_on_reads_not_answering() {
+        let closed = |reason: iroh::endpoint::ConnectionError| {
+            anyhow::Error::new(reason).context("the connection closed")
+        };
+        let timed_out = closed(iroh::endpoint::ConnectionError::TimedOut);
+        let reset = closed(iroh::endpoint::ConnectionError::Reset);
+        assert_eq!(Ended::of(&timed_out, true), Ended::Silent);
+        assert_eq!(Ended::of(&reset, true), Ended::Lost);
+        assert_eq!(Ended::of(&timed_out, false), Ended::Unreached);
+
+        let mut said = Said::Nothing;
+        assert!(matches!(
+            said.hear(None, Ended::Silent),
+            Some(ConnEvent::Disconnected(reason)) if reason == "not answering"
+        ));
+    }
 
     /// SSH's own failures are told apart by what it said: a login refused
     /// needs the user, a host not reached is away; the remote `rho`
@@ -1085,24 +1194,31 @@ mod tests {
         };
         let mut said = Said::Nothing;
         assert_eq!(
-            words(said.hear(Some(&wire), false)).as_deref(),
+            words(said.hear(Some(&wire), Ended::Unreached)).as_deref(),
             Some("needs you · speaks rho/ui/72 · this window speaks rho/ui/73")
         );
-        assert_eq!(words(said.hear(None, false)), None, "restarting to update");
+        assert_eq!(
+            words(said.hear(None, Ended::Unreached)),
+            None,
+            "restarting to update"
+        );
         assert_eq!(said, Said::Refused(wire.clone()), "still needs you");
         assert_eq!(
-            words(said.hear(None, true)).as_deref(),
+            words(said.hear(None, Ended::Lost)).as_deref(),
             Some("away · connection lost"),
             "a dial got through"
         );
 
         let mut said = Said::Nothing;
-        said.hear(Some(&login), false);
+        said.hear(Some(&login), Ended::Unreached);
         assert_eq!(
-            words(said.hear(None, false)).as_deref(),
+            words(said.hear(None, Ended::Unreached)).as_deref(),
             Some("away · cannot reach the host")
         );
-        assert!(said.hear(None, false).is_none(), "away is said once");
+        assert!(
+            said.hear(None, Ended::Unreached).is_none(),
+            "away is said once"
+        );
     }
 
     /// A stream that keeps failing opens again by itself, waiting longer
