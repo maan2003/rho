@@ -38,7 +38,7 @@ shows:
 - `deal.Card` view-only tabular sheet (`92 ch`, starting on row 1 after the `14 px` top gap): up to seven 1-line waiting rows in deal order, each with subject, optional exception tag (`failed` or `needs you` in `failed`, `away` in `quiet`), right-aligned `quiet` primary `:label`, and right-aligned `quiet` age. The overflow sits quietly below (`and 2 more · :rho`).
 states:
 - empty: top-left title row reads `desk · 0 wait` once every attached host answers; calm empty sheet
-- loading: the title row reads `desk · reading…` until the local cache has been read; with cached cards it then counts from them, and with an empty cache it keeps `reading…` until each attached host has answered once or is `away` (never flashing a false `0 wait` while hosts connect), while `connecting` shows calmly in the Top-Right Global Status Bar
+- loading: the title row reads `desk · reading…` until the local cache has been read; with cached cards it then counts from them, and for a host the cache holds nothing of (such as on first start) it keeps `reading…` until that host has answered once or is `away` or needs the user (never flashing a false `0 wait` while hosts connect), while `connecting` shows calmly in the Top-Right Global Status Bar
 - partial: waiting rows include locally cached cards from `away` hosts (marked calmly with `away` tag on those rows and `<host> away` once in the Top-Right Global Status Bar)
 - error: hosts that are `away` stay calm in the Top-Right Global Status Bar; hosts in `needs you` state (key touch / enrollment) surface in red in the Top-Right Global Status Bar and `list hosts`
 - full: the view-only tabular waiting rows and quiet overflow line (no cursor)
@@ -72,4 +72,4 @@ cases: nothing waits; more than seven cards; skipped cards held back; a cold ret
 
 ## rule a cold return opens the desk
 decided: 2026-11-28 · kept at 10m so returning after a chime lands on Desk where `space-j` always opens the chimed card instead of skipping the thread left on screen
-when the user returns within ten minutes away, then their `window.Screen` is where they left it; after more than ten minutes away, the `Desk` is on screen. Away begins when the window loses the keyboard, the device goes idle, or the laptop sleeps; time asleep counts as time away, even when the lid closed seconds after the last key, and the desk's ages are fresh the moment the laptop wakes.
+when the user returns within ten minutes away, then their `window.Screen` is where they left it; after more than ten minutes away, the `Desk` is on screen. Away begins when the window loses the keyboard, the device goes idle, or the laptop sleeps; time asleep counts as time away, even when the lid closed seconds after the last key while the user was at the window, and the desk's ages are fresh the moment the laptop wakes.

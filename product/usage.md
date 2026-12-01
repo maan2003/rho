@@ -30,7 +30,7 @@ states:
 - empty: `no account has reported its allowance yet`, or `nothing spent in the last 7 days` (or 30); no empty picture
 - loading: `waiting for the agent hosts' answer`
 - partial: a known account without a report says `allowance not reported` beside accounts that have reported; any attached host that returned an error appears as one quiet row (`lab · no answer: no such method`) that stays while true
-- error: `no agent host is attached`; an away host shows in red in the Top-Right Global Status Bar, since the chart needs every attached host's answer
+- error: `no agent host is attached`; while the chart is in view, an away host shows in red in the Top-Right Global Status Bar, since the chart needs every attached host's answer
 - full: the allowance rows or spending totals, then the picture
 keys:
 - `j`, `k`: step through allowance rows (the point stays on its row as percentages update); `enter`, or `f` with a label on each account row: switch that row's host to that Claude account
@@ -55,6 +55,6 @@ steps:
 2. the user reads the allowance rows; the picture shows how quickly the allowance has fallen
    - if they want a wider view or spending breakdown, they switch to `30d` or another chart in place
    - if a Claude account is low, they run `switch claude account` from `window.Commands`, which unblocks already-running Claude agents on their next request as well as new ones
-system: asks every attached host when the chart opens, again each time the user comes back to the chart, and again when a host comes back, and puts their answers together; rotates GPT accounts automatically and applies Claude account switches to running and new agents alike.
+system: asks every attached host when the chart opens, again every time the chart comes back into view, and again when a host comes back, and puts their answers together; rotates GPT accounts automatically and applies Claude account switches to running and new agents alike.
 user: which chart, and whether to switch the active Claude account.
 cases: no account has reported; an account has not reported a reset time; a reset time has passed since the last report; running Claude agents blocked on an empty account unblock immediately after `switch claude account`.
