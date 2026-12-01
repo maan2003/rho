@@ -407,7 +407,8 @@ pub struct BaseDocument {
     pub(crate) pending_resource_deallocations: Vec<anyrender::ResourceId>,
 
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
-    /// elements without re-fetching from the network.
+    /// elements without re-fetching from the network. Decoded images no node
+    /// shows are evicted once the cache holds more than [`IMAGE_CACHE_BUDGET`].
     pub(crate) image_cache: HashMap<String, ImageData>,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
@@ -1738,6 +1739,9 @@ impl BaseDocument {
                 }
             }
         }
+
+        // Now that the waiting nodes hold it, what no node shows may go.
+        evict_unshown_images(&mut self.image_cache, IMAGE_CACHE_BUDGET);
     }
 
     /// Snapshot the node's pre-mutation state (element state and attributes) ahead of
@@ -3484,6 +3488,78 @@ impl AsRef<BaseDocument> for BaseDocument {
 impl AsMut<BaseDocument> for BaseDocument {
     fn as_mut(&mut self) -> &mut BaseDocument {
         self
+    }
+}
+
+/// How many bytes of decoded raster images the image cache may hold before
+/// it lets go of those no node shows. A long-lived document that shows many
+/// large images in turn (a chat scrolled through) would otherwise keep every
+/// one it ever decoded.
+const IMAGE_CACHE_BUDGET: usize = 256 * 1024 * 1024;
+
+/// Evicts cached raster images that only the cache holds, until what it
+/// holds weighs no more than `budget` decoded bytes. An image a node still
+/// shows stays (evicting it would free nothing); one evicted is fetched and
+/// decoded again if a node asks for it later.
+fn evict_unshown_images(cache: &mut HashMap<String, ImageData>, budget: usize) {
+    fn weight(image: &ImageData) -> usize {
+        match image {
+            ImageData::Raster(raster) => raster.data.len(),
+            _ => 0,
+        }
+    }
+    let mut total: usize = cache.values().map(weight).sum();
+    if total <= budget {
+        return;
+    }
+    let mut unshown: Vec<(String, usize)> = cache
+        .iter()
+        .filter(|(_, image)| matches!(image, ImageData::Raster(raster) if raster.data.strong_count() == 1))
+        .map(|(url, image)| (url.clone(), weight(image)))
+        .collect();
+    // The heaviest go first, so the fewest images are decoded again.
+    unshown.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (url, size) in unshown {
+        if total <= budget {
+            break;
+        }
+        cache.remove(&url);
+        total -= size;
+    }
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use super::*;
+
+    fn raster(bytes: usize) -> ImageData {
+        ImageData::Raster(RasterImageData::new(1, 1, Arc::new(vec![0; bytes])))
+    }
+
+    /// Over its budget, the cache lets go of the images no node shows,
+    /// heaviest first, and only until it is back under; a shown image
+    /// stays whatever it weighs.
+    #[test]
+    fn the_cache_evicts_unshown_images_until_it_is_under_budget() {
+        let mut cache = HashMap::new();
+        let shown = raster(500);
+        cache.insert("shown".to_owned(), shown.clone());
+        for (url, bytes) in [("big", 300), ("mid", 200), ("small", 100)] {
+            cache.insert(url.to_owned(), raster(bytes));
+        }
+        // 1100 held: under 2000, nothing goes.
+        evict_unshown_images(&mut cache, 2000);
+        assert_eq!(cache.len(), 4);
+        // Over 700: dropping `big` (300) leaves 800, still over; `mid`
+        // (200) leaves 600; `small` stays.
+        evict_unshown_images(&mut cache, 700);
+        let mut kept: Vec<&str> = cache.keys().map(String::as_str).collect();
+        kept.sort();
+        assert_eq!(kept, ["shown", "small"]);
+        // Under any budget, the shown image stays.
+        evict_unshown_images(&mut cache, 0);
+        assert_eq!(cache.keys().collect::<Vec<_>>(), ["shown"]);
+        drop(shown);
     }
 }
 
