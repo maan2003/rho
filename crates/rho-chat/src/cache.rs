@@ -1236,7 +1236,7 @@ pub(crate) fn read_mail(db: &RhoDb, host: EndpointId, head: ChatSeq) -> HostChat
             .range((host.0, "")..)
             .take_while(|(key, _)| key.value().0 == host.0)
             .filter_map(|(key, binding)| {
-                let name = LabelName::parse(key.value().1).ok()?;
+                let name = LabelName::kept(key.value().1).ok()?;
                 Some((name, binding.value().into_owned()))
             }),
     )

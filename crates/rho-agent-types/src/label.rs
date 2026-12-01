@@ -20,16 +20,36 @@ use crate::{AgentId, RuntimeLabel};
 /// The four value directives, which no label may be called.
 pub const DIRECTIVES: [&str; 4] = ["repo", "dir", "model", "host"];
 
-/// A label's name, as the user types it after the `:`: lowercase ASCII
-/// letters and digits, with `-`, `_`, `.` and `/` inside (`org/tide`).
-/// Validated once, here; `@` is never part of it, as `:rho@lab` is the
-/// window's way to say which host's `rho`.
+/// A label's name, as the user types it after the `:`: at least
+/// [`LabelName::MIN_LEN`] lowercase ASCII letters and digits, with `-`,
+/// `_`, `.` and `/` inside (`org/tide`). Validated once, here; `@` is
+/// never part of it, as `:rho@lab` is the window's way to say which
+/// host's `rho`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, Pack, Unpack)]
 pub struct LabelName(String);
 
 impl LabelName {
-    /// `text` as a label's name, or why it cannot be one.
+    /// The fewest letters a name has: `:p` and `:d` are faces, which no
+    /// label may be, as every label a Draft names acts.
+    pub const MIN_LEN: usize = 2;
+
+    /// `text` as a new label's name, or why it cannot be one.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let name = Self::kept(text)?;
+        if name.0.len() < Self::MIN_LEN {
+            return Err(format!(
+                "`{name}` is no label: a name has {} letters or more",
+                Self::MIN_LEN
+            ));
+        }
+        Ok(name)
+    }
+
+    /// `text` as the name of a label made before, which an index, a
+    /// place's address or a sealed thread kept: the shape of a name, but
+    /// not the length [`LabelName::parse`] asks of a new one, as a label
+    /// made when one letter was enough still goes by its name.
+    pub fn kept(text: &str) -> Result<Self, String> {
         let name = text.trim();
         let inner = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_./".contains(c);
         let edge =
@@ -148,9 +168,34 @@ mod tests {
             "model",
             "host",
             "ré",
+            "p",
+            "7",
         ] {
             assert!(LabelName::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A one-letter label made before names had two letters is still
+    /// read back, from the wire and from a name an index kept; no new
+    /// one is made.
+    #[test]
+    fn a_one_letter_label_made_before_is_kept_but_never_made() {
+        // The encoding is derived, as it was when `p` could be made: these
+        // are the bytes an old log holds.
+        let old = LabelName::kept("p").unwrap();
+        let mut logged = senax_encoder::encode(&old).unwrap();
+        assert_eq!(
+            senax_encoder::decode::<LabelName>(&mut logged).unwrap(),
+            old
+        );
+        let packed = senax_encoder::pack(&old).unwrap();
+        assert_eq!(
+            senax_encoder::unpack::<LabelName>(&mut packed.as_ref()).unwrap(),
+            old
+        );
+        assert!(LabelName::parse("p").is_err());
+        assert!(LabelName::kept("P").is_err());
+        assert!(LabelName::kept("dir").is_err());
     }
 
     /// The basename first, then `org/name`, whatever shape the address

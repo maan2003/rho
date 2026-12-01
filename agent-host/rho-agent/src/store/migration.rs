@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(name("tide!"), "tide-2");
         assert_eq!(name("  NAPI socket   strategy "), "napi-socket-strategy");
         assert_eq!(name("Repo"), "repo-2");
-        assert_eq!(name("été"), "t");
+        assert_eq!(name("été"), "t-2", "one letter is no name");
         assert_eq!(name("🙂"), "project");
         assert_eq!(name("org/Tide.rs"), "org/tide.rs");
     }

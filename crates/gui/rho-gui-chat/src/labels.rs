@@ -31,7 +31,7 @@ impl Addressed for LabelKey {
         let (host, name) = rest.split_once('/')?;
         Some(Self {
             host: host.parse().ok()?,
-            name: LabelName::parse(name).ok()?,
+            name: LabelName::kept(name).ok()?,
         })
     }
 }
@@ -561,7 +561,14 @@ fn on_host(
     if !alias.is_empty() && !alias.eq_ignore_ascii_case(&mailbox.host_name(host)) {
         return Err("that label is another host's".to_owned());
     }
-    LabelName::parse(name)
+    let name = LabelName::kept(name)?;
+    let held = mailbox
+        .chat(host)
+        .is_some_and(|chat| chat.binding(&name).is_some());
+    match held {
+        true => Ok(name),
+        false => LabelName::parse(name.as_str()),
+    }
 }
 
 /// `tag thread` and `untag thread` on a `🔒` thread: its tags are plain
@@ -579,7 +586,14 @@ pub(crate) fn tag_local(frame: Frame, thread: LocalThreadId, typed: Option<Strin
     });
     let offered = tags.clone();
     let act = move |frame: Frame, line: String| {
-        let name = match LabelName::parse(line.trim().trim_start_matches(':')) {
+        // Untagging names a tag the thread has, made perhaps when one
+        // letter was a name.
+        let line = line.trim().trim_start_matches(':');
+        let name = match if add {
+            LabelName::parse(line)
+        } else {
+            LabelName::kept(line)
+        } {
             Ok(name) => name,
             Err(why) => return frame.echo(format!("{what}: {why}")),
         };

@@ -6,7 +6,7 @@ use std::ops::Range;
 use rho_agent_types::{LabelBinding, LabelName, RuntimeLabel};
 
 use crate::opening::{LabelRef, read, resolve_host};
-use crate::scan::{MIN_NAME, host_letter, label_letter, overlaps, starts_word, unplain};
+use crate::scan::{host_letter, label_letter, overlaps, starts_word, unplain};
 use crate::{Directive, Token, TokenKind, scan};
 
 /// What the words being written can name, and where they are written.
@@ -174,7 +174,7 @@ fn name_completion<H: Copy + Eq>(
     // Uppercase is a host's alone, after `@`.
     let (name, _) = written.split_once('@').unwrap_or((written, ""));
     // Under two letters it may be a face, `:p`, and `enter` must send it.
-    if name.len() < MIN_NAME || !name.chars().all(label_letter) {
+    if name.len() < LabelName::MIN_LEN || !name.chars().all(label_letter) {
         return None;
     }
     let mut candidates: Vec<(bool, String)> = Vec::new();

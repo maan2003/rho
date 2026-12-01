@@ -9,7 +9,8 @@
 //! the word no token (`:rho's`). So `Note:`, `12:30`, `a:b`, `https://x`,
 //! `::` and a lone `:` never act, nor does `:Rho`. Nor do the faces and
 //! emoji people type in prose: a name of one letter (`:p`, `:d`, `:3`) is
-//! no token, nor is a name a `:` closes (`:tada:`, `:rho@lab:`).
+//! no token, as no label is ([`LabelName::MIN_LEN`]), nor is a name a `:`
+//! closes (`:tada:`, `:rho@lab:`).
 //!
 //! Nothing acts in a line that starts with `>` (a quote), in a fenced code
 //! block (from a line of three or more backticks or tildes to the line
@@ -23,6 +24,8 @@
 //! starts in a code span; it is incomplete without one.
 
 use std::ops::Range;
+
+use rho_agent_types::LabelName;
 
 use crate::{Directive, Token, TokenKind};
 
@@ -125,12 +128,9 @@ fn name_at(text: &str, start: usize) -> Option<(String, Option<String>, usize)> 
     };
     // `:tada:` is an emoji's name, not a token.
     let after = &word[len..];
-    (name.len() >= MIN_NAME && !after.starts_with(':') && after.chars().all(trailing))
+    (name.len() >= LabelName::MIN_LEN && !after.starts_with(':') && after.chars().all(trailing))
         .then(|| (name.to_owned(), host, start + len))
 }
-
-/// The fewest letters a token's name has: `:p` and `:d` are faces.
-pub(crate) const MIN_NAME: usize = 2;
 
 /// `word` up to its last letter that `edge` takes.
 fn trim_to(word: &str, edge: impl Fn(char) -> bool) -> &str {

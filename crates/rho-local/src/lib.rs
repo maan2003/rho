@@ -160,7 +160,7 @@ pub fn thread(marks: &Marks, id: LocalThreadId) -> Option<LocalThread> {
         title,
         entries: entries.into_iter().map(|(_, entry)| entry).collect(),
         tags: (root.tags.iter())
-            .filter_map(|tag| LabelName::parse(tag).ok())
+            .filter_map(|tag| LabelName::kept(tag).ok())
             .collect(),
         about: root.about.clone(),
     })

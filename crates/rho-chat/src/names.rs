@@ -59,7 +59,7 @@ impl LabelNames {
     ) -> Vec<(EndpointId, LabelName)> {
         let typed = typed.trim();
         let (name, alias) = split(typed.strip_prefix(':').unwrap_or(typed));
-        let Ok(name) = LabelName::parse(name) else {
+        let Ok(name) = LabelName::kept(name) else {
             return Vec::new();
         };
         let Some(hosts) = self.hosts_with.get(&name) else {

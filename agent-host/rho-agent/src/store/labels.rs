@@ -82,7 +82,7 @@ impl LabelRead for ReadTxn {
 
 /// A name the index wrote, which was a label's when it did.
 fn stored_name(name: &str) -> LabelName {
-    LabelName::parse(name).expect("the index holds label names")
+    LabelName::kept(name).expect("the index holds label names")
 }
 
 pub trait LabelWrite {

@@ -440,6 +440,7 @@ impl AgentPool {
     /// or a standing agent as a swarm. A name taken is refused, as is a
     /// swarm whose agent the host does not have.
     pub async fn create_label(&self, name: LabelName, binding: LabelBinding) -> anyhow::Result<()> {
+        LabelName::parse(name.as_str()).map_err(anyhow::Error::msg)?;
         let _gate = self.starts.lock().await;
         let mut write = self.db.write().await;
         anyhow::ensure!(
@@ -720,7 +721,7 @@ mod tests {
                 &mut write,
                 at,
                 MessageId(rho_agent_types::ChatSeq(999)),
-                &[label("x")]
+                &[label("xx")]
             )
             .is_err(),
             "no message, no thread"

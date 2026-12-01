@@ -1338,6 +1338,7 @@ impl MailWrite for WriteTxn {
             return Ok(());
         }
         anyhow::ensure!(self.held_label(to).is_none(), "the label :{to} exists");
+        LabelName::parse(to.as_str()).map_err(anyhow::Error::msg)?;
         let event = ChatEvent::LabelRenamed {
             from: from.clone(),
             to: to.clone(),
@@ -1362,6 +1363,13 @@ impl MailWrite for WriteTxn {
         }
         if self.held_thread_labels(thread) == whole {
             return Ok(());
+        }
+        // A name from the wire is read back as it was written; one that
+        // makes a label is a new name.
+        for label in &whole {
+            if self.held_label(label).is_none() {
+                LabelName::parse(label.as_str()).map_err(anyhow::Error::msg)?;
+            }
         }
         for label in &whole {
             if self.held_label(label).is_none() {

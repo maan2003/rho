@@ -454,7 +454,7 @@ async fn labels_move_and_go_with_every_thread_that_carries_them() {
         "a name in use"
     );
     assert!(
-        write.rename_label(at, &reef, &name("x")).is_err(),
+        write.rename_label(at, &reef, &name("xx")).is_err(),
         "no such label"
     );
     write.rename_label(at, &tide, &reef).unwrap();
@@ -490,6 +490,37 @@ async fn labels_move_and_go_with_every_thread_that_carries_them() {
             "flaky=None"
         ]
     );
+}
+
+/// A one-letter label made when a letter was a name stays the thread's
+/// and is read back from the index, but no new one is made, by a tag or
+/// a rename, even when the wire brings one.
+#[tokio::test]
+async fn a_one_letter_label_made_before_stays_but_none_is_made() {
+    let (_dir, db) = db().await;
+    let old = LabelName::kept("p").unwrap();
+    let new = LabelName::kept("q").unwrap();
+    let tide = LabelName::parse("tide").unwrap();
+    let mut write = db.write().await;
+    let at = UnixMs(5);
+    let one = write
+        .post(at, None, said(Address::User, "one"), None)
+        .unwrap();
+    write.set_label(at, &old, Some(LabelBinding::Tag));
+    write.tag(at, one, vec![old.clone()]).unwrap();
+    write.commit();
+
+    let mut write = db.write().await;
+    assert!(write.tag(at, one, vec![old.clone(), new.clone()]).is_err());
+    assert!(write.rename_label(at, &old, &new).is_err());
+    write.tag(at, one, vec![old.clone(), tide.clone()]).unwrap();
+    write.commit();
+
+    let read = db.read();
+    assert_eq!(read.label(&old), Some(LabelBinding::Tag));
+    assert_eq!(read.label(&new), None);
+    assert_eq!(read.thread_labels(one), [old.clone(), tide]);
+    assert_eq!(read.labeled(&old), [one]);
 }
 
 /// A message reaches the members of the thread it is posted in and of the
