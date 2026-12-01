@@ -7,14 +7,14 @@
 //!
 //! The page shares the window's clipboard: a paste chord waits for the
 //! window's clipboard, which is offered to Chrome first, so the site pastes
-//! what the user copied anywhere. What the window's input method composes
-//! goes to the site as composed text.
+//! what the user copied anywhere; keys typed meanwhile follow it in order. What
+//! the window's input method composes goes to the site as composed text.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyrender::{AntiAliasing, PaintScene as _, Scene};
 use blitz_dom::Widget;
@@ -51,12 +51,58 @@ fn is_paste(key: &BlitzKeyEvent) -> bool {
     }
 }
 
-/// A paste chord held back until the window's clipboard answers.
+/// How long a paste chord waits for the window's clipboard before the
+/// next key gives up on it.
+const PASTE_PATIENCE: Duration = Duration::from_secs(1);
+
+/// A key pressed (`true`) or let go, by its evdev code.
+type KeyStroke = (u32, bool);
+
+/// A paste chord held back until the window's clipboard answers, and the
+/// keys typed meanwhile, held behind it in order.
 struct Paste {
     request: ClipboardRequest,
-    keycode: u32,
-    /// The key was let go before the answer came.
-    released: bool,
+    asked: Instant,
+    keys: Vec<KeyStroke>,
+}
+
+/// The paste a page waits on, if any.
+#[derive(Default)]
+struct Pasting(Option<Paste>);
+
+impl Pasting {
+    /// Holds the chord `keycode` until `request` is answered.
+    fn ask(&mut self, request: ClipboardRequest, keycode: u32, now: Instant) {
+        self.0 = Some(Paste {
+            request,
+            asked: now,
+            keys: vec![(keycode, true)],
+        });
+    }
+
+    /// The keys to send for `key`: none while a paste waits, which holds
+    /// it; all held, then it, once the paste waited too long; else it.
+    fn key(&mut self, key: KeyStroke, now: Instant) -> Vec<KeyStroke> {
+        let Some(paste) = &mut self.0 else {
+            return vec![key];
+        };
+        paste.keys.push(key);
+        if now.duration_since(paste.asked) < PASTE_PATIENCE {
+            return Vec::new();
+        }
+        self.0.take().map(|paste| paste.keys).unwrap_or_default()
+    }
+
+    /// The keys held behind the paste `request` answers, if it is the one
+    /// waited on.
+    fn answer(&mut self, request: Option<ClipboardRequest>) -> Option<Vec<KeyStroke>> {
+        let paste = self.0.take_if(|paste| request == Some(paste.request))?;
+        Some(paste.keys)
+    }
+
+    fn request(&self) -> Option<ClipboardRequest> {
+        self.0.as_ref().map(|paste| paste.request)
+    }
 }
 
 /// What the site holds from this screen, and what waits for it.
@@ -334,7 +380,7 @@ pub struct View {
     browsing: Browsing,
     guest: Rc<RefCell<Guest>>,
     mode: Signal<Mode>,
-    paste: Option<Paste>,
+    paste: Pasting,
     /// Each buffer as an image, made once: the renderer keeps what it
     /// made of an image by the image's identity.
     images: HashMap<u64, (Arc<Vec<u8>>, peniko::ImageData)>,
@@ -348,7 +394,7 @@ impl View {
             browsing,
             guest,
             mode,
-            paste: None,
+            paste: Pasting::default(),
             images: HashMap::new(),
             started: Instant::now(),
             paint_times: PaintTimes::new("page view scene"),
@@ -377,15 +423,15 @@ impl View {
         *self.mode.peek() == Mode::Insert
     }
 
-    /// Holds a paste chord back and asks for the window's clipboard; with
-    /// no clipboard to ask, the chord goes on as it is.
-    fn ask_paste(browsing: &Browsing, keycode: u32) -> Option<Paste> {
-        let request = browsing.shell.as_ref()?.request_clipboard_text().ok()?;
-        Some(Paste {
-            request,
-            keycode,
-            released: false,
-        })
+    /// Sends `keys` to the site, in order.
+    fn send(guest: &mut Guest, browser: &mut Browser, keys: Vec<KeyStroke>) {
+        for (keycode, pressed) in keys {
+            if pressed {
+                guest.key_down(browser, keycode);
+            } else {
+                guest.key_up(browser, keycode);
+            }
+        }
     }
 
     fn time(&self) -> u32 {
@@ -455,43 +501,38 @@ impl Widget for View {
                 let Some(keycode) = evdev(key.code) else {
                     return;
                 };
-                if self.paste.is_some() {
-                    return;
-                }
-                if is_paste(key)
-                    && let Some(paste) = Self::ask_paste(&self.browsing, keycode)
+                // A paste chord waits for the window's clipboard; with no
+                // clipboard to ask, it goes on as it is.
+                if self.paste.request().is_none()
+                    && is_paste(key)
+                    && let Some(request) = self
+                        .browsing
+                        .shell
+                        .as_ref()
+                        .and_then(|shell| shell.request_clipboard_text().ok())
                 {
-                    self.paste = Some(paste);
-                    return;
+                    return self.paste.ask(request, keycode, Instant::now());
                 }
-                guest.key_down(&mut browser, keycode);
+                let keys = self.paste.key((keycode, true), Instant::now());
+                Self::send(&mut guest, &mut browser, keys);
             }
             UiEvent::KeyUp(key) => {
                 let Some(keycode) = evdev(key.code) else {
                     return;
                 };
-                if let Some(paste) = self.paste.as_mut().filter(|paste| paste.keycode == keycode) {
-                    paste.released = true;
-                    return;
-                }
-                guest.key_up(&browser, keycode);
+                let keys = self.paste.key((keycode, false), Instant::now());
+                Self::send(&mut guest, &mut browser, keys);
             }
             // The window's clipboard answered: Chrome holds it, then the
             // chord pastes it.
             UiEvent::Paste(answer) => {
-                let Some(paste) = self
-                    .paste
-                    .take_if(|paste| answer.request == Some(paste.request))
-                else {
+                let Some(keys) = self.paste.answer(answer.request) else {
                     return;
                 };
                 if let Some(text) = &answer.text {
                     browser.offer_clipboard(guest.page, text);
                 }
-                guest.key_down(&mut browser, paste.keycode);
-                if paste.released {
-                    guest.key_up(&browser, paste.keycode);
-                }
+                Self::send(&mut guest, &mut browser, keys);
             }
             UiEvent::Ime(ime) if self.live() => {
                 let composed = match ime {
@@ -551,14 +592,14 @@ impl Widget for View {
     }
 
     fn awaits_paste(&self) -> Option<ClipboardRequest> {
-        self.paste.as_ref().map(|paste| paste.request)
+        self.paste.request()
     }
 
     /// The window lost the keyboard: the site is let go of what it held.
     /// Focused, the window's input method composes for the site.
     fn focus_changed(&mut self, focused: bool) -> bool {
         if !focused {
-            self.paste = None;
+            self.paste = Pasting::default();
             let browser = self.browsing.browser.borrow();
             self.guest.borrow_mut().release_input(&browser);
         }
@@ -594,6 +635,51 @@ mod tests {
         assert_eq!(
             transform * kurbo::Point::new(240.0, 130.0),
             kurbo::Point::new(220.0, 140.0)
+        );
+    }
+
+    /// Keys typed while a paste waits go after it, in the order typed,
+    /// the chord's own release among them; an answer to another request
+    /// sends nothing.
+    #[test]
+    fn keys_typed_while_a_paste_waits_follow_it_in_order() {
+        let (v, x, y) = (47, 45, 21);
+        let now = Instant::now();
+        let mut pasting = Pasting::default();
+        assert_eq!(pasting.key((x, true), now), [(x, true)]);
+        pasting.ask(ClipboardRequest::next(), v, now);
+        let request = pasting.request();
+        assert_eq!(pasting.key((x, true), now), []);
+        assert_eq!(pasting.key((v, false), now), []);
+        assert_eq!(pasting.key((x, false), now), []);
+        assert_eq!(pasting.answer(Some(ClipboardRequest::next())), None);
+        assert_eq!(pasting.answer(None), None);
+        assert_eq!(
+            pasting.answer(request),
+            Some(vec![(v, true), (x, true), (v, false), (x, false)])
+        );
+        assert_eq!(pasting.request(), None);
+        assert_eq!(pasting.key((y, true), now), [(y, true)]);
+    }
+
+    /// A clipboard that never answers holds the keys only so long: the
+    /// next key after that sends the chord and all behind it.
+    #[test]
+    fn a_paste_left_unanswered_lets_its_keys_go_at_the_next_key() {
+        let (v, x, y) = (47, 45, 21);
+        let now = Instant::now();
+        let mut pasting = Pasting::default();
+        pasting.ask(ClipboardRequest::next(), v, now);
+        let request = pasting.request();
+        assert_eq!(pasting.key((x, true), now + PASTE_PATIENCE / 2), []);
+        assert_eq!(
+            pasting.key((y, true), now + PASTE_PATIENCE),
+            [(v, true), (x, true), (y, true)]
+        );
+        assert_eq!(
+            pasting.answer(request),
+            None,
+            "a late answer pastes nothing"
         );
     }
 
