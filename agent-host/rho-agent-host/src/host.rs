@@ -8,8 +8,8 @@ use anyhow::Context as _;
 use rho_agent_hosts::protocol::{
     AllowMainPushes, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost, GccpList,
     GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove, IrohDevice,
-    IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, Open, PlatformSecretsSet, PlatformStatus,
-    Request, RevokeMainPushes, Snapshot,
+    IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, NameDevice, Open, PlatformSecretsSet,
+    PlatformStatus, Request, RevokeMainPushes, Snapshot,
 };
 use rho_rpc::ClientOrigin;
 use rho_rpc::protocol::{Answer, Call, write_frame};
@@ -236,10 +236,19 @@ where
                     .into_iter()
                     .map(|client| IrohDevice {
                         endpoint_id: endpoint_text(client.endpoint_id),
+                        name: client.name,
                         trusted_at_unix_secs: client.trusted_at_unix_secs,
                         asking: client.endpoint_id == caller,
                     })
                     .collect())
+            })
+            .await
+        }
+        Request::NameDevice(call) => {
+            respond(writer, call, |NameDevice { name }| async move {
+                // A name is for telling devices apart in a list, no more.
+                let name: String = name.trim().chars().take(64).collect();
+                Ok(iroh_auth.name_client(caller, &name).await)
             })
             .await
         }

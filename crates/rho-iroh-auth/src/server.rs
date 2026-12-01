@@ -12,6 +12,9 @@ use crate::shared::{EnrollmentCode, PairingKey, enrollment_code};
 
 const TRUSTED_CLIENTS: TableDefinition<TrustedClientId, TrustedClientValue> =
     TableDefinition::new("rho_iroh_auth_trusted_clients_v1");
+/// What each device trusted for good calls itself ([`IrohAuth::name_client`]).
+const CLIENT_NAMES: TableDefinition<TrustedClientId, &str> =
+    TableDefinition::new("rho_iroh_auth_client_names_v1");
 const MEMORY_TRUST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_MEMORY_TRUSTED_CLIENTS: usize = 4096;
 const MAX_RECENT_ENROLLMENT_CODES: usize = 4096;
@@ -27,11 +30,13 @@ struct TrustedClientValue {
 }
 
 /// A client the host trusts for good: a device's key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedClient {
     pub endpoint_id: EndpointId,
     /// When it came to be trusted, in seconds since the Unix epoch.
     pub trusted_at_unix_secs: u64,
+    /// What the device calls itself, once it has said.
+    pub name: Option<String>,
 }
 
 /// Error while approving an enrollment code.
@@ -210,13 +215,28 @@ impl TrustedClients {
     async fn all(&self) -> Vec<TrustedClient> {
         self.ensure_tables().await;
         let read = self.db.read();
+        let names = read.open_table(CLIENT_NAMES);
         read.open_table(TRUSTED_CLIENTS)
             .iter()
             .map(|(id, value)| TrustedClient {
                 endpoint_id: id.value().0,
                 trusted_at_unix_secs: value.value().trusted_at_unix_secs,
+                name: names.get(id.value()).map(|name| name.value().to_owned()),
             })
             .collect()
+    }
+
+    /// Keeps `name` for a client trusted for good; says whether it is one.
+    async fn name(&self, client_endpoint_id: EndpointId, name: &str) -> bool {
+        self.ensure_tables().await;
+        let id = TrustedClientId(client_endpoint_id);
+        let mut write = self.db.write().await;
+        let trusted = write.open_table(TRUSTED_CLIENTS).get(id).is_some();
+        if trusted {
+            write.open_table(CLIENT_NAMES).insert(id, name);
+            write.commit();
+        }
+        trusted
     }
 
     async fn trust(&self, client_endpoint_id: EndpointId) {
@@ -237,6 +257,9 @@ impl TrustedClients {
             .open_table(TRUSTED_CLIENTS)
             .remove(TrustedClientId(client_endpoint_id))
             .is_some();
+        write
+            .open_table(CLIENT_NAMES)
+            .remove(TrustedClientId(client_endpoint_id));
         write.commit();
         removed
     }
@@ -246,6 +269,7 @@ impl TrustedClients {
             .get_or_init(|| async {
                 let mut write = self.db.write().await;
                 write.open_table(TRUSTED_CLIENTS);
+                write.open_table(CLIENT_NAMES);
                 crate::gccp_hosts::init(&mut write);
                 write.commit();
             })
@@ -510,6 +534,13 @@ impl IrohAuth {
         self.inner.trusted.all().await
     }
 
+    /// Keeps what a client trusted for good calls itself, so the user can
+    /// tell it from the others ([`Self::trusted_clients`]); one trusted
+    /// only for a while is not kept, and the answer says so.
+    pub async fn name_client(&self, client_endpoint_id: EndpointId, name: &str) -> bool {
+        self.inner.trusted.name(client_endpoint_id, name).await
+    }
+
     /// Holds `connection`, just admitted as a client, for a revoke of its
     /// key to close. One whose key was revoked while it was being admitted
     /// is closed now; the answer says whether it stays open.
@@ -665,6 +696,40 @@ mod tests {
             auth.is_trusted_endpoint(phone).await,
             "the other device stays"
         );
+    }
+
+    /// A device trusted for good is listed by the name it gives itself; one
+    /// trusted only for a while keeps none, and a revoke forgets it.
+    #[tokio::test]
+    async fn a_trusted_device_is_listed_by_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let auth = IrohAuth::new(RhoDb::open(temp.path().join("auth.redb")), endpoint_id(1));
+        let (laptop, session) = (endpoint_id(2), endpoint_id(4));
+        let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
+        auth.begin_enrollment(laptop, code).await.unwrap();
+        auth.approve_code(&code).await.unwrap();
+        auth.trust_in_memory(session).await;
+        let names = || async {
+            auth.trusted_clients()
+                .await
+                .into_iter()
+                .map(|client| (client.endpoint_id, client.name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names().await, [(laptop, None)]);
+        assert!(auth.name_client(laptop, "maan-x1 · linux").await);
+        assert!(!auth.name_client(session, "ssh session").await);
+        assert_eq!(
+            names().await,
+            [(laptop, Some("maan-x1 · linux".to_owned()))]
+        );
+        assert!(auth.name_client(laptop, "work laptop").await, "named again");
+        assert_eq!(names().await, [(laptop, Some("work laptop".to_owned()))]);
+        auth.revoke(laptop).await;
+        let code = EnrollmentCode::from_str("ABCD-EFGH-JM").unwrap();
+        auth.begin_enrollment(laptop, code).await.unwrap();
+        auth.approve_code(&code).await.unwrap();
+        assert_eq!(names().await, [(laptop, None)], "trusted anew, unnamed");
     }
 
     #[tokio::test]

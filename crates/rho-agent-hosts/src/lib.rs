@@ -271,8 +271,10 @@ impl HostSink for futures::channel::mpsc::UnboundedSender<HostEvent> {
 }
 
 /// A stream a client keeps to one host. It opens once the host is ready and
-/// lasts the connection: when it ends, so does the connection, and on the next
-/// one every stream opens again.
+/// lasts the connection, and on the next one every stream opens again. One
+/// that ends while the connection is up opens again alone, after a wait
+/// that grows while it keeps ending: its fault is its own, and takes no
+/// other stream down.
 #[cfg(feature = "client")]
 pub trait HostStream: Send + Sync + 'static {
     /// What the stream is called when it is why a connection went.

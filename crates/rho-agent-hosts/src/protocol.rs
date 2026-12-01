@@ -36,6 +36,9 @@ rho_rpc::calls! {
         IrohRevoke(IrohRevoke) -> String;
         /// Answered with every device the host trusts for good.
         IrohDevices(IrohDevices) -> Vec<IrohDevice>;
+        /// The calling device says what it is called. Answered with whether
+        /// the host keeps it: only for a device it trusts for good.
+        NameDevice(NameDevice) -> bool;
         /// Answered with a `rho://` pairing link, good for one client for
         /// ten minutes.
         IrohPair(IrohPair) -> String;
@@ -237,11 +240,20 @@ pub struct IrohRevoke {
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub struct IrohDevices;
 
+/// What the calling device is called, for [`IrohDevices`] to list it by:
+/// its machine's name and system, such as `maan-x1 · linux`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct NameDevice {
+    pub name: String,
+}
+
 /// A device the host trusts, as [`IrohDevices`] lists it.
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
 pub struct IrohDevice {
     /// Its endpoint id: 52 of z-base-32.
     pub endpoint_id: String,
+    /// What it calls itself ([`NameDevice`]); `None` until it has said.
+    pub name: Option<String>,
     /// When the host came to trust it, in seconds since the Unix epoch on
     /// the host's clock.
     pub trusted_at_unix_secs: u64,

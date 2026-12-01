@@ -76,6 +76,27 @@ pub async fn endpoint() -> anyhow::Result<iroh::Endpoint> {
         .cloned()
 }
 
+/// The user declined the security key's prompt, or let it lapse.
+#[derive(Debug)]
+struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the security key was not touched")
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// Why the security key gave no identity, as what follows a host's name:
+/// a touch declined or missed, or what else stood in the way.
+pub(crate) fn refusal(error: &anyhow::Error) -> String {
+    match error.is::<Declined>() {
+        true => "needs a touch of your security key".to_owned(),
+        false => format!("cannot use your security key: {error:#}"),
+    }
+}
+
 fn random_challenge() -> String {
     let mut bytes = [0; 32];
     rand::rngs::SysRng
@@ -174,10 +195,9 @@ async fn portal(method: &str, request: &Value) -> anyhow::Result<Value> {
             .await
     }
     .with_context(|| format!("credentials portal {method}"))?;
-    ensure!(
-        code == 0,
-        "credentials portal {method} declined (response {code})"
-    );
+    if code != 0 {
+        return Err(Declined.into());
+    }
     let kind: String = results
         .get("type")
         .context("missing portal credential type")?

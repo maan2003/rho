@@ -159,7 +159,8 @@ pub(crate) fn answers(frame: Frame, line: &str) -> Vec<Answer> {
 
 /// What choosing a host in `list hosts` does: a host that does not trust
 /// this device puts its enrollment command on the clipboard, to run on the
-/// host; one that is away dials again now; one that answers says so.
+/// host; one that is away or refused this device dials again now, and one
+/// connected but gone quiet is dialled afresh; one that answers says so.
 fn pick(frame: Frame, host: &HostView) {
     let name = &host.name;
     let said = match &host.status {
@@ -173,7 +174,7 @@ fn pick(frame: Frame, host: &HostView) {
                 format!("run it on {name}: {command}")
             }
         }
-        HostStatus::Disconnected(_) | HostStatus::Recovering => {
+        HostStatus::Disconnected(_) | HostStatus::Recovering | HostStatus::Refused(_) => {
             frame.dial_again(host.id);
             format!("{name}: dialing again")
         }
@@ -233,4 +234,159 @@ pub(crate) fn when_host_answers<C: Call>(
             Ok(Ok(answer)) => then(frame, answer),
         }
     });
+}
+
+/// The kind of a host's card: `host:<key>`, by the machine it is
+/// (`HostKey`), the same on every device.
+pub(crate) const HOST: &str = "host";
+
+/// A host that needs the user is a card (`hosts.Host`): one that does not
+/// trust this device yet, refused its SSH login or speaks another wire. It
+/// is the same kind of card as a cause that holds agents up, `needs you`,
+/// and opening it does what choosing the host in `list hosts` does. It
+/// goes once the host answers, or is detached.
+pub(crate) fn cards(frame: Frame) -> std::rc::Rc<dyn crate::System> {
+    std::rc::Rc::new(Cards { frame })
+}
+
+struct Cards {
+    frame: Frame,
+}
+
+impl Cards {
+    /// The attached host at `address`, while it needs the user, with what
+    /// it needs.
+    fn needing(&self, address: &crate::Address) -> Option<(HostView, String)> {
+        let key = host_key(address)?;
+        let host = self
+            .frame
+            .hosts()
+            .into_iter()
+            .find(|host| host.key.as_str() == key)?;
+        let needs = host.status.needs()?;
+        Some((host, needs))
+    }
+}
+
+/// The host key a card's address names.
+fn host_key(address: &crate::Address) -> Option<&str> {
+    (address.kind() == HOST).then(|| address.rest())
+}
+
+/// `lab speaks rho/ui/72 · this window speaks rho/ui/73`.
+fn card_title(host: &HostView, needs: &str) -> String {
+    format!("{} {needs}", host.name)
+}
+
+impl crate::System for Cards {
+    fn kinds(&self) -> &'static [&'static str] {
+        &[HOST]
+    }
+
+    fn screen(&self, _address: &crate::Address) -> Option<Component<crate::ScreenProps>> {
+        None
+    }
+
+    fn title(&self, address: &crate::Address) -> Option<String> {
+        self.needing(address)
+            .map(|(host, needs)| card_title(&host, &needs))
+    }
+
+    fn visit(&self, address: &crate::Address) -> bool {
+        match self.needing(address) {
+            Some((host, _)) => {
+                pick(self.frame, &host);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn claims(&self, _marks: &rho_dealer::Marks) -> Option<Vec<Arc<rho_dealer::Claim>>> {
+        Some(
+            self.frame
+                .hosts()
+                .iter()
+                .filter_map(|host| Some(Arc::new(claim(host, host.status.needs()?))))
+                .collect(),
+        )
+    }
+}
+
+/// The card of `host`, which needs `needs` of the user since its status
+/// last changed. What it needs is where the card stands: a new reason
+/// deals it again.
+fn claim(host: &HostView, needs: String) -> rho_dealer::Claim {
+    let since = jiff::Timestamp::try_from(host.since).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let address = crate::Address::new(HOST, host.key.as_str());
+    let mut claim = rho_dealer::Claim::new(
+        address,
+        rho_dealer::curve::Curve::Waiting {
+            head_start: rho_dealer::curve::AGENT_BLOCKED_HEAD_START,
+            since,
+        },
+        // The kind every cause that needs the user is.
+        rho_dealer::rank::CardKind::NeedsYou,
+        needs.clone(),
+    );
+    claim.title = card_title(host, &needs);
+    claim
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_agent_hosts::AttachTarget;
+    use rho_dealer::rank::CardKind;
+
+    use super::*;
+
+    fn view(status: HostStatus) -> HostView {
+        HostView {
+            id: rho_agent_hosts::HostId(3),
+            key: AttachTarget::Local {
+                runtime_dir: "/run/user/7/rho".into(),
+            }
+            .key(),
+            name: "lab".into(),
+            status,
+            since: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+        }
+    }
+
+    /// A host refused this device or not yet trusting it is a `needs you`
+    /// card named for the machine, which says why after the host's name;
+    /// one away, connecting or online is none.
+    #[test]
+    fn a_host_that_needs_you_is_a_needs_you_card_and_an_away_one_is_none() {
+        let wire = view(HostStatus::Refused(
+            "speaks rho/ui/72 · this window speaks rho/ui/73".into(),
+        ));
+        let card = claim(&wire, wire.status.needs().unwrap());
+        assert_eq!(card.address.key(), "host:local:/run/user/7/rho");
+        assert_eq!(host_key(&card.address), Some("local:/run/user/7/rho"));
+        assert_eq!(
+            card.title,
+            "lab speaks rho/ui/72 · this window speaks rho/ui/73"
+        );
+        assert_eq!(card.kind, CardKind::NeedsYou);
+        assert!(card.labels.is_empty());
+        assert_eq!(card.latest.as_second(), 1_700_000_000);
+        let unenrolled = view(HostStatus::Unenrolled("rho iroh approve 7f3".into()));
+        assert_eq!(
+            claim(&unenrolled, unenrolled.status.needs().unwrap()).title,
+            "lab does not trust this device yet"
+        );
+        for calm in [
+            HostStatus::Online,
+            HostStatus::Connecting,
+            HostStatus::Recovering,
+            HostStatus::Disconnected("connection lost".into()),
+        ] {
+            assert_eq!(calm.needs(), None, "{calm:?}");
+        }
+        assert_eq!(
+            host_key(&crate::Address::new("allowance", "local:/run/user/7/rho")),
+            None
+        );
+    }
 }

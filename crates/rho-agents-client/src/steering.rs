@@ -24,6 +24,7 @@ pub fn unreachable(status: Option<&HostStatus>) -> Option<&'static str> {
             HostStatus::Connecting
             | HostStatus::Recovering
             | HostStatus::Disconnected(_)
+            | HostStatus::Refused(_)
             | HostStatus::Unenrolled(_),
         ) => Some(AWAY),
     }

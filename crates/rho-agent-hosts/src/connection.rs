@@ -83,9 +83,18 @@ pub enum ConnEvent {
     /// separately; a test that stands for one stands for the batch.
     Many(Vec<ConnEvent>),
     ServerError(String),
-    Recovering(std::time::Duration),
+    /// Connected, and the host has said nothing for a while: it may still
+    /// answer.
+    Recovering,
     Recovered,
+    /// A dial failed or the connection dropped, for this reason; the
+    /// window dials again by itself. Said once until the host answers.
     Disconnected(String),
+    /// The host will not take this device until the user does something,
+    /// for this reason, said from the host's side: `speaks rho/ui/72`,
+    /// `refused this device over ssh: …`. Nothing dials again until the
+    /// user asks ([`Connection::retry_now`]).
+    Refused(String),
     /// The host does not trust this device yet: `command`, run on the host,
     /// enrolls it, and the window tries again within half a minute.
     Unenrolled {
@@ -221,9 +230,12 @@ impl Connection {
         self.link.clone()
     }
 
-    /// Dials again now, rather than after the wait since the last try.
+    /// Dials again now: rather than after the wait since the last try, or
+    /// after a refusal, which waits for this; a connection that is up but
+    /// has gone quiet is closed and dialled afresh. A dial under way goes
+    /// on as it was.
     pub fn retry_now(&self) {
-        self.retry.notify_one();
+        self.retry.notify_waiters();
     }
 }
 
@@ -280,65 +292,80 @@ async fn supervise(
     retry: Arc<tokio::sync::Notify>,
 ) {
     let mut delay = INITIAL_RECONNECT_DELAY;
-    // Since when the host has been away, while it is.
-    let mut dropped: Option<tokio::time::Instant> = None;
+    // Whether the window has heard that the host is away since it last
+    // answered or refused: a host dialled again and again says it once,
+    // so the reason it went stays what the window shows.
+    let mut said_away = false;
     loop {
         if closing() {
             break;
         }
         let mut connected = false;
-        let result = run(target.clone(), &events, &streams, &dialer, &mut connected).await;
+        let result = run(
+            target.clone(),
+            &events,
+            &streams,
+            &dialer,
+            &retry,
+            &mut connected,
+        )
+        .await;
         *dialer.lock().unwrap() = None;
         if events.events.is_closed() {
             break;
         }
         if connected {
             delay = INITIAL_RECONNECT_DELAY;
-            dropped = None;
+            said_away = false;
         }
-        // Enrollment already reported its code and waited for approval.
-        // Keep that reason visible and do not add reconnect backoff.
-        if result
-            .as_ref()
-            .is_err_and(|error| error.is::<EnrollmentPending>())
-        {
-            dropped = None;
+        let error = match result {
+            Ok(()) => anyhow::anyhow!("the connection closed"),
+            Err(error) => error,
+        };
+        // Enrollment already reported its code and waited for approval;
+        // a redial the user asked for goes at once. Neither adds backoff.
+        if error.is::<EnrollmentPending>() || error.is::<Redial>() {
+            said_away = false;
             delay = INITIAL_RECONNECT_DELAY;
             continue;
         }
         // The user hears what happened in their words; how the transport
         // failed is the log's.
-        let detail = match &result {
-            Err(error) => format!("{error:#}"),
-            Ok(()) => "the connection closed".to_owned(),
+        tracing::warn!(host = %target.describe(), detail = %format!("{error:#}"), "agent host connection ended");
+        let refused = refusal(&error);
+        let said = match &refused {
+            Some(reason) => {
+                said_away = false;
+                events.unbounded_send(ConnEvent::Refused(reason.clone()))
+            }
+            None if said_away => Ok(()),
+            None => {
+                said_away = true;
+                let reason = match connected {
+                    true => "connection lost",
+                    false => "cannot reach the host",
+                };
+                events.unbounded_send(ConnEvent::Disconnected(reason.to_owned()))
+            }
         };
-        tracing::warn!(host = %target.describe(), %detail, "agent host connection ended");
-        let reason = match connected {
-            true => "connection lost",
-            false => "cannot reach the host",
-        };
-        let first = dropped.is_none();
-        let since = *dropped.get_or_insert_with(tokio::time::Instant::now);
-        if (first
-            && events
-                .unbounded_send(ConnEvent::Disconnected(reason.to_owned()))
-                .is_err())
-            || events
-                .unbounded_send(ConnEvent::Recovering(since.elapsed()))
-                .is_err()
-        {
+        if said.is_err() {
             break;
         }
-        // The waiter is made before the flag is read: a `close` between the
-        // two would otherwise notify nobody and leave this sleeping into
-        // the runtime's shutdown.
+        // The waiters are made before the flag is read: a `close` or a
+        // retry between the two would otherwise reach nobody.
         let closed = CLOSED.notified();
+        let retried = retry.notified();
         if closing() {
             break;
         }
+        // A refusal does not mend itself: the next dial is the user's.
+        let wait = match refused {
+            Some(_) => futures::future::Either::Left(futures::future::pending()),
+            None => futures::future::Either::Right(tokio::time::sleep(delay)),
+        };
         tokio::select! {
-            _ = tokio::time::sleep(delay) => {}
-            _ = retry.notified() => {
+            _ = wait => {}
+            _ = retried => {
                 delay = INITIAL_RECONNECT_DELAY;
                 continue;
             }
@@ -347,6 +374,45 @@ async fn supervise(
         delay = next_reconnect_delay(delay);
     }
 }
+
+/// Why the host will not take this device until the user does something,
+/// when that is why `error` ended the dial: in the host's words, as what
+/// follows its name (`lab speaks rho/ui/72`).
+fn refusal(error: &anyhow::Error) -> Option<String> {
+    if let Some(mismatch) = error.downcast_ref::<rho_rpc::WireMismatch>() {
+        return Some(format!(
+            "speaks {} · this window speaks {}",
+            mismatch.host, mismatch.ours
+        ));
+    }
+    error
+        .downcast_ref::<NeedsYou>()
+        .map(|needs| needs.0.clone())
+}
+
+/// The host refused this device, for a reason only the user can mend.
+#[derive(Debug)]
+struct NeedsYou(String);
+
+impl std::fmt::Display for NeedsYou {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NeedsYou {}
+
+/// The user asked for a dial while the connection was up.
+#[derive(Debug)]
+struct Redial;
+
+impl std::fmt::Display for Redial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dialled again at the user's word")
+    }
+}
+
+impl std::error::Error for Redial {}
 
 async fn abort_tasks<T: 'static>(tasks: &mut tokio::task::JoinSet<T>) {
     tasks.abort_all();
@@ -358,6 +424,7 @@ async fn run(
     events: &EventSink,
     streams: &[Arc<dyn HostStream>],
     dialer: &Mutex<Option<ChannelDialer>>,
+    retry: &tokio::sync::Notify,
     connected: &mut bool,
 ) -> anyhow::Result<()> {
     // Held for the whole connection: the endpoint is what the iroh
@@ -397,14 +464,6 @@ async fn run(
         .unwrap()
         .clone()
         .context("connected without a dialer")?;
-    // The first stream to end, however it ends, takes the connection down
-    // and brings every stream up again together.
-    let mut stream_tasks = tokio::task::JoinSet::new();
-    for host_stream in streams {
-        let name = host_stream.name();
-        let run = host_stream.run(streams_dialer.clone());
-        stream_tasks.spawn(async move { (name, run.await) });
-    }
 
     let health_task = {
         let events = events.clone();
@@ -425,10 +484,7 @@ async fn run(
                 let elapsed = last_received.elapsed();
                 if elapsed >= RECOVERY_NOTICE_AFTER {
                     recovering = true;
-                    if events
-                        .unbounded_send(ConnEvent::Recovering(elapsed))
-                        .is_err()
-                    {
+                    if events.unbounded_send(ConnEvent::Recovering).is_err() {
                         break;
                     }
                 } else if recovering {
@@ -441,22 +497,110 @@ async fn run(
         })
     };
 
+    // The connection lasts until it closes, its host process goes, or the
+    // user dials again; a stream that ends meanwhile opens again alone.
+    let mut stream_tasks = tokio::task::JoinSet::new();
     let ended = tokio::select! {
-        ended = stream_tasks.join_next() => match ended {
-            Some(Ok((name, Ok(())))) => anyhow::anyhow!("agent host {name} stream closed"),
-            Some(Ok((name, Err(error)))) => error.context(format!("agent host {name} stream")),
-            Some(Err(error)) => anyhow::anyhow!("agent host stream task failed: {error}"),
-            None => anyhow::anyhow!("agent host connection has no streams"),
-        },
+        never = keep_streams(streams, streams_dialer, &mut stream_tasks) => match never {},
+        reason = connection.closed() => anyhow::Error::new(reason).context("the connection closed"),
         gone = exited(process) => {
             connection.close(0u32.into(), b"the agent host process exited");
             gone
+        }
+        _ = retry.notified() => {
+            connection.close(0u32.into(), b"dialled again");
+            Redial.into()
         }
     };
     abort_tasks(&mut stream_tasks).await;
     health_task.abort();
     let _ = health_task.await;
     Err(ended)
+}
+
+/// Runs every stream on the connection for as long as it is up: one that
+/// ends, however it ends, is opened again by itself after a wait that
+/// grows while it keeps ending soon after opening, so a fault in one,
+/// such as the ledger's sync, never takes the others down with it. The
+/// streams run in `running`, which the caller ends.
+async fn keep_streams(
+    streams: &[Arc<dyn HostStream>],
+    dialer: ChannelDialer,
+    running: &mut tokio::task::JoinSet<(anyhow::Result<()>, std::time::Duration)>,
+) -> std::convert::Infallible {
+    struct Kept {
+        stream: Arc<dyn HostStream>,
+        /// How long to wait before opening it again if it ends now.
+        delay: std::time::Duration,
+    }
+    let mut kept: Vec<Kept> = streams
+        .iter()
+        .map(|stream| Kept {
+            stream: stream.clone(),
+            delay: INITIAL_RECONNECT_DELAY,
+        })
+        .collect();
+    let mut which = std::collections::HashMap::new();
+    let open = |running: &mut tokio::task::JoinSet<_>,
+                which: &mut std::collections::HashMap<tokio::task::Id, usize>,
+                index: usize,
+                stream: &Arc<dyn HostStream>,
+                after: std::time::Duration| {
+        let run = stream.run(dialer.clone());
+        let task = running.spawn(async move {
+            tokio::time::sleep(after).await;
+            let opened = tokio::time::Instant::now();
+            (run.await, opened.elapsed())
+        });
+        which.insert(task.id(), index);
+    };
+    for (index, entry) in kept.iter().enumerate() {
+        open(
+            running,
+            &mut which,
+            index,
+            &entry.stream,
+            std::time::Duration::ZERO,
+        );
+    }
+    loop {
+        let Some(ended) = running.join_next_with_id().await else {
+            // No streams: nothing ends, and the connection is all there is.
+            futures::future::pending::<()>().await;
+            continue;
+        };
+        let id = match &ended {
+            Ok((id, _)) => *id,
+            Err(error) => error.id(),
+        };
+        let Some(index) = which.remove(&id) else {
+            continue;
+        };
+        let entry = &mut kept[index];
+        let name = entry.stream.name();
+        let lasted = match ended {
+            Ok((_, (Ok(()), lasted))) => {
+                tracing::warn!(stream = name, "agent host stream closed");
+                lasted
+            }
+            Ok((_, (Err(error), lasted))) => {
+                tracing::warn!(stream = name, error = %format!("{error:#}"), "agent host stream failed");
+                lasted
+            }
+            Err(error) => {
+                tracing::warn!(stream = name, %error, "agent host stream task failed");
+                std::time::Duration::ZERO
+            }
+        };
+        // A stream that ran a good while before it ended starts its waits
+        // over.
+        if lasted >= MAX_RECONNECT_DELAY {
+            entry.delay = INITIAL_RECONNECT_DELAY;
+        }
+        let after = entry.delay;
+        entry.delay = next_reconnect_delay(entry.delay);
+        open(running, &mut which, index, &entry.stream, after);
+    }
 }
 
 /// How often a local host's process is looked at while connected.
@@ -526,7 +670,12 @@ async fn connect_local(
         rho_rpc::connect_host(&endpoint, host, rho_rpc::protocol::IROH_ALPN, Some(&paths)).await?;
     match rho_rpc::authenticate_iroh_client(&connection, endpoint.id(), None).await? {
         rho_iroh_auth::ClientAuthResult::Approved => Ok((connection, endpoint, process)),
-        other => anyhow::bail!("the local agent host did not trust this process: {other:?}"),
+        rho_iroh_auth::ClientAuthResult::Unavailable => {
+            anyhow::bail!("the local agent host had no room for this window")
+        }
+        rho_iroh_auth::ClientAuthResult::EnrollmentRequired(_) => {
+            Err(NeedsYou("did not trust this window".to_owned()).into())
+        }
     }
 }
 
@@ -552,9 +701,11 @@ async fn connect_iroh(
             );
             endpoint
         }
+        // A touch declined or missed is the user's to give again: no dial
+        // asks for it by itself.
         IrohAccess::Fido | IrohAccess::Link { .. } => crate::fido::endpoint()
             .await
-            .context("security key identity")?,
+            .map_err(|error| NeedsYou(crate::fido::refusal(&error)))?,
     };
     let pairing = match access {
         IrohAccess::Link { key } => Some(key),
@@ -586,10 +737,22 @@ async fn connect_iroh(
             }
             return Err(EnrollmentPending.into());
         }
-        _ => anyhow::bail!("agent host did not approve iroh client"),
+        // SSH said to trust this device, and the host still does not.
+        rho_iroh_auth::ClientAuthResult::EnrollmentRequired(_) => {
+            return Err(NeedsYou("did not trust this device after ssh".to_owned()).into());
+        }
+        rho_iroh_auth::ClientAuthResult::Unavailable => {
+            anyhow::bail!("the agent host had no room for another client")
+        }
     }
     Ok((connection, endpoint))
 }
+
+/// How long the SSH that has the host trust this device may take, from
+/// dial to answer. SSH's own connect timeout is the part of it before the
+/// host answers at all.
+const SSH_TRUST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const SSH_CONNECT_TIMEOUT_SECS: u32 = 15;
 
 async fn trust_in_memory_over_ssh(
     destination: &str,
@@ -604,18 +767,56 @@ async fn trust_in_memory_over_ssh(
     // An endpoint id's text form has a fixed safe alphabet even though
     // OpenSSH sends the remote argv through the login shell.
     let endpoint_id = rho_agent_types::EndpointId(*endpoint_id.as_bytes()).to_string();
-    let status = tokio::process::Command::new("ssh")
+    // Nothing here can answer a password or a host key question: SSH
+    // fails at once rather than waiting on a terminal nobody sees.
+    let output = tokio::process::Command::new("ssh")
+        .args(["-o", "BatchMode=yes", "-o"])
+        .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"))
         .arg("--")
         .arg(destination)
         .args([remote_rho, "iroh", "trust-in-memory", &endpoint_id])
-        .status()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(SSH_TRUST_TIMEOUT, output)
         .await
+        .map_err(|_| anyhow::anyhow!("ssh {destination} did not finish in time"))?
         .context("run SSH enrollment approval")?;
-    anyhow::ensure!(
-        status.success(),
-        "SSH enrollment approval failed with {status}"
-    );
-    Ok(())
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(ssh_failure(
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stderr),
+    ))
+}
+
+/// What a failed SSH trust says. SSH itself exits 255: when it could not
+/// log in, the user has to mend the login (a key, a changed host key);
+/// when it could not reach the host, the host is away. Any other exit is
+/// the remote `rho` refusing, which a dial again will not change either.
+fn ssh_failure(code: Option<i32>, stderr: &str) -> anyhow::Error {
+    let said = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("no reason given");
+    const LOGIN_REFUSED: [&str; 5] = [
+        "Permission denied",
+        "Host key verification failed",
+        "REMOTE HOST IDENTIFICATION HAS CHANGED",
+        "Too many authentication failures",
+        "no matching host key type",
+    ];
+    match code {
+        Some(255) if LOGIN_REFUSED.iter().any(|refused| stderr.contains(refused)) => {
+            NeedsYou(format!("refused the ssh login: {said}")).into()
+        }
+        Some(255) | None => anyhow::anyhow!("ssh: {said}"),
+        Some(_) => NeedsYou(format!("refused this device over ssh: {said}")).into(),
+    }
 }
 
 fn is_safe_remote_executable(value: &str) -> bool {
@@ -638,20 +839,22 @@ mod shutdown_tests {
     /// A sink that takes everything and never says it is closed, so the
     /// supervisor's own "nobody is listening" exit cannot be what ends the
     /// loop here.
-    /// It counts the dials that failed, by the `Recovering` that follows
-    /// each.
+    /// It counts the dials that ended, by the supervisor asking after each
+    /// whether anyone still listens: a host away is said only once.
+    /// It keeps what each refusal said.
     #[derive(Default)]
-    struct Listening(std::sync::atomic::AtomicUsize);
+    struct Listening(std::sync::atomic::AtomicUsize, Mutex<Vec<String>>);
 
     impl crate::HostSink for Listening {
         fn send(&self, event: crate::HostEvent) -> Result<(), crate::SinkClosed> {
-            if matches!(event.event, ConnEvent::Recovering(_)) {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let ConnEvent::Refused(reason) = event.event {
+                self.1.lock().unwrap().push(reason);
             }
             Ok(())
         }
 
         fn is_closed(&self) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             false
         }
     }
@@ -665,8 +868,14 @@ mod shutdown_tests {
     /// The dial fails at once (no host ever ran there), so the loop is
     /// in the delay within a few milliseconds; `retry_now` dials again
     /// inside it, and `close` has to bring it out well before the 500ms
-    /// that delay would otherwise take. One test, because `close` is
-    /// process-wide.
+    /// that delay would otherwise take.
+    ///
+    /// After that, a host that refuses this device is dialled again only
+    /// when the user says so: a security key this process cannot use (no
+    /// database for its credential) asks once, not every few seconds.
+    ///
+    /// One test, because `close` is process-wide; it closes at once, while
+    /// the restart tests' hosts are still starting.
     #[test]
     fn retry_and_close_cut_a_supervisors_reconnect_delay_short() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -675,33 +884,41 @@ mod shutdown_tests {
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let runtime_dir = directory.path().join("nothing");
-
-        let listening = Arc::new(Listening::default());
-        let events = EventSink {
-            host: crate::HostId(0),
-            events: listening.clone(),
+        let start = |target| {
+            let listening = Arc::new(Listening::default());
+            let events = EventSink {
+                host: crate::HostId(0),
+                events: listening.clone(),
+            };
+            let retry = Arc::new(tokio::sync::Notify::new());
+            let supervisor = supervise(
+                target,
+                events,
+                Vec::new(),
+                Arc::new(Mutex::new(None)),
+                retry.clone(),
+            );
+            (listening, retry, supervisor)
         };
-        let retry = Arc::new(tokio::sync::Notify::new());
-        let supervisor = supervise(
-            crate::AttachTarget::Local { runtime_dir },
-            events,
-            Vec::new(),
-            Arc::new(Mutex::new(None)),
-            retry.clone(),
-        );
-        let failed = || listening.0.load(std::sync::atomic::Ordering::SeqCst);
+        let dials = |listening: &Listening| listening.0.load(std::sync::atomic::Ordering::SeqCst);
+        let ms = std::time::Duration::from_millis;
 
+        let (listening, retry, supervisor) = start(crate::AttachTarget::Local { runtime_dir });
         let ended = runtime.block_on(async {
             let task = tokio::spawn(supervisor);
             // Long enough for the failed dial and the events that follow it,
             // short enough to be inside the 500ms delay.
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            assert_eq!(failed(), 1, "one dial, then the delay");
-            retry.notify_one();
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            assert_eq!(failed(), 2, "the retry dialed again inside the delay");
+            tokio::time::sleep(ms(50)).await;
+            assert_eq!(dials(&listening), 1, "one dial, then the delay");
+            retry.notify_waiters();
+            tokio::time::sleep(ms(50)).await;
+            assert_eq!(
+                dials(&listening),
+                2,
+                "the retry dialed again inside the delay"
+            );
             close();
-            tokio::time::timeout(std::time::Duration::from_millis(200), task).await
+            tokio::time::timeout(ms(200), task).await
         });
         reopen();
 
@@ -709,6 +926,28 @@ mod shutdown_tests {
             ended.is_ok(),
             "the supervisor ends when quit closes it, rather than sleeping on"
         );
+
+        let (refusing, retry_refused, supervisor) = start(crate::AttachTarget::Iroh {
+            endpoint_id: iroh::SecretKey::from([9; 32]).public(),
+            access: crate::IrohAccess::Fido,
+        });
+        runtime.block_on(async {
+            let task = tokio::spawn(supervisor);
+            tokio::time::sleep(ms(50)).await;
+            assert_eq!(dials(&refusing), 1);
+            assert_eq!(
+                *refusing.1.lock().unwrap(),
+                ["cannot use your security key: FIDO client database not initialized"]
+            );
+            // Past the 500ms and 1s an away host waits.
+            tokio::time::sleep(ms(1700)).await;
+            assert_eq!(dials(&refusing), 1, "a refusal waits for the user");
+            retry_refused.notify_waiters();
+            tokio::time::sleep(ms(50)).await;
+            assert_eq!(dials(&refusing), 2, "the user's retry dials again");
+            assert_eq!(refusing.1.lock().unwrap().len(), 2);
+            task.abort();
+        });
     }
 }
 
@@ -716,7 +955,120 @@ mod shutdown_tests {
 mod tests {
     use std::sync::Arc;
 
-    use super::{INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, abort_tasks, next_reconnect_delay};
+    use super::{
+        INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, abort_tasks, next_reconnect_delay, refusal,
+        ssh_failure,
+    };
+
+    /// SSH's own failures are told apart by what it said: a login refused
+    /// needs the user, a host not reached is away; the remote `rho`
+    /// refusing needs the user too.
+    #[test]
+    fn a_refused_ssh_login_needs_the_user_and_an_unreached_host_is_away() {
+        let refused = |code, stderr: &str| refusal(&ssh_failure(code, stderr));
+        assert_eq!(
+            refused(
+                Some(255),
+                "Warning: something\nlab: Permission denied (publickey).\n"
+            )
+            .as_deref(),
+            Some("refused the ssh login: lab: Permission denied (publickey).")
+        );
+        assert_eq!(
+            refused(Some(255), "Host key verification failed.").as_deref(),
+            Some("refused the ssh login: Host key verification failed.")
+        );
+        assert_eq!(
+            refused(Some(1), "rho: unknown command trust-in-memory\n").as_deref(),
+            Some("refused this device over ssh: rho: unknown command trust-in-memory")
+        );
+        for unreached in [
+            "ssh: connect to host lab port 22: Connection timed out",
+            "ssh: Could not resolve hostname lab: Name or service not known",
+        ] {
+            let error = ssh_failure(Some(255), unreached);
+            assert_eq!(refusal(&error), None, "{unreached}");
+            assert_eq!(format!("{error}"), format!("ssh: {unreached}"));
+        }
+        assert_eq!(refusal(&ssh_failure(None, "")), None, "killed by a signal");
+    }
+
+    /// The wire a host speaks is said in the window's words.
+    #[test]
+    fn a_host_on_another_wire_needs_the_user() {
+        let error = anyhow::Error::new(rho_rpc::WireMismatch {
+            host: "rho/ui/72".into(),
+            ours: "rho/ui/73".into(),
+        })
+        .context("dial");
+        assert_eq!(
+            refusal(&error).as_deref(),
+            Some("speaks rho/ui/72 · this window speaks rho/ui/73")
+        );
+        assert_eq!(refusal(&anyhow::anyhow!("timed out")), None);
+    }
+
+    /// A stream that keeps failing opens again by itself, waiting longer
+    /// each time, and the others carry on without opening again: a fault
+    /// in one, the ledger's sync, takes nothing else down.
+    #[test]
+    fn a_failing_stream_opens_again_alone() {
+        struct Counted {
+            opened: Arc<std::sync::atomic::AtomicUsize>,
+            fails: bool,
+        }
+        impl crate::HostStream for Counted {
+            fn name(&self) -> &'static str {
+                "counted"
+            }
+            fn run(
+                &self,
+                _dialer: crate::Dialer,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
+                let opened = self.opened.clone();
+                let fails = self.fails;
+                Box::pin(async move {
+                    opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match fails {
+                        true => anyhow::bail!("ledger gap"),
+                        false => futures::future::pending().await,
+                    }
+                })
+            }
+        }
+        let counted = |fails| {
+            let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stream: Arc<dyn crate::HostStream> = Arc::new(Counted {
+                opened: opened.clone(),
+                fails,
+            });
+            (opened, stream)
+        };
+        let (ledger_opened, ledger) = counted(true);
+        let (chat_opened, chat) = counted(false);
+        let opened = |count: &Arc<std::sync::atomic::AtomicUsize>| {
+            count.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (to_host, _host) = tokio::sync::mpsc::unbounded_channel();
+                let dialer = super::ChannelDialer::InProcess(to_host);
+                let mut running = tokio::task::JoinSet::new();
+                let streams = [ledger, chat];
+                let kept = super::keep_streams(&streams, dialer, &mut running);
+                // Opened at once, then again after 0.5s, 1s and 2s: four
+                // by 3.6s, and the fifth at 7.5s.
+                let within = tokio::time::timeout(std::time::Duration::from_millis(3600), kept);
+                assert!(within.await.is_err(), "it runs until dropped");
+                assert_eq!(opened(&ledger_opened), 4);
+                assert_eq!(opened(&chat_opened), 1, "the others stay as they were");
+                running.abort_all();
+            });
+    }
 
     #[test]
     fn reconnect_backoff_caps_at_ten_seconds() {

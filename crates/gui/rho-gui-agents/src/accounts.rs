@@ -373,8 +373,13 @@ mod tests {
                 .enumerate()
                 .map(|(id, name)| HostView {
                     id: HostId(id as u32),
+                    key: rho_agent_hosts::AttachTarget::Local {
+                        runtime_dir: format!("/run/{name}").into(),
+                    }
+                    .key(),
                     name: name.to_owned(),
                     status: HostStatus::Online,
+                    since: std::time::UNIX_EPOCH,
                 })
                 .collect::<Vec<_>>()
         };

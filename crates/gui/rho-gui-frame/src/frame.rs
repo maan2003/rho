@@ -93,8 +93,12 @@ pub struct Font {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostView {
     pub id: HostId,
+    /// Which machine it is, the same on every device.
+    pub key: rho_agent_hosts::HostKey,
     pub name: String,
     pub status: HostStatus,
+    /// When `status` last changed.
+    pub since: std::time::SystemTime,
 }
 
 struct Shared {
@@ -282,7 +286,13 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             ),
         };
         provide_context(frame);
-        let systems: Vec<_> = start.systems.iter().map(|make| make(frame)).collect();
+        // The hosts that need the user are cards of the frame's own.
+        let systems: Vec<_> = start
+            .systems
+            .iter()
+            .map(|make| make(frame))
+            .chain([crate::hosts::cards(frame)])
+            .collect();
         frame.shared.read().borrow_mut().systems = systems;
         crate::places::follow_the_deal(frame);
         // A pane is never a place of its own: a terminal an older window
@@ -1126,16 +1136,18 @@ impl Frame {
                 self.echo(format!("{}: {message}", self.host_name(host)));
                 return;
             }
-            ConnEvent::Recovering(_) => HostStatus::Recovering,
+            ConnEvent::Recovering => HostStatus::Recovering,
             ConnEvent::Disconnected(reason) => HostStatus::Disconnected(reason),
+            ConnEvent::Refused(reason) => HostStatus::Refused(reason),
             ConnEvent::Unenrolled { command } => HostStatus::Unenrolled(command),
         };
+        let online = status == HostStatus::Online;
         let echo = match &status {
             // Away is an everyday state: said once, calmly.
             HostStatus::Disconnected(reason) => {
                 Some(format!("{} away · {reason}", self.host_name(host)))
             }
-            HostStatus::Unenrolled(_) => Some(format!(
+            HostStatus::Refused(_) | HostStatus::Unenrolled(_) => Some(format!(
                 "{}: {}",
                 self.host_name(host),
                 rho_agent_hosts::hosts::status_words(&status)
@@ -1158,6 +1170,15 @@ impl Frame {
         }
         let mut hosts = self.hosts;
         hosts.set(views);
+        // The host lists this device by what it calls itself
+        // (`hosts.Device`); said again on each connection, as it may have
+        // been renamed.
+        if online && let Some(link) = self.link(host) {
+            let name = rho_agent_hosts::protocol::NameDevice {
+                name: crate::devices::this_device(),
+            };
+            drop(self.runtime().spawn(link.call(name)));
+        }
     }
 
     /// The one system that owns `address`. Two owners is a bug in one of
@@ -1871,8 +1892,10 @@ fn views(hosts: &Hosts) -> Vec<HostView> {
         .iter()
         .map(|host| HostView {
             id: host.id,
+            key: host.target.key(),
             name: host.name.clone(),
             status: host.status.clone(),
+            since: host.since,
         })
         .collect()
 }

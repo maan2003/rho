@@ -168,10 +168,80 @@ pub async fn connect_host(
             Err(_) => iroh::EndpointAddr::new(host),
         },
     };
-    endpoint
-        .connect(target, alpn)
+    connect_on_epoch(endpoint, target, alpn).await
+}
+
+/// Dials `target` on `alpn`, offering the epochs near it too, so a host
+/// that speaks another still finishes the handshake and says which: a
+/// [`WireMismatch`].
+#[cfg(feature = "native-client")]
+async fn connect_on_epoch(
+    endpoint: &iroh::Endpoint,
+    target: iroh::EndpointAddr,
+    alpn: &[u8],
+) -> anyhow::Result<iroh::endpoint::Connection> {
+    let connection = endpoint
+        .connect_with_opts(
+            target,
+            alpn,
+            iroh::endpoint::ConnectOptions::new().with_additional_alpns(other_epochs(alpn)),
+        )
         .await
-        .context("connect to agent host over iroh")
+        .context("connect to agent host over iroh")?
+        .await
+        .context("connect to agent host over iroh")?;
+    if connection.alpn() != alpn {
+        let host = String::from_utf8_lossy(connection.alpn()).into_owned();
+        connection.close(0u32.into(), b"another wire epoch");
+        return Err(WireMismatch {
+            host,
+            ours: String::from_utf8_lossy(alpn).into_owned(),
+        }
+        .into());
+    }
+    Ok(connection)
+}
+
+/// The host finished the handshake on another wire epoch than this build
+/// speaks (`rho/ui/72` against `rho/ui/73`): nothing more can pass until one
+/// of the two is updated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireMismatch {
+    /// The epoch the host speaks, as its ALPN.
+    pub host: String,
+    pub ours: String,
+}
+
+impl std::fmt::Display for WireMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the host speaks {}, this build {}", self.host, self.ours)
+    }
+}
+
+impl std::error::Error for WireMismatch {}
+
+/// How many epochs either side of its own a client offers, to learn which
+/// one a host it cannot talk to speaks.
+#[cfg(feature = "native-client")]
+const EPOCHS_OFFERED: u32 = 24;
+
+/// The epochs near `alpn`'s, `rho/ui/49` to `rho/ui/97` but `rho/ui/73`,
+/// for an ALPN that ends in its epoch; nothing for one that does not.
+#[cfg(feature = "native-client")]
+fn other_epochs(alpn: &[u8]) -> Vec<Vec<u8>> {
+    let Some(text) = std::str::from_utf8(alpn).ok() else {
+        return Vec::new();
+    };
+    let Some((prefix, epoch)) = text.rsplit_once('/') else {
+        return Vec::new();
+    };
+    let Ok(epoch) = epoch.parse::<u32>() else {
+        return Vec::new();
+    };
+    (epoch.saturating_sub(EPOCHS_OFFERED)..=epoch + EPOCHS_OFFERED)
+        .filter(|other| *other != epoch)
+        .map(|other| format!("{prefix}/{other}").into_bytes())
+        .collect()
 }
 
 /// Performs the mandatory raw, bounded authentication exchange before any
@@ -961,6 +1031,69 @@ mod tests {
             tx_capacity: 1,
             rx_capacity: 1,
         }
+    }
+
+    #[cfg(feature = "native-client")]
+    #[test]
+    fn a_client_offers_the_epochs_around_its_own() {
+        let offered = other_epochs(b"rho/ui/73");
+        assert_eq!(offered.len(), 48);
+        assert_eq!(offered.first().unwrap(), b"rho/ui/49");
+        assert_eq!(offered.last().unwrap(), b"rho/ui/97");
+        assert!(offered.iter().all(|alpn| alpn != b"rho/ui/73"));
+        assert!(offered.contains(&b"rho/ui/72".to_vec()));
+        assert!(offered.contains(&b"rho/ui/74".to_vec()));
+        assert_eq!(other_epochs(b"rho/ui/3").first().unwrap(), b"rho/ui/0");
+        assert!(other_epochs(b"gccp").is_empty());
+    }
+
+    /// A host on an older epoch and one on a newer one each finish the
+    /// handshake and are named by the epoch they speak; one on ours is
+    /// simply connected.
+    #[cfg(feature = "native-client")]
+    #[tokio::test]
+    async fn a_host_on_another_epoch_says_which_it_speaks() -> anyhow::Result<()> {
+        install_crypto_provider()?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let bind = || iroh::Endpoint::builder(iroh::endpoint::presets::N0DisableRelay);
+            let client = bind().bind().await?;
+            for (speaks, mismatch) in [
+                ("rho/ui/72", true),
+                ("rho/ui/80", true),
+                ("rho/ui/73", false),
+            ] {
+                let host = bind()
+                    .alpns(vec![speaks.as_bytes().to_vec()])
+                    .bind()
+                    .await?;
+                let accepting = host.clone();
+                let accepted = tokio::spawn(async move {
+                    let connection = accepting.accept().await?.await.ok()?;
+                    connection.closed().await;
+                    Some(())
+                });
+                let dialed = connect_on_epoch(&client, host.addr(), b"rho/ui/73").await;
+                match (dialed, mismatch) {
+                    (Err(error), true) => assert_eq!(
+                        error.downcast_ref::<WireMismatch>(),
+                        Some(&WireMismatch {
+                            host: speaks.to_owned(),
+                            ours: "rho/ui/73".to_owned(),
+                        }),
+                        "{error:#}"
+                    ),
+                    (Ok(connection), false) => {
+                        assert_eq!(connection.alpn(), b"rho/ui/73");
+                        connection.close(0u32.into(), b"");
+                    }
+                    (dialed, _) => panic!("{speaks}: {:?}", dialed.map(|_| ())),
+                }
+                let _ = accepted.await;
+                host.close().await;
+            }
+            anyhow::Ok(())
+        })
+        .await?
     }
 
     #[cfg(feature = "server")]

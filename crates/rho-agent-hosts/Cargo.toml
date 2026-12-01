@@ -53,6 +53,8 @@ zbus = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The stream tests step a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 # The tests exercise the client too, with what other crates' tests turn on.
 rho-agent-hosts = { path = ".", features = ["client", "test-support"] }
 # The restart tests run a host of their own.

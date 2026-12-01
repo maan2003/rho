@@ -19,11 +19,17 @@ pub enum HostStatus {
     /// Dialing, or connected but still waiting for the first `Ready`.
     Connecting,
     Online,
-    /// Not answering: the connection has gone quiet and may still recover,
-    /// or it dropped and the window is dialing again. For how long is
-    /// never said, so a host dialled again and again stays as it was.
+    /// Connected, but the connection has gone quiet; it may still
+    /// recover. For how long is never said.
     Recovering,
+    /// Dropped, or not reached, for this reason; the window dials again by
+    /// itself, and a host dialled again and again stays as it was.
     Disconnected(String),
+    /// The host will not take this device until the user does something,
+    /// for this reason, said after the host's name: `speaks rho/ui/72 ·
+    /// this window speaks rho/ui/73`. Nothing dials it again until the
+    /// user does.
+    Refused(String),
     /// The host does not trust this device yet; `command`, run on the
     /// host, enrolls it.
     Unenrolled(String),
@@ -32,6 +38,16 @@ pub enum HostStatus {
 impl HostStatus {
     pub fn is_online(&self) -> bool {
         matches!(self, Self::Online | Self::Recovering)
+    }
+
+    /// What the host needs of the user, said after its name (`lab does
+    /// not trust this device yet`), when it needs anything.
+    pub fn needs(&self) -> Option<String> {
+        match self {
+            Self::Refused(reason) => Some(reason.clone()),
+            Self::Unenrolled(_) => Some("does not trust this device yet".to_owned()),
+            Self::Online | Self::Connecting | Self::Recovering | Self::Disconnected(_) => None,
+        }
     }
 }
 
@@ -45,7 +61,8 @@ pub enum Reach {
     Connecting,
     /// Dropped or gone quiet; the window dials again by itself.
     Away,
-    /// It will not answer until the user does something: enrol this device.
+    /// It will not answer until the user does something: enrol this
+    /// device, mend an SSH login, or update one side to the other's wire.
     NeedsYou,
 }
 
@@ -55,7 +72,7 @@ impl Reach {
             HostStatus::Online => Self::Online,
             HostStatus::Connecting => Self::Connecting,
             HostStatus::Recovering | HostStatus::Disconnected(_) => Self::Away,
-            HostStatus::Unenrolled(_) => Self::NeedsYou,
+            HostStatus::Refused(_) | HostStatus::Unenrolled(_) => Self::NeedsYou,
         }
     }
 }
@@ -67,8 +84,9 @@ pub fn status_words(status: &HostStatus) -> String {
     match status {
         HostStatus::Online => "online".to_owned(),
         HostStatus::Connecting => "connecting".to_owned(),
-        HostStatus::Recovering => "away · reconnecting".to_owned(),
+        HostStatus::Recovering => "away · not answering".to_owned(),
         HostStatus::Disconnected(reason) => format!("away · {reason}"),
+        HostStatus::Refused(reason) => format!("needs you · {reason}"),
         HostStatus::Unenrolled(command) => {
             format!("needs you · enroll this device on the host: {command}")
         }
@@ -187,6 +205,8 @@ pub struct Host {
     pub name: String,
     pub target: AttachTarget,
     pub status: HostStatus,
+    /// When `status` last changed.
+    pub since: std::time::SystemTime,
     connection: Connection,
 }
 
@@ -263,6 +283,7 @@ impl Hosts {
             name,
             target,
             status: HostStatus::Connecting,
+            since: std::time::SystemTime::now(),
             connection,
         });
         id
@@ -344,6 +365,7 @@ impl Hosts {
         match self.get_mut(host) {
             Some(entry) if entry.status != status => {
                 entry.status = status;
+                entry.since = std::time::SystemTime::now();
                 true
             }
             _ => false,
@@ -354,7 +376,7 @@ impl Hosts {
     /// name when there is more than one to tell apart.
     pub fn worst_status(&self) -> Option<(String, HostStatus)> {
         let rank = |status: &HostStatus| match status {
-            HostStatus::Disconnected(_) | HostStatus::Unenrolled(_) => 3,
+            HostStatus::Disconnected(_) | HostStatus::Refused(_) | HostStatus::Unenrolled(_) => 3,
             HostStatus::Recovering => 2,
             HostStatus::Connecting => 1,
             HostStatus::Online => 0,
@@ -379,18 +401,23 @@ impl Hosts {
 mod reach_tests {
     use super::*;
 
-    /// Dropped, gone quiet, or never enrolled: four states, in words that
-    /// never count seconds.
+    /// Dropped, gone quiet, refused or never enrolled: four states, in
+    /// words that never count seconds.
     #[test]
     fn every_status_is_one_of_four_states_in_still_words() {
         for (status, reach, words) in [
             (HostStatus::Online, Reach::Online, "online"),
             (HostStatus::Connecting, Reach::Connecting, "connecting"),
-            (HostStatus::Recovering, Reach::Away, "away · reconnecting"),
+            (HostStatus::Recovering, Reach::Away, "away · not answering"),
             (
                 HostStatus::Disconnected("connection lost".into()),
                 Reach::Away,
                 "away · connection lost",
+            ),
+            (
+                HostStatus::Refused("speaks rho/ui/72 · this window speaks rho/ui/73".into()),
+                Reach::NeedsYou,
+                "needs you · speaks rho/ui/72 · this window speaks rho/ui/73",
             ),
             (
                 HostStatus::Unenrolled("rho enroll 7f3".into()),

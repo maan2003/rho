@@ -159,9 +159,10 @@ fn describe(event: &ConnEvent) -> String {
         ConnEvent::Ready => "ready".into(),
         ConnEvent::Many(_) => "many".into(),
         ConnEvent::ServerError(error) => format!("server error {error}"),
-        ConnEvent::Recovering(elapsed) => format!("recovering {elapsed:?}"),
+        ConnEvent::Recovering => "recovering".into(),
         ConnEvent::Recovered => "recovered".into(),
         ConnEvent::Disconnected(reason) => format!("disconnected: {reason}"),
+        ConnEvent::Refused(reason) => format!("refused: {reason}"),
         ConnEvent::Unenrolled { .. } => "unenrolled".into(),
     }
 }
