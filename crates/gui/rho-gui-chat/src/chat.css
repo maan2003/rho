@@ -38,14 +38,25 @@
 /* Each message the window draws, with the lines under it, is one box
    measured whole: its last margin inside it. */
 .chat-thread .messages > div { display: flow-root; }
-.message { max-width: 80ch; margin-left: -12px; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
+.message { position: relative; max-width: 80ch; margin-left: -12px; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
 .message .voice { color: var(--quiet); }
 /* The message the keys are on, stepped onto with `j` and `k` or into
-   with `enter`, carries the title's bar. */
-.message.focused { border-left-color: var(--title); }
+   with `enter`, carries the title's bar, in a slot of its own 4 px left
+   of the user's bar: a message of the user's keeps its bar focused.
+   While the draft is written in, its point is the one mark of where the
+   keys are, and the message shows none. */
+.message.focused::before {
+  content: ""; position: absolute; left: -6px; top: 0; bottom: 0; width: 2px;
+  background: var(--title);
+}
+.chat-thread.typing .message.focused::before { display: none; }
+/* Two of an agent's messages one under the other are set a little
+   further apart than a turn between the user and an agent, which the
+   user's bar marks, so they do not read as one message. */
+.chat-thread .apart { height: 12px; }
 /* A flash is the now, quiet (`design.flash`); an agent's earlier ones
    fold to one quiet line right under its newest. */
 .message.flash { color: var(--quiet); }
@@ -59,9 +70,10 @@
    going on past the box, scrolled sideways. Two columns fill the box,
    which goes from the words' edge to 24 px in from the window's right, or
    is two measures wide where that is wider.
-   The max height is the thread's visible height, below the heading and a
-   one-row draft, less a row above and below. While columns go on past an
-   edge, a chevron most of a row tall and a fainter bar along the edge mark
+   The max height is the thread's visible height, under the canopy
+   however many rows the draft takes (`--viewed`, the view's own height,
+   set once it is measured), less a row above and below. While columns go
+   on past an edge, a chevron most of a row tall and a fainter bar along the edge mark
    it in the margin, in the attention colour of `↑ new` (`--rho-scroll-marks`
    in Blitz's render.rs).
    An image a little wider than a column keeps its width and hangs into the
@@ -76,7 +88,7 @@
 .message .words {
   overflow-wrap: break-word;
   width: min(calc(100vw - var(--sheet-left) - 24px), calc(160ch + 32px));
-  max-height: calc(100vh - var(--top-row) - 14px - 4 * var(--row));
+  max-height: calc(var(--viewed, calc(100vh - var(--top-row) - 14px - 2 * var(--row))) - 2 * var(--row));
   overflow-x: auto; overflow-y: hidden;
   overscroll-behavior-x: contain;
   column-width: 520px; column-count: 2; column-gap: 32px;
@@ -100,6 +112,9 @@
   border: none; border-left: 2px solid var(--marked-bar); padding: 0 0 0 10px;
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
+/* An empty draft has no words for the bar to mark: its point alone
+   shows it, where the keys are on it, and nothing else does. */
+.draft.empty { border-left-color: transparent; }
 .draft.here { caret-color: var(--keys-in-motion); }
 /* A refused reply written again in place: its message's bar is the draft's. */
 .message .draft { margin: 0; border-left: none; padding-left: 0; }

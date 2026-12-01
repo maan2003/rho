@@ -9395,6 +9395,8 @@ name = "rho-gui-chat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blitz-dom",
+ "blitz-traits",
  "bytes",
  "dioxus-native",
  "futures",

@@ -45,4 +45,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+blitz-dom = { path = "../../../vendor/blitz/packages/blitz-dom", default-features = false }
+blitz-traits = { path = "../../../vendor/blitz/packages/blitz-traits" }
 tempfile.workspace = true

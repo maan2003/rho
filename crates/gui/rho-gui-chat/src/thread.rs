@@ -1498,6 +1498,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Whether the focus is off the mail, on the draft: a move of the
     // focus draws the thread again only when this changes.
     let off_the_mail = use_memo(move || reader.focused().is_none());
+    // Read apart, so typing draws the thread again only when the draft
+    // turns empty or stops being so, and scrolling only when the view's
+    // height changes.
+    let draft_empty = use_memo(move || editor.first_line().is_empty());
+    let viewed = use_memo(move || window.viewed_height());
     // Its name, read apart: mail that moves only its messages draws the
     // window's items again, not the thread around them.
     let name = use_memo(move || opened.read().as_ref().map(|(name, _, _)| name.clone()));
@@ -1531,9 +1536,26 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Writing in the draft, not in a refused reply written again.
     let typing = (here.mode)() == Mode::Insert && rewrite.reply.read().is_none();
     let tagged = tagged.read().clone();
+    // An empty draft has no words for the user's bar to mark: its point
+    // alone shows it, where the keys are on it.
+    let empty = draft_empty();
+    let draft_class = match (typing, on_draft) {
+        (true, _) => "draft here",
+        (false, true) => "draft here reading",
+        (false, false) => "draft",
+    };
+    let draft_class = match empty {
+        true => format!("{draft_class} empty"),
+        false => draft_class.to_owned(),
+    };
+    // The visible height of the mail, under the canopy however tall the
+    // draft makes it: a long message's columns are no taller (chat.css).
+    let viewed = viewed().map(|height| format!("--viewed: {height}px;"));
     rsx! {
         style { {rho_gui_content::CSS} }
-        div { class: "chat-thread",
+        // While the draft is written in, the point is there alone: the
+        // message the focus was on shows no bar of its own.
+        div { class: if typing { "chat-thread typing" } else { "chat-thread" },
             // The draft stays at the top while the mail scrolls below it;
             // scrolled, it is stuck there under one canopy with the
             // heading (`design.Draft`, stuck).
@@ -1543,11 +1565,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         editor,
                         // In `NOR` it shows where the point is on the draft.
                         caret: typing || on_draft,
-                        class: match (typing, on_draft) {
-                            (true, _) => "draft here",
-                            (false, true) => "draft here reading",
-                            (false, false) => "draft",
-                        },
+                        class: draft_class,
                     }
                     if !attached.read().is_empty() {
                         div { class: "attached",
@@ -1577,6 +1595,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             div { class: "view",
                 div {
                     class: "scroll",
+                    style: viewed,
                     onmounted: move |event: MountedEvent| {
                         reader.scroller(event.data());
                         scroller.set(Some(event.data()));
@@ -1604,8 +1623,12 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                                     let opened = opened.peek();
                                     let (_, shown, _) = opened.as_ref().expect("the window's items are the opened thread's");
                                     let message = shown.get(at).expect("an item is a message");
+                                    // `at` is a row's own: a message that came
+                                    // or went under it draws it again.
+                                    let below = at.checked_sub(1).and_then(|older| shown.get(older));
+                                    let apart = below.is_some_and(|below| back_to_back(message, below));
                                     rsx! {
-                                        MessageView { shown: message.clone() }
+                                        MessageView { shown: message.clone(), apart }
                                     }
                                 },
                             }
@@ -1903,8 +1926,18 @@ fn verdict(facts: rho_dealer::facts::Facts<'_>, now: &Zoned) -> Option<String> {
     })
 }
 
+/// Whether `message` and the one right `below` it are both an agent's:
+/// set apart by more than a turn between the user and an agent, which
+/// the user's bar already marks, so two of an agent's messages do not
+/// read as one.
+fn back_to_back(message: &Shown, below: &Shown) -> bool {
+    matches!(message.from, Address::Agent(_)) && matches!(below.from, Address::Agent(_))
+}
+
+/// A message, with the lines under it; `apart`, it is set apart from the
+/// agent's message below it ([`back_to_back`]).
 #[component]
-fn MessageView(shown: Rc<Shown>) -> Element {
+fn MessageView(shown: Rc<Shown>, apart: bool) -> Element {
     let reader = use_context::<Reader>();
     let here = use_here();
     let frame = use_frame();
@@ -2017,6 +2050,9 @@ fn MessageView(shown: Rc<Shown>) -> Element {
         }
         if let Some(tangent) = &shown.tangent {
             TangentLine { message: shown.key.clone(), tangent: tangent.clone() }
+        }
+        if apart {
+            div { class: "apart" }
         }
     }
 }
@@ -2571,6 +2607,26 @@ mod tests {
             ),
             "{writes:?}"
         );
+    }
+
+    /// Only an agent's message over another agent's is set apart: a turn
+    /// between the user and an agent, either way, and rho's own word on
+    /// the thread keep the rhythm.
+    #[test]
+    fn only_an_agents_message_over_an_agents_is_set_apart() {
+        let agent = || {
+            Address::Agent(
+                rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1))
+                    .unwrap(),
+            )
+        };
+        let from = |from: Address| shown(from, Standing::Logged);
+        assert!(back_to_back(&from(agent()), &from(agent())));
+        assert!(!back_to_back(&from(agent()), &from(Address::User)));
+        assert!(!back_to_back(&from(Address::User), &from(agent())));
+        assert!(!back_to_back(&from(Address::User), &from(Address::User)));
+        assert!(!back_to_back(&from(Address::StartFailed), &from(agent())));
+        assert!(!back_to_back(&from(agent()), &from(Address::StartFailed)));
     }
 
     /// The line under a message its one tangent starts at names the

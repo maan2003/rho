@@ -2,8 +2,9 @@
    thread has always shown a message's Markdown: one size and one left
    edge, a blank row between blocks where the source has a blank line
    (render_message wraps blocks written together in .rho-run), list
-   markers and `>` kept, and no
-   panels around code, quotes or tables. Every colour is a token. */
+   markers and `>` kept, and no panels around quotes or tables. A code
+   block is set in the terminal's monospace on a faintly lifted field, so
+   code never reads as prose. Every colour is a token. */
 .rho-message p, .rho-message ul, .rho-message ol, .rho-message pre,
 .rho-message blockquote, .rho-message .rho-quote, .rho-message .rho-run,
 .rho-message table, .rho-message hr,
@@ -16,7 +17,11 @@
 .rho-message h4, .rho-message h5, .rho-message h6 { font-size: inherit; font-weight: inherit; }
 .rho-message strong { font-weight: 600; }
 .rho-message code, .rho-message pre { font-family: inherit; font-size: inherit; }
-.rho-message pre { white-space: pre-wrap; }
+.rho-message pre { white-space: pre-wrap; padding: 4px 8px; background: var(--code-surface); }
+/* The block keeps the words' measure (`80ch` of their face); its code,
+   in the monospace, wraps inside it, each character as it was written:
+   no ligature turns `->` into an arrow. */
+.rho-message pre > code { font-family: Lilex, monospace; font-variant-ligatures: none; }
 /* Prose breaks the way TeX breaks it: each paragraph's lines chosen
    together, ragged right, with English words hyphenated where that
    evens the rag. Code, links and code blocks are never hyphenated, and

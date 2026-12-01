@@ -211,6 +211,12 @@ impl ListWindow {
         }
     }
 
+    /// How tall the view is, once [`Self::viewed`] said. Reading it
+    /// subscribes to the view, its scrolling too.
+    pub fn viewed_height(&self) -> Option<f64> {
+        (self.view)().height
+    }
+
     /// How tall the view is, from the scroller's `onresize`.
     pub fn viewed(&self, height: f64) {
         let mut view = self.view;

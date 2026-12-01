@@ -19,6 +19,7 @@
   --prompt-panel: #0b0c0a;
   --prompt-edge: #20211e;
   --prompt-edge-top: #2a2b27;
+  --code-surface: #10110e;
   /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
   --terminal-foreground: #c2bdad;
   --terminal-background: #000000;

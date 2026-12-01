@@ -19,6 +19,7 @@
   --prompt-panel: oklch(27.6% 0.020 150);
   --prompt-edge: oklch(30.5% 0.016 150);
   --prompt-edge-top: oklch(33.5% 0.018 150);
+  --code-surface: oklch(25.8% 0.019 150);
   /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
   --terminal-foreground: oklch(78.0% 0.012 95);
   --terminal-background: oklch(23.0% 0.018 150);
