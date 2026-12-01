@@ -49,22 +49,20 @@ pub enum ModelMsg {
     Opened {
         agent_id: AgentId,
         rows: Vec<(Wpos, LogEvent)>,
-        /// Its log is being read: a [`ModelMsg::Read`] comes when it ends.
+        /// Its log is being read: its pages come as [`ModelMsg::Rows`],
+        /// and a [`ModelMsg::Read`] when it ends.
         reading: bool,
     },
-    /// Rows of an agent the main thread follows, pushed once its workset's
-    /// log is read: what came before is [`ModelMsg::Read`].
+    /// Rows of an agent the main thread follows, after what it has: each
+    /// page of its log's read as it comes, then what its workset's follow
+    /// pushes. A row it already has may come again.
     Rows {
         agent_id: AgentId,
         rows: Vec<(Wpos, LogEvent)>,
     },
-    /// A followed agent's log is read to its end and on disk. Its log is
-    /// the disk copy now, handed whole; the read's pages are not handed up
-    /// one by one.
-    Read {
-        agent_id: AgentId,
-        rows: Vec<(Wpos, LogEvent)>,
-    },
+    /// A followed agent's log is read to its end, or as far as it could
+    /// be: every row of it has come as [`ModelMsg::Rows`].
+    Read { agent_id: AgentId },
     /// What an agent's runtime is doing, for every agent.
     Runtime {
         agent_id: AgentId,
@@ -224,16 +222,28 @@ impl HostModel {
     }
 }
 
-/// A followed agent's log read to its end, or as far as it could be: its
-/// log is its disk copy now.
-fn read_ended(host: HostId, agent_id: AgentId) -> Vec<ModelEvent> {
+/// Rows of a followed agent, to disk and up.
+fn hand_up(host: HostId, agent_id: AgentId, rows: Vec<(Wpos, LogEvent)>) -> Vec<ModelEvent> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    crate::cache::write_rows(agent_id, rows.clone());
     vec![ModelEvent {
         host,
-        msg: ModelMsg::Read {
-            agent_id,
-            rows: copy(agent_id),
-        },
+        msg: ModelMsg::Rows { agent_id, rows },
     }]
+}
+
+/// A followed agent's log read to its end, or as far as it could be, with
+/// the rows its workset's follow pushed meanwhile that the read did not
+/// tell.
+fn read_ended(host: HostId, agent_id: AgentId, rest: Vec<(Wpos, LogEvent)>) -> Vec<ModelEvent> {
+    let mut out = hand_up(host, agent_id, rest);
+    out.push(ModelEvent {
+        host,
+        msg: ModelMsg::Read { agent_id },
+    });
+    out
 }
 
 /// Every row the disk copy holds of an agent. The copy may trail what was
@@ -405,8 +415,7 @@ impl Model {
                 else {
                     unreachable!("the agent is being read");
                 };
-                crate::cache::write_rows(agent, heard);
-                read_ended(host, agent)
+                read_ended(host, agent, heard)
             }
             AgentFrame::Closed => self.closed(host),
         }
@@ -431,14 +440,14 @@ impl Model {
             else {
                 unreachable!("the agent is being read");
             };
-            crate::cache::write_rows(agent, heard);
-            out.extend(read_ended(host, agent));
+            out.extend(read_ended(host, agent, heard));
         }
         out
     }
 
-    /// A page of a followed agent's log, to disk. The read's end hands the
-    /// agent its disk copy and leaves its rows to its workset's follow.
+    /// A page of a followed agent's log, to disk and up as it comes, so the
+    /// log shows its past while the rest is read. The read's end leaves
+    /// the agent's rows to its workset's follow.
     fn log_page(
         &mut self,
         host: HostId,
@@ -457,9 +466,9 @@ impl Model {
         if !slot.reads(agent, read) {
             return Vec::new();
         }
-        crate::cache::write_rows(agent, page.rows);
+        let mut out = hand_up(host, agent, page.rows);
         let LogNext::Follow(end) = page.next else {
-            return Vec::new();
+            return out;
         };
         match slot.worksets.get(&workset) {
             // The workset's follow started past the read's end: the rows
@@ -468,7 +477,7 @@ impl Model {
                 if let Some(commands) = &slot.commands {
                     commands.read_log(agent, read, end);
                 }
-                return Vec::new();
+                return out;
             }
             Some(_) => {}
             None => {
@@ -484,9 +493,9 @@ impl Model {
             .filter(|(pos, _)| *pos >= end)
             .collect::<Vec<_>>();
         let next = heard.last().map_or(end, |(pos, _)| pos.next());
-        crate::cache::write_rows(agent, heard);
         slot.agents.insert(agent, AgentRows::Live { next });
-        read_ended(host, agent)
+        out.extend(read_ended(host, agent, heard));
+        out
     }
 
     /// An agents stream that has opened, and whether it is the database
@@ -742,13 +751,7 @@ impl Model {
         }
         handed
             .into_iter()
-            .map(|(agent_id, rows)| {
-                crate::cache::write_rows(agent_id, rows.clone());
-                ModelEvent {
-                    host,
-                    msg: ModelMsg::Rows { agent_id, rows },
-                }
-            })
+            .flat_map(|(agent_id, rows)| hand_up(host, agent_id, rows))
             .collect()
     }
 
@@ -994,7 +997,7 @@ mod tests {
                 ModelMsg::Rows { agent_id, rows } => {
                     Some((*agent_id, Some(rows.iter().map(|(pos, _)| pos.0).collect())))
                 }
-                ModelMsg::Read { agent_id, .. } => Some((*agent_id, None)),
+                ModelMsg::Read { agent_id } => Some((*agent_id, None)),
                 _ => None,
             })
             .collect()
@@ -1108,7 +1111,8 @@ mod tests {
                         rows,
                         reading,
                     } => logs.open(agent_id, &rows, reading),
-                    ModelMsg::Read { agent_id, rows } => logs.read(agent_id, &rows),
+                    ModelMsg::Rows { agent_id, rows } => logs.told(agent_id, &rows),
+                    ModelMsg::Read { agent_id } => logs.read(agent_id),
                     _ => {}
                 }
             }
@@ -1126,6 +1130,89 @@ mod tests {
         assert!(
             said(&stream).contains(&format!("ReadLog {} 0 #1", agent(1).encoded())),
             "read again once the host is back"
+        );
+    }
+
+    /// A log being read shows each page as it comes, still loading until
+    /// the read ends; a row pushed while it read comes after the pages,
+    /// once, in a log that stops loading when the read stops short too.
+    #[test]
+    fn a_log_shows_each_page_as_it_is_read() {
+        let mut model = model();
+        let (_stream, commands) = AgentStream::new(HOST, futures_mpsc::unbounded().0);
+        model.command(ModelCommand::HostCommands {
+            host: HOST,
+            commands,
+        });
+        model.ingest(HOST, hello());
+        model.ingest(
+            HOST,
+            directory(&[(agent(1), workset(1)), (agent(2), workset(1))]),
+        );
+        let mut logs = crate::log::Logs::default();
+        let mut hand_up = |out: Vec<ModelEvent>| {
+            for event in out {
+                match event.msg {
+                    ModelMsg::Opened {
+                        agent_id,
+                        rows,
+                        reading,
+                    } => logs.open(agent_id, &rows, reading),
+                    ModelMsg::Rows { agent_id, rows } => logs.told(agent_id, &rows),
+                    ModelMsg::Read { agent_id } => logs.read(agent_id),
+                    _ => {}
+                }
+            }
+            let shown = logs
+                .lines(&[agent(1), agent(2)], &crate::log::Filter::default())
+                .iter()
+                .map(|line| line.id.at.0)
+                .collect::<Vec<_>>();
+            (shown, logs.loading(&[agent(1), agent(2)]))
+        };
+        hand_up(model.command(ModelCommand::Follow(BTreeSet::from([agent(1), agent(2)]))));
+        let first = page(
+            agent(1),
+            0,
+            vec![(Wpos(0), input(agent(1), 1))],
+            LogNext::Page(Wpos(1)),
+        );
+        assert_eq!(
+            hand_up(model.ingest(HOST, first)),
+            (vec![0], true),
+            "the first page shows before the read ends"
+        );
+        let second = page(
+            agent(2),
+            1,
+            vec![(Wpos(1), input(agent(2), 2))],
+            LogNext::Page(Wpos(2)),
+        );
+        assert_eq!(hand_up(model.ingest(HOST, second)), (vec![0, 1], true));
+        let last = page(
+            agent(1),
+            0,
+            vec![(Wpos(3), input(agent(1), 3))],
+            LogNext::Follow(Wpos(5)),
+        );
+        assert_eq!(hand_up(model.ingest(HOST, last)), (vec![0, 1, 3], true));
+        // Agent 2 is still read: what the follow pushes of it waits.
+        let pushed_rows = pushed(vec![
+            (Wpos(5), input(agent(2), 4)),
+            (Wpos(6), input(agent(1), 5)),
+        ]);
+        assert_eq!(
+            hand_up(model.ingest(HOST, pushed_rows)),
+            (vec![0, 1, 3, 6], true)
+        );
+        let failed = AgentFrame::LogFailed {
+            agent: agent(2),
+            read: ReadId(1),
+        };
+        assert_eq!(
+            hand_up(model.ingest(HOST, failed)),
+            (vec![0, 1, 3, 5, 6], false),
+            "the read stopped short: what was pushed meanwhile shows, in order"
         );
     }
 
@@ -1156,8 +1243,7 @@ mod tests {
             ]
         );
 
-        // The log's past goes to disk, not up: the read's end hands it
-        // whole.
+        // The log's past goes up page by page as it is read, and to disk.
         let out = model.ingest(
             HOST,
             page(
@@ -1167,7 +1253,7 @@ mod tests {
                 LogNext::Page(Wpos(1)),
             ),
         );
-        assert_eq!(handed(&out), []);
+        assert_eq!(handed(&out), [(agent(1), Some(vec![0]))]);
         assert!(said(&stream).is_empty(), "the follow waits for the read");
         let out = model.ingest(
             HOST,
@@ -1180,8 +1266,8 @@ mod tests {
         );
         assert_eq!(
             handed(&out),
-            [(agent(1), None)],
-            "the read's end hands the followed agent its disk copy, and nobody else"
+            [(agent(1), Some(vec![4])), (agent(1), None)],
+            "the last page goes up, then the read's end, for the followed agent only"
         );
         assert_eq!(
             said(&stream),
@@ -1288,7 +1374,11 @@ mod tests {
                 LogNext::Follow(Wpos(12)),
             ),
         );
-        assert_eq!(handed(&out), [(agent(2), None)]);
+        assert_eq!(
+            handed(&out),
+            [(agent(2), Some(vec![9, 10])), (agent(2), None)],
+            "the row pushed while it read is the read's, and not told twice"
+        );
         assert!(said(&stream).is_empty(), "the workset is followed already");
         let out = model.ingest(
             HOST,

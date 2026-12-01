@@ -10,7 +10,8 @@
 //! adds a call's output or end to the line already there. Nothing here
 //! draws: the screen is `rho-gui-agents`'s.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use rho_agent_types::{AgentId, Role, UnixMs, Wpos};
@@ -179,6 +180,8 @@ struct AgentLines {
     lines: Vec<Arc<Line>>,
     /// One past the newest row told.
     next: Wpos,
+    /// When it was last opened or told anything ([`Logs::told`]).
+    told: u64,
     /// Each call's line, by the call's id.
     calls: HashMap<String, usize>,
     /// Calls told since the last request that answered: the next answer is
@@ -424,7 +427,15 @@ fn call(name: &str, arguments: &str, format: ArgumentsFormat) -> (String, String
 pub struct Logs {
     agents: HashMap<AgentId, AgentLines>,
     reading: BTreeSet<AgentId>,
+    /// How many times a log was opened or told anything: what each log
+    /// was last stamped with ([`AgentLines::told`]).
+    told: u64,
 }
+
+/// Where some agents' logs stand: the same while none of them is opened,
+/// told anything or let go of, so their lines need not be merged again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Told(Vec<Option<u64>>);
 
 impl Logs {
     /// An agent's log as the disk copy holds it, `reading` while the host
@@ -438,27 +449,44 @@ impl Logs {
         }
     }
 
-    /// An agent's log read to its end: what the copy holds now, whole.
-    pub fn read(&mut self, agent: AgentId, rows: &[(Wpos, LogEvent)]) {
-        self.reset(agent, rows);
+    /// An agent's log read to its end, or as far as it could be: its rows
+    /// have all been told.
+    pub fn read(&mut self, agent: AgentId) {
         self.reading.remove(&agent);
     }
 
     fn reset(&mut self, agent: AgentId, rows: &[(Wpos, LogEvent)]) {
-        let mut lines = AgentLines::default();
+        self.told += 1;
+        let mut lines = AgentLines {
+            told: self.told,
+            ..AgentLines::default()
+        };
         for (at, event) in rows {
             lines.tell(agent, *at, event);
         }
         self.agents.insert(agent, lines);
     }
 
-    /// Rows pushed after the read, appended to an open log.
+    /// Rows after what an open log holds: a page of its read, or what was
+    /// pushed after. A row it holds already is told once.
     pub fn told(&mut self, agent: AgentId, rows: &[(Wpos, LogEvent)]) {
         if let Some(lines) = self.agents.get_mut(&agent) {
+            self.told += 1;
+            lines.told = self.told;
             for (at, event) in rows {
                 lines.tell(agent, *at, event);
             }
         }
+    }
+
+    /// Where the logs of `agents` stand now.
+    pub fn told_of(&self, agents: &[AgentId]) -> Told {
+        Told(
+            agents
+                .iter()
+                .map(|agent| self.agents.get(agent).map(|lines| lines.told))
+                .collect(),
+        )
     }
 
     pub fn forget(&mut self, agent: AgentId) {
@@ -484,15 +512,31 @@ impl Logs {
             .any(|agent| !self.agents.contains_key(agent) || self.reading.contains(agent))
     }
 
-    /// The lines of `agents`, merged in the order the workset told them.
-    pub fn lines(&self, agents: &[AgentId]) -> Vec<Arc<Line>> {
-        let mut lines: Vec<Arc<Line>> = agents
+    /// The lines of `agents` that `filter` admits, merged in the order the
+    /// workset told them. Each agent's lines are in that order already, so
+    /// this is one pass over them.
+    pub fn lines(&self, agents: &[AgentId], filter: &Filter) -> Vec<Arc<Line>> {
+        let held: Vec<&[Arc<Line>]> = agents
             .iter()
             .filter_map(|agent| self.agents.get(agent))
-            .flat_map(|held| held.lines.iter().cloned())
+            .map(|held| held.lines.as_slice())
             .collect();
-        lines.sort_by_key(|line| line.id);
-        lines
+        let mut next: BinaryHeap<Reverse<(LineId, usize, usize)>> = held
+            .iter()
+            .enumerate()
+            .filter_map(|(which, lines)| Some(Reverse((lines.first()?.id, which, 0))))
+            .collect();
+        let mut merged = Vec::with_capacity(held.iter().map(|lines| lines.len()).sum());
+        while let Some(Reverse((_, which, at))) = next.pop() {
+            let line = &held[which][at];
+            if filter.admits(line) {
+                merged.push(line.clone());
+            }
+            if let Some(after) = held[which].get(at + 1) {
+                next.push(Reverse((after.id, which, at + 1)));
+            }
+        }
+        merged
     }
 }
 
@@ -670,7 +714,7 @@ mod tests {
                 },
             ],
         );
-        let lines = logs.lines(&[lead]);
+        let lines = logs.lines(&[lead], &Filter::default());
         let [line] = &lines[..] else {
             panic!("one line: {lines:?}");
         };
@@ -683,7 +727,7 @@ mod tests {
         // A long first line is cut in the summary and whole in the payload.
         let long = "x".repeat(SUMMARY + 40);
         open(&mut logs, lead, vec![replied(lead, vec![text(&long)])]);
-        let line = &logs.lines(&[lead])[0];
+        let line = &logs.lines(&[lead], &Filter::default())[0];
         assert_eq!(line.summary.chars().count(), SUMMARY + 1);
         assert_eq!(line.payload(), long);
     }
@@ -705,7 +749,7 @@ mod tests {
         );
         let names = [(lead, vec!["eng-0001".to_owned()])];
         let traceback = Filter::parse("TraceBack", &names);
-        let running = logs.lines(&[lead]);
+        let running = logs.lines(&[lead], &Filter::default());
         assert!(!traceback.admits(&running[0]));
         assert!(Filter::parse("RUN()", &names).admits(&running[0]));
         logs.told(
@@ -723,7 +767,7 @@ mod tests {
                 },
             )],
         );
-        let ended = logs.lines(&[lead]);
+        let ended = logs.lines(&[lead], &Filter::default());
         assert!(traceback.admits(&ended[0]), "{}", ended[0].payload());
     }
 
@@ -754,7 +798,7 @@ mod tests {
                 request(lead, &[], true, "Traceback: boom"),
             ],
         );
-        let lines = logs.lines(&[lead]);
+        let lines = logs.lines(&[lead], &Filter::default());
         let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
         assert_eq!(kinds, [Kind::Prompt, Kind::Reply, Kind::Tool(Call::Failed)]);
         assert_eq!(lines[0].summary, "user: fix the clock test");
@@ -782,15 +826,40 @@ mod tests {
         );
         assert!(logs.loading(&[lead, helper]));
         logs.told(helper, &[(Wpos(5), replied(helper, vec![text("four")]))]);
-        let said: Vec<_> = logs
-            .lines(&[lead, helper])
-            .iter()
-            .map(|line| line.summary.clone())
-            .collect();
-        assert_eq!(said, ["one", "two", "three", "four"]);
+        let said = |logs: &Logs, filter: &Filter| -> Vec<String> {
+            logs.lines(&[lead, helper], filter)
+                .iter()
+                .map(|line| line.summary.clone())
+                .collect()
+        };
+        assert_eq!(
+            said(&logs, &Filter::default()),
+            ["one", "two", "three", "four"]
+        );
+        let words = Filter::parse("o", &[]);
+        assert_eq!(said(&logs, &words), ["one", "two", "four"], "filtered");
         // A row told again is not a second line.
         logs.told(helper, &[(Wpos(5), replied(helper, vec![text("four")]))]);
-        assert_eq!(logs.lines(&[lead, helper]).len(), 4);
+        assert_eq!(logs.lines(&[lead, helper], &Filter::default()).len(), 4);
+    }
+
+    /// Where logs stand moves only for the log told something: rows for
+    /// another agent leave a screen's lines as they were.
+    #[test]
+    fn a_log_stands_still_while_others_are_told() {
+        let (lead, helper, other) = (agent(1), agent(2), agent(3));
+        let mut logs = Logs::default();
+        logs.open(lead, &[], false);
+        logs.open(helper, &[], false);
+        logs.open(other, &[], false);
+        let before = logs.told_of(&[lead, helper]);
+        logs.told(other, &[(Wpos(1), replied(other, vec![text("elsewhere")]))]);
+        assert_eq!(logs.told_of(&[lead, helper]), before);
+        logs.told(helper, &[(Wpos(2), replied(helper, vec![text("here")]))]);
+        let told = logs.told_of(&[lead, helper]);
+        assert_ne!(told, before);
+        logs.forget(lead);
+        assert_ne!(logs.told_of(&[lead, helper]), told, "a log let go of moves");
     }
 
     fn line(agent: AgentId, kind: Kind, summary: &str) -> Line {

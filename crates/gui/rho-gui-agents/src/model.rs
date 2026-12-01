@@ -147,9 +147,9 @@ impl Model {
                 rows,
                 reading,
             } => agents.write().logs.open(agent_id, &rows, reading),
-            ModelMsg::Read { agent_id, rows } => {
-                if agents.peek().logs.is_open(agent_id) {
-                    agents.write().logs.read(agent_id, &rows);
+            ModelMsg::Read { agent_id } => {
+                if agents.peek().logs.loading(&[agent_id]) {
+                    agents.write().logs.read(agent_id);
                 }
             }
             ModelMsg::Runtime {

@@ -23,7 +23,7 @@ use dioxus_native::prelude::dioxus_html::geometry::PixelsVector2D;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::HostStatus;
 use rho_agent_types::{AgentId, UnixMs, WorksetId};
-use rho_agents_client::log::{Filter, Line, LineId};
+use rho_agents_client::log::{Filter, Line, LineId, Told};
 use rho_agents_client::steering::pressing;
 use rho_agents_client::work_name::log_title;
 use rho_dealer::Addressed;
@@ -200,6 +200,14 @@ impl PartialEq for Lines {
     }
 }
 
+/// What a screen's lines were merged from: the same again merges the same.
+#[derive(PartialEq)]
+struct Merged {
+    agents: Vec<AgentId>,
+    filter: Filter,
+    told: Told,
+}
+
 /// What the screen reads of the workset: its agents, each with the names
 /// a filter knows it by, and the title row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -289,24 +297,27 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
         )
     });
     let filter = use_signal(Filter::default);
-    let mut last = use_hook(|| CopyValue::new(Lines::default()));
+    // The lines last merged, and what they were merged from.
+    let mut last = use_hook(|| CopyValue::new((None::<Merged>, Lines::default())));
     let lines = use_memo(move || {
         // Out of view, it reads nothing, so nothing it would read wakes it.
         if !here.shown() {
-            return last.peek().clone();
+            return last.peek().1.clone();
         }
         let agents = work.read().agents.clone();
-        let filter = filter.read();
-        let lines: Vec<_> = model
-            .agents
-            .read()
-            .logs
-            .lines(&agents)
-            .into_iter()
-            .filter(|line| filter.admits(line))
-            .collect();
-        let lines = Lines(Rc::new(lines));
-        last.set(lines.clone());
+        let filter = filter.read().clone();
+        let held = model.agents.read();
+        let from = Merged {
+            told: held.logs.told_of(&agents),
+            agents,
+            filter,
+        };
+        // Rows for agents of another workset move nothing here.
+        if last.peek().0.as_ref() == Some(&from) {
+            return last.peek().1.clone();
+        }
+        let lines = Lines(Rc::new(held.logs.lines(&from.agents, &from.filter)));
+        last.set((Some(from), lines.clone()));
         lines
     });
     let state = use_memo(move || {
