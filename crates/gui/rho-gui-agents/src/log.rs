@@ -132,8 +132,9 @@ pub(crate) fn window(len: usize, at: usize) -> Range<usize> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Drawn {
     pub key: String,
-    pub text: String,
+    pub words: Words,
     pub current: bool,
+    /// Its kind is drawn as a failure's.
     pub error: bool,
     /// The whole payload, while the line is expanded.
     pub payload: Option<String>,
@@ -146,14 +147,14 @@ pub(crate) fn drawn(
     window: Range<usize>,
     at: Option<usize>,
     expanded: Option<LineId>,
-    words: &impl Fn(&Line) -> String,
+    words: &impl Fn(&Line) -> Words,
 ) -> Vec<Drawn> {
     lines[window.clone()]
         .iter()
         .zip(window)
         .map(|(line, index)| Drawn {
             key: key(line.id),
-            text: words(line),
+            words: words(line),
             current: Some(index) == at,
             error: line.kind.is_error(),
             payload: (expanded == Some(line.id)).then(|| line.payload().to_owned()),
@@ -165,14 +166,37 @@ fn key(id: LineId) -> String {
     format!("log-{}-{}", id.at.0, id.part)
 }
 
-/// A line's words: `14:03:22 · eng-q9tz · tool    · exec run()`.
-fn words(line: &Line, agent: &str) -> String {
-    format!(
-        "{} · {agent} · {:<7} · {}",
-        stamp(line.time),
-        line.kind.word(),
-        line.summary
-    )
+/// A line's words, `14:03:22 · eng-q9tz · tool    · exec run()`, in the
+/// three parts the page draws: its kind alone is coloured. `agent` is
+/// `None` when the workset has one agent, whose code would say nothing:
+/// `14:03:22 · tool    · exec run()`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Words {
+    /// The time, and the agent when there are several, up to the kind.
+    pub head: String,
+    /// The kind, padded so the summaries line up.
+    pub kind: String,
+    /// From the separator after the kind on.
+    pub tail: String,
+}
+
+impl Words {
+    fn of(line: &Line, agent: Option<&str>) -> Self {
+        let head = match agent {
+            Some(agent) => format!("{} · {agent} · ", stamp(line.time)),
+            None => format!("{} · ", stamp(line.time)),
+        };
+        Self {
+            head,
+            kind: format!("{:<7}", line.kind.word()),
+            tail: format!(" · {}", line.summary),
+        }
+    }
+
+    /// The whole line, as search reads it.
+    fn line(&self) -> String {
+        format!("{}{}{}", self.head, self.kind, self.tail)
+    }
 }
 
 /// When it happened, to the second: the time today, the day too before.
@@ -220,12 +244,23 @@ struct Work {
 }
 
 impl Work {
-    /// What the log calls `agent`, such as `eng-q9tz`.
-    fn code(&self, agent: AgentId) -> String {
-        self.codes
-            .iter()
-            .find(|(known, _)| *known == agent)
-            .map_or_else(|| agent.encoded(), |(_, code)| code.clone())
+    /// What the log calls `agent`, such as `eng-q9tz`; `None` while the
+    /// workset has only the one agent, so its lines need no name.
+    fn code(&self, agent: AgentId) -> Option<String> {
+        if self.agents.len() < 2 {
+            return None;
+        }
+        Some(
+            self.codes
+                .iter()
+                .find(|(known, _)| *known == agent)
+                .map_or_else(|| agent.encoded(), |(_, code)| code.clone()),
+        )
+    }
+
+    /// `line`'s words, its agent named when there are several.
+    fn words(&self, line: &Line) -> Words {
+        Words::of(line, self.code(line.agent).as_deref())
     }
 }
 
@@ -406,7 +441,7 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
             .peek()
             .0
             .iter()
-            .map(|line| words(line, &work.code(line.agent)))
+            .map(|line| work.words(line).line())
             .collect()
     });
     let ask_filter = move || ask_filter(frame, work, filter);
@@ -525,7 +560,7 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
     let at = cursor.read().index(&lines_now.0);
     let page = window(lines_now.0.len(), at.unwrap_or(0));
     let shown = drawn(&lines_now.0, page, at, *expanded.read(), &|line| {
-        words(line, &work_now.code(line.agent))
+        work_now.words(line)
     });
     let filtered = filter.read().typed.clone();
     rsx! {
@@ -543,7 +578,15 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
             }
             div { class: "agents-scroll",
                 onmounted: move |event| scroller.mounted(event.data()),
-                div { class: "log-lines",
+                div {
+                    class: "log-lines",
+                    // Laid out taller, as the log first fills or grows, the
+                    // tail is kept in view: only now is its end known.
+                    onresize: move |_| {
+                        if *cursor.peek() == Cursor::Tail {
+                            scroller.to_end();
+                        }
+                    },
                     if !filtered.is_empty() {
                         div { class: "log-filter", "filter: {filtered}" }
                     }
@@ -553,12 +596,7 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                     for line in shown {
                         div {
                             key: "{line.key}",
-                            class: match (line.current, line.error) {
-                                (true, true) => "log-line current error",
-                                (true, false) => "log-line current",
-                                (false, true) => "log-line error",
-                                (false, false) => "log-line",
-                            },
+                            class: if line.current { "log-line current" } else { "log-line" },
                             onmounted: {
                                 let key = line.key.clone();
                                 move |event: MountedEvent| scroller.item(key.clone(), event.data())
@@ -568,7 +606,12 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
                                 // Every line's words are one row: any measures
                                 // a payload's.
                                 onmounted: move |event: MountedEvent| payload.row(event.data()),
-                                "{line.text}"
+                                "{line.words.head}"
+                                span {
+                                    class: if line.error { "kind error" } else { "kind" },
+                                    "{line.words.kind}"
+                                }
+                                "{line.words.tail}"
                             }
                             if let Some(words) = &line.payload {
                                 div {
@@ -805,10 +848,10 @@ mod tests {
             line(0, Kind::Prompt, "user: go", "user: go"),
             line(2, Kind::Tool(Call::Done), "Task review", payload),
         ];
-        let words = |line: &Line| line.summary.clone();
+        let words = |line: &Line| Words::of(line, None);
         let page = drawn(&lines, 0..2, Some(1), Some(lines[1].id), &words);
         assert_eq!(page[1].payload.as_deref(), Some(payload));
-        assert_eq!(page[1].text, "Task review");
+        assert_eq!(page[1].words.tail, " · Task review");
         assert!(page[1].current);
         assert_eq!(page[0].payload, None);
         assert!(
@@ -816,6 +859,38 @@ mod tests {
                 .iter()
                 .all(|line| line.payload.is_none())
         );
+    }
+
+    /// A workset of one agent leaves its code off every line; with a
+    /// second agent each line names its own. Only the kind is set apart,
+    /// padded so the summaries line up.
+    #[test]
+    fn a_line_names_its_agent_only_among_several() {
+        let domain = AgentIdDomain(7);
+        let (first, second) = (
+            AgentId::from_counter(1, &domain).unwrap(),
+            AgentId::from_counter(2, &domain).unwrap(),
+        );
+        let error = line(0, Kind::Error, "refused", "refused");
+        let alone = Work {
+            agents: vec![first],
+            codes: vec![(first, "eng-aaaa".into())],
+            ..Work::default()
+        };
+        let words = alone.words(&error);
+        assert!(!words.line().contains("eng-aaaa"), "{words:?}");
+        assert_eq!(words.head.matches('·').count(), 1, "{words:?}");
+        assert_eq!(words.kind, "error  ");
+        assert_eq!(words.tail, " · refused");
+        let together = Work {
+            agents: vec![first, second],
+            codes: vec![(first, "eng-aaaa".into()), (second, "eng-bbbb".into())],
+            ..Work::default()
+        };
+        let words = together.words(&error);
+        assert!(words.head.ends_with(" · eng-aaaa · "), "{words:?}");
+        assert_eq!(words.kind, "error  ");
+        assert!(words.line().ends_with("eng-aaaa · error   · refused"));
     }
 
     /// In an expanded payload `j`/`k` scroll a row, `ctrl-d`/`ctrl-u` half

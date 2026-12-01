@@ -11,18 +11,21 @@
 .agents-quiet { color: var(--quiet); }
 /* The raw log: one monospace line per event, the cursor's marked as a
    list's current row is, an expanded payload whole under its line, in a
-   box that scrolls once it would not fit the view with its line. */
+   box that scrolls once it would not fit the view with its line. The
+   words start at the heading's left edge, the cursor's mark in the gutter
+   before them; of an error's line, only its kind is red. */
 .agents-log .log-lines {
-  margin-left: var(--sheet-left); margin-right: 24px; padding-bottom: 48px;
+  margin-left: calc(var(--sheet-left) - 14px); margin-right: 24px; padding-bottom: 48px;
   font-family: Lilex, monospace;
 }
 .agents-log .log-line .text { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .agents-log .log-line { padding-left: 12px; border-left: 2px solid transparent; }
 .agents-log .log-line.current { background: var(--current-answer); border-left-color: var(--keys-in-motion); }
-.agents-log .log-line.error .text { color: var(--failed); }
+.agents-log .log-line .kind.error { color: var(--failed); }
 .agents-log .log-payload {
   white-space: pre-wrap; overflow-wrap: break-word; color: var(--reading-text);
   margin: 0 0 var(--row) 2ch; padding-left: 14px; border-left: 2px solid var(--seam);
   max-height: calc(100vh - var(--top-row) - 14px - 3 * var(--row)); overflow-y: auto;
 }
 .agents-log .log-filter { color: var(--quiet); margin-bottom: var(--row); }
+.agents-log .log-filter, .agents-log .log-lines > .agents-quiet { padding-left: 14px; }
