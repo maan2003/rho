@@ -103,6 +103,9 @@ pub fn valid_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `reference` is a ref Git itself would make: what
+/// `git check-ref-format` allows, less control, space and non-ASCII bytes,
+/// so names like `refs/tags/@scope/pkg@1.2.3` or `refs/heads/c++#2` pass.
 pub fn valid_git_ref(reference: &str) -> bool {
     let Some(suffix) = reference.strip_prefix("refs/") else {
         return false;
@@ -116,9 +119,10 @@ pub fn valid_git_ref(reference: &str) -> bool {
         && !suffix
             .split('/')
             .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
+        && suffix.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'@' | b'+' | b'#')
+        })
 }
 
 /// Whether an agent may push `reference` with the host's GitHub token
@@ -165,8 +169,35 @@ mod git_tests {
 
     #[test]
     fn rejects_unsafe_refs() {
-        for reference in ["refs/heads/../main", "refs/heads/a.lock", "HEAD"] {
-            assert!(parse_receive_pack_commands(&packet(reference, "report-status")).is_err());
+        for reference in [
+            "refs/heads/../main",
+            "refs/heads/a.lock",
+            "HEAD",
+            "refs/tags/v1@{0}",
+            "refs/heads/a b",
+            "refs/heads/a~1",
+            "refs/heads/a:b",
+        ] {
+            assert!(
+                parse_receive_pack_commands(&packet(reference, "report-status")).is_err(),
+                "{reference}"
+            );
+        }
+    }
+
+    /// Scoped package tags and the like are refs Git makes, so they pass.
+    #[test]
+    fn accepts_at_plus_and_hash() {
+        for reference in [
+            "refs/tags/@scope/pkg@1.2.3",
+            "refs/tags/v1.0.0+build.5",
+            "refs/heads/fix#12",
+        ] {
+            assert!(valid_git_ref(reference), "{reference}");
+            assert!(
+                parse_receive_pack_commands(&packet(reference, "report-status")).is_ok(),
+                "{reference}"
+            );
         }
     }
 
